@@ -27,8 +27,9 @@
 {%- endmacro %}
 
 {# Cloudflare Turnstile in front of guest sign-in (``turnstile.site_key``):
-   its widget, which fetches Cloudflare's script itself (``humanCheck``). #}
-{% macro human_check(key) %}<div class="cf-turnstile" data-sitekey="{{ key }}" data-theme="dark" x-data="humanCheck"></div>{% endmacro %}
+   its widget, which fetches Cloudflare's script itself (``humanCheck``),
+   out of sight unless Cloudflare wants a click. #}
+{% macro human_check(key) %}<div class="cf-turnstile" data-sitekey="{{ key }}" data-theme="dark" data-appearance="interaction-only" x-data="humanCheck"></div>{% endmacro %}
 
 {# Buttons are DaisyUI's: outline so the data stays louder than the
    controls; ``tone`` is default (quiet: muted text and border, which

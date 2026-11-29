@@ -1,17 +1,16 @@
 """The Overseer's mount of the chat surface: its pages (``chat_router``)
 behind Overseer's gate (``overseer_access``), plus the reply's agent drawer (the
 Overseer's agent editor), and - where voice and a database are both
-installed - the live call's socket (``live_router``), which the web
+installed - the live call's socket (``live_sockets``), which the web
 frontend mounts outside the pages' gate (a socket has no HTTP request for
 it to read)."""
 
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.components.web_frontend import chat_surface
-from app.components.web_frontend.chat_surface import HAS_VOICE, PERSISTED
 from app.components.web_frontend.overseer_access import (
     overseer_gate,
     overseer_socket_gate,
@@ -19,7 +18,7 @@ from app.components.web_frontend.overseer_access import (
 from app.components.web_frontend.overseer_ai_chat import OVERSEER, reply_agent_context
 from app.components.web_frontend.rendering import dialog
 
-from .chat_surface import chat_router
+from .chat_surface import chat_router, live_sockets
 
 router = chat_router(OVERSEER, overseer_gate)
 
@@ -51,8 +50,4 @@ async def reply_agent(
     return dialog(request, "pages/overseer/ai/_agent_drawer.html", **context)
 
 
-sockets: Any = None
-if HAS_VOICE and PERSISTED:
-    from .chat_live import live_router
-
-    sockets = live_router(OVERSEER, overseer_socket_gate, admin=True)
+sockets = live_sockets(OVERSEER, overseer_socket_gate, admin=True)

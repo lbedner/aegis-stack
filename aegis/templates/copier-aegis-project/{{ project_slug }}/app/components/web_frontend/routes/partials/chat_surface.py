@@ -8,8 +8,8 @@ aloud).
 ``chat_router(mount, guard)`` builds them under the mount's path; ``guard``
 is the dependency every route runs first (who may use this mount), and
 each route serves the mount its ``bind`` returns for the request. The live
-call's socket is its own router (``chat_live.live_router``): a socket has no
-HTTP request for a page guard to read. The Overseer mounts both once
+call's socket is its own router (``live_sockets``): a socket has no HTTP
+request for a page guard to read. The Overseer mounts both once
 (``overseer_ai_chat``, which adds the reply's agent drawer); an app's own
 chat page mounts them again with its own agent and user.
 """
@@ -51,6 +51,18 @@ def _fragment(request: Request, name: str, **context: Any) -> HTMLResponse:
 
 def _audio(said: Any) -> Response:
     return Response(content=said.audio, media_type=said.media_type)
+
+
+def live_sockets(
+    mount: ChatSurface, socket_guard: Callable[..., Any], *, admin: bool = False
+) -> APIRouter | None:
+    """The mount's call socket (``chat_live.live_router``), on an install
+    that can hold a call (voice and a database); None on one that cannot."""
+    if not (chat.HAS_VOICE and chat.PERSISTED):
+        return None
+    from .chat_live import live_router
+
+    return live_router(mount, socket_guard, admin=admin)
 
 
 def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:

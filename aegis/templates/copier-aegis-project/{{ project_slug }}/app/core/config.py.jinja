@@ -261,6 +261,8 @@ class Settings(
 
     TRUST_PROXY_HEADERS: bool = False  # Behind a reverse proxy: the client comes from X-Forwarded-For
     TRUSTED_PROXIES: list[str] = ["127.0.0.1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]  # Senders believed (Traefik's ranges); never "*", which believes the caller
+    MAXMIND_ACCOUNT_ID: str = ""  # GeoLite2-ASN for security/network_owner.py; off while either is blank
+    MAXMIND_LICENSE_KEY: str = ""
 
     # Traffic monitor: per-source request-volume visibility ("who's hammering
     # you") rendered in Overseer. Counts requests per client IP, bucketed

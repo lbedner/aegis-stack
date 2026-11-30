@@ -24,6 +24,9 @@ def invoke(args: list[str], input: str | None = None) -> SimpleNamespace:
             value = app(args, standalone_mode=False)
             if inspect.iscoroutine(value):
                 asyncio.run(run_command(value))
+            elif isinstance(value, int):
+                # A plain command's typer.Exit comes back as its code.
+                code = value
         except click.exceptions.Exit as exc:
             code = exc.exit_code
         except click.exceptions.ClickException as exc:

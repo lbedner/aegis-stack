@@ -33,6 +33,7 @@ from fastapi import FastAPI, Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
+from app.components.backend.security import network_owner
 from app.components.backend.security.rate_limit import get_client_ip
 from app.core.concurrency import background
 from app.core.config import settings
@@ -72,6 +73,13 @@ REDIS_KEYS = (
         holds="request",
     ),
 )
+
+
+def _network(ip: str) -> str:
+    """Who owns the source's network (``security/network_owner.py``); blank
+    while that is off or the address is unknown."""
+    owner = network_owner.lookup(ip)
+    return owner.label if owner else ""
 
 
 class TrafficMonitor:
@@ -194,7 +202,12 @@ class TrafficMonitor:
         total = total or sum(vol.values())
         denom = total or 1
         sources = [
-            {"ip": ip, "requests": count, "share": round(count / denom, 4)}
+            {
+                "ip": ip,
+                "network": _network(ip),
+                "requests": count,
+                "share": round(count / denom, 4),
+            }
             for ip, count in vol.most_common(limit)
         ]
         dominant = None

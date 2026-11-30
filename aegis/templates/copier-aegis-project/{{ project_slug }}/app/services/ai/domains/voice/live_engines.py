@@ -62,6 +62,12 @@ call your tools before answering, and when the first answer raises the next \
 question, look that up too. Never fill it in from general knowledge.
 - Do not announce that you are looking something up: they hear you \
 working while your tools run.
+- Listen to how they sound as well as what they say. Rushed or \
+frustrated, acknowledge it in a few words and get to what helps, calmer \
+and slower than they are. Relaxed or pleased, be easy with them too, and \
+when they make a joke, laugh or chuckle the way a person would, then carry \
+on. Never put on cheer they do not feel, and never say what you think they \
+feel.
 - They are calling about this app and their own data. A word that does \
 not fit is most likely a part of it misheard: take the nearest one, or ask. \
 If you did not catch what they said, ask them to say it again. Never agree \
@@ -75,13 +81,23 @@ to ask - say a short goodbye, then call end_call and say nothing more."""
 # length itself: the instructions are that, and a walk-through runs long.
 REPLY_CAP = 2_400
 
-# GPT-Live's voice speaks for itself and hands the work to its backend: the
-# manners replace its default, which is what says when to.
-LIVE_HANDS_OFF = (
+# GPT-Live's voice speaks for itself, owns its turn-taking and hands the
+# work to its backend: the manners replace its default, which is what says
+# when to hand off, and OpenAI's prompting guide steers the rest there.
+# It leaves the app's cues to its backend (``chat_live_lines.say``).
+GPT_LIVE_MANNERS = (
     "When they ask for something you cannot answer from this conversation "
     "alone, or for anything to be shown, drawn or changed (a table, a "
     "chart, a category), delegate it: you can only talk. Never say you "
-    "will do something you have not delegated."
+    "will do something you have not delegated.\n\n"
+    "A line from the app, not from them (the call connecting, a check-in, "
+    "a goodbye, a picture they showed), is answered for you: say nothing of "
+    "your own to it, only what comes back, once. When the call connects, "
+    "wait in silence for your greeting to come back: not even a 'hi' "
+    "first.\n\n"
+    'While they talk, stay quiet: a short "mm-hm" only when they pause in '
+    "a long explanation. Let them finish a thought before you answer. When "
+    "they cut in, stop and answer what they said."
 )
 
 # Every default LIVE_CALL_INSTRUCTIONS has had, by digest: an engine still
@@ -92,6 +108,7 @@ FORMER_DEFAULTS = frozenset(
         "0cd96842a556cdcdad725d0aaa26f15789dafea55931f1d325c03a9d3bc8f9a5",
         "a146cd9f48ccb02cc3511d8fdb24b256d9a5af71832746796d6661b2edbc9a8c",
         "6e99d34920873a2119da1b68e28435ab47bea1770ae7319b897b41bdd8b01014",
+        "45e3e3b1a3acf56d37402e7e00da320c2ec059dbc91b9b273536a124b12332d8",
     }
 )
 

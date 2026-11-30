@@ -184,16 +184,10 @@
    (what to send) and fills ``data-body`` and ``data-trail``; when the
    stream completes it swaps this whole element for ``assistant_bubble``
    rendered from the stored message. #}
-{# Her name over the steps of a turn still running: a typed one as it
-   streams, a call's as it talks. #}
-{% macro turn_head(assistant, hidden=False) %}
-<div class="flex items-center gap-2 mb-1">{{ assistant_name(assistant) }}</div>
-<ul class="{{ trail_classes }}" data-trail{% if hidden %} hidden{% endif %}></ul>
-{%- endmacro %}
-
 {% macro streaming_bubble(text, conversation_id, assistant) %}
 <li {{ assistant_row() }} data-stream data-text="{{ text }}" {% if conversation_id %}data-conversation-id="{{ conversation_id }}"{% endif %}>
-  {{ turn_head(assistant, hidden=True) }}
+  <div class="flex items-center gap-2 mb-1">{{ assistant_name(assistant) }}</div>
+  <ul class="{{ trail_classes }}" data-trail hidden></ul>
   <div class="{{ layout.prose }}" data-body></div>
   <div class="mt-2 flex items-center gap-2 py-1" data-busy aria-label="Thinking">
     <span class="flex gap-1">

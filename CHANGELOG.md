@@ -33,6 +33,32 @@
   Database > Audit, at `GET /api/v1/database/audit` (admins; `kind`, `actor`,
   `limit`), and with `audit list` (`--json` for a script).
 
+### Changed
+
+- **A call hears how you sound.** The call instructions tell the model to
+  answer your tone as well as your words: rushed or frustrated, a short
+  acknowledgement and a calmer pace; a joke, a laugh or a chuckle; never
+  put-on cheer. GPT-Live is also told when to say "mm-hm", to let you
+  finish and to stop when you cut in. An engine on the old default
+  instructions takes the new ones at startup; one you edited keeps yours.
+- **GPT-Live says a cued line once.** The greeting, the check-in, the
+  goodbye, what she saw in a picture and the wrap-up reach GPT-Live as the
+  app's own line, and its voice is told to leave such a line to its
+  backend. Since its voice has held the conversation it answered each cue
+  as well as its backend did, so she said it twice ("Hi again... Hi
+  again..."). A greeting or goodbye is in her own words, never one already
+  said in the conversation, and a call into a conversation picks up from
+  what you were last talking about. A cue that quotes your words or a
+  picture's goes as text, never with the app's authority.
+- **GPT-Live waits before it fills a wait.** Its voice is asked for a
+  word of its own ("Sure, I'll pull it up") 0.8 seconds into a wait, the
+  most OpenAI allows, not at once (OpenAI's `acknowledgement_delay_ms`,
+  which Pydantic AI has no setting for: `gpt_live.PatientLive` adds it to
+  the session). An answer back inside that comes alone.
+- **A call's steps show once.** While she talks, the step she is on shows
+  in the call's status line only, as it did before the thread showed them
+  too; her saved reply folds them under her name, as a typed one does.
+
 ### Removed
 
 - **The in-app speech engines.** Kokoro (kokoro-onnx), Parakeet (onnx-asr),

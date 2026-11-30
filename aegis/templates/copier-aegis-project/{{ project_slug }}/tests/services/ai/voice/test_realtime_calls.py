@@ -381,7 +381,7 @@ class TestACallKnowsWhoSheIs:
         nothing off (2026-11-22). It is seeded with the thread as past
         turns, its instructions the manners; the backend's prompt keeps
         the thread as every engine's does."""
-        from app.services.ai.domains.voice.live_engines import LIVE_HANDS_OFF
+        from app.services.ai.domains.voice.live_engines import GPT_LIVE_MANNERS
 
         _, realtime = await _built(
             monkeypatch,
@@ -396,12 +396,53 @@ class TestACallKnowsWhoSheIs:
 
         told = realtime["model_settings"]["openai_live_instructions"]
         assert told.startswith("Keep it short.")
-        assert LIVE_HANDS_OFF in told
+        assert GPT_LIVE_MANNERS in told
         assert "how is the browser built?" not in told
         asked, answered = realtime["message_history"]
         assert asked.parts[0].content == "how is the browser built?"
         assert answered.parts[0].content == "On htmx."
         assert "how is the browser built?" in realtime["instructions"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "model", ["openai:gpt-realtime-2.1", "google:gemini-3.8-live"]
+    )
+    async def test_only_gpt_live_is_told_when_to_hand_off_and_cut_in(
+        self, monkeypatch: pytest.MonkeyPatch, model: str
+    ) -> None:
+        """GPT-Live owns its turn-taking and hands its work off, so its
+        manners say how; every other engine's turns are its detector's
+        (``_model_settings``) and it does the work itself."""
+        from app.services.ai.domains.voice.live_engines import GPT_LIVE_MANNERS
+
+        _, realtime = await _built(
+            monkeypatch, model=model, instructions="Keep it short."
+        )
+
+        assert GPT_LIVE_MANNERS not in realtime["system_prompt"]
+
+    @pytest.mark.asyncio
+    async def test_gpt_live_holds_its_filler_until_a_wait_is_long(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Asked at once (OpenAI's default) for a word while its backend
+        works, GPT-Live's voice opened a call "Hi again - what Hi, good to
+        have you back" (2026-11-29). Pydantic AI has no setting for the
+        delay, so the call's model adds it to the session it starts."""
+        from app.services.ai.domains.voice import gpt_live
+
+        _, live = await _built(monkeypatch, model="openai:gpt-live-1")
+        _, other = await _built(monkeypatch, model="google:gemini-3.8-live")
+
+        config = live["model"]._session_config(
+            instructions="", tools=None, messages=[], settings={}, native_tools=[]
+        )
+        assert (
+            config["delegation"]["acknowledgement_delay_ms"]
+            == gpt_live.ACKNOWLEDGE_AFTER_MS
+        )
+        assert config["delegation"]["responses"]["model"]
+        assert other["model"] == "google:gemini-3.8-live"
 
     @pytest.mark.asyncio
     async def test_gpt_lives_voice_hears_the_window_her_prompt_replays(
@@ -497,6 +538,8 @@ async def _built(
     from app.services.ai.models import Conversation
     from app.services.ai.service import chat
 
+    # GPT-Live's model is built here (``gpt_live.for_call``), key and all.
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
     config = agent_loader.default_agent_config()
     conversation = Conversation(id="c", provider=AIProvider.GOOGLE, model="m")
     if held:

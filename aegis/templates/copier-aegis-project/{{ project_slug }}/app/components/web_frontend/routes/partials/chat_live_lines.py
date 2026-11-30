@@ -5,6 +5,8 @@ puts words in its mouth."""
 
 from typing import Any
 
+from pydantic_ai.messages import SystemPromptPart
+
 from app.services.ai.service import realtime_calls
 
 # Sent the moment the call is up, so the assistant speaks first: a cue
@@ -13,11 +15,16 @@ GREETING = (
     "The call just connected. Greet them warmly in a few words and ask "
     "what they would like to talk about."
 )
-# A call into a conversation already under way: no introductions.
+# A call into a conversation already under way: no introductions, picked
+# up from where it left off, and not the last call's greeting again (it is
+# in the thread she reads).
 CONTINUING = (
     "The call just connected, in a conversation you are already having with "
     "them (it is above). Greet them briefly as someone you know - no "
-    "introductions - and ask what is next."
+    "introductions - and pick up from what you were last talking about, in "
+    "a few words, then ask if they want to carry on with it or move to "
+    "something else. In your own words: never a greeting already said in "
+    "this conversation."
 )
 # A call soon after one dropped mid-answer picks it up.
 RESUMING = (
@@ -33,9 +40,13 @@ RESUMING = (
 CHECK_IN = (
     'It has gone quiet on the call. Ask them "Are you still there?" and nothing else.'
 )
+# The goodbye says the check-in is over (GPT-Live asked "Are you still
+# there?" again instead), in her own words (it said an earlier call's
+# goodbye word for word; the thread she reads holds it), 2026-11-29.
 GOODBYE = (
-    "It is still quiet; they seem to have stepped away. Say a short goodbye "
-    "and end the call."
+    "You asked if they were still there and they did not answer: they have "
+    "stepped away. Do not ask again. Say a short goodbye in your own words, "
+    "never one already said in this conversation, and end the call."
 )
 CUES = {"check_in": CHECK_IN, "goodbye": GOODBYE}
 
@@ -72,3 +83,20 @@ def opening(conversation: Any) -> str:
     if asked := realtime_calls.resumed(conversation):
         return RESUMING.format(asked=asked)
     return CONTINUING if conversation.messages else GREETING
+
+
+# The cues that are the app's words alone. One quoting what the caller
+# asked or what a picture said (``RESUMING``, ``SAW``) carries words from
+# outside, and is never sent with the app's authority.
+OWN_WORDS = frozenset({GREETING, CONTINUING, CHECK_IN, GOODBYE, NOT_SEEN, WRAP_UP})
+
+
+async def say(session: Any, cue: str, *, as_app: bool) -> None:
+    """Cue her to say ``cue``. GPT-Live (``as_app``) takes one of the
+    app's own (``OWN_WORDS``) as the app's line, not the caller's: as
+    text, its voice and its backend both answered it, and it was said
+    twice; as a note to its voice alone, it went unsaid or came minutes
+    late (2026-11-29). Its backend answers the app's line at once, and its
+    voice says that."""
+    own = as_app and cue in OWN_WORDS
+    await session.send(SystemPromptPart(content=cue) if own else cue)

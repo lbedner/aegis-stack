@@ -94,7 +94,11 @@ def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
         return []
 
     monkeypatch.setattr(overseer_ai_rag, "collection_files", no_files)
-    monkeypatch.setattr(overseer_ai_rag, "service_status", lambda: (STATUS, []))
+
+    async def ready() -> tuple[dict[str, Any], list[str]]:
+        return STATUS, []
+
+    monkeypatch.setattr(overseer_ai_rag, "service_status", ready)
     monkeypatch.setattr(knowable, "knowable", lambda: KNOWABLE)
     monkeypatch.setattr(knowable, "paths_of", _read)
     sign_in(app, monkeypatch, status_with(services=[AI]))
@@ -532,3 +536,36 @@ def test_an_empty_question_is_refused(client: TestClient) -> None:
         f"{PARTIALS}/rag/search", data={"collection": "docs", "query": " "}
     )
     assert triggers(response)["toast"]["tone"] == "error"
+
+
+def test_a_collection_says_who_embedded_it_and_when_that_changed(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each collection names the model that embedded it; one another
+    model embedded is marked, with what to do; and an embedder that is
+    not there to ask is a problem the page says."""
+
+    async def collections() -> list[CollectionInfo]:
+        return [
+            CollectionInfo(name="docs", count=1, embedder="ollama:nomic-embed-text"),
+            CollectionInfo(
+                name="code",
+                count=1,
+                embedder="sentence-transformers:BAAI/bge-small-en-v1.5",
+                stale=True,
+            ),
+        ]
+
+    async def down() -> tuple[dict[str, Any], list[str]]:
+        return STATUS, ["http://ollama:11434 did not answer: ConnectError"]
+
+    monkeypatch.setattr(overseer_ai_rag, "collection_stats", collections)
+    monkeypatch.setattr(overseer_ai_rag, "service_status", down)
+
+    page = _get(client, "knowledge")
+
+    docs, code = select(one(page, "#ai-collections"), "tbody tr")
+    assert "ollama:nomic-embed-text" in text(docs) and "Re-index" not in text(docs)
+    assert "bge-small" in text(code) and "Re-index to search" in text(code)
+    assert one(code, "[data-tone='warn']") is not None
+    assert "did not answer" in text(one(page, "#ai-rag-problems"))

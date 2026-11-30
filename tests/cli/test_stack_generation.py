@@ -296,10 +296,14 @@ STACK_COMBINATIONS = [
         # default, which needs no running Ollama to import and render. Without
         # the component post-gen strips the whole Ollama surface, including
         # ``tests/components/frontend/test_inference_model_table.py``.
+        # Carries ``rag`` too: with Ollama in the stack it embeds there, so
+        # this is the row that generates RAG without torch (``ai_service``
+        # is the one with the in-process embedder).
         components=["database"],
-        services=["ai[ollama,sqlite]"],
-        description="AI on local Ollama: the provider pulls in inference",
+        services=["ai[ollama,sqlite,rag,embed_server]"],
+        description="AI on local Ollama: the provider pulls in inference, RAG embeds there",
         expected_files=[
+            "app/services/rag/embedders.py",
             "app/components/frontend/dashboard/modals/inference_modal/",
             "app/components/frontend/dashboard/cards/inference_card.py",
             "app/components/inference/ollama.py",

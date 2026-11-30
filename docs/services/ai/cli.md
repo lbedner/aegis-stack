@@ -597,7 +597,7 @@ my-app rag status
 
 ### rag install-model
 
-Pre-download the embedding model for offline use:
+Fetch the embedding model: downloaded for the in-process embedder, pulled by Ollama for `RAG_EMBEDDING_PROVIDER=ollama`:
 
 ```bash
 # Download to default location
@@ -611,7 +611,7 @@ my-app rag install-model --model sentence-transformers/all-MiniLM-L6-v2
 ```
 
 !!! note
-    Not needed for OpenAI embeddings - only for local sentence-transformers models (~400MB download).
+    Not needed for OpenAI embeddings. `rag list` shows which model embedded each collection, and marks one to reindex after a change of model.
 
 ---
 

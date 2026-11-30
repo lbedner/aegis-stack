@@ -135,7 +135,6 @@ MESSAGES: dict[str, str] = {
     "health.msg.queue.system": "システムメンテナンスおよび監視タスク",
     # ── RAG ───────────────────────────────────────────────────────────
     # モデル管理
-    "rag.openai_key_missing": "OpenAI APIキーが未設定です。",
     "rag.openai_key_hint": "OpenAIエンベディングを使用するには OPENAI_API_KEY 環境変数を設定してください。",
     "rag.openai_no_download": "OpenAIエンベディングはローカルモデルのダウンロード不要です。",
     "rag.model_not_found": "エンベディングモデルがローカルに見つかりません。",
@@ -145,6 +144,9 @@ MESSAGES: dict[str, str] = {
     "rag.model_downloaded": "モデルのダウンロード完了",
     "rag.model_download_failed": "モデルのダウンロード失敗：{error}",
     "rag.model_download_hint": "次を実行してください：rag install-model",
+    "rag.embedder_column": "Embedded with",
+    "rag.embedder_stale": "reindex",
+    "rag.embedder_ready": "Ready",
     "rag.model_installed": "インストール済み",
     "rag.model_not_installed": "未インストール",
     "rag.run_install_model": "実行：rag install-model",

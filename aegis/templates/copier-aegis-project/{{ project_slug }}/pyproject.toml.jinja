@@ -218,8 +218,10 @@ dependencies = [
 {%- endif %}
 {%- if ai_rag %}
     "chromadb>=1.0,<2.0",  # Vector store (1.x: no native hnswlib wheel)
+{%- if not ai_rag_embed_server %}
     "sentence-transformers>=3.0.0,<7",  # Local embeddings
     "torch>=2.0.0,<3",  # Explicit dep for CPU-only override (see [tool.uv.sources])
+{%- endif %}
 {%- endif %}
 {%- for p in _plugins | default([]) %}
 {%- for d in p.pyproject_deps %}
@@ -673,7 +675,7 @@ docs = [
     "mkdocs-gen-files==0.5.0",
     "pymdown-extensions==10.16.1",
 ]
-{%- if ai_rag %}
+{%- if ai_rag and not ai_rag_embed_server %}
 
 # Route torch to CPU-only index to avoid ~2.5GB of CUDA/nvidia packages
 [[tool.uv.index]]

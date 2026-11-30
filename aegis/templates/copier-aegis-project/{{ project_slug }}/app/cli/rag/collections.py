@@ -37,9 +37,13 @@ async def list_collections() -> None:
         table = Table(title=t("rag.collections_title"), show_header=True)
         table.add_column(t("rag.collection_column"), style=theme.ACCENT)
         table.add_column(t("rag.documents_column"), justify="right")
+        table.add_column(t("rag.embedder_column"))
 
         for info in collections:
-            table.add_row(info.name, str(info.count))
+            embedded = info.embedder or "-"
+            if info.stale:
+                embedded = f"[{theme.WARNING}]{embedded} ({t('rag.embedder_stale')})[/]"
+            table.add_row(info.name, str(info.count), embedded)
 
         console.print()
         console.print(table)

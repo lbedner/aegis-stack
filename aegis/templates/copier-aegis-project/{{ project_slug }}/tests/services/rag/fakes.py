@@ -37,6 +37,8 @@ class FakeIndex:
         self.indexed: list[tuple[list[str], str]] = []
         self.removed: list[tuple[str, str]] = []
         self.deleted: list[str] = []
+        # Set when another model embedded what it holds (``check``).
+        self.stale: Exception | None = None
 
     def files(
         self,
@@ -94,6 +96,10 @@ class FakeIndex:
         return FileIndexResult(
             file_path=source_path, file_hash="h", chunk_count=held, action="removed"
         )
+
+    async def check(self, collection_name: str) -> None:
+        if self.stale:
+            raise self.stale
 
     async def list_files(self, collection_name: str) -> list[IndexedFile]:
         return self.held

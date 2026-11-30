@@ -2,8 +2,30 @@
 the one home of those reads, for the health check, the Overseer, the CLI,
 the API and the aggregate."""
 
+from collections.abc import Sequence
+
 from .config import get_rag_service
 from .models import CollectionInfo
+from .vectorstore import EmbedderChangedError
+
+
+async def issues(collections: Sequence[str] | None = None) -> list[str]:
+    """Everything wrong with the index: its configuration, an embedder
+    that is not there to ask, and each of ``collections`` (all of them
+    when None) that another model embedded, which will not be searched
+    until it is re-indexed."""
+    service = get_rag_service()
+    found = service.validate_service()
+    if problem := await service.vectorstore.problem():
+        found.append(problem)
+    if collections is None:
+        collections = await service.list_collections()
+    for name in collections:
+        try:
+            await service.vectorstore.check(name)
+        except EmbedderChangedError as e:
+            found.append(str(e))
+    return found
 
 
 async def collection_info(name: str) -> CollectionInfo | None:

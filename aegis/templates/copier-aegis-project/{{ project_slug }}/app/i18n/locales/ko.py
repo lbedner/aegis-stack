@@ -135,7 +135,6 @@ MESSAGES: dict[str, str] = {
     "health.msg.queue.system": "시스템 유지보수 및 모니터링 작업",
     # ── RAG ───────────────────────────────────────────────────────────
     # Model management
-    "rag.openai_key_missing": "OpenAI API 키가 설정되지 않았습니다.",
     "rag.openai_key_hint": "OpenAI 임베딩을 사용하려면 OPENAI_API_KEY 환경 변수를 설정하세요.",
     "rag.openai_no_download": "OpenAI 임베딩은 로컬 모델 다운로드가 필요 없습니다.",
     "rag.model_not_found": "임베딩 모델이 로컬에 없습니다.",
@@ -145,6 +144,9 @@ MESSAGES: dict[str, str] = {
     "rag.model_downloaded": "모델 다운로드 완료",
     "rag.model_download_failed": "모델 다운로드 실패: {error}",
     "rag.model_download_hint": "다음을 실행해 보세요: rag install-model",
+    "rag.embedder_column": "Embedded with",
+    "rag.embedder_stale": "reindex",
+    "rag.embedder_ready": "Ready",
     "rag.model_installed": "설치됨",
     "rag.model_not_installed": "미설치",
     "rag.run_install_model": "실행: rag install-model",

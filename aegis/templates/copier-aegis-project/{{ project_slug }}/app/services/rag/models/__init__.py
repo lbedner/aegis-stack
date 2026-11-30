@@ -93,6 +93,12 @@ class CollectionInfo(BaseModel):
         default_factory=dict,
         description="Collection metadata",
     )
+    embedder: str | None = Field(
+        None, description="Who embedded it: provider:model (None when unknown)"
+    )
+    stale: bool = Field(
+        False, description="Embedded by another model than the one set now"
+    )
 
 
 class FileIndexResult(BaseModel):

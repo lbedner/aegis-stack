@@ -131,6 +131,7 @@ class TemplateGenerator:
         self.ai_rag = False  # Default to no RAG
         self.ai_voice = False  # Default to no voice
         self.ai_evals = False
+        self.ai_embed_server = False
         user_specified_ai_backend = False
 
         for service in self.selected_services:
@@ -142,6 +143,7 @@ class TemplateGenerator:
                     self.ai_rag = ai_config.rag_enabled
                     self.ai_voice = ai_config.voice_enabled
                     self.ai_evals = ai_config.evals_enabled
+                    self.ai_embed_server = ai_config.embed_server
                     user_specified_ai_backend = True
                 break
         # Brackets name the framework outright; without them init's prompt does.
@@ -372,6 +374,11 @@ class TemplateGenerator:
             AnswerKeys.AI_VOICE: "yes" if self.ai_voice else "no",
             # The eval harness (ai[evals])
             AnswerKeys.AI_EVALS: "yes" if self.ai_evals else "no",
+            # RAG's embedder out of the app's process (ai[embed_server]),
+            # and by default wherever a new stack has RAG and Ollama.
+            AnswerKeys.AI_RAG_EMBED_SERVER: "yes"
+            if self.ai_rag and (self.ai_embed_server or self._has_ollama())
+            else "no",
             # The inference component's axes
             AnswerKeys.INFERENCE_ENGINE: self.inference_engine,
             AnswerKeys.INFERENCE_PLACEMENT: self.inference_placement,
@@ -393,6 +400,9 @@ class TemplateGenerator:
         for component in self.components:
             answers.update(component_option_answers(component))
         return answers
+
+    def _has_ollama(self) -> bool:
+        return self.has_inference and self.inference_engine == InferenceEngines.OLLAMA
 
     def _get_docker_services(self) -> list[str]:
         """

@@ -635,11 +635,11 @@ class Settings(
     # RAG Service Configuration
     RAG_ENABLED: bool = True
     RAG_PERSIST_DIRECTORY: str = "./data/chromadb"
-    RAG_EMBEDDING_PROVIDER: str = "sentence-transformers"  # or "openai"
-    RAG_EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"  # Better default
-    # Hugging Face read token: authenticates the embedding-model download so
-    # RAG drops the "unauthenticated requests" warning and gets higher rate
-    # limits. Optional — public models download without it.
+    RAG_EMBEDDING_PROVIDER: str = "{{ ('ollama' if ollama_mode != 'none' and inference_engine == 'ollama' else 'openai') if ai_rag_embed_server else 'sentence-transformers' }}"  # who embeds: or "ollama", "openai" (rag.embedders)
+    RAG_EMBEDDING_MODEL: str | None = None  # None = the provider's own; a collection is searched only with the model that embedded it
+    RAG_EMBEDDING_URL: str | None = None  # with "openai": another server speaking its embeddings API (llama.cpp, LM Studio)
+    # Hugging Face read token: authenticates the local embedding model's
+    # download (higher rate limits). Optional: public models need none.
     HF_TOKEN: str | None = None
     RAG_MODEL_CACHE_DIR: str | None = None  # None = system default, "./data/models" for local dev
     RAG_CHUNK_SIZE: Annotated[int, Field(gt=0, le=10000), Configurable("service_ai", "Characters per indexed chunk")] = 2000

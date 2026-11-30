@@ -3941,10 +3941,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#sentence-transformers-default" class="md-nav__link">
+  <a href="#sentence-transformers" class="md-nav__link">
     <span class="md-ellipsis">
       
-        sentence-transformers (Default)
+        sentence-transformers
       
     </span>
   </a>
@@ -3952,10 +3952,43 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#openai-embeddings" class="md-nav__link">
+  <a href="#ollama" class="md-nav__link">
     <span class="md-ellipsis">
       
-        OpenAI Embeddings
+        Ollama
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#openai-or-a-server-that-speaks-its-api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        OpenAI, or a server that speaks its API
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-stack-without-torch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A stack without torch
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#changing-the-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changing the model
       
     </span>
   </a>
@@ -7832,10 +7865,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#sentence-transformers-default" class="md-nav__link">
+  <a href="#sentence-transformers" class="md-nav__link">
     <span class="md-ellipsis">
       
-        sentence-transformers (Default)
+        sentence-transformers
       
     </span>
   </a>
@@ -7843,10 +7876,43 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#openai-embeddings" class="md-nav__link">
+  <a href="#ollama" class="md-nav__link">
     <span class="md-ellipsis">
       
-        OpenAI Embeddings
+        Ollama
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#openai-or-a-server-that-speaks-its-api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        OpenAI, or a server that speaks its API
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-stack-without-torch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A stack without torch
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#changing-the-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changing the model
       
     </span>
   </a>
@@ -7937,7 +8003,7 @@
 <li><strong>Codebase-aware AI</strong> - Illiana answers questions using your actual code, not generic knowledge</li>
 <li><strong>Semantic search</strong> - Find relevant code by meaning, not just keyword matching</li>
 <li><strong>ChromaDB backend</strong> - Persistent vector store with efficient similarity search</li>
-<li><strong>Dual embedding providers</strong> - Local sentence-transformers (~400MB, free) or OpenAI API</li>
+<li><strong>Three embedding providers</strong> - In the app (sentence-transformers), the stack's Ollama server, or OpenAI's API</li>
 <li><strong>File-level management</strong> - Add, update, or remove individual files from collections</li>
 <li><strong>CLI and API</strong> - Full access via command line and REST endpoints</li>
 </ul>
@@ -7973,7 +8039,7 @@
 <ol>
 <li><strong>Loading</strong> - <code>CodebaseLoader</code> reads files, applies default and configured exclude patterns, and extracts metadata (path, name, extension)</li>
 <li><strong>Chunking</strong> - <code>DocumentChunker</code> splits documents into configurable-size chunks with overlap, preserving line numbers</li>
-<li><strong>Embedding</strong> - Text chunks are converted to vectors using sentence-transformers (local) or OpenAI API</li>
+<li><strong>Embedding</strong> - Text chunks are converted to vectors by the configured provider: in the app, by Ollama, or by OpenAI</li>
 <li><strong>Indexing</strong> - Vectors are stored in ChromaDB with metadata for retrieval</li>
 <li><strong>Search</strong> - Query text is embedded and compared against stored vectors using cosine similarity</li>
 </ol>
@@ -8073,7 +8139,7 @@
 </span></code></pre></div>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
-<p>Only needed for local sentence-transformers. OpenAI embeddings don't require a local download.</p>
+<p>With <code>RAG_EMBEDDING_PROVIDER=ollama</code> it has Ollama pull the model. OpenAI embeddings have nothing to download.</p>
 </div>
 <hr />
 <h2 id="illianas-knowledge">Illiana's Knowledge</h2>
@@ -8153,44 +8219,67 @@
 <p>RAG service health status and configuration.</p>
 <hr />
 <h2 id="embedding-providers">Embedding Providers</h2>
+<p>Who turns text into vectors is apart from where the vectors are stored: the store is only ever handed vectors, so either can change without the other.</p>
 <table>
 <thead>
 <tr>
 <th>Provider</th>
-<th>Type</th>
+<th>Where it embeds</th>
 <th>Cost</th>
-<th>Speed</th>
 <th>Setup</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><strong>sentence-transformers</strong></td>
-<td>Local</td>
+<td>In the app's process</td>
 <td>Free</td>
-<td>Moderate</td>
-<td>~400MB download, auto on first use</td>
+<td>~400MB model, downloaded on first use; the stack ships torch</td>
 </tr>
 <tr>
-<td><strong>OpenAI</strong></td>
-<td>Cloud API</td>
-<td>Per-token</td>
-<td>Fast</td>
-<td>Requires <code>OPENAI_API_KEY</code></td>
+<td><strong>ollama</strong></td>
+<td>The stack's Ollama server</td>
+<td>Free</td>
+<td><code>my-app rag install-model</code> pulls <code>nomic-embed-text</code></td>
+</tr>
+<tr>
+<td><strong>openai</strong></td>
+<td>OpenAI, or any server speaking its API</td>
+<td>Per token</td>
+<td><code>OPENAI_API_KEY</code>, or <code>RAG_EMBEDDING_URL</code></td>
 </tr>
 </tbody>
 </table>
-<h3 id="sentence-transformers-default">sentence-transformers (Default)</h3>
-<p>Runs entirely locally. The model downloads automatically on first use (~400MB). No API key needed.</p>
+<h3 id="sentence-transformers">sentence-transformers</h3>
+<p>Runs in the app. The model downloads on first use (~400MB), no key needed. It needs <code>torch</code> and <code>sentence-transformers</code> installed, about 830MB, and a webserver memory limit of 1536M, which is why a stack that embeds elsewhere leaves them out.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="c1"># Pre-download for offline use</span>
 </span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>my-app<span class="w"> </span>rag<span class="w"> </span>install-model
 </span></code></pre></div>
-<h3 id="openai-embeddings">OpenAI Embeddings</h3>
-<p>Cloud-based, faster for large datasets. Requires an API key.</p>
+<h3 id="ollama">Ollama</h3>
+<p>The model runs in the inference component's Ollama server, and the app asks it over HTTP (<code>/v1/embeddings</code> at <code>OLLAMA_BASE_URL</code>). Nothing leaves the machine and the app needs no embedding library.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="c1"># .env</span>
-</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="nv">RAG_EMBEDDING_PROVIDER</span><span class="o">=</span>openai
-</span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="nv">OPENAI_API_KEY</span><span class="o">=</span>sk-...
+</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="nv">RAG_EMBEDDING_PROVIDER</span><span class="o">=</span>ollama
+</span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>
+</span><span id="__span-16-4"><a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="c1"># Pull the model once (nomic-embed-text unless RAG_EMBEDDING_MODEL names another)</span>
+</span><span id="__span-16-5"><a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a>my-app<span class="w"> </span>rag<span class="w"> </span>install-model
 </span></code></pre></div>
+<h3 id="openai-or-a-server-that-speaks-its-api">OpenAI, or a server that speaks its API</h3>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c1"># .env</span>
+</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="nv">RAG_EMBEDDING_PROVIDER</span><span class="o">=</span>openai
+</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="nv">OPENAI_API_KEY</span><span class="o">=</span>sk-...
+</span></code></pre></div>
+<p><code>RAG_EMBEDDING_URL</code> points the same provider at another server in OpenAI's place: llama.cpp's <code>llama-server</code> started with <code>--embeddings</code>, LM Studio, or any other with a <code>/v1/embeddings</code>.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="nv">RAG_EMBEDDING_PROVIDER</span><span class="o">=</span>openai
+</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="nv">RAG_EMBEDDING_URL</span><span class="o">=</span>http://localhost:8080
+</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a><span class="nv">RAG_EMBEDDING_MODEL</span><span class="o">=</span>nomic-embed-text
+</span></code></pre></div>
+<h3 id="a-stack-without-torch">A stack without torch</h3>
+<p><code>ai[rag, embed_server]</code> makes a stack whose RAG embeds through a server: <code>torch</code>, <code>sentence-transformers</code>, the CPU-only torch index and the raised memory limit are left out, and the default provider is <code>ollama</code> where the stack has Ollama, <code>openai</code> otherwise. A new stack with RAG and the inference component's Ollama gets it without asking. A stack made before keeps its in-process embedder until it adds the option:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>aegis<span class="w"> </span>add-service<span class="w"> </span><span class="s2">&quot;ai[embed_server]&quot;</span>
+</span></code></pre></div>
+<h3 id="changing-the-model">Changing the model</h3>
+<p>A collection's vectors compare only with vectors of the model that made them, so each collection records who embedded it (<code>provider:model</code>). <code>rag list</code>, <code>GET /rag/collections/{name}</code> and the Knowledge page show it.</p>
+<p>After a change of provider or model, a collection embedded by the old one is refused, on search and on adding to it, with what it was embedded with and what to do. Its sources are still listed. Re-index the whole collection (Overseer's <strong>Re-index</strong>, <code>POST /rag/collections/{name}/reindex</code>, or <code>rag index</code> again): it is embedded again from nothing, and the old vectors stay in place until the new ones are in, so a re-index that fails loses nothing.</p>
 <hr />
 <h2 id="configuration">Configuration</h2>
 <p>Environment variables for RAG:</p>
@@ -8205,13 +8294,18 @@
 <tbody>
 <tr>
 <td><code>RAG_EMBEDDING_PROVIDER</code></td>
-<td><code>sentence-transformers</code></td>
-<td><code>sentence-transformers</code> or <code>openai</code></td>
+<td><code>sentence-transformers</code> (<code>ollama</code> or <code>openai</code> in a stack without torch)</td>
+<td><code>sentence-transformers</code>, <code>ollama</code> or <code>openai</code></td>
 </tr>
 <tr>
 <td><code>RAG_EMBEDDING_MODEL</code></td>
-<td><code>BAAI/bge-small-en-v1.5</code></td>
-<td>Embedding model name</td>
+<td>the provider's own</td>
+<td><code>BAAI/bge-small-en-v1.5</code>, <code>nomic-embed-text</code> or <code>text-embedding-3-small</code> when unset</td>
+</tr>
+<tr>
+<td><code>RAG_EMBEDDING_URL</code></td>
+<td>unset</td>
+<td>With <code>openai</code>: another server speaking its embeddings API</td>
 </tr>
 <tr>
 <td><code>RAG_MODEL_CACHE_DIR</code></td>
@@ -8273,6 +8367,10 @@
 <tr>
 <td><code>app/services/rag/embedding.py</code></td>
 <td>Files read, chunked and embedded a batch at a time, on the workers when there are any, handed back through Redis</td>
+</tr>
+<tr>
+<td><code>app/services/rag/embedders.py</code></td>
+<td>Who embeds: in the app, or a server asked over HTTP; what each collection records of it</td>
 </tr>
 <tr>
 <td><code>app/services/rag/separators.py</code></td>

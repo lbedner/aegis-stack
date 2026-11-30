@@ -8481,7 +8481,7 @@
 </span><span id="__span-42-10"><a id="__codelineno-42-10" name="__codelineno-42-10" href="#__codelineno-42-10"></a>╰────────────────────────────────────╯
 </span></code></pre></div>
 <h3 id="rag-install-model">rag install-model</h3>
-<p>Pre-download the embedding model for offline use:</p>
+<p>Fetch the embedding model: downloaded for the in-process embedder, pulled by Ollama for <code>RAG_EMBEDDING_PROVIDER=ollama</code>:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-43-1"><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a><span class="c1"># Download to default location</span>
 </span><span id="__span-43-2"><a id="__codelineno-43-2" name="__codelineno-43-2" href="#__codelineno-43-2"></a>my-app<span class="w"> </span>rag<span class="w"> </span>install-model
 </span><span id="__span-43-3"><a id="__codelineno-43-3" name="__codelineno-43-3" href="#__codelineno-43-3"></a>
@@ -8493,7 +8493,7 @@
 </span></code></pre></div>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
-<p>Not needed for OpenAI embeddings - only for local sentence-transformers models (~400MB download).</p>
+<p>Not needed for OpenAI embeddings. <code>rag list</code> shows which model embedded each collection, and marks one to reindex after a change of model.</p>
 </div>
 <hr />
 <h2 id="see-also">See Also</h2>

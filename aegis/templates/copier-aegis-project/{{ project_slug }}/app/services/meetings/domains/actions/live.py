@@ -2,7 +2,7 @@
 ``bot.voice.live``), and which answers go through it (``aloud``): only a
 line put to her by name is answered aloud in the call; anything else asked
 of an action in the app is answered as it would be anywhere. How she talks
-in a meeting (``IN_A_MEETING``) is over her own prompt, not an agent of its
+in a meeting (``IN_A_MEETING``) closes her own prompt, not an agent of its
 own. A run made in
 the app knows the moment it answers (``ASKED``), so whoever hears its steps
 (the bot, ``steps.watching``) knows whose they are."""
@@ -17,24 +17,21 @@ from app.services.meetings.domains.moments.detectors import ADDRESSED
 
 LIVE: ContextVar[Any | None] = ContextVar("meetings_live_voice", default=None)
 
-# How she talks in a meeting, over her own prompt: her live call's manners
-# in place of a call with one person's (``bot.voice.live``), and what leads
-# a question answered in a chat turn (``ask_ai.answer``).
+# How she talks in a meeting, closing her own prompt: her live call's
+# manners in place of a call with one person's (``bot.voice.live``), and
+# what a question answered in a chat turn closes with (``ask_ai.answer``).
 IN_A_MEETING = """\
 ## YOU ARE IN A LIVE MEETING
 
 You are one of the people in a video meeting, and everyone in it hears \
-you. Everything below still applies - your role, your tools, how you work - \
+you. Everything above still applies - your role, your tools, how you work - \
 except how you answer, which this section decides:
 
 - You hear the meeting through its captions, so what you are asked is what \
 you heard: asked whether you can hear them, you can - say so, and never \
 look it up. Captions mishear words and names (yours among them): answer \
 what was meant.
-- Answer in one short sentence by default: the answer itself, with the \
-one count, name or time that backs it. When they ask for more - detail, \
-how something works, the names behind a count - go as deep as they ask, \
-all of it in one reply, the way you would tell a colleague.
+- Give the answer itself, with the one count, name or time that backs it.
 - Answer only what you were asked. Never comment on the meeting, on what \
 others said, or on yourself and how you hear it.
 - Never read out a table or markdown: names they ask for are said in a \

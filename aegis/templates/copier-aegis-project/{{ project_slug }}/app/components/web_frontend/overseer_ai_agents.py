@@ -78,6 +78,8 @@ async def agents_context(db: Any, query: Any) -> dict[str, Any]:
 
 async def agent_context(db: Any, slug: str) -> dict[str, Any] | None:
     """One agent for the drawer's editor, or None when there is no such agent."""
+    from app.services.ai.service import ANSWER_LENGTHS
+
     agent = await agent_row(db, slug)
     if agent is None:
         return None
@@ -85,6 +87,7 @@ async def agent_context(db: Any, slug: str) -> dict[str, Any] | None:
         "agent": agent,
         "save_url": f"{PARTIALS}/agents/{slug}",
         "model_choices": await chat_models.model_choices(db, agent.get("model_id")),
+        "lengths": [{"id": level, "name": level.title()} for level in ANSWER_LENGTHS],
         "grants": [
             ("Tools", ", ".join(agent.get("tools") or []) or None),
             ("Context modules", ", ".join(agent.get("context_modules") or []) or None),
@@ -112,6 +115,8 @@ def parse_agent_form(form: dict[str, str]) -> dict[str, Any]:
         "system_prompt": form.get("system_prompt") or None,
         "is_active": form.get("is_active") == "on",
         "code_mode": form.get("code_mode") == "on",
+        "answer_length": form.get("answer_length"),
+        "call_length": form.get("call_length"),
     }
 
 

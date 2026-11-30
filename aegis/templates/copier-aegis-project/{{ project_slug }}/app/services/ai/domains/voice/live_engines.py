@@ -33,12 +33,12 @@ CALL_VENDORS = frozenset({"openai", "google"})
 # The speaking provider whose voices each realtime vendor speaks.
 VOICED_BY = {org: provider for provider, org in TTS_ORGS.items()}
 
-# How a call talks: the section that leads the voice agent's prompt on a
-# call. Everything else in that prompt still applies.
+# How a call talks: the section that closes the voice agent's prompt on a
+# call, ahead of its length. Everything else in that prompt still applies.
 LIVE_CALL_INSTRUCTIONS = """\
 ## THIS IS A LIVE VOICE CALL
 
-You are talking with them out loud, in real time. Everything below still \
+You are talking with them out loud, in real time. Everything above still \
 applies - your role, your tools, how you work - except how you answer, \
 which this section decides:
 
@@ -48,12 +48,8 @@ typed answer would get a card, call it here too, in the same script as the \
 lookup it draws, before you speak, so it is up as you start to explain; \
 then say what it means, naming its parts as the card titles them, never \
 what the card looks like. Never say you cannot show a chart.
-- Lead with the answer, then give as much as the question needs. A quick \
-question gets a sentence or two. A question about how or why something \
-works gets a real explanation, the way you would explain it to a colleague: \
-walk it through end to end in one reply, with the reasons, not one step a \
-turn waiting to be asked for the next. Never offer to tell them more or ask \
-whether they want the details: if more would help, look it up and say it.
+- Never read out a figure the card already shows: say what it means. If \
+more would help, look it up and say it.
 - Never read out a list, a table or markdown. Round figures the way a \
 person would say them, and say dates the way a person would.
 - When they ask about anything your tools can answer - their numbers, a \
@@ -109,6 +105,7 @@ FORMER_DEFAULTS = frozenset(
         "a146cd9f48ccb02cc3511d8fdb24b256d9a5af71832746796d6661b2edbc9a8c",
         "6e99d34920873a2119da1b68e28435ab47bea1770ae7319b897b41bdd8b01014",
         "45e3e3b1a3acf56d37402e7e00da320c2ec059dbc91b9b273536a124b12332d8",
+        "5b5ef241007d11a1e30b6f5812d3ceac0e93f0f8abf44a997f5fc65eb49acb5d",
     }
 )
 

@@ -543,6 +543,20 @@ def test_an_agent_update_sets_code_mode(operator: TestClient) -> None:
 
     assert response.status_code == 200, response.text
     update.assert_awaited_once_with("assistant", {"code_mode": True})
+
+
+def test_an_agent_update_sets_its_answer_lengths(operator: TestClient) -> None:
+    lengths = {"answer_length": "brief", "call_length": "detailed"}
+    with (
+        patch(
+            "app.services.ai.service.update_agent", AsyncMock(return_value=object())
+        ) as update,
+        patch("app.services.ai.service.serialize_agent", return_value={}),
+    ):
+        response = operator.patch("/api/v1/ai/agents/assistant", json=lengths)
+
+    assert response.status_code == 200, response.text
+    update.assert_awaited_once_with("assistant", lengths)
 {% endif %}
 
 

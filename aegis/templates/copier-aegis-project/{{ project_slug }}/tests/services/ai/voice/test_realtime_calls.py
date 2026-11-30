@@ -344,7 +344,7 @@ class TestACallKnowsWhoSheIs:
 
         told = (
             realtime["model_settings"].get("openai_live_instructions")
-            or realtime["system_prompt"]
+            or realtime["manners"]
         )
         assert told.startswith("Keep it short.")
         assert 'Say "Traefik" as "traffic".' in told
@@ -364,7 +364,7 @@ class TestACallKnowsWhoSheIs:
 
         told = (
             realtime["model_settings"].get("openai_live_instructions")
-            or realtime["system_prompt"]
+            or realtime["manners"]
         )
         assert "Warm, dry." in told
         settings = realtime["model_settings"]
@@ -404,6 +404,36 @@ class TestACallKnowsWhoSheIs:
         assert "how is the browser built?" in realtime["instructions"]
 
     @pytest.mark.asyncio
+    async def test_gpt_lives_backend_is_told_it_is_on_a_call(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Its backend writes what the voice says. Told nothing, it answered
+        as typed and the voice read that out (2026-11-30): it takes the
+        call's section, not the voice's own manners, at the call length,
+        which the voice is told too."""
+        from app.services.ai.domains.chat.prompts import answer_length
+
+        _, realtime = await _built(
+            monkeypatch, model="openai:gpt-live-1", instructions="Keep it short."
+        )
+
+        assert realtime["manners"] == "Keep it short."
+        assert realtime["answer_length"] == "brief"
+        told = realtime["model_settings"]["openai_live_instructions"]
+        assert told.endswith(answer_length("brief"))
+
+    @pytest.mark.asyncio
+    async def test_a_call_without_instructions_is_still_heard(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An engine whose instructions were cleared still answers at the
+        call length: being on a call, not its manners, sets it."""
+        _, realtime = await _built(monkeypatch, model="openai:gpt-live-1")
+
+        assert realtime["manners"] is None
+        assert realtime["answer_length"] == "brief"
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "model", ["openai:gpt-realtime-2.1", "google:gemini-3.8-live"]
     )
@@ -419,7 +449,7 @@ class TestACallKnowsWhoSheIs:
             monkeypatch, model=model, instructions="Keep it short."
         )
 
-        assert GPT_LIVE_MANNERS not in realtime["system_prompt"]
+        assert GPT_LIVE_MANNERS not in realtime["manners"]
 
     @pytest.mark.asyncio
     async def test_gpt_live_holds_its_filler_until_a_wait_is_long(
@@ -528,7 +558,9 @@ async def _built(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """What ``realtime_for`` built her with (``_build_turn``'s keywords) and
     what it asked her realtime agent for, with the prompt she was built on
-    (``system_prompt``) and the agent it named (``slug``); the agent row
+    (``system_prompt``), the manners closing it (``manners``), the length
+    it answers at (``answer_length``) and the agent it named (``slug``); the
+    agent row
     the default, or the one the conversation is ``held`` with, on Gemini
     Live unless ``model`` says."""
     from dataclasses import replace
@@ -545,7 +577,7 @@ async def _built(
     if held:
         conversation.metadata[chat.AGENT_KEY] = held
     built: dict[str, Any] = {}
-    prompts: list[str] = []
+    configs: list[Any] = []
 
     history = asked.pop("history", "")
     steps = asked.pop("steps", None)
@@ -559,7 +591,7 @@ async def _built(
     async def build_turn(conversation: Any, agent_config: Any, **kwargs: Any) -> Any:
         built.update(kwargs, slug=agent_config.slug)
         built["held"] = conversation.metadata.get(chat.AGENT_KEY)
-        prompts.append(agent_config.system_prompt)
+        configs.append(agent_config)
         agent = SimpleNamespace(
             system_prompt_parts=_no_parts,
             realtime=lambda model, **kw: {**kw, "model": model},
@@ -586,7 +618,14 @@ async def _built(
         user_id=USER,
         **{"model": "google:gemini-3.8-live", "voice": _voice(), **asked},
     )
-    return built, realtime | {"system_prompt": prompts[0], "slug": slug}
+    config = configs[0]
+    told = {
+        "system_prompt": config.system_prompt,
+        "manners": config.manners,
+        "answer_length": config.answer_length,
+        "slug": slug,
+    }
+    return built, realtime | told
 
 
 class TestACallRemembers:

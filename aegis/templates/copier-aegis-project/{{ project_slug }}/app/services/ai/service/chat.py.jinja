@@ -141,7 +141,7 @@ class ChatMixin(TurnMixin):
 {% endif %}
     ) -> TurnSetup:
         """Everything a turn needs before the model runs: the agent row
-        (``held_agent``, ``instructions`` leading its prompt), the
+        (``held_agent``, ``instructions`` closing its prompt), the
         conversation with the user message added, and the runnable
         ``_build_turn`` makes for it."""
         current = self.config

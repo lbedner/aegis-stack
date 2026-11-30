@@ -24,6 +24,7 @@ from app.core.log import logger
 from app.services.ai.domains.chat.cards import card_stage
 from app.services.ai.domains.chat.chat_kit import ChatMessage, to_model_history
 from app.services.ai.domains.chat.chat_kit.models import ChatRole
+from app.services.ai.domains.chat.prompts import answer_length
 from app.services.ai.domains.chat.readings import reading_stage
 from app.services.ai.domains.chat.user_memory import memory_user
 from app.services.ai.domains.spend import calls
@@ -209,8 +210,8 @@ async def realtime_for(
     call's ``subject`` by the function a typed turn builds her with
     (``_build_turn``), and the slug of the agent she is (``held_agent``:
     ``agent_slug``, else the one the conversation is held with), for
-    ``drive`` to bind. The engine's ``instructions`` (how
-    to talk on a call) lead its prompt, and ``max_output_tokens`` caps one
+    ``drive`` to bind, answering at its call length. The engine's
+    ``instructions`` (how to talk on a call) close its prompt, and ``max_output_tokens`` caps one
     reply. Without ``hang_up`` she has no ``end_call``: a call that answers
     one question after another ends when its caller ends it. The voice's
     delivery (``voice``: settings sounding as the active voice) and the
@@ -219,18 +220,23 @@ async def realtime_for(
     itself."""
     from app.services.ai.service.chat import held_agent
 
-    live_manners = live_engines.GPT_LIVE_MANNERS if is_gpt_live(model) else None
+    live = is_gpt_live(model)
+    live_manners = live_engines.GPT_LIVE_MANNERS if live else None
     style = None if chained else voice.TTS_INSTRUCTIONS
     manners = (instructions, style, pronunciation_instructions(), live_manners)
-    instructions = "\n\n".join(filter(None, manners))
+    spoken = "\n\n".join(filter(None, manners))
     # A call answers as its agent without taking the thread: typed turns
     # after it would answer as the voice model.
     config = await held_agent(conversation, agent_slug, hand_over=False)
     slug = config.slug
-    # GPT-Live's voice takes the call manners as its own (``_model_settings``).
-    if not is_gpt_live(model):
-        config = config.led_by(instructions)
-    seeded = _seed_size(conversation) if is_gpt_live(model) else 0
+    # GPT-Live's voice takes the call manners as its own (``_model_settings``),
+    # at the call length; its backend, which writes what the voice says,
+    # takes the call's section. Told nothing, it answered as typed, and the
+    # voice read that out (2026-11-30).
+    config = config.heard().led_by(instructions if live else spoken)
+    if live:
+        spoken = f"{spoken}\n\n{answer_length(config.answer_length)}"
+    seeded = _seed_size(conversation) if live else 0
     setup = await ai._build_turn(
         conversation,
         config,
@@ -242,19 +248,19 @@ async def realtime_for(
     )
     agent, history = setup.agent, setup.conversation_context
     past = None
-    if is_gpt_live(model):
+    if live:
         # Its voice hears the thread as every other engine does: told only
         # the manners, it made answers up (2026-11-16). The summary rides in
         # its instructions; the latest turns as past turns (``_seeded``).
         past = _seeded(setup, seeded)
-        instructions = _and_history(instructions, setup.history_summary)
+        spoken = _and_history(spoken, setup.history_summary)
     realtime = agent.realtime(
         await cascade.for_call(ai, model, user_id=user_id)
         if chained
         else gpt_live.for_call(model),
         instructions=await call_instructions(agent, history),
         model_settings=_model_settings(
-            model, voice, max_output_tokens, instructions, chained=chained
+            model, voice, max_output_tokens, spoken, chained=chained
         ),
         toolsets=[CALL_TOOLS] if hang_up else [],
         # GPT-Live's voice: its thread as past turns (``_seeded``). Every

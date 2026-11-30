@@ -8,6 +8,32 @@ from app.services.ai.models import AIProvider
 from app.services.ai.models.provider_names import LOCAL_PROVIDERS, provider_label
 
 
+# How long an answer runs, by level: an agent's for typed turns
+# (``Agent.answer_length``) and for spoken ones (``Agent.call_length``). It
+# closes the prompt (``PromptMixin._system_prompt_for``), so a cached head
+# stays the same whichever level is set.
+ANSWER_LENGTHS = {
+    "brief": "A sentence or two, the answer first: no lead-in and no "
+    "restating the question. When a card shows the detail, say what it means "
+    "and stop.",
+    "normal": "The answer first, then as much as the question needs: a quick "
+    "question gets a sentence or two, a how or why question a short "
+    "explanation with its reasons. No lead-in.",
+    "detailed": "The answer first, then all of it: walk it through end to end "
+    "with the reasons and the figures behind it, in one reply, not a step a "
+    "turn.",
+}
+
+
+def answer_length(level: str) -> str:
+    """The section that sets how long an answer runs (``ANSWER_LENGTHS``),
+    over anything said about length above it."""
+    return (
+        f"## ANSWER LENGTH\n\n{ANSWER_LENGTHS[level]} Never close by offering to say more. This "
+        "decides how long you answer, over anything above."
+    )
+
+
 def build_system_prompt(
     current_model: str | None = None,
     current_provider: str | None = None,

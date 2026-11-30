@@ -155,6 +155,8 @@ async def show_agent(slug: str = typer.Argument(...)) -> None:
         f"[dim]{t('agents.col_active')}[/dim] {_active_text(agent.is_active)}",
         f"[dim]temperature[/dim] {agent.temperature}  "
         f"[dim]max_tokens[/dim] {agent.max_tokens}",
+        f"[dim]answer_length[/dim] {agent.answer_length}  "
+        f"[dim]call_length[/dim] {agent.call_length}",
         f"[dim]{t('agents.show_tools')}[/dim] {tools}",
         f"[dim]{t('agents.show_modules')}[/dim] {modules}",
         f"[dim]{t('agents.show_kbs')}[/dim] {kbs}",

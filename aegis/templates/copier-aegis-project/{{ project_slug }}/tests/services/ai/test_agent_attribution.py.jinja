@@ -606,17 +606,22 @@ class TestAgentSlugSelection:
         assert "call" not in (await service.chat("typed")).metadata
 
 
-    async def test_a_callers_manners_lead_the_agents_prompt_not_the_message(
+    async def test_a_callers_manners_close_the_agents_prompt_not_the_message(
         self, harness: tuple[AIService, MagicMock, dict[str, Any], pytest.MonkeyPatch]
     ) -> None:
-        """Manners for the turn (a meeting's) lead the agent's own prompt,
-        as a live call's do; what was asked is kept as asked."""
+        """Manners for the turn (a meeting's) close the agent's own prompt,
+        ahead of its length, as a live call's do: the head a typed turn
+        cached is reused. What was asked is kept as asked."""
+        from app.services.ai.domains.chat.prompts import answer_length
+
         service, _recorder, captured, monkeypatch = harness
         _stub_resolve(monkeypatch, _custom_config())
 
         await service.chat("hello", instructions="You are in a meeting.")
 
-        assert "You are in a meeting.\n\nYou are Support." in captured["system_prompt"]
+        prompt = captured["system_prompt"]
+        assert prompt.startswith("You are Support.")
+        assert prompt.endswith(f"You are in a meeting.\n\n{answer_length('normal')}")
         assert "You are in a meeting." not in captured["message"]
 
 
@@ -897,6 +902,33 @@ class TestUserMemoryInjection:
         prompt = captured["system_prompt"]
         assert "<user_memory>" in prompt
         assert "allergic to peanuts" in prompt
+
+
+class TestTheAnswerLength:
+    async def test_it_closes_the_prompt_at_the_typed_length(
+        self, harness: tuple[AIService, MagicMock, dict[str, Any], pytest.MonkeyPatch]
+    ) -> None:
+        """Last, so a cached head is the same at any length
+        (``PromptMixin._system_prompt_for``)."""
+        from app.services.ai.domains.chat.prompts import answer_length
+
+        service, _, captured, monkeypatch = harness
+        config = replace(default_agent_config(), answer_length="detailed")
+        _stub_resolve(monkeypatch, config)
+
+        await service.chat("hello", user_id="u9")
+
+        assert captured["system_prompt"].endswith(answer_length("detailed"))
+
+    def test_what_is_heard_answers_at_the_call_length(self) -> None:
+        """``heard``, not manners, sets it: a typed turn with manners (a
+        meeting's chat answer) keeps the typed length."""
+        config = replace(
+            default_agent_config(), answer_length="detailed", call_length="brief"
+        )
+
+        assert config.heard().answer_length == "brief"
+        assert config.led_by("In a meeting.").answer_length == "detailed"
 
 
 def test_call_args_preview_summarizes_scripts() -> None:

@@ -4,7 +4,8 @@
    shows), so the ids the scripts and the composer target stay unique.
    Needs: assistant, chat_path, messages,
    conversation_id, picker (the catalog is there to pick from), voice (how
-   a spoken turn is heard, or none), approvals (the change queue's
+   a call or a spoken turn is heard, or none), speaks (the microphone for
+   a spoken turn: ``chat_surface.speaks``), approvals (the change queue's
    review list's URL, or none) and resolved_event (what a decision on a
    card sends), voices (the voice chip: voice with a
    database, for an operator), calls (live calls: ``offers_calls``),
@@ -85,7 +86,7 @@
       <input type="file" id="chat-attach" accept="{{ composer.types|join(',') }}" multiple class="sr-only" aria-label="Attach {{ composer.kinds }}">
       {{ icon("paperclip", "w-4 h-4") }}
     </label>
-    {% if voice %}
+    {% if speaks %}
     {# The microphone: records while pressed on, then sends what it heard as
        the message (static/js/voice.js). data-state is what the assistant is
        doing; voice_states draws it. #}

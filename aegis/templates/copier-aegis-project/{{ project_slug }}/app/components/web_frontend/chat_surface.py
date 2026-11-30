@@ -441,9 +441,14 @@ async def surface_context(chat: ChatSurface) -> dict[str, Any]:
 
 def _call_context(chat: ChatSurface) -> dict[str, Any]:
     """What a call needs on any page it is held on (``partials/chat/_call.html``)."""
+    spoken = speaks(chat)
     return {
         "chat_path": chat.path,
-        "voice": _voice(chat) if speaks(chat) else None,
+        # How a call or a spoken turn is heard: a call needs it without
+        # speech (its quiet, its mic's refusals); ``speaks`` alone draws the
+        # microphone for a spoken turn.
+        "voice": _voice(chat) if spoken or offers_calls(chat) else None,
+        "speaks": spoken,
         "calls": offers_calls(chat),
         # A call's engine and running cost are the operator's figures.
         "operator": chat.operator_controls,

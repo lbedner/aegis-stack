@@ -19,7 +19,10 @@ from app.components.backend.api.ai.service import ai_service
 from app.components.web_frontend import chat_surface
 from app.components.web_frontend.chat_surface import ChatSurface
 from app.components.web_frontend.rendering import templates
-from app.components.web_frontend.routes.partials.chat_surface import chat_router
+from app.components.web_frontend.routes.partials.chat_surface import (
+    chat_router,
+    live_sockets,
+)
 from app.services.ai.models import (
     AIProvider,
     Conversation,
@@ -314,6 +317,22 @@ def test_a_mount_may_count_the_quiet_on_a_call_its_own_way(
     assert json.loads(one(drawer, "#chat-mic").get("data-voice"))["idle"] == 20
 
 
+@pytest.mark.skipif(not chat_surface.HAS_VOICE, reason="no voice, no calls")
+def test_a_mount_that_takes_calls_but_does_not_speak_still_runs_its_calls(
+    turns: list[dict[str, Any]],
+) -> None:
+    """Calls are their own switch from speech: the phone still carries how
+    the call counts its quiet, and the page can say the microphone is
+    blocked, with no microphone of its own for a spoken turn."""
+    quiet = replace(MOUNT, calls=True, speech=False, idle_seconds=20)
+    app = FastAPI()
+    app.include_router(chat_router(quiet, allow))
+    drawer = TestClient(app, headers={"x-user": "7"}).get("/chat/drawer").text
+    assert json.loads(one(drawer, "#chat-live").get("data-voice"))["idle"] == 20
+    one(drawer, '#chat-mic-states [data-state="denied"]')
+    none(drawer, "#chat-mic")
+
+
 def test_a_bound_mount_gives_its_operators_the_controls_and_no_one_else(
     turns: list[dict[str, Any]],
 ) -> None:
@@ -390,3 +409,21 @@ def test_a_pages_markup_takes_its_targets_from_the_declaration() -> None:
     assert section.get("data-page-target") is not None
     with pytest.raises(KeyError):
         templates.env.from_string(source).render(page=LANDING, part="pricing")
+
+
+def test_a_mount_takes_its_calls_on_its_own_socket() -> None:
+    """Under the mount's path, outside its page guard (a socket has no
+    request for one to read): the call's own guard runs instead."""
+    sockets = live_sockets(MOUNT, allow)
+    if not (chat_surface.HAS_VOICE and chat_surface.PERSISTED):
+        assert sockets is None
+        return
+    assert sockets is not None
+    assert [route.path for route in sockets.routes] == ["/chat/live/ws"]
+
+
+def test_an_install_without_voice_has_no_socket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(chat_surface, "HAS_VOICE", False)
+    assert live_sockets(MOUNT, allow) is None

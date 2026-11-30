@@ -59,6 +59,17 @@ def test_with_its_keys_the_page_carries_the_human_check(
     assert 'data-sitekey="site-key"' in client.get("/login").text
 
 
+def test_the_human_check_shows_only_when_it_needs_a_click(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Most visitors pass without a word; the widget appears only when
+    Cloudflare wants an interaction."""
+    monkeypatch.setattr(settings, "GUEST_ON_SIGN_IN_PAGE", True)
+    monkeypatch.setattr(settings, "TURNSTILE_SITE_KEY", "site-key")
+    monkeypatch.setattr(settings, "TURNSTILE_SECRET_KEY", "secret")
+    assert 'data-appearance="interaction-only"' in client.get("/login").text
+
+
 @pytest.mark.parametrize(
     ("status_code", "reason"),
     [(429, "guest_limited"), (403, "guest_human"), (403, "guest_closed")],

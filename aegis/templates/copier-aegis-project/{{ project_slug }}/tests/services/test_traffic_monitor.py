@@ -116,3 +116,21 @@ def test_the_suite_never_counts_into_a_real_redis() -> None:
     from app.components.backend.middleware import traffic
 
     assert traffic.traffic_monitor.backend == "memory"
+
+
+async def test_each_source_names_its_network(monkeypatch):
+    from app.components.backend.security import network_owner
+
+    owners = {"34.31.203.120": network_owner.NetworkOwner(396982, "Google LLC", True)}
+    monkeypatch.setattr(network_owner, "lookup", owners.get)
+    m = _monitor()
+    await m.record("34.31.203.120")
+    await m.record("10.0.0.1")
+
+    snap = await m.snapshot(
+        window_hours=1, limit=10, dominance_share=0.5, dominance_floor=100
+    )
+    assert {s["ip"]: s["network"] for s in snap["sources"]} == {
+        "34.31.203.120": "Google LLC (hosting)",
+        "10.0.0.1": "",
+    }

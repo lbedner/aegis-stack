@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Self
 from pydantic import BaseModel, Field
 
 from app.core.secrets import Secret, probe
+from app.services.rag import embedders
+from app.services.rag.embedders import Embedder
 
 if TYPE_CHECKING:
     from app.core.config import Settings
@@ -50,21 +52,26 @@ class RAGServiceConfig(BaseModel):
         description="Directory for ChromaDB persistence",
     )
     embedding_provider: str = Field(
-        default="sentence-transformers",
-        description="Embedding provider: 'sentence-transformers' or 'openai'",
+        default=embedders.IN_PROCESS,
+        description="Embedding provider: 'sentence-transformers', 'ollama' or 'openai'",
     )
-    embedding_model: str = Field(
-        default="BAAI/bge-small-en-v1.5",
-        description="Embedding model name for the selected provider",
+    embedding_model: str | None = Field(
+        default=None,
+        description="Embedding model (None = the provider's default)",
+    )
+    embedding_url: str | None = Field(
+        default=None,
+        description="The server that embeds: Ollama's, or one speaking "
+        "OpenAI's API in OpenAI's place (None = OpenAI itself)",
+    )
+    embedding_key: str | None = Field(
+        default=None,
+        repr=False,  # a credential: never in a log line or a traceback
+        description="The embedder's key: OpenAI's, or a model server's",
     )
     model_cache_dir: str | None = Field(
         default=None,
         description="Directory for model cache (None = system default)",
-    )
-    openai_api_key: str | None = Field(
-        default=None,
-        repr=False,  # a credential: never in a log line or a traceback
-        description="OpenAI API key for embeddings (if using OpenAI provider)",
     )
     chunk_size: int = Field(
         default=2000, description="Maximum chunk size in characters"
@@ -83,16 +90,33 @@ class RAGServiceConfig(BaseModel):
     @classmethod
     def from_settings(cls, settings: "Settings") -> Self:
         """Create configuration from main application settings."""
+        ollama = settings.RAG_EMBEDDING_PROVIDER == embedders.OLLAMA
         return cls(
             enabled=settings.RAG_ENABLED,
             persist_directory=settings.RAG_PERSIST_DIRECTORY,
             embedding_provider=settings.RAG_EMBEDDING_PROVIDER,
             embedding_model=settings.RAG_EMBEDDING_MODEL,
+            embedding_url=settings.ollama_base_url_effective
+            if ollama
+            else settings.RAG_EMBEDDING_URL,
+            # Each key goes only to its own: never OpenAI's to another
+            # server asked in its place.
+            # ponytail: no key for a RAG_EMBEDDING_URL server; add a
+            # setting for one when a server asks.
+            embedding_key=settings.OLLAMA_API_KEY
+            if ollama
+            else (None if settings.RAG_EMBEDDING_URL else settings.OPENAI_API_KEY),
             model_cache_dir=settings.RAG_MODEL_CACHE_DIR,
-            openai_api_key=settings.OPENAI_API_KEY,
             chunk_size=settings.RAG_CHUNK_SIZE,
             chunk_overlap=settings.RAG_CHUNK_OVERLAP,
             default_top_k=settings.RAG_DEFAULT_TOP_K,
+        )
+
+    @property
+    def embedder(self) -> Embedder:
+        """Who embeds, by these settings (``embedders.Embedder``)."""
+        return Embedder.of(
+            self.embedding_provider, self.embedding_model, self.embedding_url
         )
 
     def validate_configuration(self) -> list[str]:

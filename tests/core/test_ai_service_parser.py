@@ -479,6 +479,17 @@ class TestAIServiceParserEvals:
         assert result.backend == "sqlite"
 
 
+class TestAIServiceParserEmbedServer:
+    """``ai[rag, embed_server]``: RAG embeds out of the app's process."""
+
+    def test_it_is_off_unless_named(self) -> None:
+        assert parse_ai_service_config("ai[sqlite, rag]").embed_server is False
+
+    def test_the_flag_turns_it_on(self) -> None:
+        result = parse_ai_service_config("ai[sqlite, rag, embed_server]")
+        assert result.embed_server is True and result.rag_enabled is True
+
+
 class TestAIServiceConfigVoiceAttribute:
     """Test the AIServiceConfig dataclass voice_enabled attribute."""
 

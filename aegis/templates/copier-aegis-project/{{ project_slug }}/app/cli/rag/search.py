@@ -5,7 +5,6 @@ from typing import Annotated
 
 import typer
 from app.cli import theme
-from app.core.config import settings
 from app.core.log import suppress_logs
 from app.i18n import lazy_t, t
 from app.services.rag.config import get_rag_config
@@ -19,7 +18,7 @@ from rich.progress import (
     TextColumn,
 )
 from rich.table import Table
-from app.cli.rag.shared import _ensure_model_ready, app, console, get_rag_service
+from app.cli.rag.shared import ensure_ready, app, console, get_rag_service
 
 
 @app.command("search", help=lazy_t("rag.help_search"))
@@ -42,8 +41,7 @@ async def search_documents(
     ] = False,
 ) -> None:
     # Ensure embedding model is available (download if needed)
-    if settings.RAG_EMBEDDING_PROVIDER == "sentence-transformers":
-        _ensure_model_ready()
+    await ensure_ready()
 
     rag_service = get_rag_service()
 

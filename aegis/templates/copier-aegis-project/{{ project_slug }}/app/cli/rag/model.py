@@ -19,7 +19,8 @@ from rich.progress import (
     TextColumn,
 )
 from rich.table import Table
-from app.cli.rag.shared import _is_model_cached, app, console, get_rag_service
+from app.cli.rag.shared import _is_model_cached, app, console, embedder, get_rag_service
+from app.services.rag import embedders
 
 
 @app.command("status", help=lazy_t("rag.help_status"))
@@ -30,9 +31,15 @@ async def show_status() -> None:
         status = rag_service.get_service_status()
         collections = await rag_service.list_collections()
 
-        # Check if embedding model is installed
-        model_cached = _is_model_cached()
-        if model_cached:
+        # The local model: here or not. A server's: whether it answers.
+        if not embedder().in_process:
+            problem = await rag_service.vectorstore.problem()
+            model_status = (
+                f"[{theme.WARNING}]{problem}[/]"
+                if problem
+                else f"[{theme.ACCENT}]{t('rag.embedder_ready')}[/]"
+            )
+        elif _is_model_cached():
             model_status = f"[{theme.ACCENT}]{t('rag.model_installed')}[/]"
         else:
             model_status = f"[{theme.WARNING}]{t('rag.model_not_installed')}[/] [dim]({t('rag.run_install_model')})[/dim]"
@@ -42,7 +49,7 @@ async def show_status() -> None:
         status_lines = [
             f"[dim]{t('rag.enabled_label')}[/dim] {yes_no}",
             f"[dim]{t('rag.persist_dir_label')}[/dim] {status.get('persist_directory')}",
-            f"[dim]{t('rag.embedding_model_label')}[/dim] {status.get('embedding_model')}",
+            f"[dim]{t('rag.embedding_model_label')}[/dim] {status.get('embedding_model')} [dim]({status.get('embedding_provider')})[/dim]",
             f"[dim]{t('rag.model_status_label')}[/dim] {model_status}",
             f"[dim]{t('rag.chunk_size_label')}[/dim] {status.get('chunk_size')}",
             f"[dim]{t('rag.chunk_overlap_label')}[/dim] {status.get('chunk_overlap')}",
@@ -89,16 +96,34 @@ def install_model(
         ),
     ] = None,
 ) -> None:
-    # OpenAI embeddings don't require local model download
-    if settings.RAG_EMBEDDING_PROVIDER == "openai":
-        console.print(f"\n[dim]{t('rag.openai_no_download')}[/dim]")
-        console.print(f"[dim]{t('rag.openai_key_hint')}[/dim]\n")
+    chosen = embedder()
+    if model:
+        chosen = chosen.model_copy(update={"model": model})
+    # Ollama pulls its own; OpenAI has nothing to download.
+    if chosen.provider == embedders.OLLAMA:
+        console.print(f"\n[{theme.ACCENT}]{t('rag.downloading_named_model', model=chosen.model)}[/]")
+        try:
+            embedders.pull(chosen, get_rag_service().config.embedding_key)
+        except embedders.EmbedderError as e:
+            console.print(f"[{theme.ERROR}]{t('shared.error')}[/] {e}")
+            raise typer.Exit(code=1)
+        console.print(f"[{theme.ACCENT}]{t('rag.model_downloaded')}[/]\n")
         return
+    if not chosen.in_process:
+        console.print(f"\n[dim]{t('rag.openai_no_download')}[/dim]")
+        if chosen.is_openai:
+            console.print(f"[dim]{t('rag.openai_key_hint')}[/dim]")
+        console.print()
+        return
+    try:
+        embedders.check(chosen, None)
+    except embedders.EmbedderError as e:
+        console.print(f"[{theme.ERROR}]{t('shared.error')}[/] {e}")
+        raise typer.Exit(code=1)
 
     from sentence_transformers import SentenceTransformer
 
-    # Determine model name
-    model_name = model or settings.RAG_EMBEDDING_MODEL
+    model_name = chosen.model
 
     # Determine cache directory (None = use system HuggingFace cache)
     target_dir = cache_dir or settings.RAG_MODEL_CACHE_DIR

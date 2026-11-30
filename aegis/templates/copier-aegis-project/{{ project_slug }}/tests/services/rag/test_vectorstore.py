@@ -1,9 +1,7 @@
-"""The vector store tells a missing collection from a broken one.
-
-chromadb 1.x saves a collection's embedding function in its config and
-refuses to open it with another one (``ValueError``: "Embedding function
-conflict"). Only ``NotFoundError`` means the collection is not there; a
-conflict is a misconfiguration that has to surface, not an empty result.
+"""The vector store takes vectors and never embeds, tells a missing
+collection from a broken one (only ``NotFoundError`` means it is not
+there), and refuses one another model embedded: its neighbours would be
+wrong, so that surfaces, not an empty result.
 """
 
 import asyncio
@@ -14,8 +12,15 @@ from typing import Any
 from chromadb.errors import NotFoundError
 import pytest
 
+from app.services.rag import embedders, replacing
+from app.services.rag.embedders import EMBEDDER, Embedder
 from app.services.rag.models import Document, Embedded, IndexedFile
-from app.services.rag.vectorstore import VectorStoreManager
+from app.services.rag.vectorstore import (
+    EmbedderChangedError,
+    VectorStoreManager,
+)
+
+OLLAMA = Embedder.of(embedders.OLLAMA, None, "http://ollama:11434")
 
 
 class _Client:
@@ -32,8 +37,10 @@ async def _no_embedding() -> Any:
     return lambda texts: [[float(len(t)), 1.0] for t in texts]
 
 
-def _manager(tmp_path: Path, client: Any) -> VectorStoreManager:
-    manager = VectorStoreManager(persist_directory=str(tmp_path))
+def _manager(
+    tmp_path: Path, client: Any, embedder: Embedder | None = None
+) -> VectorStoreManager:
+    manager = VectorStoreManager(persist_directory=str(tmp_path), embedder=embedder)
     manager._client = client
     manager._embedding = _no_embedding  # type: ignore[method-assign]
     return manager
@@ -49,12 +56,11 @@ async def test_a_missing_collection_is_an_empty_result(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_embedding_conflict_surfaces(tmp_path: Path) -> None:
-    conflict = ValueError("Embedding function conflict: new: openai vs persisted: st")
-    manager = _manager(tmp_path, _Client(conflict))
-    with pytest.raises(ValueError, match="Embedding function conflict"):
+async def test_a_broken_collection_surfaces(tmp_path: Path) -> None:
+    manager = _manager(tmp_path, _Client(ValueError("the index is corrupt")))
+    with pytest.raises(ValueError, match="corrupt"):
         await manager.search("q", "docs")
-    with pytest.raises(ValueError, match="Embedding function conflict"):
+    with pytest.raises(ValueError, match="corrupt"):
         await manager.get_collection_info("docs")
 
 
@@ -62,10 +68,16 @@ class _Collection:
     """A collection that keeps what it was given."""
 
     metadata: dict[str, Any] = {}
+    configuration_json: dict[str, Any] = {}
 
     def __init__(self, metadatas: list[dict[str, Any]] | None = None) -> None:
         self.upserted: list[dict[str, Any]] = []
         self.metadatas = metadatas or []
+        self.queried: list[dict[str, Any]] = []
+
+    def query(self, **asked: Any) -> dict[str, Any]:
+        self.queried.append(asked)
+        return {"documents": [["alpha"]], "metadatas": [[{}]], "distances": [[0.2]]}
 
     def upsert(self, **batch: Any) -> None:
         self.upserted.append(batch)
@@ -84,7 +96,9 @@ class _Holding:
     def get_or_create_collection(self, **_: Any) -> _Collection:
         return self.collection
 
-    def get_collection(self, **_: Any) -> _Collection:
+    def get_collection(self, name: str = "", **_: Any) -> _Collection:
+        if name.endswith(replacing.ASIDE):  # none was left set aside
+            raise NotFoundError(name)
         return self.collection
 
 
@@ -156,6 +170,7 @@ class _Opened:
         self.held = held
         self.opened: list[tuple[str, bool]] = []
         self.created: list[str] = []
+        self.made: dict[str, dict[str, Any]] = {}
 
     def get_collection(self, name: str, **given: Any) -> _Collection:
         self.opened.append((name, "embedding_function" in given))
@@ -163,8 +178,9 @@ class _Opened:
             raise NotFoundError(f"Collection {name} does not exist.")
         return _Collection([{"source": "a.md"}])
 
-    def create_collection(self, name: str, **_: Any) -> _Collection:
+    def create_collection(self, name: str, **given: Any) -> _Collection:
         self.created.append(name)
+        self.made[name] = given
         return _Collection()
 
 
@@ -172,7 +188,8 @@ class _Opened:
 async def test_only_what_embeds_loads_the_model(tmp_path: Path) -> None:
     """Counting, listing, removing and storing vectors embedded already
     open a collection without the model, so a page that only reads never
-    waits for it; making a collection records its model, so that loads it."""
+    waits for it; a new collection records who embeds by name alone, and
+    is handed no embedding function: the store never embeds."""
     client = _Opened({"docs"})
     manager = _manager(tmp_path, client)
     loaded: list[bool] = []
@@ -193,7 +210,9 @@ async def test_only_what_embeds_loads_the_model(tmp_path: Path) -> None:
     assert loaded == [] and not any(with_model for _, with_model in client.opened)
 
     await manager.store(vectors, "new")
-    assert client.created == ["new"] and loaded == [True]
+    assert client.created == ["new"] and loaded == []
+    assert client.made["new"]["embedding_function"] is None
+    assert client.made["new"]["metadata"][EMBEDDER] == manager.embedder.name
 
 
 @pytest.mark.asyncio
@@ -251,3 +270,109 @@ async def test_a_file_read_again_loses_only_the_chunks_it_no_longer_makes(
     )
 
     assert collection.deleted == ["a:2"] and gone == 1
+
+
+@pytest.mark.asyncio
+async def test_a_question_is_embedded_here_and_asked_as_a_vector(
+    tmp_path: Path,
+) -> None:
+    """Chroma is handed the question's vector, never its text: who embeds
+    is no business of the store's."""
+    collection = _Collection()
+    manager = _manager(tmp_path, _Holding(collection))
+    (found,) = await manager.search("four", "docs", dedupe=False)
+    (asked,) = collection.queried
+    assert asked["query_embeddings"] == [[4.0, 1.0]] and "query_texts" not in asked
+    assert found.content == "alpha" and found.score == pytest.approx(0.8)
+
+
+def _made_by(recorded: dict[str, Any], chroma: dict[str, Any] | None = None) -> Any:
+    collection = _Collection([{"source": "a.md"}])
+    collection.metadata = recorded
+    collection.configuration_json = {"embedding_function": chroma} if chroma else {}
+    return collection
+
+
+BGE = "sentence-transformers:BAAI/bge-small-en-v1.5"
+# What Chroma recorded of a collection made before ours was.
+BY_CHROMA = {
+    "type": "known",
+    "name": "sentence_transformer",
+    "config": {"model_name": "BAAI/bge-small-en-v1.5"},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "collection",
+    [_made_by({EMBEDDER: BGE}), _made_by({}, BY_CHROMA)],
+    ids=["recorded", "recorded by Chroma, before"],
+)
+async def test_a_collection_another_model_embedded_is_refused(
+    tmp_path: Path, collection: Any
+) -> None:
+    """Its neighbours would be wrong, so it says to reindex: on a search,
+    and on storing more into it. Its counts still read, marked stale."""
+    manager = _manager(tmp_path, _Holding(collection), OLLAMA)
+    vectors = Embedded(ids=["a"], texts=["a"], metadatas=[{}], vectors=[[1.0]])
+    with pytest.raises(EmbedderChangedError, match="Reindex docs"):
+        await manager.search("q", "docs")
+    with pytest.raises(EmbedderChangedError, match=BGE):
+        await manager.store(vectors, "docs")
+    assert collection.queried == [] and collection.upserted == []
+    info = await manager.get_collection_info("docs")
+    assert info and info.embedder == BGE and info.stale
+
+
+@pytest.mark.asyncio
+async def test_a_collection_its_own_model_embedded_is_searched(
+    tmp_path: Path,
+) -> None:
+    collection = _made_by({EMBEDDER: OLLAMA.name})
+    manager = _manager(tmp_path, _Holding(collection), OLLAMA)
+    assert await manager.search("q", "docs")
+    info = await manager.get_collection_info("docs")
+    assert info and info.embedder == "ollama:nomic-embed-text" and not info.stale
+    await manager.check("docs")
+    # One that says nothing of who embedded it is taken as it is.
+    assert await _manager(tmp_path, _Holding(_made_by({})), OLLAMA).search("q", "docs")
+
+
+@pytest.mark.asyncio
+async def test_a_collection_set_aside_comes_back_or_goes(tmp_path: Path) -> None:
+    """Embedding a collection again starts from nothing with the old one
+    kept beside it (real Chroma: a rename), until the new one is in."""
+    manager = VectorStoreManager(persist_directory=str(tmp_path), embedder=OLLAMA)
+    old = Embedded(
+        ids=["a"], texts=["old"], metadatas=[{"source": "a"}], vectors=[[1.0, 0.0]]
+    )
+    new = Embedded(
+        ids=["a", "b"],
+        texts=["n", "m"],
+        metadatas=[{"source": "a"}] * 2,
+        vectors=[[1.0, 0.0, 0.0]] * 2,
+    )
+
+    await manager.store(old, "docs")
+    await replacing.aside(manager, "docs")
+    assert await manager.list_collections() == []  # set aside is not another
+    await manager.store(new, "docs")  # another size of vector: a new collection
+    await replacing.settle(manager, "docs", replaced=False)
+    assert await manager.list_collections() == ["docs"]
+    assert (await manager.get_collection_info("docs")).count == 1  # type: ignore[union-attr]
+
+    await replacing.aside(manager, "docs")
+    await manager.store(new, "docs")
+    await replacing.settle(manager, "docs", replaced=True)
+    assert (await manager.get_collection_info("docs")).count == 2  # type: ignore[union-attr]
+
+    # The process died after setting it aside: it comes back.
+    await replacing.aside(manager, "docs")
+    await manager.check("docs")
+    assert (await manager.get_collection_info("docs")).count == 2  # type: ignore[union-attr]
+    # It died with a new one half made: the one set aside goes, and the
+    # collection can be set aside again.
+    await replacing.aside(manager, "docs")
+    await manager.store(old, "docs")
+    await manager.check("docs")
+    await replacing.aside(manager, "docs")

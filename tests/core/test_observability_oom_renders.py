@@ -123,6 +123,17 @@ def test_docker_compose_webserver_gets_room_to_index_with_rag() -> None:
     assert "memory: ${WEBSERVER_MEMORY:-1536M}" in rendered
 
 
+def test_docker_compose_gives_no_such_room_when_a_server_embeds() -> None:
+    """With ``ai_rag_embed_server`` no model is held: neither the
+    webserver nor the worker that embeds gets the room for one."""
+    rendered = _render(
+        "docker-compose.yml.jinja",
+        _ctx(ai_rag=True, ai_rag_embed_server=True, include_worker=True),
+    )
+    assert "WEBSERVER_MEMORY:-768M" in rendered
+    assert "SYSTEM_WORKER_MEMORY:-2G" not in rendered
+
+
 def test_docker_compose_drops_app_reservations() -> None:
     """Reservations on the webserver compounded the over-provisioning;
     they are removed in the rightsizing."""

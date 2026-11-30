@@ -135,7 +135,6 @@ MESSAGES: dict[str, str] = {
     "health.msg.queue.system": "系统维护与监控任务",
     # ── RAG ───────────────────────────────────────────────────────────
     # 模型管理
-    "rag.openai_key_missing": "未配置 OpenAI API 密钥。",
     "rag.openai_key_hint": "请设置 OPENAI_API_KEY 环境变量以使用 OpenAI 嵌入模型。",
     "rag.openai_no_download": "OpenAI 嵌入模型无需本地下载。",
     "rag.model_not_found": "本地未找到嵌入模型。",
@@ -145,6 +144,9 @@ MESSAGES: dict[str, str] = {
     "rag.model_downloaded": "模型下载完成",
     "rag.model_download_failed": "模型下载失败：{error}",
     "rag.model_download_hint": "请尝试运行：rag install-model",
+    "rag.embedder_column": "嵌入模型",
+    "rag.embedder_stale": "需重建索引",
+    "rag.embedder_ready": "就绪",
     "rag.model_installed": "已安装",
     "rag.model_not_installed": "未安装",
     "rag.run_install_model": "运行：rag install-model",

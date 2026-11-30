@@ -107,7 +107,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: ${WEBSERVER_MEMORY:-{{ "1536M" if ai_rag else "768M" }}}
+          memory: ${WEBSERVER_MEMORY:-{{ "1536M" if ai_rag and not ai_rag_embed_server else "768M" }}}
           cpus: '${WEBSERVER_CPUS:-2.0}'
 {%- if include_ingress %}
     labels:
@@ -252,7 +252,7 @@ services:
     deploy:
       resources:
         limits:
-{%- if ai_rag %}
+{%- if ai_rag and not ai_rag_embed_server %}
           memory: ${SYSTEM_WORKER_MEMORY:-2G}
           cpus: '${SYSTEM_WORKER_CPUS:-2.0}'
 {%- elif include_finance or include_documents %}

@@ -1,9 +1,10 @@
-"""
-ChromaDB vector store integration for RAG service.
+"""ChromaDB vector store for the RAG service.
 
-Supports configurable embedding providers:
-- sentence-transformers (default): Local embeddings via SentenceTransformers
-- openai: OpenAI API embeddings
+The store takes vectors and never embeds: ``embedders`` builds whatever
+does, and a question is embedded here before Chroma is asked. Each
+collection records who embedded it (``EMBEDDER`` in its metadata), and one
+embedded by another model is refused, not searched: its neighbours would
+be wrong.
 """
 
 import asyncio
@@ -17,9 +18,11 @@ import chromadb
 from chromadb.config import Settings as ChromaSettings
 from chromadb.errors import NotFoundError
 
-from app.core import cpus, secrets
+from app.core import secrets
 from app.core.log import logger
 
+from . import embedders, replacing
+from .embedders import EMBEDDER, Embedder, made_by
 from .models import (
     CollectionInfo,
     Document,
@@ -44,35 +47,39 @@ class CollectionNotFoundError(VectorStoreError):
     pass
 
 
+class EmbedderChangedError(VectorStoreError, ValueError):
+    """A collection was embedded by another model than the one set now: a
+    ValueError too, as every refusal of what was asked is."""
+
+    def __init__(self, collection: str, was: str, now: str) -> None:
+        super().__init__(
+            f"{collection} was embedded with {was}; embeddings are now "
+            f"{now}. Reindex {collection} to search or add to it."
+        )
+
+
+
 class VectorStoreManager:
     """Manages ChromaDB collections and operations."""
 
     def __init__(
         self,
         persist_directory: str = "./data/chromadb",
-        embedding_provider: str = "sentence-transformers",
-        embedding_model: str = "BAAI/bge-small-en-v1.5",
-        openai_api_key: str | None = None,
+        embedder: Embedder | None = None,
+        api_key: str | None = None,
         model_cache_dir: str | None = None,
     ):
-        """
-        Initialize vector store manager.
-
-        Args:
-            persist_directory: Directory for ChromaDB persistence
-            embedding_provider: Provider to use ('sentence-transformers' or 'openai')
-            embedding_model: Model name for the selected provider
-            openai_api_key: API key for OpenAI embeddings (required if provider is 'openai')
-            model_cache_dir: Directory for model cache (None = system default)
-        """
+        """``embedder`` is who embeds (the in-process default when None);
+        ``api_key`` its key from the settings, when it has one;
+        ``model_cache_dir`` where a local model is cached (None = the
+        system default)."""
         self.persist_directory = Path(persist_directory)
-        self.embedding_provider = embedding_provider
-        self.embedding_model = embedding_model
-        self.openai_api_key = openai_api_key
+        self.embedder = embedder or Embedder.of(embedders.IN_PROCESS, None)
+        self.api_key = api_key
         self.model_cache_dir = model_cache_dir
         self._client: chromadb.ClientAPI | None = None
         self._embedding_function: Any = None
-        # The key the cached OpenAI embedding function was built with.
+        # The key the cached embedding function was built with.
         self._embedding_key: str | None = None
         # Threads a local model embeds with: one CPU left for a server's own
         # work by default; a worker, with nothing else waiting, sets all.
@@ -102,19 +109,21 @@ class VectorStoreManager:
 
         return self._client
 
-    async def _embedding(self) -> Any:
-        """The embedding function for the configured provider, built once.
-        OpenAI's key is read now (``.env``, then the secrets store) and the
-        function rebuilt when it changes, so a key saved while the app runs
-        is used. Built in a thread: loading a local model takes seconds, and
-        the server answers everything else meanwhile."""
-        # OpenAI embeds with its key; the local model downloads with the
-        # Hugging Face token, when one is set.
-        key = (
-            self.openai_api_key or await secrets.get("OPENAI_API_KEY")
-            if self.embedding_provider == "openai"
-            else await secrets.get("HF_TOKEN")
-        )
+    async def _key(self) -> str | None:
+        """The embedder's key, read now (the settings, then the secrets
+        store), so one saved while the app runs is used: OpenAI's, a model
+        server's, or the Hugging Face token a local model downloads with."""
+        if self.embedder.in_process:
+            return await secrets.get("HF_TOKEN")
+        if self.api_key or not self.embedder.is_openai:
+            return self.api_key
+        return await secrets.get("OPENAI_API_KEY")
+
+    async def _embedding(self) -> embedders.Embed:
+        """The embedding function, built once and again when its key
+        changes. Built in a thread: loading a local model takes seconds,
+        and the server answers everything else meanwhile."""
+        key = await self._key()
         async with self._loading:
             if self._embedding_function is None or key != self._embedding_key:
                 self._embedding_function = await asyncio.to_thread(
@@ -123,69 +132,30 @@ class VectorStoreManager:
                 self._embedding_key = key
         return self._embedding_function
 
+    def _create_embedding_function(self, key: str | None) -> embedders.Embed:
+        return embedders.build(
+            self.embedder, key, cache_dir=self.model_cache_dir, threads=self.threads
+        )
+
+    async def problem(self) -> str | None:
+        """What stops the embedder embedding, or None (``embedders.problem``)."""
+        return await embedders.problem(self.embedder, await self._key())
+
+    def _other(self, collection: Any) -> str | None:
+        """Who embedded ``collection``, when it was not who embeds now."""
+        was = made_by(collection)
+        return was if was and was != self.embedder.name else None
+
+    def _check(self, collection: Any, name: str) -> None:
+        """EmbedderChangedError when ``collection`` was embedded by another."""
+        if was := self._other(collection):
+            raise EmbedderChangedError(name, was, self.embedder.name)
+
     async def _open(self, collection_name: str) -> Any:
         """``collection_name`` opened for what embeds nothing (counting,
         listing, removing, storing vectors embedded already), so the model
         is never loaded for it. NotFoundError when it is not there."""
         return await asyncio.to_thread(self.client.get_collection, name=collection_name)
-
-    def _create_embedding_function(self, key: str | None) -> Any:
-        """Create embedding function based on configured provider."""
-        if self.embedding_provider == "openai":
-            if not key:
-                raise VectorStoreError(
-                    "OpenAI API key required when using openai embedding provider. "
-                    "Set OPENAI_API_KEY in your environment."
-                )
-            from chromadb.utils.embedding_functions import OpenAIEmbeddingFunction
-
-            logger.debug(
-                "vectorstore.embedding.openai",
-                model=self.embedding_model,
-            )
-            return OpenAIEmbeddingFunction(
-                api_key=key,
-                model_name=self.embedding_model,
-            )
-        else:
-            # Default: sentence-transformers
-            import logging
-            import os
-
-            # Keep the embedding-model load quiet for clean CLI/RAG output:
-            # disable the HF/transformers download progress bar (must be set
-            # before those libs import, below), authenticate the download if a
-            # token is configured (drops the "unauthenticated requests"
-            # warning), and silence sentence-transformers' INFO load line.
-            os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
-            if key:
-                os.environ.setdefault("HF_TOKEN", key)
-            logging.getLogger("sentence_transformers").setLevel(logging.WARNING)
-            # Threads by the container's CPUs, not the machine's (``threads``):
-            # a capped container would otherwise starve.
-            import torch
-
-            torch.set_num_threads(self.threads or cpus.spare_one())
-
-            from chromadb.utils.embedding_functions import (
-                SentenceTransformerEmbeddingFunction,
-            )
-
-            logger.debug(
-                "vectorstore.embedding.sentence_transformers",
-                model=self.embedding_model,
-                cache_dir=self.model_cache_dir,
-            )
-            # Pass cache_folder if specified (for local development)
-            # In Docker, SENTENCE_TRANSFORMERS_HOME env var handles this
-            if self.model_cache_dir:
-                return SentenceTransformerEmbeddingFunction(
-                    model_name=self.embedding_model,
-                    cache_folder=self.model_cache_dir,
-                )
-            return SentenceTransformerEmbeddingFunction(
-                model_name=self.embedding_model,
-            )
 
     async def add_documents(
         self,
@@ -198,6 +168,7 @@ class VectorStoreManager:
         ids: indexing a file again replaces its chunks); ``progress_callback``
         (batch, batches, chunks) as each stored batch lands."""
         check_name(collection_name)  # before the embedding, not after it
+        await self.check(collection_name)
         embedded = await self.embed(documents, metadata_fields)
         return await self.store(embedded, collection_name, progress_callback)
 
@@ -211,12 +182,18 @@ class VectorStoreManager:
         prepared = prepare(documents, metadata_fields)
         if not prepared.texts:
             return prepared
+        return prepared.model_copy(
+            update={"vectors": await self._vectors(prepared.texts)}
+        )
+
+    async def question(self, query: str) -> list[float]:
+        """``query``'s vector: embedded once for every collection asked."""
+        return (await self._vectors([query]))[0]
+
+    async def _vectors(self, texts: list[str]) -> list[list[float]]:
         model = await self._embedding()
         async with self._embedding_lock:
-            vectors = await asyncio.to_thread(model, prepared.texts)
-        return prepared.model_copy(
-            update={"vectors": [[float(x) for x in v] for v in vectors]}
-        )
+            return await asyncio.to_thread(model, texts)
 
     async def store(
         self,
@@ -225,18 +202,21 @@ class VectorStoreManager:
         progress_callback: Callable[[int, int, int], None] | None = None,
     ) -> IndexStats:
         """Store chunks embedded already (here or by a worker), in batches of
-        500, embedding nothing: the one writer's half, quick."""
+        500, embedding nothing: the one writer's half, quick. EmbedderChangedError
+        for a collection another model embedded."""
         check_name(collection_name)
         start_time = asyncio.get_event_loop().time()
         try:
             collection = await self._open(collection_name)
+            self._check(collection, collection_name)
         except NotFoundError:
-            # A new collection records its model, so search embeds alike.
+            # A new collection records who embeds it, and no embedding
+            # function of Chroma's: the store is only ever handed vectors.
             collection = await asyncio.to_thread(
                 self.client.create_collection,
                 name=collection_name,
-                metadata={"hnsw:space": "cosine"},
-                embedding_function=await self._embedding(),
+                metadata={"hnsw:space": "cosine", EMBEDDER: self.embedder.name},
+                embedding_function=None,
             )
         size = 500
         batches = (len(embedded.ids) + size - 1) // size
@@ -361,6 +341,7 @@ class VectorStoreManager:
         top_k: int = 5,
         filter_metadata: dict[str, Any] | None = None,
         dedupe: bool = True,
+        vector: list[float] | None = None,
     ) -> list[SearchResult]:
         """
         Search for relevant documents.
@@ -376,17 +357,14 @@ class VectorStoreManager:
             list[SearchResult]: Ranked results with scores
         """
         try:
-            collection = await asyncio.to_thread(
-                self.client.get_collection,
-                name=collection_name,
-                embedding_function=await self._embedding(),
-            )
+            collection = await self._open(collection_name)
         except NotFoundError:
             logger.warning(
                 "vectorstore.collection_not_found",
                 collection=collection_name,
             )
             return []
+        self._check(collection, collection_name)
 
         # Build ChromaDB where clause
         where = None
@@ -399,7 +377,7 @@ class VectorStoreManager:
         # Query collection
         results = await asyncio.to_thread(
             collection.query,
-            query_texts=[query],
+            query_embeddings=[vector or await self.question(query)],  # type: ignore[arg-type]
             n_results=query_k,
             where=where,
             include=["documents", "metadatas", "distances"],
@@ -450,9 +428,10 @@ class VectorStoreManager:
             return False
 
     async def list_collections(self) -> list[str]:
-        """List all collection names."""
+        """Every collection's name, but one set aside while it is embedded
+        again: that is the same collection, not another."""
         collections = await asyncio.to_thread(self.client.list_collections)
-        return [c.name for c in collections]
+        return [c.name for c in collections if not c.name.endswith(replacing.ASIDE)]
 
     async def get_collection_info(self, collection_name: str) -> CollectionInfo | None:
         """Get information about a collection including document count."""
@@ -472,11 +451,18 @@ class VectorStoreManager:
                 count=count,
                 doc_count=len(unique_sources),
                 metadata=collection.metadata or {},
+                embedder=made_by(collection),
+                stale=self._other(collection) is not None,
             )
         except NotFoundError:
             return None
 
-    async def collection_exists(self, collection_name: str) -> bool:
-        """Check if a collection exists."""
-        collections = await self.list_collections()
-        return collection_name in collections
+    async def check(self, collection_name: str) -> None:
+        """EmbedderChangedError when ``collection_name`` is there and was
+        embedded by another; first, one left set aside by a re-embedding
+        that never ended is put right (``replacing.recover``)."""
+        await replacing.recover(self, collection_name)
+        try:
+            self._check(await self._open(collection_name), collection_name)
+        except NotFoundError:
+            return

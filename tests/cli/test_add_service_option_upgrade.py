@@ -9,6 +9,7 @@ project had deleted, because it copied the service's whole footprint again.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -195,3 +196,29 @@ def test_an_engine_switch_on_an_older_project_brings_the_engine(
     assert (project / ENGINE).exists()
     assert "llama" in (project / LLAMACPP).read_text().lower()
     assert own.exists()
+
+
+def test_adding_embed_server_takes_torch_out(project_factory: ProjectFactory) -> None:
+    """A stack whose RAG embeds in the app's process keeps that until it
+    adds ``embed_server``: then torch, its index and the raised memory
+    limit go, and the default embedder is a server."""
+    project = project_factory("base_with_ai_sqlite_service")
+    updater = ManualUpdater(project)
+    added = updater.add_component("ai", {"ai_rag": True}, run_post_gen=False)
+    assert added.success, added.error_message
+    before = (project / "pyproject.toml").read_text()
+    assert "torch" in before and "sentence-transformers" in before
+    assert "1536M" in (project / "docker-compose.yml").read_text()
+
+    result = ManualUpdater(project).add_component(
+        "ai", {"ai_rag_embed_server": True}, run_post_gen=False
+    )
+
+    assert result.success, result.error_message
+    after = (project / "pyproject.toml").read_text()
+    assert "torch" not in after and "sentence-transformers" not in after
+    assert "chromadb" in after
+    config = (project / "app/core/config.py").read_text()
+    # However the line is wrapped once formatted.
+    assert re.search(r'RAG_EMBEDDING_PROVIDER: str = \(?\s*"openai"', config)
+    assert "1536M" not in (project / "docker-compose.yml").read_text()

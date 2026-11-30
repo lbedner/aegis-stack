@@ -496,6 +496,37 @@ class TestTemplateGeneratorEvals:
         assert not ServiceResolver.validate_services(["ai[postgres, evals]"])
 
 
+class TestTemplateGeneratorEmbedServer:
+    """``ai_rag_embed_server``: whether RAG's embedder is out of the app's
+    process, so the stack ships without torch."""
+
+    @staticmethod
+    def _answer(components: list[str], services: list[str]) -> str:
+        gen = TemplateGenerator(
+            project_name="test-project",
+            selected_components=components,
+            selected_services=services,
+        )
+        return str(gen.get_template_context()["ai_rag_embed_server"])
+
+    def test_rag_alone_embeds_in_process(self) -> None:
+        assert self._answer(["database"], ["ai[sqlite, rag]"]) == "no"
+
+    def test_the_flag_moves_it_out(self) -> None:
+        assert self._answer(["database"], ["ai[sqlite, rag, embed_server]"]) == "yes"
+
+    def test_a_new_stack_with_rag_and_ollama_embeds_there(self) -> None:
+        assert self._answer(["database", "inference"], ["ai[sqlite, rag]"]) == "yes"
+
+    def test_llamacpp_serves_no_embeddings_as_it_is_started(self) -> None:
+        answer = self._answer(["database", "inference[llamacpp]"], ["ai[sqlite, rag]"])
+        assert answer == "no"
+
+    def test_it_means_nothing_without_rag(self) -> None:
+        assert self._answer(["database", "inference"], ["ai[sqlite]"]) == "no"
+        assert self._answer(["database"], ["ai[sqlite, embed_server]"]) == "no"
+
+
 class TestTemplateGeneratorAuthLevel:
     """Test auth service level configuration in template context.
 

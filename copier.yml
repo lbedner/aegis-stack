@@ -346,6 +346,12 @@ ai_evals:
   default: false
   when: "{{ include_ai }}"
 
+ai_rag_embed_server:
+  type: bool
+  help: "RAG embeds through a model server (Ollama) or OpenAI, so the app ships without torch?"
+  default: false
+  when: "{{ include_ai and ai_rag }}"
+
 ollama_mode:
   type: str
   help: "Ollama deployment mode (host, docker, or none)"

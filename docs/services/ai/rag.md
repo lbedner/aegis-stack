@@ -9,7 +9,7 @@ RAG enables semantic search over your codebase or documents. Index files into Ch
 - **Codebase-aware AI** - Illiana answers questions using your actual code, not generic knowledge
 - **Semantic search** - Find relevant code by meaning, not just keyword matching
 - **ChromaDB backend** - Persistent vector store with efficient similarity search
-- **Dual embedding providers** - Local sentence-transformers (~400MB, free) or OpenAI API
+- **Three embedding providers** - In the app (sentence-transformers), the stack's Ollama server, or OpenAI's API
 - **File-level management** - Add, update, or remove individual files from collections
 - **CLI and API** - Full access via command line and REST endpoints
 
@@ -53,7 +53,7 @@ graph LR
 
 1. **Loading** - `CodebaseLoader` reads files, applies default and configured exclude patterns, and extracts metadata (path, name, extension)
 2. **Chunking** - `DocumentChunker` splits documents into configurable-size chunks with overlap, preserving line numbers
-3. **Embedding** - Text chunks are converted to vectors using sentence-transformers (local) or OpenAI API
+3. **Embedding** - Text chunks are converted to vectors by the configured provider: in the app, by Ollama, or by OpenAI
 4. **Indexing** - Vectors are stored in ChromaDB with metadata for retrieval
 5. **Search** - Query text is embedded and compared against stored vectors using cosine similarity
 
@@ -198,7 +198,7 @@ my-app rag install-model --model sentence-transformers/all-MiniLM-L6-v2
 ```
 
 !!! note
-    Only needed for local sentence-transformers. OpenAI embeddings don't require a local download.
+    With `RAG_EMBEDDING_PROVIDER=ollama` it has Ollama pull the model. OpenAI embeddings have nothing to download.
 
 ---
 
@@ -321,29 +321,64 @@ RAG service health status and configuration.
 
 ## Embedding Providers
 
-| Provider | Type | Cost | Speed | Setup |
-|----------|------|------|-------|-------|
-| **sentence-transformers** | Local | Free | Moderate | ~400MB download, auto on first use |
-| **OpenAI** | Cloud API | Per-token | Fast | Requires `OPENAI_API_KEY` |
+Who turns text into vectors is apart from where the vectors are stored: the store is only ever handed vectors, so either can change without the other.
 
-### sentence-transformers (Default)
+| Provider | Where it embeds | Cost | Setup |
+|----------|-----------------|------|-------|
+| **sentence-transformers** | In the app's process | Free | ~400MB model, downloaded on first use; the stack ships torch |
+| **ollama** | The stack's Ollama server | Free | `my-app rag install-model` pulls `nomic-embed-text` |
+| **openai** | OpenAI, or any server speaking its API | Per token | `OPENAI_API_KEY`, or `RAG_EMBEDDING_URL` |
 
-Runs entirely locally. The model downloads automatically on first use (~400MB). No API key needed.
+### sentence-transformers
+
+Runs in the app. The model downloads on first use (~400MB), no key needed. It needs `torch` and `sentence-transformers` installed, about 830MB, and a webserver memory limit of 1536M, which is why a stack that embeds elsewhere leaves them out.
 
 ```bash
 # Pre-download for offline use
 my-app rag install-model
 ```
 
-### OpenAI Embeddings
+### Ollama
 
-Cloud-based, faster for large datasets. Requires an API key.
+The model runs in the inference component's Ollama server, and the app asks it over HTTP (`/v1/embeddings` at `OLLAMA_BASE_URL`). Nothing leaves the machine and the app needs no embedding library.
+
+```bash
+# .env
+RAG_EMBEDDING_PROVIDER=ollama
+
+# Pull the model once (nomic-embed-text unless RAG_EMBEDDING_MODEL names another)
+my-app rag install-model
+```
+
+### OpenAI, or a server that speaks its API
 
 ```bash
 # .env
 RAG_EMBEDDING_PROVIDER=openai
 OPENAI_API_KEY=sk-...
 ```
+
+`RAG_EMBEDDING_URL` points the same provider at another server in OpenAI's place: llama.cpp's `llama-server` started with `--embeddings`, LM Studio, or any other with a `/v1/embeddings`.
+
+```bash
+RAG_EMBEDDING_PROVIDER=openai
+RAG_EMBEDDING_URL=http://localhost:8080
+RAG_EMBEDDING_MODEL=nomic-embed-text
+```
+
+### A stack without torch
+
+`ai[rag, embed_server]` makes a stack whose RAG embeds through a server: `torch`, `sentence-transformers`, the CPU-only torch index and the raised memory limit are left out, and the default provider is `ollama` where the stack has Ollama, `openai` otherwise. A new stack with RAG and the inference component's Ollama gets it without asking. A stack made before keeps its in-process embedder until it adds the option:
+
+```bash
+aegis add-service "ai[embed_server]"
+```
+
+### Changing the model
+
+A collection's vectors compare only with vectors of the model that made them, so each collection records who embedded it (`provider:model`). `rag list`, `GET /rag/collections/{name}` and the Knowledge page show it.
+
+After a change of provider or model, a collection embedded by the old one is refused, on search and on adding to it, with what it was embedded with and what to do. Its sources are still listed. Re-index the whole collection (Overseer's **Re-index**, `POST /rag/collections/{name}/reindex`, or `rag index` again): it is embedded again from nothing, and the old vectors stay in place until the new ones are in, so a re-index that fails loses nothing.
 
 ---
 
@@ -353,8 +388,9 @@ Environment variables for RAG:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `RAG_EMBEDDING_PROVIDER` | `sentence-transformers` | `sentence-transformers` or `openai` |
-| `RAG_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Embedding model name |
+| `RAG_EMBEDDING_PROVIDER` | `sentence-transformers` (`ollama` or `openai` in a stack without torch) | `sentence-transformers`, `ollama` or `openai` |
+| `RAG_EMBEDDING_MODEL` | the provider's own | `BAAI/bge-small-en-v1.5`, `nomic-embed-text` or `text-embedding-3-small` when unset |
+| `RAG_EMBEDDING_URL` | unset | With `openai`: another server speaking its embeddings API |
 | `RAG_MODEL_CACHE_DIR` | system default | Local model cache path |
 | `RAG_CHUNK_SIZE` | `2000` | Characters per chunk |
 | `RAG_CHUNK_OVERLAP` | `400` | Overlap between chunks |
@@ -386,6 +422,7 @@ When RAG is enabled, search results are injected into Illiana's system prompt:
 | `app/services/rag/loaders.py` | Document loading |
 | `app/services/rag/chunking.py` | Text chunking |
 | `app/services/rag/embedding.py` | Files read, chunked and embedded a batch at a time, on the workers when there are any, handed back through Redis |
+| `app/services/rag/embedders.py` | Who embeds: in the app, or a server asked over HTTP; what each collection records of it |
 | `app/services/rag/separators.py` | Where the chunker cuts, by language |
 | `app/services/rag/vectorstore.py` | ChromaDB wrapper |
 | `app/services/rag/shaping.py` | Metadata, filters, dedup |

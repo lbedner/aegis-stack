@@ -9,6 +9,21 @@
 
 ### Added
 
+- **An embeddings server.** `aegis add inference[embeddings]` runs
+  llama.cpp's server with one embedding model (`nomic-embed-text` v1.5)
+  as a compose service, and RAG embeds through it by default: a stack
+  with RAG and no Ollama or OpenAI key now ships without `torch` too, and
+  the model runs outside the webserver, in about 300 MB. `EMBEDDINGS_MODEL`
+  names another GGUF model (#2216). It is a row on the inference overview
+  (Overseer > Inference, `inference status`, `GET /api/v1/inference`):
+  whether it answers, the model it holds, and the knowledge base that
+  embeds through it; Ollama's row names the knowledge base too where RAG
+  embeds there. An engine that reports no memory of its own but runs as a
+  container here (this server, speaches, llama.cpp in Docker) shows its
+  container's, in its row and in the overview's memory bar.
+- **Indexing says how fast it goes.** A collection's indexing job reports
+  the chunks embedded, chunks a second and about how long is left, beside
+  the files done.
 - **RAG embeds in Ollama, and the app ships without torch.**
   `RAG_EMBEDDING_PROVIDER=ollama` asks the inference component's Ollama
   for vectors (`nomic-embed-text` by default; `rag install-model` pulls
@@ -62,6 +77,13 @@
 
 ### Changed
 
+- **Overseer's buttons are tinted, not outlined.** The accent is a border
+  and a faint fill that deepens on hover, as the Flet dashboard's buttons
+  are; they no longer fill solid on hover. An app's own pages keep
+  DaisyUI's outline buttons.
+- **A search result's text sits under its row.** Overseer > AI > Search
+  shows each chunk as highlighted source with its lines kept, and its file
+  on one line above, where the text was a cell squeezing the path beside it.
 - **A call hears how you sound.** The call instructions tell the model to
   answer your tone as well as your words: rushed or frustrated, a short
   acknowledgement and a calmer pace; a joke, a laugh or a chuckle; never

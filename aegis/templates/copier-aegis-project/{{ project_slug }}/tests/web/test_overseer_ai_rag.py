@@ -529,6 +529,11 @@ def test_a_search_returns_ranked_chunks(
     [row] = table_rows(response.text, "#ai-rag-results table")
     assert one(row["Source"], "a").get("href") == code
     assert one(row["Source"], "[data-file-type]").get("data-file-type") == "markdown"
+    # Its text under it, as source in a code block (its lines kept), open
+    # from the start: not a cell beside the path, squeezing it.
+    detail = one(response.text, "#ai-rag-results tr[data-detail] .code-block")
+    assert "Aegis is a stack." in text(detail)
+    assert "Text" not in row
 
 
 def test_an_empty_question_is_refused(client: TestClient) -> None:

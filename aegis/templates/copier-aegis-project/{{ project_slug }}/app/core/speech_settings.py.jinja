@@ -89,3 +89,16 @@ class SpeechServerSettings(InferenceEngineSettings):
 {%- endif %}
     # The host port ``make serve`` published it on (``.env.ports``).
     HEARING_HOST_PORT: int | None = None
+    # The embeddings server the component runs (``inference[embeddings]``):
+    # llama.cpp holding one embedding model, which RAG embeds through
+    # unless RAG_EMBEDDING_URL names another. None for none.
+{%- if include_inference and inference_embeddings == "embeddings" %}
+    EMBEDDINGS_BASE_URL: str | None = "http://embeddings:8080"
+{%- else %}
+    EMBEDDINGS_BASE_URL: str | None = None
+{%- endif %}
+    # The host port ``make serve`` published it on (``.env.ports``).
+    EMBEDDINGS_HOST_PORT: int | None = None
+    # The model its compose service downloads and serves (a Hugging Face
+    # GGUF repo[:quant]), listed as RAG_EMBEDDING_MODEL.
+    EMBEDDINGS_MODEL: str = "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0"

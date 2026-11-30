@@ -239,6 +239,30 @@ class TestResolvePorts:
         assert ports["HEARING_HOST_PORT"] == 41451
         assert "HEARING_HOST_PORT=41451" in ports_file.read_text()
 
+    def test_the_embeddings_server_gets_a_host_port_the_app_reads(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``make serve`` runs the embeddings server
+        (``inference[embeddings]``); a shell on the host reaches it on the
+        port compose published."""
+        monkeypatch.setenv("WEBSERVER_PORT_BASE", "41460")
+        monkeypatch.setenv("EMBEDDINGS_PORT_BASE", "41461")
+        ports_file = tmp_path / ".env.ports"
+
+        ports = resolve_ports(
+            ingress=False,
+            postgres=False,
+            redis=False,
+            ollama=False,
+            browser=False,
+            storage=False,
+            embeddings=True,
+            ports_file=ports_file,
+        )
+
+        assert ports["EMBEDDINGS_HOST_PORT"] == 41461
+        assert "EMBEDDINGS_HOST_PORT=41461" in ports_file.read_text()
+
     def test_only_resolves_requested_resources(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -14,6 +14,7 @@ from ..constants import (
     AnswerKeys,
     ComponentNames,
     DeployTargets,
+    InferenceEmbeddings,
     InferenceEngines,
     InferenceHearing,
     InferencePlacement,
@@ -592,7 +593,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
         type=ComponentType.INFRASTRUCTURE,
         description=(
             "Local AI models via Ollama or llama.cpp, speech via Kokoro, "
-            "hearing via speaches"
+            "hearing via speaches, embeddings via llama.cpp"
         ),
         long_description=(
             "Runs language models locally: an Ollama server, or llama.cpp's "
@@ -603,7 +604,9 @@ COMPONENTS: dict[str, ComponentSpec] = {
             "activity. A "
             "speech server can run beside it (Kokoro-FastAPI), which "
             "ai[voice] speaks through, and a hearing server (speaches, "
-            "Parakeet on the CPU), which it hears through."
+            "Parakeet on the CPU), which it hears through, and an "
+            "embeddings server (llama.cpp holding one embedding model), "
+            "which RAG embeds through."
         ),
         # The engine's and the speech server's containers only exist for
         # ``placement=docker``; the hearing server's wherever it is chosen.
@@ -612,6 +615,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
             *InferenceEngines.ALL,
             *InferenceSpeech.SERVICES.values(),
             *InferenceHearing.SERVICES.values(),
+            *InferenceEmbeddings.SERVICES.values(),
         ],
         options=[
             OptionSpec(
@@ -651,6 +655,16 @@ COMPONENTS: dict[str, ComponentSpec] = {
                 # As the speech server: ``aegis add inference[speaches]``.
                 upgrades_from=InferenceHearing.NONE,
             ),
+            OptionSpec(
+                name="embeddings",
+                mode=OptionMode.SINGLE,
+                choices=list(InferenceEmbeddings.ALL),
+                default=InferenceEmbeddings.DEFAULT,
+                answer_key=AnswerKeys.INFERENCE_EMBEDDINGS,
+                about="guided.choice.inference_embeddings",
+                # As the others: ``aegis add inference[embeddings]``.
+                upgrades_from=InferenceEmbeddings.NONE,
+            ),
         ],
         # ``ollama_mode`` mirrors the placement; without the component there
         # is no Ollama, and a later re-add starts from the default.
@@ -659,6 +673,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
             AnswerKeys.INFERENCE_PLACEMENT: InferencePlacement.DEFAULT,
             AnswerKeys.INFERENCE_SPEECH: InferenceSpeech.DEFAULT,
             AnswerKeys.INFERENCE_HEARING: InferenceHearing.DEFAULT,
+            AnswerKeys.INFERENCE_EMBEDDINGS: InferenceEmbeddings.DEFAULT,
         },
         docs_path="components/inference",
         marker_path="app/components/inference/ollama.py",

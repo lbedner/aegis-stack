@@ -105,7 +105,9 @@ Each engine reports memory its own way, and a row that reports none says why rat
 | llama.cpp | None (`/metrics` counts tokens and requests) |
 | Kokoro-FastAPI | Its whole process, with `ENABLE_DEBUG_ENDPOINTS` on |
 
-The bar adds up what the engines report. It is not the machine's total: the webserver runs in Docker and sees the VM's memory, not the host's.
+An engine that reports none but runs as a container in this stack (the embeddings server, speaches, llama.cpp in Docker) shows its container's memory instead, as Docker last measured it, and says so.
+
+The bar adds up what the engines report, or their containers use. It is not the machine's total: the webserver runs in Docker and sees the VM's memory, not the host's.
 
 ## A speech server
 
@@ -163,9 +165,28 @@ It runs in docker whatever the placement, since it has no host GPU to use. Its m
 
 Any OpenAI-compatible transcription server works at `HEARING_BASE_URL`; one without speaches' own routes lists its models, and what is in memory goes unsaid.
 
+## An embeddings server
+
+An embeddings server turns text into vectors for RAG, so the app holds no embedding model and ships without torch. It is llama.cpp's server holding one model: `nomic-embed-text` (v1.5, 768 dimensions, 140 MB), which takes chunks far longer than the in-process default does.
+
+```bash
+aegis add inference[embeddings]   # an embeddings service in the compose stack
+```
+
+It runs in docker whatever the placement and whichever engine chats, in about 300 MB of memory. Its model is kept in the `embeddings-models` volume (the first start downloads it).
+
+- **It is a row on the overview** (Overseer > Inference, `inference status` and the API): whether it answers, the model it holds, and `Knowledge` under Used by where RAG embeds through it.
+- **RAG embeds through it by default**: `RAG_EMBEDDING_PROVIDER=openai` asked at `EMBEDDINGS_BASE_URL`, for `nomic-embed-text` ([RAG](../services/ai/rag.md#embedding-providers)). A stack made with RAG and this server has no `torch` or `sentence-transformers`. One that had RAG first keeps embedding in the app until it runs `aegis add-service "ai[embed_server]"` and sets `RAG_EMBEDDING_PROVIDER=openai` in `.env` (which still names the old provider), then reindexes.
+- **`rag status`, RAG's health and Overseer > AI > Knowledge** say when it does not answer or lacks the model.
+- **Another model**: set `EMBEDDINGS_MODEL` to a Hugging Face GGUF repo (`repo[:quant]`) and `RAG_EMBEDDING_MODEL` to the name it is listed under, restart the service, and reindex: a collection is searched only with the model that embedded it.
+
+To embed with OpenAI itself in a stack that has the server, set `EMBEDDINGS_BASE_URL=` and `RAG_EMBEDDING_MODEL=` (both empty) in `.env`.
+
+A collection embedded in the app (`sentence-transformers:...`) is embedded again once RAG moves to the server, as for any change of model.
+
 ## Changing placement
 
-The placement is an answer in `.copier-answers.yml` (`inference_placement`), the speech server another (`inference_speech`), and the hearing server a third (`inference_hearing`). Speech and hearing servers are added in place (above); to change the placement, remove and re-add the component:
+The placement is an answer in `.copier-answers.yml` (`inference_placement`), the speech server another (`inference_speech`), the hearing server a third (`inference_hearing`), and the embeddings server a fourth (`inference_embeddings`). Speech, hearing and embeddings servers are added in place (above); to change the placement, remove and re-add the component:
 
 ```bash
 aegis remove inference

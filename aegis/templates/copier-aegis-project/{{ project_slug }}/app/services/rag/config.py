@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Self
 
 from pydantic import BaseModel, Field
 
+from app.core import embeddings_server
 from app.core.secrets import Secret, probe
 from app.services.rag import embedders
 from app.services.rag.embedders import Embedder
@@ -37,6 +38,20 @@ SECRETS = (
         verify=_verify_hf_token,
     ),
 )
+
+
+def embeds_on(settings: "Settings") -> str | None:
+    """The inference engine the knowledge base embeds through, by its id on
+    the inference overview: Ollama, or the component's embeddings server.
+    None with RAG off, and for a model in the app, OpenAI, or a server
+    named at RAG_EMBEDDING_URL."""
+    if not settings.RAG_ENABLED:
+        return None
+    provider = settings.RAG_EMBEDDING_PROVIDER
+    if provider == embedders.OLLAMA:
+        return embedders.OLLAMA
+    own = provider == embedders.OPENAI and not settings.RAG_EMBEDDING_URL
+    return embeddings_server.SLUG if own and embeddings_server.reach(settings) else None
 
 
 class RAGServiceConfig(BaseModel):
@@ -91,21 +106,22 @@ class RAGServiceConfig(BaseModel):
     def from_settings(cls, settings: "Settings") -> Self:
         """Create configuration from main application settings."""
         ollama = settings.RAG_EMBEDDING_PROVIDER == embedders.OLLAMA
+        # Another server asked as OpenAI is: one named, else the inference
+        # component's own (``inference[embeddings]``).
+        served = settings.RAG_EMBEDDING_URL or embeddings_server.reach(settings)
         return cls(
             enabled=settings.RAG_ENABLED,
             persist_directory=settings.RAG_PERSIST_DIRECTORY,
             embedding_provider=settings.RAG_EMBEDDING_PROVIDER,
             embedding_model=settings.RAG_EMBEDDING_MODEL,
-            embedding_url=settings.ollama_base_url_effective
-            if ollama
-            else settings.RAG_EMBEDDING_URL,
+            embedding_url=settings.ollama_base_url_effective if ollama else served,
             # Each key goes only to its own: never OpenAI's to another
             # server asked in its place.
-            # ponytail: no key for a RAG_EMBEDDING_URL server; add a
-            # setting for one when a server asks.
+            # ponytail: no key for a server asked in OpenAI's place; add
+            # a setting for one when a server asks.
             embedding_key=settings.OLLAMA_API_KEY
             if ollama
-            else (None if settings.RAG_EMBEDDING_URL else settings.OPENAI_API_KEY),
+            else (None if served else settings.OPENAI_API_KEY),
             model_cache_dir=settings.RAG_MODEL_CACHE_DIR,
             chunk_size=settings.RAG_CHUNK_SIZE,
             chunk_overlap=settings.RAG_CHUNK_OVERLAP,

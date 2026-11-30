@@ -144,7 +144,10 @@ async def test_files_are_read_and_stored_a_batch_at_a_time(
     done = await sources.index(the, said.append)
 
     assert [len(held) for held, _ in index.indexed] == [2, 2, 1]
-    assert said == [f"Indexing {n} of 5 files..." for n in (2, 4, 5)]
+    # Each says how far, then its pace (``progress``).
+    assert [s.split("...")[0] for s in said] == [
+        f"Indexing {n} of 5 files" for n in (2, 4, 5)
+    ]
     assert (done.files, done.chunks) == (5, 10)
 
 
@@ -282,3 +285,18 @@ async def test_a_reindex_that_fails_leaves_the_collection_as_it_was(
     with pytest.raises(LoaderError, match="Nothing could be read"):
         await sources.index(await sources.held("docs"))
     assert moved == ["aside", "back"]
+
+
+def test_progress_says_how_fast_it_embeds_and_how_long_is_left() -> None:
+    from app.services.system.jobs import progress_of
+
+    said = sources.progress(400, 1595, chunks=5210, seconds=100.0)
+
+    # The bar still reads how far from it.
+    assert progress_of(said) == (400, 1595)
+    assert said.endswith("5,210 chunks, 52 a second, about 4m 58s left.")
+    slow = sources.progress(1, 3, chunks=12, seconds=8.0)
+    assert slow.endswith("12 chunks, 1.5 a second, about 16s left.")
+    # Nothing of its pace before anything is in, nor of time left at the end.
+    assert sources.progress(0, 9) == "Indexing 0 of 9 files..."
+    assert sources.progress(9, 9, chunks=40, seconds=4.0).endswith("10 a second.")

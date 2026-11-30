@@ -76,7 +76,7 @@ MESSAGES: dict[str, str] = {
     "component.database": "Datenbank mit SQLModel ORM (SQLite oder PostgreSQL)",
     "component.ingress": "Traefik Reverse Proxy und Load Balancer",
     "component.observability": "Logfire Observability, Tracing und Metriken",
-    "component.inference": "Local AI models via Ollama or llama.cpp, speech via Kokoro, hearing via speaches",
+    "component.inference": "Local AI models via Ollama or llama.cpp, speech via Kokoro, hearing via speaches, embeddings via llama.cpp",
     "component.secrets": "Encrypted credential store (keys editable, live)",
     "component.deploy": "Deployment-Ziel (Docker Compose), vom Overseer gelesen",
     "component.mcp": "MCP server: an outside assistant reads the app's tools",
@@ -211,6 +211,7 @@ MESSAGES: dict[str, str] = {
     ),
     "interactive.inference_speech": "Run a speech server (Kokoro-FastAPI) beside it, for ai[voice]?",
     "interactive.inference_hearing": "Run a hearing server (speaches) beside it, for ai[voice]?",
+    "interactive.inference_embeddings": "Run an embeddings server (llama.cpp) beside it, for RAG?",
     "interactive.ai_rag_label": "RAG (Retrieval-Augmented Generation):",
     "interactive.ai_rag_prompt": (
         "RAG für Dokumentenindexierung und semantische Suche aktivieren?"
@@ -1192,6 +1193,7 @@ MESSAGES: dict[str, str] = {
     "guided.prompt.inference_placement": "Where does the local model server run?",
     "guided.prompt.inference_speech": "Run a speech server beside it?",
     "guided.prompt.inference_hearing": "Run a hearing server beside it?",
+    "guided.prompt.inference_embeddings": "Run an embeddings server beside it?",
     "guided.prompt.worker_backend": "Worker-Backend auswählen",
     "guided.prompt.scheduler_backend": "Scheduler-Persistenz: Job-Verlauf über Neustarts hinweg behalten?",
     "guided.prompt.database_engine": "Datenbank-Engine für {context}",
@@ -1285,6 +1287,8 @@ MESSAGES: dict[str, str] = {
     "guided.choice.inference_speech.kokoro_fastapi": "Text to speech for ai[voice], where the model server runs.",
     "guided.choice.inference_hearing.none": "No hearing server. The default.",
     "guided.choice.inference_hearing.speaches": "Speech to text for ai[voice] (Parakeet), in its own container.",
+    "guided.choice.inference_embeddings.none": "No embeddings server. The default.",
+    "guided.choice.inference_embeddings.embeddings": "RAG's embedding model in its own container (llama.cpp): no torch in the app.",
     "guided.choice.worker.arq": "Einfacher, gut getesteter asynchroner Worker mit minimaler Konfiguration. Ideal für I/O-lastige Aufgaben. Der Standard.",
     "guided.choice.worker.dramatiq": "Mehrprozess-Aktormodell. Ideal für CPU-lastige Aufgaben, die von mehreren OS-Prozessen profitieren.",
     "guided.choice.worker.taskiq": "Async-nativ mit Brokern pro Queue und Redis-Streams-Transport mit Bestätigungen.",

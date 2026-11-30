@@ -85,10 +85,10 @@ def where(url: str, available: bool) -> list[tuple[str, str]]:
     return [("URL", url), ("Status", engines.STATES[available])]
 
 
-def _overview(server: InferenceServerStatus, base_url: str) -> dict[str, Any]:
+async def _overview(server: InferenceServerStatus, base_url: str) -> dict[str, Any]:
     """What it holds and the memory it takes (``inference.overview``'s row,
     as the engines overview shows it), and where the app reaches it."""
-    row = engines.text_row(server, base_url)
+    row = await engines.contained(engines.text_row(server, base_url))
     return {
         "figures": [
             {"label": "Memory", "value": engines.memory_said(row)},
@@ -194,4 +194,4 @@ async def context(tab: str, req: SectionRequest) -> dict[str, Any]:
     if tab == "models":
         return await models_view()
     server, base_url = await series.reading(sampler.SAMPLER)
-    return _reach(server, base_url) | _overview(server, base_url)
+    return _reach(server, base_url) | await _overview(server, base_url)

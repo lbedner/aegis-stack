@@ -21,6 +21,7 @@ from app.components.inference.engine import (
     RunningModel,
 )
 from app.components.inference.ollama import OllamaEngine
+from app.core.embeddings_server import EmbeddingsServerReading
 from app.core.hearing_server import HearingServerReading
 from app.core.speech_server import SpeechServerReading
 from tests._speech_server import PARAKEET
@@ -71,6 +72,9 @@ SPEECH_DOWN = SpeechServerReading(base_url=SPEECH_URL, available=False, error="r
 HEARING_URL = "http://speaches:8000/v1"
 HEARING_READY = HearingServerReading(
     base_url=HEARING_URL, available=True, models=[PARAKEET], loaded=[PARAKEET]
+)
+EMBEDDINGS_READY = EmbeddingsServerReading(
+    base_url="http://embeddings:8080", available=True, models=["nomic-embed-text"]
 )
 
 
@@ -126,6 +130,22 @@ def hearing(
     for name, fake in (("read", read), ("move", move)):
         monkeypatch.setattr(hearing_server, name, fake)
     return done
+
+
+def embedding(
+    monkeypatch: pytest.MonkeyPatch,
+    reading: EmbeddingsServerReading = EMBEDDINGS_READY,
+) -> None:
+    """The embeddings server set and faked (``app.core.embeddings_server``):
+    it reads as ``reading``."""
+    from app.core import embeddings_server
+    from app.core.config import settings
+
+    async def read(url: str) -> EmbeddingsServerReading:
+        return reading
+
+    monkeypatch.setattr(settings, "EMBEDDINGS_BASE_URL", reading.base_url)
+    monkeypatch.setattr(embeddings_server, "read", read)
 
 
 class FakeClient(OllamaEngine):

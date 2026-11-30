@@ -273,6 +273,20 @@
   .chip {
     @apply inline-block text-xs px-2 py-0.5 rounded border border-aegis-border text-aegis-muted whitespace-nowrap transition-colors hover:border-aegis-muted hover:text-aegis-text;
   }
+  /* Overseer's buttons (the Flet dashboard's ``PulseButton``, in CSS): the
+     accent as a border and a faint fill that deepens on hover, the text
+     the page's own. DaisyUI's outline, which an app's pages keep, fills
+     solid on hover instead; these outrank its hover, so border and text
+     hold. */
+  .overseer .btn-outline.btn-primary:not(:disabled) {
+    @apply border-primary bg-primary/10 text-aegis-text hover:bg-primary/20;
+  }
+  .overseer .btn-outline.btn-warning:not(:disabled) {
+    @apply border-warning bg-warning/10 text-aegis-text hover:bg-warning/20;
+  }
+  .overseer .btn-outline.btn-error:not(:disabled) {
+    @apply border-error bg-error/10 text-aegis-text hover:bg-error/20;
+  }
   /* A pressed chip or toggle action (Wrap, Pause), and a ticked chip. */
   :is(.chip, .action)[aria-pressed="true"],
   .peer:checked ~ .chip {

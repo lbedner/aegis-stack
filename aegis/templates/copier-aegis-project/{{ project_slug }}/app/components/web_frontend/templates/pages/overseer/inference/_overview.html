@@ -15,7 +15,7 @@
       {"key": "used_by", "label": "Used by", "wrap": True},
     ], engines) }}
   {% endcall %}
-  {% call card("Memory", "What each engine reports it holds; the machine's own total is not read from inside Docker.") %}
+  {% call card("Memory", "What each engine reports it holds, or its container uses; the machine's own total is not read from inside Docker.") %}
     {{ segment_bar(memory, reported_label, reported, id="inference-memory") }}
   {% endcall %}
   {% if to_add %}

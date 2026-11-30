@@ -28,7 +28,7 @@ SLUG = "kokoro_fastapi"
 # What a server of yours (speaking, hearing) is called on the Docker
 # network: the host, or its own compose service
 # (``inference[docker,kokoro_fastapi]``, ``inference[speaches]``).
-DOCKER_HOSTS = {"host.docker.internal", "kokoro-fastapi", "speaches"}
+DOCKER_HOSTS = {"host.docker.internal", "kokoro-fastapi", "speaches", "embeddings"}
 # Sent as a server of yours' key: without one the OpenAI client sends
 # OPENAI_API_KEY, the app's own, to a server that is not OpenAI.
 NO_KEY = "speech-server"
@@ -117,7 +117,8 @@ class SpeechServerError(Exception):
 
 
 def reach(settings: Any, setting: str = "SPEECH_BASE_URL") -> str | None:
-    """A server's address (``setting``: SPEECH_BASE_URL, HEARING_BASE_URL)
+    """A server's address (``setting``: SPEECH_BASE_URL, HEARING_BASE_URL,
+    EMBEDDINGS_BASE_URL)
     as this process reaches it: a shell on the host swaps a Docker name for
     localhost, on the port ``make serve`` published it on (its
     ``*_HOST_PORT``). Only inference and ai[voice] carry the settings;

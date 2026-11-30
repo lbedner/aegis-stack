@@ -65,6 +65,9 @@ def test_the_home_page_opens(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> N
     response = TestClient(app).get("/overseer")
     assert response.status_code == 200
     assert not select(response.text, 'a[href="/logout"]')  # nobody to sign out
+    # Marked as Overseer, whose buttons input.css restyles; an app's pages
+    # keep DaisyUI's.
+    one(response.text, "body.overseer")
 
 
 def test_another_host_sees_why_the_write_controls_are_hidden(

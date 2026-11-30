@@ -214,7 +214,7 @@ Embedding is the slow part, so with a worker it happens there: each batch is a t
 
 Without a worker, every batch is embedded in the webserver, one at a time: slow on CPU for a large pick, and the dialog says so. Add a worker (`aegis add worker`), or embed with a hosted model (`RAG_EMBEDDING_PROVIDER=openai`).
 
-The dialog closes at once and the collection's drawer follows the job, its progress pushed over SSE as it changes, and loads the new files when it ends; one job runs per collection at a time, and a collection being indexed cannot be deleted (409) until it finishes. A name the index cannot take (3 or more letters, digits, dots, dashes or underscores, no spaces) is refused before anything is read (by the dialog as it is typed, and the API with a 400, `POST /rag/index` too), and by the CLI before anything is embedded. The API's `POST /rag/collections/{name}/sources` reads the same way and answers when done.
+The dialog closes at once and the collection's drawer follows the job, its progress pushed over SSE as it changes (files done, chunks embedded, chunks a second and about how long is left), and loads the new files when it ends; one job runs per collection at a time, and a collection being indexed cannot be deleted (409) until it finishes. A name the index cannot take (3 or more letters, digits, dots, dashes or underscores, no spaces) is refused before anything is read (by the dialog as it is typed, and the API with a 400, `POST /rag/index` too), and by the CLI before anything is embedded. The API's `POST /rag/collections/{name}/sources` reads the same way and answers when done.
 
 An uploaded source is kept beside the index (`sources/<collection>/`) so it can be read again. However it leaves, it goes from there too: removed (`rag remove`, the API, Overseer), its collection deleted, or its collection rebuilt by `rag index`. A file the server held is never touched.
 
@@ -368,11 +368,13 @@ RAG_EMBEDDING_MODEL=nomic-embed-text
 
 ### A stack without torch
 
-`ai[rag, embed_server]` makes a stack whose RAG embeds through a server: `torch`, `sentence-transformers`, the CPU-only torch index and the raised memory limit are left out, and the default provider is `ollama` where the stack has Ollama, `openai` otherwise. A new stack with RAG and the inference component's Ollama gets it without asking. A stack made before keeps its in-process embedder until it adds the option:
+`ai[rag, embed_server]` makes a stack whose RAG embeds through a server: `torch`, `sentence-transformers`, the CPU-only torch index and the raised memory limit are left out, and the default provider is `ollama` where the stack has Ollama, `openai` otherwise. A new stack with RAG and the inference component's Ollama gets it without asking, and so does one with the component's [embeddings server](../../components/inference.md#an-embeddings-server) (`inference[embeddings]`), which RAG then embeds through: a local model with no Ollama and no key. A stack made before keeps its in-process embedder until it adds the option:
 
 ```bash
 aegis add-service "ai[embed_server]"
 ```
+
+Its `.env` still names the old provider: set `RAG_EMBEDDING_PROVIDER` to `ollama` or `openai` there, and reindex.
 
 ### Changing the model
 

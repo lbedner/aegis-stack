@@ -19,6 +19,7 @@ from ..constants import (
     AnswerKeys,
     AuthLevels,
     ComponentNames,
+    InferenceEmbeddings,
     InferenceHearing,
     InferencePlacement,
     InferenceSpeech,
@@ -329,6 +330,7 @@ class SelectionUI(Protocol):
 
     def choose_inference_speech(self) -> str: ...
     def choose_inference_hearing(self) -> str: ...
+    def choose_inference_embeddings(self) -> str: ...
 
     def configure_auth(self, service_name: str) -> str: ...
 
@@ -401,6 +403,12 @@ class TyperSelectionUI:
     def choose_inference_hearing(self) -> str:
         wanted = typer.confirm(f"  {t('interactive.inference_hearing')}", default=False)
         return InferenceHearing.SPEACHES if wanted else InferenceHearing.NONE
+
+    def choose_inference_embeddings(self) -> str:
+        wanted = typer.confirm(
+            f"  {t('interactive.inference_embeddings')}", default=False
+        )
+        return InferenceEmbeddings.EMBEDDINGS if wanted else InferenceEmbeddings.NONE
 
     def configure_auth(self, service_name: str) -> str:
         return interactive_auth_service_config(service_name)
@@ -533,8 +541,8 @@ def _step_generic_component(
 def _step_inference(
     spec: ComponentSpec, state: ProjectSelection, ui: SelectionUI
 ) -> None:
-    """Inference prompt, then where Ollama runs, its speech server and its
-    hearing server; defaults stay out of the bracket."""
+    """Inference prompt, then where Ollama runs and its speech, hearing
+    and embeddings servers; defaults stay out of the bracket."""
     desc = _translated_desc(spec.name, spec.description)
     if not ui.confirm(
         f"  {t('interactive.add_prompt', name=spec.display_title, description=desc)}",
@@ -547,6 +555,7 @@ def _step_inference(
             (ui.choose_inference_placement(), InferencePlacement.DEFAULT),
             (ui.choose_inference_speech(), InferenceSpeech.DEFAULT),
             (ui.choose_inference_hearing(), InferenceHearing.DEFAULT),
+            (ui.choose_inference_embeddings(), InferenceEmbeddings.DEFAULT),
         )
         if value != default
     ]

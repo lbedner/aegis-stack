@@ -213,6 +213,29 @@ class TestAddCommand:
         speech = (project_path / "app/core/speech_settings.py").read_text()
         assert '"http://speaches:8000/v1"' in speech
 
+    def test_add_gives_an_installed_inference_an_embeddings_server(
+        self, project_factory: ProjectFactory
+    ) -> None:
+        """``aegis add inference[embeddings]`` on a project that already has
+        inference adds the embeddings server: the answer, its container,
+        and the address RAG embeds through."""
+        project_path = project_factory("base")
+        first = run_aegis_command(
+            "add", "inference", "--project-path", str(project_path), "--yes"
+        )
+        assert first.success, f"Command failed: {first.stderr}"
+
+        result = run_aegis_command(
+            "add", "inference[embeddings]", "--project-path", str(project_path), "--yes"
+        )
+
+        assert result.success, f"Command failed: {result.stderr}"
+        answers = load_copier_answers(project_path)
+        assert answers.get("inference_embeddings") == "embeddings"
+        assert "embeddings:" in (project_path / "docker-compose.yml").read_text()
+        settings = (project_path / "app/core/speech_settings.py").read_text()
+        assert '"http://embeddings:8080"' in settings
+
     def test_the_ollama_provider_brings_inference_with_its_answers(
         self, project_factory: ProjectFactory
     ) -> None:

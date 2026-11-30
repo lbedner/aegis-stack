@@ -585,6 +585,46 @@ services:
       - dev
       - prod
 {%- endif %}
+{%- if include_inference and inference_embeddings == "embeddings" %}
+
+  embeddings:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    hostname: embeddings
+    environment:
+      - LLAMA_CACHE=/models
+    command:
+      - -hf
+      - ${EMBEDDINGS_MODEL:-nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0}
+      - --alias
+      - ${RAG_EMBEDDING_MODEL:-nomic-embed-text}
+      - --embeddings
+      - -c
+      - "8192"
+      - -b
+      - "8192"
+      - -ub
+      - "8192"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+    volumes:
+      - embeddings-models:/models
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    profiles:
+      - dev
+      - prod
+{%- endif %}
 
 {%- if include_ingress %}
   # TRAEFIK REVERSE PROXY
@@ -690,6 +730,9 @@ volumes:
 {%- endif %}
 {%- if include_inference and inference_hearing == "speaches" %}
   speaches-models:
+{%- endif %}
+{%- if include_inference and inference_embeddings == "embeddings" %}
+  embeddings-models:
 {%- endif %}
 {%- if include_ingress and ingress_tls %}
   traefik-letsencrypt:

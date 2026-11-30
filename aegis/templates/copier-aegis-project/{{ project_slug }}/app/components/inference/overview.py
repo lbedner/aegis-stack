@@ -5,31 +5,44 @@ Inference's overview, the ``inference status`` command and
 A row per engine: its job, whether it answers, what it holds, the memory it
 reports and who runs on it. Each engine reports memory its own way (Ollama
 each loaded model's, Kokoro-FastAPI its process's with its debug routes
-on, llama.cpp's server and speaches none), so a row that reports nothing
-says why, never 0. The engines' memory is not summed into the machine's:
-the webserver runs in Docker and sees the VM, not the host the engines run
-on, so the total is what the engines report together (``reported_bytes``).
+on, llama.cpp's servers and speaches none), so a row that reports nothing
+says why, never 0; one that runs in a container here has its container's
+(as last sampled, ``ui_runtime.sampled``). The engines' memory is not
+summed into the machine's: the webserver runs in Docker and sees the VM,
+not the host the engines run on, so the total is what the engines report,
+or their containers use, together (``reported_bytes``).
 
 Who runs on each is the AI service's to say (agents own their model, the
-voice profile its speech), read through its facade where the stack has it.
+voice profile its speech, the knowledge base its embedder), read through
+its facade where the stack has it.
 """
 
 import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
 from app.components.inference import ENGINES, inference_engine_class, sampler
 from app.components.inference.engine import InferenceServerStatus
-from app.core import discovery, hearing_server, series, speech_server
+from app.core import (
+    discovery,
+    embeddings_server,
+    hearing_server,
+    series,
+    speech_server,
+)
 from app.core.config import settings
+from app.core.constants import ComponentName
 from app.core.figures import FIGURES, absent
 from app.core.formatting import format_bytes
+from app.services.system import ui_runtime
 
-TEXT, SPEECH, HEARING = "Text", "Speech", "Hearing"
+TEXT, SPEECH, HEARING, EMBEDDINGS = "Text", "Speech", "Hearing", "Embeddings"
 DOWN = "It is not answering."
 UNREPORTED = "It does not report its memory."
+CONTAINER = "Its container's memory."
 NOTHING_REPORTED = "No engine reports its memory."
 REPORTED = "Reported together"
 STATES = {True: "Reachable", False: "Unreachable"}
@@ -38,8 +51,9 @@ DB = "app.core.db"
 
 
 class Engine(NamedTuple):
-    """What an engine is: its id (its ``inference[...]`` name, or the speech
-    or hearing server's slug), the name it goes by, and its job."""
+    """What an engine is: its id (its ``inference[...]`` name, or the
+    speech, hearing or embeddings server's slug), the name it goes by, and
+    its job."""
 
     id: str
     name: str
@@ -54,6 +68,7 @@ def text_engine() -> Engine:
 
 SPEECH_ENGINE = Engine(speech_server.SLUG, speech_server.NAME, SPEECH)
 HEARING_ENGINE = Engine(hearing_server.SLUG, hearing_server.NAME, HEARING)
+EMBEDDINGS_ENGINE = Engine(embeddings_server.SLUG, embeddings_server.NAME, EMBEDDINGS)
 
 
 class LoadedModel(BaseModel):
@@ -112,7 +127,8 @@ def memory_said(row: EngineRow) -> str:
 
 
 def total_said(found: InferenceOverview) -> str:
-    """The memory the engines report together, else that none does."""
+    """The memory the engines report (or their containers use) together,
+    else that none does."""
     if all(row.memory_bytes is None for row in found.engines):
         return NOTHING_REPORTED
     return format_bytes(found.reported_bytes)
@@ -169,7 +185,9 @@ def speech_row(reading: speech_server.SpeechServerReading) -> EngineRow:
         url=reading.base_url,
         loaded=[LoadedModel(name=m) for m in own],
         memory_bytes=memory,
-        memory_note=None if memory is not None else _note(reading.available, unreported),
+        memory_note=None
+        if memory is not None
+        else _note(reading.available, unreported),
     )
 
 
@@ -184,9 +202,40 @@ def hearing_row(reading: hearing_server.HearingServerReading) -> EngineRow:
     )
 
 
-def _to_add(has_speech: bool, has_hearing: bool) -> list[EngineToAdd]:
-    """The speech and hearing servers where none is set, and each other
-    text engine (an app runs one, so adding another switches to it)."""
+def embeddings_row(reading: embeddings_server.EmbeddingsServerReading) -> EngineRow:
+    """The embeddings server, as its sampler last read it: llama.cpp holds
+    the model it serves in memory, and reports none."""
+    return EngineRow(
+        **EMBEDDINGS_ENGINE._asdict(),
+        available=reading.available,
+        url=reading.base_url,
+        loaded=[LoadedModel(name=m) for m in reading.models],
+        memory_note=_note(reading.available, UNREPORTED),
+    )
+
+
+class Server(NamedTuple):
+    """A server beside the text engine: its module, its job, what reads it
+    (``sampler``'s name for it, looked up as it is read) and its row."""
+
+    module: Any
+    job: str
+    sampler: str
+    row: Callable[[Any], EngineRow]
+
+
+# Read, shown and offered in this order.
+SERVERS = (
+    Server(speech_server, SPEECH, "SPEECH", speech_row),
+    Server(hearing_server, HEARING, "HEARING", hearing_row),
+    Server(embeddings_server, EMBEDDINGS, "EMBEDDINGS", embeddings_row),
+)
+
+
+def _to_add(has: list[bool]) -> list[EngineToAdd]:
+    """Each server (``SERVERS``; ``has`` in that order) where none is set,
+    and each other text engine (an app runs one, so adding another switches
+    to it)."""
     current = inference_engine_class()
     found = [
         EngineToAdd(
@@ -198,18 +247,49 @@ def _to_add(has_speech: bool, has_hearing: bool) -> list[EngineToAdd]:
         for engine in ENGINES.values()
         if engine is not current
     ]
-    servers = (
-        (speech_server, SPEECH, has_speech),
-        (hearing_server, HEARING, has_hearing),
-    )
     found += [
         EngineToAdd(
-            name=server.NAME, job=job, how=f"{server.HOW_TO_ADD}.", command=server.ADD
+            name=s.module.NAME,
+            job=s.job,
+            how=f"{s.module.HOW_TO_ADD}.",
+            command=s.module.ADD,
         )
-        for server, job, has in servers
-        if not has
+        for s, there in zip(SERVERS, has, strict=True)
+        if not there
     ]
     return found
+
+
+async def _containers() -> dict[str, int]:
+    """The memory of each of the component's compose services, as last
+    sampled (``ui_runtime.sampled``: no Docker call): none before the
+    first reading, or without a deploy target."""
+    if (page := ui_runtime.page_of(ComponentName.INFERENCE)) is None:
+        return {}
+    found: dict[str, int] = {}
+    for row in (await ui_runtime.sampled(page))["rows"]:
+        # A reading kept from before rows named their service has none.
+        if (service := row.get("service")) and row["memory_value"] is not None:
+            found[service] = found.get(service, 0) + row["memory_value"]
+    return found
+
+
+def _contained(row: EngineRow, memory: dict[str, int]) -> EngineRow:
+    """``row`` with its container's memory, where it reports none and runs
+    in one here: a compose service is reached by its name, and from a
+    shell on the host (at localhost) is the one named as the engine is."""
+    used = memory.get(urlsplit(row.url or "").hostname or "")
+    if used is None and not settings.is_docker:
+        used = memory.get(row.id)
+    if row.memory_bytes is not None or used is None:
+        return row
+    return row.model_copy(update={"memory_bytes": used, "memory_note": CONTAINER})
+
+
+async def contained(row: EngineRow) -> EngineRow:
+    """``_contained``, for a row made apart from the overview (an engine's
+    own page)."""
+    return _contained(row, await _containers())
 
 
 def _engine_users() -> Callable[..., Awaitable[Any]] | None:
@@ -228,8 +308,8 @@ async def _users(session: Any, server: InferenceServerStatus) -> Any:
 
 
 async def _readings(serving: bool) -> list[Any]:
-    """The text engine, the speech server and the hearing server, together:
-    in the webserver, the samplers' last readings (one read a tick for every
+    """The text engine, then each server (``SERVERS``), together: in the
+    webserver, the samplers' last readings (one read a tick for every
     viewer); anywhere else, read now, needing no Redis. A server not set is
     not read (None)."""
     read = series.reading if serving else _now
@@ -237,12 +317,12 @@ async def _readings(serving: bool) -> list[Any]:
     async def unset() -> None:
         return None
 
-    servers = (
-        (sampler.SPEECH, speech_server.reach(settings)),
-        (sampler.HEARING, hearing_server.reach(settings)),
-    )
     return await asyncio.gather(
-        read(sampler.SAMPLER), *(read(s) if url else unset() for s, url in servers)
+        read(sampler.SAMPLER),
+        *(
+            read(getattr(sampler, s.sampler)) if s.module.reach(settings) else unset()
+            for s in SERVERS
+        ),
     )
 
 
@@ -254,12 +334,15 @@ async def read_overview(session: Any, *, serving: bool = True) -> InferenceOverv
     """Every engine now, and who runs on each where ``session`` is a
     database's; read from the sampled series where this process is the
     webserver (``serving``; a CLI command is not)."""
-    (server, url), speech, heard = await _readings(serving)
+    (server, url), *read = await _readings(serving)
     rows = [text_row(server, url)]
-    if speech is not None:
-        rows.append(speech_row(speech))
-    if heard is not None:
-        rows.append(hearing_row(heard))
+    rows += [
+        s.row(reading)
+        for s, reading in zip(SERVERS, read, strict=True)
+        if reading is not None
+    ]
+    held = await _containers()
+    rows = [_contained(row, held) for row in rows]
     used = await _users(session, server)
     by: dict[str, list[str]] = {}
     for use in used.uses if used is not None else []:
@@ -268,7 +351,7 @@ async def read_overview(session: Any, *, serving: bool = True) -> InferenceOverv
     return InferenceOverview(
         engines=engines,
         reported_bytes=sum(r.memory_bytes or 0 for r in engines),
-        to_add=_to_add(speech is not None, heard is not None),
+        to_add=_to_add([reading is not None for reading in read]),
     )
 
 

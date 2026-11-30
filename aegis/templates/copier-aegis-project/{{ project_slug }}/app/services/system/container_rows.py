@@ -16,6 +16,7 @@ def row(instance: Instance, stats: Stats | None) -> dict[str, Any]:
     return {
         "name": instance.name,
         "short": _short(instance),
+        "service": instance.service,
         "id": instance.id,
         **_state(instance),
         # Its parts too, for a view that shows them apart (htmx's cards).

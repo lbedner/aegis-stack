@@ -17,6 +17,8 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+from pydantic_ai.messages import SystemPromptPart
+
 VOICE = b"\x00\x01\x02\x03"
 # A live engine as ``live_engines.resolve`` gives it.
 ENGINE = SimpleNamespace(
@@ -52,6 +54,7 @@ class FakeSession:
         self.ends = ends
         self.audio: list[bytes] = []
         self.sent: list[str] = []
+        self.app_lines: list[str] = []  # the app's own lines (``SystemPromptPart``)
         self.interrupted: list[int] = []  # where each answer was cut off
         self.played_audio_bytes = 0
         self.usage = SimpleNamespace(input_tokens=100, output_tokens=40)
@@ -84,8 +87,11 @@ class FakeSession:
         self.audio.append(data)
         self._flag("_heard").set()
 
-    async def send(self, text: str) -> None:
-        self.sent.append(text)
+    async def send(self, content: Any) -> None:
+        if isinstance(content, SystemPromptPart):
+            self.app_lines.append(content.content)
+        else:
+            self.sent.append(content)
         self._flag("_asked").set()
 
     async def close(self) -> None:

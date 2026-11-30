@@ -795,6 +795,7 @@ SERVICES: dict[str, ServiceSpec] = {
                     "app/services/ai/domains/voice/queries.py",
                     "app/services/ai/domains/voice/live_engines.py",
                     "app/services/ai/domains/voice/realtime_calls.py",
+                    "app/services/ai/domains/voice/gpt_live.py",
                     "app/services/ai/domains/voice/call_turns.py",
                     "app/services/ai/domains/voice/call_setup.py",
                     "app/services/ai/domains/voice/live_voice.py",

@@ -435,7 +435,6 @@ def test_the_hooks_the_scripts_read_are_the_ones_the_markup_emits(
             "chat-live",
             "chat-call",
             "chat-mute",
-            "chat-live-turn",
             "chat-stage",
             "chat-stage-front",
             "chat-stage-strip",

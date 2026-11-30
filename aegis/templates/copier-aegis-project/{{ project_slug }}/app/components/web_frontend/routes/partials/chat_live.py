@@ -71,6 +71,7 @@ from .chat_live_lines import (
     TIME_UP,
     WRAP_UP,
     opening,
+    say,
 )
 
 # A mount's longest call (``ChatSurface.longest_call``): this long before
@@ -194,6 +195,7 @@ async def _shown(
     session: Any,
     image: Any,
     see: Callable[[ChatAttachment], Awaitable[str]],
+    as_app: bool,
 ) -> None:
     """A picture shown on the call: ``see`` looks at it as a turn, and the
     assistant is cued to say what it saw. The page is told the look is
@@ -210,7 +212,7 @@ async def _shown(
     except Exception:
         logger.exception("Looking at a picture on a call failed")
         cue = NOT_SEEN
-    await session.send(cue)
+    await say(session, cue, as_app=as_app)
     await _send(ws, {"type": "looked"})
 
 
@@ -222,6 +224,8 @@ async def _carry(
     stopped: asyncio.Event,
     clock: Callable[..., Awaitable[None]] | None = None,
     see: Callable[[ChatAttachment], Awaitable[str]] | None = None,
+    *,
+    as_app: bool,
 ) -> None:
     """The audio, both ways, until the page hangs up or the server ends
     the call (``stopped``); ``clock`` runs beside it (the longest call),
@@ -271,18 +275,18 @@ async def _carry(
             if said.get("type") == "shown" and see:
                 # Looked at beside the call, not in its way.
                 looking = asyncio.create_task(
-                    _shown(ws, session, said.get("image"), see)
+                    _shown(ws, session, said.get("image"), see, as_app)
                 )
                 looks.add(looking)
                 looking.add_done_callback(looks.discard)
             elif line := _cue(said):
-                await session.send(line)
+                await say(session, line, as_app=as_app)
 
     tasks = [asyncio.create_task(speak())]
     if clock:
         tasks.append(asyncio.create_task(clock(session)))
     try:
-        await session.send(opening(conversation))
+        await say(session, opening(conversation), as_app=as_app)
         hearing = asyncio.create_task(listen())
         tasks += [hearing, asyncio.create_task(stopped.wait())]
         await asyncio.wait(tasks[-2:], return_when=asyncio.FIRST_COMPLETED)
@@ -403,7 +407,7 @@ def live_router(
                     wrap = min(WRAP_UP_SECONDS, longest)
                     await asyncio.sleep(longest - wrap)
                     with contextlib.suppress(Exception):  # the limit holds regardless
-                        await session.send(WRAP_UP)
+                        await say(session, WRAP_UP, as_app=as_app)
                     await asyncio.sleep(wrap)
                     await end("limit", TIME_UP)
 
@@ -440,6 +444,8 @@ def live_router(
                         await end("refused", reason)
 
                 longest = bound.longest_call
+                model = live_engines.realtime_model(engine)
+                as_app = live_engines.is_gpt_live(model)
                 # The call's ledger row is kept on its own session, each
                 # write committed as it lands (``drive``).
                 async with get_async_session() as ledger:
@@ -458,12 +464,13 @@ def live_router(
                                 if longest
                                 else None,
                                 see,
+                                as_app=as_app,
                             ),
                             on_event=lambda event: _tell(ws, event),
                             on_saved=saved,
                             on_drawn=lambda card_ids: show_cards(ws, card_ids),
                             conversation_id=conversation.id,
-                            model=live_engines.realtime_model(engine),
+                            model=model,
                             agent_slug=answers,
                             user_id=bound.user,
                             owner_user_id=owner_user_id,

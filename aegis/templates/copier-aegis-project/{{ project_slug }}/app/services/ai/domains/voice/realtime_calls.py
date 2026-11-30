@@ -27,7 +27,7 @@ from app.services.ai.domains.chat.chat_kit.models import ChatRole
 from app.services.ai.domains.chat.readings import reading_stage
 from app.services.ai.domains.chat.user_memory import memory_user
 from app.services.ai.domains.spend import calls
-from app.services.ai.domains.voice import live_engines
+from app.services.ai.domains.voice import gpt_live, live_engines
 from app.services.ai.domains.voice.call_turns import (
     END_CALL as END_CALL,  # what the call path reads it as
 )
@@ -219,9 +219,9 @@ async def realtime_for(
     itself."""
     from app.services.ai.service.chat import held_agent
 
-    hands_off = live_engines.LIVE_HANDS_OFF if is_gpt_live(model) else None
+    live_manners = live_engines.GPT_LIVE_MANNERS if is_gpt_live(model) else None
     style = None if chained else voice.TTS_INSTRUCTIONS
-    manners = (instructions, style, pronunciation_instructions(), hands_off)
+    manners = (instructions, style, pronunciation_instructions(), live_manners)
     instructions = "\n\n".join(filter(None, manners))
     # A call answers as its agent without taking the thread: typed turns
     # after it would answer as the voice model.
@@ -249,7 +249,9 @@ async def realtime_for(
         past = _seeded(setup, seeded)
         instructions = _and_history(instructions, setup.history_summary)
     realtime = agent.realtime(
-        await cascade.for_call(ai, model, user_id=user_id) if chained else model,
+        await cascade.for_call(ai, model, user_id=user_id)
+        if chained
+        else gpt_live.for_call(model),
         instructions=await call_instructions(agent, history),
         model_settings=_model_settings(
             model, voice, max_output_tokens, instructions, chained=chained

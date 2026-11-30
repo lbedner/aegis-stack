@@ -515,19 +515,6 @@
   const stepping = (step) => {
     call.step = step;
     happen({ type: 'step', on: true });
-    shown(step);
-  };
-  // Each step in the thread as it runs, under her name, as a typed turn's
-  // are; the saved turn redraws the thread with them. One row a turn.
-  const shown = (step) => {
-    if (!step || !chatThread() || !document.getElementById('chat-live-turn')) return;
-    if (!call.turn?.isConnected) {
-      call.turn = clone('chat-live-turn');
-      chatThread().append(call.turn);
-    }
-    const row = document.createElement('li');
-    row.textContent = step;
-    call.turn.querySelector('[data-trail]').append(row);
   };
   const stepped = () => {
     call.step = null;
@@ -546,7 +533,6 @@
   };
   // Its reply is done: no longer the cut one, and its steps with it.
   const replied = () => {
-    call.turn = null; // the next turn's steps go under a row of their own
     happen({ type: 'reply' });
     stepped();
   };

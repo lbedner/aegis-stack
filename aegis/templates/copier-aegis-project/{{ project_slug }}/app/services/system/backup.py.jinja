@@ -29,7 +29,12 @@ from app.core.db import DATABASE_PATH
 from app.core.db import client_url
 {% endif %}
 from app.core.log import logger
-from app.core.storage import CACHE_DIR, FilesystemStorage, get_storage
+from app.core.storage import (
+    CACHE_DIR,
+    STORAGE_ARCNAME,
+    FilesystemStorage,
+    get_storage,
+)
 
 # Backup file naming pattern
 BACKUP_FILE_PREFIX = "database_backup_"
@@ -107,6 +112,12 @@ def list_backups(
     return files
 
 
+def _holds_documents(root: Path) -> bool:
+    """Whether the store holds anything a backup keeps: more than
+    ``CACHE_DIR``."""
+    return root.is_dir() and any(entry.name != CACHE_DIR for entry in root.iterdir())
+
+
 def _snapshot_storage(source: Path, destination: Path) -> None:
     """A plain tar of the object store, streamed file by file.
 
@@ -116,17 +127,16 @@ def _snapshot_storage(source: Path, destination: Path) -> None:
 
     Written under a temporary name and renamed when complete, so a run
     that dies halfway never leaves a truncated archive counted as a backup.
-    Blocking, so callers run it off the loop. Leaves out ``CACHE_DIR``,
-    files the app downloads again on its own.
+    Blocking, so callers run it off the loop. Leaves out ``CACHE_DIR``.
     """
-    skipped = f"storage/{CACHE_DIR}"
+    skipped = f"{STORAGE_ARCNAME}/{CACHE_DIR}"
 
     def kept(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
         return None if member.name == skipped else member
 
     partial = destination.with_name(destination.name + ".partial")
     with tarfile.open(partial, "w") as tar:
-        tar.add(source, arcname="storage", filter=kept)
+        tar.add(source, arcname=STORAGE_ARCNAME, filter=kept)
     partial.replace(destination)
 
 {% if database_engine != "sqlite" %}
@@ -205,7 +215,7 @@ async def backup_database_job() -> None:
     # bucket keeps its own copies, and a store nothing has written to yet
     # has nothing to keep.
     storage_root = Path(settings.STORAGE_ROOT)
-    if isinstance(get_storage(), FilesystemStorage) and storage_root.is_dir():
+    if isinstance(get_storage(), FilesystemStorage) and _holds_documents(storage_root):
         storage_path = (
             directory / f"{STORAGE_BACKUP_PREFIX}{timestamp}{STORAGE_BACKUP_SUFFIX}"
         )

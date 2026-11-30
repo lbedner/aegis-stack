@@ -17,7 +17,6 @@ from app.services.system.offsite import offsite_backup_job
 JOBS: tuple[ServiceJob, ...] = (
 {%- if include_scheduler %}
     # Who owns a client's network: MaxMind updates the file twice a week.
-    # Does nothing until MAXMIND_ACCOUNT_ID and MAXMIND_LICENSE_KEY are set.
     ServiceJob(
         refresh_job,
         "network_owner_refresh",

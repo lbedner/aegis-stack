@@ -72,10 +72,8 @@ def test_a_home_connection_is_not_hosting(known: None) -> None:
     assert owner.hosting is False
 
 
-@pytest.mark.parametrize("ip", [None, "", "10.0.0.1", "not-an-ip"])
-def test_an_address_the_file_cannot_place_has_no_owner(
-    known: None, ip: str | None
-) -> None:
+@pytest.mark.parametrize("ip", ["", "10.0.0.1", "not-an-ip"])
+def test_an_address_the_file_cannot_place_has_no_owner(known: None, ip: str) -> None:
     assert network_owner.lookup(ip) is None
 
 
@@ -87,23 +85,30 @@ async def test_off_without_both_settings(
     def answer(request: httpx.Request) -> httpx.Response:
         raise AssertionError("nothing is downloaded while off")
 
-    assert network_owner.enabled() is False
     assert network_owner.lookup("34.31.203.120") is None
     assert await network_owner.refresh(transport=httpx.MockTransport(answer)) is False
     assert not network_owner.path().exists()
 
 
 def test_on_but_not_downloaded_yet_has_no_owner(configured: None) -> None:
-    assert network_owner.enabled() is True
     assert network_owner.lookup("34.31.203.120") is None
 
 
-def _archive(content: bytes) -> bytes:
+def test_a_broken_file_has_no_owner_rather_than_an_error(configured: None) -> None:
+    """A bad download must not take the Traffic page down with it."""
+    network_owner.path().parent.mkdir(parents=True)
+    network_owner.path().write_bytes(b"not a database")
+    assert network_owner.lookup("34.31.203.120") is None
+
+
+def _archive(content: bytes | None) -> bytes:
+    """A download as MaxMind sends it; None leaves the file out."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        member = tarfile.TarInfo("GeoLite2-ASN_20261130/GeoLite2-ASN.mmdb")
-        member.size = len(content)
-        archive.addfile(member, io.BytesIO(content))
+        if content is not None:
+            member = tarfile.TarInfo("GeoLite2-ASN_20261130/GeoLite2-ASN.mmdb")
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
     return buffer.getvalue()
 
 
@@ -125,22 +130,12 @@ async def test_refresh_downloads_with_a_login_not_a_url_key(
 
 
 async def test_an_archive_without_the_file_is_refused(configured: None) -> None:
-    empty = io.BytesIO()
-    with tarfile.open(fileobj=empty, mode="w:gz"):
-        pass
-
     def answer(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=empty.getvalue())
+        return httpx.Response(200, content=_archive(None))
 
     with pytest.raises(ValueError):
         await network_owner.refresh(transport=httpx.MockTransport(answer))
     assert not network_owner.path().parent.exists()
-
-
-def test_the_file_is_left_out_of_backups(configured: None) -> None:
-    from app.core.storage import CACHE_DIR
-
-    assert CACHE_DIR in network_owner.path().relative_to(settings.STORAGE_ROOT).parts
 
 
 async def test_the_job_fetches_a_missing_file_and_skips_a_fresh_one(

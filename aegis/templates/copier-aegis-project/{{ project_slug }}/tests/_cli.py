@@ -1,14 +1,12 @@
 """Run a project CLI command the way ``main()`` does, output captured."""
 
-import asyncio
-import inspect
 import sys
 from types import SimpleNamespace
 
 import click
 from typer.testing import CliRunner
 
-from app.cli.main import app, run_command
+from app.cli.main import app, exit_code_of
 
 runner = CliRunner()
 
@@ -21,12 +19,7 @@ def invoke(args: list[str], input: str | None = None) -> SimpleNamespace:
     code = 0
     with runner.isolation(input=input) as (stdout, _stderr, _output):
         try:
-            value = app(args, standalone_mode=False)
-            if inspect.iscoroutine(value):
-                asyncio.run(run_command(value))
-            elif isinstance(value, int):
-                # A plain command's typer.Exit comes back as its code.
-                code = value
+            code = exit_code_of(app(args, standalone_mode=False))
         except click.exceptions.Exit as exc:
             code = exc.exit_code
         except click.exceptions.ClickException as exc:

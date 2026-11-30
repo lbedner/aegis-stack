@@ -71,12 +71,11 @@ class NetworkOwner:
 
 
 def path() -> Path:
-    """Where the downloaded file lives: on the shared volume, out of backups."""
+    """Where the downloaded file lives."""
     return Path(settings.STORAGE_ROOT) / CACHE_DIR / "network-owner" / f"{EDITION}.mmdb"
 
 
 def enabled() -> bool:
-    """Whether the lookup is configured (both MaxMind settings set)."""
     return bool(settings.MAXMIND_ACCOUNT_ID and settings.MAXMIND_LICENSE_KEY)
 
 
@@ -85,14 +84,12 @@ _opened: tuple[float, maxminddb.Reader] | None = None
 
 def _reader() -> maxminddb.Reader | None:
     """The file, opened once and again after ``refresh`` replaces it; None
-    while off or not downloaded yet."""
+    while off. Raises while it is missing or unreadable (``lookup`` answers
+    None)."""
     global _opened
     if not enabled():
         return None
-    try:
-        mtime = path().stat().st_mtime
-    except FileNotFoundError:
-        return None
+    mtime = path().stat().st_mtime
     if _opened is None or _opened[0] != mtime:
         if _opened is not None:
             _opened[1].close()
@@ -100,15 +97,14 @@ def _reader() -> maxminddb.Reader | None:
     return _opened[1]
 
 
-def lookup(ip: str | None) -> NetworkOwner | None:
-    """The network ``ip`` belongs to; None while off, or for an address the
-    file does not know (a private one, a malformed one)."""
-    reader = _reader() if ip else None
-    if reader is None:
-        return None
+def lookup(ip: str) -> NetworkOwner | None:
+    """The network ``ip`` belongs to; None while off, for an address the
+    file does not know (a private one, a malformed one), or while the file
+    cannot be read (a bad download leaves the pages that ask working)."""
     try:
-        found = reader.get(ip)
-    except ValueError:
+        reader = _reader()
+        found = reader.get(ip) if reader else None
+    except (ValueError, OSError, maxminddb.InvalidDatabaseError):
         return None
     if not isinstance(found, dict) or "autonomous_system_number" not in found:
         return None
@@ -118,9 +114,9 @@ def lookup(ip: str | None) -> NetworkOwner | None:
 
 
 async def refresh(transport: httpx.AsyncBaseTransport | None = None) -> bool:
-    """Download the newest file over the old one; False while off. MaxMind
-    updates it twice a week. The account ID and key go as a login, never in
-    the URL, so they stay out of request traces."""
+    """Download the newest file over the old one; False while off. The
+    account ID and key go as a login, never in the URL, so they stay out of
+    request traces."""
     if not enabled():
         return False
     async with httpx.AsyncClient(
@@ -143,8 +139,7 @@ async def refresh(transport: httpx.AsyncBaseTransport | None = None) -> bool:
 
 
 async def refresh_job() -> bool:
-    """The scheduled refresh, weekly and as the scheduler starts: skips a
-    file younger than ``FRESH_SECONDS``."""
+    """The scheduled refresh (``FRESH_SECONDS``)."""
     target = path()
     if target.is_file() and time.time() - target.stat().st_mtime < FRESH_SECONDS:
         return False

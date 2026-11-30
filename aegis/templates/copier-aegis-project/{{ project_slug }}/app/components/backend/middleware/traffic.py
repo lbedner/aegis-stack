@@ -75,13 +75,6 @@ REDIS_KEYS = (
 )
 
 
-def _network(ip: str) -> str:
-    """Who owns the source's network (``security/network_owner.py``); blank
-    while that is off or the address is unknown."""
-    owner = network_owner.lookup(ip)
-    return owner.label if owner else ""
-
-
 class TrafficMonitor:
     """Per-source-IP request counts with a Redis-or-in-memory backend.
 
@@ -204,7 +197,9 @@ class TrafficMonitor:
         sources = [
             {
                 "ip": ip,
-                "network": _network(ip),
+                "network": owner.label
+                if (owner := network_owner.lookup(ip))
+                else "",
                 "requests": count,
                 "share": round(count / denom, 4),
             }

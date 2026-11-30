@@ -310,6 +310,32 @@ class TestTraffic:
             text(one(html, "tbody tr:not([data-detail]) td:nth-child(2)")) == "10.0.0.9"
         )
 
+    def test_names_who_owns_each_sources_network(
+        self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def sources(**_: Any) -> dict[str, Any]:
+            return {
+                "total_requests": 10,
+                "window_hours": 24,
+                "backend": "redis",
+                "sources": [
+                    {
+                        "ip": "34.31.203.120",
+                        "network": "Google LLC (hosting)",
+                        "requests": 9,
+                        "share": 0.9,
+                    }
+                ],
+                "dominant": None,
+            }
+
+        monkeypatch.setattr(overseer_server, "get_traffic_sources", sources)
+        html = _get(signed_in, "traffic")
+        assert (
+            text(one(html, "tbody tr:not([data-detail]) td:nth-child(3)"))
+            == "Google LLC (hosting)"
+        )
+
 
 class TestLifecycle:
     def test_shows_hooks_and_middleware(self, signed_in: TestClient) -> None:

@@ -21,6 +21,7 @@
   {% call card("Top source IPs") %}
     {{ data_table([
       {"key": "ip", "label": "Source IP"},
+      {"key": "network", "label": "Network"},
       {"key": "requests", "label": "Requests", "kind": "int", "align": "right"},
       {"key": "share_pct", "label": "Share", "align": "right"},
     ], sources, empty="No source IPs recorded in this window", detail=source_detail) }}

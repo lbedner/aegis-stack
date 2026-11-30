@@ -32,6 +32,25 @@ if TYPE_CHECKING:
 # The component this client fronts (``ownership``, ``ontology.calls``).
 FRONTS = ComponentName.STORAGE
 
+# Under ``STORAGE_ROOT``, files the app can download again (the network owner
+# file): on the volume every app container shares, left out of backups.
+CACHE_DIR = ".cache"
+
+
+def write_whole(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` so a reader sees the old file or the new
+    one, never half of it: staged under a unique name beside it, then
+    renamed. Two writers at once each stage their own."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, staged = tempfile.mkstemp(dir=path.parent, suffix=".partial")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(staged, path)
+    except BaseException:
+        Path(staged).unlink(missing_ok=True)
+        raise
+
 DIGEST_ALGORITHM = "sha256"
 # A key is exactly what ``content_key`` produces. Keys arrive from
 # database columns and API payloads, so they are validated rather than
@@ -121,15 +140,7 @@ class FilesystemStorage:
         if path.exists():
             # Same bytes, same key, same object: storing twice costs one.
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, staged = tempfile.mkstemp(dir=path.parent, suffix=".partial")
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-            os.replace(staged, path)
-        except BaseException:
-            Path(staged).unlink(missing_ok=True)
-            raise
+        write_whole(path, data)
 
     async def put(self, data: bytes, *, content_type: str | None = None) -> str:
         key = content_key(data)

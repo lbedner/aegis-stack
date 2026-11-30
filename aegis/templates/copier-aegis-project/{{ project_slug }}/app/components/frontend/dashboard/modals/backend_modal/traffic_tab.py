@@ -162,6 +162,7 @@ class TrafficTab(ft.Container):
     def _sources_table(sources: list) -> ft.Control:
         columns = [
             DataTableColumn("Source IP", style="primary"),
+            DataTableColumn("Network"),
             DataTableColumn("Requests", width=120, alignment="right"),
             DataTableColumn("Share", width=100, alignment="right"),
         ]
@@ -172,6 +173,7 @@ class TrafficTab(ft.Container):
                 ExpandableRow(
                     cells=[
                         str(src.get("ip", "-")),
+                        str(src.get("network") or ""),
                         f"{int(src.get('requests', 0) or 0):,}",
                         f"{share_pct:.0f}%",
                     ],

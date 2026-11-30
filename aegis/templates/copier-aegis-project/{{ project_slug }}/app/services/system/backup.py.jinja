@@ -29,7 +29,7 @@ from app.core.db import DATABASE_PATH
 from app.core.db import client_url
 {% endif %}
 from app.core.log import logger
-from app.core.storage import FilesystemStorage, get_storage
+from app.core.storage import CACHE_DIR, FilesystemStorage, get_storage
 
 # Backup file naming pattern
 BACKUP_FILE_PREFIX = "database_backup_"
@@ -116,11 +116,17 @@ def _snapshot_storage(source: Path, destination: Path) -> None:
 
     Written under a temporary name and renamed when complete, so a run
     that dies halfway never leaves a truncated archive counted as a backup.
-    Blocking, so callers run it off the loop.
+    Blocking, so callers run it off the loop. Leaves out ``CACHE_DIR``,
+    files the app downloads again on its own.
     """
+    skipped = f"storage/{CACHE_DIR}"
+
+    def kept(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
+        return None if member.name == skipped else member
+
     partial = destination.with_name(destination.name + ".partial")
     with tarfile.open(partial, "w") as tar:
-        tar.add(source, arcname="storage")
+        tar.add(source, arcname="storage", filter=kept)
     partial.replace(destination)
 
 {% if database_engine != "sqlite" %}

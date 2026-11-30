@@ -1,8 +1,10 @@
 """Tests for RAG service core functionality."""
 
 from pathlib import Path
+import re
 from types import SimpleNamespace
 from typing import Any
+import zlib
 
 import pytest
 
@@ -10,16 +12,33 @@ from app.services.rag.config import RAGServiceConfig
 from app.services.rag.service import LoaderError, RAGService
 
 
+def _by_words(texts: list[str]) -> list[list[float]]:
+    """An embedder with no model: a text's vector counts its words, each
+    in the slot its checksum picks, so texts sharing words are near."""
+    vectors = []
+    for text in texts:
+        vector = [0.0] * 64
+        for word in re.findall(r"[a-z]+", text.lower()):
+            vector[zlib.crc32(word.encode()) % 64] += 1.0
+        vectors.append(vector)
+    return vectors
+
+
 @pytest.fixture
 def rag_service(tmp_path: Path) -> RAGService:
-    """Create RAG service instance with temporary storage."""
+    """A RAG service with temporary storage, embedding by words: the
+    stack may ship no embedding model, and none is downloaded for a test."""
     config = RAGServiceConfig(
         persist_directory=str(tmp_path / "chromadb"),
         chunk_size=500,
         chunk_overlap=100,
         default_top_k=3,
     )
-    return RAGService(config)
+    service = RAGService(config)
+    service.vectorstore._create_embedding_function = (  # type: ignore[method-assign]
+        lambda key: _by_words
+    )
+    return service
 
 
 @pytest.fixture
@@ -206,6 +225,9 @@ class _Store:
         self.asked.append(f"add {len(documents)}")
         return SimpleNamespace(chunk_ids=[])
 
+    async def check(self, collection_name: str) -> None:
+        self.asked.append("check")
+
     async def delete_collection(self, collection_name: str) -> bool:
         self.asked.append(f"delete {collection_name}")
         return True
@@ -224,7 +246,8 @@ async def test_a_file_added_again_keeps_none_of_its_old_chunks(
 
     await rag_service.add_file(note, "default")
 
-    assert store.asked == [f"remove {note.absolute()}", "add 1"]
+    # Checked first: a collection another model embedded loses nothing.
+    assert store.asked == ["check", f"remove {note.absolute()}", "add 1"]
 
 
 @pytest.mark.asyncio

@@ -9,6 +9,33 @@
 
 ### Added
 
+- **RAG embeds in Ollama, and the app ships without torch.**
+  `RAG_EMBEDDING_PROVIDER=ollama` asks the inference component's Ollama
+  for vectors (`nomic-embed-text` by default; `rag install-model` pulls
+  it), so nothing embeds in the app's process. A new stack with RAG and
+  Ollama is made that way: no `torch` or `sentence-transformers` (about
+  830MB), no CPU-only torch index, and the webserver's memory limit stays
+  768M. A stack made before keeps its in-process embedder until
+  `aegis add-service "ai[embed_server]"`. `RAG_EMBEDDING_URL` points the
+  `openai` provider at any server speaking its embeddings API (llama.cpp,
+  LM Studio) (#2064).
+- **A collection says who embedded it.** Each records its provider and
+  model, shown by `rag list`, the collections API and Overseer's
+  Knowledge page. One embedded by another model than the one set now is
+  refused with what to do, where it used to fail on a vector size or
+  return wrong neighbours; re-indexing it embeds it again from nothing and
+  keeps the old vectors until the new ones are in. RAG's health and the
+  Knowledge page say when the embedder is not there to ask.
+- **How long she answers, per agent.** Each agent has an answer length for
+  typed turns and one for calls (brief, normal or detailed; normal and brief
+  by default), set in its Overseer drawer, the agents API or seen in
+  `agents show`. It closes her prompt, after any call or meeting manners,
+  which now close it too instead of leading it: a call reuses the head a
+  typed turn cached. Every call answers at the call length. GPT-Live's
+  backend, which writes what its voice says, now takes the call's section:
+  told nothing, it answered as typed and the voice read that out. Length
+  and close-out rules live in that one section; the call instructions keep
+  never reading out a figure the card shows.
 - **A hearing server.** `aegis add inference[speaches]` runs
   [speaches](https://github.com/speaches-ai/speaches) in the compose stack
   with Parakeet loaded, and the app hears through it

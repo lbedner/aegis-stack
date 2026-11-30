@@ -41,10 +41,21 @@ async def collection_stats() -> list[Any]:
     return await every()
 
 
-def service_status() -> tuple[dict[str, Any], list[str]]:
-    """The index's configuration, and what is wrong with it."""
-    service = _service()
-    return service.get_service_status(), service.validate_service()
+async def service_status() -> tuple[dict[str, Any], list[str]]:
+    """The index's configuration, and what is wrong with it (a collection
+    another model embedded says so in its own row)."""
+    from app.services.rag.collections import issues
+
+    return _service().get_service_status(), await issues(())
+
+
+def _embedded(collection: Any) -> dict[str, Any] | None:
+    """Who embedded ``collection``, marked when it is not who embeds now."""
+    if not collection.embedder:
+        return None
+    if not collection.stale:
+        return {"label": collection.embedder}
+    return {"label": collection.embedder, "tone": "warn", "sub": "Re-index to search"}
 
 
 async def collection_files(name: str) -> list[Any]:
@@ -162,7 +173,7 @@ async def search(**query: Any) -> list[Any]:
 
 
 async def knowledge_context(query: Any) -> dict[str, Any]:
-    status, problems = service_status()
+    status, problems = await service_status()
     collections = await collection_stats()
     wanted = query.get(COLLECTION_PARAM) or ""
     return drawer_state(COLLECTION_PARAM, drawer_url(wanted) if wanted else None) | {
@@ -190,6 +201,7 @@ async def knowledge_context(query: Any) -> dict[str, Any]:
                 "name": {"label": c.name, "url": collection_url(c.name)},
                 "chunks": c.count,
                 "documents": c.doc_count,
+                "embedded": _embedded(c),
             }
             for c in collections
         ],

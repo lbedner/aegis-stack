@@ -5,7 +5,6 @@ from typing import Annotated
 
 import typer
 from app.cli import theme
-from app.core.config import settings
 from app.core.log import suppress_logs
 from app.i18n import lazy_t, t
 from app.services.rag.config import get_rag_config
@@ -20,7 +19,7 @@ from rich.progress import (
     TextColumn,
 )
 from rich.table import Table
-from app.cli.rag.shared import _ensure_model_ready, app, console, format_duration, get_rag_service
+from app.cli.rag.shared import ensure_ready, app, console, format_duration, get_rag_service
 
 
 @app.command("index", help=lazy_t("rag.help_index"))
@@ -39,8 +38,7 @@ async def index_documents(
     ] = None,
 ) -> None:
     # Ensure embedding model is available (download if needed)
-    if settings.RAG_EMBEDDING_PROVIDER == "sentence-transformers":
-        _ensure_model_ready()
+    await ensure_ready()
 
     rag_service = get_rag_service()
 
@@ -149,8 +147,7 @@ async def add_file(
     ] = False,
 ) -> None:
     # Ensure embedding model is available (download if needed)
-    if settings.RAG_EMBEDDING_PROVIDER == "sentence-transformers":
-        _ensure_model_ready()
+    await ensure_ready()
 
     rag_service = get_rag_service()
 

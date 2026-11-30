@@ -84,9 +84,8 @@ class RAGService:
         )
         self.vectorstore = VectorStoreManager(
             persist_directory=self.config.persist_directory,
-            embedding_provider=self.config.embedding_provider,
-            embedding_model=self.config.embedding_model,
-            openai_api_key=self.config.openai_api_key,
+            embedder=self.config.embedder,
+            api_key=self.config.embedding_key,
             model_cache_dir=self.config.model_cache_dir,
         )
         self._last_activity: datetime | None = None
@@ -191,26 +190,16 @@ class RAGService:
         collection_name: str,
         top_k: int | None = None,
         filter_metadata: dict[str, Any] | None = None,
+        vector: list[float] | None = None,
     ) -> list[SearchResult]:
-        """
-        Query vector store for relevant documents.
-
-        Args:
-            query: Search query text
-            collection_name: ChromaDB collection to search
-            top_k: Number of results to return (default from config)
-            filter_metadata: Optional metadata filter
-
-        Returns:
-            list[SearchResult]: Ranked search results with scores
-
-        Raises:
-            SearchError: If search fails
-        """
+        """The ``top_k`` (the configured default when None) nearest chunks
+        of ``collection_name`` to ``query``, ranked, within
+        ``filter_metadata``; ``vector`` is the query embedded already, for
+        one asked of several collections. SearchError when it fails."""
         try:
             k = top_k or self.config.default_top_k
             results = await self.vectorstore.search(
-                query, collection_name, k, filter_metadata
+                query, collection_name, k, filter_metadata, vector=vector
             )
             self._last_activity = datetime.now(UTC)
             return results
@@ -243,10 +232,16 @@ class RAGService:
         """
         k = top_k or self.config.default_top_k
         merged: list[SearchResult] = []
+        try:  # embedded once, whatever the number of collections
+            vector = await self.vectorstore.question(query)
+        except Exception as e:
+            raise SearchError(f"Failed to search: {e}") from e
         for collection_name in allowed_collections:
             try:
                 merged.extend(
-                    await self.search(query, collection_name, k, filter_metadata)
+                    await self.search(
+                        query, collection_name, k, filter_metadata, vector
+                    )
                 )
             except SearchError as e:
                 logger.warning(
@@ -388,6 +383,8 @@ class RAGService:
         # Chunk the file
         chunks = await self.chunker.chunk(documents)
 
+        # Refused before anything of the file goes, not after.
+        await self.vectorstore.check(collection_name)
         # Its old chunks first: a file that shrank would leave its last ones.
         source_path = str(file_path.absolute())
         await self.vectorstore.remove_by_source(collection_name, [source_path])
@@ -483,8 +480,8 @@ class RAGService:
         return {
             "enabled": self.config.enabled,
             "persist_directory": self.config.persist_directory,
-            "embedding_provider": self.config.embedding_provider,
-            "embedding_model": self.config.embedding_model,
+            "embedding_provider": self.config.embedder.provider,
+            "embedding_model": self.config.embedder.model,
             "chunk_size": self.config.chunk_size,
             "chunk_overlap": self.config.chunk_overlap,
             "default_top_k": self.config.default_top_k,

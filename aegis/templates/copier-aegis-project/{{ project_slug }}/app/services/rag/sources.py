@@ -16,11 +16,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.services.rag import embedding, knowable
+from app.services.rag import embedding, knowable, replacing
 from app.services.rag.config import get_rag_service
 from app.services.rag.loaders import DEFAULT_EXTENSIONS
 from app.services.rag.models import Indexed
 from app.services.rag.service import LoaderError, RAGService
+from app.services.rag.vectorstore import EmbedderChangedError
 from app.services.rag.uploads import (
     check_name,
     forget_kept,
@@ -60,6 +61,8 @@ class Plan:
     collection: str
     files: list[str]
     replace: bool = False
+    # Every source the collection holds is read again (``held``).
+    whole: bool = False
 
 
 async def plan(
@@ -82,7 +85,8 @@ async def plan(
 
     Every refusal is here, before anything changes: ValueError for a
     collection name the index cannot take, nothing to add, or a name an
-    upload cannot be kept by; LoaderError (a ValueError too) for a path
+    upload cannot be kept by, or a collection another model embedded
+    (EmbedderChangedError: re-index it first, or ``replace``); LoaderError (a ValueError too) for a path
     that is not there, or nothing to read at all."""
     check_name(collection)
     types, left_out = list(extensions) or None, list(exclude) or None
@@ -91,6 +95,8 @@ async def plan(
     if not uploads and not named and not parts:
         raise ValueError("Send a file, a path or a part of this app.")
     service = get_rag_service()
+    if not replace:  # replacing it embeds all of it again: any model may
+        await service.vectorstore.check(collection)
     persist = service.config.persist_directory
     kept = [(kept_at(persist, collection, n), b) for n, b in uploads]
     files: list[str] = []
@@ -117,13 +123,36 @@ async def held(collection: str, source: str | None = None) -> Plan:
     ``source`` it does not hold: re-indexing reads only what is in."""
     files = [f.source for f in await get_rag_service().list_files(collection)]
     if source is None:
-        return Plan(collection, files)
+        return Plan(collection, files, whole=True)
     if source not in files:
         raise ValueError(f"{collection} holds no {source}")
     return Plan(collection, [source])
 
 
 async def index(the: Plan, report: Report | None = None) -> Indexed:
+    """``the`` files read, chunked, embedded and stored (``_index``). A
+    collection another model embedded takes only all of itself again
+    (``whole``, or ``replace``): it is set aside, made anew, and comes
+    back as it was should that fail. EmbedderChangedError for a part of one."""
+    store = get_rag_service().vectorstore
+    try:
+        await store.check(the.collection)
+    except EmbedderChangedError:
+        if not (the.whole or the.replace):
+            raise
+    else:
+        return await _index(the, report)
+    await replacing.aside(store, the.collection)
+    try:
+        done = await _index(the, report)
+    except BaseException:
+        await replacing.settle(store, the.collection, replaced=False)
+        raise
+    await replacing.settle(store, the.collection, replaced=True)
+    return done
+
+
+async def _index(the: Plan, report: Report | None = None) -> Indexed:
     """Read, chunk, embed and store ``the`` files a batch at a time, saying
     how far it has got to ``report``. A file's new chunks are stored over
     its old ones, then those it no longer makes go; with ``replace``, every

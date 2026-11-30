@@ -9,10 +9,11 @@ from typing import Any
 
 import pytest
 
-from app.services.rag import embedding, sources
+from app.services.rag import embedding, replacing, sources
 from app.services.rag.loaders import DEFAULT_EXTENSIONS
 from app.services.rag.models import Indexed, IndexedFile
 from app.services.rag.service import LoaderError
+from app.services.rag.vectorstore import EmbedderChangedError
 from tests.services.rag.fakes import FakeIndex, fake_paths_of
 
 
@@ -229,3 +230,55 @@ async def test_one_source_is_read_again_only_if_the_collection_holds_it(
     assert (await sources.held("default", "/srv/docs/a.md")).files == ["/srv/docs/a.md"]
     with pytest.raises(ValueError, match="/etc/hosts"):
         await sources.held("default", "/etc/hosts")
+
+
+STALE = EmbedderChangedError("docs", "openai:old", "ollama:new")
+
+
+@pytest.fixture
+def moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What became of a collection embedded again: aside, then settled."""
+    moves: list[str] = []
+
+    async def aside(store: object, name: str) -> None:
+        moves.append("aside")
+
+    async def settle(store: object, name: str, *, replaced: bool) -> None:
+        moves.append("replaced" if replaced else "back")
+
+    monkeypatch.setattr(replacing, "aside", aside)
+    monkeypatch.setattr(replacing, "settle", settle)
+    return moves
+
+
+@pytest.mark.asyncio
+async def test_a_collection_another_model_embedded_is_embedded_again_whole(
+    index: FakeIndex, moved: list[str], tmp_path: Path
+) -> None:
+    """Its vectors cannot be added to: a reindex of all of it sets it
+    aside and makes it anew; one source of it, or sources added, is
+    refused before anything is read or kept."""
+    index.held = [IndexedFile(source="/srv/docs/a.md", chunks=2)]
+    index.stale = STALE
+
+    with pytest.raises(ValueError, match="Reindex docs"):
+        await sources.index(await sources.held("docs", "/srv/docs/a.md"))
+    with pytest.raises(ValueError, match="Reindex docs"):
+        await sources.plan("docs", uploads=[("new.md", b"text")])
+    assert index.loaded == [] and moved == []
+    assert not list(tmp_path.rglob("new.md"))
+
+    await sources.index(await sources.held("docs"))
+    assert moved == ["aside", "replaced"]
+
+
+@pytest.mark.asyncio
+async def test_a_reindex_that_fails_leaves_the_collection_as_it_was(
+    index: FakeIndex, moved: list[str]
+) -> None:
+    index.held = [IndexedFile(source="/srv/docs/moved.md", chunks=1)]
+    index.stale = STALE
+
+    with pytest.raises(LoaderError, match="Nothing could be read"):
+        await sources.index(await sources.held("docs"))
+    assert moved == ["aside", "back"]

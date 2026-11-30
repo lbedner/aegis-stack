@@ -587,6 +587,17 @@ SERVICES: dict[str, ServiceSpec] = {
                 default=False,
                 answer_key=AnswerKeys.AI_EVALS,
             ),
+            # RAG embeds through a model server (the stack's Ollama) or
+            # OpenAI, so the app ships without torch. On by default where a
+            # new stack has RAG and Ollama (``TemplateGenerator``); a stack
+            # made before keeps its in-process embedder until it adds this.
+            OptionSpec(
+                name="embed_server",
+                mode=OptionMode.FLAG,
+                choices=["embed_server"],
+                default=False,
+                answer_key=AnswerKeys.AI_RAG_EMBED_SERVER,
+            ),
         ],
         pyproject_deps=[
             "{AI_FRAMEWORK_DEPS}",  # Dynamic framework + provider deps

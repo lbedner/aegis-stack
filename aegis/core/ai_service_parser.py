@@ -40,6 +40,7 @@ class AIServiceConfig:
     rag_enabled: bool = False
     voice_enabled: bool = False
     evals_enabled: bool = False
+    embed_server: bool = False
 
 
 def parse_ai_service_config(service_string: str) -> AIServiceConfig:
@@ -52,6 +53,7 @@ def parse_ai_service_config(service_string: str) -> AIServiceConfig:
         rag_enabled=bool(parsed.get("rag", False)),
         voice_enabled=bool(parsed.get("voice", False)),
         evals_enabled=bool(parsed.get("evals", False)),
+        embed_server=bool(parsed.get("embed_server", False)),
     )
 
 

@@ -135,7 +135,6 @@ MESSAGES: dict[str, str] = {
     "health.msg.queue.system": "Tâches de maintenance et surveillance système",
     # ── RAG ───────────────────────────────────────────────────────────
     # Gestion des modèles
-    "rag.openai_key_missing": "Clé API OpenAI non configurée.",
     "rag.openai_key_hint": "Définissez la variable d'environnement OPENAI_API_KEY pour utiliser les embeddings OpenAI.",
     "rag.openai_no_download": "Les embeddings OpenAI ne nécessitent pas de téléchargement local.",
     "rag.model_not_found": "Modèle d'embedding introuvable localement.",
@@ -145,6 +144,9 @@ MESSAGES: dict[str, str] = {
     "rag.model_downloaded": "Modèle téléchargé",
     "rag.model_download_failed": "Échec du téléchargement du modèle : {error}",
     "rag.model_download_hint": "Essayez : rag install-model",
+    "rag.embedder_column": "Embedded with",
+    "rag.embedder_stale": "reindex",
+    "rag.embedder_ready": "Ready",
     "rag.model_installed": "Installé",
     "rag.model_not_installed": "Non installé",
     "rag.run_install_model": "exécuter : rag install-model",

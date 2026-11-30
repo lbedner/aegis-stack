@@ -29,6 +29,12 @@
     </div>
     {{ checkbox("code_mode", agent.code_mode, "Code mode: reads run in one script") }}
     {% endcall %}
+    {% call form_section("Answer length") %}
+    <div class="grid grid-cols-2 gap-3">
+      {% call field("Typed") %}{{ select("answer_length", lengths, selected=agent.answer_length, blank=None, block=True) }}{% endcall %}
+      {% call field("On a call") %}{{ select("call_length", lengths, selected=agent.call_length, blank=None, block=True) }}{% endcall %}
+    </div>
+    {% endcall %}
     {% call form_section("System prompt") %}{{ textarea("system_prompt", agent.system_prompt or "", rows=10, attrs='aria-label="System prompt"') }}{% endcall %}
     {{ form_footer("Save", attrs="data-write") }}
   </form>

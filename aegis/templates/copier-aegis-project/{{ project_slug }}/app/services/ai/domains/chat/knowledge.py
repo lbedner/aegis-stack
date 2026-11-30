@@ -8,7 +8,9 @@ from pydantic import BaseModel
 from app.core.figures import FIGURES, absent
 from app.core.tools import current_agent_slug, register_tool
 from app.services.ai.domains.chat.agent_loader import DEFAULT_AGENT_SLUG, resolve_agent
+from app.services.rag.collections import issues
 from app.services.rag.config import get_rag_service
+from app.services.rag.service import SearchError
 
 MOST = 20
 
@@ -43,9 +45,16 @@ async def knowledge(question: str, top_k: int = 5) -> Knowing:
     agent = await resolve_agent(asking)
     if not agent.knowledge_base_ids:
         return Knowing(passages=[], note="No knowledge base is granted to you.")
-    found = await get_rag_service().search_scoped(
-        question, agent.knowledge_base_ids, top_k=max(1, min(top_k, MOST))
-    )
+    try:
+        found = await get_rag_service().search_scoped(
+            question, agent.knowledge_base_ids, top_k=max(1, min(top_k, MOST))
+        )
+    except SearchError as e:
+        return Knowing(passages=[], note=str(e))
+    if not found:
+        # Nothing found may be nothing searched: say what is wrong.
+        wrong = await issues(agent.knowledge_base_ids)
+        return Knowing(passages=[], note=" ".join(wrong) or None)
     return Knowing(
         passages=[
             Passage(

@@ -16,6 +16,7 @@ from app.core.db import get_async_session
 from app.core.log import logger
 from app.services.ai.domains.chat import queries
 from app.services.ai.domains.chat.agent_loader import invalidate_agent_cache
+from app.services.ai.domains.chat.prompts import ANSWER_LENGTHS
 from app.services.ai.domains.llm import queries as catalog
 from app.services.ai.domains.llm.llm_service import check_model
 from app.services.ai.models.agents import Agent, AgentPromptChange
@@ -43,6 +44,8 @@ EDITABLE_FIELDS = frozenset(
         "system_prompt",
         "is_active",
         "code_mode",
+        "answer_length",
+        "call_length",
     }
 )
 
@@ -51,7 +54,16 @@ EDITABLE_FIELDS = frozenset(
 # stay nullable (model_id None = follow the active default). ``model_id``
 # is the catalog's name for the model, kept as its row (``Agent.llm``).
 _NON_NULLABLE_FIELDS = frozenset(
-    {"name", "temperature", "max_tokens", "system_prompt", "is_active", "code_mode"}
+    {
+        "name",
+        "temperature",
+        "max_tokens",
+        "system_prompt",
+        "is_active",
+        "code_mode",
+        "answer_length",
+        "call_length",
+    }
 )
 
 
@@ -92,6 +104,11 @@ def _validate_changes(changes: dict[str, Any]) -> None:
             raise InvalidAgentUpdateError("temperature must be between 0.0 and 2.0")
     if "max_tokens" in changes and int(changes["max_tokens"]) <= 0:
         raise InvalidAgentUpdateError("max_tokens must be positive")
+    for length in ("answer_length", "call_length"):
+        if length in changes and changes[length] not in ANSWER_LENGTHS:
+            raise InvalidAgentUpdateError(
+                f"{length} must be one of {', '.join(ANSWER_LENGTHS)}"
+            )
 
 
 async def _picked(
@@ -202,6 +219,8 @@ def serialize_agent(agent: Agent) -> dict[str, Any]:
         "system_prompt": agent.system_prompt,
         "is_active": agent.is_active,
         "code_mode": agent.code_mode,
+        "answer_length": agent.answer_length,
+        "call_length": agent.call_length,
         "extends": agent.extends,
         "tools": [tool.name for tool in agent.tools],
         "context_modules": list(agent.context_modules),

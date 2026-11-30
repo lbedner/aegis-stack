@@ -6,6 +6,10 @@ from sqlalchemy import JSON, Column
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.core.time import utcnow
+from app.services.ai.models.answer_length import (
+    DEFAULT_ANSWER_LENGTH,
+    DEFAULT_CALL_LENGTH,
+)
 from app.services.ai.models.llm import LargeLanguageModel
 
 from .agent_tool import AgentTool
@@ -48,6 +52,9 @@ class Agent(SQLModel, table=True):
     # runs it in the Monty interpreter. Off by default; flipping it is a
     # capability grant, deliberately DB-driven like tool attachments.
     code_mode: bool = Field(default=False)
+    # How long she answers, typed and on a call.
+    answer_length: str = Field(default=DEFAULT_ANSWER_LENGTH, max_length=16)
+    call_length: str = Field(default=DEFAULT_CALL_LENGTH, max_length=16)
     # The agent this one extends, one level deep: its section goes in front
     # of the parent's prompt, and tools, context modules and knowledge
     # bases come from the parent unless this row names its own. Model,

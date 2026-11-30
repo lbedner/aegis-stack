@@ -349,6 +349,7 @@ class AnswerKeys:
     AUTH_GUEST = "include_auth_guest"
     AI_VOICE = "ai_voice"
     AI_EVALS = "ai_evals"
+    AI_RAG_EMBED_SERVER = "ai_rag_embed_server"
     OLLAMA_MODE = "ollama_mode"
     INFERENCE = "include_inference"
     INFERENCE_ENGINE = "inference_engine"

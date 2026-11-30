@@ -42,6 +42,7 @@ class MockSettings:
     RAG_EMBEDDING_PROVIDER = "sentence-transformers"
     RAG_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
     RAG_MODEL_CACHE_DIR = "./test_data/models"
+    RAG_EMBEDDING_URL = None
     OPENAI_API_KEY = None
     RAG_CHUNK_SIZE = 500
     RAG_CHUNK_OVERLAP = 100
@@ -64,11 +65,17 @@ def service(monkeypatch: pytest.MonkeyPatch) -> RAGService:
         collection_name: str,
         top_k: int | None = None,
         filter_metadata: dict[str, Any] | None = None,
+        vector: list[float] | None = None,
     ) -> list[SearchResult]:
+        assert vector == [1.0]  # the question, embedded once for them all
         if collection_name not in per_collection:
             raise SearchError(f"no such collection: {collection_name}")
         return per_collection[collection_name]
 
+    async def question(query: str) -> list[float]:
+        return [1.0]
+
+    monkeypatch.setattr(rag_service.vectorstore, "question", question)
     monkeypatch.setattr(rag_service, "search", fake_search)
     return rag_service
 
@@ -101,3 +108,28 @@ class TestScopedSearch:
         )
 
         assert [r.metadata["source"] for r in results] == ["health.md"]
+
+
+@pytest.mark.asyncio
+async def test_an_agent_is_told_why_nothing_was_searched(
+    service: RAGService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A collection another model embedded is skipped by the search: the
+    ``knowledge`` tool says so, where it once came back empty."""
+    from types import SimpleNamespace
+
+    from app.services.ai.domains.chat import knowledge as tool
+
+    async def agent(slug: str) -> SimpleNamespace:
+        return SimpleNamespace(knowledge_base_ids=("kb-missing",))
+
+    async def issues(collections: tuple[str, ...]) -> list[str]:
+        return [f"Reindex {collections[0]} to search or add to it."]
+
+    monkeypatch.setattr(tool, "resolve_agent", agent)
+    monkeypatch.setattr(tool, "get_rag_service", lambda: service)
+    monkeypatch.setattr(tool, "issues", issues)
+
+    said = await tool.knowledge("anything")
+
+    assert said.passages == [] and "Reindex kb-missing" in (said.note or "")

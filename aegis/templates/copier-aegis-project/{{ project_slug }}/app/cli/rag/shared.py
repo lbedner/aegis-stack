@@ -12,6 +12,7 @@ from app.cli import theme
 from app.core.config import settings
 from app.i18n import lazy_t, t
 from app.services.rag.config import get_rag_service as get_rag_service
+from app.services.rag.embedders import Embedder
 
 app = typer.Typer(help=lazy_t("rag.help"))
 console = theme.console()
@@ -39,9 +40,25 @@ def _get_model_cache_path() -> Path:
     return Path.home() / ".cache" / "huggingface" / "hub"
 
 
+def embedder() -> Embedder:
+    """Who embeds, by the settings."""
+    return get_rag_service().config.embedder
+
+
+async def ensure_ready() -> None:
+    """The embedder ready before a command embeds: a local model is
+    downloaded when it is not here; a server that does not answer, lacks
+    the model or has no key is said, and the command ends."""
+    if problem := await get_rag_service().vectorstore.problem():
+        console.print(f"\n[{theme.ERROR}]{t('shared.error')}[/] {problem}")
+        raise typer.Exit(code=1)
+    if embedder().in_process:
+        _ensure_model_ready()
+
+
 def _is_model_cached() -> bool:
     """Check if the embedding model is already downloaded."""
-    model_name = settings.RAG_EMBEDDING_MODEL
+    model_name = embedder().model
     cache_path = _get_model_cache_path()
 
     # sentence-transformers caches models in hub/models--{org}--{model}
@@ -53,23 +70,11 @@ def _is_model_cached() -> bool:
 
 
 def _ensure_model_ready() -> None:
-    """Check if model/API is ready, download local model if needed."""
-    # OpenAI embeddings don't require local model
-    if settings.RAG_EMBEDDING_PROVIDER == "openai":
-        # Early validation: check API key is configured
-        api_key = getattr(settings, "OPENAI_API_KEY", None)
-        if not api_key:
-            console.print()
-            console.print(f"[{theme.ERROR}]{t('rag.openai_key_missing')}[/]")
-            console.print(f"[dim]{t('rag.openai_key_hint')}[/dim]")
-            raise typer.Exit(code=1)
-        return
-
-    # sentence-transformers: check cache and download if needed
+    """The local model, downloaded when it is not cached."""
     if _is_model_cached():
         return
 
-    model_name = settings.RAG_EMBEDDING_MODEL
+    model_name = embedder().model
     cache_dir = settings.RAG_MODEL_CACHE_DIR
 
     console.print()

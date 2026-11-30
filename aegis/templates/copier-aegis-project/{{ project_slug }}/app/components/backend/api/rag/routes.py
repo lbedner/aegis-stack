@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.services.rag import knowable
-from app.services.rag.collections import collection_info
+from app.services.rag.collections import collection_info, issues
 from app.services.rag.config import get_rag_service
 from app.services.rag.knowable import Knowable
 from app.services.rag.service import (
@@ -92,6 +92,8 @@ class CollectionInfoResponse(BaseModel):
     count: int  # Total chunks
     doc_count: int = 0  # Unique documents/files
     metadata: dict[str, Any]
+    embedder: str | None = None  # Who embedded it: provider:model
+    stale: bool = False  # Embedded by another model than the one set now
 
 
 class IndexedFileResponse(BaseModel):
@@ -342,7 +344,7 @@ async def rag_health() -> dict[str, Any]:
     """
     try:
         status = get_rag_service().get_service_status()
-        validation_errors = get_rag_service().validate_service()
+        validation_errors = await issues()
         collections = await get_rag_service().list_collections()
 
         return {

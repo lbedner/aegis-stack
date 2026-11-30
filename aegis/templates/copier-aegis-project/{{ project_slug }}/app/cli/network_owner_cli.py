@@ -1,8 +1,9 @@
 """``network-owner``: who owns a client's network
 (``backend/security/network_owner.py``).
 
-``refresh`` downloads MaxMind's newest GeoLite2-ASN file (the scheduler does
-it weekly); ``lookup`` names the network an address belongs to.
+``refresh`` downloads MaxMind's newest GeoLite2-ASN file (the scheduler, when
+the stack has one, does it weekly); ``lookup`` names the network an address
+belongs to.
 """
 
 import typer
@@ -29,5 +30,4 @@ def lookup(ip: str) -> None:
     if owner is None:
         theme.bad(f"No owner known for {ip}.", err=True)
         raise typer.Exit(1)
-    kind = "hosting" if owner.hosting else "not hosting"
-    typer.echo(f"AS{owner.asn} {owner.name} ({kind})")
+    typer.echo(f"AS{owner.asn} {owner.label}")

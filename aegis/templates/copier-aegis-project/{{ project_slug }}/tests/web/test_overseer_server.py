@@ -299,42 +299,23 @@ class TestTraffic:
                 "total_requests": 100,
                 "window_hours": 24,
                 "backend": "memory",
-                "sources": [{"ip": "10.0.0.9", "requests": 90, "share": 0.9}],
+                "sources": [
+                    {
+                        "ip": "10.0.0.9",
+                        "network": "Google LLC (hosting)",
+                        "requests": 90,
+                        "share": 0.9,
+                    }
+                ],
                 "dominant": {"ip": "10.0.0.9", "requests": 90, "share": 0.9},
             }
 
         monkeypatch.setattr(overseer_server, "get_traffic_sources", sources)
         html = _get(signed_in, "traffic")
         assert "10.0.0.9" in text(one(html, '[role="alert"]'))
-        assert (
-            text(one(html, "tbody tr:not([data-detail]) td:nth-child(2)")) == "10.0.0.9"
-        )
-
-    def test_names_who_owns_each_sources_network(
-        self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        async def sources(**_: Any) -> dict[str, Any]:
-            return {
-                "total_requests": 10,
-                "window_hours": 24,
-                "backend": "redis",
-                "sources": [
-                    {
-                        "ip": "34.31.203.120",
-                        "network": "Google LLC (hosting)",
-                        "requests": 9,
-                        "share": 0.9,
-                    }
-                ],
-                "dominant": None,
-            }
-
-        monkeypatch.setattr(overseer_server, "get_traffic_sources", sources)
-        html = _get(signed_in, "traffic")
-        assert (
-            text(one(html, "tbody tr:not([data-detail]) td:nth-child(3)"))
-            == "Google LLC (hosting)"
-        )
+        row = "tbody tr:not([data-detail])"
+        assert text(one(html, f"{row} td:nth-child(2)")) == "10.0.0.9"
+        assert text(one(html, f"{row} td:nth-child(3)")) == "Google LLC (hosting)"
 
 
 class TestLifecycle:

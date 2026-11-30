@@ -76,3 +76,11 @@ def test_ctrl_c_in_an_async_command_exits_without_a_traceback(
     with pytest.raises(SystemExit) as exited:
         cli_main.main()
     assert exited.value.code == 1
+
+
+def test_a_plain_commands_exit_code_reaches_the_process() -> None:
+    """Without standalone mode Click hands back a plain command's
+    ``typer.Exit`` code instead of raising it; dropped, every failing
+    plain command exited 0 to a script."""
+    assert cli_main.exit_code_of(1) == 1
+    assert cli_main.exit_code_of(None) == 0

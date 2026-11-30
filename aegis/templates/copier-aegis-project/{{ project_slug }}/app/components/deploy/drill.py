@@ -25,7 +25,7 @@ from typing import Any
 from app.core import db
 from app.core.config import settings
 from app.core.db import get_async_session
-from app.core.storage import missing_objects
+from app.core.storage import STORAGE_ARCNAME, missing_objects
 
 
 def _laid_out(restored: Path) -> dict[str, Any]:
@@ -57,7 +57,7 @@ def _laid_out(restored: Path) -> dict[str, Any]:
     if archive.exists():  # holds ``storage/...`` (backup._snapshot_storage)
         with tarfile.open(archive) as tar:
             tar.extractall(archive.parent, filter="data")
-        if (unpacked := archive.parent / "storage") != store:
+        if (unpacked := archive.parent / STORAGE_ARCNAME) != store:
             shutil.move(unpacked, store)
     store.mkdir(parents=True, exist_ok=True)
     said = f"{snapshot.name}{', with its documents' if archive.exists() else ''}"

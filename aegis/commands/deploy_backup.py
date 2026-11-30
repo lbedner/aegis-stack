@@ -127,10 +127,12 @@ def snapshot_sqlite(run: Run, compose_prefix: str, backup_dir: str) -> bool:
 
 def archive_storage(run: Run, compose_prefix: str, backup_dir: str) -> None:
     """Tar the object store into the backup. A failure warns: the rest of
-    the backup still stands."""
+    the backup still stands. Leaves out ``.cache`` (the project's
+    ``storage.CACHE_DIR``), files the app downloads again on its own."""
     archive = shlex.quote(f"{backup_dir}/{STORAGE_ARCHIVE}")
     result = run(
-        f"{compose_prefix} exec -T webserver tar -czf - -C {STORAGE_ROOT} ."
+        f"{compose_prefix} exec -T webserver tar --exclude=./.cache -czf -"
+        f" -C {STORAGE_ROOT} ."
         f" > {archive} || {{ rm -f {archive}; false; }}"
     )
     if result.returncode != 0:

@@ -35,6 +35,16 @@ FRONTS = ComponentName.STORAGE
 # Under ``STORAGE_ROOT``, files the app can download again (the network owner
 # file): on the volume every app container shares, left out of backups.
 CACHE_DIR = ".cache"
+# The folder a storage backup holds the store under (``backup`` writes it,
+# the restore drill unpacks it).
+STORAGE_ARCNAME = "storage"
+DIGEST_ALGORITHM = "sha256"
+# A key is exactly what ``content_key`` produces. Keys arrive from
+# database columns and API payloads, so they are validated rather than
+# trusted: a traversal in one must not reach a file it was never given.
+_KEY_PATTERN = re.compile(r"^sha256/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{64}$")
+# The same key, found inside a JSON document that names it.
+_KEY_IN_TEXT = re.compile(_KEY_PATTERN.pattern.strip("^$"))
 
 
 def write_whole(path: Path, data: bytes) -> None:
@@ -50,14 +60,6 @@ def write_whole(path: Path, data: bytes) -> None:
     except BaseException:
         Path(staged).unlink(missing_ok=True)
         raise
-
-DIGEST_ALGORITHM = "sha256"
-# A key is exactly what ``content_key`` produces. Keys arrive from
-# database columns and API payloads, so they are validated rather than
-# trusted: a traversal in one must not reach a file it was never given.
-_KEY_PATTERN = re.compile(r"^sha256/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{64}$")
-# The same key, found inside a JSON document that names it.
-_KEY_IN_TEXT = re.compile(_KEY_PATTERN.pattern.strip("^$"))
 
 
 def content_key(data: bytes) -> str:

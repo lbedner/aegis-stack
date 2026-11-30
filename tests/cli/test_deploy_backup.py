@@ -131,7 +131,9 @@ def test_backup_archives_the_object_store(monkeypatch: pytest.MonkeyPatch) -> No
     calls = _backup(monkeypatch, sqlite=False)
 
     archive = next(c for c in calls if "storage.tar.gz" in c)
-    assert "exec -T webserver tar -czf - -C /data/storage ." in archive
+    assert (
+        "exec -T webserver tar --exclude=./.cache -czf - -C /data/storage ." in archive
+    )
     _bash_parses(archive)
 
 

@@ -19,6 +19,7 @@ from app.services.system.health_worker_rules import (
     queue_status,
     reported_busy,
     stream_age,
+    taskiq_counts,
     taskiq_group_stats,
 )
 from app.services.system.models import ComponentStatus, ComponentStatusType
@@ -114,21 +115,12 @@ async def check_worker_health() -> ComponentStatus:
                         oldest_waiting = stream_age(
                             first[0][0], int(time.time() * 1000)
                         )
-                jobs_ongoing = pending_count
-                jobs_completed = (
-                    entries_read - jobs_ongoing
-                    if entries_read > jobs_ongoing
-                    else 0
-                )
-
-                # Enrich with task history for failure tracking
                 from app.components.worker.task_history import get_queue_stats
 
                 stats = await get_queue_stats(redis_client, queue_type)
-                jobs_failed = stats["failed"]
-                if stats["total"] > 0:
-                    jobs_completed = stats["completed"]
-                    jobs_ongoing = stats["running"]
+                jobs_completed, jobs_ongoing, jobs_failed = taskiq_counts(
+                    entries_read, pending_count, stats
+                )
                 busy = reported_busy(live, queue_type)
                 if busy is not None:
                     jobs_ongoing = busy

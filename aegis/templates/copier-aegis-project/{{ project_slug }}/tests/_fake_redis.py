@@ -69,6 +69,9 @@ class FakeRedis:
     async def hset(self, key: str, mapping: dict[str, Any]) -> None:
         self.hashes.setdefault(key, {}).update({k: str(v) for k, v in mapping.items()})
 
+    async def hget(self, key: str, field: str) -> str | None:
+        return self.hashes.get(key, {}).get(field)
+
     async def hgetall(self, key: str) -> dict[str, str]:
         return dict(self.hashes.get(key, {}))
 
@@ -89,6 +92,15 @@ class FakeRedis:
 
     async def zadd(self, key: str, mapping: dict[str, float]) -> None:
         self.zsets.setdefault(key, {}).update(mapping)
+
+    async def zremrangebyscore(self, key: str, low: float | str, high: float) -> int:
+        """``low`` as Redis takes it, ``-inf`` included."""
+        floor = float(low)
+        zset = self._of("zset", key)
+        doomed = [m for m, score in zset.items() if floor <= score <= high]
+        for member in doomed:
+            del zset[member]
+        return len(doomed)
 
     async def zrevrange(
         self, key: str, start: int, end: int, withscores: bool = False
@@ -175,9 +187,8 @@ class FakeRedis:
 
     async def delete(self, *keys: str) -> None:
         for key in keys:
-            self.hashes.pop(key, None)
-            self.lists.pop(key, None)
-            self.strings.pop(key, None)
+            for store in self._stores().values():
+                store.pop(key, None)
 
     async def expire(self, key: str, seconds: int) -> None:
         self.ttl[key] = seconds

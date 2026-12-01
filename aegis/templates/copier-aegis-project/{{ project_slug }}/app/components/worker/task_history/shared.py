@@ -2,10 +2,18 @@
 
 from typing import Any
 
+from app.core.config import settings
 from app.core.key_family import KeyFamily
 
 _TASK_KEY_PREFIX = "aegis:task:"
 _QUEUE_INDEX_PREFIX = "aegis:tasks:queue:"
+
+
+def _ttl() -> int:
+    """How long a task's record lives, and so its entry in the queue's
+    index: read at each write, as an operator may change it."""
+    return settings.TASK_HISTORY_TTL_SECONDS
+
 
 REDIS_KEYS = (
     KeyFamily(

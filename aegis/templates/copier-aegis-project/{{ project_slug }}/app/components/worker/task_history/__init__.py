@@ -1,15 +1,12 @@
 """One task's life, written down and read back.
 
 Split by what a caller is doing: ``record`` while the task runs,
-``read`` for the dashboard and the API, ``prune`` when history should
-expire, ``shared`` for the keys and the name resolution both sides
+``read`` for the dashboard and the API, ``prune`` to clear it,
+``shared`` for the keys and the name resolution both sides
 need.
 """
 
-from app.components.worker.task_history.prune import (
-    cleanup_old_tasks,
-    clear_queue_history,
-)
+from app.components.worker.task_history.prune import clear_queue_history
 from app.components.worker.task_history.read import (
     get_queue_stats,
     get_task_record,
@@ -31,7 +28,6 @@ from app.components.worker.task_history.shared import (
 )
 
 __all__ = [
-    "cleanup_old_tasks",
     "clear_queue_history",
     "get_queue_stats",
     "get_task_record",

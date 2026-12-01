@@ -11,8 +11,31 @@ from app.components.worker.task_history.shared import (
     _QUEUE_INDEX_PREFIX,
     _TASK_KEY_PREFIX,
     _enrich_mapping,
+    _ttl,
 )
 from app.core.log import logger
+
+
+def _index_entry(queue_name: str, job_id: str) -> tuple[str, dict[str, float], float]:
+    """The queue's index key, ``job_id`` at now, and the score below which
+    an entry's record has expired."""
+    now = datetime.now(UTC).timestamp()
+    return f"{_QUEUE_INDEX_PREFIX}{queue_name}", {job_id: now}, now - _ttl()
+
+
+async def _index(redis: Any, queue_name: str, job_id: str) -> None:
+    """``job_id`` into its queue's index, dropping the entries whose record
+    has expired: the records expire on their own, the index does not."""
+    key, entry, expired = _index_entry(queue_name, job_id)
+    await redis.zadd(key, entry)
+    await redis.zremrangebyscore(key, "-inf", expired)
+
+
+def _index_sync(redis: Any, queue_name: str, job_id: str) -> None:
+    """``_index`` for the call sites with no loop to await on."""
+    key, entry, expired = _index_entry(queue_name, job_id)
+    redis.zadd(key, entry)
+    redis.zremrangebyscore(key, "-inf", expired)
 
 
 async def record_task_enqueued(
@@ -20,7 +43,6 @@ async def record_task_enqueued(
     job_id: str,
     task_name: str,
     queue_name: str,
-    ttl_seconds: int = 86400,
 ) -> None:
     """Record a task being enqueued.
 
@@ -38,11 +60,8 @@ async def record_task_enqueued(
         }
         _enrich_mapping(mapping, task_name)
         await redis.hset(key, mapping=mapping)
-        await redis.expire(key, ttl_seconds)
-        await redis.zadd(
-            f"{_QUEUE_INDEX_PREFIX}{queue_name}",
-            {job_id: datetime.now(UTC).timestamp()},
-        )
+        await redis.expire(key, _ttl())
+        await _index(redis, queue_name, job_id)
     except Exception as e:
         logger.debug(f"Failed to record task enqueued: {e}")
 
@@ -52,7 +71,6 @@ async def record_task_started(
     job_id: str,
     task_name: str | None = None,
     queue_name: str | None = None,
-    ttl_seconds: int = 86400,
 ) -> None:
     """Mark a task as started. Creates the record if it doesn't exist yet."""
     key = f"{_TASK_KEY_PREFIX}{job_id}"
@@ -71,12 +89,9 @@ async def record_task_started(
             if queue_name:
                 mapping["queue"] = queue_name
             await redis.hset(key, mapping=mapping)
-            await redis.expire(key, ttl_seconds)
+            await redis.expire(key, _ttl())
             if queue_name:
-                await redis.zadd(
-                    f"{_QUEUE_INDEX_PREFIX}{queue_name}",
-                    {job_id: now.timestamp()},
-                )
+                await _index(redis, queue_name, job_id)
         else:
             mapping = {
                 "status": "running",
@@ -97,7 +112,6 @@ async def record_task_finished(
     error: str | None = None,
     task_name: str | None = None,
     queue_name: str | None = None,
-    ttl_seconds: int = 86400,
 ) -> None:
     """Mark a task as finished (success or failure). Creates record if missing."""
     key = f"{_TASK_KEY_PREFIX}{job_id}"
@@ -118,12 +132,9 @@ async def record_task_finished(
             if error:
                 mapping["error"] = str(error)[:2000]
             await redis.hset(key, mapping=mapping)
-            await redis.expire(key, ttl_seconds)
+            await redis.expire(key, _ttl())
             if queue_name:
-                await redis.zadd(
-                    f"{_QUEUE_INDEX_PREFIX}{queue_name}",
-                    {job_id: now.timestamp()},
-                )
+                await _index(redis, queue_name, job_id)
             return
 
         mapping = {
@@ -152,7 +163,6 @@ def record_task_enqueued_sync(
     job_id: str,
     task_name: str,
     queue_name: str,
-    ttl_seconds: int = 86400,
 ) -> None:
     """Sync variant of record_task_enqueued for Dramatiq."""
     now = datetime.now(UTC).isoformat()
@@ -168,11 +178,8 @@ def record_task_enqueued_sync(
                 "enqueued_at": now,
             },
         )
-        redis.expire(key, ttl_seconds)
-        redis.zadd(
-            f"{_QUEUE_INDEX_PREFIX}{queue_name}",
-            {job_id: datetime.now(UTC).timestamp()},
-        )
+        redis.expire(key, _ttl())
+        _index_sync(redis, queue_name, job_id)
     except Exception as e:
         logger.debug(f"Failed to record task enqueued (sync): {e}")
 
@@ -182,7 +189,6 @@ def record_task_started_sync(
     job_id: str,
     task_name: str | None = None,
     queue_name: str | None = None,
-    ttl_seconds: int = 86400,
 ) -> None:
     """Sync variant of record_task_started for Dramatiq.
 
@@ -203,12 +209,9 @@ def record_task_started_sync(
             if queue_name:
                 mapping["queue"] = queue_name
             redis.hset(key, mapping=mapping)
-            redis.expire(key, ttl_seconds)
+            redis.expire(key, _ttl())
             if queue_name:
-                redis.zadd(
-                    f"{_QUEUE_INDEX_PREFIX}{queue_name}",
-                    {job_id: now.timestamp()},
-                )
+                _index_sync(redis, queue_name, job_id)
             return
         mapping = {
             "status": "running",
@@ -229,7 +232,6 @@ def record_task_finished_sync(
     error: str | None = None,
     task_name: str | None = None,
     queue_name: str | None = None,
-    ttl_seconds: int = 86400,
 ) -> None:
     """Sync variant of record_task_finished for Dramatiq.
 
@@ -251,12 +253,9 @@ def record_task_finished_sync(
             if error:
                 mapping["error"] = str(error)[:2000]
             redis.hset(key, mapping=mapping)
-            redis.expire(key, ttl_seconds)
+            redis.expire(key, _ttl())
             if queue_name:
-                redis.zadd(
-                    f"{_QUEUE_INDEX_PREFIX}{queue_name}",
-                    {job_id: now.timestamp()},
-                )
+                _index_sync(redis, queue_name, job_id)
             return
         mapping = {
             "status": "completed" if success else "failed",

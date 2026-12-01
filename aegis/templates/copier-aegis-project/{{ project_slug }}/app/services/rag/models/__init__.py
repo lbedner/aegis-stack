@@ -133,13 +133,15 @@ class IndexedFile(BaseModel):
 
 class Embedded(BaseModel):
     """Chunks ready to store: each one's id, text and metadata, and its
-    vector once embedded. Plain JSON, so a worker that embeds can hand them
-    to the one process that stores them."""
+    vector once embedded, with who embedded it (``Embedder.name``). Plain
+    JSON, so a worker that embeds can hand them to the one process that
+    stores them."""
 
     ids: list[str]
     texts: list[str]
     metadatas: list[dict[str, Any]]
     vectors: list[list[float]] = Field(default_factory=list)
+    embedder: str = ""
 
 
 class EmbeddedBatch(BaseModel):

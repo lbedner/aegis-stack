@@ -13,7 +13,11 @@ whenever RAG is installed, database or not.
 
 import asyncio
 from collections.abc import AsyncIterator
+import os.path
+from pathlib import PurePosixPath
 from typing import Any
+
+from app.core.formatting import counted
 
 from .overseer_ai_common import PARTIALS, section_url
 from .overseer_code import file_url
@@ -208,6 +212,59 @@ async def knowledge_context(query: Any) -> dict[str, Any]:
     }
 
 
+# The files a collection shows with every folder open; past it, shut.
+OPEN = 50
+
+Placed = tuple[tuple[str, ...], dict[str, Any]]
+
+
+def _by_name(named: tuple[str, Any]) -> str:
+    return named[0].lower()
+
+
+def _folder(name: str, path: str, placed: list[Placed]) -> dict[str, Any]:
+    """A folder of the tree: its own files, then its folders, each by name
+    (any case, as Overseer > Code lists them), and what is anywhere under
+    it. ``path`` names it among the collection's folders."""
+    inside: dict[str, list[Placed]] = {}
+    files: list[tuple[str, dict[str, Any]]] = []
+    for parts, row in placed:
+        if len(parts) > 1:
+            inside.setdefault(parts[0], []).append((parts[1:], row))
+            continue
+        source = {**row["source"], "path": parts[0], "full": row["source"]["path"]}
+        files.append((parts[0], row | {"source": source}))
+    chunks = sum(row["chunks"] for _, row in placed)
+    return {
+        "name": name,
+        "path": path,
+        "rows": [row for _, row in sorted(files, key=_by_name)],
+        "folders": [
+            _folder(sub, f"{path}/{sub}", held)
+            for sub, held in sorted(inside.items(), key=_by_name)
+        ],
+        "files": len(placed),
+        "label": f"{counted(len(placed), 'file')}, {counted(chunks, 'chunk')}",
+    }
+
+
+def foldered(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """``rows`` as a tree of folders, from each one's recorded path (the
+    indexing process's own, which may be no disk of this one's): the
+    folders they all share (``under``) dropped, an uploaded file, which
+    has none, at the top."""
+    split = [PurePosixPath(row["source"]["path"]).parts for row in rows]
+    shared = os.path.commonprefix([parts[:-1] for parts in split])
+    placed = [
+        (tuple(p for p in parts[len(shared) :] if p.strip("/")) or parts[-1:], row)
+        for parts, row in zip(split, rows, strict=True)
+        if parts
+    ]
+    under = str(PurePosixPath(*shared)) if shared else ""
+    tree = _folder("", "", placed)
+    return tree | {"under": under, "open": tree["files"] <= OPEN}
+
+
 async def collection_context(name: str) -> dict[str, Any] | None:
     """A collection's drawer, or None when the index holds nothing of it
     and none is being made or failed to be (a new one has no collection
@@ -219,21 +276,20 @@ async def collection_context(name: str) -> dict[str, Any] | None:
     removing = f"{PARTIALS}/collections/{name}/sources/remove"
     reindex = f"{PARTIALS}/collections/{name}/reindex"
     urls = await code_urls([f.source for f in files])
+    rows = [
+        {
+            "source": {"path": f.source, "url": url},
+            "type": f.content_type,
+            "chunks": f.chunks,
+            "indexed": f.indexed_at,
+            "reindex": hx_post(with_query(reindex, source=f.source), "data-write"),
+            "remove": hx_dialog(with_query(removing, source=f.source), "data-write"),
+        }
+        for f, url in zip(files, urls, strict=True)
+    ]
     return {
         "name": name,
-        "files": [
-            {
-                "source": {"path": f.source, "url": url},
-                "type": f.content_type,
-                "chunks": f.chunks,
-                "indexed": f.indexed_at,
-                "reindex": hx_post(with_query(reindex, source=f.source), "data-write"),
-                "remove": hx_dialog(
-                    with_query(removing, source=f.source), "data-write"
-                ),
-            }
-            for f, url in zip(files, urls, strict=True)
-        ],
+        "files": foldered(rows),
         "job": job_view(name, job.as_dict()) if job else None,
         "add": hx_dialog(f"{PARTIALS}/collections/{name}/add", "data-write"),
         "reindex": hx_post(reindex, "data-write"),

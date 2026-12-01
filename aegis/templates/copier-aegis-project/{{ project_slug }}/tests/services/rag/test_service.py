@@ -12,7 +12,7 @@ from app.services.rag.config import RAGServiceConfig
 from app.services.rag.service import LoaderError, RAGService
 
 
-def _by_words(texts: list[str]) -> list[list[float]]:
+def _by_words(texts: list[str], question: bool = False) -> list[list[float]]:
     """An embedder with no model: a text's vector counts its words, each
     in the slot its checksum picks, so texts sharing words are near."""
     vectors = []

@@ -165,15 +165,18 @@ def test_a_collection_opens_with_its_files(
     html = client.get(f"{PARTIALS}/collections/docs/drawer").text
     # Room for the files' columns: the drawer widens for it.
     assert select(html, "[data-wide]")
-    [row] = table_rows(html, "#ai-collection-files table")
-    assert [text(row[c]) for c in ("Source", "Type", "Indexed")] == [
-        "/srv/docs/intro.md",
+    # Under the folder every file shares, said once, each by its name.
+    assert "/srv/docs" in text(one(html, "#ai-collection-files [data-under]"))
+    row = one(html, "#ai-collection-files [data-file]")
+    assert [text(cell) for cell in select(row, "[data-cell]")] == [
+        "intro.md",
         "markdown",
+        "12",
         "Oct 1",
     ]
     # The source opens in Overseer > Code, beside the icon of its type.
-    assert one(row["Source"], "a").get("href") == code
-    assert one(row["Source"], "[data-file-type]").get("data-file-type") == "markdown"
+    assert one(row, "[data-cell] a").get("href") == code
+    assert one(row, "[data-file-type]").get("data-file-type") == "markdown"
     # Its options behind one button: open it, read it again, remove it.
     menu = one(html, "#ai-collection-files details[data-dropdown]")
     assert text(one(menu, "a")) == "Open in Code" and one(menu, "a").get("href") == code
@@ -194,6 +197,77 @@ def test_a_collection_opens_with_its_files(
     more = one(actions, "details[data-dropdown]")
     assert text(one(more, "[hx-post$='/collections/docs/reindex']")) == "Re-index"
     assert text(one(more, "[hx-get*='confirm-delete']")) == "Delete collection"
+
+
+def test_a_collections_files_are_under_their_folders() -> None:
+    """Built from the paths recorded (not the disk, which may be another
+    machine's), the folder they all share dropped: a folder's own files,
+    then its folders by name, each with what is anywhere under it."""
+
+    def row(path: str, chunks: int) -> dict[str, Any]:
+        return {"source": {"path": path, "url": None}, "chunks": chunks}
+
+    tree = overseer_ai_rag.foldered(
+        [
+            row("/app/docs/b/deep/z.md", 4),
+            row("/app/docs/readme.md", 1),
+            row("/app/docs/a/x.md", 2),
+            row("/app/docs/b/y.md", 3),
+        ]
+    )
+    assert (tree["under"], tree["files"]) == ("/app/docs", 4)
+    assert tree["label"] == "4 files, 10 chunks"
+    assert [r["source"]["path"] for r in tree["rows"]] == ["readme.md"]
+    a, b = tree["folders"]
+    assert (a["name"], a["label"]) == ("a", "1 file, 2 chunks")
+    assert (b["name"], b["label"]) == ("b", "2 files, 7 chunks")
+    assert [r["source"]["path"] for r in b["rows"]] == ["y.md"]
+    assert [f["name"] for f in b["folders"]] == ["deep"]
+    # An uploaded file has no folder, and shares none with one that has.
+    mixed = overseer_ai_rag.foldered([row("notes.txt", 1), row("/srv/a.md", 1)])
+    assert mixed["under"] == ""
+    assert [r["source"]["path"] for r in mixed["rows"]] == ["notes.txt"]
+    assert [f["name"] for f in mixed["folders"]] == ["srv"]
+    # By name in any case; two recorded under one name are both there.
+    cased = overseer_ai_rag.foldered(
+        [row("/d/b.md", 1), row("/d/A.md", 1), row("//d/b.md", 1), row("/d/Z/q", 1)]
+    )
+    [d] = cased["folders"]
+    assert [r["source"]["path"] for r in d["rows"]] == ["A.md", "b.md", "b.md"]
+    assert [f["path"] for f in d["folders"]] == ["/d/Z"]
+    assert overseer_ai_rag.foldered([])["files"] == 0
+
+
+def test_a_big_collection_opens_with_its_folders_shut(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A few files are all shown; hundreds would bury the drawer."""
+
+    def listed(count: int) -> Any:
+        async def files(name: str) -> list[IndexedFile]:
+            return [
+                IndexedFile(
+                    source=f"/app/{n % 3}/f{n}.py",
+                    chunks=1,
+                    indexed_at=datetime(2026, 10, 1, 9),
+                    content_type="python",
+                )
+                for n in range(count)
+            ]
+
+        return files
+
+    def folders(count: int) -> list[Any]:
+        monkeypatch.setattr(overseer_ai_rag, "collection_files", listed(count))
+        html = client.get(f"{PARTIALS}/collections/docs/drawer").text
+        return select(html, "#ai-collection-files details[data-folder]")
+
+    few = folders(6)
+    assert [text(one(f, "[data-folder-name]")) for f in few] == ["0", "1", "2"]
+    assert all(f.get("open") is not None for f in few)
+    # One opened or shut stays so when the drawer is sent again.
+    assert few[0].get("data-fold") == "knowledge:docs:/0"
+    assert not any(f.get("open") is not None for f in folders(overseer_ai_rag.OPEN + 1))
 
 
 def test_a_collection_that_is_not_there_is_a_404(client: TestClient) -> None:

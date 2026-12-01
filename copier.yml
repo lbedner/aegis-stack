@@ -357,7 +357,7 @@ ai_evals:
 
 ai_rag_embed_server:
   type: bool
-  help: "RAG embeds through a model server (Ollama) or OpenAI, so the app ships without torch?"
+  help: "RAG embeds through a model server (Ollama, the embeddings server) or OpenAI, so the app ships without torch?"
   default: false
   when: "{{ include_ai and ai_rag }}"
 

@@ -100,7 +100,7 @@ def test_an_embeddings_server_is_a_container_and_takes_torch_out_of_rag() -> Non
         assert "embeddings" in found["docker_services"]
     assert "embeddings" not in context("inference[docker]")["docker_services"]
 
-    rag = ["ai[sqlite,rag,openai]"]
+    rag = ["ai[sqlite,rag,anthropic]"]  # a provider that embeds nothing
     with_it = context("inference[llamacpp,embeddings]", services=rag)
     assert with_it[AnswerKeys.AI_RAG_EMBED_SERVER] == "yes"
     assert (

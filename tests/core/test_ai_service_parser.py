@@ -527,3 +527,64 @@ class TestAIServiceConfigVoiceAttribute:
             voice_enabled=True,
         )
         assert config1 != config2
+
+
+class TestRagAddedLaterEmbedsWhereANewOneWould:
+    """``embed_default``: RAG turned on by ``add-service`` takes the
+    default a new stack's would, unless the request says."""
+
+    @staticmethod
+    def _added(service: str, **answers: object) -> dict[str, bool]:
+        from aegis.core.ai_service_parser import embed_default
+        from aegis.core.option_spec import variant_answers
+        from aegis.core.services import SERVICES
+
+        changes = variant_answers(service, SERVICES["ai"])
+        return embed_default(service, changes, answers)
+
+    def test_by_its_chat_provider(self) -> None:
+        out = {"ai_rag_embed_server": True}
+        assert self._added("ai[rag]", ai_providers="openai,anthropic") == out
+        assert self._added("ai[rag, openai]", ai_providers="public") == out
+        assert self._added("ai[rag]", ai_providers="ollama") == out
+        in_app = {"ai_rag_embed_server": False}
+        assert self._added("ai[rag]", ai_providers="anthropic") == in_app
+
+    def test_by_the_stacks_own_server(self) -> None:
+        """As a new stack with the same component would
+        (``inference_embeds``)."""
+        out = {"ai_rag_embed_server": True}
+        served = {"include_inference": True, "inference_embeddings": "embeddings"}
+        assert self._added("ai[rag]", ai_providers="anthropic", **served) == out
+        ollama = {"include_inference": True, "inference_engine": "ollama"}
+        assert self._added("ai[rag]", ai_providers="anthropic", **ollama) == out
+        llama = {"include_inference": True, "inference_engine": "llamacpp"}
+        assert self._added("ai[rag]", ai_providers="anthropic", **llama) == {
+            "ai_rag_embed_server": False
+        }
+
+    def test_not_when_the_request_says_or_rag_was_there(self) -> None:
+        in_app = {"ai_rag_embed_server": False}
+        asked = "ai[rag, embed_in_process]"
+        assert self._added(asked, ai_providers="openai") == in_app
+        has = {"include_ai": True, "ai_rag": True, "ai_providers": "openai"}
+        assert self._added("ai[rag]", **has) == {}
+        assert self._added("ai[voice]", ai_providers="openai") == {}
+
+    def test_an_answer_a_removed_ai_left_is_not_kept(self) -> None:
+        """Removing the service leaves its answers behind."""
+        left = {"include_ai": False, "ai_rag": True, "ai_rag_embed_server": False}
+        assert self._added("ai[rag, openai]", **left) == {"ai_rag_embed_server": True}
+
+    def test_in_process_is_refused_where_a_server_embeds(self) -> None:
+        """Nothing in add-service puts the model back, so it says so and
+        does not report the request as already met."""
+        from aegis.core.option_spec import VariantConflictError
+
+        has = {"include_ai": True, "ai_rag": True, "ai_rag_embed_server": True}
+        with pytest.raises(VariantConflictError, match="does not move it back"):
+            self._added("ai[embed_in_process]", **has)
+        assert (
+            self._added("ai[embed_in_process]", **has | {"ai_rag_embed_server": False})
+            == {}
+        )

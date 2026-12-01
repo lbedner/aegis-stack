@@ -277,8 +277,10 @@ STACK_COMBINATIONS = [
         # tests and dashboard tab) gated behind one flag, and nothing in
         # the matrix set that flag, so none of it was ever generated. Folded
         # in here rather than given a row, which costs no extra runner.
+        # ``embed_in_process`` is named so the flag is built somewhere: this
+        # stack's default is the same.
         components=["database"],
-        services=["ai[sqlite,rag]"],
+        services=["ai[sqlite,rag,embed_in_process]"],
         description="AI service with sqlite backend + RAG + database",
         expected_files=[
             "app/services/ai/",

@@ -13,6 +13,7 @@ from ..constants import (
     AnswerKeys,
     AuthLevels,
     ComponentNames,
+    InferenceEmbeddings,
     InferenceEngines,
     PaymentProviders,
     StorageBackends,
@@ -104,6 +105,23 @@ def local_inference(providers: list[str]) -> list[str]:
     if AIProviders.LLAMACPP in providers:
         return [f"{ComponentNames.INFERENCE}[{AIProviders.LLAMACPP}]"]
     return [ComponentNames.INFERENCE]
+
+
+def inference_embeds(has: bool, engine: str, embeddings: str) -> bool:
+    """The inference component (``has`` it) has a server that embeds:
+    Ollama as its engine, or its embeddings server."""
+    return has and (
+        engine == InferenceEngines.OLLAMA or embeddings != InferenceEmbeddings.NONE
+    )
+
+
+def rag_embeds_out(providers: list[str], served: bool) -> bool:
+    """Whether a new RAG embeds out of the app's process when nothing
+    says: through the stack's own server where one embeds (``served``:
+    ``inference_embeds``), or OpenAI where that is a chat provider, whose
+    key it then has. Another hosted provider has no embedding model to
+    ask, so the model stays in the app."""
+    return served or AIProviders.OPENAI in providers
 
 
 def inference_engine(component: str, providers: list[str]) -> str:
@@ -587,16 +605,21 @@ SERVICES: dict[str, ServiceSpec] = {
                 default=False,
                 answer_key=AnswerKeys.AI_EVALS,
             ),
-            # RAG embeds through a model server (the stack's Ollama) or
-            # OpenAI, so the app ships without torch. On by default where a
-            # new stack has RAG and Ollama (``TemplateGenerator``); a stack
-            # made before keeps its in-process embedder until it adds this.
+            # RAG embeds out of the app's process, so it ships without
+            # torch. The default: ``rag_embeds_out``.
             OptionSpec(
                 name="embed_server",
                 mode=OptionMode.FLAG,
                 choices=["embed_server"],
                 default=False,
                 answer_key=AnswerKeys.AI_RAG_EMBED_SERVER,
+            ),
+            # The model in the app all the same, where the default is not.
+            OptionSpec(
+                name="embed_in_process",
+                mode=OptionMode.FLAG,
+                choices=["embed_in_process"],
+                default=False,
             ),
         ],
         pyproject_deps=[

@@ -23,6 +23,7 @@ from ..constants import (
     StorageBackends,
 )
 from ..core import project_deps
+from ..core.ai_service_parser import embed_default
 from ..core.component_utils import (
     extract_base_component_name,
     extract_base_service_name,
@@ -229,6 +230,8 @@ def add_service_command(
         # spec's options decide, not a per-service table.
         try:
             delta = installed_delta(service, SERVICES[base_service], existing_answers)
+            if base_service == AnswerKeys.SERVICE_AI:
+                embed_default(service, {}, existing_answers)  # refuses, or nothing
         except VariantConflictError as exc:
             brand.error(str(exc), err=True)
             raise typer.Exit(1) from None
@@ -496,6 +499,10 @@ def add_service_command(
             service_data.update(
                 installed_delta(service, SERVICES[base_service], existing_answers) or {}
             )
+            if base_service == AnswerKeys.SERVICE_AI:
+                service_data.update(
+                    embed_default(service, service_data, existing_answers)
+                )
 
             # For insights service, pass source flags
             if base_service == AnswerKeys.SERVICE_INSIGHTS:

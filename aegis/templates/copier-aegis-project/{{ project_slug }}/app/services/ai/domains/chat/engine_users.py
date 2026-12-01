@@ -1,6 +1,7 @@
 """Who runs on each local inference engine: the agents whose model one
-serves, and the voice that speaks or listens through one (with the voice
-domain, ``voice/engine_use``). Agents own their model, so the AI service
+serves, the voice that speaks or listens through one (with the voice
+domain, ``voice/engine_use``), and the knowledge base that embeds through
+one (with RAG, ``rag.config.embeds_on``). Agents own their model, so the AI service
 answers, and the inference component's overview (Overseer > Inference, the
 ``inference status`` command and its API) reads it through the facade."""
 
@@ -18,11 +19,14 @@ from app.services.ai.models.agents import Agent
 from . import queries
 
 VOICE = "app.services.ai.domains.voice.engine_use"
+RAG = "app.services.rag.config"
+KNOWLEDGE = "Knowledge"
 
 
 class EngineUse(BaseModel):
     """One thing that runs on an engine: ``engine`` is the engine's id (its
-    ``inference[...]`` name, or the speech or hearing server's slug)."""
+    ``inference[...]`` name, or the speech, hearing or embeddings server's
+    slug)."""
 
     model_config = FIGURES
 
@@ -54,13 +58,16 @@ async def engine_users(
     session: AsyncSession, served: Mapping[str, Collection[str]]
 ) -> EngineUsers:
     """Each active agent on the engine that runs its model (``served``: each
-    text engine's id, and the models it has), then the voice."""
+    text engine's id, and the models it has), then the voice and the
+    knowledge base."""
     uses = [
         EngineUse(engine=engine, by=agent.name)
         for agent in await queries.active_agents(session)
         if (engine := engine_of(agent, served))
     ]
-    voice = optional(VOICE)
-    if voice is None:
-        return EngineUsers(uses=uses)
-    return EngineUsers(uses=uses + await voice.voice_uses(session))
+    if voice := optional(VOICE):
+        uses += await voice.voice_uses(session)
+    rag = optional(RAG)
+    if rag and (engine := rag.embeds_on(settings)):
+        uses.append(EngineUse(engine=engine, by=KNOWLEDGE))
+    return EngineUsers(uses=uses)

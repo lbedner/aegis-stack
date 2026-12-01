@@ -24,7 +24,13 @@ from tests.core._compose import load
 def test_inference_is_an_infrastructure_component() -> None:
     spec = COMPONENTS[ComponentNames.INFERENCE]
     assert spec.type is ComponentType.INFRASTRUCTURE
-    assert spec.docker_services == ["ollama", "llamacpp", "kokoro-fastapi", "speaches"]
+    assert spec.docker_services == [
+        "ollama",
+        "llamacpp",
+        "kokoro-fastapi",
+        "speaches",
+        "embeddings",
+    ]
     assert spec.marker_path == "app/components/inference/ollama.py"
     assert "app/components/inference" in spec.files.primary
 
@@ -36,13 +42,17 @@ def test_the_engine_placement_and_speech_server_parse_from_brackets() -> None:
         "placement": "host",
         "speech": "none",
         "hearing": "none",
+        "embeddings": "none",
     }
     assert parse_options("inference[docker]", spec)["placement"] == "docker"
-    assert parse_options("inference[ollama,docker,kokoro_fastapi,speaches]", spec) == {
+    assert parse_options(
+        "inference[ollama,docker,kokoro_fastapi,speaches,embeddings]", spec
+    ) == {
         "engine": "ollama",
         "placement": "docker",
         "speech": "kokoro_fastapi",
         "hearing": "speaches",
+        "embeddings": "embeddings",
     }
 
 
@@ -72,6 +82,106 @@ def test_a_hearing_server_is_a_container_wherever_the_engine_runs() -> None:
         assert found[AnswerKeys.INFERENCE_HEARING] == "speaches"
         assert "speaches" in found["docker_services"]
     assert "speaches" not in context("inference[docker]")["docker_services"]
+
+
+def test_an_embeddings_server_is_a_container_and_takes_torch_out_of_rag() -> None:
+    """It runs in Docker wherever the engine does, and RAG then embeds
+    through it: the app holds no embedding model, with or without Ollama."""
+
+    def context(*parts: str, services: list[str] | None = None) -> dict[str, Any]:
+        return TemplateGenerator(
+            "demo", list(parts), selected_services=services
+        ).get_template_context()
+
+    for component in ("inference[embeddings]", "inference[docker,embeddings]"):
+        found = context(component)
+        assert found[AnswerKeys.INFERENCE_EMBEDDINGS] == "embeddings"
+        assert "embeddings" in found["docker_services"]
+    assert "embeddings" not in context("inference[docker]")["docker_services"]
+
+    rag = ["ai[sqlite,rag,openai]"]
+    with_it = context("inference[llamacpp,embeddings]", services=rag)
+    assert with_it[AnswerKeys.AI_RAG_EMBED_SERVER] == "yes"
+    assert (
+        context("inference[llamacpp]", services=rag)[AnswerKeys.AI_RAG_EMBED_SERVER]
+        == "no"
+    )
+
+
+def test_the_embeddings_server_says_where_the_app_reaches_it() -> None:
+    def address(**answers: object) -> str:
+        found = _render("app/core/speech_settings.py.jinja", **answers)
+        return next(
+            line for line in found.splitlines() if "EMBEDDINGS_BASE_URL:" in line
+        )
+
+    on = address(include_inference=True, inference_embeddings="embeddings")
+    assert on.endswith('"http://embeddings:8080"')
+    assert address(include_inference=True, inference_embeddings="none").endswith(
+        "= None"
+    )
+    assert address(include_inference=False).endswith("= None")
+
+
+def test_the_embeddings_container_serves_one_model_kept_in_a_volume() -> None:
+    def compose(**answers: object) -> str:
+        return _render("docker-compose.yml.jinja", include_inference=True, **answers)
+
+    off = compose(ollama_mode="host", inference_embeddings="none")
+    assert "embeddings:" not in off
+    found = load(compose(ollama_mode="host", inference_embeddings="embeddings"))
+    server = found["services"]["embeddings"]
+    assert "--embeddings" in server["command"]
+    assert "embeddings-models" in found["volumes"]
+    # Its model is a setting, so ``.env`` may name another: Settings refuses
+    # a key it does not know. Defaulted as compose defaults it.
+    default = re.search(r"\$\{EMBEDDINGS_MODEL:-([^}]+)\}", " ".join(server["command"]))
+    assert default
+    settings = _render(
+        "app/core/speech_settings.py.jinja",
+        include_inference=True,
+        ollama_mode="host",
+        inference_embeddings="embeddings",
+    )
+    assert f'EMBEDDINGS_MODEL: str = "{default[1]}"' in settings
+
+
+def test_rag_embeds_through_the_embeddings_server_by_default() -> None:
+    """Asked as OpenAI's API is, at the server, for the model it serves."""
+
+    def settings(**answers: object) -> str:
+        return _render(
+            "app/core/config.py.jinja", include_ai=True, ai_rag=True, **answers
+        )
+
+    on = settings(
+        include_inference=True,
+        inference_embeddings="embeddings",
+        ai_rag_embed_server=True,
+        ollama_mode="host",
+        inference_engine="ollama",
+    )
+    assert 'RAG_EMBEDDING_PROVIDER: str = "openai"' in on
+    assert 'RAG_EMBEDDING_MODEL: str | None = "nomic-embed-text"' in on
+    # Listed under that name by the server, or RAG finds no such model.
+    compose = _render(
+        "docker-compose.yml.jinja",
+        include_inference=True,
+        ollama_mode="host",
+        inference_embeddings="embeddings",
+    )
+    assert "${RAG_EMBEDDING_MODEL:-nomic-embed-text}" in compose
+    # RAG still embedding in the app (the server added later) keeps its model.
+    in_app = settings(
+        include_inference=True,
+        inference_embeddings="embeddings",
+        ai_rag_embed_server=False,
+        ollama_mode="host",
+    )
+    assert "RAG_EMBEDDING_MODEL: str | None = None" in in_app
+    assert 'RAG_EMBEDDING_PROVIDER: str = "sentence-transformers"' in in_app
+    off = settings(include_inference=False, ai_rag_embed_server=False)
+    assert "RAG_EMBEDDING_MODEL: str | None = None" in off
 
 
 def test_the_hearing_server_says_where_the_app_reaches_it() -> None:
@@ -180,6 +290,7 @@ def test_adding_the_component_answers_every_axis_and_ollama_mode() -> None:
         AnswerKeys.INFERENCE_PLACEMENT: "host",
         AnswerKeys.INFERENCE_SPEECH: "none",
         AnswerKeys.INFERENCE_HEARING: "none",
+        AnswerKeys.INFERENCE_EMBEDDINGS: "none",
         AnswerKeys.OLLAMA_MODE: "host",
     }
     assert (
@@ -194,6 +305,7 @@ def test_removing_the_component_resets_ollama_mode() -> None:
     assert reset[AnswerKeys.OLLAMA_MODE] == "none"
     assert reset[AnswerKeys.INFERENCE_SPEECH] == "none"
     assert reset[AnswerKeys.INFERENCE_HEARING] == "none"
+    assert reset[AnswerKeys.INFERENCE_EMBEDDINGS] == "none"
 
 
 def test_the_template_context_carries_the_component() -> None:

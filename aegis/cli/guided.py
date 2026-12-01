@@ -52,6 +52,7 @@ from ..blueprints import Blueprint
 from ..blueprints.spec import ACCEPT_PREFIX, QKeys, pick_index, pick_multi
 from ..constants import (
     AIProviders,
+    InferenceEmbeddings,
     InferenceHearing,
     InferencePlacement,
     InferenceSpeech,
@@ -542,6 +543,38 @@ class GuidedSelectionUI(BlueprintScreens):
                 choices,
                 crumb="amend",
                 qkey=QKeys.INFERENCE_HEARING,
+            )
+        ].value
+
+    def choose_inference_embeddings(self) -> str:
+        choices = [
+            _Choice(
+                InferenceEmbeddings.NONE,
+                "None",
+                _g(
+                    "choice.inference_embeddings.none",
+                    "No embeddings server. The default.",
+                ),
+            ),
+            _Choice(
+                InferenceEmbeddings.EMBEDDINGS,
+                "llama.cpp",
+                _g(
+                    "choice.inference_embeddings.embeddings",
+                    "RAG's embedding model in its own container (llama.cpp): "
+                    "no torch in the app.",
+                ),
+            ),
+        ]
+        return choices[
+            self._select(
+                _g(
+                    "prompt.inference_embeddings",
+                    "Run an embeddings server beside it?",
+                ),
+                choices,
+                crumb="amend",
+                qkey=QKeys.INFERENCE_EMBEDDINGS,
             )
         ].value
 

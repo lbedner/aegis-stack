@@ -20,8 +20,10 @@ async def _agent(session: AsyncSession, slug: str, **extra: object) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_voice(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The agents alone; the voice's own tests cover it."""
+    """The agents alone; the voice's own tests cover it, and the knowledge
+    base is asked below."""
     monkeypatch.setattr(users, "VOICE", "app.services.ai.domains.no_such_voice")
+    monkeypatch.setattr(users, "RAG", "app.services.no_such_rag")
 
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # two models, two agents
@@ -73,3 +75,20 @@ async def test_an_unpinned_agent_on_a_cloud_provider_runs_on_none(
     found = await users.engine_users(async_db_session, SERVED)
 
     assert "Helper" not in {u.by for u in found.uses}
+
+
+async def test_the_knowledge_base_runs_on_the_engine_it_embeds_through(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Rag:
+        @staticmethod
+        def embeds_on(settings: object) -> str | None:
+            return "embeddings"
+
+    monkeypatch.setattr(
+        users, "optional", lambda module: Rag if module == users.RAG else None
+    )
+
+    found = await users.engine_users(async_db_session, {})
+
+    assert [(u.engine, u.by) for u in found.uses] == [("embeddings", "Knowledge")]

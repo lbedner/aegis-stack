@@ -183,6 +183,7 @@ class ScriptedUI:
         inference_placement: str = "host",
         inference_speech: str = "none",
         inference_hearing: str = "none",
+        inference_embeddings: str = "none",
         auth_level: str = "basic",
         ai_config: tuple[str, str, list[str], bool, bool] = (
             "memory",
@@ -200,6 +201,7 @@ class ScriptedUI:
         self._inference_placement = inference_placement
         self._inference_speech = inference_speech
         self._inference_hearing = inference_hearing
+        self._inference_embeddings = inference_embeddings
         self._auth_level = auth_level
         self._ai_config = ai_config
         self.transcript: list[str] = []
@@ -234,6 +236,10 @@ class ScriptedUI:
     def choose_inference_hearing(self) -> str:
         self.transcript.append("[inference hearing]")
         return self._inference_hearing
+
+    def choose_inference_embeddings(self) -> str:
+        self.transcript.append("[inference embeddings]")
+        return self._inference_embeddings
 
     def choose_scheduler_backend(self) -> str:
         self.transcript.append("[scheduler backend]")
@@ -448,6 +454,22 @@ class TestInferenceStep:
         ]
         assert ui.transcript.index("[inference hearing]") > ui.transcript.index(
             "[inference speech]"
+        )
+
+    def test_an_embeddings_server_joins_the_bracket(self) -> None:
+        """Asked last of the servers; none, the default, adds nothing."""
+        from aegis.cli.interactive import run_project_selection
+
+        ui = ScriptedUI(
+            confirms=self._accept_only_inference(),
+            inference_hearing="speaches",
+            inference_embeddings="embeddings",
+        )
+        assert run_project_selection(ui).components == [
+            "inference[speaches,embeddings]"
+        ]
+        assert ui.transcript.index("[inference embeddings]") > ui.transcript.index(
+            "[inference hearing]"
         )
 
     def test_the_ollama_provider_reuses_the_placement(self) -> None:

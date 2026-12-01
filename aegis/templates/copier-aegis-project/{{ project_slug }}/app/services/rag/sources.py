@@ -15,13 +15,14 @@ import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+import time
 
+from app.core.formatting import counted, format_span
 from app.services.rag import embedding, knowable, replacing
 from app.services.rag.config import get_rag_service
 from app.services.rag.loaders import DEFAULT_EXTENSIONS
 from app.services.rag.models import Indexed
 from app.services.rag.service import LoaderError, RAGService
-from app.services.rag.vectorstore import EmbedderChangedError
 from app.services.rag.uploads import (
     check_name,
     forget_kept,
@@ -29,6 +30,7 @@ from app.services.rag.uploads import (
     kept_at,
     kept_folder,
 )
+from app.services.rag.vectorstore import EmbedderChangedError
 from app.services.system.jobs import JobHandle, JobSnapshot, get_job_runner
 
 JOB = "rag-sources:"  # a collection's indexing job's name: this, then its name
@@ -43,8 +45,20 @@ def listed(text: str | None, *, dotted: bool = False) -> list[str]:
     return [e if e.startswith(".") else f".{e}" for e in named] if dotted else named
 
 
-def progress(done: int, total: int) -> str:
-    return f"Indexing {done} of {total} files..."
+def progress(done: int, total: int, chunks: int = 0, seconds: float = 0.0) -> str:
+    """How far indexing has got (the job's bar reads it,
+    ``jobs.progress_of``) and, once ``chunks`` are embedded after
+    ``seconds``, how fast it embeds and about how long is left at that
+    pace."""
+    said = f"Indexing {done} of {total} files..."
+    if not (done and chunks and seconds > 0):
+        return said
+    rate = chunks / seconds
+    pace = f"{rate:.0f}" if rate >= 10 else f"{rate:.1f}"
+    said = f"{said} {counted(chunks, 'chunk')}, {pace} a second"
+    if done >= total:
+        return f"{said}."
+    return f"{said}, about {format_span(seconds / done * (total - done))} left."
 
 
 def some(names: list[str]) -> str:
@@ -166,21 +180,22 @@ async def _index(the: Plan, report: Report | None = None) -> Indexed:
     stored: list[str] = []
     unread: list[str] = []
     chunks = 0
+    began = time.monotonic()
     async for done, batch in embedding.embedded(the.files, here):
         unread += [Path(m).name if m in here else m for m in batch.missed]
         if folder and batch.missed:
             await asyncio.to_thread(forget_kept, batch.missed, folder)
+        if batch.read:
+            stats = await service.vectorstore.store(batch.embedded, the.collection)
+            stored_now = set(batch.embedded.ids)
+            await service.vectorstore.remove_by_source(
+                the.collection, batch.read, keep=stored_now
+            )
+            stored += batch.read
+            chunks += stats.documents_added
         if report:
-            report(progress(done, len(the.files)))
-        if not batch.read:
-            continue
-        stats = await service.vectorstore.store(batch.embedded, the.collection)
-        stored_now = set(batch.embedded.ids)
-        await service.vectorstore.remove_by_source(
-            the.collection, batch.read, keep=stored_now
-        )
-        stored += batch.read
-        chunks += stats.documents_added
+            spent = time.monotonic() - began
+            report(progress(done, len(the.files), chunks, spent))
     if not stored:
         raise LoaderError("Nothing could be read: " + some(unread))
     if the.replace:

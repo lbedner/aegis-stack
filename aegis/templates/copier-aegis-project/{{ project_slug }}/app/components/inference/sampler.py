@@ -6,7 +6,8 @@ that notices models loading and leaving (``get_inference_activity``): Ollama
 has no event API, so each reading's running set is diffed with the last.
 
 The speech server is read the same way (``SPEECH``) for its own page, and
-the hearing server (``HEARING``) for its.
+the hearing server (``HEARING``) for its; the embeddings server
+(``EMBEDDINGS``) for the overview's row.
 """
 
 import httpx
@@ -14,7 +15,7 @@ import httpx
 from app.components.inference import get_inference_engine
 from app.components.inference.activity import get_inference_activity
 from app.components.inference.engine import InferenceServerStatus
-from app.core import hearing_server, series, speech_server
+from app.core import embeddings_server, hearing_server, series, speech_server
 from app.core.log import logger
 from app.core.series import Sample, Sampler
 from app.services.system.models import ComponentStatus
@@ -171,6 +172,20 @@ HEARING_CHARTS = (
         style="events",
     ),
 )
+
+
+async def read_embeddings() -> Sample:
+    """The embeddings server now (``app.core.embeddings_server``): the
+    reading whole, for the overview's row; nothing where none is set."""
+    from app.core.config import settings
+
+    url = embeddings_server.reach(settings)
+    if url is None:
+        return Sample({}, None)
+    return Sample({}, await embeddings_server.read(url))
+
+
+EMBEDDINGS = Sampler(embeddings_server.SLUG, read_embeddings)
 
 
 async def current_status(*, fresh: bool = False) -> ComponentStatus:

@@ -5,6 +5,7 @@ Overseer page, the ``inference status`` command and its API all show it."""
 
 from dataclasses import replace
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -12,14 +13,16 @@ from app.components.inference import overview, sampler
 from app.components.inference.engine import InferenceServerStatus
 from app.components.inference.llamacpp import LlamaCppEngine
 from app.components.inference.ollama import OllamaEngine
-from app.core import hearing_server, speech_server
+from app.core import embeddings_server, hearing_server, speech_server
 from app.core.config import settings
 from tests._fake_ollama import (
+    EMBEDDINGS_READY,
     PARAKEET,
     RUNNING,
     SERVING,
     SPEECH_READY,
     FakeClient,
+    embedding,
     hearing,
     serve,
     speaking,
@@ -170,6 +173,96 @@ async def test_with_no_hearing_server_set_none_is_asked(
     to_add = {a.name: a for a in found.to_add}
     assert to_add[hearing_server.NAME].command == "aegis add inference[speaches]"
     assert "HEARING_BASE_URL" in to_add[hearing_server.NAME].how
+
+
+async def test_the_embeddings_server_is_a_row_with_the_model_it_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    embedding(monkeypatch)
+    _answers(monkeypatch, Used([(embeddings_server.SLUG, "Knowledge")]))
+
+    row = _row(await overview.read_overview(object()), embeddings_server.SLUG)
+
+    assert (row.name, row.job) == (embeddings_server.NAME, overview.EMBEDDINGS)
+    assert row.available
+    assert [m.name for m in row.loaded] == ["nomic-embed-text"]
+    # llama.cpp does not report its memory: said, never 0.
+    assert row.memory_note == overview.UNREPORTED
+    assert row.used_by == ["Knowledge"]
+
+
+def _containers(monkeypatch: pytest.MonkeyPatch, memory: dict[str, int]) -> None:
+    """The container sampler's last reading: each service's memory."""
+    rows: list[dict[str, Any]] = [
+        {"service": s, "memory_value": m} for s, m in memory.items()
+    ]
+    # One kept from before rows named their service: passed over.
+    rows.append({"memory_value": 2**20})
+
+    async def sampled(page: str) -> dict[str, Any]:
+        return {"rows": rows, "note": None}
+
+    monkeypatch.setattr(overview.ui_runtime, "sampled", sampled)
+
+
+async def test_an_engine_in_a_container_has_its_containers_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """llama.cpp reports none of its own; Docker knows what it uses."""
+    embedding(monkeypatch)
+    _containers(monkeypatch, {"embeddings": 300 * 2**20, "speaches": 2**30})
+
+    found = await overview.read_overview(None)
+
+    row = _row(found, embeddings_server.SLUG)
+    assert row.memory_bytes == 300 * 2**20
+    assert row.memory_note == overview.CONTAINER
+    assert overview.memory_said(row) == "300.0 MB"
+    # Into the bar's total, beside what Ollama reports of its own.
+    assert found.reported_bytes == _row(found, "ollama").memory_bytes + 300 * 2**20
+
+
+async def test_an_engine_that_reports_its_own_memory_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    said = 812 * 2**20
+    speaking(monkeypatch, SPEECH_READY.model_copy(update={"memory_bytes": said}))
+    host = urlsplit(SPEECH_READY.base_url).hostname or ""
+    _containers(monkeypatch, {host: 2**30})
+
+    row = _row(await overview.read_overview(None), speech_server.SLUG)
+
+    assert row.memory_bytes == said
+
+
+async def test_from_a_host_shell_a_container_is_known_by_its_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """There the app reaches each at localhost, which names no service."""
+    in_docker = property(lambda self: False)
+    monkeypatch.setattr(type(overview.settings), "is_docker", in_docker)
+    _containers(monkeypatch, {embeddings_server.SLUG: 300 * 2**20})
+    row = overview.embeddings_row(
+        EMBEDDINGS_READY.model_copy(update={"base_url": "http://localhost:8081"})
+    )
+
+    assert (await overview.contained(row)).memory_bytes == 300 * 2**20
+
+
+async def test_with_no_embeddings_server_set_none_is_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def read() -> None:
+        raise AssertionError("read with no EMBEDDINGS_BASE_URL")
+
+    monkeypatch.setattr(sampler, "EMBEDDINGS", replace(sampler.EMBEDDINGS, read=read))
+
+    found = await overview.read_overview(None)
+
+    assert embeddings_server.SLUG not in [r.id for r in found.engines]
+    to_add = {a.name: a for a in found.to_add}
+    assert to_add[embeddings_server.NAME].command == "aegis add inference[embeddings]"
+    assert to_add[embeddings_server.NAME].job == overview.EMBEDDINGS
 
 
 async def test_an_engine_it_lacks_says_how_to_add_it_never_a_button() -> None:

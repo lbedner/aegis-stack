@@ -232,6 +232,21 @@ class InferenceHearing:
     SERVICES = {SPEACHES: "speaches"}
 
 
+class InferenceEmbeddings:
+    """The embeddings server the inference component runs: a llama.cpp
+    server holding one embedding model, which RAG embeds through
+    (EMBEDDINGS_BASE_URL) in place of a model in the app. It runs in Docker
+    wherever the engine does."""
+
+    NONE = "none"
+    EMBEDDINGS = "embeddings"  # not ``llamacpp``: in the brackets that is the engine
+
+    ALL = [NONE, EMBEDDINGS]
+    DEFAULT = NONE
+    # Each server's compose service.
+    SERVICES = {EMBEDDINGS: "embeddings"}
+
+
 class SecretsBackends:
     """Where the secrets component keeps writable credentials. The database
     is the one durable store every stack can have; Vault or a cloud manager
@@ -356,6 +371,7 @@ class AnswerKeys:
     INFERENCE_PLACEMENT = "inference_placement"
     INFERENCE_SPEECH = "inference_speech"
     INFERENCE_HEARING = "inference_hearing"
+    INFERENCE_EMBEDDINGS = "inference_embeddings"
     SECRETS = "include_secrets"
     SECRETS_BACKEND = "secrets_backend"
     DEPLOY = "include_deploy"

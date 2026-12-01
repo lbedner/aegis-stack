@@ -16,6 +16,7 @@ from ..constants import (
     AnswerKeys,
     AuthLevels,
     ComponentNames,
+    InferenceEmbeddings,
     InferenceEngines,
     InferenceHearing,
     InferencePlacement,
@@ -219,6 +220,7 @@ class TemplateGenerator:
         self.inference_placement = InferencePlacement.DEFAULT
         self.inference_speech = InferenceSpeech.DEFAULT
         self.inference_hearing = InferenceHearing.DEFAULT
+        self.inference_embeddings = InferenceEmbeddings.DEFAULT
         found = next(
             (
                 c
@@ -238,6 +240,7 @@ class TemplateGenerator:
         self.inference_placement = parsed["placement"]
         self.inference_speech = parsed["speech"]
         self.inference_hearing = parsed["hearing"]
+        self.inference_embeddings = parsed["embeddings"]
         if "[" not in found:
             from ..cli.interactive import get_ollama_mode_selection
 
@@ -375,9 +378,10 @@ class TemplateGenerator:
             # The eval harness (ai[evals])
             AnswerKeys.AI_EVALS: "yes" if self.ai_evals else "no",
             # RAG's embedder out of the app's process (ai[embed_server]),
-            # and by default wherever a new stack has RAG and Ollama.
+            # and by default wherever a new stack has RAG and a server to
+            # embed: Ollama, or the component's embeddings server.
             AnswerKeys.AI_RAG_EMBED_SERVER: "yes"
-            if self.ai_rag and (self.ai_embed_server or self._has_ollama())
+            if self.ai_rag and (self.ai_embed_server or self._embeds())
             else "no",
             # The inference component's axes
             AnswerKeys.INFERENCE_ENGINE: self.inference_engine,
@@ -401,8 +405,12 @@ class TemplateGenerator:
             answers.update(component_option_answers(component))
         return answers
 
-    def _has_ollama(self) -> bool:
-        return self.has_inference and self.inference_engine == InferenceEngines.OLLAMA
+    def _embeds(self) -> bool:
+        """The inference component has a server that embeds."""
+        return self.has_inference and (
+            self.inference_engine == InferenceEngines.OLLAMA
+            or self.inference_embeddings != InferenceEmbeddings.NONE
+        )
 
     def _get_docker_services(self) -> list[str]:
         """
@@ -426,13 +434,15 @@ class TemplateGenerator:
     def _inference_containers(self) -> list[str]:
         """The inference containers: on docker the engine's (its service is
         named as the engine is) and the speech server's where there is one;
-        the hearing server's wherever there is one."""
+        the hearing and embeddings servers' wherever there is one."""
         found: list[str] = []
         if self.inference_placement == InferencePlacement.DOCKER:
             found.append(self.inference_engine)
             if service := InferenceSpeech.SERVICES.get(self.inference_speech):
                 found.append(service)
         if service := InferenceHearing.SERVICES.get(self.inference_hearing):
+            found.append(service)
+        if service := InferenceEmbeddings.SERVICES.get(self.inference_embeddings):
             found.append(service)
         return found
 

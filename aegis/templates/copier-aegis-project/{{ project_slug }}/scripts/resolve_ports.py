@@ -26,6 +26,7 @@ _PERSISTED_KEYS = {
     "LLAMACPP_HOST_PORT",
     "SPEECH_HOST_PORT",
     "HEARING_HOST_PORT",
+    "EMBEDDINGS_HOST_PORT",
     "BROWSER_HOST_PORT",
     "INGRESS_DASHBOARD_PORT",
 }
@@ -145,6 +146,7 @@ def resolve_ports(
     storage: bool,
     speech: bool = False,
     hearing: bool = False,
+    embeddings: bool = False,
     llamacpp: bool = False,
     ports_file: Path | None = None,
 ) -> dict[str, int]:
@@ -207,6 +209,13 @@ def resolve_ports(
     if hearing:
         ports["HEARING_HOST_PORT"] = pick(
             "HEARING_HOST_PORT", "HEARING_PORT_BASE", "8010", "hearing server"
+        )
+    if embeddings:
+        ports["EMBEDDINGS_HOST_PORT"] = pick(
+            "EMBEDDINGS_HOST_PORT",
+            "EMBEDDINGS_PORT_BASE",
+            "8081",
+            "embeddings server",
         )
     if browser:
         ports["BROWSER_HOST_PORT"] = pick(

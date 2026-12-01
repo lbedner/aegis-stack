@@ -7,7 +7,9 @@ from typing import Any
 import httpx
 import pytest
 
+from app.core.config import Settings
 from app.services.rag import embedders
+from app.services.rag.config import RAGServiceConfig
 from app.services.rag.embedders import Embedder, EmbedderError
 
 OLLAMA = Embedder(
@@ -112,12 +114,19 @@ async def test_openai_is_ready_with_a_key_and_nothing_asked() -> None:
     assert "OPENAI_API_KEY" in (await embedders.problem(openai) or "")
 
 
+# Whatever this stack's own servers, none, unless a case names one. The
+# inference component's is a setting only where the component is.
+_COMPONENT = "EMBEDDINGS_BASE_URL" in Settings.model_fields
+_NO_SERVER: dict[str, Any] = {"RAG_EMBEDDING_URL": None} | (
+    {"EMBEDDINGS_BASE_URL": None} if _COMPONENT else {}
+)
+
+
 def test_openais_key_goes_to_no_other_server() -> None:
     """Ollama, or a server at RAG_EMBEDDING_URL, is never handed it."""
-    from app.core.config import Settings
-    from app.services.rag.config import RAGServiceConfig
 
-    def key(**set_to: str) -> str | None:
+    def key(**set_to: str | None) -> str | None:
+        set_to = _NO_SERVER | set_to
         settings = Settings(OPENAI_API_KEY="sk-openai", **set_to)  # type: ignore[arg-type]
         return RAGServiceConfig.from_settings(settings).embedding_key
 
@@ -125,9 +134,50 @@ def test_openais_key_goes_to_no_other_server() -> None:
     assert key(RAG_EMBEDDING_PROVIDER="ollama") is None
     assert key(RAG_EMBEDDING_PROVIDER="ollama", OLLAMA_API_KEY="o") == "o"
     assert key(RAG_EMBEDDING_PROVIDER="openai", RAG_EMBEDDING_URL="http://x") is None
+    if _COMPONENT:
+        served = key(RAG_EMBEDDING_PROVIDER="openai", EMBEDDINGS_BASE_URL="http://e")
+        assert served is None
+
+
+@pytest.mark.skipif(not _COMPONENT, reason="no inference component in this stack")
+def test_the_inference_components_embeddings_server_is_asked_unless_another_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """From a shell on the host it is at localhost, on the port ``make
+    serve`` published."""
+
+    monkeypatch.delenv("DOCKER_CONTAINER", raising=False)
+
+    def url(**set_to: object) -> str | None:
+        set_to = _NO_SERVER | set_to
+        settings = Settings(RAG_EMBEDDING_PROVIDER="openai", **set_to)  # type: ignore[arg-type]
+        return RAGServiceConfig.from_settings(settings).embedding_url
+
+    served = {"EMBEDDINGS_BASE_URL": "http://embeddings:8080"}
+    assert url(**served, EMBEDDINGS_HOST_PORT=41461) == "http://localhost:41461"
+    assert url(**served, RAG_EMBEDDING_URL="http://mine:9") == "http://mine:9"
+    assert url() is None
 
 
 @pytest.mark.asyncio
 async def test_a_bare_model_name_is_its_latest_tag_and_no_other() -> None:
     other = httpx.MockTransport(_Server(models=("nomic-embed-text:v1.5",)))
     assert "ollama pull" in (await embedders.problem(OLLAMA, transport=other) or "")
+
+
+@pytest.mark.skipif(not _COMPONENT, reason="no inference component in this stack")
+def test_the_knowledge_base_says_which_engine_it_embeds_through() -> None:
+    """For the inference overview's "used by" (``config.embeds_on``)."""
+    from app.services.rag.config import embeds_on
+
+    def on(**set_to: str | bool | None) -> str | None:
+        return embeds_on(Settings(**(_NO_SERVER | set_to)))  # type: ignore[arg-type]
+
+    served = {"EMBEDDINGS_BASE_URL": "http://embeddings:8080"}
+    assert on(RAG_EMBEDDING_PROVIDER="openai", **served) == "embeddings"
+    assert on(RAG_EMBEDDING_PROVIDER="ollama", **served) == "ollama"
+    assert on(RAG_EMBEDDING_PROVIDER="openai") is None
+    named = on(RAG_EMBEDDING_PROVIDER="openai", RAG_EMBEDDING_URL="http://x", **served)
+    assert named is None
+    assert on(RAG_EMBEDDING_PROVIDER="sentence-transformers", **served) is None
+    assert on(RAG_EMBEDDING_PROVIDER="openai", RAG_ENABLED=False, **served) is None  # type: ignore[arg-type]

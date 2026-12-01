@@ -637,9 +637,9 @@ class Settings(
     # RAG Service Configuration
     RAG_ENABLED: bool = True
     RAG_PERSIST_DIRECTORY: str = "./data/chromadb"
-    RAG_EMBEDDING_PROVIDER: str = "{{ ('ollama' if ollama_mode != 'none' and inference_engine == 'ollama' else 'openai') if ai_rag_embed_server else 'sentence-transformers' }}"  # who embeds: or "ollama", "openai" (rag.embedders)
-    RAG_EMBEDDING_MODEL: str | None = None  # None = the provider's own; a collection is searched only with the model that embedded it
-    RAG_EMBEDDING_URL: str | None = None  # with "openai": another server speaking its embeddings API (llama.cpp, LM Studio)
+    RAG_EMBEDDING_PROVIDER: str = "{{ ('ollama' if ollama_mode != 'none' and inference_engine == 'ollama' and inference_embeddings != "embeddings" else 'openai') if ai_rag_embed_server else 'sentence-transformers' }}"  # who embeds: or "ollama", "openai" (rag.embedders)
+    RAG_EMBEDDING_MODEL: str | None = {{ '"nomic-embed-text"' if ai_rag_embed_server and include_inference and inference_embeddings == "embeddings" else 'None' }}  # None = the provider's own; a collection is searched only with the model that embedded it
+    RAG_EMBEDDING_URL: str | None = None  # with "openai": another server speaking its embeddings API (llama.cpp, LM Studio); None = EMBEDDINGS_BASE_URL, where there is one
     # Hugging Face read token: authenticates the local embedding model's
     # download (higher rate limits). Optional: public models need none.
     HF_TOKEN: str | None = None

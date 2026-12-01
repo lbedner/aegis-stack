@@ -184,6 +184,15 @@ inference_hearing:
     - "speaches"
   when: "{{ include_inference }}"
 
+inference_embeddings:
+  type: str
+  help: "An embeddings server (llama.cpp) the inference component runs, for RAG"
+  default: "none"
+  choices:
+    - "none"
+    - "embeddings"
+  when: "{{ include_inference }}"
+
 include_secrets:
   type: bool
   help: "Include the encrypted credential store (keys editable, live)?"

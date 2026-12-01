@@ -266,6 +266,7 @@ async def result_rows(results: list[Any]) -> list[dict[str, Any]]:
             "score": f"{r.score:.2f}",
             "source": {"path": path, "url": url} if path else None,
             "content": r.content,
+            "open": True,
         }
         for r, path, url in zip(results, paths, urls, strict=True)
     ]

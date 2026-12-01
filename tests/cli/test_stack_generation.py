@@ -333,16 +333,18 @@ STACK_COMBINATIONS = [
     StackCombination(
         name="inference_llamacpp",
         # The second engine in docker, with the AI provider that chats with
-        # it: llama-server's container in place of Ollama's.
-        components=["inference[llamacpp,docker]"],
-        services=["ai[pydantic-ai,sqlite,llamacpp]"],
+        # it: llama-server's container in place of Ollama's. And a second
+        # llama-server that embeds for RAG, so the app holds no model.
+        components=["inference[llamacpp,docker,embeddings]"],
+        services=["ai[pydantic-ai,sqlite,llamacpp,rag]"],
         description="llama.cpp in docker with the llamacpp provider",
         expected_files=[
             "app/components/inference/llamacpp.py",
             "tests/_fake_llamacpp.py",
             "app/services/system/health_inference.py",
+            "app/services/rag/embedders.py",
         ],
-        expected_docker_services=["webserver", "llamacpp"],
+        expected_docker_services=["webserver", "llamacpp", "embeddings"],
         expected_pyproject_deps=["fastapi", "flet", "pydantic-ai"],
     ),
     StackCombination(

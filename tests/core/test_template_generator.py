@@ -500,6 +500,16 @@ class TestTemplateGeneratorEmbedServer:
     """``ai_rag_embed_server``: whether RAG's embedder is out of the app's
     process, so the stack ships without torch."""
 
+    def setup_method(self) -> None:
+        """A provider another test chose would bring the inference component."""
+        from aegis.cli.interactive import (
+            clear_all_ai_selections,
+            clear_ollama_mode_selection,
+        )
+
+        clear_all_ai_selections()
+        clear_ollama_mode_selection()
+
     @staticmethod
     def _answer(components: list[str], services: list[str]) -> str:
         gen = TemplateGenerator(

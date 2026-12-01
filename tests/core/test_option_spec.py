@@ -503,12 +503,16 @@ class TestVariantDelta:
 
     @pytest.mark.parametrize(
         ("key", "server"),
-        [("inference_speech", "kokoro_fastapi"), ("inference_hearing", "speaches")],
+        [
+            ("inference_speech", "kokoro_fastapi"),
+            ("inference_hearing", "speaches"),
+            ("inference_embeddings", "embeddings"),
+        ],
     )
     def test_an_installed_inference_takes_a_server_later(
         self, key: str, server: str
     ) -> None:
-        """No speech or hearing server holds nothing, so adding one later is
+        """No speech, hearing or embeddings server holds nothing, so adding one later is
         an upgrade, and asking for it again once it runs is satisfied."""
         from aegis.core.components import COMPONENTS
 

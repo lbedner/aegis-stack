@@ -48,6 +48,7 @@ class QKeys:
     INFERENCE_PLACEMENT = "inference_placement"
     INFERENCE_SPEECH = "inference_speech"
     INFERENCE_HEARING = "inference_hearing"
+    INFERENCE_EMBEDDINGS = "inference_embeddings"
     AUTH_LEVEL = "auth_level"
     AI_FRAMEWORK = "ai_framework"
     AI_STORAGE = "ai_storage"
@@ -63,6 +64,7 @@ class QKeys:
         INFERENCE_PLACEMENT,
         INFERENCE_SPEECH,
         INFERENCE_HEARING,
+        INFERENCE_EMBEDDINGS,
         AUTH_LEVEL,
         AI_FRAMEWORK,
         AI_STORAGE,

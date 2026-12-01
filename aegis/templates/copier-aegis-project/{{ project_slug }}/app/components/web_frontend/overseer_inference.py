@@ -4,10 +4,11 @@ in one bar, who runs on each, how to add one the app lacks), the nav
 grouped by job, and a page per engine with its own tabs: the text engine's
 (``overseer_inference_text``), the speech server's
 (``overseer_inference_speech``) and the hearing server's
-(``overseer_inference_hearing``). Container and Logs follow, as on every page
-with containers behind it.
+(``overseer_inference_hearing``); the embeddings server is a row alone.
+Container and Logs follow, as on every page with containers behind it.
 
-A new engine is an ``overview.Engine`` with its row, and a page here.
+A new engine is an ``overview.Engine`` with its row, and a page here where
+it has one.
 """
 
 from collections.abc import Awaitable, Callable, Mapping

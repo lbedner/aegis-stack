@@ -1,6 +1,7 @@
 {# A signed-in user who is not an admin asked for the Overseer
    (overseer_access.overseer_gate). Says why, and how an admin is made. #}
 {% extends "pages/auth/_layout.html" %}
+{% block body_class %}overseer{% endblock %}
 
 {% block title %}Admins only - {{ project_name }}{% endblock %}
 {% block auth_brand %}<span class="text-aegis-teal">●</span> Overseer · {{ project_name }}{% endblock %}

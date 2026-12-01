@@ -17,6 +17,7 @@ from app.services.rag.embedders import EMBEDDER, Embedder
 from app.services.rag.models import Document, Embedded, IndexedFile
 from app.services.rag.vectorstore import (
     EmbedderChangedError,
+    VectorStoreError,
     VectorStoreManager,
 )
 
@@ -34,7 +35,7 @@ class _Client:
 async def _no_embedding() -> Any:
     """A model whose vector for a text is its length: what was embedded,
     by whom, without one."""
-    return lambda texts: [[float(len(t)), 1.0] for t in texts]
+    return lambda texts, question=False: [[float(len(t)), 1.0] for t in texts]
 
 
 def _manager(
@@ -161,6 +162,32 @@ async def test_embedding_and_storing_are_apart(tmp_path: Path) -> None:
     assert batch["ids"] == stats.chunk_ids and len(set(stats.chunk_ids)) == 2
     assert stats.documents_added == 2
 
+    # The batch says who embedded it: a worker on other settings, or on
+    # code from before it said so, is refused, not stored as this one's.
+    for other in ("ollama:another", ""):
+        with pytest.raises(VectorStoreError, match="Restart the worker"):
+            await store.store(carried.model_copy(update={"embedder": other}), "docs")
+    assert len(collection.upserted) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_model_is_told_a_question_from_what_is_kept(tmp_path: Path) -> None:
+    """A model with task prefixes leads each with its own (``embedders``)."""
+    store = _manager(tmp_path, _Holding(_Collection()))
+    asked: list[tuple[list[str], bool]] = []
+
+    async def model() -> Any:
+        def embed(texts: list[str], question: bool = False) -> list[list[float]]:
+            asked.append((texts, question))
+            return [[1.0] for _ in texts]
+
+        return embed
+
+    store._embedding = model  # type: ignore[method-assign]
+    await store.embed([Document(content="kept", metadata={"source": "a.md"})])
+    await store.question("asked")
+    assert asked == [(["kept"], False), (["asked"], True)]
+
 
 class _Opened:
     """A client that says how each collection was opened: with a model
@@ -200,7 +227,11 @@ async def test_only_what_embeds_loads_the_model(tmp_path: Path) -> None:
 
     manager._embedding = model  # type: ignore[method-assign]
     vectors = Embedded(
-        ids=["a"], texts=["a"], metadatas=[{"source": "a"}], vectors=[[1.0]]
+        ids=["a"],
+        texts=["a"],
+        metadatas=[{"source": "a"}],
+        vectors=[[1.0]],
+        embedder=manager.embedder.name,
     )
 
     await manager.get_collection_info("docs")
@@ -314,7 +345,9 @@ async def test_a_collection_another_model_embedded_is_refused(
     """Its neighbours would be wrong, so it says to reindex: on a search,
     and on storing more into it. Its counts still read, marked stale."""
     manager = _manager(tmp_path, _Holding(collection), OLLAMA)
-    vectors = Embedded(ids=["a"], texts=["a"], metadatas=[{}], vectors=[[1.0]])
+    vectors = Embedded(
+        ids=["a"], texts=["a"], metadatas=[{}], vectors=[[1.0]], embedder=OLLAMA.name
+    )
     with pytest.raises(EmbedderChangedError, match="Reindex docs"):
         await manager.search("q", "docs")
     with pytest.raises(EmbedderChangedError, match=BGE):
@@ -332,8 +365,14 @@ async def test_a_collection_its_own_model_embedded_is_searched(
     manager = _manager(tmp_path, _Holding(collection), OLLAMA)
     assert await manager.search("q", "docs")
     info = await manager.get_collection_info("docs")
-    assert info and info.embedder == "ollama:nomic-embed-text" and not info.stale
+    assert info and info.embedder == OLLAMA.name and not info.stale
     await manager.check("docs")
+    # One the same model embedded bare, before it was sent its task
+    # prefixes, is read again: a prefixed question would not match it.
+    held = _Holding(_made_by({EMBEDDER: "ollama:nomic-embed-text"}))
+    bare = _manager(tmp_path, held, OLLAMA)
+    was = await bare.get_collection_info("docs")
+    assert was and was.stale
     # One that says nothing of who embedded it is taken as it is.
     assert await _manager(tmp_path, _Holding(_made_by({})), OLLAMA).search("q", "docs")
 
@@ -344,13 +383,18 @@ async def test_a_collection_set_aside_comes_back_or_goes(tmp_path: Path) -> None
     kept beside it (real Chroma: a rename), until the new one is in."""
     manager = VectorStoreManager(persist_directory=str(tmp_path), embedder=OLLAMA)
     old = Embedded(
-        ids=["a"], texts=["old"], metadatas=[{"source": "a"}], vectors=[[1.0, 0.0]]
+        ids=["a"],
+        texts=["old"],
+        metadatas=[{"source": "a"}],
+        vectors=[[1.0, 0.0]],
+        embedder=OLLAMA.name,
     )
     new = Embedded(
         ids=["a", "b"],
         texts=["n", "m"],
         metadatas=[{"source": "a"}] * 2,
         vectors=[[1.0, 0.0, 0.0]] * 2,
+        embedder=OLLAMA.name,
     )
 
     await manager.store(old, "docs")

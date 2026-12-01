@@ -92,7 +92,7 @@ class CollectionInfoResponse(BaseModel):
     count: int  # Total chunks
     doc_count: int = 0  # Unique documents/files
     metadata: dict[str, Any]
-    embedder: str | None = None  # Who embedded it: provider:model
+    embedder: str | None = None  # Who embedded it (``Embedder.name``)
     stale: bool = False  # Embedded by another model than the one set now
 
 

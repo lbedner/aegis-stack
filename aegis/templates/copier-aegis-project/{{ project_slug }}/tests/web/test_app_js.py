@@ -142,6 +142,54 @@ def test_a_dropdown_at_the_foot_of_the_window_opens_above() -> None:
     assert out == {"foot": "100%", "head": ""}
 
 
+CLIPPED_HARNESS = (
+    STUBS
+    + """
+window.innerHeight = 800;
+document.documentElement = { clientWidth: 1000 };
+global.getComputedStyle = (el) => ({ overflowX: el.overflow || 'visible', overflowY: 'visible' });
+const { placeDropdown, unpin } = require(APP_JS);
+// A menu 80px tall under the last row of a table whose scroll box ends
+// at ``foot``; the page around it clips nothing.
+function opened(foot) {
+  const page = {};
+  const box = { overflow: 'auto', parentElement: page,
+    getBoundingClientRect: () => ({ top: 100, bottom: foot, left: 0, right: 1000 }) };
+  const menu = { style: {}, classList: { contains: (c) => c === 'right-0' },
+    getBoundingClientRect: () => ({ top: 230, bottom: 310, left: 700, right: 900, width: 200, height: 80 }) };
+  return { open: true, lastElementChild: menu, parentElement: box,
+           removeAttribute() { this.open = false; },
+           getBoundingClientRect: () => ({ top: 200 }) };
+}
+const cut = opened(240), whole = opened(400);
+placeDropdown(cut); placeDropdown(whole);
+const shut = opened(240);
+placeDropdown(shut); shut.open = false; placeDropdown(shut);
+const of = (d) => { const s = d.lastElementChild.style; return [s.position, s.top, s.left, s.width]; };
+// What holds a placed menu scrolls (or the window is resized): it shuts.
+const held = opened(240);
+placeDropdown(held);
+unpin({ contains: () => false });
+const beside = held.open;
+unpin({ contains: (el) => el === held });
+console.log(JSON.stringify({ cut: of(cut), whole: of(whole), shut: of(shut),
+                             beside, scrolled: held.open }));
+"""
+)
+
+
+def test_a_dropdown_its_table_would_cut_off_is_placed_on_the_window() -> None:
+    """A last row's menu opened into the part its table clips, under or
+    over (``pinDropdown``): placed on the window, where it already was and
+    as wide; one that fits is left alone. A scroll of what holds it shuts
+    it, one beside it does not."""
+    out = run(CLIPPED_HARNESS, APP_JS=APP_JS)
+    assert out["cut"] == ["fixed", "230px", "700px", "200px"]
+    assert out["whole"] == ["", "", "", ""]
+    assert out["shut"] == ["", "", "", ""]
+    assert (out["beside"], out["scrolled"]) == (True, False)
+
+
 CLOSE_HARNESS = (
     STUBS
     + """

@@ -13,7 +13,7 @@ made them, so each collection records its ``Embedder.name``."""
 
 from collections.abc import Callable
 from importlib.util import find_spec
-from typing import Any, Self
+from typing import Any, Protocol, Self
 
 import httpx
 from pydantic import BaseModel, ConfigDict
@@ -35,7 +35,30 @@ TEXTS = 64  # texts a request carries
 TIMEOUT = 300.0  # a batch on a CPU-only model server is slow, not gone
 PROBE = 3.0  # to reach a server, or to ask it what it holds
 
-Embed = Callable[[list[str]], list[list[float]]]
+# What a model trained with a task prefix wants ahead of each text, a
+# document's then a question's, by what its name holds (a server lists it
+# under its own: a tag, a hub folder, LM Studio's ``text-embedding-``).
+# Sent bare, both land in one space and the ranking is weaker; a model
+# not here is sent the text as it is.
+# BGE's English models lead a question alone.
+_BGE = ("", "Represent this sentence for searching relevant passages: ")
+TASK_PREFIXES = {
+    "nomic-embed-text": ("search_document: ", "search_query: "),
+    "bge-small-en": _BGE,
+    "bge-base-en": _BGE,
+    "bge-large-en": _BGE,
+}
+
+
+Bare = Callable[[list[str]], list[list[float]]]  # texts as they are sent
+
+
+class Embed(Protocol):
+    """Texts to vectors; ``question`` for what is asked, not what is kept."""
+
+    def __call__(
+        self, texts: list[str], question: bool = False
+    ) -> list[list[float]]: ...
 
 
 class EmbedderError(Exception):
@@ -61,9 +84,19 @@ class Embedder(BaseModel):
         return cls(provider=provider, model=model or DEFAULT_MODELS[provider], url=url)
 
     @property
+    def prefixes(self) -> tuple[str, str]:
+        """What leads a document, and a question (``TASK_PREFIXES``)."""
+        model = self.model.lower()
+        found = (lead for held, lead in TASK_PREFIXES.items() if held in model)
+        return next(found, ("", ""))
+
+    @property
     def name(self) -> str:
-        """What a collection records of who embedded it."""
-        return f"{self.provider}:{self.model}"
+        """What a collection records of who embedded it: with its task
+        prefixes where it is sent them, so one the same model embedded
+        bare reads as another embedder's, to be read again."""
+        prefixed = "+prefixes" if any(self.prefixes) else ""
+        return f"{self.provider}:{self.model}{prefixed}"
 
     @property
     def in_process(self) -> bool:
@@ -115,8 +148,15 @@ def build(
     model downloads with. Blocking: built and called off the loop."""
     check(embedder, key)
     if embedder.in_process:
-        return _in_process(embedder.model, key, cache_dir, threads)
-    return _served(embedder, key, transport)
+        bare = _in_process(embedder.model, key, cache_dir, threads)
+    else:
+        bare = _served(embedder, key, transport)
+
+    def embed(texts: list[str], question: bool = False) -> list[list[float]]:
+        lead = embedder.prefixes[question]
+        return bare([lead + text for text in texts] if lead else texts)
+
+    return embed
 
 
 async def problem(
@@ -190,7 +230,7 @@ def _headers(key: str | None) -> dict[str, str]:
 
 def _served(
     embedder: Embedder, key: str | None, transport: httpx.BaseTransport | None
-) -> Embed:
+) -> Bare:
     """Embeds by asking ``embedder``'s server, ``TEXTS`` texts a request,
     over one kept connection (every question asks; calls come one at a
     time). A server that cannot be reached is given up on in seconds, a
@@ -222,7 +262,7 @@ def _served(
 
 def _in_process(
     model: str, token: str | None, cache_dir: str | None, threads: int | None
-) -> Embed:
+) -> Bare:
     """Embeds in this process, with sentence-transformers."""
     import logging
     import os

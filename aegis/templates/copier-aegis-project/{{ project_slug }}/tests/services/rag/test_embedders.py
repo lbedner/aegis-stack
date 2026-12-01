@@ -17,13 +17,19 @@ OLLAMA = Embedder(
 )
 
 
+LEAD = embedders.TASK_PREFIXES["nomic-embed-text"][0]
+
+
 class _Server:
-    """An embedding server: each text's vector is its length, handed back
-    out of order, as a server may; ``asked`` is every request it got."""
+    """An embedding server: each text's vector is its length (less what
+    leads a document for nomic-embed-text, ``LEAD``), handed back
+    out of order, as a server may; ``asked`` is every request it got and
+    ``sent`` every text."""
 
     def __init__(self, models: tuple[str, ...] = ("nomic-embed-text:latest",)) -> None:
         self.models = models
         self.asked: list[httpx.Request] = []
+        self.sent: list[str] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.asked.append(request)
@@ -32,8 +38,9 @@ class _Server:
         sent = json.loads(request.content)
         if not any(m.split(":")[0] == sent["model"] for m in self.models):
             return httpx.Response(404, json={"error": "model not found, try pulling"})
+        self.sent += sent["input"]
         data: list[dict[str, Any]] = [
-            {"index": n, "embedding": [float(len(text))]}
+            {"index": n, "embedding": [float(len(text.removeprefix(LEAD)))]}
             for n, text in enumerate(sent["input"])
         ]
         return httpx.Response(200, json={"data": data[::-1]})
@@ -50,6 +57,51 @@ def test_a_model_server_embeds_each_text_in_the_order_given() -> None:
     asked = server.asked[0]
     assert str(asked.url) == "http://ollama:11434/v1/embeddings"
     assert json.loads(asked.content)["model"] == "nomic-embed-text"
+
+
+def test_a_model_trained_with_task_prefixes_is_sent_them() -> None:
+    """A document and a question each lead with their own
+    (``TASK_PREFIXES``)."""
+    server = _Server()
+    embed = embedders.build(OLLAMA, transport=httpx.MockTransport(server))
+    embed(["a file's chunk"])
+    embed(["what is asked"], question=True)
+    assert server.sent == [
+        "search_document: a file's chunk",
+        "search_query: what is asked",
+    ]
+    # Whatever its tag: a hub's folder for it, and LM Studio's name.
+    for model in (
+        "nomic-ai/nomic-embed-text-v1.5",
+        "text-embedding-nomic-embed-text-v1.5",
+    ):
+        named = Embedder(provider=embedders.OPENAI, model=model)
+        assert named.prefixes == OLLAMA.prefixes
+    assert OLLAMA.name == "ollama:nomic-embed-text+prefixes"
+
+
+def test_a_model_that_leads_only_a_question_is_sent_a_document_bare() -> None:
+    """The in-process default (bge) was trained with an instruction ahead
+    of a question and nothing ahead of a document."""
+    server = _Server(("bge-small-en-v1.5",))
+    bge = Embedder(provider=embedders.OLLAMA, model="bge-small-en-v1.5", url="http://o")
+    embed = embedders.build(bge, transport=httpx.MockTransport(server))
+    embed(["a chunk"])
+    embed(["asked"], question=True)
+    lead = "Represent this sentence for searching relevant passages: "
+    assert server.sent == ["a chunk", lead + "asked"]
+    local = Embedder.of(embedders.IN_PROCESS, None)
+    assert local.prefixes == ("", lead) and local.name.endswith("+prefixes")
+
+
+def test_a_model_with_no_task_prefixes_is_sent_the_text_as_it_is() -> None:
+    server = _Server(("text-embedding-3-small",))
+    openai = Embedder(provider=embedders.OPENAI, model="text-embedding-3-small")
+    embed = embedders.build(openai, key="sk-x", transport=httpx.MockTransport(server))
+    embed(["a chunk"])
+    embed(["asked"], question=True)
+    assert server.sent == ["a chunk", "asked"]
+    assert openai.name == "openai:text-embedding-3-small"
 
 
 def test_many_texts_go_a_request_at_a_time() -> None:

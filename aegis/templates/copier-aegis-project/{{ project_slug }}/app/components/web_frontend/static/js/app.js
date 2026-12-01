@@ -110,10 +110,33 @@ document.addEventListener('alpine:init', () => {
 // instead, when there is more room there. A button that wrapped to the
 // other edge of a phone would open it off the screen, so on opening it
 // takes the other side, then slides back whatever still overhangs.
-// ``toggle`` does not bubble, so it is caught on the way down.
+// A table scrolls sideways, and a box that scrolls one way clips the
+// other: a menu such a box would cut off (a last row's) is placed on the
+// window instead, where it already is (``pinned``, one at a time: a
+// click on another shuts it). ``toggle`` does not bubble, so it is
+// caught on the way down.
+let pinned = null;
+function pinDropdown(details, menu) {
+  const r = menu.getBoundingClientRect();
+  let cut = false;
+  for (let box = details.parentElement; box && !cut; box = box.parentElement) {
+    const style = getComputedStyle(box);
+    if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+    const b = box.getBoundingClientRect();
+    cut = r.top < b.top || r.bottom > b.bottom || r.left < b.left || r.right > b.right;
+  }
+  if (!cut) return;
+  // Its width too: off its button, it would grow to its longest line.
+  // Kept on the window: what a scrolling box once reached, it cannot.
+  const top = Math.max(0, Math.min(r.top, window.innerHeight - r.height));
+  Object.assign(menu.style, { position: 'fixed', top: `${top}px`, left: `${r.left}px`,
+    width: `${r.width}px`, right: 'auto', bottom: 'auto', marginTop: '0', translate: '' });
+  pinned = details;
+}
 function placeDropdown(details) {
   const menu = details.lastElementChild;
-  menu.style.left = menu.style.right = menu.style.translate = '';
+  if (pinned === details) pinned = null;
+  menu.style.position = menu.style.width = menu.style.left = menu.style.right = menu.style.translate = '';
   menu.style.top = menu.style.bottom = menu.style.marginTop = menu.style.marginBottom = '';
   if (!details.open) return;
   const below = menu.getBoundingClientRect();
@@ -135,12 +158,14 @@ function placeDropdown(details) {
     if (r.right > width - gutter) return width - gutter - r.right;
     return 0;
   };
-  if (!overhang()) return;
-  const [side, other] = menu.classList.contains('right-0') ? ['right', 'left'] : ['left', 'right'];
-  menu.style[side] = 'auto';
-  menu.style[other] = '0';
-  const shift = overhang();
-  if (shift) menu.style.translate = `${shift}px 0`;
+  if (overhang()) {
+    const [side, other] = menu.classList.contains('right-0') ? ['right', 'left'] : ['left', 'right'];
+    menu.style[side] = 'auto';
+    menu.style[other] = '0';
+    const shift = overhang();
+    if (shift) menu.style.translate = `${shift}px 0`;
+  }
+  pinDropdown(details, menu);
 }
 document.addEventListener('toggle', (event) => {
   if (event.target.matches?.('details[data-dropdown]')) placeDropdown(event.target);
@@ -156,6 +181,14 @@ document.addEventListener('click', (event) => {
     if (closesDropdown(details, event.target)) details.removeAttribute('open');
   });
 });
+// One placed on the window (``pinDropdown``) would stay behind its row
+// when what holds the row scrolls (not a log following along beside it),
+// or the window is resized.
+function unpin(holder) {
+  if (pinned && holder.contains(pinned)) pinned.removeAttribute('open');
+}
+document.addEventListener('scroll', (event) => unpin(event.target), true);
+window.addEventListener('resize', () => unpin(document));
 
 // An approval batch's "skip all" for a group of the same change ticks the
 // group's own rows (macros/changes.html): the form reads only their boxes,
@@ -1129,4 +1162,4 @@ const refocus = () => applyMapFocus(document.getElementById('overview-stack'));
 document.body.addEventListener('htmx:afterSwap', refocus);
 document.body.addEventListener('htmx:load', refocus);
 
-if (typeof module !== 'undefined') module.exports = { revealTab, placeDropdown, closesDropdown, outsideClick, dismiss, navigates, markCurrent, spanned, inView, splitMatches, mapFocus, pathFocus, sourceColumn, kept, volumeOf };
+if (typeof module !== 'undefined') module.exports = { revealTab, placeDropdown, unpin, closesDropdown, outsideClick, dismiss, navigates, markCurrent, spanned, inView, splitMatches, mapFocus, pathFocus, sourceColumn, kept, volumeOf };

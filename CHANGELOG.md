@@ -77,6 +77,26 @@
 
 ### Changed
 
+- **`nomic-embed-text` and BGE are sent their task prefixes.**
+  `nomic-embed-text` tells a document from a question by what leads the
+  text (`search_document: `, `search_query: `), and BGE's English models
+  (`BAAI/bge-small-en-v1.5`, the in-process default) want an instruction
+  ahead of a question; the knowledge base sent everything bare, which
+  ranks worse than the models can. Indexing and search now send them,
+  for Ollama, the inference component's embeddings server and the
+  in-process model alike; other models are sent the text as it is. **A
+  collection either model embedded before this says to re-index** (`rag
+  list`, the API, Overseer) and is not searched until it is, as after
+  any change of embedder. A batch a worker embedded now says who
+  embedded it, and one from a worker on other settings or older code is
+  refused, not stored as this embedder's: restart the worker after
+  updating (#2226).
+- **A knowledge collection's files are under their folders.** The drawer
+  listed every file as a full path, flat. It now shows them as a tree
+  built from the recorded paths: the folder they all share said once,
+  each folder with its file and chunk counts, opening and closing (and
+  staying so across a re-index). Up to 50 files open with every folder
+  open; a bigger collection starts with them shut (#2225).
 - **Overseer's buttons are tinted, not outlined.** The accent is a border
   and a faint fill that deepens on hover, as the Flet dashboard's buttons
   are; they no longer fill solid on hover. An app's own pages keep
@@ -121,6 +141,11 @@
 
 ### Fixed
 
+- **A row's options menu is no longer cut off at the foot of a table.**
+  A table scrolls sideways, which clips it the other way too: the menu of
+  a last row (of the only row, every time) opened into the clipped part.
+  A menu its table would cut off is now placed on the window, in the same
+  spot, and closes when its row scrolls (#2224).
 - **A command on the host reaches the stack, not another process on the
   same port.** Compose publishes every port on `127.0.0.1`, but a host
   shell asked `localhost`, which is `::1` first where there is one: a

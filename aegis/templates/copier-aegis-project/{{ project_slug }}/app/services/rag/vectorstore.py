@@ -182,18 +182,21 @@ class VectorStoreManager:
         prepared = prepare(documents, metadata_fields)
         if not prepared.texts:
             return prepared
+        vectors = await self._vectors(prepared.texts)
         return prepared.model_copy(
-            update={"vectors": await self._vectors(prepared.texts)}
+            update={"vectors": vectors, "embedder": self.embedder.name}
         )
 
     async def question(self, query: str) -> list[float]:
         """``query``'s vector: embedded once for every collection asked."""
-        return (await self._vectors([query]))[0]
+        return (await self._vectors([query], question=True))[0]
 
-    async def _vectors(self, texts: list[str]) -> list[list[float]]:
+    async def _vectors(
+        self, texts: list[str], question: bool = False
+    ) -> list[list[float]]:
         model = await self._embedding()
         async with self._embedding_lock:
-            return await asyncio.to_thread(model, texts)
+            return await asyncio.to_thread(model, texts, question)
 
     async def store(
         self,
@@ -203,8 +206,16 @@ class VectorStoreManager:
     ) -> IndexStats:
         """Store chunks embedded already (here or by a worker), in batches of
         500, embedding nothing: the one writer's half, quick. EmbedderChangedError
-        for a collection another model embedded."""
+        for a collection another model embedded; VectorStoreError for chunks
+        another embedded (a worker on other settings, or older code)."""
         check_name(collection_name)
+        if embedded.ids and embedded.embedder != self.embedder.name:
+            was = embedded.embedder or "an older version"
+            raise VectorStoreError(
+                f"These chunks were embedded with {was}; embeddings are now "
+                f"{self.embedder.name}. Restart the worker so it embeds as "
+                "this process does."
+            )
         start_time = asyncio.get_event_loop().time()
         try:
             collection = await self._open(collection_name)

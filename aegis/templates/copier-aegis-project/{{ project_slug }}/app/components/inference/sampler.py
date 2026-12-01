@@ -194,11 +194,12 @@ async def current_status(*, fresh: bool = False) -> ComponentStatus:
     after the modal's own load or unload) reads it now."""
     from app.services.system.health_inference import engine_status
 
+    engine = get_inference_engine()
+    # Nothing is sampled where there is no server: read now, asking no one.
+    now = fresh or not engine.SERVES
     try:
-        server, url = (await read()).latest if fresh else await series.reading(SAMPLER)
+        server, url = (await read()).latest if now else await series.reading(SAMPLER)
     except httpx.HTTPError as exc:  # /api/ps failed after /api/tags answered
         logger.warning("ollama.status_read_failed", error=str(exc))
-        return engine_status(
-            InferenceServerStatus(available=False), get_inference_engine().base_url
-        )
+        return engine_status(InferenceServerStatus(available=False), engine.base_url)
     return engine_status(server, url)

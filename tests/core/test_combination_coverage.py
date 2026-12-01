@@ -57,7 +57,6 @@ UNCOVERED_OPTION_VALUES: set[str] = {
     # brings no surface of its own to render, so a row each buys little
     # that ``openai`` does not already cover. Ollama WAS the exception -
     # it ships a card, a modal and a health check - and has its own row.
-    "ai.providers=anthropic",
     "ai.providers=cohere",
     "ai.providers=google",
     "ai.providers=groq",

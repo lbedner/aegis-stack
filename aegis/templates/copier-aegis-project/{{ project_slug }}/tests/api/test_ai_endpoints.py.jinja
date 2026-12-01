@@ -310,6 +310,15 @@ class TestChatTurnOwner:
 class TestLLMPickerGating:
     """The picker's usable filter: no key, no models."""
 
+    @pytest.fixture(autouse=True)
+    def _every_sdk(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Whatever this stack installed, or runs as its engine."""
+        from app.services.ai.domains.llm import provider_management
+
+        monkeypatch.setattr(
+            provider_management, "check_provider_dependency_installed", lambda p: True
+        )
+
     def _vendor_rows(self) -> list[Any]:
         from app.services.ai.domains.llm.llm_service import VendorListResult
 

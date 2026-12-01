@@ -150,11 +150,12 @@ include_inference:
 
 inference_engine:
   type: str
-  help: "Inference engine"
+  help: "Chat model server (no_chat: only its other servers)"
   default: "ollama"
   choices:
     - "ollama"
     - "llamacpp"
+    - "no_chat"
   when: "{{ include_inference }}"
 
 inference_placement:

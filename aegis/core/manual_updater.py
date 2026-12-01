@@ -437,17 +437,14 @@ class ManualUpdater:
                 )
 
             # A local AI provider chats with the engine of its name, so an
-            # engine switch moves it too (a fresh add never rewrites it).
-            if (
-                AnswerKeys.INFERENCE_ENGINE in update_data
-                and self.answers.get(AnswerKeys.include_key(component)) is True
-                and self.answers.get(AnswerKeys.AI_PROVIDERS)
-            ):
-                from .services import local_providers_on
+            # engine switch moves it too, and a first add beside one of
+            # another name is refused (``services.engine_change``).
+            if AnswerKeys.INFERENCE_ENGINE in update_data:
+                from .services import engine_change
 
-                update_data[AnswerKeys.AI_PROVIDERS] = local_providers_on(
-                    self.answers[AnswerKeys.AI_PROVIDERS],
-                    update_data[AnswerKeys.INFERENCE_ENGINE],
+                installed = self.answers.get(include_key) is True
+                update_data.update(
+                    engine_change(self.answers, update_data, installed=installed)
                 )
 
             # Update answers with new component

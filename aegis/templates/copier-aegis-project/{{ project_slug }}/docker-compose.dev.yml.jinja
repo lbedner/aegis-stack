@@ -99,7 +99,7 @@ services:
       # Host port auto-selected by `make serve` (LLAMACPP_HOST_PORT). The
       # container still listens on 8080 for in-network clients.
       - "127.0.0.1:${LLAMACPP_HOST_PORT:-8080}:8080"
-{%- elif ollama_mode == "docker" %}
+{%- elif ollama_mode == "docker" and inference_engine == "ollama" %}
 
   ollama:
     ports:

@@ -7,6 +7,7 @@ MESSAGES: dict[str, str] = {
         "guiones y guiones bajos."
     ),
     "validation.reserved_name": "'{name}' es un nombre reservado.",
+    "validation.rag_needs_embedder": "This project's RAG embeds through Ollama. Add the embeddings server with the change: aegis add inference[{engine},embeddings].",
     "validation.local_provider_engine": "El proveedor de IA {providers} necesita el motor del mismo nombre del componente inference; aquí el motor es '{engine}'.",
     "validation.name_too_long": (
         "Nombre de proyecto demasiado largo. Máximo 50 caracteres."

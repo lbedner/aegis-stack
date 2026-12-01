@@ -1,4 +1,4 @@
-
+{%- set engine_container = ollama_mode == "docker" and inference_engine in ("ollama", "llamacpp") %}
 x-app: &app
   image: ${AEGIS_STACK_TAG:-{{ project_slug }}:latest}
   init: true
@@ -49,7 +49,7 @@ services:
       # falls back to PORT for a raw `docker compose up`.
       - "${WEBSERVER_HOST_PORT:-${PORT:-8000}}:${PORT:-8000}"
 {%- endif %}
-{%- if include_redis or include_storage or database_engine == "postgres" or ollama_mode == "docker" %}
+{%- if include_redis or include_storage or database_engine == "postgres" or engine_container %}
     depends_on:
 {%- if include_redis %}
       redis:
@@ -70,7 +70,7 @@ services:
         required: false
 {%- endif %}
 {%- endif %}
-{%- if ollama_mode == "docker" %}
+{%- if engine_container %}
       {{ inference_engine }}:
         condition: service_healthy
 {%- endif %}
@@ -722,7 +722,7 @@ volumes:
 {%- if database_engine == "postgres" %}
   postgres-data:
 {%- endif %}
-{%- if ollama_mode == "docker" %}
+{%- if engine_container %}
   {{ inference_engine }}-data:
 {%- if inference_engine == "llamacpp" %}
   llamacpp-models:

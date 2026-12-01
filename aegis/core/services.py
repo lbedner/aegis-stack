@@ -6,6 +6,7 @@ and metadata used for project generation and validation.
 """
 
 from dataclasses import dataclass
+from typing import Any
 
 from ..constants import (
     AIFrameworks,
@@ -115,6 +116,15 @@ def inference_embeds(has: bool, engine: str, embeddings: str) -> bool:
     )
 
 
+def answers_embed(answers: dict[str, Any]) -> bool:
+    """``inference_embeds``, of a project's answers."""
+    return inference_embeds(
+        answers.get(AnswerKeys.INFERENCE) is True,
+        answers.get(AnswerKeys.INFERENCE_ENGINE, InferenceEngines.DEFAULT),
+        answers.get(AnswerKeys.INFERENCE_EMBEDDINGS, InferenceEmbeddings.NONE),
+    )
+
+
 def rag_embeds_out(providers: list[str], served: bool) -> bool:
     """Whether a new RAG embeds out of the app's process when nothing
     says: through the stack's own server where one embeds (``served``:
@@ -130,19 +140,11 @@ def inference_engine(component: str, providers: list[str]) -> str:
     beside ``ai[llamacpp]`` is llama.cpp), else the default."""
     named = component.partition("[")[2].rstrip("]").split(",")
     for engine in named:
-        if engine.strip() in InferenceEngines.ALL:
+        if engine.strip() in InferenceEngines.CHOICES:
             return engine.strip()
     if AIProviders.LLAMACPP in providers:
         return InferenceEngines.LLAMACPP
     return InferenceEngines.DEFAULT
-
-
-def local_providers_on(providers: str | list[str], engine: str) -> str:
-    """``ai_providers`` (copier's comma-separated answer, or a list) once the
-    engine is ``engine``: a local provider becomes the engine's, the rest
-    stay."""
-    moved = [engine if p in AIProviders.LOCAL else p for p in multi_values(providers)]
-    return ",".join(dict.fromkeys(moved))
 
 
 def local_engine_rule(providers: list[str], engine: str) -> str | None:
@@ -154,6 +156,34 @@ def local_engine_rule(providers: list[str], engine: str) -> str | None:
     return t(
         "validation.local_provider_engine", providers=", ".join(wrong), engine=engine
     )
+
+
+def engine_change(
+    answers: dict[str, Any], update: dict[str, Any], *, installed: bool
+) -> dict[str, str]:
+    """What else changes when ``update`` names the inference engine of a
+    project with the AI service (``answers``): on a switch (``installed``),
+    its local provider moves to the new engine. Raises ``ValueError`` where
+    the AI service would be left without something it runs on: a local
+    provider beside a first add of another engine or a switch to none, or
+    a RAG that embeds through Ollama with no Ollama, embeddings server or
+    OpenAI after it."""
+    chosen = multi_values(answers.get(AnswerKeys.AI_PROVIDERS))
+    has_ai = answers.get(AnswerKeys.include_key(AnswerKeys.SERVICE_AI)) is True
+    if not has_ai or not chosen:
+        return {}
+    engine = update[AnswerKeys.INFERENCE_ENGINE]
+    rule = local_engine_rule(chosen, engine)
+    if rule and (not installed or engine == InferenceEngines.NONE):
+        raise ValueError(rule)
+    if not installed:
+        return {}
+    moved = list(dict.fromkeys(engine if p in AIProviders.LOCAL else p for p in chosen))
+    embeds = answers_embed({**answers, **update})
+    out = answers.get(AnswerKeys.AI_RAG) and answers.get(AnswerKeys.AI_RAG_EMBED_SERVER)
+    if out and answers_embed(answers) and not rag_embeds_out(moved, embeds):
+        raise ValueError(t("validation.rag_needs_embedder", engine=engine))
+    return {AnswerKeys.AI_PROVIDERS: ",".join(moved)}
 
 
 SERVICES: dict[str, ServiceSpec] = {

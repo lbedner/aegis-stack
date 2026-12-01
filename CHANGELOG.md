@@ -9,6 +9,19 @@
 
 ### Added
 
+- **The inference component without a chat model server.**
+  `inference[no_chat,...]` runs only its other servers (speech, hearing,
+  embeddings), so a stack that chats with a hosted provider can embed for
+  RAG in a local container: `inference[no_chat,embeddings]` beside
+  `ai[anthropic,rag]` ships without `torch` and without an Ollama nobody
+  runs. No engine's container, volume or settings are rendered; the
+  overview has no text row and lists Ollama and llama.cpp under what the
+  app can add; the health check reads as the other servers together. A
+  local AI provider is refused beside it, and `aegis add
+  inference[ollama]` gives it a chat model server later (#2235).
+  An engine change that would leave RAG with nothing to embed with (it
+  embedded through Ollama, and the new engine is not Ollama) is refused
+  unless the embeddings server comes with it.
 - **An embeddings server.** `aegis add inference[embeddings]` runs
   llama.cpp's server with one embedding model (`nomic-embed-text` v1.5)
   as a compose service, and RAG embeds through it by default: a stack
@@ -149,6 +162,16 @@
 
 ### Fixed
 
+- **A stack on Anthropic (or Google, Groq) alone could not start.** The
+  agent builder imports the OpenAI SDK for its OpenAI-compatible
+  providers, and the package was installed only where one of those was
+  chosen. Pydantic AI's `openai` extra now always ships.
+- **A former engine's models leave the picker.** After `aegis add
+  inference[llamacpp]` on an Ollama project (or a switch to
+  `inference[no_chat]`), the old engine's catalog models stayed enabled
+  with no server behind them. The local sync now turns them off, at boot
+  too, and a local provider counts as installed only as the engine the app
+  runs, so the Providers page and the picker stop offering the other (#2239).
 - **A row's options menu is no longer cut off at the foot of a table.**
   A table scrolls sideways, which clips it the other way too: the menu of
   a last row (of the only row, every time) opened into the clipped part.

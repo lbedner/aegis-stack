@@ -7,6 +7,7 @@ MESSAGES: dict[str, str] = {
         "and underscores are allowed."
     ),
     "validation.reserved_name": "'{name}' is a reserved name.",
+    "validation.rag_needs_embedder": "This project's RAG embeds through Ollama. Add the embeddings server with the change: aegis add inference[{engine},embeddings].",
     "validation.local_provider_engine": "The {providers} AI provider needs the inference component's engine of the same name; the engine here is '{engine}'.",
     "validation.name_too_long": (
         "Project name too long. Maximum 50 characters allowed."
@@ -1365,7 +1366,7 @@ MESSAGES: dict[str, str] = {
     "component.redis.long": "In-memory data store used as a cache and message broker. Powers background job queues and pub/sub messaging between your services, and gives request handlers a fast shared cache.",
     "component.ingress.long": "Reverse proxy and traffic routing with Traefik: automatic service discovery, admin endpoint protection, and optional TLS via Let's Encrypt. The front door for deployments.",
     "component.observability.long": "Distributed tracing, metrics, and log correlation with Pydantic Logfire. Auto-instruments your application and adapts to whichever components you enable, so you can see what production is actually doing.",
-    "component.inference.long": "Serves open-weight models from your own machine. Its engine (Ollama, or llama.cpp's llama-server) runs on the host by default, where it already lives, and the app reaches it over host.docker.internal; pick docker to ship it as a container instead. The AI service's local provider of the same name pulls it in, and it stands alone for a model server with no AI service. A speech server (Kokoro-FastAPI) can run beside it, for ai[voice] to speak through.",
+    "component.inference.long": "Serves open-weight models from your own machine. Its engine (Ollama, or llama.cpp's llama-server) runs on the host by default, where it already lives, and the app reaches it over host.docker.internal; pick docker to ship it as a container instead. The AI service's local provider of the same name pulls it in, and it stands alone for a model server with no AI service. A speech server (Kokoro-FastAPI) can run beside it, for ai[voice] to speak through, and an embeddings server for RAG; with no chat model server (inference[no_chat]) it runs only those.",
     "component.secrets.long": "Makes credentials writable without a restart: keys are stored encrypted in the database, read live by the webserver, worker and scheduler, and never shown again after saving (only their last four characters). A key set in .env still wins. Swap the backend later (Vault, a cloud secrets manager) without touching the code that reads keys.",
     "component.deploy.long": "Where the app runs, as a component: Docker Compose on a host today. Adds a socket proxy, the only container that touches the Docker socket, answering read-only queries (containers, stats, logs, disk) so the Overseer can show what is running without the webserver ever holding the socket.",
     "component.mcp.long": "Serves the app's own registered tools to an outside assistant (Claude Desktop, Claude Code, a local model) over MCP, through FastMCP. A client sees only the tools granted in MCP_TOOLS, and never a write; every call is recorded with the client that made it.",

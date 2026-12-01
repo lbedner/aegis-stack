@@ -1,7 +1,7 @@
 """Local model serving: the engine behind one interface (``engine``), its
 activity tracker, and the sampler that reads it."""
 
-from app.components.inference.engine import BaseInferenceEngine
+from app.components.inference.engine import BaseInferenceEngine, NoEngine
 from app.components.inference.llamacpp import LlamaCppEngine
 from app.components.inference.ollama import OllamaEngine
 
@@ -13,10 +13,12 @@ ENGINES: dict[str, type[BaseInferenceEngine]] = {
 
 def inference_engine_class(name: str | None = None) -> type[BaseInferenceEngine]:
     """This app's inference engine, or the one called ``name`` (each local
-    AI provider is named as its engine is): what it is, without reaching it."""
+    AI provider is named as its engine is): what it is, without reaching
+    it. ``NoEngine`` where the component runs no chat model server."""
     from app.core.config import settings
 
-    return ENGINES[name or settings.INFERENCE_ENGINE]
+    name = name or settings.INFERENCE_ENGINE
+    return NoEngine if name == NoEngine.NAME else ENGINES[name]
 
 
 def get_inference_engine(name: str | None = None) -> BaseInferenceEngine:

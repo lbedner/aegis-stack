@@ -188,7 +188,10 @@ def _activity_rows() -> list[dict[str, Any]]:
 
 
 async def context(tab: str, req: SectionRequest) -> dict[str, Any]:
-    """What the named tab's template needs."""
+    """What the named tab's template needs; with no chat model server,
+    how to add one (``_engine.html``'s ``unset``)."""
+    if not inference_engine_class().SERVES:
+        return {"unset": engines.text_unset()}
     if tab == "activity":
         return {"events": _activity_rows()}
     if tab == "models":

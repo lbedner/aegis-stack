@@ -18,10 +18,15 @@ from pydantic import BaseModel, ConfigDict
 
 from app.core import secrets
 from app.core.config import settings
+from app.core.discovery import present
 from app.core.secrets import Secret, probe
 from app.services.ai.domains.llm.config import api_key_env
 from app.services.ai.models import PROVIDERS, AIProvider, ProviderCapabilities
-from app.services.ai.models.provider_names import KEYLESS_PROVIDERS, provider_label
+from app.services.ai.models.provider_names import (
+    KEYLESS_PROVIDERS,
+    LOCAL_PROVIDERS,
+    provider_label,
+)
 
 
 def _bearer(key: str) -> dict[str, str]:
@@ -127,7 +132,9 @@ def check_provider_dependency_installed(provider: str) -> bool:
     """Check if the required dependency is installed for a provider.
 
     Uses importlib to check if the provider's SDK module, or its own
-    LangChain client, can be found.
+    LangChain client, can be found. A local provider's SDK ships with every
+    stack: beside the inference component, what it needs is to be the
+    engine the app runs.
 
     Args:
         provider: Provider name to check
@@ -136,6 +143,10 @@ def check_provider_dependency_installed(provider: str) -> bool:
         True if the provider's dependency is installed, False otherwise
     """
     name = provider.lower()
+    if name in LOCAL_PROVIDERS and present("app.components.inference"):
+        from app.components.inference import inference_engine_class
+
+        return inference_engine_class().NAME == name
     modules = PROVIDER_MODULE_CHECKS.get(name), PROVIDER_LANGCHAIN_MODULES.get(name)
     return any(_importable(module) for module in modules if module)
 

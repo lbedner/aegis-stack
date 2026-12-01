@@ -185,12 +185,15 @@ class PaymentProviders:
 
 
 class InferenceEngines:
-    """What serves local models for the inference component."""
+    """The inference component's chat model server: what serves local
+    models to chat with, or none where it runs only its other servers."""
 
     OLLAMA = "ollama"
     LLAMACPP = "llamacpp"  # llama.cpp's llama-server, one model
+    NONE = "no_chat"  # not ``none``: in the brackets that is no speech server
 
-    ALL = [OLLAMA, LLAMACPP]
+    ALL = [OLLAMA, LLAMACPP]  # the servers
+    CHOICES = [*ALL, NONE]
     DEFAULT = OLLAMA
 
 

@@ -139,10 +139,16 @@ class TestUpdateAgent:
 
     @pytest.mark.queryspy(allow_n_plus_one=True)  # pinned, then cleared
     async def test_a_model_is_picked_by_its_catalog_id_and_stored_as_its_row(
-        self, session: AsyncSession
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Named as the catalog names it (``llm use`` takes the same), kept
         as the row itself; None follows the active model."""
+        from app.services.ai.domains.llm import provider_management
+
+        # Whatever engine this stack runs, Ollama's models can be picked.
+        monkeypatch.setattr(
+            provider_management, "check_provider_dependency_installed", lambda p: True
+        )
         qwen = await listed(session, "qwen3:4b", served_by="ollama")
         await _add_agent(session, "assistant")
 

@@ -24,6 +24,7 @@ from tests._fake_ollama import (
     FakeClient,
     embedding,
     hearing,
+    no_chat,
     serve,
     speaking,
 )
@@ -307,3 +308,17 @@ async def test_without_a_database_no_one_is_asked(
     found = await overview.read_overview(None)
 
     assert asked == [] and _row(found, "ollama").used_by == []
+
+
+async def test_with_no_chat_server_there_is_no_text_row_and_each_is_offered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    no_chat(monkeypatch)
+
+    found = await overview.read_overview(None)
+
+    assert overview.TEXT not in [r.job for r in found.engines]
+    to_add = {a.name: a for a in found.to_add}
+    assert to_add[OllamaEngine.LABEL].command == "aegis add inference[ollama]"
+    assert to_add[LlamaCppEngine.LABEL].command == "aegis add inference[llamacpp]"
+    assert "Switch" not in to_add[OllamaEngine.LABEL].how

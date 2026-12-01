@@ -50,6 +50,7 @@ def test_a_services_task_is_registered_only_where_the_service_is() -> None:
         ("extract_document_task", "app.services.documents"),
         ("mail_import_task", "app.services.mail"),
         ("embed_files_task", "app.services.rag"),
+        ("measure_load_cost_task", "app.services.system.load_cost"),
         ("run_evals_task", "app.services.ai.domains.evals.jobs"),
         ("generate_evals_task", "app.services.ai.domains.evals.jobs"),
         ("fold_conversation_task", "app.services.ai.domains.chat.summary"),

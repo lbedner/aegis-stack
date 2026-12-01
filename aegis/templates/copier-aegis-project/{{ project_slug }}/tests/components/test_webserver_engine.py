@@ -7,7 +7,10 @@ uvicorn in prod without being told.
 
 import asyncio
 import importlib.util
+import logging
 from pathlib import Path
+import subprocess
+import sys
 from typing import Any
 
 import granian
@@ -347,24 +350,21 @@ class TestSavedInTheOverseer:
         assert saved_settings.options("WEBSERVER_ENGINE") == ["uvicorn", "granian"]
         assert "auto" in (saved_settings.options("WEBSERVER_LOOP") or [])
 
-    def test_the_connections_a_read_opens_are_closed_before_serving(
+    def test_the_connections_a_read_opens_are_closed_before_its_loop_ends(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The entrypoint reads on one event loop and serves on another:
-        what the read opened (the cache's pool, the database's) is closed
-        first, so serving opens its own instead of reusing dead ones."""
+        """The entrypoint's read (``_READ``) closes what it opened (the
+        cache's pool, the database's) while its loop still runs, rather than
+        leaving Python to close them after it and log "Event loop is
+        closed"."""
         from app.core import boot
         from app.core.cache import get_cache
 
         closed: list[str] = []
 
-        async def nothing() -> None:
-            return None
-
         async def close() -> None:
             closed.append("cache")
 
-        monkeypatch.setattr(boot, "apply_saved_overrides", nothing)
         monkeypatch.setattr(get_cache(), "aclose", close)
         database = importlib.util.find_spec("app.core.db") is not None
         if database:
@@ -376,7 +376,7 @@ class TestSavedInTheOverseer:
 
             monkeypatch.setattr(db, "async_engine", _Engine())
 
-        asyncio.run(boot.apply_before_serving())
+        asyncio.run(boot.release())
 
         assert closed == ["cache", "database"] if database else ["cache"]
 
@@ -464,24 +464,55 @@ class _FakeServer:
         return "coroutine"
 
 
+def _probe(code: str) -> str:
+    """The last line ``code`` prints, run in a fresh Python: what the
+    entrypoint's own process holds, not this test run's."""
+    run = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    return run.stdout.splitlines()[-1]
+
+
 def test_the_reload_supervisor_does_not_load_the_app() -> None:
     """With reload on, the process running the entrypoint only supervises:
     the worker it spawns imports the app from ``APP_TARGET``. Importing the
     entrypoint must not import the app, or the supervisor holds all of it -
     201 MB where 46 MB will do (#1444)."""
-    import subprocess
-    import sys
-
-    probe = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, app.entrypoints.webserver; "
-            "print('app.integrations.main' in sys.modules)",
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
+    held = _probe(
+        "import sys, app.entrypoints.webserver; "
+        "print('app.integrations.main' in sys.modules)"
     )
 
-    assert probe.stdout.strip() == "False"
+    assert held == "False"
+
+
+def test_saved_settings_that_cannot_be_read_never_stop_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing store or table (migrations not yet run) leaves the
+    webserver on ``.env``, as every process's boot does (``app.core.boot``)."""
+    monkeypatch.setattr(webserver, "_READ", "import sys; sys.exit(1)")
+    monkeypatch.setattr(settings, "WEBSERVER_ENGINE", "uvicorn")
+
+    webserver.apply_saved()
+
+    assert settings.WEBSERVER_ENGINE == "uvicorn"
+
+
+def test_the_saved_settings_are_read_in_a_python_that_exits() -> None:
+    """Reading them imports the store behind them, about 100 MB, and the
+    process running the entrypoint only supervises (granian's main process,
+    in production too) and keeps what it imports for its life (#2159). A
+    Python of its own reads them and exits; what it applied comes back."""
+    reads = "import json; print(json.dumps({'WEBSERVER_ENGINE': 'granian', 'LOG_LEVEL': 'DEBUG'}))"
+    held = _probe(
+        "import logging, sys\n"
+        "from app.entrypoints import webserver\n"
+        f"webserver._READ = {reads!r}\n"
+        "webserver.apply_saved()\n"
+        "from app.core.config import settings\n"
+        "print(settings.WEBSERVER_ENGINE, logging.getLogger().level,"
+        " 'app.core.saved_settings' in sys.modules)"
+    )
+
+    assert held == f"granian {logging.DEBUG} False"

@@ -58,9 +58,11 @@ async def test_each_part_is_measured_alone_on_top_of_the_core(
 
 
 async def test_until_it_is_measured_it_says_so_and_measures_once(
-    loads: list[str],
+    loads: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The first look starts it; looks while it runs wait on the same one."""
+    """With no worker, the first look starts it in this process; looks
+    while it runs wait on the same one."""
+    monkeypatch.setattr(load_cost, "QUEUED", False)
     assert await load_cost.costs() is None
     assert await load_cost.costs() is None
     assert load_cost._task is not None
@@ -69,11 +71,31 @@ async def test_until_it_is_measured_it_says_so_and_measures_once(
     assert (await load_cost.costs()).parts["service_ai"] == 20_000_000
 
 
-async def test_one_process_of_many_measures(loads: list[str]) -> None:
+async def test_with_a_worker_the_worker_measures_once(
+    loads: list[str], queued: list[tuple[object, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each load briefly costs what it measures, which a webserver at its
+    memory limit has no room for: the first look hands it to the worker,
+    and looks until it is done do not hand it again."""
+    from app.core.constants import QueueName
+
+    monkeypatch.setattr(load_cost, "QUEUED", True)
+    for _ in range(2):
+        assert await load_cost.costs() is None
+        assert load_cost._task is not None
+        await load_cost._task
+    assert queued == [("measure_load_cost_task", QueueName.SYSTEM)]
+    assert loads == []
+
+
+async def test_one_process_of_many_measures(
+    loads: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The claim: another process, or this one again after a failed run,
     leaves it to the holder."""
-    await load_cost.measure()
-    await load_cost.measure()
+    monkeypatch.setattr(load_cost, "QUEUED", False)
+    await load_cost._hand_off()
+    await load_cost._hand_off()
     assert loads.count("app.services.ai") == 1
 
 

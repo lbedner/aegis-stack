@@ -9,14 +9,17 @@ saves for the next start (with ``WEBSERVER_LOOP``). Both engines serve the
 same app object; nothing about the application changes with the choice.
 """
 
+import json
 from pathlib import Path
+import subprocess
+import sys
 from typing import Any
 
 import uvicorn
 from uvicorn.supervisors import ChangeReload
 
 from app.core.config import settings
-from app.core.log import logger
+from app.core.log import apply_log_level, logger, setup_logging
 from app.core.loops import check_engine_loop, resolve_loop
 from app.entrypoints.reloading import killed
 
@@ -58,15 +61,52 @@ def app_package_dir() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
+# Run in a Python of its own: the saved settings applied, then each one
+# applied as JSON, alone on stdout (its log goes to stderr).
+_READ = """
+import asyncio, json, sys
+from app.core.boot import release
+from app.core.config import settings
+from app.core.log import logger, setup_logging
+from app.core.saved_settings import apply_saved
+setup_logging(sys.stderr)
+async def read():
+    try:
+        return await apply_saved()
+    except Exception:
+        logger.exception("Could not apply saved settings")
+        return []
+    finally:
+        await release()
+print(json.dumps({name: getattr(settings, name) for name in asyncio.run(read())}))
+"""
+
+
 def apply_saved() -> None:
     """What the Overseer saved, the engine and loop among it, applied before
     either is read, as every process applies it before its own work; only
-    what this environment can start applies (their ``choices``)."""
-    import asyncio
+    what this environment can start applies (their ``choices``).
 
-    from app.core.boot import apply_before_serving
-
-    asyncio.run(apply_before_serving())
+    Read in a Python of its own, which exits: reading them imports the store
+    behind them, about 100 MB, and this process only supervises (granian's
+    main process, in production too) and would keep it for its life (#2159).
+    Where it serves too (uvicorn without reload), that costs a second at
+    boot: which engine runs is itself saved, so it is not known before.
+    """
+    setup_logging()
+    read = subprocess.run(
+        [sys.executable, "-c", _READ],
+        cwd=app_package_dir().parent,
+        stdout=subprocess.PIPE,  # its log and errors go where this process's do
+        text=True,
+    )
+    if read.returncode != 0:
+        # Never stops the start: on ``.env``, as ``app.core.boot`` boots.
+        logger.error("Could not read the saved settings (its error is above)")
+        return
+    for name, value in json.loads(read.stdout).items():
+        setattr(settings, name, value)
+    apply_log_level()
 
 
 def uvicorn_settings(loop: str) -> dict[str, Any]:

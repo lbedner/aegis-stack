@@ -23,12 +23,14 @@ from app.components.worker.tasks.rag_tasks import embed_files_task
 from app.components.worker.tasks.service_jobs import service_job_tasks
 from app.components.worker.tasks.simple_system_tasks import (
     cleanup_temp_files,
+    measure_load_cost_task,
     system_health_check,
 )
 from app.core.config import settings
 from app.core.constants import QueueName
 from app.core.discovery import present
 from app.core.queue_workers import concurrency_for, settings_for
+from app.core.schedule import LONG_RUNNING
 
 
 class WorkerSettings:
@@ -41,6 +43,7 @@ class WorkerSettings:
     functions = [
         system_health_check,
         cleanup_temp_files,
+        func(measure_load_cost_task, timeout=LONG_RUNNING),
         *service_job_tasks(),
     ]
     # A service's task only where the service is: elsewhere it reaches nothing.

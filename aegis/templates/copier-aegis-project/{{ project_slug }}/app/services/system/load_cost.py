@@ -8,10 +8,13 @@ Overseer pages import every service: it is its own code), and the
 difference read: each part's own cost, a library counted with the first
 part that needs it.
 
-Measured in the background, one part at a time (each load briefly costs
-what it measures), the first time someone asks, by one process of many
-(a ``claim``, which a failed run also waits out), then kept a day per
-build and per way of measuring. No UI framework imports.
+Measured in the background, one part at a time, the first time someone
+asks: by the worker where the stack has one, as each load briefly costs
+what it measures and a webserver near its memory limit has no room for
+that (it killed the webserver's process); in the asking process where
+there is none. One process of many measures (a ``claim``, which a failed
+run also waits out); kept a day per build and per way of measuring. No UI
+framework imports.
 """
 
 import asyncio
@@ -28,6 +31,7 @@ from app.core.cache import get_cache
 from app.core.config import settings
 from app.core.key_family import KeyFamily
 from app.core.log import logger
+from app.core.schedule import LONG_RUNNING, QUEUED
 import app.services
 from app.services.system.ui import registry_key
 
@@ -38,7 +42,9 @@ CORE = ("app.core.config", "app.core.log")
 # Components that are their own processes' entry points, not the webserver's.
 OWN_PROCESS = frozenset({"worker", "scheduler"})
 KEEP_SECONDS = 24 * 3600
-CLAIM_SECONDS = 600
+# As long as the worker lets a pass run (over ten minutes on one CPU): a
+# shorter claim starts a second pass beside the first.
+CLAIM_SECONDS = LONG_RUNNING
 _ROOT = source_index.ROOT  # where ``app`` imports from
 # Run in a Python of its own: the memory in use once the core and the parts
 # ``module`` (argv[1]) uses (argv[2:]) are loaded, then once it and every
@@ -48,6 +54,12 @@ _ROOT = source_index.ROOT  # where ``app`` imports from
 _SCRIPT = f"""
 import importlib, json, pkgutil, sys
 import psutil
+# First to go when its container runs out of memory, not the process that
+# started it: the part goes unmeasured, nothing else dies.
+try:
+    open("/proc/self/oom_score_adj", "w").write("1000")
+except OSError:
+    pass
 def load(name):
     package = importlib.import_module(name)
     for found in pkgutil.walk_packages(getattr(package, "__path__", []), name + "."):
@@ -103,15 +115,27 @@ def _start() -> None:
     """Measure in the background, unless this process already is."""
     global _task
     if _task is None or _task.done():
-        _task = asyncio.get_running_loop().create_task(measure(), name="load_cost")
+        _task = asyncio.get_running_loop().create_task(_hand_off(), name="load_cost")
+
+
+async def _hand_off() -> None:
+    """By one process of many (a ``claim``, which a failed run also waits
+    out): handed to the worker where there is one, else measured here."""
+    if not await get_cache().claim(f"{_key()}:claim", ttl=CLAIM_SECONDS):
+        return
+    if not QUEUED:
+        await measure()
+        return
+    from app.components.worker.pools import enqueue_task
+    from app.core.constants import QueueName
+
+    await enqueue_task("measure_load_cost_task", QueueName.SYSTEM)
 
 
 async def measure() -> None:
     """Load each part alone, one at a time, and keep what each added; a
-    part that will not load alone is left out, and said so. Only the
-    process holding the claim measures."""
-    if not await get_cache().claim(f"{_key()}:claim", ttl=CLAIM_SECONDS):
-        return
+    part that will not load alone is left out, and said so. Run by the
+    holder of the claim (``_hand_off``)."""
     found = LoadCosts()
     befores = []
     every = parts()
@@ -195,3 +219,12 @@ async def _load(module: str, under: list[str]) -> LoadReading:
         return LoadReading.model_validate_json(out.strip().splitlines()[-1])
     except (IndexError, ValidationError) as exc:
         raise LoadError(f"no reading in its output: {exc}") from exc
+
+
+if __name__ == "__main__":
+    # The worker's task runs it so, in a Python that exits: what measuring
+    # imports (the project's index, the system service) is not kept.
+    from app.core.log import setup_logging
+
+    setup_logging()
+    asyncio.run(measure())

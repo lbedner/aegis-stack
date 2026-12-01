@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import UTC, datetime
+import sys
 from typing import Any
 
 from app.core.log import logger
@@ -22,6 +23,21 @@ async def system_health_check(ctx: dict[str, Any]) -> dict[str, str]:
         "timestamp": datetime.now(UTC).isoformat(),
         "task": "system_health_check",
     }
+
+
+async def measure_load_costs() -> None:
+    """``load_cost.measure`` in a Python that exits, so this worker keeps
+    nothing it imports (the project's index, the system service)."""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "app.services.system.load_cost"
+    )
+    if await process.wait() != 0:
+        raise RuntimeError("Measuring load costs failed (its error is above)")
+
+
+async def measure_load_cost_task(ctx: dict[str, Any]) -> None:
+    """What each part costs the webserver to load (``measure_load_costs``)."""
+    await measure_load_costs()
 
 
 async def cleanup_temp_files(ctx: dict[str, Any]) -> dict[str, str]:

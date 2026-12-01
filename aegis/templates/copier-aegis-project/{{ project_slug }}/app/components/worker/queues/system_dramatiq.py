@@ -12,9 +12,11 @@ import dramatiq
 # Import broker to ensure it is initialised before actors are registered
 import app.components.worker.broker  # noqa: F401
 from app.components.worker.tasks.service_jobs import service_job_tasks
+from app.components.worker.tasks.simple_system_tasks import measure_load_costs
 from app.core.constants import QueueName
 from app.core.discovery import present
 from app.core.log import logger
+from app.core.schedule import LONG_RUNNING
 
 
 @dramatiq.actor(queue_name=QueueName.SYSTEM, store_results=True)
@@ -129,6 +131,14 @@ if present("app.services.ai.domains.chat.sentiment"):
     score_conversation_task = dramatiq.actor(
         queue_name=QueueName.SYSTEM, store_results=True
     )(score_conversation_task)
+
+
+@dramatiq.actor(
+    queue_name=QueueName.SYSTEM, store_results=True, time_limit=LONG_RUNNING * 1000
+)
+async def measure_load_cost_task() -> None:
+    """What each part costs the webserver to load (``measure_load_costs``)."""
+    await measure_load_costs()
 
 
 async def embed_files_task(key: str, n: int, files: list[str]) -> None:

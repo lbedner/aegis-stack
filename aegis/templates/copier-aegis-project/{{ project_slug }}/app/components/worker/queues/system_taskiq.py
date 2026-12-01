@@ -11,10 +11,12 @@ from taskiq_redis import RedisAsyncResultBackend
 from app.components.worker.broker import PausableRedisStreamBroker
 from app.components.worker.middleware import EventPublishMiddleware
 from app.components.worker.tasks.service_jobs import service_job_tasks
+from app.components.worker.tasks.simple_system_tasks import measure_load_costs
 from app.core.config import settings
 from app.core.constants import QueueName
 from app.core.discovery import present
 from app.core.log import logger
+from app.core.schedule import LONG_RUNNING
 
 # A batch to embed or a run of evals: a model call after another.
 SLOW_SECONDS = 30 * 60
@@ -147,6 +149,12 @@ async def score_conversation_task(conversation_id: str) -> str:
 # Registered only where conversations are scored.
 if present("app.services.ai.domains.chat.sentiment"):
     score_conversation_task = broker.task(score_conversation_task)
+
+
+@broker.task(timeout=LONG_RUNNING)
+async def measure_load_cost_task() -> None:
+    """What each part costs the webserver to load (``measure_load_costs``)."""
+    await measure_load_costs()
 
 
 async def embed_files_task(key: str, n: int, files: list[str]) -> None:

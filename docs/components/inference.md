@@ -75,7 +75,7 @@ Point `LLAMACPP_BASE_URL` in `.env` at the server if it is not on the default po
 
 | Placement | What ships | Reaches the engine at |
 |---|---|---|
-| `host` (default) | No container. The server runs where it already lives, with the host's GPU. | Ollama: `http://host.docker.internal:11434`; llama.cpp: `http://host.docker.internal:8080`. `localhost` from the host. |
+| `host` (default) | No container. The server runs where it already lives, with the host's GPU. | Ollama: `http://host.docker.internal:11434`; llama.cpp: `http://host.docker.internal:8080`. `127.0.0.1` from the host. |
 | `docker` | An `ollama` or `llamacpp` service in the compose stack, models in a volume. | `http://ollama:11434`, `http://llamacpp:8080` |
 
 Install Ollama from [ollama.com](https://ollama.com/) for host placement, then pull a model:
@@ -122,7 +122,7 @@ An installed inference takes one later the same way: `aegis add inference[kokoro
 
 | Placement | What ships | Reaches it at |
 |---|---|---|
-| `host` | No container. Run it yourself, with `make kokoro` (below). | `http://host.docker.internal:8880/v1` from containers, `localhost:8880` from the host |
+| `host` | No container. Run it yourself, with `make kokoro` (below). | `http://host.docker.internal:8880/v1` from containers, `127.0.0.1:8880` from the host |
 | `docker` | A `kokoro-fastapi` service (the CPU image, 2G memory limit), started with `ALLOW_DEV_UNLOAD` and `ENABLE_DEBUG_ENDPOINTS` on. | `http://kokoro-fastapi:8880/v1` |
 
 The answer sets `SPEECH_BASE_URL`'s default; `.env` can point it anywhere. With an address set:

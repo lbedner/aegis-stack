@@ -55,11 +55,24 @@ def _attempt(port: int) -> int:
         sock.close()
 
 
+def _answers_on_ipv6(port: int) -> bool:
+    """Compose publishes on 127.0.0.1, but a shell reaches the stack at
+    ``localhost``, which is ``::1`` first where there is one: a port another
+    process answers on there is taken, or that process answers the shell.
+    Only an answer counts: a machine with no IPv6 loopback (any error) has
+    nothing listening on it, and reading that as taken would leave no port."""
+    try:
+        socket.create_connection(("::1", port), timeout=1.0).close()
+    except OSError:
+        return False
+    return True
+
+
 def _is_free(port: int) -> bool:
     for _ in range(3):
         verdict = _attempt(port)
         if verdict >= 0:
-            return verdict == 0
+            return verdict == 0 and not _answers_on_ipv6(port)
     return False  # persistent EINVAL: treat as unavailable, don't hand it out
 
 

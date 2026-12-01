@@ -14,14 +14,14 @@ from app.core.config import Settings
 def test_it_follows_the_configured_port() -> None:
     assert (
         Settings(PORT=9123, WEBSERVER_HOST_PORT=None).API_BASE_URL
-        == "http://localhost:9123"
+        == "http://127.0.0.1:9123"
     )
 
 
 def test_the_published_port_wins_over_the_container_port() -> None:
     """``make serve`` publishes 8001 while the container serves 8000."""
     settings = Settings(PORT=8000, WEBSERVER_HOST_PORT=8001)
-    assert settings.API_BASE_URL == "http://localhost:8001"
+    assert settings.API_BASE_URL == "http://127.0.0.1:8001"
 
 
 def test_an_explicit_value_wins() -> None:

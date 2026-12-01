@@ -30,7 +30,7 @@ from tests import _speech_server as speaking
 from tests._fake_dns import answering
 from tests._speech_server import openai_answering
 
-URL = "http://localhost:8880/v1"
+URL = "http://127.0.0.1:8880/v1"
 
 
 def test_the_provider_is_named_for_the_server_it_talks_to() -> None:

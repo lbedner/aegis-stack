@@ -119,6 +119,16 @@
   falls back to the default provider. Silero and Smart Turn, which judge a
   call's turns, still run in the app.
 
+### Fixed
+
+- **A host shell finds the hearing and embeddings servers before
+  `make serve` has resolved their ports.** With no `.env.ports` yet, a
+  command on the host asked each on its container port: `localhost:8000`
+  for the hearing server, which is the app's own webserver, and
+  `localhost:8080` for the embeddings server, where a llama.cpp engine
+  is published. Both are now asked on the port compose publishes them on
+  by default; a server of your own keeps its port (#2223).
+
 ## [0.21.0] - 2026-11-21
 
 ### Added

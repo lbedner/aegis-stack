@@ -156,6 +156,9 @@ def test_the_inference_components_embeddings_server_is_asked_unless_another_is_n
     served = {"EMBEDDINGS_BASE_URL": "http://embeddings:8080"}
     assert url(**served, EMBEDDINGS_HOST_PORT=41461) == "http://localhost:41461"
     assert url(**served, RAG_EMBEDDING_URL="http://mine:9") == "http://mine:9"
+    # With no port resolved yet, the one compose publishes it on by
+    # default (``speech_server.PUBLISHED``), not its container's.
+    assert url(**served, EMBEDDINGS_HOST_PORT=None) == "http://localhost:8081"
     assert url() is None
 
 

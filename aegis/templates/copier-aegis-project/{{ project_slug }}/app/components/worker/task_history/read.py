@@ -62,28 +62,29 @@ async def get_task_statuses(redis: Any, job_ids: list[str]) -> list[str | None]:
     return [(r if isinstance(r, str) else r.decode()) if r else None for r in results]
 
 
+# The tasks the health check counts statuses over, and a status filter
+# lists from, newest first: a busy queue holds tens of thousands a day.
+RECENT_TASKS = 1000
+
+
 async def get_queue_stats(
     redis: Any,
     queue_name: str,
-    limit: int = 0,
+    limit: int = RECENT_TASKS,
 ) -> dict[str, int]:
     """Count tasks by status for a queue.
 
     Args:
         redis: Async Redis client.
         queue_name: Queue name to count stats for.
-        limit: If > 0, only scan the most recent N tasks (faster for health checks).
-               If 0, scan all tasks.
+        limit: How many of the most recent tasks to count (``RECENT_TASKS``).
 
     Returns:
         Dict with keys: running, completed, failed, total.
     """
     index_key = f"{_QUEUE_INDEX_PREFIX}{queue_name}"
     try:
-        if limit > 0:
-            all_ids_raw = await redis.zrevrange(index_key, 0, limit - 1)
-        else:
-            all_ids_raw = await redis.zrange(index_key, 0, -1)
+        all_ids_raw = await redis.zrevrange(index_key, 0, limit - 1)
         if not all_ids_raw:
             return {"running": 0, "completed": 0, "failed": 0, "total": 0}
 
@@ -125,10 +126,11 @@ async def list_tasks_by_queue(
 
         if status:
             # Status filter: pipeline-fetch statuses, filter, then paginate
-            if order == "desc":
-                all_ids_raw = await redis.zrevrange(index_key, 0, -1)
-            else:
-                all_ids_raw = await redis.zrange(index_key, 0, -1)
+            # The recent window only (``RECENT_TASKS``), whatever the order:
+            # its total is how many of those match.
+            all_ids_raw = await redis.zrevrange(index_key, 0, RECENT_TASKS - 1)
+            if order != "desc":
+                all_ids_raw = list(reversed(all_ids_raw))
 
             all_ids = [j if isinstance(j, str) else j.decode() for j in all_ids_raw]
             statuses = await get_task_statuses(redis, all_ids)

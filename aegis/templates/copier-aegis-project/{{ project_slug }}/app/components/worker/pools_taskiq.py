@@ -20,7 +20,6 @@ from app.core.config import (
     get_available_queues,
     get_default_queue,
     is_valid_queue,
-    settings,
 )
 from app.core.log import logger
 
@@ -152,7 +151,6 @@ async def enqueue_task(
             str(task_handle.task_id),
             task_name,
             queue_type or get_default_queue(),
-            ttl_seconds=settings.TASK_HISTORY_TTL_SECONDS,
         )
     except Exception as e:
         logger.debug(f"Failed to publish enqueue event: {e}")

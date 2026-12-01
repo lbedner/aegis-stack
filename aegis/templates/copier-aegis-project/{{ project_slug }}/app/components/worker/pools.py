@@ -116,7 +116,6 @@ async def enqueue_task(
             job.job_id,
             task_name,
             queue_type,
-            ttl_seconds=settings.TASK_HISTORY_TTL_SECONDS,
         )
     except Exception as e:
         logger.warning(f"Enqueued {task_name}, but not into the live feed: {e}")

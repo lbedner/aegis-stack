@@ -14,6 +14,7 @@ is named so the reader knows what to turn on.
 import asyncio
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, Field
@@ -29,6 +30,10 @@ SLUG = "kokoro_fastapi"
 # network: the host, or its own compose service
 # (``inference[docker,kokoro_fastapi]``, ``inference[speaches]``).
 DOCKER_HOSTS = {"host.docker.internal", "kokoro-fastapi", "speaches", "embeddings"}
+# The host port compose publishes a service on by default, where that is
+# not its container's (which is another server's on the host): where a
+# shell asks before ``make serve`` has resolved the ports.
+PUBLISHED = {"speaches": 8010, "embeddings": 8081}
 # Sent as a server of yours' key: without one the OpenAI client sends
 # OPENAI_API_KEY, the app's own, to a server that is not OpenAI.
 NO_KEY = "speech-server"
@@ -121,12 +126,13 @@ def reach(settings: Any, setting: str = "SPEECH_BASE_URL") -> str | None:
     EMBEDDINGS_BASE_URL)
     as this process reaches it: a shell on the host swaps a Docker name for
     localhost, on the port ``make serve`` published it on (its
-    ``*_HOST_PORT``). Only inference and ai[voice] carry the settings;
+    ``*_HOST_PORT``, else compose's default: ``PUBLISHED``). Only inference and ai[voice] carry the settings;
     elsewhere there is no server."""
     url = getattr(settings, setting, None)
     if not url or settings.is_docker:
         return url
     port = getattr(settings, setting.replace("_BASE_URL", "_HOST_PORT"), None)
+    port = port or PUBLISHED.get(urlsplit(url).hostname or "")
     return settings.localhost_url(url, DOCKER_HOSTS, port)
 
 

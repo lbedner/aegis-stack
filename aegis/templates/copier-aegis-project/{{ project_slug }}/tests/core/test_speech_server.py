@@ -193,6 +193,17 @@ def test_each_server_is_reached_by_its_own_setting() -> None:
     assert speech_server.reach(Shell(SPEECH_BASE_URL=URL), "HEARING_BASE_URL") is None
 
 
+def test_before_the_ports_are_resolved_a_shell_asks_where_compose_publishes() -> None:
+    """A service published on another port than its container's (which on
+    the host is another server's); a server of your own keeps its port."""
+    for name, port in speech_server.PUBLISHED.items():
+        shell = Shell(HEARING_BASE_URL=f"http://{name}:1/v1")
+        found = speech_server.reach(shell, "HEARING_BASE_URL")
+        assert found == f"http://localhost:{port}/v1"
+    mine = Shell(HEARING_BASE_URL="http://host.docker.internal:9000/v1")
+    assert speech_server.reach(mine, "HEARING_BASE_URL") == "http://localhost:9000/v1"
+
+
 def test_the_app_in_docker_reaches_it_by_its_own_name() -> None:
     named = "http://kokoro-fastapi:8880/v1"
 

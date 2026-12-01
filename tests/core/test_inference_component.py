@@ -8,6 +8,7 @@ service's ``ollama`` provider pulls it in; ``ollama_mode`` survives only as a
 value aegis derives from the component, never asked.
 """
 
+import ast
 import re
 from typing import Any
 
@@ -144,6 +145,39 @@ def test_the_embeddings_container_serves_one_model_kept_in_a_volume() -> None:
         inference_embeddings="embeddings",
     )
     assert f'EMBEDDINGS_MODEL: str = "{default[1]}"' in settings
+
+
+def test_a_host_shell_defaults_to_the_port_compose_publishes() -> None:
+    """Before ``make serve`` has resolved the ports, a shell on the host
+    asks each server where compose publishes it by default
+    (``speech_server.PUBLISHED``): every one published on a port other
+    than its container's, which on the host is another server's. The port
+    resolver starts from the same number."""
+    dev = load(
+        _render(
+            "docker-compose.dev.yml.jinja",
+            include_inference=True,
+            ollama_mode="host",
+            inference_hearing="speaches",
+            inference_embeddings="embeddings",
+        )
+    )
+    moved: dict[str, tuple[str, str]] = {}
+    for service, spec in dev["services"].items():
+        for port in spec.get("ports", []):
+            found = re.search(r"\$\{(\w+)_HOST_PORT:-(\d+)\}:(\d+)", str(port))
+            if found and found[2] != found[3]:
+                moved[service] = (found[1], found[2])
+    assert {"speaches", "embeddings"} <= set(moved)
+    reach = _render("app/core/speech_server.py")
+    resolver = _render("scripts/resolve_ports.py")
+    published = re.search(r"^PUBLISHED = (\{.*\})$", reach, re.M)
+    assert published
+    assert ast.literal_eval(published[1]) == {
+        service: int(port) for service, (_, port) in moved.items()
+    }
+    for name, port in moved.values():
+        assert re.search(rf'"{name}_PORT_BASE",\s*"{port}"', resolver), name
 
 
 def test_rag_embeds_through_the_embeddings_server_by_default() -> None:

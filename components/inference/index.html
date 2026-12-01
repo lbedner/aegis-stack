@@ -7413,7 +7413,7 @@
 <tr>
 <td><code>host</code> (default)</td>
 <td>No container. The server runs where it already lives, with the host's GPU.</td>
-<td>Ollama: <code>http://host.docker.internal:11434</code>; llama.cpp: <code>http://host.docker.internal:8080</code>. <code>localhost</code> from the host.</td>
+<td>Ollama: <code>http://host.docker.internal:11434</code>; llama.cpp: <code>http://host.docker.internal:8080</code>. <code>127.0.0.1</code> from the host.</td>
 </tr>
 <tr>
 <td><code>docker</code></td>
@@ -7483,7 +7483,7 @@
 <tr>
 <td><code>host</code></td>
 <td>No container. Run it yourself, with <code>make kokoro</code> (below).</td>
-<td><code>http://host.docker.internal:8880/v1</code> from containers, <code>localhost:8880</code> from the host</td>
+<td><code>http://host.docker.internal:8880/v1</code> from containers, <code>127.0.0.1:8880</code> from the host</td>
 </tr>
 <tr>
 <td><code>docker</code></td>

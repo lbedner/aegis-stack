@@ -7170,7 +7170,7 @@
 <h2 id="what-you-get">What you get</h2>
 <ul>
 <li><strong>A <code>browser</code> service</strong> in the compose stack, built from the official <code>mcr.microsoft.com/playwright</code> image with Playwright's CLI baked in, running <code>playwright run-server</code> on port 3000 with a 2 GB <code>/dev/shm</code> (Chromium crashes without it).</li>
-<li><strong>Settings:</strong> <code>BROWSER_URL</code> (default <code>ws://browser:3000/</code>, the compose service). From the host, <code>make serve</code> publishes the server on a free port and the app reaches it on localhost there.</li>
+<li><strong>Settings:</strong> <code>BROWSER_URL</code> (default <code>ws://browser:3000/</code>, the compose service). From the host, <code>make serve</code> publishes the server on a free port and the app reaches it on <code>127.0.0.1</code> there.</li>
 <li><strong>The client:</strong> <code>app.components.browser.client.connect()</code>, an async context manager that opens a browser in the container and closes it on exit.</li>
 <li><strong>A health check:</strong> the component shows in the Overseer as up or down, with the endpoint and the client version.</li>
 </ul>

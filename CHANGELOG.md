@@ -121,6 +121,15 @@
 
 ### Fixed
 
+- **A command on the host reaches the stack, not another process on the
+  same port.** Compose publishes every port on `127.0.0.1`, but a host
+  shell asked `localhost`, which is `::1` first where there is one: a
+  process listening there on the same port answered in the stack's place
+  (an embeddings server "not answering" while it was up). The host-side
+  addresses (`API_BASE_URL`, the database, Redis, Ollama, llama.cpp, the
+  speech, hearing and embeddings servers, the browser, Traefik) now name
+  `127.0.0.1`, and `make serve` passes over a port that answers on either
+  loopback (#2229).
 - **A host shell finds the hearing and embeddings servers before
   `make serve` has resolved their ports.** With no `.env.ports` yet, a
   command on the host asked each on its container port: `localhost:8000`

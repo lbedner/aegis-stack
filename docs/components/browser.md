@@ -9,7 +9,7 @@ aegis add browser
 ## What you get
 
 - **A `browser` service** in the compose stack, built from the official `mcr.microsoft.com/playwright` image with Playwright's CLI baked in, running `playwright run-server` on port 3000 with a 2 GB `/dev/shm` (Chromium crashes without it).
-- **Settings:** `BROWSER_URL` (default `ws://browser:3000/`, the compose service). From the host, `make serve` publishes the server on a free port and the app reaches it on localhost there.
+- **Settings:** `BROWSER_URL` (default `ws://browser:3000/`, the compose service). From the host, `make serve` publishes the server on a free port and the app reaches it on `127.0.0.1` there.
 - **The client:** `app.components.browser.client.connect()`, an async context manager that opens a browser in the container and closes it on exit.
 - **A health check:** the component shows in the Overseer as up or down, with the endpoint and the client version.
 

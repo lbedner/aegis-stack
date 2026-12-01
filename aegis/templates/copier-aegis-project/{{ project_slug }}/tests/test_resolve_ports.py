@@ -84,11 +84,56 @@ class TestFindFreePort:
             _find_free_port(50000, max_attempts=3)
 
 
+class TestBothLoopbacks:
+    """Compose publishes on 127.0.0.1, but a shell reaches the stack at
+    ``localhost``, which is ``::1`` first where there is one: a port
+    another process holds there is not free, or that process answers."""
+
+    def test_a_port_taken_on_ipv6_alone_is_not_free(self) -> None:
+        try:
+            other = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            other.bind(("::1", 0))
+        except OSError:
+            pytest.skip("no IPv6 loopback on this machine")
+        other.listen(1)
+        try:
+            assert _is_free(other.getsockname()[1]) is False
+        finally:
+            other.close()
+
+    @pytest.mark.parametrize(
+        "refusal",
+        [
+            OSError(errno.EADDRNOTAVAIL, "no ::1"),
+            OSError(errno.EHOSTUNREACH, "no route"),
+            OSError(errno.EAFNOSUPPORT, "no IPv6"),
+            TimeoutError(),
+        ],
+    )
+    def test_a_machine_with_no_ipv6_loopback_still_finds_ports(
+        self, monkeypatch: pytest.MonkeyPatch, refusal: OSError
+    ) -> None:
+        """Whatever it says in place of an answer: reading it as taken
+        would leave ``make serve`` no port at all."""
+
+        def unreachable(*_: object, **__: object) -> socket.socket:
+            raise refusal
+
+        port = _free_port()
+        monkeypatch.setattr(socket, "create_connection", unreachable)
+        assert _is_free(port) is True
+
+
 class TestEinvalRetry:
     """A connect() to a just-freed ephemeral port can self-collide with
     EINVAL on macOS; this is not a real "in use" signal and must be retried,
     not mistaken for busy.
     """
+
+    @pytest.fixture(autouse=True)
+    def _ipv4_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The retry is the IPv4 probe's: count its attempts alone."""
+        monkeypatch.setattr(resolve_ports_module, "_answers_on_ipv6", lambda port: False)
 
     def test_retries_past_einval_then_detects_free(
         self, monkeypatch: pytest.MonkeyPatch

@@ -23,6 +23,10 @@ class AppEnv(StrEnum):
 
 # What ``APP_ENV`` reads as development, in the spellings people use.
 DEV_ENVS = frozenset({AppEnv.DEV, "development", "local"})
+# Where a process on the host reaches the stack: the address compose
+# publishes every port on. Not ``localhost``, which is ``::1`` first where
+# there is one, where another process on the same port answers in its place.
+HOST_LOOPBACK = "127.0.0.1"
 
 
 class ComponentName(StrEnum):

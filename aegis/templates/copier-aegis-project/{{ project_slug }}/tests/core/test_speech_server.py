@@ -9,7 +9,7 @@ from app.core import speech_server
 from tests._fake_dns import answering
 from tests._speech_server import Shell, serving
 
-URL = "http://localhost:8880/v1"
+URL = "http://127.0.0.1:8880/v1"
 MODELS = {"object": "list", "data": [{"id": "tts-1"}, {"id": "kokoro"}]}
 VOICES = {"voices": [{"id": "bm_george"}, "af_heart"]}
 # What Kokoro-FastAPI reports of itself at its root, past OpenAI's API.
@@ -164,7 +164,7 @@ async def test_a_server_that_cannot_be_read_is_unavailable(
     assert reading.error
 
 
-def test_a_shell_on_the_host_reaches_a_docker_name_on_localhost() -> None:
+def test_a_shell_on_the_host_reaches_a_docker_name_on_the_loopback() -> None:
     for name in ("host.docker.internal", "kokoro-fastapi"):
         assert (
             speech_server.reach(Shell(SPEECH_BASE_URL=f"http://{name}:8880/v1")) == URL
@@ -177,7 +177,7 @@ def test_a_shell_takes_the_port_make_serve_published_it_on() -> None:
         SPEECH_BASE_URL="http://kokoro-fastapi:8880/v1", SPEECH_HOST_PORT=8890
     )
 
-    assert speech_server.reach(published) == "http://localhost:8890/v1"
+    assert speech_server.reach(published) == "http://127.0.0.1:8890/v1"
 
 
 def test_each_server_is_reached_by_its_own_setting() -> None:
@@ -189,7 +189,7 @@ def test_each_server_is_reached_by_its_own_setting() -> None:
         HEARING_HOST_PORT=18010,
     )
 
-    assert speech_server.reach(shell, "HEARING_BASE_URL") == "http://localhost:18010/v1"
+    assert speech_server.reach(shell, "HEARING_BASE_URL") == "http://127.0.0.1:18010/v1"
     assert speech_server.reach(Shell(SPEECH_BASE_URL=URL), "HEARING_BASE_URL") is None
 
 
@@ -199,9 +199,9 @@ def test_before_the_ports_are_resolved_a_shell_asks_where_compose_publishes() ->
     for name, port in speech_server.PUBLISHED.items():
         shell = Shell(HEARING_BASE_URL=f"http://{name}:1/v1")
         found = speech_server.reach(shell, "HEARING_BASE_URL")
-        assert found == f"http://localhost:{port}/v1"
+        assert found == f"http://127.0.0.1:{port}/v1"
     mine = Shell(HEARING_BASE_URL="http://host.docker.internal:9000/v1")
-    assert speech_server.reach(mine, "HEARING_BASE_URL") == "http://localhost:9000/v1"
+    assert speech_server.reach(mine, "HEARING_BASE_URL") == "http://127.0.0.1:9000/v1"
 
 
 def test_the_app_in_docker_reaches_it_by_its_own_name() -> None:

@@ -2329,6 +2329,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#an-embeddings-server" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An embeddings server
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#changing-placement" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7254,6 +7265,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#an-embeddings-server" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An embeddings server
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#changing-placement" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7441,7 +7463,8 @@
 </tr>
 </tbody>
 </table>
-<p>The bar adds up what the engines report. It is not the machine's total: the webserver runs in Docker and sees the VM's memory, not the host's.</p>
+<p>An engine that reports none but runs as a container in this stack (the embeddings server, speaches, llama.cpp in Docker) shows its container's memory instead, as Docker last measured it, and says so.</p>
+<p>The bar adds up what the engines report, or their containers use. It is not the machine's total: the webserver runs in Docker and sees the VM's memory, not the host's.</p>
 <h2 id="a-speech-server">A speech server</h2>
 <p>A speech server runs beside Ollama, where Ollama runs, and <code>ai[voice]</code> speaks through it. Kokoro-FastAPI is the one so far: Kokoro-82M, text to speech only.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>kokoro_fastapi<span class="o">]</span><span class="w">          </span><span class="c1"># Kokoro-FastAPI on the host</span>
@@ -7516,10 +7539,23 @@
 <li><strong><code>ai[voice]</code></strong> offers it as the Hearing server provider (<a href="../../services/ai/voice/#a-hearing-server">Voice</a>), and the overview names the voice that listens through it.</li>
 </ul>
 <p>Any OpenAI-compatible transcription server works at <code>HEARING_BASE_URL</code>; one without speaches' own routes lists its models, and what is in memory goes unsaid.</p>
+<h2 id="an-embeddings-server">An embeddings server</h2>
+<p>An embeddings server turns text into vectors for RAG, so the app holds no embedding model and ships without torch. It is llama.cpp's server holding one model: <code>nomic-embed-text</code> (v1.5, 768 dimensions, 140 MB), which takes chunks far longer than the in-process default does.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>embeddings<span class="o">]</span><span class="w">   </span><span class="c1"># an embeddings service in the compose stack</span>
+</span></code></pre></div>
+<p>It runs in docker whatever the placement and whichever engine chats, in about 300 MB of memory. Its model is kept in the <code>embeddings-models</code> volume (the first start downloads it).</p>
+<ul>
+<li><strong>It is a row on the overview</strong> (Overseer &gt; Inference, <code>inference status</code> and the API): whether it answers, the model it holds, and <code>Knowledge</code> under Used by where RAG embeds through it.</li>
+<li><strong>RAG embeds through it by default</strong>: <code>RAG_EMBEDDING_PROVIDER=openai</code> asked at <code>EMBEDDINGS_BASE_URL</code>, for <code>nomic-embed-text</code> (<a href="../../services/ai/rag/#embedding-providers">RAG</a>). A stack made with RAG and this server has no <code>torch</code> or <code>sentence-transformers</code>. One that had RAG first keeps embedding in the app until it runs <code>aegis add-service "ai[embed_server]"</code> and sets <code>RAG_EMBEDDING_PROVIDER=openai</code> in <code>.env</code> (which still names the old provider), then reindexes.</li>
+<li><strong><code>rag status</code>, RAG's health and Overseer &gt; AI &gt; Knowledge</strong> say when it does not answer or lacks the model.</li>
+<li><strong>Another model</strong>: set <code>EMBEDDINGS_MODEL</code> to a Hugging Face GGUF repo (<code>repo[:quant]</code>) and <code>RAG_EMBEDDING_MODEL</code> to the name it is listed under, restart the service, and reindex: a collection is searched only with the model that embedded it.</li>
+</ul>
+<p>To embed with OpenAI itself in a stack that has the server, set <code>EMBEDDINGS_BASE_URL=</code> and <code>RAG_EMBEDDING_MODEL=</code> (both empty) in <code>.env</code>.</p>
+<p>A collection embedded in the app (<code>sentence-transformers:...</code>) is embedded again once RAG moves to the server, as for any change of model.</p>
 <h2 id="changing-placement">Changing placement</h2>
-<p>The placement is an answer in <code>.copier-answers.yml</code> (<code>inference_placement</code>), the speech server another (<code>inference_speech</code>), and the hearing server a third (<code>inference_hearing</code>). Speech and hearing servers are added in place (above); to change the placement, remove and re-add the component:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>aegis<span class="w"> </span>remove<span class="w"> </span>inference
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>docker<span class="o">]</span>
+<p>The placement is an answer in <code>.copier-answers.yml</code> (<code>inference_placement</code>), the speech server another (<code>inference_speech</code>), the hearing server a third (<code>inference_hearing</code>), and the embeddings server a fourth (<code>inference_embeddings</code>). Speech, hearing and embeddings servers are added in place (above); to change the placement, remove and re-add the component:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>aegis<span class="w"> </span>remove<span class="w"> </span>inference
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>docker<span class="o">]</span>
 </span></code></pre></div>
 
 

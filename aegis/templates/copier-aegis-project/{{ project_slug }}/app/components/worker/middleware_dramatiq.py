@@ -20,6 +20,10 @@ import dramatiq
 from dramatiq.asyncio import get_event_loop_thread
 import redis
 from app.components.worker import runtime
+from app.components.worker.events import (
+    WORKER_EVENT_STREAM,
+    WORKER_EVENT_STREAM_MAXLEN,
+)
 from app.components.worker.heartbeat import mark_busy_sync, mark_idle_sync, worker_id
 from app.components.worker.patterns import unwrap
 from app.core import edges, run_log
@@ -28,9 +32,6 @@ from app.core.concurrency import drain
 from app.core.config import settings
 from app.core.log import logger
 from app.core.key_family import KeyFamily
-
-# Redis Stream name for worker events (must match events.py)
-WORKER_EVENT_STREAM = "aegis:events:worker"
 
 
 def _sync_publish(
@@ -51,7 +52,12 @@ def _sync_publish(
         fields.update(metadata)
 
     try:
-        client.xadd(WORKER_EVENT_STREAM, fields)  # type: ignore[arg-type]
+        client.xadd(  # type: ignore[arg-type]
+            WORKER_EVENT_STREAM,
+            fields,
+            maxlen=WORKER_EVENT_STREAM_MAXLEN,
+            approximate=True,
+        )
     except Exception as e:
         logger.debug(f"Failed to publish worker event: {e}")
 

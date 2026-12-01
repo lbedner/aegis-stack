@@ -1,6 +1,5 @@
-"""Letting history expire, by age or on request."""
+"""Clearing history on request, and lazily the entries a read finds expired."""
 
-from datetime import UTC, datetime
 from typing import Any
 
 from app.components.worker.task_history.shared import (
@@ -9,27 +8,8 @@ from app.components.worker.task_history.shared import (
 )
 from app.core.log import logger
 
-
-async def cleanup_old_tasks(
-    redis: Any,
-    queue_name: str,
-    max_age_seconds: int,
-) -> int:
-    """Remove tasks older than max_age_seconds from the sorted set.
-
-    Hash keys auto-expire via TTL; this cleans up the sorted set index.
-
-    Returns:
-        Number of entries removed.
-    """
-    index_key = f"{_QUEUE_INDEX_PREFIX}{queue_name}"
-    try:
-        cutoff = datetime.now(UTC).timestamp() - max_age_seconds
-        removed: int = await redis.zremrangebyscore(index_key, "-inf", cutoff)
-        return removed
-    except Exception as e:
-        logger.debug(f"Failed to cleanup old tasks: {e}")
-        return 0
+# Records deleted per round trip when a queue's history is cleared.
+_DELETE_BATCH = 1000
 
 
 async def clear_queue_history(redis: Any, queue_name: str) -> int:
@@ -43,13 +23,14 @@ async def clear_queue_history(redis: Any, queue_name: str) -> int:
     index_key = f"{_QUEUE_INDEX_PREFIX}{queue_name}"
     try:
         job_ids = await redis.zrange(index_key, 0, -1)
-        count = 0
-        for jid in job_ids:
-            jid_str = jid if isinstance(jid, str) else jid.decode()
-            await redis.delete(f"{_TASK_KEY_PREFIX}{jid_str}")
-            count += 1
+        keys = [
+            f"{_TASK_KEY_PREFIX}{j if isinstance(j, str) else j.decode()}"
+            for j in job_ids
+        ]
+        for start in range(0, len(keys), _DELETE_BATCH):
+            await redis.delete(*keys[start : start + _DELETE_BATCH])
         await redis.delete(index_key)
-        return count
+        return len(keys)
     except Exception as e:
         logger.debug(f"Failed to clear queue history: {e}")
         return 0

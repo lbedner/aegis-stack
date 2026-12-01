@@ -104,6 +104,18 @@ def reported_busy(reports: list[dict[str, str]], queue: str) -> int | None:
     return sum(int(r.get("busy") or 0) for r in mine) if mine else None
 
 
+def taskiq_counts(
+    entries_read: int, pending: int, recent: dict[str, int]
+) -> tuple[int, int, int]:
+    """A taskiq queue's (completed, running, failed). Completed is from the
+    stream: every job its group read and no longer holds. The task history
+    (``get_queue_stats``, a recent window) gives what is running and how
+    many failed, when it has any."""
+    completed = max(entries_read - pending, 0)
+    running = recent["running"] if recent["total"] else pending
+    return completed, running, recent["failed"]
+
+
 def live_workers(consumers: list[dict[str, Any]], reports: int) -> int:
     """How many workers serve a queue: its consumers that read lately, or
     as many as report themselves (``worker.runtime``), whichever is more.

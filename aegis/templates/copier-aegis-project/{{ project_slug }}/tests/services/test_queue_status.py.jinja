@@ -52,6 +52,18 @@ def test_stream_with_no_consumer_group_has_every_entry_waiting() -> None:
     assert (consumers, pending, read, lag) == (0, 0, 0, 3)
 
 
+def test_taskiq_counts_take_completed_from_the_stream() -> None:
+    """Completed is every job the group read and finished, from the stream;
+    the recent task history (a window, ``RECENT_TASKS``) only gives what is
+    running and how many failed, so a busy queue does not read 1000."""
+    from app.services.system.health_worker_rules import taskiq_counts
+
+    recent = {"running": 2, "completed": 990, "failed": 8, "total": 1000}
+
+    assert taskiq_counts(15_000, 3, recent) == (14_997, 2, 8)
+    assert taskiq_counts(5, 1, {"total": 0, "running": 0, "failed": 0}) == (4, 1, 0)
+
+
 def test_taskiq_group_reports_its_own_lag() -> None:
     from app.services.system.health_worker_rules import taskiq_group_stats
 

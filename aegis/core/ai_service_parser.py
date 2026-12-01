@@ -16,11 +16,23 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ..constants import AIFrameworks, AIProviders, AnswerKeys, StorageBackends
+from ..constants import (
+    AIFrameworks,
+    AIProviders,
+    AnswerKeys,
+    InferenceEmbeddings,
+    InferenceEngines,
+    StorageBackends,
+)
 from ..i18n import t
 from .component_files import AI_PERSISTENCE, group_on
-from .option_spec import is_spec_with_options, parse_options
-from .services import SERVICES
+from .option_spec import (
+    VariantConflictError,
+    is_spec_with_options,
+    multi_values,
+    parse_options,
+)
+from .services import SERVICES, inference_embeds, rag_embeds_out
 
 # Re-exported for help-string callers (e.g. aegis/commands/init.py).
 # These mirror the AI service spec's option choices and exist purely
@@ -41,11 +53,16 @@ class AIServiceConfig:
     voice_enabled: bool = False
     evals_enabled: bool = False
     embed_server: bool = False
+    embed_in_process: bool = False
 
 
 def parse_ai_service_config(service_string: str) -> AIServiceConfig:
     """Parse an ``ai[...]`` string into the legacy typed dataclass."""
     parsed = parse_options(service_string, SERVICES["ai"])
+    if parsed.get("embed_server") and parsed.get("embed_in_process"):
+        raise ValueError(
+            f"{service_string}: embed_server or embed_in_process, not both."
+        )
     return AIServiceConfig(
         framework=parsed["framework"],
         backend=parsed["backend"],
@@ -54,6 +71,7 @@ def parse_ai_service_config(service_string: str) -> AIServiceConfig:
         voice_enabled=bool(parsed.get("voice", False)),
         evals_enabled=bool(parsed.get("evals", False)),
         embed_server=bool(parsed.get("embed_server", False)),
+        embed_in_process=bool(parsed.get("embed_in_process", False)),
     )
 
 
@@ -61,6 +79,42 @@ def is_ai_service_with_options(service_string: str) -> bool:
     """True when ``service_string`` uses ``ai[...]`` bracket syntax."""
     s = service_string.strip()
     return s.startswith("ai[") and is_spec_with_options(s)
+
+
+def embed_default(
+    service: str, changes: Mapping[str, Any], answers: Mapping[str, Any]
+) -> dict[str, bool]:
+    """What ``add-service`` adds to ``changes`` for where RAG embeds: RAG
+    turned on by this request embeds where a new stack's would
+    (``rag_embeds_out``), unless the request says (``embed_server``,
+    ``embed_in_process``); said either way, so an answer left by an AI
+    service since removed is not kept. Nothing for RAG the project
+    already has. VariantConflictError for ``embed_in_process`` where it
+    embeds through a server: nothing here puts the model back."""
+    asks_in_process = parse_ai_service_config(service).embed_in_process
+    has_ai = answers.get(AnswerKeys.include_key(AnswerKeys.SERVICE_AI)) is True
+    if has_ai and answers.get(AnswerKeys.AI_RAG):
+        if asks_in_process and answers.get(AnswerKeys.AI_RAG_EMBED_SERVER):
+            raise VariantConflictError(
+                "ai[embed_in_process]: this project's RAG embeds through a "
+                "server, and add-service does not move it back into the app."
+            )
+        return {}
+    if changes.get(AnswerKeys.AI_RAG) is not True:
+        return {}
+    if AnswerKeys.AI_RAG_EMBED_SERVER in changes:
+        return {}
+    if asks_in_process:
+        return {AnswerKeys.AI_RAG_EMBED_SERVER: False}
+    now = {**answers, **changes}
+    providers = multi_values(now.get(AnswerKeys.AI_PROVIDERS))
+    # The component an Ollama provider brings is not in the answers yet.
+    served = AIProviders.OLLAMA in providers or inference_embeds(
+        now.get(AnswerKeys.INFERENCE) is True,
+        now.get(AnswerKeys.INFERENCE_ENGINE, InferenceEngines.DEFAULT),
+        now.get(AnswerKeys.INFERENCE_EMBEDDINGS, InferenceEmbeddings.NONE),
+    )
+    return {AnswerKeys.AI_RAG_EMBED_SERVER: rag_embeds_out(providers, served)}
 
 
 def evals_rule(answers: Mapping[str, Any]) -> str | None:

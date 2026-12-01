@@ -368,7 +368,20 @@ RAG_EMBEDDING_MODEL=nomic-embed-text
 
 ### A stack without torch
 
-`ai[rag, embed_server]` makes a stack whose RAG embeds through a server: `torch`, `sentence-transformers`, the CPU-only torch index and the raised memory limit are left out, and the default provider is `ollama` where the stack has Ollama, `openai` otherwise. A new stack with RAG and the inference component's Ollama gets it without asking, and so does one with the component's [embeddings server](../../components/inference.md#an-embeddings-server) (`inference[embeddings]`), which RAG then embeds through: a local model with no Ollama and no key. A stack made before keeps its in-process embedder until it adds the option:
+`ai[rag, embed_server]` makes a stack whose RAG embeds through a server: `torch`, `sentence-transformers`, the CPU-only torch index and the raised memory limit are left out, and the default provider is `ollama` where the stack has Ollama, `openai` otherwise.
+
+A new RAG gets it without asking wherever the stack has something to embed with:
+
+| The stack has | RAG embeds with | torch in the app |
+|---|---|---|
+| The inference component's [embeddings server](../../components/inference.md#an-embeddings-server) (`inference[embeddings]`) | that server: a local model with no Ollama and no key | no |
+| Ollama (a chat provider, or the inference engine) | Ollama | no |
+| OpenAI as a chat provider | OpenAI, with the key chat already has | no |
+| None of these | a model in the app | yes |
+
+`ai[rag, embed_in_process]` keeps the model in the app whatever the stack has. The same holds for RAG added later (`aegis add-service "ai[rag]"`).
+
+Where RAG embeds can change afterwards: between servers and OpenAI it is `.env` alone (`RAG_EMBEDDING_PROVIDER`, `RAG_EMBEDDING_MODEL`, `RAG_EMBEDDING_URL`, above), then a reindex. A stack that embeds in the app, made before or by choice, keeps doing so until it adds the option:
 
 ```bash
 aegis add-service "ai[embed_server]"

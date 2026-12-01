@@ -130,6 +130,7 @@ PARTS: dict[str, Part] = {
                 choices=("embed_server",),
                 answer="ai_rag_embed_server",
             ),
+            Option(name="embed_in_process", mode="flag", choices=("embed_in_process",)),
         ),
     ),
     "auth": Part(

@@ -77,6 +77,14 @@
 
 ### Changed
 
+- **A new RAG embeds out of the app wherever the stack has something to
+  embed with.** It already did with Ollama or the inference component's
+  embeddings server; a stack whose chat provider is OpenAI now embeds
+  with OpenAI too, with the key it already has, so it ships without
+  torch. `ai[rag, embed_in_process]` keeps the model in the app. RAG
+  added later (`aegis add-service "ai[rag]"`) takes the same default,
+  where it used to embed in the app whatever the stack had. Existing
+  stacks keep what they have (#2235).
 - **`nomic-embed-text` and BGE are sent their task prefixes.**
   `nomic-embed-text` tells a document from a question by what leads the
   text (`search_document: `, `search_query: `), and BGE's English models

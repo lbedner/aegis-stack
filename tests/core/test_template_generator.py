@@ -8,6 +8,8 @@ is available.
 
 from pathlib import Path
 
+import pytest
+
 from aegis.constants import AnswerKeys, AuthLevels, PostgresProviders, StorageBackends
 from aegis.core.service_resolver import ServiceResolver
 from aegis.core.template_generator import TemplateGenerator
@@ -531,6 +533,22 @@ class TestTemplateGeneratorEmbedServer:
     def test_llamacpp_serves_no_embeddings_as_it_is_started(self) -> None:
         answer = self._answer(["database", "inference[llamacpp]"], ["ai[sqlite, rag]"])
         assert answer == "no"
+
+    def test_a_new_stack_with_rag_and_openai_embeds_there(self) -> None:
+        """Its chat provider embeds too, with the key it already has."""
+        assert self._answer(["database"], ["ai[sqlite, openai, rag]"]) == "yes"
+        # Another hosted provider has no embedding model to ask.
+        assert self._answer(["database"], ["ai[sqlite, anthropic, rag]"]) == "no"
+
+    def test_in_process_is_there_for_the_asking(self) -> None:
+        """Whatever would embed by default, ``embed_in_process`` keeps the
+        model in the app."""
+        in_app = "ai[sqlite, openai, rag, embed_in_process]"
+        assert self._answer(["database"], [in_app]) == "no"
+        with_ollama = ["database", "inference"]
+        assert self._answer(with_ollama, ["ai[sqlite, rag, embed_in_process]"]) == "no"
+        with pytest.raises(ValueError, match="embed_server or embed_in_process"):
+            self._answer(["database"], ["ai[rag, embed_server, embed_in_process]"])
 
     def test_it_means_nothing_without_rag(self) -> None:
         assert self._answer(["database", "inference"], ["ai[sqlite]"]) == "no"

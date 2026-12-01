@@ -49,7 +49,13 @@ from .insights_service_parser import (
     parse_insights_service_config,
 )
 from .option_spec import parse_options
-from .services import SERVICES, inference_engine, local_inference
+from .services import (
+    SERVICES,
+    inference_embeds,
+    inference_engine,
+    local_inference,
+    rag_embeds_out,
+)
 
 
 class TemplateGenerator:
@@ -133,6 +139,8 @@ class TemplateGenerator:
         self.ai_voice = False  # Default to no voice
         self.ai_evals = False
         self.ai_embed_server = False
+        self.ai_embed_in_process = False
+        self.ai_providers: list[str] = []
         user_specified_ai_backend = False
 
         for service in self.selected_services:
@@ -145,6 +153,8 @@ class TemplateGenerator:
                     self.ai_voice = ai_config.voice_enabled
                     self.ai_evals = ai_config.evals_enabled
                     self.ai_embed_server = ai_config.embed_server
+                    self.ai_embed_in_process = ai_config.embed_in_process
+                    self.ai_providers = ai_config.providers
                     user_specified_ai_backend = True
                 break
         # Brackets name the framework outright; without them init's prompt does.
@@ -249,13 +259,16 @@ class TemplateGenerator:
                 self.inference_placement = chosen
 
     def _ai_providers(self) -> list[str]:
-        """The AI providers chosen, or none without the AI service."""
+        """The AI providers chosen (its brackets', else the prompts'), or
+        none without the AI service."""
         has_ai = any(
             extract_base_service_name(s) == AnswerKeys.SERVICE_AI
             for s in self.selected_services
         )
         if not has_ai:
             return []
+        if self._ai_from_brackets:
+            return self.ai_providers
         from ..cli.interactive import get_ai_provider_selection
 
         return list(get_ai_provider_selection("ai"))
@@ -377,11 +390,13 @@ class TemplateGenerator:
             AnswerKeys.AI_VOICE: "yes" if self.ai_voice else "no",
             # The eval harness (ai[evals])
             AnswerKeys.AI_EVALS: "yes" if self.ai_evals else "no",
-            # RAG's embedder out of the app's process (ai[embed_server]),
-            # and by default wherever a new stack has RAG and a server to
-            # embed: Ollama, or the component's embeddings server.
             AnswerKeys.AI_RAG_EMBED_SERVER: "yes"
-            if self.ai_rag and (self.ai_embed_server or self._embeds())
+            if self.ai_rag
+            and not self.ai_embed_in_process
+            and (
+                self.ai_embed_server
+                or rag_embeds_out(self._ai_providers(), self._embeds())
+            )
             else "no",
             # The inference component's axes
             AnswerKeys.INFERENCE_ENGINE: self.inference_engine,
@@ -407,9 +422,8 @@ class TemplateGenerator:
 
     def _embeds(self) -> bool:
         """The inference component has a server that embeds."""
-        return self.has_inference and (
-            self.inference_engine == InferenceEngines.OLLAMA
-            or self.inference_embeddings != InferenceEmbeddings.NONE
+        return inference_embeds(
+            self.has_inference, self.inference_engine, self.inference_embeddings
         )
 
     def _get_docker_services(self) -> list[str]:
@@ -536,20 +550,8 @@ class TemplateGenerator:
         Returns:
             Comma-separated string of provider names (e.g., "openai,anthropic,google")
         """
-        # Check if AI service is selected (handle bracket syntax)
-        has_ai = any(
-            extract_base_service_name(s) == AnswerKeys.SERVICE_AI
-            for s in self.selected_services
-        )
-        if not has_ai:
-            # Safe default when the AI service is not selected.
-            return AIProviders.OPENAI
-
-        # Import here to avoid circular imports
-        from ..cli.interactive import get_ai_provider_selection
-
-        providers = get_ai_provider_selection("ai")
-        return ",".join(providers)
+        # A safe default when the AI service is not selected.
+        return ",".join(self._ai_providers()) or AIProviders.OPENAI
 
     def _get_ai_framework(self) -> str:
         """

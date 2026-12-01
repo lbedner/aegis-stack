@@ -111,10 +111,26 @@ def _each_pass(loop: ast.AST) -> list[ast.AST]:
     return parts + [c for g in getattr(loop, "generators", []) for c in g.ifs]
 
 
+def _written_out(loop: ast.AST) -> bool:
+    """A loop over constants written in the code (``("anon", "authed")``):
+    a fixed handful, never many items."""
+    iters = (
+        [loop.iter]
+        if isinstance(loop, ast.For | ast.AsyncFor)
+        else [g.iter for g in getattr(loop, "generators", [])]
+    )
+    return bool(iters) and all(
+        isinstance(it, ast.Tuple | ast.List | ast.Set)
+        and all(isinstance(e, ast.Constant) for e in it.elts)
+        for it in iters
+    )
+
+
 def _looped(node: ast.AST) -> frozenset[tuple[str, int]]:
-    """The calls ``node`` awaits inside a loop, as written, at their lines."""
+    """The calls ``node`` awaits inside a loop, as written, at their lines;
+    not in a loop over a written-out handful (``_written_out``)."""
     found = set()
-    loops = (n for n in ast.walk(node) if isinstance(n, LOOPS))
+    loops = (n for n in ast.walk(node) if isinstance(n, LOOPS) and not _written_out(n))
     for loop in loops:
         for inner in (i for part in _each_pass(loop) for i in ast.walk(part)):
             if isinstance(inner, ast.Await):

@@ -381,6 +381,8 @@ class TestCalls:
             return True
 
         monkeypatch.setattr(settings, "SPEECH_BASE_URL", "http://server:5092/v1")
+        # The current model is OpenAI's, listed only with its key.
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
         monkeypatch.setattr(speech_server, "answers", answering)
         calls.append(LOCAL)
         url = chat_calls.address(VOICES, chat_calls.CHAIN, chat_calls.SPEAKS)
@@ -482,8 +484,14 @@ class TestCalls:
         assert call_setup.unvoiced(voices["marin"], "local_server") in text(speaks)
 
     def test_hears_lists_the_hearing_models_the_voices_marked(
-        self, hx: TestClient, voices: dict[str, VoiceProfile], calls: list[str]
+        self,
+        hx: TestClient,
+        voices: dict[str, VoiceProfile],
+        calls: list[str],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        # The marked model is OpenAI's, listed only with its key.
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
         calls.append(LOCAL)
         url = chat_calls.address(VOICES, chat_calls.CHAIN, chat_calls.HEARS)
         listed = hx.get(url).text

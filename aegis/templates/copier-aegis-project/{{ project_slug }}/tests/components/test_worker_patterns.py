@@ -14,10 +14,13 @@ from app.components.worker.patterns import TASK, Task
 from app.core.discovery import present
 from app.services.system import patterns
 from tests.components._jobs_over_items import (
+    answers_behind_a_bust_name,
     awaits_in_a_comprehension,
+    busts_each_cache,
     fans_out,
     hands_a_loop_on,
     loops_itself,
+    over_a_written_pair,
 )
 
 
@@ -129,6 +132,21 @@ def test_a_job_over_many_items_queues_a_task_each() -> None:
     assert "fan-out" in _findings(hands_a_loop_on)
     assert "fan-out" in _findings(awaits_in_a_comprehension)
     assert "fan-out" not in _findings(fans_out)
+
+
+def test_a_loop_over_a_written_handful_is_not_many_items() -> None:
+    assert "fan-out" not in _findings(over_a_written_pair)
+
+
+def test_a_wrapper_named_for_a_bust_that_does_work_is_serial() -> None:
+    assert "fan-out" in _findings(answers_behind_a_bust_name)
+
+
+def test_busting_each_items_cache_is_bookkeeping() -> None:
+    """A cache bust per item (``cache.invalidate``, or a project's own
+    ``invalidate_*``) costs less than the task queued to do it, and the
+    view must not read stale between the refresh and that task."""
+    assert "fan-out" not in _findings(busts_each_cache)
 
 
 def test_fan_out_points_at_the_loop() -> None:

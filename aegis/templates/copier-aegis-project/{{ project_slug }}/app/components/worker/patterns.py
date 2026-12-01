@@ -34,16 +34,33 @@ JSON_TYPES = (str, int, float, bool, type(None), dict, list)
 # once), on any engine, never doing it. The session's own bookkeeping
 # (``db.flush()``) is the query check's to judge, not this rule's.
 FAN_OUT = ENQUEUES | HANDS_OFF | {"claim", "enqueue_once"}
+# A cached copy dropped after the refresh that changed it, by the cache
+# itself or by a wrapper of the module's own that awaits nothing else.
+BUSTS = frozenset({"invalidate", "invalidate_prefix"})
 SESSION_OPS = frozenset(
     {"commit", "flush", "rollback", "refresh", "exec", "execute", "get", "delete"}
 )
 
 
-def _queues_or_books(spelled: str) -> bool:
-    """A call awaited in a loop that is not an item's work: queueing it, or
-    the session keeping its books."""
+def _busts(owner: str, name: str, module: source_index.Module) -> bool:
+    if name in BUSTS:
+        return "cache" in owner.lower()
+    wrapper = next((f for f in module.functions if f.qualname == name), None)
+    if owner or wrapper is None:
+        return False
+    awaited = wrapper.calls - {c.rpartition(".")[2] for c in wrapper.unawaited}
+    return bool(awaited) and awaited <= BUSTS
+
+
+def _queues_or_books(spelled: str, module: source_index.Module) -> bool:
+    """A call awaited in a loop that is not an item's work: queueing it, the
+    session keeping its books, or a cached copy dropped (``BUSTS``)."""
     owner, _, name = spelled.rpartition(".")
-    return name in FAN_OUT or (owner in SESSION_NAMES and name in SESSION_OPS)
+    return (
+        name in FAN_OUT
+        or (owner in SESSION_NAMES and name in SESSION_OPS)
+        or _busts(owner, name, module)
+    )
 
 
 @dataclass(frozen=True)
@@ -115,16 +132,18 @@ def _uses_service(task: Task) -> bool:
     return reaches_service(entry_of(task.func, task.name))
 
 
-def _function_at(index: source_index.Index, symbol: str) -> tuple[str, Function] | None:
+def _function_at(
+    index: source_index.Index, symbol: str
+) -> tuple[source_index.Module, Function] | None:
     """The function ``symbol`` names (``app.x.f``, ``app.x.C.f``) with its
-    module's path, where the index has it."""
+    module, where the index has it."""
     parts = symbol.split(".")
     for cut in (1, 2):
         module = index.get(".".join(parts[:-cut]))
         qualname = ".".join(parts[-cut:])
         for function in module.functions if module else ():
             if function.qualname == qualname:
-                return module.path, function
+                return module, function
     return None
 
 
@@ -144,10 +163,10 @@ def _serial(task: Task) -> list[str]:
     index = source_index.project()
     found = (_function_at(index, symbol) for symbol in reached)
     return sorted(
-        f"{path}:{line}"
-        for path, function in filter(None, found)
+        f"{module.path}:{line}"
+        for module, function in filter(None, found)
         for name, line in function.looped
-        if not _queues_or_books(name)
+        if not _queues_or_books(name, module)
     )
 
 

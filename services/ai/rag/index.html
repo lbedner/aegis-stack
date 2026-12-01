@@ -8274,7 +8274,41 @@
 </span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a><span class="nv">RAG_EMBEDDING_MODEL</span><span class="o">=</span>nomic-embed-text
 </span></code></pre></div>
 <h3 id="a-stack-without-torch">A stack without torch</h3>
-<p><code>ai[rag, embed_server]</code> makes a stack whose RAG embeds through a server: <code>torch</code>, <code>sentence-transformers</code>, the CPU-only torch index and the raised memory limit are left out, and the default provider is <code>ollama</code> where the stack has Ollama, <code>openai</code> otherwise. A new stack with RAG and the inference component's Ollama gets it without asking, and so does one with the component's <a href="../../../components/inference/#an-embeddings-server">embeddings server</a> (<code>inference[embeddings]</code>), which RAG then embeds through: a local model with no Ollama and no key. A stack made before keeps its in-process embedder until it adds the option:</p>
+<p><code>ai[rag, embed_server]</code> makes a stack whose RAG embeds through a server: <code>torch</code>, <code>sentence-transformers</code>, the CPU-only torch index and the raised memory limit are left out, and the default provider is <code>ollama</code> where the stack has Ollama, <code>openai</code> otherwise.</p>
+<p>A new RAG gets it without asking wherever the stack has something to embed with:</p>
+<table>
+<thead>
+<tr>
+<th>The stack has</th>
+<th>RAG embeds with</th>
+<th>torch in the app</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The inference component's <a href="../../../components/inference/#an-embeddings-server">embeddings server</a> (<code>inference[embeddings]</code>)</td>
+<td>that server: a local model with no Ollama and no key</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Ollama (a chat provider, or the inference engine)</td>
+<td>Ollama</td>
+<td>no</td>
+</tr>
+<tr>
+<td>OpenAI as a chat provider</td>
+<td>OpenAI, with the key chat already has</td>
+<td>no</td>
+</tr>
+<tr>
+<td>None of these</td>
+<td>a model in the app</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><code>ai[rag, embed_in_process]</code> keeps the model in the app whatever the stack has. The same holds for RAG added later (<code>aegis add-service "ai[rag]"</code>).</p>
+<p>Where RAG embeds can change afterwards: between servers and OpenAI it is <code>.env</code> alone (<code>RAG_EMBEDDING_PROVIDER</code>, <code>RAG_EMBEDDING_MODEL</code>, <code>RAG_EMBEDDING_URL</code>, above), then a reindex. A stack that embeds in the app, made before or by choice, keeps doing so until it adds the option:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>aegis<span class="w"> </span>add-service<span class="w"> </span><span class="s2">&quot;ai[embed_server]&quot;</span>
 </span></code></pre></div>
 <p>Its <code>.env</code> still names the old provider: set <code>RAG_EMBEDDING_PROVIDER</code> to <code>ollama</code> or <code>openai</code> there, and reindex.</p>

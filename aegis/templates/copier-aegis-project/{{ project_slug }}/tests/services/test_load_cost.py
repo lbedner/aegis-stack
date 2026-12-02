@@ -99,6 +99,34 @@ async def test_one_process_of_many_measures(
     assert loads.count("app.services.ai") == 1
 
 
+async def test_a_build_already_measured_is_not_measured_again(
+    loads: list[str],
+) -> None:
+    """A pass queued behind another (the worker down a while, an hourly
+    claim each time) finds the build measured and leaves it."""
+    await load_cost.measure()
+    await load_cost.measure()
+    assert loads.count("app.services.ai") == 1
+
+
+async def test_measuring_on_its_own_closes_what_it_opened(
+    loads: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run as the worker runs it (``-m``), it closes the cache's pool while
+    its loop still runs, rather than logging "Event loop is closed"."""
+    from app.core import boot
+
+    closed: list[bool] = []
+
+    async def release() -> None:
+        closed.append(True)
+
+    monkeypatch.setattr(boot, "release", release)
+    await load_cost.measure_and_release()
+    assert closed == [True]
+    assert loads
+
+
 async def test_a_change_to_how_it_measures_measures_again(
     loads: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

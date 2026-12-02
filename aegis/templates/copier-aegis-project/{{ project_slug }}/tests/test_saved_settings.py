@@ -185,3 +185,16 @@ async def test_every_process_has_its_logging_set_up_by_boot(
     monkeypatch.setattr(boot, "setup_logging", lambda: configured.append(True))
     await boot.apply_saved_overrides()
     assert configured == [True]
+
+
+async def test_saved_settings_that_cannot_be_read_leave_the_process_on_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing store or table (migrations not yet run) never stops a
+    process from booting: none applied, the error logged."""
+
+    async def broken() -> list[str]:
+        raise RuntimeError("no table")
+
+    monkeypatch.setattr(saved_settings, "apply_saved", broken)
+    assert await boot.read_saved() == []

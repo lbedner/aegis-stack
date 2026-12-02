@@ -46,7 +46,7 @@ async def read(url: str) -> EmbeddingsServerReading:
         async with httpx.AsyncClient(timeout=WAIT_SECONDS) as client:
             listed = await client.get(f"{url.rstrip('/')}/v1/models")
         listed.raise_for_status()
-        models = sorted(m["id"] for m in listed.json()["data"])
+        models = speech_server.model_ids(listed.json())
         return EmbeddingsServerReading(base_url=url, available=True, models=models)
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
         return EmbeddingsServerReading(base_url=url, available=False, error=repr(e))

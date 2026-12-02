@@ -56,9 +56,10 @@ def _attempt(port: int) -> int:
 
 
 def _answers_on_ipv6(port: int) -> bool:
-    """Compose publishes on 127.0.0.1, but a shell reaches the stack at
-    ``localhost``, which is ``::1`` first where there is one: a port another
-    process answers on there is taken, or that process answers the shell.
+    """Compose publishes on 127.0.0.1, where the app's own host-side URLs
+    go (``HOST_LOOPBACK``), but a browser or other tool asking for
+    ``localhost`` tries ``::1`` first where there is one: a port another
+    process answers on there is taken, or that process answers it.
     Only an answer counts: a machine with no IPv6 loopback (any error) has
     nothing listening on it, and reading that as taken would leave no port."""
     try:

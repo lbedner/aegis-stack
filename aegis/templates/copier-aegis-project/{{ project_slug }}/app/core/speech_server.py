@@ -125,7 +125,7 @@ def reach(settings: Any, setting: str = "SPEECH_BASE_URL") -> str | None:
     """A server's address (``setting``: SPEECH_BASE_URL, HEARING_BASE_URL,
     EMBEDDINGS_BASE_URL)
     as this process reaches it: a shell on the host swaps a Docker name for
-    localhost, on the port ``make serve`` published it on (its
+    ``HOST_LOOPBACK``, on the port ``make serve`` published it on (its
     ``*_HOST_PORT``, else compose's default: ``PUBLISHED``). Only inference and ai[voice] carry the settings;
     elsewhere there is no server."""
     url = getattr(settings, setting, None)
@@ -139,6 +139,11 @@ def reach(settings: Any, setting: str = "SPEECH_BASE_URL") -> str | None:
 def root(url: str) -> str:
     """The server itself, where its own routes are: ``url`` less ``/v1``."""
     return url.rstrip("/").removesuffix("/v1")
+
+
+def model_ids(listed: Any) -> list[str]:
+    """The models an OpenAI-style ``/models`` answer lists, by id."""
+    return sorted(m["id"] for m in listed["data"])
 
 
 async def _get(client: httpx.AsyncClient, url: str, path: str) -> Any:
@@ -275,7 +280,7 @@ async def read(url: str) -> SpeechServerReading:
         return SpeechServerReading(
             base_url=url,
             available=True,
-            models=sorted(m["id"] for m in models["data"]),
+            models=model_ids(models),
             voices=_names(listing),
             closed=[
                 flag for p, flag in REPORTS.items() if found[p] is _CLOSED and flag

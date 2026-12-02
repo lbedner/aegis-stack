@@ -27,11 +27,18 @@ async def system_health_check(ctx: dict[str, Any]) -> dict[str, str]:
 
 async def measure_load_costs() -> None:
     """``load_cost.measure`` in a Python that exits, so this worker keeps
-    nothing it imports (the project's index, the system service)."""
+    nothing it imports (the project's index, the system service). Cut
+    short (the worker's time limit), the child goes too: left measuring, it
+    would run beside the next pass."""
     process = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "app.services.system.load_cost"
     )
-    if await process.wait() != 0:
+    try:
+        code = await process.wait()
+    finally:
+        if process.returncode is None:
+            process.kill()
+    if code != 0:
         raise RuntimeError("Measuring load costs failed (its error is above)")
 
 

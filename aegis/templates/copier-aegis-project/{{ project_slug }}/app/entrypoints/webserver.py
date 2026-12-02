@@ -65,19 +65,15 @@ def app_package_dir() -> Path:
 # applied as JSON, alone on stdout (its log goes to stderr).
 _READ = """
 import asyncio, json, sys
-from app.core.boot import release
+from app.core import boot
 from app.core.config import settings
-from app.core.log import logger, setup_logging
-from app.core.saved_settings import apply_saved
+from app.core.log import setup_logging
 setup_logging(sys.stderr)
 async def read():
     try:
-        return await apply_saved()
-    except Exception:
-        logger.exception("Could not apply saved settings")
-        return []
+        return await boot.read_saved()
     finally:
-        await release()
+        await boot.release()
 print(json.dumps({name: getattr(settings, name) for name in asyncio.run(read())}))
 """
 

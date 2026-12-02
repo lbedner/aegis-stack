@@ -8,6 +8,7 @@ priced usage goes to the ledger.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -84,6 +85,47 @@ async def _conversation(
 ) -> Any:
     return await ai_service.conversation_manager.create_conversation(
         provider=provider, model=model, user_id=USER, surface="app"
+    )
+
+
+async def _the_row(session: AsyncSession) -> LLMUsage:
+    """The ledger's one row; failing, every row it has, so a row written
+    from outside the test says where it came from."""
+    rows = (await session.exec(select(LLMUsage))).all()
+    assert len(rows) == 1, [
+        (r.id, r.action, r.model_id, r.conversation_id, r.user_id, r.timestamp)
+        for r in rows
+    ]
+    return rows[0]
+
+
+async def _hang_up(session: Any) -> None:
+    """The person hangs up once the call is under way."""
+    await asyncio.sleep(0)
+    await session.close()
+
+
+async def _call(
+    ledger: AsyncSession,
+    realtime: Any,
+    conversation_id: str,
+    model: str,
+    **hooks: Any,
+) -> Any:
+    """A call driven to its end on the test's ledger; the person hangs up
+    (``_hang_up``) unless ``alongside`` is given."""
+    from app.services.ai.domains.voice.realtime_calls import drive
+
+    hooks.setdefault("alongside", _hang_up)
+    return await drive(
+        ai_service,
+        realtime,
+        ledger=ledger,
+        conversation_id=conversation_id,
+        model=model,
+        agent_slug="voice",
+        user_id=USER,
+        **hooks,
     )
 
 
@@ -685,9 +727,6 @@ class TestACutCall:
     async def test_a_turn_cut_off_is_kept_and_marked(
         self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import asyncio
-
-        from app.services.ai.domains.voice.realtime_calls import drive
         from tests._realtime import FakeRealtime
 
         await _priced(async_db_session, monkeypatch)
@@ -696,16 +735,13 @@ class TestACutCall:
 
         async def hang_up(session: object) -> None:
             await asyncio.sleep(0.05)
-            await session.close()  # type: ignore[attr-defined]
+            await _hang_up(session)
 
-        await drive(
-            ai_service,
+        await _call(
+            async_db_session,
             realtime,
-            ledger=async_db_session,
-            conversation_id=conversation.id,
-            model="google:gemini-3.8-live",
-            agent_slug="voice",
-            user_id=USER,
+            conversation.id,
+            "google:gemini-3.8-live",
             alongside=hang_up,
         )
 
@@ -738,18 +774,11 @@ class TestACutCall:
             code="response_incomplete",
         )
 
-        async def hang_up(session: object) -> None:
-            await session.close()  # type: ignore[attr-defined]
-
-        await realtime_calls.drive(
-            ai_service,
+        await _call(
+            async_db_session,
             FakeRealtime([lost]),
-            ledger=async_db_session,
-            conversation_id=conversation.id,
-            model="openai:gpt-live-1.1",
-            agent_slug="voice",
-            user_id=USER,
-            alongside=hang_up,
+            conversation.id,
+            "openai:gpt-live-1.1",
         )
 
         [(_, fields)] = told
@@ -762,24 +791,16 @@ class TestACutCall:
     ) -> None:
         """A local model's id has a colon of its own ("qwen3.8:27b"): only
         the first one ends the provider's prefix."""
-        from app.services.ai.domains.voice.realtime_calls import drive
         from tests._realtime import FakeRealtime
 
         await _priced(async_db_session, monkeypatch)
         conversation = await _conversation()
 
-        async def hang_up(session: object) -> None:
-            await session.close()  # type: ignore[attr-defined]
-
-        await drive(
-            ai_service,
+        await _call(
+            async_db_session,
             FakeRealtime(_turn()[:2]),
-            ledger=async_db_session,
-            conversation_id=conversation.id,
-            model="llamacpp:qwen3.8:27b",
-            agent_slug="voice",
-            user_id=USER,
-            alongside=hang_up,
+            conversation.id,
+            "llamacpp:qwen3.8:27b",
         )
 
         reply = (await ai_service.get_conversation(conversation.id)).messages[-1]
@@ -861,7 +882,7 @@ class TestTheLedger:
             rates=await calls.realtime_price("gpt-realtime-2.1"),
         )
 
-        (row,) = (await async_db_session.exec(select(LLMUsage))).all()
+        row = await _the_row(async_db_session)
         assert (row.action, row.model_id, row.conversation_id) == (
             "realtime",
             "gpt-realtime-2.1",
@@ -894,7 +915,7 @@ class TestTheLedger:
         await calls.bill_realtime(db, row_id, usage, seconds=90, rates=rates)
         await calls.bill_realtime(db, row_id, usage, seconds=120, rates=rates)
 
-        (row,) = (await async_db_session.exec(select(LLMUsage))).all()
+        row = await _the_row(async_db_session)
         assert row.total_cost == pytest.approx(0.10)  # two minutes at $0.05
         assert row.audio_seconds == pytest.approx(120)
 
@@ -920,7 +941,7 @@ class TestTheLedger:
         )
 
         assert cost == pytest.approx(0.05 + 0.15 + 0.06)  # a minute, then tokens
-        (row,) = (await async_db_session.exec(select(LLMUsage))).all()
+        row = await _the_row(async_db_session)
         assert row.total_cost == pytest.approx(cost)
 
     @pytest.mark.asyncio
@@ -931,7 +952,6 @@ class TestTheLedger:
         records it): the call never names its backend itself."""
         from pydantic_ai.messages import ModelResponse
 
-        from app.services.ai.domains.voice.realtime_calls import drive
         from tests._realtime import FakeRealtime
 
         await _priced(async_db_session, monkeypatch)
@@ -940,24 +960,47 @@ class TestTheLedger:
         handed = {"delegated_model": "gpt-4o-mini"}
         realtime.live.messages = [ModelResponse(parts=[], provider_details=handed)]
 
-        async def hang_up(session: object) -> None:
-            await session.close()  # type: ignore[attr-defined]
-
-        await drive(
-            ai_service,
+        await _call(
+            async_db_session,
             realtime,
-            ledger=async_db_session,
-            conversation_id=conversation.id,
-            model="openai:gpt-live-1",
-            agent_slug="voice",
-            user_id=USER,
-            alongside=hang_up,
+            conversation.id,
+            "openai:gpt-live-1",
         )
 
-        (row,) = (await async_db_session.exec(select(LLMUsage))).all()
+        row = await _the_row(async_db_session)
         voice = (row.audio_seconds or 0) * 0.05 / 60
         tokens = 100 * 0.15e-6 + 40 * 0.60e-6  # the fake session's usage
         assert row.total_cost - voice == pytest.approx(tokens)
+
+    @pytest.mark.asyncio
+    async def test_a_call_with_no_usage_has_its_row_written_before_it_returns(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The row is opened beside the call; a call that ends with no usage
+        to bill still waits for it, so no write outlives the call (one that
+        did committed on a later test's database)."""
+        from tests._realtime import FakeRealtime
+
+        await _priced(async_db_session, monkeypatch)
+        conversation = await _conversation()
+        realtime = FakeRealtime(_turn())
+        realtime.live.usage = None
+        opened = calls.open_realtime
+
+        async def slow_open(*args: Any, **kwargs: Any) -> int | None:
+            await asyncio.sleep(0.05)
+            return await opened(*args, **kwargs)
+
+        monkeypatch.setattr(calls, "open_realtime", slow_open)
+
+        await _call(
+            async_db_session,
+            realtime,
+            conversation.id,
+            "openai:gpt-live-1",
+        )
+
+        await _the_row(async_db_session)
 
 
 class TestTheSettings:
@@ -1082,9 +1125,6 @@ class TestDrivingACall:
     async def test_it_saves_each_turn_tells_the_page_and_prices_the_call(
         self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import asyncio
-
-        from app.services.ai.domains.voice.realtime_calls import drive
         from tests._realtime import FakeRealtime
 
         await _priced(async_db_session, monkeypatch)
@@ -1097,7 +1137,7 @@ class TestDrivingACall:
         async def alongside(session: object) -> None:
             beside.append(session)
             await asyncio.sleep(0)
-            await session.close()  # type: ignore[attr-defined]
+            await _hang_up(session)
 
         async def on_event(event: object) -> None:
             seen.append(event)
@@ -1105,14 +1145,11 @@ class TestDrivingACall:
         async def on_saved(cost: float) -> None:
             saved.append(cost)
 
-        await drive(
-            ai_service,
+        await _call(
+            async_db_session,
             realtime,
-            ledger=async_db_session,
-            conversation_id=conversation.id,
-            model="google:gemini-3.8-live",
-            agent_slug="voice",
-            user_id=USER,
+            conversation.id,
+            "google:gemini-3.8-live",
             alongside=alongside,
             on_event=on_event,
             on_saved=on_saved,
@@ -1135,7 +1172,7 @@ class TestDrivingACall:
             40,
         )
         assert reply.metadata["cost"] == pytest.approx(saved[0])
-        (row,) = (await async_db_session.exec(select(LLMUsage))).all()
+        row = await _the_row(async_db_session)
         assert (row.action, row.model_id) == ("realtime", "gemini-3.8-live")
         assert row.total_cost > 0  # priced at the catalog's Gemini rates
 
@@ -1145,7 +1182,6 @@ class TestDrivingACall:
     ) -> None:
         """Its first word's wait, on the reply, for the voice dialog's
         "to first word"."""
-        from app.services.ai.domains.voice.realtime_calls import drive
         from tests._realtime import FakeRealtime
 
         await _priced(async_db_session, monkeypatch)
@@ -1157,18 +1193,11 @@ class TestDrivingACall:
             *_turn(),
         ]
 
-        async def hang_up(session: object) -> None:
-            await session.close()  # type: ignore[attr-defined]
-
-        await drive(
-            ai_service,
+        await _call(
+            async_db_session,
             FakeRealtime(events),
-            ledger=async_db_session,
-            conversation_id=conversation.id,
-            model="google:gemini-3.8-live",
-            agent_slug="voice",
-            user_id=USER,
-            alongside=hang_up,
+            conversation.id,
+            "google:gemini-3.8-live",
         )
 
         reply = (await ai_service.get_conversation(conversation.id)).messages[-1]
@@ -1181,7 +1210,6 @@ class TestDrivingACall:
     ) -> None:
         """A turn run beside the call (a picture looked at) names the call's
         ledger row, written as the audio starts rather than ahead of it."""
-        from app.services.ai.domains.voice.realtime_calls import drive
         from tests._realtime import FakeRealtime
 
         await _priced(async_db_session, monkeypatch)
@@ -1190,20 +1218,17 @@ class TestDrivingACall:
 
         async def alongside(session: object) -> None:
             named.append(await calls.handed_off_call())
-            await session.close()  # type: ignore[attr-defined]
+            await _hang_up(session)
 
-        await drive(
-            ai_service,
+        await _call(
+            async_db_session,
             FakeRealtime(_turn()),
-            ledger=async_db_session,
-            conversation_id=conversation.id,
-            model="google:gemini-3.8-live",
-            agent_slug="voice",
-            user_id=USER,
+            conversation.id,
+            "google:gemini-3.8-live",
             alongside=alongside,
         )
 
-        (row,) = (await async_db_session.exec(select(LLMUsage))).all()
+        row = await _the_row(async_db_session)
         assert named == [row.id]
         assert await calls.handed_off_call() is None  # the call's only
 
@@ -1213,9 +1238,6 @@ class TestDrivingACall:
     ) -> None:
         """The call's row is in the ledger while it runs, at what it has
         cost so far: by the second on an engine priced by time."""
-        import asyncio
-
-        from app.services.ai.domains.voice.realtime_calls import drive
         from tests._realtime import FakeRealtime
 
         await _priced(async_db_session, monkeypatch)
@@ -1228,27 +1250,19 @@ class TestDrivingACall:
         during: list[tuple[float, float]] = []
 
         async def on_saved(cost: float) -> None:
-            (row,) = (await async_db_session.exec(select(LLMUsage))).all()
+            row = await _the_row(async_db_session)
             during.append((cost, row.total_cost))
 
-        async def alongside(session: object) -> None:
-            await asyncio.sleep(0)
-            await session.close()  # type: ignore[attr-defined]
-
-        await drive(
-            ai_service,
+        await _call(
+            async_db_session,
             FakeRealtime(_turn()),
-            ledger=async_db_session,
-            conversation_id=conversation.id,
-            model="openai:gpt-live-1",
-            agent_slug="voice",
-            user_id=USER,
-            alongside=alongside,
+            conversation.id,
+            "openai:gpt-live-1",
             on_saved=on_saved,
         )
 
         assert during == [(pytest.approx(0.05), pytest.approx(0.05))]
-        (row,) = (await async_db_session.exec(select(LLMUsage))).all()
+        row = await _the_row(async_db_session)
         assert row.total_cost == pytest.approx(0.075)  # 90 seconds
         assert row.conversation_id == conversation.id
 
@@ -1258,10 +1272,7 @@ class TestDrivingACall:
     ) -> None:
         """A chart is up while she talks about it, not once the turn is
         saved: each card drawn is told the moment its step finishes."""
-        import asyncio
-
         from app.services.ai.domains.chat import cards
-        from app.services.ai.domains.voice.realtime_calls import drive
         from tests._realtime import FakeRealtime
 
         await _priced(async_db_session, monkeypatch)
@@ -1280,19 +1291,11 @@ class TestDrivingACall:
         async def on_saved(cost: float) -> None:
             order.append("saved")
 
-        async def alongside(session: object) -> None:
-            await asyncio.sleep(0)
-            await session.close()  # type: ignore[attr-defined]
-
-        await drive(
-            ai_service,
+        await _call(
+            async_db_session,
             FakeRealtime(_turn()),
-            ledger=async_db_session,
-            conversation_id=conversation.id,
-            model="google:gemini-3.8-live",
-            agent_slug="voice",
-            user_id=USER,
-            alongside=alongside,
+            conversation.id,
+            "google:gemini-3.8-live",
             on_event=on_event,
             on_drawn=on_drawn,
             on_saved=on_saved,
@@ -1309,10 +1312,7 @@ class TestDrivingACall:
     ) -> None:
         """A turn that ended with nothing said lost track of the cards:
         the next one drawn showed under the turn after it."""
-        import asyncio
-
         from app.services.ai.domains.chat import cards
-        from app.services.ai.domains.voice.realtime_calls import drive
         from tests._realtime import FakeRealtime
 
         await _priced(async_db_session, monkeypatch)
@@ -1328,19 +1328,11 @@ class TestDrivingACall:
         async def on_drawn(ids: list[str]) -> None:
             shown.append(ids)
 
-        async def alongside(session: object) -> None:
-            await asyncio.sleep(0)
-            await session.close()  # type: ignore[attr-defined]
-
-        await drive(
-            ai_service,
+        await _call(
+            async_db_session,
             FakeRealtime([RealtimeTurnCompleteEvent(), *_turn()]),
-            ledger=async_db_session,
-            conversation_id=conversation.id,
-            model="google:gemini-3.8-live",
-            agent_slug="voice",
-            user_id=USER,
-            alongside=alongside,
+            conversation.id,
+            "google:gemini-3.8-live",
             on_event=on_event,
             on_drawn=on_drawn,
         )
@@ -1361,9 +1353,6 @@ class TestDrivingACall:
         """The person hanging up and the provider ending the session look
         the same on the page (the call drops): ``drive`` says which, so a
         dropped call is in the log, not a mystery."""
-        import asyncio
-
-        from app.services.ai.domains.voice.realtime_calls import drive
         from tests._realtime import FakeRealtime
 
         await _priced(async_db_session, monkeypatch)
@@ -1373,16 +1362,13 @@ class TestDrivingACall:
             if ends:  # the person stays on; the provider ends it
                 await asyncio.Event().wait()
             await asyncio.sleep(0)
-            await session.close()  # type: ignore[attr-defined]
+            await _hang_up(session)
 
-        ended = await drive(
-            ai_service,
+        ended = await _call(
+            async_db_session,
             FakeRealtime(_turn(), ends=ends),
-            ledger=async_db_session,
-            conversation_id=conversation.id,
-            model="google:gemini-3.8-live",
-            agent_slug="voice",
-            user_id=USER,
+            conversation.id,
+            "google:gemini-3.8-live",
             alongside=alongside,
         )
 

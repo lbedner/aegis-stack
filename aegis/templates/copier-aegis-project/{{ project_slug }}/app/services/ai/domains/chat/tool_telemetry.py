@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from app.core.concurrency import background
 from app.core.log import logger
 from app.core.tools import result_text
 
@@ -213,9 +214,11 @@ def instrument(name: str, func: Callable[..., Any]) -> Callable[..., Any]:
             }
             try:
                 # A sync tool called from the event loop cannot await; hand
-                # the insert to the loop. Outside a loop entirely (a CLI, a
+                # the insert to the loop, held until it ends and finished
+                # before the process does. Outside a loop entirely (a CLI, a
                 # test), drop it rather than spin one up for telemetry.
-                asyncio.get_running_loop().create_task(_write(**payload))  # type: ignore[arg-type]
+                asyncio.get_running_loop()
+                background(_write(**payload), finish=True)  # type: ignore[arg-type]
             except RuntimeError:
                 logger.debug("tool-call ledger skipped, no event loop", tool=name)
 

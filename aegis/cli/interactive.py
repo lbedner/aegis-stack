@@ -29,13 +29,12 @@ from ..constants import (
     StorageBackends,
     WorkerBackends,
 )
-from ..core.component_utils import find_components_with_engine
 from ..core.components import (
     COMPONENTS,
     CORE_COMPONENTS,
     ComponentSpec,
     ComponentType,
-    component_option_answers,
+    inference_answers,
 )
 from ..core.plugins.spec import PartCategory, PluginSpec
 from ..core.services import (
@@ -760,19 +759,6 @@ def ask_rag_embedding(embedder: str) -> bool:
     )
 
 
-def _selected_embedder(state: ProjectSelection, providers: list[str]) -> str | None:
-    """``rag_embedder`` of the selection so far."""
-    answers: dict[str, object] = {}
-    for found in find_components_with_engine(
-        state.components, ComponentNames.INFERENCE
-    ):
-        answers = {
-            AnswerKeys.INFERENCE: True,
-            **component_option_answers(found, providers),
-        }
-    return rag_embedder(providers, answers)
-
-
 def _configure_ai_init(
     state: ProjectSelection, ui: SelectionUI, service_name: str
 ) -> None:
@@ -814,7 +800,9 @@ def _configure_ai_init(
     options = [backend, framework] + providers
     if rag_enabled:
         options.append("rag")
-        embedder = _selected_embedder(state, providers)
+        embedder = rag_embedder(
+            providers, inference_answers(state.components, providers)
+        )
         if embedder and not ui.choose_rag_embedding(embedder):
             options.append("embed_in_process")
     if voice_enabled:

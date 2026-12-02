@@ -6,7 +6,7 @@ MESSAGES: dict[str, str] = {
         "プロジェクト名が不正です。英字・数字・ハイフン・アンダースコアのみ使用可能です。"
     ),
     "validation.reserved_name": "「{name}」は予約名のため使用できません。",
-    "validation.rag_needs_embedder": "This project's RAG embeds through Ollama. Add the embeddings server with the change: aegis add inference[{engine},embeddings].",
+    "validation.rag_no_embedder": "RAG is set to embed through a server (embed_server), and this stack would have nothing to embed with: no embeddings server, no Ollama and no OpenAI provider. Add inference[embeddings], or keep the model in the app (embed_in_process).",
     "validation.local_provider_engine": "AIプロバイダー {providers} には同名の inference コンポーネントのエンジンが必要です。ここでのエンジンは「{engine}」です。",
     "validation.name_too_long": "プロジェクト名が長すぎます。最大50文字です。",
     "validation.invalid_python": (

@@ -65,6 +65,7 @@ from .file_manifest import apply_cleanup_path
 from .plugins.composer import PLUGINS_ANSWER_KEY
 from .plugins.template_resolver import plugin_tree_files
 from .render_diff import FilePolicy, RenderDiffEngine, build_template_env
+from .services import stranded
 from .template_cleanup import ruff_fix_files, run_ruff_on_text
 from .verbosity import verbose_print
 
@@ -450,6 +451,8 @@ class ManualUpdater:
             # Update answers with new component
             updated_answers = {**self.answers, **update_data}
             if rule := evals_rule(updated_answers):
+                raise ValueError(rule)
+            if rule := stranded(self.answers, updated_answers):
                 raise ValueError(rule)
 
             # Pass the post-add answers so option-gated extras (auth org

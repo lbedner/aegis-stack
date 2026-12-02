@@ -397,6 +397,8 @@ A new RAG gets it by default, following what the stack chats with:
 | Anything else (another hosted provider, or llama.cpp) | the inference component's [embeddings server](../../components/inference.md#an-embeddings-server), which RAG brings with it: `inference[no_chat,embeddings]` beside a hosted provider, a local model with no Ollama and no key | yes | no |
 | An inference component chosen without a server that embeds, and no OpenAI | a model in the app | no | yes |
 
+`embed_server` is refused where the stack would have nothing to embed with (an inference component with no server that embeds, and no OpenAI), and so is `aegis remove inference` while RAG embeds through it.
+
 `aegis init` asks where RAG embeds, with that default selected. `ai[rag, embed_in_process]` keeps the model in the app whatever the stack has, and brings no container. The same holds for RAG added later (`aegis add-service "ai[rag]"`): it goes by the providers the project has, and a project whose inference component has no server that embeds keeps the model in the app until `aegis add inference[embeddings]`.
 
 Where RAG embeds can change afterwards: between servers and OpenAI it is `.env` alone (`RAG_EMBEDDING_PROVIDER`, `RAG_EMBEDDING_MODEL`, `RAG_EMBEDDING_URL`, above), then a reindex. A stack that embeds in the app, made before or by choice, keeps doing so until it adds the option:

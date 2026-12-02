@@ -673,3 +673,46 @@ def test_an_engine_change_keeps_the_ai_service_something_to_run_on() -> None:
     assert engine_change(rag, took, installed=True) == {"ai_providers": "anthropic"}
     keyed = rag | {"ai_providers": "openai"}
     assert engine_change(keyed, {"inference_engine": "no_chat"}, installed=True)
+
+
+def test_rag_set_to_a_server_the_stack_lacks_is_refused() -> None:
+    """``embed_server`` beside an inference component with nothing that
+    embeds, and no OpenAI: named so at init, and when the component RAG
+    embeds through is removed."""
+    from aegis.commands.remove import refuse_stranded_rag
+    from aegis.core.selection import SelectionError, stack_components
+    from aegis.core.services import embedder_rule
+
+    rag = {"include_ai": True, "ai_rag": True, "ai_rag_embed_server": True}
+    hosted = rag | {"ai_providers": "anthropic"}
+    served = {"include_inference": True, "inference_embeddings": "embeddings"}
+    assert embedder_rule(hosted) is not None
+    assert embedder_rule(hosted | {"include_inference": True}) is None  # Ollama
+    assert embedder_rule(hosted | served) is None
+    assert embedder_rule(rag | {"ai_providers": "anthropic,openai"}) is None
+    assert embedder_rule(hosted | {"ai_rag_embed_server": False}) is None
+    assert embedder_rule(hosted | {"include_ai": False}) is None
+
+    with pytest.raises(SelectionError, match="embed"):
+        stack_components(["inference[no_chat]"], ["ai[anthropic,rag,embed_server]"])
+    with pytest.raises(SelectionError, match="embed"):
+        stack_components(["inference[llamacpp]"], ["ai[llamacpp,rag,embed_server]"])
+    fine = stack_components(
+        ["inference[no_chat,embeddings]"], ["ai[anthropic,rag,embed_server]"]
+    )
+    assert "inference[no_chat,embeddings]" in fine
+    with pytest.raises(SelectionError, match="embed"):  # the engine not named
+        stack_components(["inference[docker]"], ["ai[llamacpp,rag,embed_server]"])
+    # What the service brings counts: no inference named, Ollama comes.
+    assert stack_components(["database"], ["ai[ollama,sqlite,rag,embed_server]"])
+    assert stack_components(["database"], ["ai[sqlite,rag,embed_server]"])
+    assert stack_components(["inference[llamacpp]"], ["ai[llamacpp,rag]"])
+
+    import typer
+
+    with pytest.raises(typer.Exit):
+        refuse_stranded_rag(["inference"], hosted | served, force=False)
+    refuse_stranded_rag(["inference"], hosted | served, force=True)
+    refuse_stranded_rag(["redis"], hosted | served, force=False)
+    keyed = rag | served | {"ai_providers": "openai"}
+    refuse_stranded_rag(["inference"], keyed, force=False)

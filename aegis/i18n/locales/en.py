@@ -7,7 +7,7 @@ MESSAGES: dict[str, str] = {
         "and underscores are allowed."
     ),
     "validation.reserved_name": "'{name}' is a reserved name.",
-    "validation.rag_needs_embedder": "This project's RAG embeds through Ollama. Add the embeddings server with the change: aegis add inference[{engine},embeddings].",
+    "validation.rag_no_embedder": "RAG is set to embed through a server (embed_server), and this stack would have nothing to embed with: no embeddings server, no Ollama and no OpenAI provider. Add inference[embeddings], or keep the model in the app (embed_in_process).",
     "validation.local_provider_engine": "The {providers} AI provider needs the inference component's engine of the same name; the engine here is '{engine}'.",
     "validation.name_too_long": (
         "Project name too long. Maximum 50 characters allowed."

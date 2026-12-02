@@ -32,9 +32,16 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ...constants import AnswerKeys
+from ..ai_service_parser import embed_default
 from ..component_utils import extract_base_component_name
 from ..components import COMPONENTS, CORE_COMPONENTS
-from ..option_spec import compute_auto_requires, variant_answers, variant_delta
+from ..option_spec import (
+    compute_auto_requires,
+    parse_options,
+    variant_answers,
+    variant_delta,
+)
 from ..service_resolver import _normalise_bracket_variants
 from ..services import SERVICES
 from .compat import _installed_plugins, _is_present, _plugin_name_only
@@ -163,7 +170,7 @@ def resolve_dependencies(
     # already-fully-resolved nodes, which is the correct DFS pattern).
     stack: list[str] = []
 
-    def visit(spec: PluginSpec) -> None:
+    def visit(spec: PluginSpec, parsed: dict[str, Any] | None = None) -> None:
         if spec.name in stack:
             cycle_start = stack.index(spec.name)
             raise CircularDependencyError(stack[cycle_start:] + [spec.name])
@@ -177,13 +184,25 @@ def resolve_dependencies(
         # ``unresolved_plugins`` and the resolver continues with the
         # rest (the CLI summarises everything at once).
         required_components = set(spec.required_components)
-        if spec.name == target.name and parsed_options:
+        if parsed:
             # What the chosen option values require, merged with what the
             # spec declares outright. ``_normalise_bracket_variants``
             # drops plain ``database`` when ``database[postgres]`` is
             # present, rather than installing the base and then upgrading.
+            brought = set(compute_auto_requires(spec, parsed))
+            if spec.name != target.name:
+                # A required service keeps the components the project
+                # has, as ``add-service`` does; only the target's own
+                # brackets ask to change one.
+                brought = {
+                    c
+                    for c in brought
+                    if not _is_present(
+                        extract_base_component_name(c), answers, plugins_present
+                    )
+                }
             required_components = _normalise_bracket_variants(
-                required_components | set(compute_auto_requires(spec, parsed_options))
+                required_components | brought
             )
         for dep_constraint in sorted(required_components):
             _resolve_one(
@@ -211,7 +230,7 @@ def resolve_dependencies(
     # the caller already knows it's installing the target. We seed the
     # walk through ``visit(target)`` so the target's deps are explored
     # but the target is never re-added.
-    visit(target)
+    visit(target, parsed_options)
     return result
 
 
@@ -269,8 +288,13 @@ def _resolve_one(
             )
         # Recurse first so deepest-first ordering is preserved. A fresh
         # install applies what the brackets name; nothing to compare.
-        recurse(spec)
+        # A service's brackets bring what their values need, as
+        # ``add-service`` would; a component's are its options alone.
+        of_service = variant and spec.kind == PluginKind.SERVICE
+        recurse(spec, parse_options(requested, spec) if of_service else None)
         delta = variant_answers(requested, spec) if variant else {}
+        if variant and dep_name == AnswerKeys.SERVICE_AI:
+            delta.update(embed_default(requested, delta, answers))
 
     if spec is None or any(d.name == dep_name for d in result.to_install):
         return

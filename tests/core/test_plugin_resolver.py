@@ -99,6 +99,28 @@ class TestBracketVariants:
             "database": _spec("database", kind=PluginKind.COMPONENT),
         }
 
+    def test_a_required_service_brings_what_its_option_values_need(self) -> None:
+        """As ``add-service`` would: ``ai[rag]`` beside a provider with no
+        embedding model brings the embeddings server, and RAG embeds
+        through it."""
+        target = _spec("notes", required_services=["ai[anthropic,rag]"])
+        result = resolve_dependencies(target, answers={})
+        by_name = {d.name: d for d in result.to_install}
+        assert by_name["inference"].variant == "inference[no_chat,embeddings]"
+        assert by_name["ai"].answers_delta["ai_rag_embed_server"] is True
+        names = [d.name for d in result.to_install]
+        assert names.index("inference") < names.index("ai")
+
+    def test_a_required_service_keeps_the_inference_the_project_has(self) -> None:
+        """Its brackets would bring another engine; the project's stays,
+        and RAG embeds where that leaves it (here, in the app)."""
+        target = _spec("notes", required_services=["ai[anthropic,rag]"])
+        has = {"include_inference": True, "inference_engine": "llamacpp"}
+        result = resolve_dependencies(target, answers=has)
+        by_name = {d.name: d for d in result.to_install}
+        assert "inference" not in by_name
+        assert by_name["ai"].answers_delta["ai_rag_embed_server"] is False
+
     def test_missing_service_is_queued_with_its_variant(self) -> None:
         target = _spec("stripe", required_services=["auth[org]"])
         registry = self._registry(target)

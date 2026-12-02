@@ -30,7 +30,7 @@ from .option_spec import (
     multi_values,
     parse_options,
 )
-from .services import SERVICES, answers_embed, rag_embeds_out
+from .services import SERVICES, ai_inference, rag_embedder
 
 # Re-exported for help-string callers (e.g. aegis/commands/init.py).
 # These mirror the AI service spec's option choices and exist purely
@@ -106,9 +106,25 @@ def embed_default(
         return {AnswerKeys.AI_RAG_EMBED_SERVER: False}
     now = {**answers, **changes}
     providers = multi_values(now.get(AnswerKeys.AI_PROVIDERS))
-    # The component an Ollama provider brings is not in the answers yet.
-    served = AIProviders.OLLAMA in providers or answers_embed(now)
-    return {AnswerKeys.AI_RAG_EMBED_SERVER: rag_embeds_out(providers, served)}
+    return {AnswerKeys.AI_RAG_EMBED_SERVER: rag_embedder(providers, now) is not None}
+
+
+def upgrade_inference(
+    service: str, delta: Mapping[str, Any], answers: Mapping[str, Any]
+) -> list[str]:
+    """The inference component ``add-service`` brings to a project that
+    has the AI service (``delta``: what the request changes):
+    ``ai_inference`` of the providers it will have, and of a RAG this
+    turns on or moves out of the app (``embed_server``), where the
+    brackets alone name neither."""
+    now = {**answers, **delta}
+    moved = (AnswerKeys.AI_RAG, AnswerKeys.AI_RAG_EMBED_SERVER)
+    rag = (
+        now.get(AnswerKeys.AI_RAG) is True
+        and any(delta.get(key) is True for key in moved)
+        and not parse_ai_service_config(service).embed_in_process
+    )
+    return ai_inference(multi_values(now.get(AnswerKeys.AI_PROVIDERS)), rag)
 
 
 def evals_rule(answers: Mapping[str, Any]) -> str | None:

@@ -29,12 +29,20 @@ from ..constants import (
     StorageBackends,
     WorkerBackends,
 )
-from ..core.components import COMPONENTS, CORE_COMPONENTS, ComponentSpec, ComponentType
+from ..core.component_utils import find_components_with_engine
+from ..core.components import (
+    COMPONENTS,
+    CORE_COMPONENTS,
+    ComponentSpec,
+    ComponentType,
+    component_option_answers,
+)
 from ..core.plugins.spec import PartCategory, PluginSpec
 from ..core.services import (
     SERVICE_GROUPS,
     SERVICES,
     group_header_key,
+    rag_embedder,
     services_in,
 )
 from ..i18n import t
@@ -332,6 +340,8 @@ class SelectionUI(Protocol):
     def choose_inference_hearing(self) -> str: ...
     def choose_inference_embeddings(self) -> str: ...
 
+    def choose_rag_embedding(self, embedder: str) -> bool: ...
+
     def configure_auth(self, service_name: str) -> str: ...
 
     def configure_ai(
@@ -409,6 +419,9 @@ class TyperSelectionUI:
             f"  {t('interactive.inference_embeddings')}", default=False
         )
         return InferenceEmbeddings.EMBEDDINGS if wanted else InferenceEmbeddings.NONE
+
+    def choose_rag_embedding(self, embedder: str) -> bool:
+        return ask_rag_embedding(embedder)
 
     def configure_auth(self, service_name: str) -> str:
         return interactive_auth_service_config(service_name)
@@ -732,6 +745,34 @@ def _project_database_engine(state: ProjectSelection) -> str | None:
     return None
 
 
+def rag_embedder_name(embedder: str) -> str:
+    """What RAG embeds with (``rag_embedder``), as a prompt names it."""
+    names = {info[0]: info[1] for info in AIProviders.PROVIDER_INFO}
+    return names.get(embedder) or t("interactive.ai_rag_embed_server")
+
+
+def ask_rag_embedding(embedder: str) -> bool:
+    """Whether RAG embeds with ``embedder`` (the default) and not with a
+    model in the app."""
+    return typer.confirm(
+        f"  {t('interactive.ai_rag_embed', embedder=rag_embedder_name(embedder))}",
+        default=True,
+    )
+
+
+def _selected_embedder(state: ProjectSelection, providers: list[str]) -> str | None:
+    """``rag_embedder`` of the selection so far."""
+    answers: dict[str, object] = {}
+    for found in find_components_with_engine(
+        state.components, ComponentNames.INFERENCE
+    ):
+        answers = {
+            AnswerKeys.INFERENCE: True,
+            **component_option_answers(found, providers),
+        }
+    return rag_embedder(providers, answers)
+
+
 def _configure_ai_init(
     state: ProjectSelection, ui: SelectionUI, service_name: str
 ) -> None:
@@ -773,6 +814,9 @@ def _configure_ai_init(
     options = [backend, framework] + providers
     if rag_enabled:
         options.append("rag")
+        embedder = _selected_embedder(state, providers)
+        if embedder and not ui.choose_rag_embedding(embedder):
+            options.append("embed_in_process")
     if voice_enabled:
         options.append("voice")
     state.services.append(f"{service_name}[{','.join(options)}]")

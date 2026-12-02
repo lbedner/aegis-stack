@@ -231,7 +231,7 @@ class TestPythonVersionGeneration:
             project_name="test-python-314-rag",
             output_dir=temp_output_dir,
             python_version="3.14",
-            services=["ai[rag]"],
+            services=["ai[rag,embed_in_process]"],  # the model, and torch, in the app
         )
 
         assert result.success, f"CLI command failed: {result.stderr}"

@@ -20,6 +20,10 @@ RAG enables semantic search over your codebase or documents. Index files into Ch
 aegis init my-app --services "ai[sqlite,rag]"
 cd my-app && uv sync && source .venv/bin/activate
 
+# The stack up: RAG embeds in its embeddings server, a container
+# (ai[sqlite,rag,embed_in_process] keeps the model in the app instead)
+make serve
+
 # 2. Index your documents and code (into "default", what Illiana knows)
 my-app rag index ./docs
 my-app rag index ./app --extensions .py
@@ -384,16 +388,16 @@ RAG_EMBEDDING_MODEL=nomic-embed-text
 
 `ai[rag, embed_server]` makes a stack whose RAG embeds through a server: `torch`, `sentence-transformers`, the CPU-only torch index and the raised memory limit are left out, and the default provider is `ollama` where the stack has Ollama, `openai` otherwise.
 
-A new RAG gets it without asking wherever the stack has something to embed with:
+A new RAG gets it by default, following what the stack chats with:
 
-| The stack has | RAG embeds with | torch in the app |
-|---|---|---|
-| The inference component's [embeddings server](../../components/inference.md#an-embeddings-server) (`inference[embeddings]`; with a hosted chat provider, `inference[no_chat,embeddings]`) | that server: a local model with no Ollama and no key | no |
-| Ollama (a chat provider, or the inference engine) | Ollama | no |
-| OpenAI as a chat provider | OpenAI, with the key chat already has | no |
-| None of these | a model in the app | yes |
+| The stack has | RAG embeds with | Extra container | torch in the app |
+|---|---|---|---|
+| OpenAI as a chat provider | OpenAI, with the key chat already has | no | no |
+| Ollama (a chat provider, or the inference engine) | Ollama | no | no |
+| Anything else (another hosted provider, or llama.cpp) | the inference component's [embeddings server](../../components/inference.md#an-embeddings-server), which RAG brings with it: `inference[no_chat,embeddings]` beside a hosted provider, a local model with no Ollama and no key | yes | no |
+| An inference component chosen without a server that embeds, and no OpenAI | a model in the app | no | yes |
 
-`ai[rag, embed_in_process]` keeps the model in the app whatever the stack has. The same holds for RAG added later (`aegis add-service "ai[rag]"`).
+`aegis init` asks where RAG embeds, with that default selected. `ai[rag, embed_in_process]` keeps the model in the app whatever the stack has, and brings no container. The same holds for RAG added later (`aegis add-service "ai[rag]"`): it goes by the providers the project has, and a project whose inference component has no server that embeds keeps the model in the app until `aegis add inference[embeddings]`.
 
 Where RAG embeds can change afterwards: between servers and OpenAI it is `.env` alone (`RAG_EMBEDDING_PROVIDER`, `RAG_EMBEDDING_MODEL`, `RAG_EMBEDDING_URL`, above), then a reindex. A stack that embeds in the app, made before or by choice, keeps doing so until it adds the option:
 
@@ -419,7 +423,7 @@ Environment variables for RAG:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `RAG_EMBEDDING_PROVIDER` | `sentence-transformers` (`ollama` or `openai` in a stack without torch) | `sentence-transformers`, `ollama` or `openai` |
+| `RAG_EMBEDDING_PROVIDER` | `ollama` or `openai`, by [what the stack embeds with](#a-stack-without-torch) (`sentence-transformers` where the model is in the app) | `sentence-transformers`, `ollama` or `openai` |
 | `RAG_EMBEDDING_MODEL` | the provider's own | `BAAI/bge-small-en-v1.5`, `nomic-embed-text` or `text-embedding-3-small` when unset |
 | `RAG_EMBEDDING_URL` | unset | With `openai`: another server speaking its embeddings API |
 | `RAG_MODEL_CACHE_DIR` | system default | Local model cache path |

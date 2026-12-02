@@ -109,6 +109,55 @@ def test_an_embeddings_server_is_a_container_and_takes_torch_out_of_rag() -> Non
     )
 
 
+def test_a_new_rag_brings_the_embeddings_server_where_nothing_embeds() -> None:
+    """A hosted provider with no embedding model to ask (anything but
+    OpenAI) has RAG bring the component with its embeddings server and no
+    chat server; llama.cpp, which chats and does not embed, takes the
+    server beside it. OpenAI and Ollama bring nothing more than before."""
+    from aegis.core.service_resolver import ServiceResolver
+    from aegis.core.services import ai_inference
+
+    alone = ["inference[no_chat,embeddings]"]
+    assert ai_inference(["anthropic"], True) == alone
+    assert ai_inference(["public"], True) == alone
+    assert ai_inference(["llamacpp"], True) == ["inference[llamacpp,embeddings]"]
+    assert ai_inference(["ollama"], True) == ["inference"]
+    assert ai_inference(["openai", "anthropic"], True) == []
+    assert ai_inference(["anthropic"], False) == []
+    assert ai_inference(["llamacpp"], False) == ["inference[llamacpp]"]
+
+    def brought(service: str) -> list[str]:
+        return ServiceResolver.resolve_service_dependencies([service])[1]
+
+    assert alone[0] in brought("ai[anthropic,rag]")
+    assert alone[0] in brought("ai[rag]")
+    for kept in (
+        "ai[anthropic,rag,embed_in_process]",
+        "ai[openai,rag]",
+        "ai[anthropic]",
+    ):
+        assert not [c for c in brought(kept) if c.startswith("inference")]
+
+
+def test_a_stack_generated_with_rag_on_a_hosted_provider_embeds_in_a_container() -> (
+    None
+):
+    def context(*parts: str, service: str) -> dict[str, Any]:
+        return TemplateGenerator(
+            "demo", list(parts), selected_services=[service]
+        ).get_template_context()
+
+    found = context(service="ai[sqlite,rag,anthropic]")
+    assert found[AnswerKeys.AI_RAG_EMBED_SERVER] == "yes"
+    assert found[AnswerKeys.include_key("inference")] == "yes"
+    assert found[AnswerKeys.INFERENCE_ENGINE] == "no_chat"
+    assert "embeddings" in found["docker_services"]
+
+    kept = context(service="ai[sqlite,rag,anthropic,embed_in_process]")
+    assert kept[AnswerKeys.AI_RAG_EMBED_SERVER] == "no"
+    assert kept[AnswerKeys.include_key("inference")] == "no"
+
+
 def test_the_embeddings_server_says_where_the_app_reaches_it() -> None:
     def address(**answers: object) -> str:
         found = _render("app/core/speech_settings.py.jinja", **answers)

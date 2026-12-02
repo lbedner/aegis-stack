@@ -391,7 +391,8 @@ def _unknown_value_message(
 
 
 def compute_auto_requires(plugin_spec: Any, parsed: dict[str, Any]) -> list[str]:
-    """Apply each option's ``auto_requires`` lambda to the parsed values.
+    """Apply each option's ``auto_requires`` lambda to the parsed values,
+    then the spec's own to all of them.
 
     Returns a flat list of component names to add to the spec's required set.
     Caller is responsible for merging + bracket-variant normalisation
@@ -405,6 +406,8 @@ def compute_auto_requires(plugin_spec: Any, parsed: dict[str, Any]) -> list[str]
         if opt.name not in parsed:
             continue
         extras.extend(opt.auto_requires(parsed[opt.name]))
+    if together := getattr(plugin_spec, "auto_requires", None):
+        extras.extend(together(parsed))
     return extras
 
 

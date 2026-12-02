@@ -9,6 +9,18 @@
 
 ### Added
 
+- **RAG brings an embeddings server where the chat provider has no
+  embedding model.** A new RAG beside a hosted provider other than OpenAI
+  (the default `public` included) now comes with the inference
+  component's embeddings server and no chat model server
+  (`inference[no_chat,embeddings]`), and beside llama.cpp with the server
+  next to it, so every new RAG ships without `torch` unless
+  `ai[rag, embed_in_process]` says otherwise. `aegis init` and `aegis
+  add-service ai` ask where RAG embeds, with the stack's default (OpenAI,
+  Ollama or the embeddings server) selected. `aegis add-service "ai[rag]"`
+  goes by the providers the project already has. A stack whose inference
+  component was chosen without a server that embeds keeps the model in
+  the app, and existing stacks keep what they have (#2235).
 - **The inference component without a chat model server.**
   `inference[no_chat,...]` runs only its other servers (speech, hearing,
   embeddings), so a stack that chats with a hosted provider can embed for

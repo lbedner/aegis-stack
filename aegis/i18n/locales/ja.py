@@ -210,6 +210,8 @@ MESSAGES: dict[str, str] = {
         "ドキュメントインデックスとセマンティック検索の RAG を有効にしますか？"
     ),
     "interactive.ai_rag_enabled": "RAG 有効化済み（ChromaDB ベクトルストア使用）",
+    "interactive.ai_rag_embed": "Embed with {embedder}, so the app holds no embedding model (and no torch)?",
+    "interactive.ai_rag_embed_server": "an embeddings server (its own container)",
     "interactive.ai_voice_label": "音声（テキスト読み上げ＆音声認識）：",
     "interactive.ai_voice_prompt": (
         "音声機能を有効にしますか？（TTS / STT による音声対話）"
@@ -1188,6 +1190,7 @@ MESSAGES: dict[str, str] = {
     "guided.prompt.ai_providers": "AI プロバイダー：組み込むものを選択",
     "guided.prompt.ai_storage": "AI 会話の保存",
     "guided.prompt.ai_rag": "RAG を追加：自分のドキュメントやコードに基づくチャット？",
+    "guided.prompt.ai_rag_embed": "Where does RAG embed?",
     "guided.prompt.ai_voice": "音声を追加：テキスト読み上げと音声認識？",
     "guided.note.one_datastore": "データストアはプロジェクトに1つ：ここで選んだエンジンがプロジェクトのデータベースになり、データを保存する他の機能もこれを共有します。",
     "guided.note.one_database_host": "データベースはプロジェクトに1つ：データを保存するすべての機能がこのホストを使います。",
@@ -1274,6 +1277,9 @@ MESSAGES: dict[str, str] = {
     "guided.choice.inference_hearing.speaches": "Speech to text for ai[voice] (Parakeet), in its own container.",
     "guided.choice.inference_embeddings.none": "No embeddings server. The default.",
     "guided.choice.inference_embeddings.embeddings": "RAG's embedding model in its own container (llama.cpp): no torch in the app.",
+    "guided.choice.rag_embedding.out": "No embedding model, and no torch, in the app. The default.",
+    "guided.choice.rag_embedding.in_app.label": "In the app",
+    "guided.choice.rag_embedding.in_app": "A sentence-transformers model in the app's own process.",
     "guided.choice.worker.arq": "シンプルでよくテストされた非同期ワーカー。設定は最小限。I/O バウンドのタスクに最適。デフォルト。",
     "guided.choice.worker.dramatiq": "マルチプロセスのアクターモデル。複数の OS プロセスが活きる CPU バウンドのタスクに最適。",
     "guided.choice.worker.taskiq": "非同期ネイティブ。キューごとのブローカーと、確認応答付きの Redis Streams トランスポートを使用します。",

@@ -74,6 +74,7 @@ class SearchResultItem(BaseModel):
     metadata: dict[str, Any]
     score: float
     rank: int
+    matched: list[str] = []
 
 
 class SearchResponse(BaseModel):
@@ -189,6 +190,7 @@ async def search_documents(request: SearchRequest) -> SearchResponse:
                     metadata=r.metadata,
                     score=r.score,
                     rank=r.rank,
+                    matched=r.matched,
                 )
                 for r in results
             ],

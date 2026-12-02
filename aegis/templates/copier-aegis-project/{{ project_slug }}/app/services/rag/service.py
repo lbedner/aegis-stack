@@ -20,6 +20,7 @@ from .config import RAGServiceConfig
 from .ids import get_file_hash
 from .loaders import CodebaseLoader
 from .models import Document, FileIndexResult, IndexedFile, IndexStats, SearchResult
+from .shaping import deduplicate_results
 from .uploads import forget_kept, kept_folder
 from .vectorstore import VectorStoreManager
 
@@ -217,7 +218,8 @@ class RAGService:
         Search across an agent's allowed collections, merged and ranked.
 
         Each collection is searched independently; results are merged,
-        sorted by similarity score, and cut to top_k overall. A missing
+        and end as one search's do (``deduplicate_results``: one per place
+        in a file, ranked, cut to top_k overall). A missing
         or failing collection is skipped with a warning so a stale scope
         entry degrades that one collection, never the whole request.
 
@@ -249,8 +251,7 @@ class RAGService:
                     collection=collection_name,
                     error=str(e),
                 )
-        merged.sort(key=lambda r: r.score, reverse=True)
-        return merged[:k]
+        return deduplicate_results(merged, k)
 
     async def refresh_index(
         self,

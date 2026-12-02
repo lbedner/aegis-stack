@@ -75,6 +75,10 @@ class SearchResultCard(ft.Container):
         # Add chunk size
         info_items.append(SecondaryText(f"{chunk_size} chars", size=10))
 
+        # The names the question spelled out that it holds: why it is here.
+        if matched := result.get("matched"):
+            info_items.append(SecondaryText(", ".join(matched), size=10))
+
         # Add score tag
         info_items.append(Tag(text=f"{score_pct}%", color=score_color))
 

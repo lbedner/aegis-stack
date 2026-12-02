@@ -16,13 +16,16 @@ MOST = 20
 
 
 class Passage(BaseModel):
-    """A passage of a source, and how near it is to the question (0 to 1)."""
+    """A passage of a source, how near it is to the question (0 to 1),
+    and the names the question spelled out that it holds as written: such
+    a passage comes first whatever its score."""
 
     model_config = FIGURES
 
     source: str
     score: float
     text: str
+    matched: list[str] | None = absent()
 
 
 class Knowing(BaseModel):
@@ -58,7 +61,10 @@ async def knowledge(question: str, top_k: int = 5) -> Knowing:
     return Knowing(
         passages=[
             Passage(
-                source=str(r.metadata.get("source", "")), score=r.score, text=r.content
+                source=str(r.metadata.get("source", "")),
+                score=r.score,
+                text=r.content,
+                matched=r.matched or None,
             )
             for r in found
         ]

@@ -118,6 +118,7 @@ class RAGContext(BaseModel):
                 "start_line": result.metadata.get("start_line"),
                 "end_line": result.metadata.get("end_line"),
                 "score": result.score,
+                "matched": result.matched,
             }
             for result in self.results
         ]

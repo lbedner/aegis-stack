@@ -124,25 +124,16 @@ class ContextsMixin(UsageMixin):
                 top_k=k,
             )
 
-        # Filter by minimum score
+        # Near enough, or holding a name the question spelled out.
         filtered_results = [
-            r for r in results if r.score >= self.config.rag_min_score
+            r for r in results if r.matched or r.score >= self.config.rag_min_score
         ]
 
-        # Deduplicate by source + start_line (same chunk can appear multiple times)
-        seen: set[str] = set()
-        deduped_results = []
-        for r in filtered_results:
-            key = f"{r.metadata.get('source', '')}:{r.metadata.get('start_line', 0)}"
-            if key not in seen:
-                seen.add(key)
-                deduped_results.append(r)
-
         # Prioritize source files over test/fixture files
-        # Pipeline: Score Filter → Dedupe → Separate → Prioritize → Top-K
+        # (the search already kept one chunk per place in a file).
         source_results = []
         test_results = []
-        for r in deduped_results:
+        for r in filtered_results:
             if _is_test_or_fixture_file(r.metadata.get("source", "")):
                 test_results.append(r)
             else:

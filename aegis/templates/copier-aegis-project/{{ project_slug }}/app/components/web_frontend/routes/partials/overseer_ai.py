@@ -278,6 +278,14 @@ async def collection_drawer(request: Request, name: str) -> Response:
     return dialog(request, "pages/overseer/ai/_collection_drawer.html", **context)
 
 
+@with_rag.get("/collections/{name}/folder", response_class=HTMLResponse)
+async def collection_folder(request: Request, name: str, path: str) -> Response:
+    context = await overseer_ai_rag.folder_context(name, path)
+    if context is None:
+        raise HTTPException(status_code=404, detail="No such folder.")
+    return dialog(request, "pages/overseer/ai/_collection_folder.html", **context)
+
+
 @with_rag.get("/collections/{name}/confirm-delete", response_class=HTMLResponse)
 async def confirm_delete_collection(request: Request, name: str) -> Response:
     return dialog(

@@ -21,7 +21,7 @@ from chromadb.errors import NotFoundError
 from app.core import secrets
 from app.core.log import logger
 
-from . import embedders, replacing
+from . import embedders, keywords, replacing
 from .embedders import EMBEDDER, Embedder, made_by
 from .models import (
     CollectionInfo,
@@ -31,7 +31,8 @@ from .models import (
     IndexStats,
     SearchResult,
 )
-from .shaping import build_where_clause, deduplicate_results, prepare
+from .shaping import build_where_clause, deduplicate_results, prepare, ranked
+from .shaping import found as hits
 from .uploads import check_name
 
 
@@ -354,19 +355,10 @@ class VectorStoreManager:
         dedupe: bool = True,
         vector: list[float] | None = None,
     ) -> list[SearchResult]:
-        """
-        Search for relevant documents.
-
-        Args:
-            query: Search query text
-            collection_name: Collection to search
-            top_k: Number of results
-            filter_metadata: Optional metadata filter
-            dedupe: Remove near-duplicate results (default: True)
-
-        Returns:
-            list[SearchResult]: Ranked results with scores
-        """
+        """The ``top_k`` chunks of ``collection_name`` for ``query``, within
+        ``filter_metadata``: those holding a name it spells out first
+        (``keywords``), then the nearest by ``vector`` (the query's, embedded
+        here when not given); ``dedupe`` keeps one per place in a file."""
         try:
             collection = await self._open(collection_name)
         except NotFoundError:
@@ -377,53 +369,31 @@ class VectorStoreManager:
             return []
         self._check(collection, collection_name)
 
-        # Build ChromaDB where clause
-        where = None
-        if filter_metadata:
-            where = build_where_clause(filter_metadata)
-
-        # Query for more results if deduping (to ensure enough unique results)
+        where = build_where_clause(filter_metadata) if filter_metadata else None
+        # More than asked for when deduping, so enough are left.
         query_k = top_k * 3 if dedupe else top_k
-
-        # Query collection
+        vector = vector or await self.question(query)
         results = await asyncio.to_thread(
             collection.query,
-            query_embeddings=[vector or await self.question(query)],  # type: ignore[arg-type]
+            query_embeddings=[vector],  # type: ignore[arg-type]
             n_results=query_k,
             where=where,
             include=["documents", "metadatas", "distances"],
         )
-
-        # Convert to SearchResult objects
-        search_results: list[SearchResult] = []
-
-        if results["documents"] and results["documents"][0]:
-            for i, doc_text in enumerate(results["documents"][0]):
-                # ChromaDB returns distance, convert to similarity score
-                distance = results["distances"][0][i] if results["distances"] else 0.0
-                # For cosine distance, similarity = 1 - distance
-                # But distance can be > 1 for non-normalized vectors
-                score = max(0.0, min(1.0, 1.0 - distance))
-
-                result = SearchResult(
-                    content=doc_text,
-                    metadata=results["metadatas"][0][i] if results["metadatas"] else {},
-                    score=score,
-                    rank=i + 1,
-                )
-                search_results.append(result)
-
-        # Deduplicate by content fingerprint
-        if dedupe and search_results:
-            search_results = deduplicate_results(search_results, top_k)
-
+        # The keyword leg: a chunk holding a name the question spells out,
+        # over the same chunk as the vectors found it.
+        found = hits(results) | await keywords.held(collection, query, where, vector)
+        search_results = (
+            deduplicate_results(list(found.values()), top_k)
+            if dedupe
+            else ranked(found.values())[:top_k]
+        )
         logger.debug(
             "vectorstore.search",
             collection=collection_name,
             query_length=len(query),
             results=len(search_results),
         )
-
         return search_results
 
     async def delete_collection(self, collection_name: str) -> bool:

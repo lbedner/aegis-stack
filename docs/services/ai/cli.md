@@ -41,7 +41,7 @@ my-app rag index <path>   # Index documents
 my-app rag add <file>     # Add/update single file
 my-app rag remove <path>  # Remove file from index
 my-app rag files          # List indexed files
-my-app rag search <query> # Semantic search
+my-app rag search <query> # Search by meaning and by exact name
 my-app rag list           # List collections
 my-app rag delete <name>  # Delete collection
 my-app rag status         # RAG configuration
@@ -534,11 +534,14 @@ Total: 87 files, 1,523 chunks
 
 ### rag search
 
-Semantic search across indexed documents:
+Search indexed documents by meaning, and by any name the question spells out ([Exact names](rag.md#exact-names)):
 
 ```bash
 # Basic search
 my-app rag search "how does authentication work" --collection code
+
+# An exact name: the chunk that holds it comes first, the name beside its score
+my-app rag search "where is validate_token called" -c code
 
 # Show full content
 my-app rag search "database connection" -c code --content

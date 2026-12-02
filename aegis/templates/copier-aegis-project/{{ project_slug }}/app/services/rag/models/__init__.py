@@ -48,6 +48,10 @@ class SearchResult(BaseModel):
         description="Similarity score (0-1, higher is more similar)",
     )
     rank: int = Field(..., ge=1, description="Result rank (1 = most relevant)")
+    matched: list[str] = Field(
+        default_factory=list,
+        description="Names the question spelled out that this chunk holds",
+    )
 
 
 class IndexStats(BaseModel):

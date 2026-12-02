@@ -806,7 +806,7 @@ Index documents from a path.
 
 ### POST `/rag/search`
 
-Semantic search across indexed documents.
+Search indexed documents by meaning, and by any name the query spells out ([Exact names](rag.md#exact-names)). `matched` lists the names a result holds as written.
 
 **Request:**
 
@@ -830,7 +830,8 @@ Semantic search across indexed documents.
       "content": "class AuthService:\n    ...",
       "metadata": {"source": "app/services/auth/service.py", "file_name": "service.py"},
       "score": 0.8932,
-      "rank": 1
+      "rank": 1,
+      "matched": []
     }
   ],
   "result_count": 5

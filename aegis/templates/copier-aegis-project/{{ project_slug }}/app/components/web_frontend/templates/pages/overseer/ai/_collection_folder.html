@@ -1,0 +1,52 @@
+{# One folder of a collection (``node``): its own files, then its folders,
+   each a line saying what is under it. ``whole``: every folder arrives
+   with its rows, open (a small collection); otherwise a folder is shut
+   and empty, and reads its rows from ``folders`` the first time it is
+   opened (``lazy``), so a collection of thousands sends its top lines
+   only. Included by the drawer (the whole collection, under the columns'
+   names; their widths are fixed, so they line up at any depth), and sent
+   alone for one folder. #}
+{% from "components/macros/layout.html" import dropdown, lazy, menu_item %}
+{% from "components/macros/icons.html" import file_icon %}
+{% set columns = [("Type", "w-20"), ("Chunks", "w-14 text-right"), ("Indexed", "w-16 text-right")] %}
+{% macro file_actions(row) -%}
+{% call dropdown(options=True) %}
+    {% if row.source.url %}{{ menu_item("Open in Code", url=row.source.url) }}{% endif %}
+    {{ menu_item("Re-index", row.reindex) }}
+    {{ menu_item("Remove", row.remove, danger=True) }}
+{% endcall %}
+{%- endmacro %}
+{% macro folder(node) %}
+<ul role="list">
+  {% for row in node.rows %}
+  <li data-file class="flex items-center gap-3 py-1.5 text-sm hover:bg-aegis-border/20">
+    <span data-cell title="{{ row.source.full }}" class="min-w-0 flex-1 inline-flex items-center gap-2 font-mono text-xs">
+      {{- file_icon(row.source.path) -}}
+      {%- if row.source.url %}<a href="{{ row.source.url }}" class="truncate hover:text-aegis-teal">{{ row.source.path }}</a>
+      {%- else %}<span class="truncate">{{ row.source.path }}</span>{% endif -%}
+    </span>
+    <span data-cell aria-label="Type: {{ row.type }}" class="{{ columns[0][1] }} shrink-0 text-xs text-aegis-muted">{{ row.type }}</span>
+    <span data-cell aria-label="{{ row.chunks|counted("chunk") }}" class="{{ columns[1][1] }} shrink-0 tabular-nums">{{ "{:,}".format(row.chunks) }}</span>
+    <span data-cell aria-label="Indexed {{ row.indexed|short_date }}" class="{{ columns[2][1] }} shrink-0 text-xs text-aegis-muted">{{ row.indexed|short_date }}</span>
+    <span class="w-8 shrink-0 text-right">{{ file_actions(row) }}</span>
+  </li>
+  {% endfor %}
+  {% for sub in node.folders %}
+  <li>
+    <details data-folder data-fold="knowledge:{{ name }}:{{ sub.path }}" {% if whole %}open{% endif %}>
+      <summary class="cursor-pointer select-none py-1.5 text-xs text-aegis-muted hover:text-aegis-text"><span data-folder-name class="font-mono text-aegis-text">{{ sub.name }}</span> <span>{{ sub.label }}</span></summary>
+      {% if whole %}<div class="pl-4">{{ folder(sub) }}</div>
+      {% else %}{{ lazy(folders ~ "?path=" ~ sub.path|urlencode, 'class="pl-4"') }}{% endif %}
+    </details>
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+{% if node.under is defined %}
+<div class="flex items-center gap-3 pb-2 border-b border-aegis-border text-xxs text-aegis-muted caps">
+  <span data-under class="min-w-0 flex-1 truncate">{% if node.under %}Under <span class="font-mono normal-case">{{ node.under }}</span>{% else %}Source{% endif %}</span>
+  {% for label, width in columns %}<span class="{{ width }} shrink-0">{{ label }}</span>{% endfor %}
+  <span class="w-8 shrink-0"></span>
+</div>
+{% endif %}
+{{ folder(node) }}

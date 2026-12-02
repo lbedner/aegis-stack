@@ -55,7 +55,7 @@ graph LR
 2. **Chunking** - `DocumentChunker` splits documents into configurable-size chunks with overlap, preserving line numbers
 3. **Embedding** - Text chunks are converted to vectors by the configured provider: in the app, by Ollama, or by OpenAI
 4. **Indexing** - Vectors are stored in ChromaDB with metadata for retrieval
-5. **Search** - Query text is embedded and compared against stored vectors using cosine similarity
+5. **Search** - Query text is embedded and compared against stored vectors using cosine similarity. Any name the query spells out is also looked for as written (see [Exact names](#exact-names))
 
 ---
 
@@ -118,11 +118,14 @@ my-app rag files --collection code
 
 ![RAG Search](../../images/rag_2.png)
 
-Semantic search across indexed documents:
+Search indexed documents by meaning, and by any name the question spells out:
 
 ```bash
 # Basic search
 my-app rag search "how does authentication work" --collection code
+
+# An exact name: the chunk that holds it comes first
+my-app rag search "where is validate_token called" -c code
 
 # Show full content of results
 my-app rag search "database connection" -c code --content
@@ -143,6 +146,16 @@ Found 5 results:
 │     async def validate_token(...  │
 ╰── app/services/auth/service.py ───╯
 ```
+
+#### Exact names
+
+An embedding finds chunks about a subject and does poorly on an exact name: ask for a function, a setting or a file and a loosely related chunk can outrank the one that spells it. So a search has a keyword leg beside the vectors. The names a question spells out are looked for as written, in the same collection, and a chunk that holds one comes first: those holding more of the names before those holding fewer, then by score. The rest follow, nearest first.
+
+A name is a word no sentence has: one with an underscore, a digit or a dot inside it, or a capital inside a word with small letters (`validate_token`, `app/core/config.py`, `HTTPException`, `sha256`). A plain word, an acronym, or words joined by a hyphen or a slash (`read-only`, `and/or`) are not names; put one in backticks or double quotes to have it matched the same way (``the `Server` tuple``, `` `my-app-webserver` ``). Matching is case-sensitive. A question in plain words names nothing, so it ranks exactly as the vectors rank it.
+
+Score is always how near a chunk is to the question (cosine similarity, 0 to 1), never a blend. A chunk found by name says which names it holds: beside its score on the CLI and the dashboard's search preview, `matched` in the API and the knowledge tool, and the Holds column in Overseer > AI > Search. Chat's minimum score (`RAG_CHAT_MIN_SCORE`) does not drop a chunk found by name.
+
+The CLI, the API, Overseer and Illiana's knowledge tool all search this way; there is nothing to turn on. A name held by more than 50 chunks brings the 50 nearest of them.
 
 ### rag list
 
@@ -214,7 +227,7 @@ Embedding is the slow part, so with a worker it happens there: each batch is a t
 
 Without a worker, every batch is embedded in the webserver, one at a time: slow on CPU for a large pick, and the dialog says so. Add a worker (`aegis add worker`), or embed with a hosted model (`RAG_EMBEDDING_PROVIDER=openai`).
 
-The dialog closes at once and the collection's drawer follows the job, its progress pushed over SSE as it changes (files done, chunks embedded, chunks a second and about how long is left), and loads the new files when it ends; one job runs per collection at a time, and a collection being indexed cannot be deleted (409) until it finishes. A name the index cannot take (3 or more letters, digits, dots, dashes or underscores, no spaces) is refused before anything is read (by the dialog as it is typed, and the API with a 400, `POST /rag/index` too), and by the CLI before anything is embedded. The API's `POST /rag/collections/{name}/sources` reads the same way and answers when done.
+The dialog closes at once and the collection's drawer follows the job, its progress pushed over SSE as it changes (files done, chunks embedded, chunks a second and about how long is left), and loads the new files when it ends. The drawer lists each file under its folder. A collection of more than 50 files opens with its folders shut and sends only their lines: a folder's files are read the first time it is opened (a folder of 50 files or fewer arrives whole, its folders too), so a collection of thousands opens at once. One job runs per collection at a time, and a collection being indexed cannot be deleted (409) until it finishes. A name the index cannot take (3 or more letters, digits, dots, dashes or underscores, no spaces) is refused before anything is read (by the dialog as it is typed, and the API with a 400, `POST /rag/index` too), and by the CLI before anything is embedded. The API's `POST /rag/collections/{name}/sources` reads the same way and answers when done.
 
 An uploaded source is kept beside the index (`sources/<collection>/`) so it can be read again. However it leaves, it goes from there too: removed (`rag remove`, the API, Overseer), its collection deleted, or its collection rebuilt by `rag index`. A file the server held is never touched.
 
@@ -250,7 +263,7 @@ Index documents from a path.
 
 ### POST `/rag/search`
 
-Semantic search across a collection.
+Search a collection by meaning, and by any name the query spells out ([Exact names](#exact-names)). `matched` lists the names a result holds as written, empty for one found by meaning alone.
 
 ```json
 // Request
@@ -270,7 +283,8 @@ Semantic search across a collection.
       "content": "class AuthService:\n    ...",
       "metadata": {"source": "app/services/auth/service.py"},
       "score": 0.8932,
-      "rank": 1
+      "rank": 1,
+      "matched": []
     }
   ],
   "result_count": 5

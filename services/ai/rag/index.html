@@ -3717,6 +3717,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="rag search">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#exact-names" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exact names
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -7641,6 +7658,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="rag search">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#exact-names" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exact names
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -8041,7 +8075,7 @@
 <li><strong>Chunking</strong> - <code>DocumentChunker</code> splits documents into configurable-size chunks with overlap, preserving line numbers</li>
 <li><strong>Embedding</strong> - Text chunks are converted to vectors by the configured provider: in the app, by Ollama, or by OpenAI</li>
 <li><strong>Indexing</strong> - Vectors are stored in ChromaDB with metadata for retrieval</li>
-<li><strong>Search</strong> - Query text is embedded and compared against stored vectors using cosine similarity</li>
+<li><strong>Search</strong> - Query text is embedded and compared against stored vectors using cosine similarity. Any name the query spells out is also looked for as written (see <a href="#exact-names">Exact names</a>)</li>
 </ol>
 <hr />
 <h2 id="cli-commands">CLI Commands</h2>
@@ -8082,15 +8116,18 @@
 </span></code></pre></div>
 <h3 id="rag-search">rag search</h3>
 <p><a class="glightbox" href="../../../images/rag_2.png" data-type="image" data-width="100%" data-height="auto" data-desc-position="bottom"><img alt="RAG Search" src="../../../images/rag_2.png" /></a></p>
-<p>Semantic search across indexed documents:</p>
+<p>Search indexed documents by meaning, and by any name the question spells out:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="c1"># Basic search</span>
 </span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;how does authentication work&quot;</span><span class="w"> </span>--collection<span class="w"> </span>code
 </span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>
-</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="c1"># Show full content of results</span>
-</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;database connection&quot;</span><span class="w"> </span>-c<span class="w"> </span>code<span class="w"> </span>--content
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="c1"># An exact name: the chunk that holds it comes first</span>
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;where is validate_token called&quot;</span><span class="w"> </span>-c<span class="w"> </span>code
 </span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>
-</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="c1"># More results</span>
-</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;error handling&quot;</span><span class="w"> </span>-c<span class="w"> </span>code<span class="w"> </span>--top-k<span class="w"> </span><span class="m">10</span>
+</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="c1"># Show full content of results</span>
+</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;database connection&quot;</span><span class="w"> </span>-c<span class="w"> </span>code<span class="w"> </span>--content
+</span><span id="__span-6-9"><a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a>
+</span><span id="__span-6-10"><a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="c1"># More results</span>
+</span><span id="__span-6-11"><a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;error handling&quot;</span><span class="w"> </span>-c<span class="w"> </span>code<span class="w"> </span>--top-k<span class="w"> </span><span class="m">10</span>
 </span></code></pre></div>
 <p>Results show relevance scores and file references:</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>Found 5 results:
@@ -8102,6 +8139,11 @@
 </span><span id="__span-7-7"><a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>│     async def validate_token(...  │
 </span><span id="__span-7-8"><a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a>╰── app/services/auth/service.py ───╯
 </span></code></pre></div>
+<h4 id="exact-names">Exact names</h4>
+<p>An embedding finds chunks about a subject and does poorly on an exact name: ask for a function, a setting or a file and a loosely related chunk can outrank the one that spells it. So a search has a keyword leg beside the vectors. The names a question spells out are looked for as written, in the same collection, and a chunk that holds one comes first: those holding more of the names before those holding fewer, then by score. The rest follow, nearest first.</p>
+<p>A name is a word no sentence has: one with an underscore, a digit or a dot inside it, or a capital inside a word with small letters (<code>validate_token</code>, <code>app/core/config.py</code>, <code>HTTPException</code>, <code>sha256</code>). A plain word, an acronym, or words joined by a hyphen or a slash (<code>read-only</code>, <code>and/or</code>) are not names; put one in backticks or double quotes to have it matched the same way (<code>the `Server` tuple</code>, <code>`my-app-webserver`</code>). Matching is case-sensitive. A question in plain words names nothing, so it ranks exactly as the vectors rank it.</p>
+<p>Score is always how near a chunk is to the question (cosine similarity, 0 to 1), never a blend. A chunk found by name says which names it holds: beside its score on the CLI and the dashboard's search preview, <code>matched</code> in the API and the knowledge tool, and the Holds column in Overseer &gt; AI &gt; Search. Chat's minimum score (<code>RAG_CHAT_MIN_SCORE</code>) does not drop a chunk found by name.</p>
+<p>The CLI, the API, Overseer and Illiana's knowledge tool all search this way; there is nothing to turn on. A name held by more than 50 chunks brings the 50 nearest of them.</p>
 <h3 id="rag-list">rag list</h3>
 <p>List all collections with document counts:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>my-app<span class="w"> </span>rag<span class="w"> </span>list
@@ -8148,7 +8190,7 @@
 <p>Adding from Overseer runs as a background job in the webserver (the one process that writes the index), a batch of 50 files at a time: each batch is read, chunked, embedded and stored, then dropped, so memory holds a few batches however much is picked.</p>
 <p>Embedding is the slow part, so with a worker it happens there: each batch is a task on the system queue (four out at a time), and its vectors come back through Redis (<code>rag:embedded:&lt;run&gt;</code>) to the webserver, which stores them. Embedded Chroma is safe in one process only, so no other process ever writes it, and no Chroma server is needed. The webserver loads the model only to search (and once when a collection is made, to record which model it uses): counts, file lists, removals and stores of vectors embedded already never load it, and the load runs in a thread, so the server keeps answering meanwhile. A worker process loads the model once and embeds one batch at a time, with every CPU it has (the webserver leaves one spare for its own work); more worker processes (<code>SYSTEM_WORKER_PROCESSES</code>, or replicas) embed more batches at once. With RAG in the stack the system worker gets 2G and 2 CPUs and the webserver 1.5G (<code>SYSTEM_WORKER_MEMORY</code>, <code>SYSTEM_WORKER_CPUS</code>, <code>WEBSERVER_MEMORY</code> override them). Uploaded files are embedded in the webserver, since only it is sure to see them (reading a collection again too), once the workers have their batches. An empty file (an <code>__init__.py</code>) holds nothing to know and is passed over, not called unreadable. Each batch is numbered: one handed back twice (a task retried after it answered) is stored once, and the job ends only when every batch is in. A batch that does not come back within ten minutes, or that a worker could not embed, fails the job, saying how many are missing; what was stored stays, and running it again is safe: a file's new chunks are stored over its old ones (the same ids), then only those past its new end go.</p>
 <p>Without a worker, every batch is embedded in the webserver, one at a time: slow on CPU for a large pick, and the dialog says so. Add a worker (<code>aegis add worker</code>), or embed with a hosted model (<code>RAG_EMBEDDING_PROVIDER=openai</code>).</p>
-<p>The dialog closes at once and the collection's drawer follows the job, its progress pushed over SSE as it changes (files done, chunks embedded, chunks a second and about how long is left), and loads the new files when it ends; one job runs per collection at a time, and a collection being indexed cannot be deleted (409) until it finishes. A name the index cannot take (3 or more letters, digits, dots, dashes or underscores, no spaces) is refused before anything is read (by the dialog as it is typed, and the API with a 400, <code>POST /rag/index</code> too), and by the CLI before anything is embedded. The API's <code>POST /rag/collections/{name}/sources</code> reads the same way and answers when done.</p>
+<p>The dialog closes at once and the collection's drawer follows the job, its progress pushed over SSE as it changes (files done, chunks embedded, chunks a second and about how long is left), and loads the new files when it ends. The drawer lists each file under its folder. A collection of more than 50 files opens with its folders shut and sends only their lines: a folder's files are read the first time it is opened (a folder of 50 files or fewer arrives whole, its folders too), so a collection of thousands opens at once. One job runs per collection at a time, and a collection being indexed cannot be deleted (409) until it finishes. A name the index cannot take (3 or more letters, digits, dots, dashes or underscores, no spaces) is refused before anything is read (by the dialog as it is typed, and the API with a 400, <code>POST /rag/index</code> too), and by the CLI before anything is embedded. The API's <code>POST /rag/collections/{name}/sources</code> reads the same way and answers when done.</p>
 <p>An uploaded source is kept beside the index (<code>sources/&lt;collection&gt;/</code>) so it can be read again. However it leaves, it goes from there too: removed (<code>rag remove</code>, the API, Overseer), its collection deleted, or its collection rebuilt by <code>rag index</code>. A file the server held is never touched.</p>
 <p>With a database, each collection is also a <code>knowledge_base</code> record and each file indexed into it a <code>knowledge_base_source</code>, kept to the index whenever they are read (<code>GET /rag/knowledge</code>). The index is the truth; the records add what it cannot hold, such as what a knowledge base is for.</p>
 <hr />
@@ -8173,7 +8215,7 @@
 </span><span id="__span-13-15"><a id="__codelineno-13-15" name="__codelineno-13-15" href="#__codelineno-13-15"></a><span class="p">}</span>
 </span></code></pre></div>
 <h3 id="post-ragsearch">POST <code>/rag/search</code></h3>
-<p>Semantic search across a collection.</p>
+<p>Search a collection by meaning, and by any name the query spells out (<a href="#exact-names">Exact names</a>). <code>matched</code> lists the names a result holds as written, empty for one found by meaning alone.</p>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="c1">// Request</span>
 </span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="p">{</span>
 </span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="w">  </span><span class="nt">&quot;query&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;how does authentication work&quot;</span><span class="p">,</span>
@@ -8191,11 +8233,12 @@
 </span><span id="__span-14-15"><a id="__codelineno-14-15" name="__codelineno-14-15" href="#__codelineno-14-15"></a><span class="w">      </span><span class="nt">&quot;content&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;class AuthService:\n    ...&quot;</span><span class="p">,</span>
 </span><span id="__span-14-16"><a id="__codelineno-14-16" name="__codelineno-14-16" href="#__codelineno-14-16"></a><span class="w">      </span><span class="nt">&quot;metadata&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;source&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;app/services/auth/service.py&quot;</span><span class="p">},</span>
 </span><span id="__span-14-17"><a id="__codelineno-14-17" name="__codelineno-14-17" href="#__codelineno-14-17"></a><span class="w">      </span><span class="nt">&quot;score&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.8932</span><span class="p">,</span>
-</span><span id="__span-14-18"><a id="__codelineno-14-18" name="__codelineno-14-18" href="#__codelineno-14-18"></a><span class="w">      </span><span class="nt">&quot;rank&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span>
-</span><span id="__span-14-19"><a id="__codelineno-14-19" name="__codelineno-14-19" href="#__codelineno-14-19"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-14-20"><a id="__codelineno-14-20" name="__codelineno-14-20" href="#__codelineno-14-20"></a><span class="w">  </span><span class="p">],</span>
-</span><span id="__span-14-21"><a id="__codelineno-14-21" name="__codelineno-14-21" href="#__codelineno-14-21"></a><span class="w">  </span><span class="nt">&quot;result_count&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">5</span>
-</span><span id="__span-14-22"><a id="__codelineno-14-22" name="__codelineno-14-22" href="#__codelineno-14-22"></a><span class="p">}</span>
+</span><span id="__span-14-18"><a id="__codelineno-14-18" name="__codelineno-14-18" href="#__codelineno-14-18"></a><span class="w">      </span><span class="nt">&quot;rank&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
+</span><span id="__span-14-19"><a id="__codelineno-14-19" name="__codelineno-14-19" href="#__codelineno-14-19"></a><span class="w">      </span><span class="nt">&quot;matched&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span>
+</span><span id="__span-14-20"><a id="__codelineno-14-20" name="__codelineno-14-20" href="#__codelineno-14-20"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-14-21"><a id="__codelineno-14-21" name="__codelineno-14-21" href="#__codelineno-14-21"></a><span class="w">  </span><span class="p">],</span>
+</span><span id="__span-14-22"><a id="__codelineno-14-22" name="__codelineno-14-22" href="#__codelineno-14-22"></a><span class="w">  </span><span class="nt">&quot;result_count&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">5</span>
+</span><span id="__span-14-23"><a id="__codelineno-14-23" name="__codelineno-14-23" href="#__codelineno-14-23"></a><span class="p">}</span>
 </span></code></pre></div>
 <h3 id="get-ragcollections">GET <code>/rag/collections</code></h3>
 <p>List all collection names.</p>

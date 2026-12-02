@@ -7999,7 +7999,7 @@
 </span><span id="__span-0-32"><a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a>my-app<span class="w"> </span>rag<span class="w"> </span>add<span class="w"> </span>&lt;file&gt;<span class="w">     </span><span class="c1"># Add/update single file</span>
 </span><span id="__span-0-33"><a id="__codelineno-0-33" name="__codelineno-0-33" href="#__codelineno-0-33"></a>my-app<span class="w"> </span>rag<span class="w"> </span>remove<span class="w"> </span>&lt;path&gt;<span class="w">  </span><span class="c1"># Remove file from index</span>
 </span><span id="__span-0-34"><a id="__codelineno-0-34" name="__codelineno-0-34" href="#__codelineno-0-34"></a>my-app<span class="w"> </span>rag<span class="w"> </span>files<span class="w">          </span><span class="c1"># List indexed files</span>
-</span><span id="__span-0-35"><a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span>&lt;query&gt;<span class="w"> </span><span class="c1"># Semantic search</span>
+</span><span id="__span-0-35"><a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span>&lt;query&gt;<span class="w"> </span><span class="c1"># Search by meaning and by exact name</span>
 </span><span id="__span-0-36"><a id="__codelineno-0-36" name="__codelineno-0-36" href="#__codelineno-0-36"></a>my-app<span class="w"> </span>rag<span class="w"> </span>list<span class="w">           </span><span class="c1"># List collections</span>
 </span><span id="__span-0-37"><a id="__codelineno-0-37" name="__codelineno-0-37" href="#__codelineno-0-37"></a>my-app<span class="w"> </span>rag<span class="w"> </span>delete<span class="w"> </span>&lt;name&gt;<span class="w">  </span><span class="c1"># Delete collection</span>
 </span><span id="__span-0-38"><a id="__codelineno-0-38" name="__codelineno-0-38" href="#__codelineno-0-38"></a>my-app<span class="w"> </span>rag<span class="w"> </span>status<span class="w">         </span><span class="c1"># RAG configuration</span>
@@ -8438,15 +8438,18 @@
 </span><span id="__span-36-10"><a id="__codelineno-36-10" name="__codelineno-36-10" href="#__codelineno-36-10"></a>Total: 87 files, 1,523 chunks
 </span></code></pre></div>
 <h3 id="rag-search">rag search</h3>
-<p>Semantic search across indexed documents:</p>
+<p>Search indexed documents by meaning, and by any name the question spells out (<a href="../rag/#exact-names">Exact names</a>):</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-37-1"><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a><span class="c1"># Basic search</span>
 </span><span id="__span-37-2"><a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;how does authentication work&quot;</span><span class="w"> </span>--collection<span class="w"> </span>code
 </span><span id="__span-37-3"><a id="__codelineno-37-3" name="__codelineno-37-3" href="#__codelineno-37-3"></a>
-</span><span id="__span-37-4"><a id="__codelineno-37-4" name="__codelineno-37-4" href="#__codelineno-37-4"></a><span class="c1"># Show full content</span>
-</span><span id="__span-37-5"><a id="__codelineno-37-5" name="__codelineno-37-5" href="#__codelineno-37-5"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;database connection&quot;</span><span class="w"> </span>-c<span class="w"> </span>code<span class="w"> </span>--content
+</span><span id="__span-37-4"><a id="__codelineno-37-4" name="__codelineno-37-4" href="#__codelineno-37-4"></a><span class="c1"># An exact name: the chunk that holds it comes first, the name beside its score</span>
+</span><span id="__span-37-5"><a id="__codelineno-37-5" name="__codelineno-37-5" href="#__codelineno-37-5"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;where is validate_token called&quot;</span><span class="w"> </span>-c<span class="w"> </span>code
 </span><span id="__span-37-6"><a id="__codelineno-37-6" name="__codelineno-37-6" href="#__codelineno-37-6"></a>
-</span><span id="__span-37-7"><a id="__codelineno-37-7" name="__codelineno-37-7" href="#__codelineno-37-7"></a><span class="c1"># More results</span>
-</span><span id="__span-37-8"><a id="__codelineno-37-8" name="__codelineno-37-8" href="#__codelineno-37-8"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;error handling&quot;</span><span class="w"> </span>-c<span class="w"> </span>code<span class="w"> </span>--top-k<span class="w"> </span><span class="m">10</span>
+</span><span id="__span-37-7"><a id="__codelineno-37-7" name="__codelineno-37-7" href="#__codelineno-37-7"></a><span class="c1"># Show full content</span>
+</span><span id="__span-37-8"><a id="__codelineno-37-8" name="__codelineno-37-8" href="#__codelineno-37-8"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;database connection&quot;</span><span class="w"> </span>-c<span class="w"> </span>code<span class="w"> </span>--content
+</span><span id="__span-37-9"><a id="__codelineno-37-9" name="__codelineno-37-9" href="#__codelineno-37-9"></a>
+</span><span id="__span-37-10"><a id="__codelineno-37-10" name="__codelineno-37-10" href="#__codelineno-37-10"></a><span class="c1"># More results</span>
+</span><span id="__span-37-11"><a id="__codelineno-37-11" name="__codelineno-37-11" href="#__codelineno-37-11"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;error handling&quot;</span><span class="w"> </span>-c<span class="w"> </span>code<span class="w"> </span>--top-k<span class="w"> </span><span class="m">10</span>
 </span></code></pre></div>
 <h3 id="rag-list">rag list</h3>
 <p>List all collections:</p>

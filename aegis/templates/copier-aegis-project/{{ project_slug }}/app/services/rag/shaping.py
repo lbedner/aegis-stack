@@ -6,6 +6,7 @@ down to its best hit. None of it touches the store, so none of it needs
 the manager.
 """
 
+from collections.abc import Iterable
 from typing import Any
 
 from app.core.time import utcnow
@@ -14,40 +15,54 @@ from .ids import generate_chunk_id
 from .models import Document, Embedded, SearchResult
 
 
+def found(hits: Any) -> dict[str, SearchResult]:
+    """A Chroma query's hits by chunk id, each scored by how near it is:
+    cosine distance to similarity, held to 0 to 1 (a distance can pass 1
+    for vectors that are not normalized). ``ranked`` says their ranks."""
+    if not hits["ids"] or not hits["ids"][0]:
+        return {}
+    return {
+        chunk: SearchResult(
+            content=text,
+            metadata=metadata or {},
+            score=max(0.0, min(1.0, 1.0 - distance)),
+            rank=1,
+        )
+        for chunk, text, metadata, distance in zip(
+            hits["ids"][0],
+            hits["documents"][0],
+            hits["metadatas"][0],
+            hits["distances"][0],
+            strict=True,
+        )
+    }
+
+
+def _order(result: SearchResult) -> tuple[int, float]:
+    return (-len(result.matched), -result.score)
+
+
+def ranked(results: Iterable[SearchResult]) -> list[SearchResult]:
+    """``results`` in the one order a search has, each told its rank: what
+    holds more of the names the question spelled out first
+    (``keywords``), then the nearest."""
+    ordered = sorted(results, key=_order)
+    for rank, result in enumerate(ordered, 1):
+        result.rank = rank
+    return ordered
+
+
 def deduplicate_results(results: list[SearchResult], top_k: int) -> list[SearchResult]:
-    """
-    Remove near-duplicate results, keeping highest scored.
-
-    Uses source file + start line as fingerprint. Chunks from the same
-    location are considered duplicates regardless of slight content differences.
-
-    Args:
-        results: Search results to deduplicate
-        top_k: Maximum results to return
-
-    Returns:
-        Deduplicated results sorted by score
-    """
-    seen_content: dict[str, SearchResult] = {}
-
+    """The best ``top_k`` of ``results``, one per place in a file: chunks
+    of the same source and start line are one, whatever small differences
+    their text has, and the one ``ranked`` first is kept."""
+    kept: dict[str, SearchResult] = {}
     for result in results:
-        # Use source file + start line as fingerprint
-        source = result.metadata.get("source", "")
-        start_line = result.metadata.get("start_line", 0)
-        fingerprint = f"{source}:{start_line}"
-
-        if fingerprint not in seen_content:
-            seen_content[fingerprint] = result
-        elif result.score > seen_content[fingerprint].score:
-            # Keep higher scored version
-            seen_content[fingerprint] = result
-
-    # Sort by score descending, re-rank, and limit to top_k
-    deduped = sorted(seen_content.values(), key=lambda r: r.score, reverse=True)
-    for i, result in enumerate(deduped):
-        result.rank = i + 1
-
-    return deduped[:top_k]
+        metadata = result.metadata
+        place = f"{metadata.get('source', '')}:{metadata.get('start_line', 0)}"
+        if place not in kept or _order(result) < _order(kept[place]):
+            kept[place] = result
+    return ranked(kept.values())[:top_k]
 
 
 def clean_metadata(metadata: dict[str, Any]) -> dict[str, Any]:

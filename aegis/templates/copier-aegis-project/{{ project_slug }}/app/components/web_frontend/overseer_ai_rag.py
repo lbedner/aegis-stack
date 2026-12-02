@@ -265,38 +265,89 @@ def foldered(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return tree | {"under": under, "open": tree["files"] <= OPEN}
 
 
+def folder_url(collection: str) -> str:
+    return f"{PARTIALS}/collections/{collection}/folder"
+
+
+def _rows(files: list[Any]) -> list[dict[str, Any]]:
+    """Each file's row; what it opens and does is said when it is shown
+    (``_shown``)."""
+    return [
+        {
+            "source": {"path": f.source, "url": None},
+            "type": f.content_type,
+            "chunks": f.chunks,
+            "indexed": f.indexed_at,
+        }
+        for f in files
+    ]
+
+
+def _under(node: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every row anywhere under a folder."""
+    return node["rows"] + [row for sub in node["folders"] for row in _under(sub)]
+
+
+def _find(node: dict[str, Any], path: str) -> dict[str, Any] | None:
+    """The folder ``path`` names (``_folder``'s own), under ``node``."""
+    if node["path"] == path:
+        return node
+    for sub in node["folders"]:
+        if f"{path}/".startswith(f"{sub['path']}/"):
+            return _find(sub, path)
+    return None
+
+
+async def _shown(name: str, node: dict[str, Any], whole: bool) -> dict[str, Any]:
+    """What the folder template draws of ``node``: all of it (``whole``),
+    or its own files and its folders' lines. Only the rows drawn are told
+    where they open in Overseer > Code (a check on disk each) and what
+    their menu does."""
+    rows = _under(node) if whole else node["rows"]
+    urls = await code_urls([row["source"]["full"] for row in rows])
+    removing = f"{PARTIALS}/collections/{name}/sources/remove"
+    reindex = f"{PARTIALS}/collections/{name}/reindex"
+    for row, url in zip(rows, urls, strict=True):
+        full = row["source"]["full"]
+        row["source"]["url"] = url
+        row["reindex"] = hx_post(with_query(reindex, source=full), "data-write")
+        row["remove"] = hx_dialog(with_query(removing, source=full), "data-write")
+    return {"name": name, "node": node, "whole": whole, "folders": folder_url(name)}
+
+
 async def collection_context(name: str) -> dict[str, Any] | None:
     """A collection's drawer, or None when the index holds nothing of it
     and none is being made or failed to be (a new one has no collection
-    until a batch is in; a deleted one, only its last job's record)."""
+    until a batch is in; a deleted one, only its last job's record). A big
+    one's folders start shut and empty: each reads its own rows when it
+    is first opened (``folder_context``)."""
     job = last_job(name)
     files = await collection_files(name)
     if not files and not (job and job.status != "done"):
         return None
-    removing = f"{PARTIALS}/collections/{name}/sources/remove"
-    reindex = f"{PARTIALS}/collections/{name}/reindex"
-    urls = await code_urls([f.source for f in files])
-    rows = [
-        {
-            "source": {"path": f.source, "url": url},
-            "type": f.content_type,
-            "chunks": f.chunks,
-            "indexed": f.indexed_at,
-            "reindex": hx_post(with_query(reindex, source=f.source), "data-write"),
-            "remove": hx_dialog(with_query(removing, source=f.source), "data-write"),
-        }
-        for f, url in zip(files, urls, strict=True)
-    ]
-    return {
-        "name": name,
-        "files": foldered(rows),
+    tree = foldered(_rows(files))
+    return await _shown(name, tree, tree["open"]) | {
         "job": job_view(name, job.as_dict()) if job else None,
         "add": hx_dialog(f"{PARTIALS}/collections/{name}/add", "data-write"),
-        "reindex": hx_post(reindex, "data-write"),
+        "reindex": hx_post(f"{PARTIALS}/collections/{name}/reindex", "data-write"),
         "delete": hx_dialog(
             f"{PARTIALS}/collections/{name}/confirm-delete", "data-write"
         ),
     }
+
+
+async def folder_context(name: str, path: str) -> dict[str, Any] | None:
+    """One folder of a big collection, None when it has no such folder:
+    whole when it is small itself (no fetch per folder under it), or its
+    own files and its folders' lines.
+
+    ponytail: the collection's files are listed again for each folder
+    opened (a scan of its chunks' metadata); keep the listing for a few
+    seconds if a collection of 100k chunks is ever browsed."""
+    node = _find(foldered(_rows(await collection_files(name))), path)
+    if node is None:
+        return None
+    return await _shown(name, node, node["files"] <= OPEN)
 
 
 async def search_context() -> dict[str, Any]:
@@ -320,6 +371,7 @@ async def result_rows(results: list[Any]) -> list[dict[str, Any]]:
         {
             "rank": r.rank,
             "score": f"{r.score:.2f}",
+            "matched": ", ".join(r.matched),
             "source": {"path": path, "url": url} if path else None,
             "content": r.content,
             "open": True,

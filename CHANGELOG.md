@@ -88,6 +88,16 @@
   Database > Audit, at `GET /api/v1/database/audit` (admins; `kind`, `actor`,
   `limit`), and with `audit list` (`--json` for a script).
 
+- **Knowledge search finds exact names.** A search has a keyword leg
+  beside the vectors: the names a question spells out (a word with an
+  underscore, digit or dot in it, or camel case; anything in backticks or
+  double quotes) are looked for as written, and a chunk that holds one
+  comes first, saying which (beside its score on the CLI and the
+  dashboard, `matched` in the API and the knowledge tool, a Holds column
+  in Overseer). Score is still how near the chunk is. A question in plain
+  words ranks as before. A search over several collections now keeps one
+  chunk per place in a file, as a search of one does (#2227).
+
 ### Changed
 
 - **A new RAG embeds out of the app wherever the stack has something to
@@ -162,6 +172,16 @@
 
 ### Fixed
 
+- **A big knowledge collection's drawer opens at once.** It sent every
+  file's row and menu, shut folders included: 12 MB of HTML for 5,000
+  files. Past 50 files it now sends its folders' lines, and a folder
+  reads its files the first time it is opened (0.14 MB for the same
+  collection) (#2233).
+- **RAG's knowledge model tests pass in a stack with schema-qualified
+  tables.** They made their own SQLite engine, which has no `scheduler`
+  schema; they use the shared session now (#2222).
+- **The voice picker's menu is the shared dropdown,** so it opens above
+  when there is no room below and is not cut off by the dialog (#2234).
 - **A stack on Anthropic (or Google, Groq) alone could not start.** The
   agent builder imports the OpenAI SDK for its OpenAI-compatible
   providers, and the package was installed only where one of those was

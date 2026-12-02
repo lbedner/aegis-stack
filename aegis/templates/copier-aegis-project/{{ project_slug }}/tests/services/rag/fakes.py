@@ -4,6 +4,7 @@ files and folders it holds. ``install`` puts one where ``rag.sources``
 and ``rag.embedding`` find their service."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -140,3 +141,10 @@ def install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeIndex:
     monkeypatch.setattr(embedding, "get_rag_service", lambda: held)
     monkeypatch.setattr(embedding, "workers", lambda: False)
     return held
+
+
+async def by_length() -> Any:
+    """A model whose vector for a text is its length: what was embedded,
+    by whom, without one, and the nearest chunk to a question is the one
+    about as long, whatever it says."""
+    return lambda texts, question=False: [[float(len(t)), 1.0] for t in texts]

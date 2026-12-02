@@ -1,5 +1,7 @@
 {# The chunks a search returned (swapped in under the search form): each
-   one's text under its row, as the source it is. #}
+   one's text under its row, as the source it is. Score is how near a
+   chunk is to the question; Holds, the names the question spelled out
+   that it has as written, which put it first whatever its score. #}
 {% from "components/macros/layout.html" import card, highlighted %}
 {% from "components/macros/table.html" import data_table %}
 {% macro _text(row) %}{{ highlighted(row.content, filename=row.source.path if row.source else None, wrap=True) }}{% endmacro %}
@@ -7,6 +9,7 @@
   {{ data_table([
     {"key": "rank", "label": "#", "kind": "int"},
     {"key": "score", "label": "Score", "align": "right"},
+    {"key": "matched", "label": "Holds"},
     {"key": "source", "label": "Source", "kind": "file"},
   ], rows, empty="Nothing matched", detail=_text) }}
 {% endcall %}

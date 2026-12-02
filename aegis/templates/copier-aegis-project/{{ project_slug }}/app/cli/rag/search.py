@@ -67,23 +67,21 @@ async def search_documents(
         for result in results:
             source = result.metadata.get("source", t("shared.unknown"))
             file_name = result.metadata.get("file_name", Path(source).name)
-            score = result.score
+            scored = f"{t('rag.score_label')} {result.score:.4f}"
+            if result.matched:
+                scored += f" · {', '.join(result.matched)}"
 
             # Create panel for each result
             if show_content:
                 content = result.content
                 if len(content) > 500:
                     content = content[:500] + "..."
-                panel_content = (
-                    f"[dim]{t('rag.score_label')} {score:.4f}[/dim]\n\n{content}"
-                )
+                panel_content = f"[dim]{scored}[/dim]\n\n{content}"
             else:
                 preview = result.content[:200].replace("\n", " ")
                 if len(result.content) > 200:
                     preview += "..."
-                panel_content = (
-                    f"[dim]{t('rag.score_label')} {score:.4f}[/dim]\n\n{preview}"
-                )
+                panel_content = f"[dim]{scored}[/dim]\n\n{preview}"
 
             console.print(
                 Panel(

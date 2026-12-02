@@ -257,17 +257,38 @@ def test_a_big_collection_opens_with_its_folders_shut(
 
         return files
 
-    def folders(count: int) -> list[Any]:
+    def drawer(count: int) -> str:
         monkeypatch.setattr(overseer_ai_rag, "collection_files", listed(count))
-        html = client.get(f"{PARTIALS}/collections/docs/drawer").text
+        return client.get(f"{PARTIALS}/collections/docs/drawer").text
+
+    def folders(html: str) -> list[Any]:
         return select(html, "#ai-collection-files details[data-folder]")
 
-    few = folders(6)
+    small = drawer(6)
+    few = folders(small)
     assert [text(one(f, "[data-folder-name]")) for f in few] == ["0", "1", "2"]
     assert all(f.get("open") is not None for f in few)
     # One opened or shut stays so when the drawer is sent again.
     assert few[0].get("data-fold") == "knowledge:docs:/0"
-    assert not any(f.get("open") is not None for f in folders(overseer_ai_rag.OPEN + 1))
+    # A small one arrives whole: every row, nothing left to fetch.
+    assert len(select(small, "[data-file]")) == 6
+    assert select(small, "#ai-collection-files [hx-trigger^=intersect]") == []
+
+    count = overseer_ai_rag.OPEN + 1
+    big = drawer(count)
+    shut = folders(big)
+    assert not any(f.get("open") is not None for f in shut)
+    # A big one sends its folders' lines only: a folder's rows are read
+    # when it first opens (once: shut and opened again, they are there).
+    assert select(big, "[data-file]") == []
+    [first, *_] = [one(f, "[hx-get]") for f in shut]
+    url = f"{PARTIALS}/collections/docs/folder?path=/0"
+    assert (first.get("hx-get"), first.get("hx-trigger")) == (url, "intersect once")
+    rows = select(client.get(url).text, "[data-file]")
+    assert len(rows) == len(range(0, count, 3))
+    assert text(select(rows[0], "[data-cell]")[0]) == "f0.py"
+    gone = client.get(f"{PARTIALS}/collections/docs/folder?path=/nope")
+    assert gone.status_code == 404
 
 
 def test_a_collection_that_is_not_there_is_a_404(client: TestClient) -> None:
@@ -583,6 +604,7 @@ def test_a_search_returns_ranked_chunks(
                 score=0.91,
                 content="Aegis is a stack.",
                 metadata={"source": "docs/intro.md"},
+                matched=["Aegis"],
             )
         ]
 
@@ -603,6 +625,8 @@ def test_a_search_returns_ranked_chunks(
     [row] = table_rows(response.text, "#ai-rag-results table")
     assert one(row["Source"], "a").get("href") == code
     assert one(row["Source"], "[data-file-type]").get("data-file-type") == "markdown"
+    # The names the question spelled out that it holds: why it is first.
+    assert text(row["Holds"]) == "Aegis"
     # Its text under it, as source in a code block (its lines kept), open
     # from the start: not a cell beside the path, squeezing it.
     detail = one(response.text, "#ai-rag-results tr[data-detail] .code-block")

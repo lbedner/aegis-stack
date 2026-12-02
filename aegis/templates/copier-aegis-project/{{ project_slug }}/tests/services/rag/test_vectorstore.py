@@ -20,6 +20,7 @@ from app.services.rag.vectorstore import (
     VectorStoreError,
     VectorStoreManager,
 )
+from tests.services.rag.fakes import by_length
 
 OLLAMA = Embedder.of(embedders.OLLAMA, None, "http://ollama:11434")
 
@@ -32,18 +33,12 @@ class _Client:
         raise self.error
 
 
-async def _no_embedding() -> Any:
-    """A model whose vector for a text is its length: what was embedded,
-    by whom, without one."""
-    return lambda texts, question=False: [[float(len(t)), 1.0] for t in texts]
-
-
 def _manager(
     tmp_path: Path, client: Any, embedder: Embedder | None = None
 ) -> VectorStoreManager:
     manager = VectorStoreManager(persist_directory=str(tmp_path), embedder=embedder)
     manager._client = client
-    manager._embedding = _no_embedding  # type: ignore[method-assign]
+    manager._embedding = by_length  # type: ignore[method-assign]
     return manager
 
 
@@ -78,7 +73,12 @@ class _Collection:
 
     def query(self, **asked: Any) -> dict[str, Any]:
         self.queried.append(asked)
-        return {"documents": [["alpha"]], "metadatas": [[{}]], "distances": [[0.2]]}
+        return {
+            "ids": [["a"]],
+            "documents": [["alpha"]],
+            "metadatas": [[{}]],
+            "distances": [[0.2]],
+        }
 
     def upsert(self, **batch: Any) -> None:
         self.upserted.append(batch)
@@ -223,7 +223,7 @@ async def test_only_what_embeds_loads_the_model(tmp_path: Path) -> None:
 
     async def model() -> Any:
         loaded.append(True)
-        return await _no_embedding()
+        return await by_length()
 
     manager._embedding = model  # type: ignore[method-assign]
     vectors = Embedded(

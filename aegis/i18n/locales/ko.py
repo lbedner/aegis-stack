@@ -7,7 +7,7 @@ MESSAGES: dict[str, str] = {
         "밑줄만 사용할 수 있습니다."
     ),
     "validation.reserved_name": "'{name}'은(는) 예약된 이름입니다.",
-    "validation.rag_needs_embedder": "This project's RAG embeds through Ollama. Add the embeddings server with the change: aegis add inference[{engine},embeddings].",
+    "validation.rag_no_embedder": "RAG is set to embed through a server (embed_server), and this stack would have nothing to embed with: no embeddings server, no Ollama and no OpenAI provider. Add inference[embeddings], or keep the model in the app (embed_in_process).",
     "validation.local_provider_engine": "AI 제공자 {providers}에는 같은 이름의 inference 컴포넌트 엔진이 필요합니다. 여기의 엔진은 '{engine}'입니다.",
     "validation.name_too_long": (
         "프로젝트 이름이 너무 깁니다. 최대 50자까지 허용됩니다."

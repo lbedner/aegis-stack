@@ -522,6 +522,10 @@ def add_service_command(
                 service_data.update(
                     embed_default(service, service_data, existing_answers)
                 )
+                if not service_installed:
+                    # Not what a service removed before this left on.
+                    for key in SERVICES[base_service].reset_answers_on_remove:
+                        service_data.setdefault(key, False)
 
             # For insights service, pass source flags
             if base_service == AnswerKeys.SERVICE_INSIGHTS:

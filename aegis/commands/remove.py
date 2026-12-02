@@ -26,7 +26,7 @@ from ..core.dependency_resolver import DependencyResolver
 from ..core.manual_updater import ManualUpdater
 from ..core.plugins.compat import reverse_dependents
 from ..core.plugins.discovery import discover_plugins
-from ..core.services import SERVICES
+from ..core.services import SERVICES, stranded
 from ..core.version_compatibility import validate_version_compatibility
 from ..i18n import lazy_t, t
 from .add import _resolve_plugin
@@ -97,6 +97,17 @@ def _remaining_dependents(
     ]
 
 
+def _refuse(message: str, forced: str, force: bool) -> None:
+    """Stop the removal with ``message``, or with ``--force`` warn
+    (``forced``) and go on."""
+    if force:
+        brand.warn(forced)
+        return
+    brand.error(message, err=True)
+    typer.echo(f"   {t('remove.still_required_hint')}", err=True)
+    raise typer.Exit(1)
+
+
 def refuse_dependents(
     removing: list[str],
     answers: dict[str, Any],
@@ -111,15 +122,32 @@ def refuse_dependents(
         dependents = _remaining_dependents(name, removing, answers, candidates)
         if not dependents:
             continue
-        names = ", ".join(repr(d) for d in dependents)
-        if force:
-            brand.warn(t("remove.forcing_required", name=repr(name), dependents=names))
-            continue
-        brand.error(
-            t("remove.still_required", name=repr(name), dependents=names), err=True
+        found = {"name": repr(name), "dependents": ", ".join(map(repr, dependents))}
+        _refuse(
+            t("remove.still_required", **found),
+            t("remove.forcing_required", **found),
+            force,
         )
-        typer.echo(f"   {t('remove.still_required_hint')}", err=True)
-        raise typer.Exit(1)
+
+
+def refuse_stranded_rag(
+    removing: list[str], answers: dict[str, Any], force: bool
+) -> None:
+    """Refuse removing the inference component RAG embeds through: the AI
+    service needs it by its options (``services.stranded``), which no
+    spec declares."""
+    if ComponentNames.INFERENCE not in removing:
+        return
+    if stranded(answers, {**answers, AnswerKeys.INFERENCE: False}):
+        found = {
+            "name": repr(ComponentNames.INFERENCE),
+            "dependents": repr(AnswerKeys.SERVICE_AI),
+        }
+        _refuse(
+            t("remove.still_required", **found),
+            t("remove.forcing_required", **found),
+            force,
+        )
 
 
 def _translated_desc(name: str, fallback: str) -> str:
@@ -301,6 +329,7 @@ def remove_command(
         typer.echo(t("remove.auto_remove_redis"))
 
     refuse_dependents(components_to_remove, existing_answers, force, candidates)
+    refuse_stranded_rag(components_to_remove, existing_answers, force)
 
     # Check for scheduler with sqlite backend - warn about persistence
     if ComponentNames.SCHEDULER in components_to_remove:

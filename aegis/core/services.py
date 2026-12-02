@@ -173,6 +173,28 @@ def rag_embedder(providers: list[str], answers: Mapping[str, Any]) -> str | None
     return AIProviders.OPENAI if AIProviders.OPENAI in providers else None
 
 
+def embedder_rule(answers: Mapping[str, Any]) -> str | None:
+    """Why these answers leave RAG nothing to embed with, or None: it is
+    set to embed through a server, and the stack has neither a server
+    that embeds (``answers_embed``) nor OpenAI among its chat providers."""
+    out = answers.get(AnswerKeys.AI_RAG) and answers.get(AnswerKeys.AI_RAG_EMBED_SERVER)
+    if (
+        not out
+        or answers.get(AnswerKeys.include_key(AnswerKeys.SERVICE_AI)) is not True
+    ):
+        return None
+    providers = multi_values(answers.get(AnswerKeys.AI_PROVIDERS))
+    if rag_embeds_out(providers, answers_embed(dict(answers))):
+        return None
+    return t("validation.rag_no_embedder")
+
+
+def stranded(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
+    """``embedder_rule`` of ``after``, where a change makes it so: a
+    project that was already without an embedder is not refused for it."""
+    return None if embedder_rule(before) else embedder_rule(after)
+
+
 def inference_engine(component: str, providers: list[str]) -> str:
     """The engine an ``inference[...]`` runs: the one its brackets name,
     else the one a chosen local provider needs (``inference[docker]``
@@ -218,11 +240,10 @@ def engine_change(
     if not installed:
         return {}
     moved = list(dict.fromkeys(engine if p in AIProviders.LOCAL else p for p in chosen))
-    embeds = answers_embed({**answers, **update})
-    out = answers.get(AnswerKeys.AI_RAG) and answers.get(AnswerKeys.AI_RAG_EMBED_SERVER)
-    if out and answers_embed(answers) and not rag_embeds_out(moved, embeds):
-        raise ValueError(t("validation.rag_needs_embedder", engine=engine))
-    return {AnswerKeys.AI_PROVIDERS: ",".join(moved)}
+    change = {AnswerKeys.AI_PROVIDERS: ",".join(moved)}
+    if rule := stranded(answers, {**answers, **update, **change}):
+        raise ValueError(rule)
+    return change
 
 
 SERVICES: dict[str, ServiceSpec] = {
@@ -537,6 +558,14 @@ SERVICES: dict[str, ServiceSpec] = {
         ),
         name="ai",
         auto_requires=_brought_inference,
+        # A re-add starts from what it asks for, not the capabilities of
+        # the service removed.
+        reset_answers_on_remove={
+            AnswerKeys.AI_RAG: False,
+            AnswerKeys.AI_RAG_EMBED_SERVER: False,
+            AnswerKeys.AI_VOICE: False,
+            AnswerKeys.AI_EVALS: False,
+        },
         title="AI",
         category=PartCategory.AI,
         order=20,

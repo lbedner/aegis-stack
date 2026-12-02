@@ -184,6 +184,14 @@
 
 ### Fixed
 
+- **RAG is no longer left set to embed through a server the stack does
+  not have.** `ai[rag, embed_server]` beside an inference component with
+  nothing that embeds, and no OpenAI provider, is refused at `aegis init`
+  and `aegis add-service`, naming what would satisfy it; `aegis remove
+  inference` is refused while RAG embeds through it (`--force` removes it
+  anyway) (#2245). A plugin that requires `ai[rag]` on a project
+  without the AI service now gets what `add-service` would bring: the embeddings server or Ollama, and RAG
+  embedding through it (#2246).
 - **A big knowledge collection's drawer opens at once.** It sent every
   file's row and menu, shut folders included: 12 MB of HTML for 5,000
   files. Past 50 files it now sends its folders' lines, and a folder

@@ -29,13 +29,19 @@ from .component_utils import (
     restore_engine_info,
     split_bracket_list,
 )
-from .components import COMPONENTS, CORE_COMPONENTS
+from .components import COMPONENTS, CORE_COMPONENTS, inference_answers
 from .dependency_resolver import DependencyResolver
-from .option_spec import OptionSpec, compute_auto_requires, parse_options
+from .option_spec import (
+    OptionSpec,
+    compute_auto_requires,
+    multi_values,
+    parse_options,
+    variant_answers,
+)
 from .parts import OLDER_AXES
 from .plugins.spec import PluginSpec
 from .service_resolver import ServiceResolver
-from .services import SERVICES
+from .services import SERVICES, embedder_rule
 
 
 def _scheduler_database(backend: str) -> list[str]:
@@ -217,6 +223,22 @@ def _local_provider_rule(services: list[str], components: list[str]) -> str | No
     return local_engine_rule(chosen, inference_engine(inference, chosen))
 
 
+def _embedder_rule(services: list[str], components: list[str]) -> str | None:
+    """``services.embedder_rule``, of what the brackets say."""
+    for service in services:
+        if extract_base_service_name(service) == AnswerKeys.SERVICE_AI:
+            ai = variant_answers(service, SERVICES[AnswerKeys.SERVICE_AI])
+            providers = multi_values(ai.get(AnswerKeys.AI_PROVIDERS))
+            return embedder_rule(
+                {
+                    AnswerKeys.include_key(AnswerKeys.SERVICE_AI): True,
+                    **ai,
+                    **inference_answers(components, providers),
+                }
+            )
+    return None
+
+
 def stack_components(components: list[str] | None, services: list[str]) -> list[str]:
     """The components ``init`` builds for checked services. With
     ``--components`` given, every component a service needs must be among
@@ -228,6 +250,9 @@ def stack_components(components: list[str] | None, services: list[str]) -> list[
     present = merged(components, CORE_COMPONENTS)
     errors = ServiceResolver.validate_service_component_compatibility(services, present)
     if rule := _local_provider_rule(services, present):
+        errors.append(rule)
+    # Of the stack as built: the service may bring what it embeds with.
+    if rule := _embedder_rule(services, merged(present, needed)):
         errors.append(rule)
     if errors:
         have = {extract_base_component_name(c) for c in present}

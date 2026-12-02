@@ -1005,6 +1005,18 @@ def get_components_by_type(component_type: ComponentType) -> dict[str, Component
     }
 
 
+def inference_answers(components: list[str], providers: list[str]) -> dict[str, Any]:
+    """The inference component among ``components`` as a project's
+    answers would hold it (``component_option_answers``), or none."""
+    for found in components:
+        if found.partition("[")[0] == ComponentNames.INFERENCE:
+            return {
+                AnswerKeys.INFERENCE: True,
+                **component_option_answers(found, providers),
+            }
+    return {}
+
+
 def list_available_components() -> list[str]:
     """Get list of all available component names."""
     return list(COMPONENTS.keys())

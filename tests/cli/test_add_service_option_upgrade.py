@@ -204,7 +204,10 @@ def test_adding_embed_server_takes_torch_out(project_factory: ProjectFactory) ->
     limit go, and the default embedder is a server."""
     project = project_factory("base_with_ai_sqlite_service")
     updater = ManualUpdater(project)
-    added = updater.add_component("ai", {"ai_rag": True}, run_post_gen=False)
+    # OpenAI among the providers: a server to embed with once it moves out.
+    added = updater.add_component(
+        "ai", {"ai_rag": True, "ai_providers": "openai"}, run_post_gen=False
+    )
     assert added.success, added.error_message
     before = (project / "pyproject.toml").read_text()
     assert "torch" in before and "sentence-transformers" in before

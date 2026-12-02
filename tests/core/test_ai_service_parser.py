@@ -587,6 +587,18 @@ class TestRagAddedLaterEmbedsWhereANewOneWould:
             "inference[no_chat,embeddings]"
         ]
 
+    def test_a_removed_service_leaves_no_capability_on(self) -> None:
+        """So ``add-service ai`` after ``remove-service ai`` is the service
+        asked for, not the RAG the removed one had."""
+        from aegis.core.services import SERVICES
+
+        assert SERVICES["ai"].reset_answers_on_remove == {
+            "ai_rag": False,
+            "ai_rag_embed_server": False,
+            "ai_voice": False,
+            "ai_evals": False,
+        }
+
     def test_by_the_stacks_own_server(self) -> None:
         """As a new stack with the same component would
         (``inference_embeds``)."""

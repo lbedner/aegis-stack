@@ -201,6 +201,8 @@ MESSAGES: dict[str, str] = {
         "문서 인덱싱 및 시맨틱 검색을 위해 RAG를 활성화하시겠습니까?"
     ),
     "interactive.ai_rag_enabled": "ChromaDB 벡터 스토어로 RAG 활성화됨",
+    "interactive.ai_rag_embed": "Embed with {embedder}, so the app holds no embedding model (and no torch)?",
+    "interactive.ai_rag_embed_server": "an embeddings server (its own container)",
     "interactive.ai_voice_label": "음성 (TTS 및 STT):",
     "interactive.ai_voice_prompt": (
         "음성 기능을 활성화하시겠습니까? (음성 상호작용을 위한 TTS 및 STT)"
@@ -1156,6 +1158,7 @@ MESSAGES: dict[str, str] = {
     "guided.prompt.ai_providers": "AI 제공자: 연동할 항목을 선택하세요",
     "guided.prompt.ai_storage": "AI 대화 저장",
     "guided.prompt.ai_rag": "RAG 추가: 직접 만든 문서와 코드를 기반으로 대화할까요?",
+    "guided.prompt.ai_rag_embed": "Where does RAG embed?",
     "guided.prompt.ai_voice": "음성 추가: 텍스트 음성 변환과 음성 인식?",
     "guided.note.one_datastore": "데이터 저장소는 프로젝트당 하나: 여기서 선택한 엔진이 프로젝트 데이터베이스가 되며, 데이터를 저장하는 다른 모든 기능이 이를 공유합니다.",
     "guided.note.one_database_host": "데이터베이스는 프로젝트당 하나: 데이터를 저장하는 모든 기능이 이 호스트를 사용합니다.",
@@ -1242,6 +1245,9 @@ MESSAGES: dict[str, str] = {
     "guided.choice.inference_hearing.speaches": "Speech to text for ai[voice] (Parakeet), in its own container.",
     "guided.choice.inference_embeddings.none": "No embeddings server. The default.",
     "guided.choice.inference_embeddings.embeddings": "RAG's embedding model in its own container (llama.cpp): no torch in the app.",
+    "guided.choice.rag_embedding.out": "No embedding model, and no torch, in the app. The default.",
+    "guided.choice.rag_embedding.in_app.label": "In the app",
+    "guided.choice.rag_embedding.in_app": "A sentence-transformers model in the app's own process.",
     "guided.choice.worker.arq": "간단하고 충분히 검증된 비동기 워커로, 설정이 최소한입니다. I/O 바운드 작업에 가장 적합합니다. 기본값.",
     "guided.choice.worker.dramatiq": "멀티프로세스 액터 모델. 여러 OS 프로세스의 이점을 살리는 CPU 바운드 작업에 가장 적합합니다.",
     "guided.choice.worker.taskiq": "비동기 네이티브. 큐별 브로커와 확인 응답을 지원하는 Redis Streams 전송을 사용합니다.",

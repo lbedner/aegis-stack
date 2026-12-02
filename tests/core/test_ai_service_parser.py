@@ -547,8 +547,45 @@ class TestRagAddedLaterEmbedsWhereANewOneWould:
         assert self._added("ai[rag]", ai_providers="openai,anthropic") == out
         assert self._added("ai[rag, openai]", ai_providers="public") == out
         assert self._added("ai[rag]", ai_providers="ollama") == out
-        in_app = {"ai_rag_embed_server": False}
-        assert self._added("ai[rag]", ai_providers="anthropic") == in_app
+        # A provider that embeds nothing has RAG bring the embeddings server.
+        assert self._added("ai[rag]", ai_providers="anthropic") == out
+
+    def test_an_upgrade_brings_the_server_for_the_providers_it_will_have(self) -> None:
+        """``ai[rag]`` names no provider: the project's own decide, with
+        any the request adds."""
+        from aegis.core.ai_service_parser import upgrade_inference
+
+        has = {"include_ai": True}
+        server = ["inference[no_chat,embeddings]"]
+        rag = {"ai_rag": True}
+        assert (
+            upgrade_inference("ai[rag]", rag, has | {"ai_providers": "anthropic"})
+            == server
+        )
+        assert upgrade_inference("ai[rag]", rag, has | {"ai_providers": "openai"}) == []
+        asked = "ai[rag,embed_in_process]"
+        assert upgrade_inference(asked, rag, has | {"ai_providers": "anthropic"}) == []
+        named = {"ai_providers": "anthropic,ollama"}
+        assert upgrade_inference(
+            "ai[ollama]", named, has | {"ai_providers": "anthropic"}
+        ) == ["inference"]
+        assert (
+            upgrade_inference(
+                "ai[voice]",
+                {"ai_voice": True},
+                has | {"ai_providers": "anthropic", "ai_rag": True},
+            )
+            == []
+        )
+
+    def test_rag_moved_out_of_the_app_brings_the_server_too(self) -> None:
+        from aegis.core.ai_service_parser import upgrade_inference
+
+        in_app = {"include_ai": True, "ai_providers": "anthropic", "ai_rag": True}
+        out = {"ai_rag_embed_server": True}
+        assert upgrade_inference("ai[embed_server]", out, in_app) == [
+            "inference[no_chat,embeddings]"
+        ]
 
     def test_by_the_stacks_own_server(self) -> None:
         """As a new stack with the same component would

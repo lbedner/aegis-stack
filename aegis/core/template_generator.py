@@ -51,9 +51,9 @@ from .insights_service_parser import (
 from .option_spec import parse_options
 from .services import (
     SERVICES,
+    ai_inference,
     inference_embeds,
     inference_engine,
-    local_inference,
     rag_embeds_out,
 )
 
@@ -221,7 +221,7 @@ class TemplateGenerator:
         """The inference component's engine and placement.
 
         From ``inference[engine,placement]``, or pulled in by the AI
-        service's local provider (the resolver usually added it already;
+        service (``ai_inference``; the resolver usually added it already;
         this covers callers that did not run it). A bracket-less
         ``inference`` takes the placement the interactive Ollama prompt
         chose, else the default.
@@ -239,7 +239,8 @@ class TemplateGenerator:
             ),
             None,
         )
-        if found is None and (brought := local_inference(self._ai_providers())):
+        rag = self.ai_rag and not self.ai_embed_in_process
+        if found is None and (brought := ai_inference(self._ai_providers(), rag)):
             found = brought[0]
             self.components.append(found)
         self.has_inference = found is not None

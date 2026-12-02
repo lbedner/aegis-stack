@@ -445,6 +445,10 @@ class PluginSpec:
     # ``list[Any]`` rather than ``list[OptionSpec]`` to avoid a runtime
     # circular import; ``OptionSpec`` is only referenced by parsers.
     options: list[Any] = field(default_factory=list)
+    # Components the option values bring together (given every parsed
+    # value), where no one option decides: an option's own
+    # ``auto_requires`` sees only its value.
+    auto_requires: Callable[[dict[str, Any]], list[str]] | None = None
 
     # Database migrations (R4-A) — see aegis/core/migration_spec.py.
     # Each entry is a ``ServiceMigrationSpec`` declaring tables/columns

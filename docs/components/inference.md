@@ -80,6 +80,8 @@ The chat model server is one of four the component runs, beside the [speech](#a-
 aegis init my-app --components "inference[no_chat,embeddings]" --services "ai[anthropic,rag]"
 ```
 
+`ai[anthropic,rag]` alone makes the same stack: RAG beside a provider with no embedding model [brings this](../services/ai/rag.md#a-stack-without-torch).
+
 - **No engine's container, volume or settings** are rendered, and nothing waits on one.
 - **The overview has no text row** (Overseer > Inference, `inference status` and the API); Ollama and llama.cpp are listed under what the app can add, and the health check reads as the other servers together.
 - **A local AI provider is refused beside it**: `ai[ollama]` and `ai[llamacpp]` chat with the engine of their name.

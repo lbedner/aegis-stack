@@ -184,6 +184,7 @@ class ScriptedUI:
         inference_speech: str = "none",
         inference_hearing: str = "none",
         inference_embeddings: str = "none",
+        rag_out: bool = True,
         auth_level: str = "basic",
         ai_config: tuple[str, str, list[str], bool, bool] = (
             "memory",
@@ -202,6 +203,7 @@ class ScriptedUI:
         self._inference_speech = inference_speech
         self._inference_hearing = inference_hearing
         self._inference_embeddings = inference_embeddings
+        self._rag_out = rag_out
         self._auth_level = auth_level
         self._ai_config = ai_config
         self.transcript: list[str] = []
@@ -240,6 +242,10 @@ class ScriptedUI:
     def choose_inference_embeddings(self) -> str:
         self.transcript.append("[inference embeddings]")
         return self._inference_embeddings
+
+    def choose_rag_embedding(self, embedder: str) -> bool:
+        self.transcript.append(f"[rag embeds with {embedder}]")
+        return self._rag_out
 
     def choose_scheduler_backend(self) -> str:
         self.transcript.append("[scheduler backend]")
@@ -303,6 +309,39 @@ class TestEngineWithScriptedUI:
             "ai[postgres,langchain,openai,rag]",
         ]
         assert sum("database" in c for c in state.components) == 1
+
+    def test_rag_asks_where_it_embeds_with_the_stacks_default(self) -> None:
+        """Named by what the chat provider leaves it: OpenAI's own model,
+        or an embeddings server where the provider has none. Declined, the
+        model stays in the app; an inference component chosen without a
+        server that embeds is not asked about."""
+        from aegis.cli.interactive import run_project_selection
+
+        def chosen(
+            providers: list[str], rag_out: bool = True, inference: bool = False
+        ) -> tuple[str, list[str]]:
+            components = [
+                inference and name == ComponentNames.INFERENCE
+                for name in ComponentNames.INFRASTRUCTURE_ORDER
+            ]
+            ui = ScriptedUI(
+                confirms=components + [s == "ai" for s in asked_services()],
+                ai_config=("memory", "pydantic-ai", providers, True, False),
+                rag_out=rag_out,
+                inference_embeddings="none",
+            )
+            state = run_project_selection(ui)
+            return state.services[0], ui.transcript
+
+        service, transcript = chosen(["openai"])
+        assert service == "ai[memory,pydantic-ai,openai,rag]"
+        assert "[rag embeds with openai]" in transcript
+        assert "[rag embeds with embeddings]" in chosen(["anthropic"])[1]
+        kept, _ = chosen(["anthropic"], rag_out=False)
+        assert kept == "ai[memory,pydantic-ai,anthropic,rag,embed_in_process]"
+        assert "[rag embeds with ollama]" in chosen(["anthropic"], inference=True)[1]
+        assert "[rag embeds with ollama]" in chosen(["ollama"])[1]
+        assert "[rag embeds with openai]" in chosen(["llamacpp", "openai"])[1]
 
     def test_scheduler_postgres_asks_provider_and_encodes_neon(self) -> None:
         # The scheduler pulls the database in, so IT must ask the

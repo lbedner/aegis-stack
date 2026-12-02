@@ -154,11 +154,12 @@ class TestGuidedDrivesEngine:
     def test_ai_rag_and_voice_toggles(self) -> None:
         # Accept AI: framework chip (enter = pydantic-ai), storage chip
         # (enter = memory), providers (up wraps to Continue, enter keeps
-        # the recommended default), rag yes, voice no; rest declined.
+        # the recommended default), rag yes, voice no, where RAG embeds
+        # (enter = the embeddings server); rest declined.
         keys = (
             _DECLINE_COMPONENTS
             + _before("ai")
-            + ["y", "\r", "\r", "up", "\r", "y", "n"]
+            + ["y", "\r", "\r", "up", "\r", "y", "n", "\r"]
         )
         keys += ["n", "n", "n", "n"]
         state = _drive(keys)

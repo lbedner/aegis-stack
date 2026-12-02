@@ -5,6 +5,7 @@ Adds services (auth, AI, etc.) to an existing Aegis Stack project using Copier's
 """
 
 from pathlib import Path
+from typing import Any
 
 import typer
 
@@ -23,7 +24,7 @@ from ..constants import (
     StorageBackends,
 )
 from ..core import project_deps
-from ..core.ai_service_parser import embed_default
+from ..core.ai_service_parser import embed_default, upgrade_inference
 from ..core.component_utils import (
     extract_base_component_name,
     extract_base_service_name,
@@ -50,7 +51,7 @@ from ..core.post_gen_tasks import stack_holds_sqlite
 from ..core.project_map import render_project_map
 from ..core.selection import split_services
 from ..core.service_resolver import ServiceResolver
-from ..core.services import SERVICES, get_service_dependencies
+from ..core.services import SERVICES, get_service_dependencies, rag_embedder
 from ..core.version_compatibility import validate_version_compatibility
 from ..i18n import lazy_t, t
 from .add_service_finish import finish_add
@@ -222,6 +223,7 @@ def add_service_command(
 
     # Check which services are already enabled
     already_enabled = []
+    ai_upgrade: tuple[str, dict[str, Any]] | None = None
     for service in selected_services:
         # Check if service is already enabled in answers (use base name for bracket syntax)
         base_service = service_base_map[service]
@@ -232,6 +234,8 @@ def add_service_command(
             delta = installed_delta(service, SERVICES[base_service], existing_answers)
             if base_service == AnswerKeys.SERVICE_AI:
                 embed_default(service, {}, existing_answers)  # refuses, or nothing
+                if delta is not None:
+                    ai_upgrade = (service, delta)
         except VariantConflictError as exc:
             brand.error(str(exc), err=True)
             raise typer.Exit(1) from None
@@ -258,7 +262,10 @@ def add_service_command(
         if base_service == AnswerKeys.SERVICE_AI:
             if not service.startswith("ai["):
                 # AI service without bracket syntax - prompt for configuration
-                from ..cli.interactive import interactive_ai_service_config
+                from ..cli.interactive import (
+                    ask_rag_embedding,
+                    interactive_ai_service_config,
+                )
 
                 backend, framework, providers, rag_enabled, voice_enabled = (
                     interactive_ai_service_config(base_service)
@@ -275,6 +282,9 @@ def add_service_command(
                 options = [backend, framework] + providers
                 if rag_enabled:
                     options.append("rag")
+                    embedder = rag_embedder(providers, existing_answers)
+                    if embedder and not ask_rag_embedding(embedder):
+                        options.append("embed_in_process")
                 if voice_enabled:
                     options.append("voice")
                 service_string = f"{base_service}[{','.join(options)}]"
@@ -317,6 +327,15 @@ def add_service_command(
         brand.error(t("add_service.resolve_failed", error=e), err=True)
         raise typer.Exit(1)
 
+    # An installed AI service brings inference for the providers the
+    # project will have, which the request's brackets alone do not name.
+    if ai_upgrade is not None:
+        required_components = [
+            c
+            for c in required_components
+            if extract_base_component_name(c) != ComponentNames.INFERENCE
+        ] + upgrade_inference(*ai_upgrade, existing_answers)
+
     # If AI service selected SQLite backend, ensure database is in required components
     if ai_config.get("backend") == StorageBackends.SQLITE:
         required_components.append(ComponentNames.DATABASE)
@@ -335,7 +354,7 @@ def add_service_command(
     for component in required_components:
         include_key = AnswerKeys.include_key(component)
         if existing_answers.get(include_key) is True or component in CORE_COMPONENTS:
-            enabled_components.append(component)
+            enabled_components.append(extract_base_component_name(component))
         else:
             missing_components.append(component)
 

@@ -115,7 +115,7 @@ NAMED_PROJECT_SPECS: dict[str, ProjectTemplateSpec] = {
     # AI with the option-gated rag + voice extras enabled — used to verify
     # `aegis remove ai` deletes the full footprint, not just the add base.
     "ai_with_rag_voice": ProjectTemplateSpec(
-        components=("database",), services=("ai[sqlite,rag,voice]",)
+        components=("database",), services=("ai[sqlite,rag,embed_in_process,voice]",)
     ),
     "base_with_auth_and_ai_services": ProjectTemplateSpec(services=("auth", "ai")),
     # Full-stack matrix entries (mirror STACK_COMBINATIONS service rows so

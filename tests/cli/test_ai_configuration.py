@@ -66,6 +66,7 @@ class TestAIProviderSelection:
             False,  # llamacpp
             True,  # Enable RAG? Yes (default)
             True,  # Enable voice?
+            True,  # Where RAG embeds: the default
             *AFTER_AI,
         ]
 
@@ -113,6 +114,7 @@ class TestAIProviderSelection:
             False,  # llamacpp
             True,  # Enable RAG? Yes (default)
             True,  # Enable voice?
+            True,  # Where RAG embeds: the default
             *AFTER_AI,
         ]
 
@@ -161,6 +163,7 @@ class TestAIProviderSelection:
             False,  # llamacpp
             True,  # Enable RAG? Yes (default)
             True,  # Enable voice?
+            True,  # Where RAG embeds: the default
             *AFTER_AI,
         ]
 
@@ -260,6 +263,7 @@ class TestAIBackendSelection:
                 False,  # llamacpp
                 True,  # Enable RAG? Yes (default)
                 True,  # Enable voice?
+                True,  # Where RAG embeds: the default
                 *AFTER_AI,
             ]
 
@@ -322,6 +326,7 @@ class TestAIBackendSelection:
                 False,  # llamacpp
                 True,  # Enable RAG? Yes (default)
                 True,  # Enable voice?
+                True,  # Where RAG embeds: the default
                 *AFTER_AI,
             ]
 
@@ -374,6 +379,7 @@ class TestAIBackendSelection:
             False,  # llamacpp
             True,  # Enable RAG? Yes (default)
             True,  # Enable voice?
+            True,  # Where RAG embeds: the default
             *AFTER_AI,
         ]
 
@@ -545,6 +551,7 @@ class TestAIConfigurationEndToEnd:
             False,  # llamacpp no
             True,  # Enable RAG? Yes (default)
             True,  # Enable voice?
+            True,  # Where RAG embeds: the default
             *AFTER_AI,
         ]
 
@@ -656,6 +663,7 @@ class TestOllamaModeSelection:
             True,  # Ollama mode: connect to host (True = HOST)
             True,  # Enable RAG
             True,  # Enable voice?
+            True,  # Where RAG embeds: the default
             *AFTER_AI,
         ]
 

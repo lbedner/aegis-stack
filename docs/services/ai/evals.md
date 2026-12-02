@@ -27,7 +27,6 @@ cases:
     evaluators:
       - ToolCalls:
           tool: plugins
-          times: 1
 ```
 
 Each case runs as one real turn, through `AIService.chat()`, with the same agent, tools, context and persona that chat uses. The case is scored on the reply and on the `tool_trace` the reply keeps, which is the same trail Overseer shows under a message. A script's sandbox dispatches count as calls, so `plugins` above passes when it's called inside `run_code`.

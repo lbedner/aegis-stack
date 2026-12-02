@@ -469,3 +469,64 @@ class TestNoChatServer:
         status = await sampler.current_status(fresh=True)
 
         assert status.status == ComponentStatusType.HEALTHY
+
+    @pytest.mark.parametrize(
+        ("reading", "expected"),
+        [
+            ({}, ComponentStatusType.HEALTHY),
+            (dict(models=[]), ComponentStatusType.WARNING),
+            (dict(available=False, models=[]), ComponentStatusType.UNHEALTHY),
+        ],
+    )
+    async def test_the_embeddings_server_is_in_the_check(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        reading: dict[str, Any],
+        expected: ComponentStatusType,
+    ) -> None:
+        """RAG embeds through it: down, the component is not healthy."""
+        from app.core import embeddings_server
+        from tests._fake_ollama import EMBEDDINGS_READY, embedding
+
+        embedding(monkeypatch, EMBEDDINGS_READY.model_copy(update=reading))
+
+        status = await check_inference_health()
+
+        assert status.sub_components[embeddings_server.SLUG].status == expected
+        assert status.status == expected
+
+    async def test_the_dashboard_card_and_modal_show_its_other_servers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No model, VRAM or models table of a server that is not there,
+        and nothing to poll."""
+        from types import SimpleNamespace
+
+        from app.components.frontend.dashboard.cards.inference_card import (
+            InferenceCard,
+        )
+        from app.components.frontend.dashboard.modals.inference_modal import (
+            InferenceDetailDialog,
+            OverviewSection,
+        )
+        from app.components.inference.overview import text_unset
+        from tests._fake_ollama import speaking
+        from tests.components.frontend._tree import tab_names, texts, walk
+
+        speaking(monkeypatch)
+        status = await check_inference_health()
+
+        card = texts(InferenceCard(status).build())
+        assert {"Speech", "Healthy", "Hearing", "Not added"} <= set(card)
+        assert NoEngine.LABEL in card
+        assert not {"Active Model", "VRAM", "Models"} & set(card)
+
+        polls: list[Any] = []
+        page = SimpleNamespace(update=lambda: None, run_task=polls.append, data={})
+        dialog = InferenceDetailDialog(status, page)  # type: ignore[arg-type]
+        dialog.show()
+
+        assert not {"Models", "Activity"} & set(tab_names(dialog))
+        assert {text_unset(), "Speech", "Healthy", "Not added"} <= set(texts(dialog))
+        assert not [n for n in walk(dialog) if isinstance(n, OverviewSection)]
+        assert polls == []

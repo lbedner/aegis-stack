@@ -102,7 +102,7 @@ ollama pull llama3.1
 
 - **`app/components/inference/`**: `engine.py`, the one interface; `ollama.py` and `llamacpp.py`, async clients for each server's models, running models, and (Ollama) load and unload; `activity.py`, an in-memory record of models moving in and out of memory.
 - **Settings:** `INFERENCE_ENGINE`; `OLLAMA_BASE_URL` or `LLAMACPP_BASE_URL` (defaulted from the placement), `OLLAMA_BASE_URL_LOCAL` for CLI commands run on the host, `OLLAMA_HOST_PORT` / `LLAMACPP_HOST_PORT` for the port `make serve` publishes, `OLLAMA_API_KEY` for a server behind auth.
-- **A health check** on the system status, named `inference`, with each engine under it by name (`ollama` or `llamacpp`, `kokoro_fastapi` where a speech server is set, and `speaches` where a hearing server is): reachable, installed and running models, VRAM in use.
+- **A health check** on the system status, named `inference`, with each engine under it by name (`ollama` or `llamacpp`, `kokoro_fastapi` where a speech server is set, `speaches` where a hearing server is, and `embeddings` where an embeddings server is): reachable, installed and running models, VRAM in use.
 - **Overseer > Inference** (with the htmx frontend):
     - **Overview:** a row per engine, with its job, whether it answers, what it holds, its memory and who runs on it (the agents whose model it serves, the voice that speaks or listens through it). One bar shows the memory the engines report together.
     - **Engines it lacks** are listed with the command or `.env` address that adds them, never an install button.
@@ -192,6 +192,7 @@ It runs in docker whatever the placement and whichever engine chats (or none: `i
 - **It is a row on the overview** (Overseer > Inference, `inference status` and the API): whether it answers, the model it holds, and `Knowledge` under Used by where RAG embeds through it.
 - **RAG embeds through it by default**: `RAG_EMBEDDING_PROVIDER=openai` asked at `EMBEDDINGS_BASE_URL`, for `nomic-embed-text` ([RAG](../services/ai/rag.md#embedding-providers)). A stack made with RAG and this server has no `torch` or `sentence-transformers`. One that had RAG first keeps embedding in the app until it runs `aegis add-service "ai[embed_server]"` and sets `RAG_EMBEDDING_PROVIDER=openai` in `.env` (which still names the old provider), then reindexes.
 - **`rag status`, RAG's health and Overseer > AI > Knowledge** say when it does not answer or lacks the model.
+- **The health check** carries it as `embeddings` under `inference`: unhealthy where it does not answer, a warning where it holds no model.
 - **Another model**: set `EMBEDDINGS_MODEL` to a Hugging Face GGUF repo (`repo[:quant]`) and `RAG_EMBEDDING_MODEL` to the name it is listed under, restart the service, and reindex: a collection is searched only with the model that embedded it.
 
 To embed with OpenAI itself in a stack that has the server, set `EMBEDDINGS_BASE_URL=` and `RAG_EMBEDDING_MODEL=` (both empty) in `.env`.

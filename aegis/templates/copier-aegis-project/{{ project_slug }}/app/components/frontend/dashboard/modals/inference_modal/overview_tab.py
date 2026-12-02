@@ -1,7 +1,8 @@
 """The Overview tab: what the server is doing, and what it is.
 
 Running models and VRAM on top, server configuration under it. The
-label width is shared by the two so the stat rows line up.
+label width is shared by the two so the stat rows line up. With no chat
+model server, how to add one and the servers beside it instead.
 """
 
 from __future__ import annotations
@@ -14,8 +15,11 @@ from app.components.frontend.controls import (
     Tag,
 )
 from app.components.frontend.theme import AegisTheme as Theme
+from app.components.inference import inference_engine_class
+from app.components.inference.overview import check_said, server_checks, text_unset
 from app.services.system.models import ComponentStatus
 
+from ...cards.card_utils import get_status_colors
 from ..modal_sections import MetricCard
 
 # Statistics section layout
@@ -159,17 +163,42 @@ class ServerInfoSection(ft.Container):
         )
 
 
+class OtherServersSection(ft.Container):
+    """With no chat model server: how to add one, and each server it can
+    run beside one, as its check stands."""
+
+    def __init__(self, component: ComponentStatus) -> None:
+        super().__init__()
+        self.padding = Theme.Spacing.MD
+        servers = [
+            MetricCard(
+                server.job,
+                check_said(check),
+                get_status_colors(check)[0] if check else ft.Colors.OUTLINE,
+                tooltip=check.message if check else server.module.ADD,
+            )
+            for server, check in server_checks(component)
+        ]
+        self.content = ft.Column(
+            [BodyText(text_unset()), ft.Row(servers, spacing=Theme.Spacing.MD)],
+            spacing=Theme.Spacing.MD,
+        )
+
+
 class OverviewTab(ft.Container):
-    """Overview tab combining metrics and server info."""
+    """Overview tab: the engine's metrics and server info, or, with no
+    chat model server, how to add one and the servers beside it."""
 
     def __init__(self, component_data: ComponentStatus, page: ft.Page) -> None:
         super().__init__()
-        self.content = ft.Column(
+        sections: list[ft.Control] = (
             [
                 OverviewSection(component_data, page),
                 ServerInfoSection(component_data, page),
-            ],
-            scroll=ft.ScrollMode.AUTO,
+            ]
+            if inference_engine_class().SERVES
+            else [OtherServersSection(component_data)]
         )
+        self.content = ft.Column(sections, scroll=ft.ScrollMode.AUTO)
         self.padding = ft.padding.all(Theme.Spacing.SM)
         self.expand = True

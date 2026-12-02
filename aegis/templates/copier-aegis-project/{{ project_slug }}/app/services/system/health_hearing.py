@@ -5,10 +5,10 @@ the inference check (``health_inference``) as a sub-component, so
 """
 
 from app.core import hearing_server
-from app.core.config import settings
 from app.core.formatting import counted
 from app.core.hearing_server import HearingServerReading
 
+from .health_speech import server_health
 from .models import ComponentStatus, ComponentStatusType
 
 
@@ -30,15 +30,4 @@ def _said(reading: HearingServerReading) -> tuple[ComponentStatusType, str]:
 async def check_hearing_health() -> ComponentStatus | None:
     """The hearing server at HEARING_BASE_URL now, as a health status; None
     where none is set."""
-    url = hearing_server.reach(settings)
-    if url is None:
-        return None
-    reading = await hearing_server.read(url)
-    status, message = _said(reading)
-    return ComponentStatus(
-        name=hearing_server.SLUG,
-        status=status,
-        message=message,
-        response_time_ms=None,
-        metadata=reading,
-    )
+    return await server_health(hearing_server, _said)

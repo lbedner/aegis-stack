@@ -1,4 +1,5 @@
-"""The Ollama modal itself: three tabs, and the poll that feeds them.
+"""The inference modal itself: three tabs, and the poll that feeds them
+(with no chat model server, the Overview alone and no poll).
 
 While the modal is open it re-reads health on an interval and applies
 the result. ``_data_snapshot`` is what decides whether that result is
@@ -14,6 +15,7 @@ from typing import Any
 import flet as ft
 
 from app.components.frontend.controls.tabs import PulseTabs
+from app.components.inference import inference_engine_class
 from app.components.inference.activity import get_inference_activity
 from app.core.constants import ComponentName
 from app.core.log import logger
@@ -88,20 +90,17 @@ class InferenceDetailDialog(BaseDetailPopup):
 
         subtitle = self._build_subtitle(version, running_count)
 
-        # Build tabs - store references for refresh
-        self._overview_tab = ft.Tab(
-            text="Overview", content=OverviewTab(component_data, page)
-        )
-        self._models_tab = ft.Tab(
-            text="Models", content=ModelsTab(component_data, page, dialog=self)
-        )
-        self._activity_tab = ft.Tab(text="Activity", content=ActivityTab())
-
-        self._tabs = PulseTabs(
-            selected_index=0,
-            tabs=[self._overview_tab, self._models_tab, self._activity_tab],
-            expand=True,
-        )
+        # Build tabs - store references for refresh. With no chat model
+        # server there are no models, no calls, and nothing to poll.
+        self._served = inference_engine_class().SERVES
+        self._overview_tab = ft.Tab(text="Overview")
+        self._models_tab = ft.Tab(text="Models")
+        self._activity_tab = ft.Tab(text="Activity")
+        self._fill(component_data)
+        tabs = [self._overview_tab]
+        if self._served:
+            tabs += [self._models_tab, self._activity_tab]
+        self._tabs = PulseTabs(selected_index=0, tabs=tabs, expand=True)
 
         # Initialize base popup with tabs
         super().__init__(
@@ -121,8 +120,6 @@ class InferenceDetailDialog(BaseDetailPopup):
 
     def _build_subtitle(self, version: str, running_count: int) -> str:
         """Build subtitle text based on version and running model count."""
-        from app.components.inference import inference_engine_class
-
         subtitle = inference_engine_class().titled(version)
         if running_count > 0:
             status = f"{running_count} model{'s' if running_count > 1 else ''} loaded"
@@ -132,7 +129,7 @@ class InferenceDetailDialog(BaseDetailPopup):
     def show(self) -> None:
         """Show the popup and start the visibility-scoped poll loop."""
         super().show()
-        if self._poll_task is None or self._poll_task.done():
+        if self._served and (self._poll_task is None or self._poll_task.done()):
             self._poll_task = self._page.run_task(self._poll_while_visible)
 
     def hide(self) -> None:
@@ -147,7 +144,8 @@ class InferenceDetailDialog(BaseDetailPopup):
 
         The modal is cached across opens (see ``_open_modal``), so without
         this a re-open would show whatever Ollama looked like the first
-        time. The poll loop then re-fetches live data right after show().
+        time. The poll loop then re-fetches live data right after show()
+        (with no chat model server, this snapshot is all there is).
         """
         self._snapshot = _data_snapshot(component_data)
         self._apply(component_data)
@@ -227,13 +225,17 @@ class InferenceDetailDialog(BaseDetailPopup):
         # Preserve current tab selection
         current_tab_index = self._tabs.selected_index
 
-        # Rebuild tab contents with fresh data
-        self._overview_tab.content = OverviewTab(fresh_status, self._page)
-        self._models_tab.content = ModelsTab(fresh_status, self._page, dialog=self)
-        self._activity_tab.content = ActivityTab()
+        self._fill(fresh_status)
 
         # Restore tab selection
         self._tabs.selected_index = current_tab_index
+
+    def _fill(self, status: ComponentStatus) -> None:
+        """Each shown tab's contents, from a health snapshot."""
+        self._overview_tab.content = OverviewTab(status, self._page)
+        if self._served:
+            self._models_tab.content = ModelsTab(status, self._page, dialog=self)
+            self._activity_tab.content = ActivityTab()
 
     def _refresh_activity_times(self) -> None:
         """Update the Activity tab's relative timestamps in place."""

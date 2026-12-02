@@ -172,6 +172,18 @@
   with no server behind them. The local sync now turns them off, at boot
   too, and a local provider counts as installed only as the engine the app
   runs, so the Providers page and the picker stop offering the other (#2239).
+- **The Flet inference card and modal on `inference[no_chat]`.** They drew
+  an empty text engine (no model, 0 GB, an unavailable server) and polled
+  it. The card now shows each server beside it, and the modal says how to
+  add a chat model server, with no Models or Activity tab and no poll (#2238).
+- **The starter eval no longer fails a model for reading twice.** "What is
+  installed is read, not guessed" required exactly one `plugins` call; a
+  model that read the list, then read it again for the directory, failed.
+  It now requires the read, at least once.
+- **The embeddings server has a health check.** Nothing checked it, so
+  the system status and `health status` said nothing when it was down. It
+  is now a sub-component of the inference check, beside the speech and
+  hearing servers.
 - **A row's options menu is no longer cut off at the foot of a table.**
   A table scrolls sideways, which clips it the other way too: the menu of
   a last row (of the only row, every time) opened into the clipped part.

@@ -25,7 +25,8 @@ class InferenceCard:
 
     Features:
     - Top-down layout with header and metrics
-    - Running model, VRAM usage, models count display
+    - Running model, VRAM usage, models count display (with no chat
+      model server, each server beside one)
     - Neutral gray metric containers
     - Responsive design
     """
@@ -73,8 +74,23 @@ class InferenceCard:
             return "Warm"
         return "Cold"
 
+    def _create_servers_section(self) -> ft.Container:
+        """With no chat model server: each server it can run beside one,
+        as its check stands."""
+        from app.components.inference.overview import check_said, server_checks
+
+        cells = [
+            create_metric_container(server.job, check_said(check))
+            for server, check in server_checks(self.component_data)
+        ]
+        return ft.Container(content=ft.Row(cells, expand=True), expand=True)
+
     def _create_metrics_section(self) -> ft.Container:
         """Create the metrics section with a clean grid layout."""
+        from app.components.inference import inference_engine_class
+
+        if not inference_engine_class().SERVES:
+            return self._create_servers_section()
         model = self._get_model_display()
         vram = self._get_vram_display()
         models_count = self._get_models_count_display()

@@ -688,6 +688,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
                 "app/services/system/health_inference.py",
                 "app/services/system/health_speech.py",
                 "app/services/system/health_hearing.py",
+                "app/services/system/health_embeddings.py",
                 "app/components/frontend/dashboard/cards/inference_card.py",
                 "app/components/frontend/dashboard/modals/inference_modal",
                 "tests/components/test_inference.py",

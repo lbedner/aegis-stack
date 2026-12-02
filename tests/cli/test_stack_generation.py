@@ -378,6 +378,7 @@ STACK_COMBINATIONS = [
             "app/components/web_frontend/templates/pages/overseer/inference/_speech_overview.html",
             "tests/core/test_speech_server.py",
             "app/services/system/health_hearing.py",
+            "app/services/system/health_embeddings.py",
             "app/components/web_frontend/overseer_inference_hearing.py",
             "app/components/web_frontend/templates/pages/overseer/inference/_hearing_overview.html",
         ],

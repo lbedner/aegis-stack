@@ -38,6 +38,7 @@ from app.core.constants import ComponentName
 from app.core.figures import FIGURES, absent
 from app.core.formatting import format_bytes
 from app.services.system import ui_runtime
+from app.services.system.models import ComponentStatus
 
 TEXT, SPEECH, HEARING, EMBEDDINGS = "Text", "Speech", "Hearing", "Embeddings"
 DOWN = "It is not answering."
@@ -238,6 +239,21 @@ SERVERS = (
     Server(hearing_server, HEARING, "HEARING", hearing_row),
     Server(embeddings_server, EMBEDDINGS, "EMBEDDINGS", embeddings_row),
 )
+# What a server the stack does not have reads as.
+NOT_ADDED = "Not added"
+
+
+def check_said(check: ComponentStatus | None) -> str:
+    """A server's check in a word: its status, or that there is none."""
+    return check.status.value.title() if check else NOT_ADDED
+
+
+def server_checks(
+    check: ComponentStatus,
+) -> list[tuple[Server, ComponentStatus | None]]:
+    """Each server with its own check under the inference one (its
+    sub-component, by slug); None where the stack has none."""
+    return [(s, check.sub_components.get(s.module.SLUG)) for s in SERVERS]
 
 
 def _to_add(has: list[bool]) -> list[EngineToAdd]:

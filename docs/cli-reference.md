@@ -242,7 +242,7 @@ Keys:
 - On the review screen: `f` shows the files to be created, `d` the dependencies, `enter` builds
 - On checklist screens (AI providers): `enter`/`space` toggle an entry, pick `Continue` to move on
 
-Selections follow the same rules as every other mode: accepting worker pulls in redis (and skips the redis question), a persistent scheduler backend or AI conversation storage brings the database with it, and one database engine serves the whole project.
+Selections follow the same rules as every other mode: accepting worker pulls in redis (and skips the redis question), a persistent scheduler backend or AI conversation storage brings the database with it, RAG asks where it embeds (and brings the embeddings server where the chat provider has no embedding model), and one database engine serves the whole project.
 
 The guided setup needs a real terminal of at least 60x20. Pipes, CI, and small terminals fall back to the classic prompts automatically, and `--quick` forces them.
 

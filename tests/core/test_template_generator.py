@@ -521,8 +521,11 @@ class TestTemplateGeneratorEmbedServer:
         )
         return str(gen.get_template_context()["ai_rag_embed_server"])
 
-    def test_rag_alone_embeds_in_process(self) -> None:
-        assert self._answer(["database"], ["ai[sqlite, rag]"]) == "no"
+    def test_rag_alone_brings_the_embeddings_server(self) -> None:
+        """The default provider is hosted and embeds nothing."""
+        assert self._answer(["database"], ["ai[sqlite, rag]"]) == "yes"
+        asked = ["ai[sqlite, rag, embed_in_process]"]
+        assert self._answer(["database"], asked) == "no"
 
     def test_the_flag_moves_it_out(self) -> None:
         assert self._answer(["database"], ["ai[sqlite, rag, embed_server]"]) == "yes"
@@ -537,8 +540,9 @@ class TestTemplateGeneratorEmbedServer:
     def test_a_new_stack_with_rag_and_openai_embeds_there(self) -> None:
         """Its chat provider embeds too, with the key it already has."""
         assert self._answer(["database"], ["ai[sqlite, openai, rag]"]) == "yes"
-        # Another hosted provider has no embedding model to ask.
-        assert self._answer(["database"], ["ai[sqlite, anthropic, rag]"]) == "no"
+        # Another hosted provider has no embedding model to ask, so the
+        # embeddings server comes with it.
+        assert self._answer(["database"], ["ai[sqlite, anthropic, rag]"]) == "yes"
 
     def test_in_process_is_there_for_the_asking(self) -> None:
         """Whatever would embed by default, ``embed_in_process`` keeps the

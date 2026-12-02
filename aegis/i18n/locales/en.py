@@ -225,6 +225,8 @@ MESSAGES: dict[str, str] = {
         "Enable RAG for document indexing and semantic search?"
     ),
     "interactive.ai_rag_enabled": "RAG enabled with ChromaDB vector store",
+    "interactive.ai_rag_embed": "Embed with {embedder}, so the app holds no embedding model (and no torch)?",
+    "interactive.ai_rag_embed_server": "an embeddings server (its own container)",
     "interactive.ai_voice_label": "Voice (Text-to-Speech & Speech-to-Text):",
     "interactive.ai_voice_prompt": (
         "Enable voice capabilities? (TTS and STT for voice interactions)"
@@ -1308,6 +1310,7 @@ MESSAGES: dict[str, str] = {
     "guided.prompt.ai_providers": "AI providers: pick any to wire in",
     "guided.prompt.ai_storage": "AI conversation storage",
     "guided.prompt.ai_rag": "Add RAG: chat grounded in your own docs and code?",
+    "guided.prompt.ai_rag_embed": "Where does RAG embed?",
     "guided.prompt.ai_voice": "Add voice: text-to-speech and speech-to-text?",
     "guided.note.one_datastore": "One datastore per project: choosing an engine here sets the project database, shared by anything else that stores data.",
     "guided.note.one_database_host": "One database per project: this host serves everything that stores data.",
@@ -1394,6 +1397,9 @@ MESSAGES: dict[str, str] = {
     "guided.choice.inference_hearing.speaches": "Speech to text for ai[voice] (Parakeet), in its own container.",
     "guided.choice.inference_embeddings.none": "No embeddings server. The default.",
     "guided.choice.inference_embeddings.embeddings": "RAG's embedding model in its own container (llama.cpp): no torch in the app.",
+    "guided.choice.rag_embedding.out": "No embedding model, and no torch, in the app. The default.",
+    "guided.choice.rag_embedding.in_app.label": "In the app",
+    "guided.choice.rag_embedding.in_app": "A sentence-transformers model in the app's own process.",
     "guided.choice.worker.arq": "Simple, well-tested async worker with minimal configuration. Best for I/O-bound tasks. The default.",
     "guided.choice.worker.dramatiq": "Multi-process actor model. Best for CPU-bound tasks that benefit from multiple OS processes.",
     "guided.choice.worker.taskiq": "Async-native with per-queue brokers and Redis Streams transport with acknowledgements.",

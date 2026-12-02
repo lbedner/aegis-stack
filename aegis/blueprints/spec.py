@@ -54,6 +54,7 @@ class QKeys:
     AI_STORAGE = "ai_storage"
     AI_PROVIDERS = "ai_providers"
     AI_RAG = "ai_rag"
+    AI_RAG_EMBED = "ai_rag_embed"
     AI_VOICE = "ai_voice"
 
     ALL = (
@@ -70,6 +71,7 @@ class QKeys:
         AI_STORAGE,
         AI_PROVIDERS,
         AI_RAG,
+        AI_RAG_EMBED,
         AI_VOICE,
     )
 

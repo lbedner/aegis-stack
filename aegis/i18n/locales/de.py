@@ -218,6 +218,8 @@ MESSAGES: dict[str, str] = {
         "RAG für Dokumentenindexierung und semantische Suche aktivieren?"
     ),
     "interactive.ai_rag_enabled": "RAG mit ChromaDB Vector Store aktiviert",
+    "interactive.ai_rag_embed": "Embed with {embedder}, so the app holds no embedding model (and no torch)?",
+    "interactive.ai_rag_embed_server": "an embeddings server (its own container)",
     "interactive.ai_voice_label": "Voice (Text-to-Speech & Speech-to-Text):",
     "interactive.ai_voice_prompt": (
         "Voice-Funktionen aktivieren? (TTS und STT für Sprachinteraktionen)"
@@ -1204,6 +1206,7 @@ MESSAGES: dict[str, str] = {
     "guided.prompt.ai_providers": "AI-Anbieter: beliebige zum Einbinden auswählen",
     "guided.prompt.ai_storage": "Speicherung von AI-Konversationen",
     "guided.prompt.ai_rag": "RAG hinzufügen: Chat auf Basis Ihrer eigenen Dokumente und Ihres Codes?",
+    "guided.prompt.ai_rag_embed": "Where does RAG embed?",
     "guided.prompt.ai_voice": "Sprache hinzufügen: Text-to-Speech und Speech-to-Text?",
     "guided.note.one_datastore": "Ein Datenspeicher pro Projekt: Die hier gewählte Engine legt die Projektdatenbank fest, die alles mitnutzt, was Daten speichert.",
     "guided.note.one_database_host": "Eine Datenbank pro Projekt: Dieser Host bedient alles, was Daten speichert.",
@@ -1290,6 +1293,9 @@ MESSAGES: dict[str, str] = {
     "guided.choice.inference_hearing.speaches": "Speech to text for ai[voice] (Parakeet), in its own container.",
     "guided.choice.inference_embeddings.none": "No embeddings server. The default.",
     "guided.choice.inference_embeddings.embeddings": "RAG's embedding model in its own container (llama.cpp): no torch in the app.",
+    "guided.choice.rag_embedding.out": "No embedding model, and no torch, in the app. The default.",
+    "guided.choice.rag_embedding.in_app.label": "In the app",
+    "guided.choice.rag_embedding.in_app": "A sentence-transformers model in the app's own process.",
     "guided.choice.worker.arq": "Einfacher, gut getesteter asynchroner Worker mit minimaler Konfiguration. Ideal für I/O-lastige Aufgaben. Der Standard.",
     "guided.choice.worker.dramatiq": "Mehrprozess-Aktormodell. Ideal für CPU-lastige Aufgaben, die von mehreren OS-Prozessen profitieren.",
     "guided.choice.worker.taskiq": "Async-nativ mit Brokern pro Queue und Redis-Streams-Transport mit Bestätigungen.",

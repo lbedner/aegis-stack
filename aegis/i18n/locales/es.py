@@ -220,6 +220,8 @@ MESSAGES: dict[str, str] = {
         "¿Habilitar RAG para indexación de documentos y búsqueda semántica?"
     ),
     "interactive.ai_rag_enabled": "RAG habilitado con almacén vectorial ChromaDB",
+    "interactive.ai_rag_embed": "Embed with {embedder}, so the app holds no embedding model (and no torch)?",
+    "interactive.ai_rag_embed_server": "an embeddings server (its own container)",
     "interactive.ai_voice_label": "Voz (Text-to-Speech y Speech-to-Text):",
     "interactive.ai_voice_prompt": (
         "¿Habilitar capacidades de voz? (TTS y STT para interacciones por voz)"
@@ -1207,6 +1209,7 @@ MESSAGES: dict[str, str] = {
     "guided.prompt.ai_providers": "Proveedores de IA: elige los que quieras integrar",
     "guided.prompt.ai_storage": "Almacenamiento de conversaciones de IA",
     "guided.prompt.ai_rag": "Añadir RAG: ¿chat basado en tus propios documentos y código?",
+    "guided.prompt.ai_rag_embed": "Where does RAG embed?",
     "guided.prompt.ai_voice": "Añadir voz: ¿texto a voz y voz a texto?",
     "guided.note.one_datastore": "Un almacén de datos por proyecto: el motor que elijas aquí define la base de datos del proyecto, compartida por todo lo demás que guarde datos.",
     "guided.note.one_database_host": "Una base de datos por proyecto: este host sirve a todo lo que guarda datos.",
@@ -1293,6 +1296,9 @@ MESSAGES: dict[str, str] = {
     "guided.choice.inference_hearing.speaches": "Speech to text for ai[voice] (Parakeet), in its own container.",
     "guided.choice.inference_embeddings.none": "No embeddings server. The default.",
     "guided.choice.inference_embeddings.embeddings": "RAG's embedding model in its own container (llama.cpp): no torch in the app.",
+    "guided.choice.rag_embedding.out": "No embedding model, and no torch, in the app. The default.",
+    "guided.choice.rag_embedding.in_app.label": "In the app",
+    "guided.choice.rag_embedding.in_app": "A sentence-transformers model in the app's own process.",
     "guided.choice.worker.arq": "Worker asíncrono sencillo y bien probado con configuración mínima. Ideal para tareas con uso intensivo de E/S. El predeterminado.",
     "guided.choice.worker.dramatiq": "Modelo de actores multiproceso. Ideal para tareas con uso intensivo de CPU que se benefician de varios procesos del sistema.",
     "guided.choice.worker.taskiq": "Asíncrono nativo, con brokers por cola y transporte Redis Streams con confirmaciones.",

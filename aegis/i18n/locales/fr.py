@@ -220,6 +220,8 @@ MESSAGES: dict[str, str] = {
         "Activer RAG pour l'indexation de documents et la recherche sémantique ?"
     ),
     "interactive.ai_rag_enabled": "RAG activé avec le vector store ChromaDB",
+    "interactive.ai_rag_embed": "Embed with {embedder}, so the app holds no embedding model (and no torch)?",
+    "interactive.ai_rag_embed_server": "an embeddings server (its own container)",
     "interactive.ai_voice_label": "Voix (Text-to-Speech et Speech-to-Text) :",
     "interactive.ai_voice_prompt": (
         "Activer les fonctionnalités vocales ? (TTS et STT pour les interactions vocales)"
@@ -1208,6 +1210,7 @@ MESSAGES: dict[str, str] = {
     "guided.prompt.ai_providers": "Fournisseurs IA : choisissez ceux à intégrer",
     "guided.prompt.ai_storage": "Stockage des conversations IA",
     "guided.prompt.ai_rag": "Ajouter le RAG : un chat basé sur vos propres documents et votre code ?",
+    "guided.prompt.ai_rag_embed": "Where does RAG embed?",
     "guided.prompt.ai_voice": "Ajouter la voix : synthèse et reconnaissance vocale ?",
     "guided.note.one_datastore": "Un seul datastore par projet : le moteur choisi ici définit la base de données du projet, partagée par tout ce qui stocke des données.",
     "guided.note.one_database_host": "Une seule base de données par projet : cet hôte sert tout ce qui stocke des données.",
@@ -1294,6 +1297,9 @@ MESSAGES: dict[str, str] = {
     "guided.choice.inference_hearing.speaches": "Speech to text for ai[voice] (Parakeet), in its own container.",
     "guided.choice.inference_embeddings.none": "No embeddings server. The default.",
     "guided.choice.inference_embeddings.embeddings": "RAG's embedding model in its own container (llama.cpp): no torch in the app.",
+    "guided.choice.rag_embedding.out": "No embedding model, and no torch, in the app. The default.",
+    "guided.choice.rag_embedding.in_app.label": "In the app",
+    "guided.choice.rag_embedding.in_app": "A sentence-transformers model in the app's own process.",
     "guided.choice.worker.arq": "Worker asynchrone simple et bien testé, avec une configuration minimale. Idéal pour les tâches liées aux E/S. Le choix par défaut.",
     "guided.choice.worker.dramatiq": "Modèle d'acteurs multi-processus. Idéal pour les tâches gourmandes en CPU qui profitent de plusieurs processus système.",
     "guided.choice.worker.taskiq": "Asynchrone par nature, avec des brokers par file et un transport Redis Streams avec accusés de réception.",

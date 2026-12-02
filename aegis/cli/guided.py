@@ -92,6 +92,7 @@ from .guided_chrome import (
 from .interactive import (
     ProjectSelection,
     get_skip_llm_sync_selection,
+    rag_embedder_name,
     run_project_selection,
     set_ollama_mode_selection,
 )
@@ -577,6 +578,33 @@ class GuidedSelectionUI(BlueprintScreens):
                 qkey=QKeys.INFERENCE_EMBEDDINGS,
             )
         ].value
+
+    def choose_rag_embedding(self, embedder: str) -> bool:
+        choices = [
+            _Choice(
+                "out",
+                rag_embedder_name(embedder),
+                _g(
+                    "choice.rag_embedding.out",
+                    "No embedding model, and no torch, in the app. The default.",
+                ),
+            ),
+            _Choice(
+                "in_app",
+                _g("choice.rag_embedding.in_app.label", "In the app"),
+                _g(
+                    "choice.rag_embedding.in_app",
+                    "A sentence-transformers model in the app's own process.",
+                ),
+            ),
+        ]
+        picked = self._select(
+            _g("prompt.ai_rag_embed", "Where does RAG embed?"),
+            choices,
+            crumb="amend",
+            qkey=QKeys.AI_RAG_EMBED,
+        )
+        return picked == 0
 
     def choose_database_engine(self, context: str) -> tuple[str, str | None]:
         choices = [

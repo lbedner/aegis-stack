@@ -8046,15 +8046,19 @@
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>aegis<span class="w"> </span>init<span class="w"> </span>my-app<span class="w"> </span>--services<span class="w"> </span><span class="s2">&quot;ai[sqlite,rag]&quot;</span>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="nb">cd</span><span class="w"> </span>my-app<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>uv<span class="w"> </span>sync<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">source</span><span class="w"> </span>.venv/bin/activate
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="c1"># 2. Index your documents and code (into &quot;default&quot;, what Illiana knows)</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>my-app<span class="w"> </span>rag<span class="w"> </span>index<span class="w"> </span>./docs
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>my-app<span class="w"> </span>rag<span class="w"> </span>index<span class="w"> </span>./app<span class="w"> </span>--extensions<span class="w"> </span>.py
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="c1"># The stack up: RAG embeds in its embeddings server, a container</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="c1"># (ai[sqlite,rag,embed_in_process] keeps the model in the app instead)</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>make<span class="w"> </span>serve
 </span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>
-</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="c1"># 3. Search them</span>
-</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;how does authentication work&quot;</span>
-</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>
-</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="c1"># 4. Ask Illiana: she searches it with her knowledge tool, citing sources</span>
-</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>my-app<span class="w"> </span>ai<span class="w"> </span>chat<span class="w"> </span><span class="s2">&quot;Explain how the auth service validates tokens&quot;</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="c1"># 2. Index your documents and code (into &quot;default&quot;, what Illiana knows)</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>my-app<span class="w"> </span>rag<span class="w"> </span>index<span class="w"> </span>./docs
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>my-app<span class="w"> </span>rag<span class="w"> </span>index<span class="w"> </span>./app<span class="w"> </span>--extensions<span class="w"> </span>.py
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="c1"># 3. Search them</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;how does authentication work&quot;</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="c1"># 4. Ask Illiana: she searches it with her knowledge tool, citing sources</span>
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>my-app<span class="w"> </span>ai<span class="w"> </span>chat<span class="w"> </span><span class="s2">&quot;Explain how the auth service validates tokens&quot;</span>
 </span></code></pre></div>
 <hr />
 <h2 id="architecture">Architecture</h2>
@@ -8318,39 +8322,44 @@
 </span></code></pre></div>
 <h3 id="a-stack-without-torch">A stack without torch</h3>
 <p><code>ai[rag, embed_server]</code> makes a stack whose RAG embeds through a server: <code>torch</code>, <code>sentence-transformers</code>, the CPU-only torch index and the raised memory limit are left out, and the default provider is <code>ollama</code> where the stack has Ollama, <code>openai</code> otherwise.</p>
-<p>A new RAG gets it without asking wherever the stack has something to embed with:</p>
+<p>A new RAG gets it by default, following what the stack chats with:</p>
 <table>
 <thead>
 <tr>
 <th>The stack has</th>
 <th>RAG embeds with</th>
+<th>Extra container</th>
 <th>torch in the app</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>The inference component's <a href="../../../components/inference/#an-embeddings-server">embeddings server</a> (<code>inference[embeddings]</code>; with a hosted chat provider, <code>inference[no_chat,embeddings]</code>)</td>
-<td>that server: a local model with no Ollama and no key</td>
+<td>OpenAI as a chat provider</td>
+<td>OpenAI, with the key chat already has</td>
+<td>no</td>
 <td>no</td>
 </tr>
 <tr>
 <td>Ollama (a chat provider, or the inference engine)</td>
 <td>Ollama</td>
 <td>no</td>
-</tr>
-<tr>
-<td>OpenAI as a chat provider</td>
-<td>OpenAI, with the key chat already has</td>
 <td>no</td>
 </tr>
 <tr>
-<td>None of these</td>
+<td>Anything else (another hosted provider, or llama.cpp)</td>
+<td>the inference component's <a href="../../../components/inference/#an-embeddings-server">embeddings server</a>, which RAG brings with it: <code>inference[no_chat,embeddings]</code> beside a hosted provider, a local model with no Ollama and no key</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td>An inference component chosen without a server that embeds, and no OpenAI</td>
 <td>a model in the app</td>
+<td>no</td>
 <td>yes</td>
 </tr>
 </tbody>
 </table>
-<p><code>ai[rag, embed_in_process]</code> keeps the model in the app whatever the stack has. The same holds for RAG added later (<code>aegis add-service "ai[rag]"</code>).</p>
+<p><code>aegis init</code> asks where RAG embeds, with that default selected. <code>ai[rag, embed_in_process]</code> keeps the model in the app whatever the stack has, and brings no container. The same holds for RAG added later (<code>aegis add-service "ai[rag]"</code>): it goes by the providers the project has, and a project whose inference component has no server that embeds keeps the model in the app until <code>aegis add inference[embeddings]</code>.</p>
 <p>Where RAG embeds can change afterwards: between servers and OpenAI it is <code>.env</code> alone (<code>RAG_EMBEDDING_PROVIDER</code>, <code>RAG_EMBEDDING_MODEL</code>, <code>RAG_EMBEDDING_URL</code>, above), then a reindex. A stack that embeds in the app, made before or by choice, keeps doing so until it adds the option:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>aegis<span class="w"> </span>add-service<span class="w"> </span><span class="s2">&quot;ai[embed_server]&quot;</span>
 </span></code></pre></div>
@@ -8373,7 +8382,7 @@
 <tbody>
 <tr>
 <td><code>RAG_EMBEDDING_PROVIDER</code></td>
-<td><code>sentence-transformers</code> (<code>ollama</code> or <code>openai</code> in a stack without torch)</td>
+<td><code>ollama</code> or <code>openai</code>, by <a href="#a-stack-without-torch">what the stack embeds with</a> (<code>sentence-transformers</code> where the model is in the app)</td>
 <td><code>sentence-transformers</code>, <code>ollama</code> or <code>openai</code></td>
 </tr>
 <tr>

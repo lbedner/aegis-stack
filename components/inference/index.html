@@ -7427,6 +7427,7 @@
 <p>The chat model server is one of four the component runs, beside the <a href="#a-speech-server">speech</a>, <a href="#a-hearing-server">hearing</a> and <a href="#an-embeddings-server">embeddings</a> servers, and like them it can be left out. <code>no_chat</code> in its place makes a stack that chats with a hosted provider and still runs the others here:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>aegis<span class="w"> </span>init<span class="w"> </span>my-app<span class="w"> </span>--components<span class="w"> </span><span class="s2">&quot;inference[no_chat,embeddings]&quot;</span><span class="w"> </span>--services<span class="w"> </span><span class="s2">&quot;ai[anthropic,rag]&quot;</span>
 </span></code></pre></div>
+<p><code>ai[anthropic,rag]</code> alone makes the same stack: RAG beside a provider with no embedding model <a href="../../services/ai/rag/#a-stack-without-torch">brings this</a>.</p>
 <ul>
 <li><strong>No engine's container, volume or settings</strong> are rendered, and nothing waits on one.</li>
 <li><strong>The overview has no text row</strong> (Overseer &gt; Inference, <code>inference status</code> and the API); Ollama and llama.cpp are listed under what the app can add, and the health check reads as the other servers together.</li>

@@ -2279,6 +2279,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#no-chat-model-server" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        No chat model server
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -7215,6 +7226,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#no-chat-model-server" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        No chat model server
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -7313,6 +7335,7 @@
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>docker<span class="o">]</span><span class="w">           </span><span class="c1"># Ollama as a container in the compose stack</span>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>llamacpp<span class="o">]</span><span class="w">         </span><span class="c1"># llama.cpp&#39;s llama-server on the host</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>llamacpp,docker<span class="o">]</span><span class="w">  </span><span class="c1"># llama-server as a container</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>no_chat,embeddings<span class="o">]</span><span class="w">  </span><span class="c1"># no chat model server: its other servers only</span>
 </span></code></pre></div>
 <p>The AI service's local provider of the same name pulls the component in, so <code>aegis init --services "ai[ollama]"</code> (or <code>ai[llamacpp]</code>) gets it without asking; a local provider needs the engine of its name. It also stands alone: a model server with no AI service still gets the client, the health check and the dashboard.</p>
 <h2 id="which-engine">Which engine</h2>
@@ -7400,6 +7423,16 @@
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>ollama<span class="o">]</span><span class="w">     </span><span class="c1"># and back</span>
 </span></code></pre></div>
 <p>Point <code>LLAMACPP_BASE_URL</code> in <code>.env</code> at the server if it is not on the default port.</p>
+<h3 id="no-chat-model-server">No chat model server</h3>
+<p>The chat model server is one of four the component runs, beside the <a href="#a-speech-server">speech</a>, <a href="#a-hearing-server">hearing</a> and <a href="#an-embeddings-server">embeddings</a> servers, and like them it can be left out. <code>no_chat</code> in its place makes a stack that chats with a hosted provider and still runs the others here:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>aegis<span class="w"> </span>init<span class="w"> </span>my-app<span class="w"> </span>--components<span class="w"> </span><span class="s2">&quot;inference[no_chat,embeddings]&quot;</span><span class="w"> </span>--services<span class="w"> </span><span class="s2">&quot;ai[anthropic,rag]&quot;</span>
+</span></code></pre></div>
+<ul>
+<li><strong>No engine's container, volume or settings</strong> are rendered, and nothing waits on one.</li>
+<li><strong>The overview has no text row</strong> (Overseer &gt; Inference, <code>inference status</code> and the API); Ollama and llama.cpp are listed under what the app can add, and the health check reads as the other servers together.</li>
+<li><strong>A local AI provider is refused beside it</strong>: <code>ai[ollama]</code> and <code>ai[llamacpp]</code> chat with the engine of their name.</li>
+<li><strong>It takes a chat model server later</strong> the same way engines switch: <code>aegis add inference[ollama]</code>. Going the other way, <code>aegis add inference[no_chat]</code> is refused while a local AI provider is installed.</li>
+</ul>
 <h2 id="where-it-runs">Where it runs</h2>
 <table>
 <thead>
@@ -7423,7 +7456,7 @@
 </tbody>
 </table>
 <p>Install Ollama from <a href="https://ollama.com/">ollama.com</a> for host placement, then pull a model:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>ollama<span class="w"> </span>pull<span class="w"> </span>llama3.1
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>ollama<span class="w"> </span>pull<span class="w"> </span>llama3.1
 </span></code></pre></div>
 <h2 id="what-you-get">What you get</h2>
 <ul>
@@ -7467,8 +7500,8 @@
 <p>The bar adds up what the engines report, or their containers use. It is not the machine's total: the webserver runs in Docker and sees the VM's memory, not the host's.</p>
 <h2 id="a-speech-server">A speech server</h2>
 <p>A speech server runs beside Ollama, where Ollama runs, and <code>ai[voice]</code> speaks through it. Kokoro-FastAPI is the one so far: Kokoro-82M, text to speech only.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>kokoro_fastapi<span class="o">]</span><span class="w">          </span><span class="c1"># Kokoro-FastAPI on the host</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>docker,kokoro_fastapi<span class="o">]</span><span class="w">   </span><span class="c1"># a kokoro-fastapi service in the compose stack</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>kokoro_fastapi<span class="o">]</span><span class="w">          </span><span class="c1"># Kokoro-FastAPI on the host</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>docker,kokoro_fastapi<span class="o">]</span><span class="w">   </span><span class="c1"># a kokoro-fastapi service in the compose stack</span>
 </span></code></pre></div>
 <p>An installed inference takes one later the same way: <code>aegis add inference[kokoro_fastapi]</code> keeps its engine and placement and adds the server.</p>
 <table>
@@ -7506,8 +7539,8 @@
 <li><strong><code>ai[voice]</code></strong> offers it as the Kokoro-FastAPI provider, with every voice it lists (<a href="../../services/ai/voice/#a-speech-server">Voice</a>).</li>
 </ul>
 <p>A server with OpenAI's speech API alone shows its voices, its models and the app's own timings. Kokoro-FastAPI reports its version always, and the rest only with its flags on. A server you run yourself needs them set, or the page names the ones missing. <code>make kokoro</code> (<code>my-app inference kokoro</code>) sets them and runs the start script of a checkout at <code>SPEECH_SERVER_DIR</code> (default <code>~/Kokoro-FastAPI</code>): on its GPU where it has one (a Mac, or an NVIDIA card with <code>nvidia-smi</code> on the PATH), the CPU one elsewhere, and on Windows the <code>.ps1</code> one through PowerShell (which serves on 8880 whatever <code>SPEECH_BASE_URL</code> says). It runs in the foreground: Ctrl-C stops it.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/remsky/Kokoro-FastAPI<span class="w"> </span>~/Kokoro-FastAPI
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>make<span class="w"> </span>kokoro
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/remsky/Kokoro-FastAPI<span class="w"> </span>~/Kokoro-FastAPI
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>make<span class="w"> </span>kokoro
 </span></code></pre></div>
 <table>
 <thead>
@@ -7529,7 +7562,7 @@
 </table>
 <h2 id="a-hearing-server">A hearing server</h2>
 <p>A hearing server transcribes for <code>ai[voice]</code>. speaches is the one so far: Parakeet TDT 0.6B v3 on the CPU, 25 languages.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>speaches<span class="o">]</span><span class="w">   </span><span class="c1"># a speaches service in the compose stack</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>speaches<span class="o">]</span><span class="w">   </span><span class="c1"># a speaches service in the compose stack</span>
 </span></code></pre></div>
 <p>It runs in docker whatever the placement, since it has no host GPU to use. Its models are kept in the <code>speaches-models</code> volume (the first call downloads Parakeet, 2.4 GB), it never unloads one, and <code>HEARING_BASE_URL</code> defaults to <code>http://speaches:8000/v1</code>. With an address set:</p>
 <ul>
@@ -7541,9 +7574,9 @@
 <p>Any OpenAI-compatible transcription server works at <code>HEARING_BASE_URL</code>; one without speaches' own routes lists its models, and what is in memory goes unsaid.</p>
 <h2 id="an-embeddings-server">An embeddings server</h2>
 <p>An embeddings server turns text into vectors for RAG, so the app holds no embedding model and ships without torch. It is llama.cpp's server holding one model: <code>nomic-embed-text</code> (v1.5, 768 dimensions, 140 MB), which takes chunks far longer than the in-process default does.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>embeddings<span class="o">]</span><span class="w">   </span><span class="c1"># an embeddings service in the compose stack</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>embeddings<span class="o">]</span><span class="w">   </span><span class="c1"># an embeddings service in the compose stack</span>
 </span></code></pre></div>
-<p>It runs in docker whatever the placement and whichever engine chats, in about 300 MB of memory. Its model is kept in the <code>embeddings-models</code> volume (the first start downloads it).</p>
+<p>It runs in docker whatever the placement and whichever engine chats (or none: <code>inference[no_chat,embeddings]</code>), in about 300 MB of memory. Its model is kept in the <code>embeddings-models</code> volume (the first start downloads it).</p>
 <ul>
 <li><strong>It is a row on the overview</strong> (Overseer &gt; Inference, <code>inference status</code> and the API): whether it answers, the model it holds, and <code>Knowledge</code> under Used by where RAG embeds through it.</li>
 <li><strong>RAG embeds through it by default</strong>: <code>RAG_EMBEDDING_PROVIDER=openai</code> asked at <code>EMBEDDINGS_BASE_URL</code>, for <code>nomic-embed-text</code> (<a href="../../services/ai/rag/#embedding-providers">RAG</a>). A stack made with RAG and this server has no <code>torch</code> or <code>sentence-transformers</code>. One that had RAG first keeps embedding in the app until it runs <code>aegis add-service "ai[embed_server]"</code> and sets <code>RAG_EMBEDDING_PROVIDER=openai</code> in <code>.env</code> (which still names the old provider), then reindexes.</li>
@@ -7554,8 +7587,8 @@
 <p>A collection embedded in the app (<code>sentence-transformers:...</code>) is embedded again once RAG moves to the server, as for any change of model.</p>
 <h2 id="changing-placement">Changing placement</h2>
 <p>The placement is an answer in <code>.copier-answers.yml</code> (<code>inference_placement</code>), the speech server another (<code>inference_speech</code>), the hearing server a third (<code>inference_hearing</code>), and the embeddings server a fourth (<code>inference_embeddings</code>). Speech, hearing and embeddings servers are added in place (above); to change the placement, remove and re-add the component:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>aegis<span class="w"> </span>remove<span class="w"> </span>inference
-</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>docker<span class="o">]</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>aegis<span class="w"> </span>remove<span class="w"> </span>inference
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>docker<span class="o">]</span>
 </span></code></pre></div>
 
 

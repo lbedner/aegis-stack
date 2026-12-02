@@ -182,6 +182,30 @@ class TestTheWrapperIsTransparent:
         assert inspect.signature(wrapped) == inspect.signature(stored_reports)
 
     @pytest.mark.asyncio
+    async def test_a_sync_tools_row_is_written_before_the_process_ends(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A sync tool's row is written beside the turn: shutdown waits for
+        it, so it is neither collected mid-insert nor lost with the process."""
+        from app.core import concurrency
+
+        rows: list[str] = []
+
+        async def slow_write(**kwargs: Any) -> None:
+            await asyncio.sleep(0.01)
+            rows.append(kwargs["tool_name"])
+
+        monkeypatch.setattr(tool_telemetry, "_write", slow_write)
+
+        def sandbox(_ctx: Any) -> str:
+            return "ran"
+
+        instrument("sandbox", sandbox)(None)
+        await concurrency.settle(timeout=1)
+
+        assert rows == ["sandbox"]
+
+    @pytest.mark.asyncio
     async def test_a_broken_ledger_does_not_break_the_turn(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

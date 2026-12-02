@@ -368,7 +368,7 @@ async def drive(
             delegated = await calls.realtime_price(name)
 
     # The call's ledger row, written beside the audio rather than ahead of
-    # it; each bill waits for it (``row``).
+    # it; each bill waits for it (``row``), and so does the call's end.
     opening: asyncio.Task[int | None] | None = None
 
     async def row() -> int | None:
@@ -479,11 +479,11 @@ async def drive(
         ended = "error"
         logger.exception("A live call ended with an error")
     finally:
-        seconds = _elapsed(started)
+        seconds, row_id = _elapsed(started), await row()  # billed or not
         if usage is not None:
             await calls.bill_realtime(
                 ledger,
-                await row(),
+                row_id,
                 usage,
                 seconds=seconds,
                 rates=rates,

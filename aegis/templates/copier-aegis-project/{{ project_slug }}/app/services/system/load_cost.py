@@ -135,7 +135,10 @@ async def _hand_off() -> None:
 async def measure() -> None:
     """Load each part alone, one at a time, and keep what each added; a
     part that will not load alone is left out, and said so. Run by the
-    holder of the claim (``_hand_off``)."""
+    holder of the claim (``_hand_off``); a build already measured (a pass
+    queued behind another) is left."""
+    if await get_cache().get(_key()) is not None:
+        return
     found = LoadCosts()
     befores = []
     every = parts()
@@ -221,10 +224,20 @@ async def _load(module: str, under: list[str]) -> LoadReading:
         raise LoadError(f"no reading in its output: {exc}") from exc
 
 
+async def measure_and_release() -> None:
+    """``measure``, then what it opened closed while its loop still runs."""
+    from app.core import boot
+
+    try:
+        await measure()
+    finally:
+        await boot.release()
+
+
 if __name__ == "__main__":
     # The worker's task runs it so, in a Python that exits: what measuring
     # imports (the project's index, the system service) is not kept.
     from app.core.log import setup_logging
 
     setup_logging()
-    asyncio.run(measure())
+    asyncio.run(measure_and_release())

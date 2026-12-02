@@ -37,6 +37,7 @@ from app.cli.bench_drivers import (
     choose_driver,
     substitute_path_params,
 )
+from app.core.constants import HOST_LOOPBACK
 from app.core.loops import ENGINE_LOOPS, resolve_loop
 from app.i18n import lazy_t, t
 from scripts.resolve_ports import _find_free_port
@@ -51,7 +52,7 @@ READY_TIMEOUT_S = 90.0
 def _is_serving(port: int) -> bool:
     try:
         with urllib.request.urlopen(
-            f"http://127.0.0.1:{port}/health/", timeout=2
+            f"http://{HOST_LOOPBACK}:{port}/health/", timeout=2
         ) as response:
             return response.status < 500
     except (urllib.error.URLError, OSError):

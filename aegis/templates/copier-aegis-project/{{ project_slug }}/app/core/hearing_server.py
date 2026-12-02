@@ -78,7 +78,7 @@ async def read(url: str) -> HearingServerReading:
                 _loaded(client, url),
             )
         listed.raise_for_status()
-        models = sorted(m["id"] for m in listed.json()["data"])
+        models = speech_server.model_ids(listed.json())
         return HearingServerReading(
             base_url=url,
             available=True,

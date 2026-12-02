@@ -230,6 +230,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
                 "tests/components/test_worker_redis_keys.py",
                 "tests/components/test_worker_task_history.py",
                 "tests/components/test_worker_runtime.py",
+                "tests/components/test_worker_system_tasks.py",
                 "app/components/worker/patterns.py",
                 "app/components/worker/queue_once.py",
                 "tests/components/test_worker_patterns.py",

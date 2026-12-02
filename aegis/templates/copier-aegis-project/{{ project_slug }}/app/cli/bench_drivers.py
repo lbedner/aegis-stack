@@ -20,6 +20,7 @@ import tempfile
 from typing import NamedTuple
 
 from app.cli import theme
+from app.core.constants import HOST_LOOPBACK
 from app.i18n import t
 
 console = theme.console()
@@ -132,7 +133,7 @@ def _measure_ab(port: int, target: Target, requests: int, clients: int) -> Sampl
     with _body_file(target) as body:
         flags = _ab_flags(target, requests, clients, str(body) if body else None)
         completed = subprocess.run(
-            [AB, *flags, f"http://127.0.0.1:{port}{target.path}"],
+            [AB, *flags, f"http://{HOST_LOOPBACK}:{port}{target.path}"],
             capture_output=True,
             text=True,
             check=True,
@@ -162,7 +163,7 @@ def _measure_ab_docker(
     # 1.54x native). Either way, do not compare a container number to a
     # native one.
     if sys.platform == "linux":
-        network, host = ["--network", "host"], "127.0.0.1"
+        network, host = ["--network", "host"], HOST_LOOPBACK
     else:
         network = ["--add-host=host.docker.internal:host-gateway"]
         host = "host.docker.internal"
@@ -214,7 +215,7 @@ def _measure_api_load_test(
         "--clients",
         str(clients),
         "--base-url",
-        f"http://127.0.0.1:{port}",
+        f"http://{HOST_LOOPBACK}:{port}",
         "--json",
     ]
     for key, value in target.headers.items():

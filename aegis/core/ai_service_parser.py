@@ -20,8 +20,6 @@ from ..constants import (
     AIFrameworks,
     AIProviders,
     AnswerKeys,
-    InferenceEmbeddings,
-    InferenceEngines,
     StorageBackends,
 )
 from ..i18n import t
@@ -32,7 +30,7 @@ from .option_spec import (
     multi_values,
     parse_options,
 )
-from .services import SERVICES, inference_embeds, rag_embeds_out
+from .services import SERVICES, answers_embed, rag_embeds_out
 
 # Re-exported for help-string callers (e.g. aegis/commands/init.py).
 # These mirror the AI service spec's option choices and exist purely
@@ -109,11 +107,7 @@ def embed_default(
     now = {**answers, **changes}
     providers = multi_values(now.get(AnswerKeys.AI_PROVIDERS))
     # The component an Ollama provider brings is not in the answers yet.
-    served = AIProviders.OLLAMA in providers or inference_embeds(
-        now.get(AnswerKeys.INFERENCE) is True,
-        now.get(AnswerKeys.INFERENCE_ENGINE, InferenceEngines.DEFAULT),
-        now.get(AnswerKeys.INFERENCE_EMBEDDINGS, InferenceEmbeddings.NONE),
-    )
+    served = AIProviders.OLLAMA in providers or answers_embed(now)
     return {AnswerKeys.AI_RAG_EMBED_SERVER: rag_embeds_out(providers, served)}
 
 

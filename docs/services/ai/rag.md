@@ -374,7 +374,7 @@ A new RAG gets it without asking wherever the stack has something to embed with:
 
 | The stack has | RAG embeds with | torch in the app |
 |---|---|---|
-| The inference component's [embeddings server](../../components/inference.md#an-embeddings-server) (`inference[embeddings]`) | that server: a local model with no Ollama and no key | no |
+| The inference component's [embeddings server](../../components/inference.md#an-embeddings-server) (`inference[embeddings]`; with a hosted chat provider, `inference[no_chat,embeddings]`) | that server: a local model with no Ollama and no key | no |
 | Ollama (a chat provider, or the inference engine) | Ollama | no |
 | OpenAI as a chat provider | OpenAI, with the key chat already has | no |
 | None of these | a model in the app | yes |

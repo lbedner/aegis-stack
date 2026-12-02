@@ -607,7 +607,8 @@ COMPONENTS: dict[str, ComponentSpec] = {
             "ai[voice] speaks through, and a hearing server (speaches, "
             "Parakeet on the CPU), which it hears through, and an "
             "embeddings server (llama.cpp holding one embedding model), "
-            "which RAG embeds through."
+            "which RAG embeds through. With no chat model server "
+            "(inference[no_chat]) it runs only those other servers."
         ),
         # The engine's and the speech server's containers only exist for
         # ``placement=docker``; the hearing server's wherever it is chosen.
@@ -622,7 +623,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
             OptionSpec(
                 name="engine",
                 mode=OptionMode.SINGLE,
-                choices=list(InferenceEngines.ALL),
+                choices=list(InferenceEngines.CHOICES),
                 default=InferenceEngines.DEFAULT,
                 answer_key=AnswerKeys.INFERENCE_ENGINE,
                 switchable=True,

@@ -180,6 +180,19 @@ def serve(
     monkeypatch.setattr(settings, "INFERENCE_ENGINE", client.NAME)
     monkeypatch.setitem(inference.ENGINES, client.NAME, client)
     monkeypatch.setattr(activity, "_tracker", activity.ActivityTracker())
+    # Its host section too, which a stack with no chat server leaves out.
+    from app.components.inference import sampler
+    from app.services.system import samplers
+
+    monkeypatch.setitem(samplers.HOSTS, "inference", sampler.HOST)
+
+
+def no_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The app with no chat model server (``inference[no_chat]``)."""
+    from app.components.inference.engine import NoEngine
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "INFERENCE_ENGINE", NoEngine.NAME)
 
 
 # The same server over HTTP, by path: what the engine contract test reads

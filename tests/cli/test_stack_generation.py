@@ -350,6 +350,21 @@ STACK_COMBINATIONS = [
         expected_pyproject_deps=["fastapi", "flet", "pydantic-ai"],
     ),
     StackCombination(
+        name="inference_no_chat",
+        # No chat model server: a hosted provider chats, and the component
+        # runs only its embeddings server, which RAG embeds through.
+        components=["inference[no_chat,embeddings]"],
+        services=["ai[pydantic-ai,sqlite,anthropic,rag]"],
+        description="The embeddings server alone, beside a hosted provider",
+        expected_files=[
+            "app/components/inference/engine.py",
+            "app/services/system/health_inference.py",
+            "app/services/rag/embedders.py",
+        ],
+        expected_docker_services=["webserver", "embeddings"],
+        expected_pyproject_deps=["fastapi", "flet", "pydantic-ai"],
+    ),
+    StackCombination(
         name="inference_speech",
         # A speech and a hearing server beside Ollama, all in docker: their
         # containers, the speech server's health under the inference check,

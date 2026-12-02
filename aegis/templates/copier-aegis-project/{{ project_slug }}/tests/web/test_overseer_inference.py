@@ -19,6 +19,7 @@ from app.components.inference.engine import (
     ModelDetails,
 )
 from app.components.inference.llamacpp import LlamaCppEngine
+from app.components.web_frontend import overseer_inference as page
 from app.components.web_frontend import overseer_inference_speech as speech_page
 from app.components.web_frontend import overseer_inference_text as text_page
 from app.core import hearing_server, speech_server
@@ -29,6 +30,7 @@ from tests._fake_ollama import (
     SPEECH_READY,
     SPEECH_URL,
     FakeClient,
+    no_chat,
     serve,
     speaking,
 )
@@ -36,7 +38,10 @@ from tests.web.dom import chart_json, one, select, stat, table_text, text
 from tests.web.overseer import sent_events, sign_in, status_with
 
 PAGE = "/overseer/components/inference"
-TEXT = f"{PAGE}/ollama"
+# The text engine's page is the stack's own (Ollama's, llama.cpp's, or the
+# one that says there is none), whatever engine a test serves.
+ENGINE = page.ENGINES[0].engine
+TEXT = f"{PAGE}/{ENGINE.id}"
 SPEECH = f"{PAGE}/{speech_server.SLUG}"
 OLLAMA = ComponentStatus(
     name="inference",
@@ -82,7 +87,7 @@ def test_the_nav_groups_the_engines_by_job(signed_in: TestClient) -> None:
     ]
     assert [text(a) for a in select(html, "#overseer-subnav nav a")] == [
         "Overview",
-        "Ollama",
+        ENGINE.name,
         speech_server.NAME,
         hearing_server.NAME,
         "Container",
@@ -115,7 +120,7 @@ def test_the_overview_is_a_row_per_engine(
     assert rows["Ollama"]["Memory"] == "4.2 GB"
     assert rows[speech_server.NAME]["Memory"] == "812.0 MB"
     links = select(_get(signed_in), "#inference-engines tbody a")
-    assert {a.get("href") for a in links} >= {TEXT, SPEECH}
+    assert SPEECH in {a.get("href") for a in links}
 
 
 def test_a_row_that_reports_no_memory_says_so_never_zero(
@@ -271,6 +276,16 @@ def test_without_a_speech_server_it_says_how_to_add_one(
     signed_in: TestClient,
 ) -> None:
     assert "SPEECH_BASE_URL" in text(one(_get(signed_in, SPEECH), "[data-empty]"))
+
+
+def test_without_a_chat_server_the_text_page_says_how_to_add_one(
+    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_chat(monkeypatch)
+
+    for tab in (None, "models"):
+        said = text(one(_get(signed_in, TEXT, tab), "[data-empty]"))
+        assert "aegis add inference[ollama]" in said
 
 
 def test_the_engines_overview_says_what_it_holds_and_the_memory(

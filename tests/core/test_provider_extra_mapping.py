@@ -127,3 +127,25 @@ class TestPydanticAIProviderExtraMapping:
             pydantic_dep = next(d for d in deps if "pydantic-ai-slim" in d)
             # Should only have "openai" once, not "openai,openai"
             assert pydantic_dep.count("openai") == 1
+
+
+def test_the_openai_extra_ships_whatever_the_provider() -> None:
+    """The app's agent builder imports the OpenAI SDK for its
+    OpenAI-compatible providers (``llm/agents.py``), so a stack on
+    Anthropic alone needs it too; one that had it keeps its line."""
+    import re
+
+    from tests.core._compose import render
+
+    def extras(providers: str) -> list[str]:
+        found = render(
+            "pyproject.toml.jinja",
+            include_ai=True,
+            ai_framework="pydantic-ai",
+            ai_providers=providers,
+        )
+        return re.findall(r"pydantic-ai-slim\[([^\]]+)\]", found)
+
+    assert extras("anthropic") == ["anthropic,openai"]
+    assert extras("public") == ["openai"]
+    assert extras("anthropic,openai") == ["anthropic,openai"]

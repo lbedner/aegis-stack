@@ -6,6 +6,7 @@ MESSAGES: dict[str, str] = {
         "项目名称不合法，仅支持英文字母、数字、连字符和下划线。"
     ),
     "validation.reserved_name": "「{name}」是系统保留名称，请换一个。",
+    "validation.rag_needs_embedder": "This project's RAG embeds through Ollama. Add the embeddings server with the change: aegis add inference[{engine},embeddings].",
     "validation.local_provider_engine": "AI 提供方 {providers} 需要同名的 inference 组件引擎;此处的引擎是 '{engine}'。",
     "validation.name_too_long": "项目名称过长，最多 50 个字符。",
     "validation.invalid_python": (

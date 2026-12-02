@@ -6,6 +6,7 @@ it); it runs at its ``interval`` while someone watches and its
 """
 
 {% if include_inference -%}
+from app.components.inference import inference_engine_class
 from app.components.inference.sampler import EMBEDDINGS, HEARING, SPEECH
 from app.components.inference.sampler import HOST as INFERENCE_HOST
 from app.components.inference.sampler import SAMPLER as INFERENCE
@@ -24,9 +25,9 @@ SAMPLERS = [
     ui_runtime.CONTAINERS,
     ui_resources.HOST,
 {%- if include_inference %}
-    INFERENCE,
-    # Only where a speech, hearing or embeddings server is set: with none,
-    # each would read nothing.
+    # Only where a chat model, speech, hearing or embeddings server is set:
+    # with none, each would read nothing.
+    *([INFERENCE] if inference_engine_class().SERVES else []),
     *([SPEECH] if speech_server.reach(settings) else []),
     *([HEARING] if hearing_server.reach(settings) else []),
     *([EMBEDDINGS] if embeddings_server.reach(settings) else []),
@@ -43,6 +44,6 @@ SAMPLERS = [
 # (``ui_runtime.host_of``).
 HOSTS = {
 {%- if include_inference %}
-    "inference": INFERENCE_HOST,
+    **({"inference": INFERENCE_HOST} if inference_engine_class().SERVES else {}),
 {%- endif %}
 }

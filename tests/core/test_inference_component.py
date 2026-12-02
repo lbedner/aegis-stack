@@ -564,3 +564,63 @@ def test_adding_a_provider_keeps_the_installed_engine() -> None:
 
     assert local_engine_rule(["llamacpp"], "ollama")
     assert local_engine_rule(["ollama", "openai"], "ollama") is None
+
+
+def test_the_component_runs_with_no_chat_server() -> None:
+    """``inference[no_chat,...]``: its other servers, and no engine's
+    container, volume or dependency."""
+    context = TemplateGenerator(
+        "demo", ["inference[no_chat,docker,embeddings]"]
+    ).get_template_context()
+    assert context[AnswerKeys.INFERENCE_ENGINE] == "no_chat"
+    assert context["docker_services"][-1] == "embeddings"
+    assert "no_chat" not in context["docker_services"]
+
+    found = _compose(inference_engine="no_chat", inference_embeddings="embeddings")
+    assert "embeddings" in found["services"]
+    assert {"ollama", "llamacpp", "no_chat"}.isdisjoint(found["services"])
+    assert "no_chat" not in found["services"]["webserver"].get("depends_on", {})
+    assert not [v for v in found["volumes"] if v.startswith("no_chat")]
+
+
+def test_a_local_provider_has_nothing_to_chat_with_without_a_chat_server() -> None:
+    from aegis.core.selection import SelectionError, stack_components
+    from aegis.core.services import local_engine_rule
+
+    with pytest.raises(SelectionError, match="engine"):
+        stack_components(["inference[no_chat]"], ["ai[ollama]"])
+    assert local_engine_rule(["openai"], "no_chat") is None
+
+
+def test_an_engine_change_keeps_the_ai_service_something_to_run_on() -> None:
+    """``services.engine_change``, which every ``aegis add inference[...]``
+    goes through: a switch moves a local provider, a first add beside one
+    of another name is refused, and a RAG that embeds through Ollama is not
+    left with nothing to embed with."""
+    from aegis.core.services import engine_change
+
+    ai = {"include_ai": True, "ai_providers": "ollama,openai"}
+    assert engine_change(ai, {"inference_engine": "llamacpp"}, installed=True) == {
+        "ai_providers": "llamacpp,openai"
+    }
+    # Dropping the chat server never renames a provider after it.
+    for installed in (False, True):
+        with pytest.raises(ValueError, match="ollama"):
+            engine_change(ai, {"inference_engine": "no_chat"}, installed=installed)
+    assert engine_change(ai, {"inference_engine": "ollama"}, installed=False) == {}
+    assert engine_change({}, {"inference_engine": "no_chat"}, installed=False) == {}
+
+    rag = {
+        "include_ai": True,
+        "ai_providers": "anthropic",
+        "ai_rag": True,
+        "ai_rag_embed_server": True,
+        "include_inference": True,
+        "inference_engine": "ollama",
+    }
+    with pytest.raises(ValueError, match="embeddings"):
+        engine_change(rag, {"inference_engine": "no_chat"}, installed=True)
+    took = {"inference_engine": "no_chat", "inference_embeddings": "embeddings"}
+    assert engine_change(rag, took, installed=True) == {"ai_providers": "anthropic"}
+    keyed = rag | {"ai_providers": "openai"}
+    assert engine_change(keyed, {"inference_engine": "no_chat"}, installed=True)

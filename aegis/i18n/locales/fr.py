@@ -7,6 +7,7 @@ MESSAGES: dict[str, str] = {
         "et underscores sont autorisés."
     ),
     "validation.reserved_name": "« {name} » est un nom réservé.",
+    "validation.rag_needs_embedder": "This project's RAG embeds through Ollama. Add the embeddings server with the change: aegis add inference[{engine},embeddings].",
     "validation.local_provider_engine": "Le fournisseur d'IA {providers} a besoin du moteur du même nom du composant inference ; le moteur ici est '{engine}'.",
     "validation.name_too_long": ("Nom de projet trop long. Maximum 50 caractères."),
     "validation.invalid_python": (

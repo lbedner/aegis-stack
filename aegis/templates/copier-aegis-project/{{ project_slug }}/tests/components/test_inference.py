@@ -10,7 +10,7 @@ from app.components.inference.activity import (
     ActivityTracker,
     get_inference_activity,
 )
-from app.components.inference.engine import InferenceServerStatus
+from app.components.inference.engine import InferenceServerStatus, NoEngine
 from app.components.inference.ollama import OllamaEngine
 from app.core import hearing_server, series, speech_server
 from app.core.config import settings
@@ -29,6 +29,7 @@ from tests._fake_ollama import (
     FakeClient,
     down,
     hearing,
+    no_chat,
     serve,
     serving,
 )
@@ -370,6 +371,8 @@ def test_the_inference_page_charts_come_with_the_component() -> None:
     inference carries none of them."""
     from app.services.system import ui_runtime
 
+    if not ui_runtime.host_of("inference"):
+        pytest.skip("no chat model server in this stack")
     assert ui_runtime.host_of("inference") is sampler.HOST
     assert [c.key for c in sampler.HOST.charts] == ["model-memory", "tokens", "latency"]
     assert ui_runtime.host_of("redis") is None
@@ -429,3 +432,40 @@ class TestHearingServer:
         status = await check_inference_health()
 
         assert hearing_server.SLUG not in status.sub_components
+
+
+class TestNoChatServer:
+    """``inference[no_chat]``: the check is its other servers'."""
+
+    @pytest.fixture(autouse=True)
+    def none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        no_chat(monkeypatch)
+        monkeypatch.setattr(settings, "SPEECH_BASE_URL", None)
+        monkeypatch.setattr(settings, "HEARING_BASE_URL", None)
+
+    async def test_alone_it_is_healthy_and_says_so(self) -> None:
+        status = await check_inference_health()
+
+        assert status.status == ComponentStatusType.HEALTHY
+        assert status.message == NoEngine.LABEL
+        assert status.sub_components == {}
+
+    async def test_it_reads_as_its_other_servers_together(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def read(url: str) -> SpeechServerReading:
+            return SPEECH_DOWN
+
+        monkeypatch.setattr(settings, "SPEECH_BASE_URL", SPEECH_URL)
+        monkeypatch.setattr(speech_server, "read", read)
+
+        status = await check_inference_health()
+
+        assert status.status == ComponentStatusType.UNHEALTHY
+        assert list(status.sub_components) == [speech_server.SLUG]
+        assert status.message == status.sub_components[speech_server.SLUG].message
+
+    async def test_the_modal_status_is_not_an_unreachable_server(self) -> None:
+        status = await sampler.current_status(fresh=True)
+
+        assert status.status == ComponentStatusType.HEALTHY

@@ -451,7 +451,8 @@ class TemplateGenerator:
         the hearing and embeddings servers' wherever there is one."""
         found: list[str] = []
         if self.inference_placement == InferencePlacement.DOCKER:
-            found.append(self.inference_engine)
+            if self.inference_engine in InferenceEngines.ALL:
+                found.append(self.inference_engine)
             if service := InferenceSpeech.SERVICES.get(self.inference_speech):
                 found.append(service)
         if service := InferenceHearing.SERVICES.get(self.inference_hearing):
@@ -635,7 +636,10 @@ class TemplateGenerator:
                 if extra not in pydantic_extras:
                     pydantic_extras.append(extra)
 
-            extras_str = ",".join(pydantic_extras) if pydantic_extras else "openai"
+            # The agent builder imports the OpenAI SDK whatever the provider.
+            if "openai" not in pydantic_extras:
+                pydantic_extras.append("openai")
+            extras_str = ",".join(pydantic_extras)
             return [
                 f"pydantic-ai-slim[{extras_str}]>=1.0.10,<3",
                 "httpx>=0.27.0,<0.29",  # For API providers

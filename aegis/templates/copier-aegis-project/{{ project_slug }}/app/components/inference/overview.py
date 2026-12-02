@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field
 
 from app.components.inference import ENGINES, inference_engine_class, sampler
-from app.components.inference.engine import InferenceServerStatus
+from app.components.inference.engine import InferenceServerStatus, NoEngine
 from app.core import (
     discovery,
     embeddings_server,
@@ -61,9 +61,17 @@ class Engine(NamedTuple):
 
 
 def text_engine() -> Engine:
-    """The app's text engine (Ollama, or llama.cpp)."""
+    """The app's text engine (Ollama, or llama.cpp; ``NoEngine`` where it
+    runs none, for the page that says how to add one)."""
     engine = inference_engine_class()
     return Engine(engine.NAME, engine.LABEL, TEXT)
+
+
+def text_unset() -> str:
+    """How an app with no chat model server gets one: the text page's
+    empty state, as each server's ``UNSET`` is its page's."""
+    commands = ", or ".join(e.add_command() for e in ENGINES.values())
+    return f"No chat model server is set. {NoEngine.HOW_TO_ADD}: {commands}."
 
 
 SPEECH_ENGINE = Engine(speech_server.SLUG, speech_server.NAME, SPEECH)
@@ -235,14 +243,19 @@ SERVERS = (
 def _to_add(has: list[bool]) -> list[EngineToAdd]:
     """Each server (``SERVERS``; ``has`` in that order) where none is set,
     and each other text engine (an app runs one, so adding another switches
-    to it)."""
+    to it; with none, it is the app's first)."""
     current = inference_engine_class()
+    how = (
+        f"Switch the app's text engine from {current.LABEL} to it."
+        if current.SERVES
+        else f"{NoEngine.HOW_TO_ADD}."
+    )
     found = [
         EngineToAdd(
             name=engine.LABEL,
             job=TEXT,
-            how=f"Switch the app's text engine from {current.LABEL} to it.",
-            command=f"aegis add inference[{engine.NAME}]",
+            how=how,
+            command=engine.add_command(),
         )
         for engine in ENGINES.values()
         if engine is not current
@@ -317,8 +330,11 @@ async def _readings(serving: bool) -> list[Any]:
     async def unset() -> None:
         return None
 
+    # With no chat model server its sampler is not registered: read now,
+    # which asks no one (``NoEngine``).
+    served = inference_engine_class().SERVES
     return await asyncio.gather(
-        read(sampler.SAMPLER),
+        (read if served else _now)(sampler.SAMPLER),
         *(
             read(getattr(sampler, s.sampler)) if s.module.reach(settings) else unset()
             for s in SERVERS
@@ -335,7 +351,7 @@ async def read_overview(session: Any, *, serving: bool = True) -> InferenceOverv
     database's; read from the sampled series where this process is the
     webserver (``serving``; a CLI command is not)."""
     (server, url), *read = await _readings(serving)
-    rows = [text_row(server, url)]
+    rows = [text_row(server, url)] if inference_engine_class().SERVES else []
     rows += [
         s.row(reading)
         for s, reading in zip(SERVERS, read, strict=True)

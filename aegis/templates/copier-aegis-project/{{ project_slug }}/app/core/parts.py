@@ -311,7 +311,7 @@ PARTS: dict[str, Part] = {
             Option(
                 name="engine",
                 mode="single",
-                choices=("ollama", "llamacpp"),
+                choices=("ollama", "llamacpp", "no_chat"),
                 default="ollama",
                 answer="inference_engine",
             ),

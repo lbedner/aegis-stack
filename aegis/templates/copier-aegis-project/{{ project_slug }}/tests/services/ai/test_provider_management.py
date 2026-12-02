@@ -91,6 +91,21 @@ class TestCheckProviderDependencyInstalled:
         assert check_provider_dependency_installed("mistral") is True
 
 
+def test_a_local_provider_is_installed_only_as_the_engine_the_app_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its SDK ships with every stack; what it needs is its engine."""
+    pytest.importorskip("app.components.inference")
+    from app.core.config import settings
+    from tests._fake_ollama import no_chat
+
+    monkeypatch.setattr(settings, "INFERENCE_ENGINE", "llamacpp")
+    assert check_provider_dependency_installed("llamacpp")
+    assert not check_provider_dependency_installed("ollama")
+    no_chat(monkeypatch)
+    assert not check_provider_dependency_installed("llamacpp")
+
+
 class TestGetMissingDependency:
     """Tests for getting missing dependency package name."""
 

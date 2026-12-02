@@ -7,6 +7,7 @@ MESSAGES: dict[str, str] = {
         "дефисы и символы подчёркивания."
     ),
     "validation.reserved_name": "«{name}» — зарезервированное имя.",
+    "validation.rag_needs_embedder": "This project's RAG embeds through Ollama. Add the embeddings server with the change: aegis add inference[{engine},embeddings].",
     "validation.local_provider_engine": "ИИ-провайдеру {providers} нужен одноимённый движок компонента inference; здесь движок '{engine}'.",
     "validation.name_too_long": ("Имя проекта слишком длинное. Максимум 50 символов."),
     "validation.invalid_python": (

@@ -21,6 +21,7 @@ from app.services.ai.models.llm import (
     LLMOrg,
     LLMPrice,
 )
+from app.services.ai.models.provider_names import LOCAL_PROVIDERS
 
 RowT = TypeVar("RowT", bound=SQLModel)
 
@@ -96,6 +97,20 @@ def local_models_present(session: Session, engine: str) -> bool:
         select(LargeLanguageModel.id)
         .join(LLMOrg, LargeLanguageModel.served_by_org_id == LLMOrg.id)
         .where(LLMOrg.name == engine)
+        .limit(1)
+    ).first()
+    return first is not None
+
+
+def former_engine_models(session: Session, engine: str) -> bool:
+    """Whether the picker still offers a model of a local engine other than
+    ``engine`` (the one the app runs; its name for none matches no vendor):
+    left from before a switch, for the local sync to turn off."""
+    first = session.exec(
+        select(LargeLanguageModel.id)
+        .join(LLMOrg, LargeLanguageModel.served_by_org_id == LLMOrg.id)
+        .where(col(LLMOrg.slug).in_(LOCAL_PROVIDERS - {engine}))
+        .where(col(LargeLanguageModel.enabled))
         .limit(1)
     ).first()
     return first is not None

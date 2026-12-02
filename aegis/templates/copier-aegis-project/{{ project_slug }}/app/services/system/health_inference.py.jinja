@@ -38,14 +38,25 @@ def inference_status(
 ) -> ComponentStatus:
     """The check from its engines' statuses: it reads as the text engine
     (the app's chat runs on it, and every reader of the check finds its
-    version and models here), each engine a sub-component under it."""
+    version and models here), each engine a sub-component under it. With
+    no chat model server it reads as its other servers together, and
+    what stands in the engine's place (``engine_status``) is not one."""
+    from app.components.inference import inference_engine_class
+
+    from .health import propagate_status  # health imports this module
+
+    served = inference_engine_class().SERVES
+    under = (engine, *others) if served else others
+    status = engine.status if served else propagate_status([e.status for e in under])
+    # The engine; without one, the server the status is (a failing one's).
+    head = next((e for e in under if e.status == status), engine)
     return ComponentStatus(
         name=ComponentName.INFERENCE,
-        status=engine.status,
-        message=engine.message,
+        status=status,
+        message=head.message,
         response_time_ms=None,
         metadata=engine.metadata,
-        sub_components={e.name: e for e in (engine, *others)},
+        sub_components={e.name: e for e in under},
     )
 
 
@@ -75,6 +86,14 @@ def engine_status(
     from app.components.inference import inference_engine_class
 
     engine = inference_engine_class()
+    if not engine.SERVES:  # none (``inference[no_chat]``): nothing wrong
+        return ComponentStatus(
+            name=engine.NAME,
+            status=ComponentStatusType.HEALTHY,
+            message=engine.LABEL,
+            response_time_ms=None,
+            metadata={},
+        )
     if not server_status.available:
         return ComponentStatus(
             name=engine.NAME,

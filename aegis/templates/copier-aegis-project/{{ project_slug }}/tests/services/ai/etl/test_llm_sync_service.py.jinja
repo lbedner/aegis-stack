@@ -883,12 +883,32 @@ class TestLocalSync:
         # Its chat template takes tools, so it can drive an agent (a call).
         assert model.supports_tools is True
 
+    async def test_with_no_chat_server_no_local_model_stays_in_the_picker(
+        self, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``inference[no_chat]`` after an engine: its models go."""
+        from tests._fake_ollama import no_chat
+
+        no_chat(monkeypatch)
+        service = LLMSyncService(sync_db_session)
+        TestCatalogStats._served_model(service, "ollama", "qwen3:8b-mlx")
+        TestCatalogStats._served_model(service, "openai", "gpt-5")
+
+        await LLMSyncService(sync_db_session).sync_local()
+
+        enabled = {
+            m.model_id: m.enabled
+            for m in sync_db_session.exec(select(LargeLanguageModel)).all()
+        }
+        assert enabled == {"qwen3:8b-mlx": False, "gpt-5": True}
+
     async def test_a_model_the_engine_stopped_serving_leaves_the_picker(
         self, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The picker lists enabled models: one its engine no longer has
         (removed, or one it cannot load) is turned off, and on again when
-        it comes back. Another engine's models are not its to turn off."""
+        it comes back. An app runs one engine, so another's (left from
+        before a switch) have no server behind them and go too."""
         import httpx
 
         from app.components.inference.llamacpp import LlamaCppEngine
@@ -929,7 +949,7 @@ class TestLocalSync:
         assert enabled == {
             "gpt-oss:20b": False,
             _fake_llamacpp.MODEL: True,
-            "qwen3:8b-mlx": True,
+            "qwen3:8b-mlx": False,
         }
 
     async def test_a_router_marks_what_a_loaded_model_can_do_and_keeps_the_rest(

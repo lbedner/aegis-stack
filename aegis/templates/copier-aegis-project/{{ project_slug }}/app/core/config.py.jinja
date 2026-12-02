@@ -442,7 +442,7 @@ class Settings(
     # Ollama settings (local LLM inference)
 {% if ollama_mode == "host" %}
     OLLAMA_BASE_URL: str = "http://host.docker.internal:11434"  # Host mode default
-{% elif ollama_mode == "docker" %}
+{% elif ollama_mode == "docker" and inference_engine == "ollama" %}
     OLLAMA_BASE_URL: str = "http://ollama:11434"  # Docker mode default
 {% else %}
     OLLAMA_BASE_URL: str = "http://localhost:11434"  # Default for local testing

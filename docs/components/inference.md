@@ -7,6 +7,7 @@ aegis add inference                   # Ollama on the host (the default)
 aegis add inference[docker]           # Ollama as a container in the compose stack
 aegis add inference[llamacpp]         # llama.cpp's llama-server on the host
 aegis add inference[llamacpp,docker]  # llama-server as a container
+aegis add inference[no_chat,embeddings]  # no chat model server: its other servers only
 ```
 
 The AI service's local provider of the same name pulls the component in, so `aegis init --services "ai[ollama]"` (or `ai[llamacpp]`) gets it without asking; a local provider needs the engine of its name. It also stands alone: a model server with no AI service still gets the client, the health check and the dashboard.
@@ -70,6 +71,19 @@ aegis add inference[ollama]     # and back
 ```
 
 Point `LLAMACPP_BASE_URL` in `.env` at the server if it is not on the default port.
+
+### No chat model server
+
+The chat model server is one of four the component runs, beside the [speech](#a-speech-server), [hearing](#a-hearing-server) and [embeddings](#an-embeddings-server) servers, and like them it can be left out. `no_chat` in its place makes a stack that chats with a hosted provider and still runs the others here:
+
+```bash
+aegis init my-app --components "inference[no_chat,embeddings]" --services "ai[anthropic,rag]"
+```
+
+- **No engine's container, volume or settings** are rendered, and nothing waits on one.
+- **The overview has no text row** (Overseer > Inference, `inference status` and the API); Ollama and llama.cpp are listed under what the app can add, and the health check reads as the other servers together.
+- **A local AI provider is refused beside it**: `ai[ollama]` and `ai[llamacpp]` chat with the engine of their name.
+- **It takes a chat model server later** the same way engines switch: `aegis add inference[ollama]`. Going the other way, `aegis add inference[no_chat]` is refused while a local AI provider is installed.
 
 ## Where it runs
 
@@ -173,7 +187,7 @@ An embeddings server turns text into vectors for RAG, so the app holds no embedd
 aegis add inference[embeddings]   # an embeddings service in the compose stack
 ```
 
-It runs in docker whatever the placement and whichever engine chats, in about 300 MB of memory. Its model is kept in the `embeddings-models` volume (the first start downloads it).
+It runs in docker whatever the placement and whichever engine chats (or none: `inference[no_chat,embeddings]`), in about 300 MB of memory. Its model is kept in the `embeddings-models` volume (the first start downloads it).
 
 - **It is a row on the overview** (Overseer > Inference, `inference status` and the API): whether it answers, the model it holds, and `Knowledge` under Used by where RAG embeds through it.
 - **RAG embeds through it by default**: `RAG_EMBEDDING_PROVIDER=openai` asked at `EMBEDDINGS_BASE_URL`, for `nomic-embed-text` ([RAG](../services/ai/rag.md#embedding-providers)). A stack made with RAG and this server has no `torch` or `sentence-transformers`. One that had RAG first keeps embedding in the app until it runs `aegis add-service "ai[embed_server]"` and sets `RAG_EMBEDDING_PROVIDER=openai` in `.env` (which still names the old provider), then reindexes.

@@ -171,6 +171,20 @@ async def test_an_agents_read_leaves_the_sampler_at_its_idle_pace(
     assert view["rows"] and not await series.watched(ui_runtime.SAMPLER)
 
 
+async def test_each_service_says_how_it_was_last_sampled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """For a map that draws a container: its state from the last sample,
+    no Docker call of its own; nothing before there is one."""
+    use_runtime(monkeypatch, FakeRuntime(REDIS, STOPPED))
+    assert await ui_runtime.service_states() == {}
+    await series.sample(ui_runtime.CONTAINERS)
+    states = await ui_runtime.service_states()
+    assert states[REDIS.service] == ("running", "healthy")
+    assert states[STOPPED.service][1] == "unhealthy"
+    assert not await series.watched(ui_runtime.SAMPLER)
+
+
 async def test_without_a_deploy_target_the_sampler_reads_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

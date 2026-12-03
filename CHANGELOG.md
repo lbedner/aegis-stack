@@ -9,6 +9,11 @@
 
 ### Added
 
+- **The assistant draws the stack she is putting together.** A `stack`
+  card kind: she passes the selection, the check stages what it builds,
+  and the card shows it on Overseer's own map: every part, its options,
+  and what the selection brought (the database under auth, the
+  embeddings server under RAG), with the command when opened larger.
 - **The menu says the rules, the Python versions and the blueprints.**
   `aegis menu` now carries `rules` (what `aegis init` refuses and what a
   choice brings, each as a sentence with the options it reads and an
@@ -202,6 +207,13 @@
 
 ### Fixed
 
+- **A component's wiring shows the containers it runs in.** Asked how
+  inference is wired, the assistant drew the component and neither of
+  its servers. A wiring card now draws a part's own containers as boxes
+  under it (the worker's queue workers, inference's speech and
+  embeddings servers), each saying how it was last sampled (running,
+  exited); the Server's container stays off every card but the
+  Server's.
 - **A project name the shell would misread is refused.** `aegis init`
   took a name starting with a dash (`--help`) or ending in a newline.
 - **A service with brackets no longer skips the component check.** With

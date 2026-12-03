@@ -58,6 +58,7 @@ from .selection import (
     SelectionError,
     build_replay_command,
     checked_selection,
+    flags_given,
     init_command_for,
 )
 
@@ -66,6 +67,7 @@ __all__ = [
     "SelectionError",
     "build_replay_command",
     "checked_selection",
+    "flags_given",
     "init_command_for",
 ]
 '''

@@ -116,7 +116,7 @@ Every stack carries the check `aegis init` runs on a selection, as `app/core/sta
 - **`part`** (`ai`): that part whole, every option with its choices and default.
 - **`components`, `services` or a `blueprint`** (with an optional `python_version` and `name`): the selection checked. It comes back as the command that builds it and every part it makes, or as the rules it breaks and the components missing.
 
-The command is only ever the tool's: an agent checks the selection and gives that back, never writes one. The assistant's map names the tool, so "help me put together a stack for a booking site" is answered from the real menu. From a shell it is `<app> stack-menu show [part]` and `<app> stack-menu check -s "auth[org],ai[anthropic,rag]"` (exit 1 on a refused selection); over HTTP, `GET /api/v1/stack-menu`, `/api/v1/stack-menu/parts/{name}` and `/api/v1/stack-menu/check`.
+Where the assistant can draw cards, a checked selection is also a `stack` card: the parts it builds on Overseer's own map, those the selection brought marked, each with its options, and the command when opened larger. The command is only ever the tool's: an agent checks the selection and gives that back, never writes one. The assistant's map names the tool, so "help me put together a stack for a booking site" is answered from the real menu. From a shell it is `<app> stack-menu show [part]` and `<app> stack-menu check -s "auth[org],ai[anthropic,rag]"` (exit 1 on a refused selection); over HTTP, `GET /api/v1/stack-menu`, `/api/v1/stack-menu/parts/{name}` and `/api/v1/stack-menu/check`.
 
 ## Proposals: Writes the User Approves
 

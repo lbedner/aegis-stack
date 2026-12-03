@@ -8,9 +8,7 @@ icons and semantic colors, so CLI and dashboard remain consistent.
 from app.core.constants import ComponentName
 
 from .models import ComponentStatusType
-{%- if include_worker %}
 from .topology import QUEUE
-{%- endif %}
 
 
 def get_status_icon(status: ComponentStatusType) -> str:
@@ -72,81 +70,41 @@ def registry_entry(key: str) -> tuple[str, str]:
 def get_component_title(component_name: str) -> str:
     """The one name for a component or service, on every surface.
 
-    Components are keyed by name, services as ``service_<name>``. Anything
-    unlisted (a plugin) is title-cased from its key.
+    Components are keyed by name, services as ``service_<name>``. Every
+    part the framework has is here, whether or not this stack has it (a
+    stack card names what another stack would build). Anything unlisted
+    (a plugin) is title-cased from its key.
     """
     mapping = {
         ComponentName.BACKEND: "Server",
         ComponentName.FRONTEND: "{{ 'Flet Frontend' if include_htmx else 'Frontend' }}",
-        {%- if include_htmx %}
         ComponentName.WEB_FRONTEND: "Web Frontend",
-        {%- endif %}
-        {%- if include_database %}
         ComponentName.DATABASE: "Database",
-        {%- endif %}
         ComponentName.CACHE: "Cache",
-        {%- if include_worker %}
         ComponentName.WORKER: "Worker",
         # Not a component: the worker's queue, on Overseer's map.
         QUEUE: "Queue",
-        {%- endif %}
-        {%- if include_scheduler %}
         ComponentName.SCHEDULER: "Scheduler",
-        {%- endif %}
-        {%- if include_observability %}
         ComponentName.OBSERVABILITY: "Observability",
-        {%- endif %}
-        {%- if include_storage %}
         ComponentName.STORAGE: "Storage",
-        {%- endif %}
-        {%- if include_browser %}
         ComponentName.BROWSER: "Browser",
-        {%- endif %}
-        {%- if include_runner %}
         ComponentName.RUNNER: "Runner",
-        {%- endif %}
-        {%- if include_mcp %}
         ComponentName.MCP: "MCP",
-        {%- endif %}
-        {%- if include_inference %}
         ComponentName.INFERENCE: "Inference",
-        {%- endif %}
-        {%- if include_ai %}
         "service_ai": "AI",
-        {%- endif %}
-        {%- if include_auth %}
         "service_auth": "Authentication",
-        {%- endif %}
-        {%- if include_blog %}
         "service_blog": "Blog",
-        {%- endif %}
-        {%- if include_comms %}
         "service_comms": "Communications",
-        {%- endif %}
-        {%- if include_documents %}
         "service_documents": "Documents",
-        {%- endif %}
-        {%- if include_research %}
         "service_research": "Research",
-        {%- endif %}
-        {%- if include_meetings %}
         "service_meetings": "Meetings",
-        {%- endif %}
-        {%- if include_insights %}
         "service_insights": "Insights",
-        {%- endif %}
-        {%- if include_payment %}
         "service_payment": "Payment",
-        {%- endif %}
         "service_rag": "RAG",
         # The job history the scheduler keeps, not the scheduler itself.
         "service_scheduler": "Scheduler history",
-        {%- if include_finance %}
         "service_finance": "Finance",
-        {%- endif %}
-        {%- if include_ingress %}
         ComponentName.INGRESS: "Ingress",
-        {%- endif %}
     }
     fallback = (
         component_name.removeprefix(SERVICE_PREFIX).replace("_", " ").replace("-", " ")

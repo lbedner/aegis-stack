@@ -1,0 +1,9 @@
+{# The stack a selection builds (``stack_card``), on Overseer's own map
+   (``chat_stack_card.drawn``): in the thread a still thumbnail; opened
+   larger, the map whole and the command that builds it. #}
+{% from "partials/chat/cards/_frame.html" import card_frame, card_map %}
+{% from "components/macros/layout.html" import command %}
+{% call card_frame("stack", card["title"], card["parts"]|length ~ " parts", card_url, large) %}
+  {{ card_map(stack_map, large) }}
+  {% if large %}<p data-command class="border-t border-aegis-border px-4 py-3 text-xs break-words">{{ command(card["command"]) }}</p>{% endif %}
+{% endcall %}

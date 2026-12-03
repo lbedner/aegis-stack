@@ -4,7 +4,7 @@ A drawn card rides the answer's trace as a ``chat_card`` marker carrying
 its id only; the card fetches its kind and kept payload over the API
 (``/api/v1/ai/cards``) and draws it with the dashboard's own chart cards,
 the kinds the htmx thread draws as charts. A click opens it larger, as the
-htmx frame does. A kind with no drawing here yet (table, compare, path),
+htmx frame does. A kind with no drawing here yet (table, compare, path, stack),
 or a card that is gone, is absent.
 """
 

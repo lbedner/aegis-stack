@@ -332,6 +332,17 @@ def blueprint_flags(slug: str) -> tuple[str | None, str | None]:
     return blueprints()[slug]
 
 
+def flags_given(
+    components: str | None, services: str | None, blueprint: str | None
+) -> tuple[str | None, str | None]:
+    """The flags a selection stands for: a blueprint's, each replaced by
+    the one given beside it."""
+    if blueprint is None:
+        return components, services
+    own_components, own_services = blueprint_flags(blueprint)
+    return components or own_components, services or own_services
+
+
 def checked_selection(
     project_name: str,
     components: str | None,
@@ -351,9 +362,7 @@ def checked_selection(
         rules.append(blueprint_rule(blueprint))
     if broken := [rule for rule in rules if rule]:
         raise SelectionError(broken)
-    if blueprint is not None:
-        own_components, own_services = blueprint_flags(blueprint)
-        components, services = components or own_components, services or own_services
+    components, services = flags_given(components, services, blueprint)
     checked = check_components(components) if components else None
     checked_services = check_services(services) if services else []
     if not checked_services:

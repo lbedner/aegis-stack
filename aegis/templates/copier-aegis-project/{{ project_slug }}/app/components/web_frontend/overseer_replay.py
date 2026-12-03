@@ -15,8 +15,6 @@ from collections.abc import Iterable
 from itertools import groupby, pairwise
 from typing import Any
 
-from markupsafe import Markup
-
 from app.core.edges import SERVER
 from app.core.ontology.model import State
 from app.core.ontology.observed import running
@@ -26,15 +24,14 @@ from app.services.system.kept_requests import RequestHop, RequestHops, RequestSu
 from app.services.system.staged_paths import registry_of
 from app.services.system.ui import is_service
 
-from . import overseer_container
+from . import overseer_container, overseer_map
 from .filters import answer_tone, worst_tone
 from .overseer_nav import NavItem, current_navigation
 from .overseer_zoom import Path, subject_of, title_of
-from .rendering import fragment, templates, with_query
+from .rendering import templates, with_query
 
 HOME = "/overseer/replay"
 BEATS = 10  # the way in takes a tenth of the request a part
-MAP = "pages/overseer/_overview_map.html"
 LIST_VIEW = "hops"  # a request's hops as a list (``listed``)
 # The way back out as it was answered (``filters.answer_tone``): fine,
 # refused (4xx), or failed (5xx).
@@ -256,7 +253,7 @@ async def _drawn(
         "at": round(at, 3),
         "ms": round(ms, 3),
         "lead": round(lead, 3),
-        "map": Markup(fragment(MAP, **view)),
+        "map": overseer_map.drawn(view),
     }
 
 

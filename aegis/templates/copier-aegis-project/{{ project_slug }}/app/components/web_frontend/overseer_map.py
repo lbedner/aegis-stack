@@ -8,8 +8,14 @@ only draws."""
 
 from typing import Any
 
+from markupsafe import Markup
+
 from app.core.ownership import HOST
 from app.services.system import topology
+
+from .rendering import fragment
+
+TEMPLATE = "pages/overseer/_overview_map.html"
 
 WIDTH = 1000  # the lines' coordinate width (the map is as wide as the page)
 MAIN = "#overseer-main"  # what the map's links swap, unless told otherwise
@@ -76,6 +82,13 @@ def layout(
         "map_across": across,
         "map_target": target,
     }
+
+
+def drawn(view: dict[str, Any]) -> Markup:
+    """A laid-out map (``layout``, or a page's own view of one) as its
+    markup, for what shows a map outside its page: a replay's scene, a
+    card."""
+    return Markup(fragment(TEMPLATE, **view))
 
 
 Placed = tuple[list[dict[str, Any]], dict[str, tuple[float, float, float]], float]

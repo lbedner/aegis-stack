@@ -15,12 +15,12 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, Response
 
+from app.components.web_frontend import chat_stack_card, overseer_replay
 from app.components.web_frontend import chat_surface as chat
-from app.components.web_frontend import overseer_replay
 from app.components.web_frontend.chat_surface import ChatSurface
 from app.components.web_frontend.rendering import dialog, fragment, templates
 from app.components.web_frontend.routes.partials.changes import card_missing
-from app.services.ai.service import PathCard, cards
+from app.services.ai.service import PathCard, StackCard, cards
 
 
 def add_card_routes(router: APIRouter, mount: ChatSurface) -> None:
@@ -76,6 +76,8 @@ async def drawn(
         context |= await overseer_replay.inside(kept.inside)
     elif isinstance(kept, PathCard) and kept.path:
         context |= await overseer_replay.card(kept.path, large)
+    elif isinstance(kept, StackCard):
+        context |= chat_stack_card.drawn(kept)
     return kind.template, context
 
 

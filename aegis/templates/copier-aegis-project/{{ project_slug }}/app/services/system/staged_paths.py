@@ -22,9 +22,13 @@ BEAT_MS = 100.0  # a staged hop's length, and the gap to the next
 # holding a sub-part or a table, either way.
 FOLLOWED = frozenset({EdgeKind.CALLS, EdgeKind.DEPENDS_ON})
 OUTSIDE = "outside:"  # an outside provider's map key, before its name
-# Code the map draws as a box of its own, keyed by its node id
+# What the map draws as a box of its own, keyed by its node id
 # (``queue:system``): what each is, under its name.
-CODE = {Kind.QUEUE: "Worker queue", Kind.TASK: "Worker task"}
+CODE = {
+    Kind.QUEUE: "Worker queue",
+    Kind.TASK: "Worker task",
+    Kind.CONTAINER: "Container",
+}
 # What the map places: a part, an outside provider, a table (as the
 # database holding it), and ``CODE``.
 PLACED = frozenset({Kind.COMPONENT, Kind.SERVICE, Kind.EXTERNAL, Kind.OBJECT, *CODE})
@@ -36,7 +40,8 @@ def registry_of(node_id: str) -> str:
     (a service and a component may share a name), an outside provider as
     ``outside:<name>``, a component by its name; a sub-part as its part,
     on whose card it is drawn (RAG's, AI's), a table as the database
-    holding it, and a worker's queue or task as itself (``CODE``)."""
+    holding it, and a worker's queue or task, or a container, as itself
+    (``CODE``)."""
     kind, name = parse_node_id(node_id)
     if kind is Kind.EXTERNAL:
         return OUTSIDE + name
@@ -53,11 +58,22 @@ def registry_of(node_id: str) -> str:
 def wired(model: SystemModel, node_id: str) -> dict[tuple[str, str], list[Edge]]:
     """``node_id``'s wiring (``graph.wiring``) as the map draws it: each
     pair of map keys a line joins, with its edges; a line within one box,
-    or to what the map places nothing for, left out. Empty, a wiring card
-    has nothing to draw."""
+    or to what the map places nothing for, left out. A container is
+    drawn only under the part asked for, and only its own: what has none
+    runs in the Server's, which says nothing of its wiring. Empty, a
+    wiring card has nothing to draw."""
     pairs: dict[tuple[str, str], list[Edge]] = {}
+    shared = {
+        e.target
+        for e in model.edges
+        if e.kind is EdgeKind.RUNS_ON and e.source == SERVER != node_id
+    }
     for edge in graph.wiring(model, node_id):
         ends = edge.source, edge.target
+        if edge.kind is EdgeKind.RUNS_ON and (
+            edge.source != node_id or edge.target in shared
+        ):
+            continue
         if all(parse_node_id(end)[0] in PLACED for end in ends):
             a, b = map(registry_of, ends)
             if a != b:

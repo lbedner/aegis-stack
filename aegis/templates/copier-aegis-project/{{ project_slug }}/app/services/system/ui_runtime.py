@@ -243,6 +243,23 @@ async def sampled(page: str) -> dict[str, Any]:
     return _view(page, await series.latest(SAMPLER), None)
 
 
+_WORST = ("healthy", "warning", "unhealthy")  # a row's ``state_status``
+
+
+async def service_states() -> dict[str, tuple[str, str]]:
+    """Each compose service's state and its status, as last sampled (no
+    Docker call, as ``sampled``): the worst of its instances. Empty with
+    no deploy target, or before the first sample."""
+    if not runtime.deployed():
+        return {}
+    tables: dict[str, Any] = await series.latest(SAMPLER) or {}
+    rows = sorted(
+        (row for table in tables.values() for row in table["rows"]),
+        key=lambda row: _WORST.index(row["state_status"]),
+    )
+    return {row["service"]: (row["state"], row["state_status"]) for row in rows}
+
+
 async def containers_of(
     pages: list[str], *, wait: bool = True
 ) -> dict[str, dict[str, Any]]:

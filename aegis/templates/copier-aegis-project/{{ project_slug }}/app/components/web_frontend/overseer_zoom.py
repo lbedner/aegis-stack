@@ -18,7 +18,7 @@ from app.core.ontology import EdgeKind, Kind, SystemModel, calls
 from app.core.ontology.model import node_id
 from app.core.ownership import HOST
 from app.core.source_index import Module
-from app.services.system import service_parts, service_pieces, topology
+from app.services.system import service_parts, service_pieces, topology, ui_runtime
 from app.services.system.service_pieces import Piece
 from app.services.system.staged_paths import CODE, OUTSIDE, registry_of
 from app.services.system.ui import (
@@ -28,6 +28,7 @@ from app.services.system.ui import (
 )
 
 from . import overseer_code, overseer_map, overseer_secrets
+from .filters import health_tone
 
 # What hangs off a piece, counted on it: the model's nodes its modules define.
 HANGING = {
@@ -401,8 +402,8 @@ def _on(
         for key in path.nodes
         if key in items or key.startswith(OUTSIDE)
     }
-    # A queue or a task, where a line joins it to what is drawn: a queue
-    # under the queue component, its tasks under it.
+    # A queue, a task or a container, where a line joins it to what is
+    # drawn: a queue under the queue component, its tasks under it.
     code = [key for key in path.nodes if key.partition(":")[0] in CODE]
     while joined := [
         key
@@ -426,16 +427,37 @@ def _laned(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def title_of(key: str) -> str:
-    """What a map key is called: an outside provider, a queue or a task by
-    its name."""
+    """What a map key is called: an outside provider, a queue, a task or
+    a container by its name."""
     kind, _, name = key.partition(":")
     return name if key.startswith(OUTSIDE) or kind in CODE else get_component_title(key)
 
 
 def _code(key: str) -> dict[str, Any]:
-    """A worker's queue or task as a node of its own: its name, and what it
-    is under it."""
+    """A worker's queue or task, or a container, as a node of its own: its
+    name, and what it is under it."""
     return _node(key, title_of(key), CODE[key.partition(":")[0]])
+
+
+async def stated(stack: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each container's node saying how it was last sampled
+    (``ui_runtime.service_states``): its state, and the tone of it. Read
+    only where one is drawn: a replay's scenes have none."""
+    boxes = {
+        item["key"]: item["key"].partition(":")[2]
+        for item in stack
+        if item["key"].startswith(f"{Kind.CONTAINER}:")
+    }
+    states = await ui_runtime.service_states() if boxes else {}
+
+    def one(item: dict[str, Any]) -> dict[str, Any]:
+        if (name := boxes.get(item["key"])) not in states:
+            return item
+        word, status = states[name]
+        told = f"{item['message']}: {word}"
+        return item | {"status": status, "tone": health_tone(status), "message": told}
+
+    return [one(item) for item in stack]
 
 
 def _outside(key: str) -> dict[str, Any]:

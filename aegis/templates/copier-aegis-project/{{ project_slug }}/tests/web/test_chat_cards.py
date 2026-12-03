@@ -19,10 +19,9 @@ from app.components.backend.api.ai.service import ai_service
 from app.components.web_frontend.overseer_ai_chat import OVERSEER
 from app.services.ai.models import AIProvider, MessageRole
 from app.services.ai.models.chat_card import ChatCard
+from tests.web.cards import CARDS
 from tests.web.dom import none, one, select, text
 from tests.web.overseer import AI, VIEWER, sign_in, status_with
-
-CARDS = f"{OVERSEER.path}/cards"
 
 
 @pytest.fixture

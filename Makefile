@@ -46,8 +46,9 @@ check: lint typecheck test ## Run all checks (fast tests only)
 check-all: lint typecheck test-all ## Run comprehensive checks (includes slow tests)
 
 # Install dependencies
-parts: ## Write each part's PluginSpec facts into the template (app/core/parts.py)
+parts: ## Write each part's PluginSpec facts and the selection check into the template (app/core/parts.py, app/core/stack_menu)
 	@uv run python -m aegis.core.parts
+	@uv run python -m aegis.core.stack_menu_file
 
 readme: ## Render the README's and docs' component and service tables from the specs
 	@uv run python -m aegis.core.catalog_docs

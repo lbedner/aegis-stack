@@ -6,8 +6,8 @@ for component selection during project generation.
 """
 
 from ..i18n import t
+from .catalog import COMPONENTS
 from .component_utils import extract_base_component_name
-from .components import COMPONENTS
 
 
 class DependencyResolver:

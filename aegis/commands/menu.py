@@ -25,19 +25,33 @@ def menu_command(
     services: str | None = typer.Option(
         None, "--services", "-s", help="A selection to check, as init takes it."
     ),
+    blueprint: str | None = typer.Option(
+        None, "--blueprint", "-b", help="A named starting point to check."
+    ),
+    python_version: str | None = typer.Option(
+        None, "--python-version", help="A Python version for the init command."
+    ),
 ) -> None:
     """Print the generator's menu as JSON, or check a selection against it.
 
     With no selection: every component and service, its options, and what
-    it requires, recommends and conflicts with. With --components and/or
-    --services: the init command that builds it ({"command": ...}), or the
+    it requires, recommends and conflicts with, the Python versions and
+    the blueprints. With --components, --services and/or --blueprint: the
+    init command that builds it ({"command": ...}), or the
     rules init refuses it for ({"rules": [...], "missing": [...]}, exit 1).
     """
-    if components is None and services is None:
+    if (components, services, blueprint, python_version) == (None,) * 4:
         _print(menu())
         return
     try:
-        _print({"command": init_command_for(name, components, services)})
+        command = init_command_for(
+            name,
+            components,
+            services,
+            python_version=python_version,
+            blueprint=blueprint,
+        )
+        _print({"command": command})
     except SelectionError as e:
         _print({"rules": e.rules, "missing": e.missing})
         raise typer.Exit(1) from None

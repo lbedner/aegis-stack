@@ -22,15 +22,14 @@ from ..constants import (
     AnswerKeys,
     StorageBackends,
 )
-from ..i18n import t
-from .component_files import AI_PERSISTENCE, group_on
 from .option_spec import (
     VariantConflictError,
     is_spec_with_options,
     multi_values,
     parse_options,
 )
-from .services import SERVICES, ai_inference, rag_embedder
+from .services import SERVICES
+from .stack_rules import ai_inference, embed_place_rule, rag_embedder
 
 # Re-exported for help-string callers (e.g. aegis/commands/init.py).
 # These mirror the AI service spec's option choices and exist purely
@@ -57,10 +56,8 @@ class AIServiceConfig:
 def parse_ai_service_config(service_string: str) -> AIServiceConfig:
     """Parse an ``ai[...]`` string into the legacy typed dataclass."""
     parsed = parse_options(service_string, SERVICES["ai"])
-    if parsed.get("embed_server") and parsed.get("embed_in_process"):
-        raise ValueError(
-            f"{service_string}: embed_server or embed_in_process, not both."
-        )
+    if rule := embed_place_rule(parsed):
+        raise ValueError(f"{service_string}: {rule}")
     return AIServiceConfig(
         framework=parsed["framework"],
         backend=parsed["backend"],
@@ -125,18 +122,3 @@ def upgrade_inference(
         and not parse_ai_service_config(service).embed_in_process
     )
     return ai_inference(multi_values(now.get(AnswerKeys.AI_PROVIDERS)), rag)
-
-
-def evals_rule(answers: Mapping[str, Any]) -> str | None:
-    """Why these answers cannot have the eval harness, or None: it scores
-    Pydantic AI's tool events and scripts a turn with its ``FunctionModel``,
-    which LangChain has neither of, and keeps its datasets and runs as
-    rows, which the memory backend has nowhere to put."""
-    if not group_on(AnswerKeys.AI_EVALS, answers):
-        return None
-    framework = answers.get(AnswerKeys.AI_FRAMEWORK, AIFrameworks.PYDANTIC_AI)
-    if framework != AIFrameworks.PYDANTIC_AI:
-        return t("validation.evals_needs_pydantic_ai", framework=framework)
-    if not group_on(AI_PERSISTENCE, answers):
-        return t("validation.evals_needs_database")
-    return None

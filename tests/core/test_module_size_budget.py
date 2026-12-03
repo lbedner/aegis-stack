@@ -47,7 +47,7 @@ PACKAGE_SHARE_MIN_LINES = 400
 DECLARATION_PARTS = ("models", "schemas", "i18n", "seeds", "fixtures", "locales")
 # Written whole by a generator, one record per part (``make parts``): a list
 # by construction, whatever its name.
-DECLARATION_FILES = ("core/parts.py",)
+DECLARATION_FILES = ("core/parts.py", "core/stack_menu/menu.py")
 
 # path -> line count when recorded. The refactoring backlog, largest first.
 BUDGET: dict[str, int] = {

@@ -29,21 +29,10 @@ from ..constants import (
     StorageBackends,
     WorkerBackends,
 )
-from ..core.components import (
-    COMPONENTS,
-    CORE_COMPONENTS,
-    ComponentSpec,
-    ComponentType,
-    inference_answers,
-)
+from ..core.components import COMPONENTS, CORE_COMPONENTS, ComponentSpec, ComponentType
 from ..core.plugins.spec import PartCategory, PluginSpec
-from ..core.services import (
-    SERVICE_GROUPS,
-    SERVICES,
-    group_header_key,
-    rag_embedder,
-    services_in,
-)
+from ..core.services import SERVICE_GROUPS, SERVICES, group_header_key, services_in
+from ..core.stack_rules import inference_answers, rag_embedder
 from ..i18n import t
 from . import brand
 

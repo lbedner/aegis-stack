@@ -5,7 +5,6 @@ This module defines all available services (auth, payment, AI, etc.), their depe
 and metadata used for project generation and validation.
 """
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,7 +14,6 @@ from ..constants import (
     AnswerKeys,
     AuthLevels,
     ComponentNames,
-    InferenceEmbeddings,
     InferenceEngines,
     PaymentProviders,
     StorageBackends,
@@ -56,6 +54,13 @@ from .plugins.spec import (
     RouterWiring,
     SymbolWiring,
 )
+from .stack_rules import (
+    backend_database,
+    brought_inference,
+    engine_database,
+    local_engine_rule,
+    stranded,
+)
 
 
 @dataclass(kw_only=True)
@@ -94,129 +99,6 @@ EVALS_PAGES = [
     "app/components/web_frontend/templates/pages/overseer/ai/_evals_runs.html",
     "tests/web/test_overseer_ai_evals.py",
 ]
-
-
-# Service registry - single source of truth for all available services
-def ai_inference(providers: list[str], rag: bool) -> list[str]:
-    """The inference component the AI service brings. A local provider
-    brings its engine of the same name (on the host, unless
-    inference[docker] says otherwise); Ollama, the default engine, leaves
-    the brackets off so the placement is still asked. A RAG that embeds
-    out of the app (``rag``) brings the embeddings server where nothing
-    else embeds: no OpenAI key, no Ollama. That is the whole component,
-    with no chat server, beside a hosted provider."""
-    engine = [InferenceEngines.LLAMACPP] if AIProviders.LLAMACPP in providers else []
-    ollama = AIProviders.OLLAMA in providers and not engine
-    if rag and not rag_embeds_out(providers, ollama):
-        axes = [*(engine or [InferenceEngines.NONE]), InferenceEmbeddings.EMBEDDINGS]
-        return [f"{ComponentNames.INFERENCE}[{','.join(axes)}]"]
-    if engine:
-        return [f"{ComponentNames.INFERENCE}[{engine[0]}]"]
-    return [ComponentNames.INFERENCE] if ollama else []
-
-
-def _brought_inference(parsed: dict[str, Any]) -> list[str]:
-    """``ai_inference``, of the service's parsed brackets."""
-    rag = bool(parsed.get("rag")) and not parsed.get("embed_in_process")
-    return ai_inference(list(parsed.get("providers") or []), rag)
-
-
-def inference_embeds(has: bool, engine: str, embeddings: str) -> bool:
-    """The inference component (``has`` it) has a server that embeds:
-    Ollama as its engine, or its embeddings server."""
-    return has and (
-        engine == InferenceEngines.OLLAMA or embeddings != InferenceEmbeddings.NONE
-    )
-
-
-def answers_embed(answers: dict[str, Any]) -> bool:
-    """``inference_embeds``, of a project's answers."""
-    return inference_embeds(
-        answers.get(AnswerKeys.INFERENCE) is True,
-        answers.get(AnswerKeys.INFERENCE_ENGINE, InferenceEngines.DEFAULT),
-        answers.get(AnswerKeys.INFERENCE_EMBEDDINGS, InferenceEmbeddings.NONE),
-    )
-
-
-def rag_embeds_out(providers: list[str], served: bool) -> bool:
-    """Whether a new RAG has something outside the app's process to embed
-    with: the stack's own server where one embeds (``served``:
-    ``inference_embeds``), or OpenAI where that is a chat provider, whose
-    key it then has. Where neither, it brings the embeddings server
-    (``ai_inference``)."""
-    return served or AIProviders.OPENAI in providers
-
-
-def rag_embedder(providers: list[str], answers: Mapping[str, Any]) -> str | None:
-    """What a new RAG embeds with unless told to keep the model in the
-    app: the inference component's embeddings server or Ollama (the one
-    in ``answers``, else the one ``ai_inference`` brings), else OpenAI
-    where that is a chat provider. None where the stack has a component
-    with neither and no OpenAI: the model stays in the app."""
-    if answers.get(AnswerKeys.INFERENCE) is not True:
-        for brought in ai_inference(providers, True):
-            from .components import component_option_answers
-
-            answers = {
-                AnswerKeys.INFERENCE: True,
-                **component_option_answers(brought, providers),
-            }
-    if answers.get(AnswerKeys.INFERENCE) is True:
-        embeddings = answers.get(
-            AnswerKeys.INFERENCE_EMBEDDINGS, InferenceEmbeddings.NONE
-        )
-        if embeddings != InferenceEmbeddings.NONE:
-            return InferenceEmbeddings.EMBEDDINGS
-        engine = answers.get(AnswerKeys.INFERENCE_ENGINE, InferenceEngines.DEFAULT)
-        if engine == InferenceEngines.OLLAMA:
-            return AIProviders.OLLAMA
-    return AIProviders.OPENAI if AIProviders.OPENAI in providers else None
-
-
-def embedder_rule(answers: Mapping[str, Any]) -> str | None:
-    """Why these answers leave RAG nothing to embed with, or None: it is
-    set to embed through a server, and the stack has neither a server
-    that embeds (``answers_embed``) nor OpenAI among its chat providers."""
-    out = answers.get(AnswerKeys.AI_RAG) and answers.get(AnswerKeys.AI_RAG_EMBED_SERVER)
-    if (
-        not out
-        or answers.get(AnswerKeys.include_key(AnswerKeys.SERVICE_AI)) is not True
-    ):
-        return None
-    providers = multi_values(answers.get(AnswerKeys.AI_PROVIDERS))
-    if rag_embeds_out(providers, answers_embed(dict(answers))):
-        return None
-    return t("validation.rag_no_embedder")
-
-
-def stranded(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
-    """``embedder_rule`` of ``after``, where a change makes it so: a
-    project that was already without an embedder is not refused for it."""
-    return None if embedder_rule(before) else embedder_rule(after)
-
-
-def inference_engine(component: str, providers: list[str]) -> str:
-    """The engine an ``inference[...]`` runs: the one its brackets name,
-    else the one a chosen local provider needs (``inference[docker]``
-    beside ``ai[llamacpp]`` is llama.cpp), else the default."""
-    named = component.partition("[")[2].rstrip("]").split(",")
-    for engine in named:
-        if engine.strip() in InferenceEngines.CHOICES:
-            return engine.strip()
-    if AIProviders.LLAMACPP in providers:
-        return InferenceEngines.LLAMACPP
-    return InferenceEngines.DEFAULT
-
-
-def local_engine_rule(providers: list[str], engine: str) -> str | None:
-    """A local AI provider chats with the inference engine of its name, so
-    ``ai[llamacpp]`` beside an Ollama engine has nothing to talk to."""
-    wrong = sorted(AIProviders.LOCAL & set(providers) - {engine})
-    if not wrong:
-        return None
-    return t(
-        "validation.local_provider_engine", providers=", ".join(wrong), engine=engine
-    )
 
 
 def engine_change(
@@ -403,9 +285,7 @@ SERVICES: dict[str, ServiceSpec] = {
                 # Auto-add engine-specific database; service_resolver
                 # normalisation drops the plain `database` already in
                 # required_components when a bracket variant is added.
-                auto_requires=lambda v: [f"{ComponentNames.DATABASE}[{v}]"]
-                if v
-                else [],
+                auto_requires=engine_database,
             ),
             OptionSpec(
                 name="oauth",
@@ -557,7 +437,7 @@ SERVICES: dict[str, ServiceSpec] = {
             ],
         ),
         name="ai",
-        auto_requires=_brought_inference,
+        auto_requires=brought_inference,
         # A re-add starts from what it asks for, not the capabilities of
         # the service removed.
         reset_answers_on_remove={
@@ -670,9 +550,7 @@ SERVICES: dict[str, ServiceSpec] = {
                 upgrades_from=StorageBackends.MEMORY,
                 about="guided.choice.storage",
                 # Persistence backends auto-add the matching database engine.
-                auto_requires=lambda v: [f"{ComponentNames.DATABASE}[{v}]"]
-                if v != StorageBackends.MEMORY
-                else [],
+                auto_requires=backend_database,
             ),
             OptionSpec(
                 name="providers",

@@ -7,7 +7,7 @@ to their required components and validating service-to-component compatibility.
 
 from ..constants import AnswerKeys, AuthLevels
 from ..i18n import t
-from .ai_service_parser import evals_rule
+from .catalog import SERVICES
 from .component_utils import extract_base_component_name, extract_base_service_name
 from .dependency_resolver import DependencyResolver
 from .option_spec import (
@@ -16,7 +16,7 @@ from .option_spec import (
     parse_options,
     variant_answers,
 )
-from .services import SERVICES, get_service_dependencies
+from .stack_rules import embed_place_rule, evals_rule
 
 
 def _normalise_bracket_variants(components: set[str]) -> set[str]:
@@ -30,6 +30,64 @@ def _normalise_bracket_variants(components: set[str]) -> set[str]:
     """
     bracketed_bases = {extract_base_component_name(c) for c in components if "[" in c}
     return {c for c in components if "[" in c or c not in bracketed_bases}
+
+
+def per_user_rule(services: list[str]) -> list[str]:
+    """``insights[per_user]`` needs ``auth[org]`` beside it: its
+    ``project`` table foreign-keys to ``user.id`` and ``organization.id``,
+    and only org-level auth ships both, so without it the migration fails
+    at ``alembic upgrade``.
+
+    A third option-conditional service dependency makes this a generic
+    ``auto_required_services`` on ``OptionSpec`` (as ``auto_requires`` is
+    for components)."""
+    base_services = [extract_base_service_name(s) for s in services]
+    errors: list[str] = []
+    for service in services:
+        base_service = extract_base_service_name(service)
+        if base_service != AnswerKeys.SERVICE_INSIGHTS:
+            continue
+        spec = SERVICES.get(base_service)
+        if spec is None or not is_spec_with_options(service):
+            continue
+        try:
+            parsed = parse_options(service, spec)
+        except ValueError:
+            # Parse error already reported above.
+            continue
+        if parsed.get("per_user"):
+            if "auth" not in base_services:
+                errors.append(
+                    "Service 'insights[per_user]' requires service 'auth' "
+                    "(project rows FK to user.id and organization.id, both "
+                    "shipped by auth). Add auth alongside insights."
+                )
+            else:
+                # Auth is selected, but per_user FKs to
+                # ``organization.id`` which only ``auth[org]`` ships.
+                # Find the auth selection and verify its level.
+                for auth_service in services:
+                    if (
+                        extract_base_service_name(auth_service)
+                        != AnswerKeys.SERVICE_AUTH
+                    ):
+                        continue
+                    try:
+                        level = parse_options(auth_service, SERVICES["auth"])["level"]
+                    except ValueError:
+                        # Parse error already reported elsewhere.
+                        break
+                    if level != AuthLevels.ORG:
+                        errors.append(
+                            "Service 'insights[per_user]' requires "
+                            "'auth[org]'. The per-user variant ships "
+                            "migrations that foreign-key to "
+                            "organization.id; the org-level auth is what "
+                            "creates that table. Found auth level: "
+                            f"'{level}'."
+                        )
+                    break
+    return errors
 
 
 class ServiceResolver:
@@ -64,7 +122,7 @@ class ServiceResolver:
         for service in selected_services:
             # Extract base service name (strip bracket info)
             base_service = extract_base_service_name(service)
-            service_deps = get_service_dependencies(base_service)
+            service_deps = SERVICES[base_service].required_components
             service_required_components.update(service_deps)
 
             # R3: bracket-syntax options can declare auto_requires rules on
@@ -130,12 +188,16 @@ class ServiceResolver:
             # itself, which is why no service-specific checks remain here.
             if is_spec_with_options(service):
                 try:
-                    parse_options(service, spec)
+                    parsed = parse_options(service, spec)
                 except ValueError as e:
                     errors.append(f"Invalid {base_service} service syntax: {e}")
                 else:
                     if rule := evals_rule(variant_answers(service, spec)):
                         errors.append(rule)
+                    if base_service == AnswerKeys.SERVICE_AI and (
+                        rule := embed_place_rule(parsed)
+                    ):
+                        errors.append(f"{service}: {rule}")
 
             # Check service conflicts
             if spec.conflicts:
@@ -161,62 +223,7 @@ class ServiceResolver:
                             f"service '{required_service}'"
                         )
 
-        # Conditional service-to-service dependency: ``insights[per_user]``
-        # generates a ``project`` table that FKs to ``user.id`` and
-        # ``organization.id``, both shipped by the auth service. Without
-        # auth in the stack the generated migration would FK to non-
-        # existent tables and fail at ``alembic upgrade``. Surface that
-        # at resolver time instead.
-        #
-        # If a third option-conditional service dep shows up later,
-        # promote this to a generic ``auto_required_services`` field on
-        # ``OptionSpec`` (mirrors ``auto_requires`` for components).
-        for service in services:
-            base_service = extract_base_service_name(service)
-            if base_service != AnswerKeys.SERVICE_INSIGHTS:
-                continue
-            spec = SERVICES.get(base_service)
-            if spec is None or not is_spec_with_options(service):
-                continue
-            try:
-                parsed = parse_options(service, spec)
-            except ValueError:
-                # Parse error already reported above.
-                continue
-            if parsed.get("per_user"):
-                if "auth" not in base_services:
-                    errors.append(
-                        "Service 'insights[per_user]' requires service 'auth' "
-                        "(project rows FK to user.id and organization.id, both "
-                        "shipped by auth). Add auth alongside insights."
-                    )
-                else:
-                    # Auth is selected, but per_user FKs to
-                    # ``organization.id`` which only ``auth[org]`` ships.
-                    # Find the auth selection and verify its level.
-                    from .auth_service_parser import parse_auth_service_config
-
-                    for auth_service in services:
-                        if (
-                            extract_base_service_name(auth_service)
-                            != AnswerKeys.SERVICE_AUTH
-                        ):
-                            continue
-                        try:
-                            auth_cfg = parse_auth_service_config(auth_service)
-                        except ValueError:
-                            # Parse error already reported elsewhere.
-                            break
-                        if auth_cfg.level != AuthLevels.ORG:
-                            errors.append(
-                                "Service 'insights[per_user]' requires "
-                                "'auth[org]'. The per-user variant ships "
-                                "migrations that foreign-key to "
-                                "organization.id; the org-level auth is what "
-                                "creates that table. Found auth level: "
-                                f"'{auth_cfg.level}'."
-                            )
-                        break
+        errors.extend(per_user_rule(services))
 
         return errors
 
@@ -270,11 +277,12 @@ class ServiceResolver:
         # Then check component dependencies
         # Extract base names to handle bracket syntax (e.g., database[postgres] satisfies "database")
         base_available = {extract_base_component_name(c) for c in available_components}
-        for service_name in selected_services:
+        for service in selected_services:
+            service_name = extract_base_service_name(service)
             if service_name not in SERVICES:
                 continue  # Already reported in service validation
 
-            service_deps = get_service_dependencies(service_name)
+            service_deps = SERVICES[service_name].required_components
             for required_comp in service_deps:
                 if required_comp not in base_available:
                     errors.append(
@@ -300,7 +308,7 @@ class ServiceResolver:
 
         for service_name in selected_services:
             if service_name in SERVICES:
-                summary[service_name] = get_service_dependencies(service_name)
+                summary[service_name] = list(SERVICES[service_name].required_components)
             else:
                 summary[service_name] = []  # Unknown service
 

@@ -29,6 +29,7 @@ import copy
 from dataclasses import dataclass
 import functools
 import inspect
+import json
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -173,6 +174,11 @@ def result_data(result: Any) -> Any:
     """A tool's result as JSON data: its model dumped, dates and the like as
     their JSON strings, what is already data as it is."""
     return to_jsonable_python(result, fallback=str)
+
+
+def result_json(result: Any) -> str:
+    """``result_data`` as the JSON text a shell command prints."""
+    return json.dumps(result_data(result), indent=2)
 
 
 def with_dollars(result: Any) -> Any:

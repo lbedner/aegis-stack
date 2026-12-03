@@ -38,20 +38,16 @@ from .component_utils import (
     extract_base_service_name,
     extract_engine_info,
 )
-from .components import (
-    COMPONENTS,
-    CORE_COMPONENTS,
-    ComponentType,
-    component_option_answers,
-)
+from .components import COMPONENTS, CORE_COMPONENTS, ComponentType
 from .insights_service_parser import (
     is_insights_service_with_options,
     parse_insights_service_config,
 )
 from .option_spec import parse_options
-from .services import (
-    SERVICES,
+from .services import SERVICES
+from .stack_rules import (
     ai_inference,
+    component_option_answers,
     inference_embeds,
     inference_engine,
     rag_embeds_out,

@@ -12,16 +12,24 @@ import re
 from collections.abc import Callable
 from dataclasses import replace
 from types import SimpleNamespace
-from typing import ParamSpec, TypeVar
+from typing import Any, ParamSpec, TypeVar
 
 from ..constants import (
     AnswerKeys,
     ComponentNames,
-    Messages,
     PostgresProviders,
     StorageBackends,
 )
 from ..i18n import t
+from .catalog import (
+    COMPONENTS,
+    CORE_COMPONENTS,
+    DEFAULT_PYTHON_VERSION,
+    OLDER_AXES,
+    SERVICES,
+    SUPPORTED_PYTHON_VERSIONS,
+    blueprints,
+)
 from .component_utils import (
     clean_component_names,
     extract_base_component_name,
@@ -29,7 +37,6 @@ from .component_utils import (
     restore_engine_info,
     split_bracket_list,
 )
-from .components import COMPONENTS, CORE_COMPONENTS, inference_answers
 from .dependency_resolver import DependencyResolver
 from .option_spec import (
     OptionSpec,
@@ -38,17 +45,14 @@ from .option_spec import (
     parse_options,
     variant_answers,
 )
-from .parts import OLDER_AXES
-from .plugins.spec import PluginSpec
 from .service_resolver import ServiceResolver
-from .services import SERVICES, embedder_rule
-
-
-def _scheduler_database(backend: str) -> list[str]:
-    """The database a persistent scheduler keeps its jobs in."""
-    if backend == StorageBackends.MEMORY:
-        return []
-    return [f"{ComponentNames.DATABASE}[{backend}]"]
+from .stack_rules import (
+    backend_database,
+    embedder_rule,
+    inference_answers,
+    inference_engine,
+    local_engine_rule,
+)
 
 
 def _typed(name: str, axes: list[OptionSpec]) -> OptionSpec:
@@ -59,7 +63,7 @@ def _typed(name: str, axes: list[OptionSpec]) -> OptionSpec:
     choices = list(first.choices)
     if name == ComponentNames.DATABASE:
         choices += [p for p in PostgresProviders.ALL if p != PostgresProviders.DEFAULT]
-    brings = _scheduler_database if name == ComponentNames.SCHEDULER else None
+    brings = backend_database if name == ComponentNames.SCHEDULER else None
     return replace(first, choices=choices, auto_requires=brings)
 
 
@@ -95,18 +99,33 @@ def _refusing(check: Callable[P, R]) -> Callable[P, R]:
     return refuse
 
 
+RESERVED_NAMES = ("aegis", "aegis-stack")
+NAME_LENGTH = 50
+
+
 def project_name_rule(name: str) -> str | None:
     """The rule a project name breaks, if any."""
-    if not re.match(r"^[a-zA-Z0-9_-]+$", name):
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", name):
         return t("validation.invalid_name")
-    if name.lower() in {"aegis", "aegis-stack"}:
+    if name.lower() in RESERVED_NAMES:
         return t("validation.reserved_name", name=name)
-    if len(name) > 50:
+    if len(name) > NAME_LENGTH:
         return t("validation.name_too_long")
     return None
 
 
-def typed_options(spec: PluginSpec) -> list[OptionSpec]:
+def python_version_rule(version: str) -> str | None:
+    """The rule a Python version breaks, if any."""
+    if version in SUPPORTED_PYTHON_VERSIONS:
+        return None
+    return t(
+        "validation.invalid_python",
+        version=version,
+        supported=", ".join(SUPPORTED_PYTHON_VERSIONS),
+    )
+
+
+def typed_options(spec: Any) -> list[OptionSpec]:
     """What a part's brackets take, as ``init`` reads them."""
     axis = TYPED_AXES.get(spec.name)
     return [axis] if axis else list(spec.options)
@@ -152,7 +171,7 @@ def check_components(value: str) -> list[str]:
     added. Raises ``SelectionError``."""
     selected = split_bracket_list(value)
     if any(not c for c in selected):
-        raise SelectionError([Messages.EMPTY_COMPONENT_NAME])
+        raise SelectionError(["Empty component name is not allowed"])
     errors = DependencyResolver.validate_components(clean_component_names(selected))
     parsed: dict[str, dict] = {}
     for component in selected:
@@ -202,9 +221,7 @@ def check_services(value: str) -> list[str]:
 
 def _local_provider_rule(services: list[str], components: list[str]) -> str | None:
     """The AI service's local provider and the inference engine it needs
-    (``services.local_engine_rule``)."""
-    from .services import SERVICES, inference_engine, local_engine_rule
-
+    (``stack_rules.local_engine_rule``)."""
     ai = next(
         (s for s in services if extract_base_service_name(s) == AnswerKeys.SERVICE_AI),
         None,
@@ -224,7 +241,7 @@ def _local_provider_rule(services: list[str], components: list[str]) -> str | No
 
 
 def _embedder_rule(services: list[str], components: list[str]) -> str | None:
-    """``services.embedder_rule``, of what the brackets say."""
+    """``stack_rules.embedder_rule``, of what the brackets say."""
     for service in services:
         if extract_base_service_name(service) == AnswerKeys.SERVICE_AI:
             ai = variant_answers(service, SERVICES[AnswerKeys.SERVICE_AI])
@@ -265,13 +282,15 @@ def build_replay_command(
     project_name: str,
     components: list[str],
     services: list[str],
+    python_version: str | None = None,
 ) -> str:
     """The uvx one-liner that reproduces this exact stack non-interactively.
 
     Selections carry their bracket syntax (``scheduler[sqlite]``,
     ``auth[rbac]``, ``ai[memory,pydantic-ai,public,rag]``), so feeding them
     back through ``--components``/``--services`` re-resolves to the same
-    project. CORE components ship in every project and are dropped.
+    project. CORE components ship in every project and are dropped, and
+    the default Python version goes unnamed.
     """
     parts = [f"uvx aegis-stack init {project_name}"]
     # Name each part once, keeping its configured form: a list not built
@@ -294,24 +313,69 @@ def build_replay_command(
         parts.append(f'--components "{",".join(non_core)}"')
     if services:
         parts.append(f'--services "{",".join(services)}"')
+    if python_version and python_version != DEFAULT_PYTHON_VERSION:
+        parts.append(f"--python-version {python_version}")
     parts.append("--no-interactive")
     return " ".join(parts)
 
 
-def init_command_for(
-    project_name: str, components: str | None, services: str | None
-) -> str:
-    """The ``init`` command that builds this selection, with every
-    component it brings spelled out. Raises ``SelectionError`` with what
-    ``init`` refuses."""
-    rule = project_name_rule(project_name)
-    if rule:
-        raise SelectionError([rule])
+def blueprint_rule(slug: str) -> str | None:
+    """The rule a blueprint's name breaks, if any."""
+    if slug in blueprints():
+        return None
+    return t("init.unknown_blueprint", name=slug, available=", ".join(blueprints()))
+
+
+def blueprint_flags(slug: str) -> tuple[str | None, str | None]:
+    """The components and services a blueprint stands for, as flags."""
+    return blueprints()[slug]
+
+
+def checked_selection(
+    project_name: str,
+    components: str | None,
+    services: str | None,
+    *,
+    python_version: str | None = None,
+    blueprint: str | None = None,
+) -> tuple[list[str], list[str]]:
+    """The components and services ``init`` builds for this selection,
+    with every component it brings. A blueprint is the selection it stands
+    for, and flags given beside it win. Raises ``SelectionError`` with
+    what ``init`` refuses."""
+    rules = [project_name_rule(project_name)]
+    if python_version:
+        rules.append(python_version_rule(python_version))
+    if blueprint is not None:
+        rules.append(blueprint_rule(blueprint))
+    if broken := [rule for rule in rules if rule]:
+        raise SelectionError(broken)
+    if blueprint is not None:
+        own_components, own_services = blueprint_flags(blueprint)
+        components, services = components or own_components, services or own_services
     checked = check_components(components) if components else None
     checked_services = check_services(services) if services else []
-    stack = (
-        stack_components(checked, checked_services)
-        if checked_services
-        else checked or []
+    if not checked_services:
+        return checked or [], []
+    return stack_components(checked, checked_services), checked_services
+
+
+def init_command_for(
+    project_name: str,
+    components: str | None,
+    services: str | None,
+    *,
+    python_version: str | None = None,
+    blueprint: str | None = None,
+) -> str:
+    """The ``init`` command that builds this selection
+    (``checked_selection``). Raises ``SelectionError`` with what ``init``
+    refuses."""
+    stack, checked_services = checked_selection(
+        project_name,
+        components,
+        services,
+        python_version=python_version,
+        blueprint=blueprint,
     )
-    return build_replay_command(project_name, stack, checked_services)
+    return build_replay_command(project_name, stack, checked_services, python_version)

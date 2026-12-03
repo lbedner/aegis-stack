@@ -15,7 +15,8 @@ from typing import Any
 
 import yaml
 
-from ..constants import AnswerKeys, StorageBackends
+from ..constants import AnswerKeys
+from .stack_rules import answer_on, persisted
 
 # Constants
 PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
@@ -343,16 +344,10 @@ AI_PERSISTENCE = "ai_persistence"
 SCHEDULER_PERSISTENCE = "scheduler_persistence"
 
 
-def _persisted(backend_key: str) -> Callable[[Mapping[str, Any]], bool]:
-    return lambda answers: (
-        (answers.get(backend_key) or StorageBackends.MEMORY) != StorageBackends.MEMORY
-    )
-
-
 # Extras groups that follow from an answer rather than being one.
 DERIVED_GATES: dict[str, Callable[[Mapping[str, Any]], bool]] = {
-    AI_PERSISTENCE: _persisted(AnswerKeys.AI_BACKEND),
-    SCHEDULER_PERSISTENCE: _persisted(AnswerKeys.SCHEDULER_BACKEND),
+    AI_PERSISTENCE: persisted(AnswerKeys.AI_BACKEND),
+    SCHEDULER_PERSISTENCE: persisted(AnswerKeys.SCHEDULER_BACKEND),
 }
 
 
@@ -363,8 +358,7 @@ def group_on(group: str, answers: Mapping[str, Any]) -> bool:
     derived = DERIVED_GATES.get(group)
     if derived:
         return derived(answers)
-    value = answers.get(group)
-    return value is True or value == "yes"
+    return answer_on(answers, group)
 
 
 def get_component_files(

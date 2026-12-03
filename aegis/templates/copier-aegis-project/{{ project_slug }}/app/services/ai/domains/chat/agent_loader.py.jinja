@@ -135,17 +135,17 @@ def default_agent_config() -> AgentConfig:
         model_id=None,
         temperature=settings.AI_TEMPERATURE,
         max_tokens=settings.AI_MAX_TOKENS,
-        # What the app is, read from its code: its tables for anyone, the
-        # rest for an admin; the model catalog and a card under the answer,
-        # where there is a database; and, for an admin, the app's health, its
-        # errors, the requests it answered, what its buckets hold and its
-        # plugins. The seed grants these to the row.
+        # What the app is, read from its code (tables for anyone, the rest
+        # for an admin) and what a new stack is made of; the model catalog
+        # and a card, where there is a database; for an admin, its health,
+        # errors, requests, buckets and plugins. The seed grants these.
         # Her reads run inside one script (``run_code``): fetched, counted
         # and joined there, only the answer printed back.
         code_mode={{ "True" if ai_framework == "pydantic-ai" and ai_backend != "memory" else "False" }},
         tool_names=(
             "ontology",
             "aggregate",
+            "stack_menu",
 {%- if ai_backend != "memory" %}
             "catalog",
             "draw_card",

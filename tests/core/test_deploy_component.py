@@ -17,12 +17,8 @@ from jinja2 import Environment, FileSystemLoader
 
 from aegis.constants import AnswerKeys, ComponentNames
 from aegis.core.component_files import get_copier_defaults, get_template_path
-from aegis.core.components import (
-    COMPONENTS,
-    OFFSITE_FILES,
-    ComponentType,
-    component_option_answers,
-)
+from aegis.core.components import COMPONENTS, OFFSITE_FILES, ComponentType
+from aegis.core.stack_rules import component_option_answers
 from aegis.core.template_generator import TemplateGenerator
 
 PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"

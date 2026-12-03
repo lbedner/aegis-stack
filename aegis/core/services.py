@@ -596,6 +596,7 @@ SERVICES: dict[str, ServiceSpec] = {
                 mode=OptionMode.FLAG,
                 choices=["embed_in_process"],
                 default=False,
+                unless_key=AnswerKeys.AI_RAG_EMBED_SERVER,
             ),
         ],
         pyproject_deps=[

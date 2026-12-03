@@ -348,6 +348,10 @@ MESSAGES: dict[str, str] = {
     "remove.plugin_confirm": "Remove plugin {name} from this project?",
     "remove.plugin_success": "Plugin {name} removed.",
     "remove.still_required": "Cannot remove {name}: still required by {dependents}",
+    "remove.unused_components": (
+        "Nothing left in this stack uses: {components}. Left in place."
+    ),
+    "remove.unused_remove_hint": ("Remove with: aegis remove {components}"),
     "remove.still_required_hint": "Remove dependents first, or pass --force to override.",
     "remove.forcing_required": "Forcing removal of {name}, still required by {dependents}",
     # ── Manual updater ─────────────────────────────────────────────────
@@ -566,12 +570,6 @@ MESSAGES: dict[str, str] = {
     "remove_service.removed_files": "{count} Dateien entfernt",
     "remove_service.success": "Services entfernt!",
     "remove_service.failed": "Services konnten nicht entfernt werden: {error}",
-    "remove_service.deps_not_removed": (
-        "Hinweis: Service-Abhängigkeiten (Datenbank usw.) NICHT entfernt."
-    ),
-    "remove_service.deps_remove_hint": (
-        "Nutze 'aegis remove <component>', um Komponenten einzeln zu entfernen."
-    ),
     # ── Version command ────────────────────────────────────────────────
     "version.info": "Aegis Stack CLI v{version}",
     # ── Components command ─────────────────────────────────────────────

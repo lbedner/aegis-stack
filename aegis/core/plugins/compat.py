@@ -26,6 +26,7 @@ from typing import Any
 from aegis.constants import AnswerKeys
 
 from ..component_utils import extract_base_component_name
+from ..option_spec import answer_on
 from .spec import PluginSpec
 
 
@@ -125,7 +126,7 @@ def check_compat(
     for required in spec.required_components:
         base = extract_base_component_name(required)
         flag = AnswerKeys.include_key(base)
-        if not _truthy(answers.get(flag)):
+        if not answer_on(answers, flag):
             return CompatReport(
                 CompatStatus.MISSING_COMPONENT,
                 f"requires component {required!r} (not enabled)",
@@ -133,7 +134,7 @@ def check_compat(
 
     for required in spec.required_services:
         flag = AnswerKeys.include_key(required)
-        if not _truthy(answers.get(flag)):
+        if not answer_on(answers, flag):
             return CompatReport(
                 CompatStatus.MISSING_SERVICE,
                 f"requires service {required!r} (not enabled)",
@@ -157,19 +158,10 @@ def check_compat(
 # ---------------------------------------------------------------------
 
 
-def _truthy(value: Any) -> bool:
-    """Match the ``is_enabled`` semantics from cleanup_components.
-
-    Both Cookiecutter (string ``"yes"``/``"no"``) and Copier (boolean
-    ``True``/``False``) populate the answers file; accept both.
-    """
-    return value is True or value == "yes"
-
-
 def _is_present(name: str, answers: dict[str, Any], plugins: set[str]) -> bool:
     """Return True if ``name`` is enabled as a component, service, or plugin."""
     base = extract_base_component_name(name)
-    if _truthy(answers.get(AnswerKeys.include_key(base))):
+    if answer_on(answers, AnswerKeys.include_key(base)):
         return True
     return name in plugins or base in plugins
 
@@ -269,6 +261,17 @@ def check_aegis_version_compat(
     )
 
 
+def installed(candidates: Iterable[Any], answers: dict[str, Any]) -> list[Any]:
+    """Those of ``candidates`` (specs) the project has: enabled in its
+    answers, or among its plugins."""
+    plugins = _installed_plugins(answers)
+    return [
+        cand
+        for cand in candidates
+        if (name := getattr(cand, "name", None)) and _is_present(name, answers, plugins)
+    ]
+
+
 def reverse_dependents(
     target_name: str,
     candidates: Iterable[Any],
@@ -294,14 +297,10 @@ def reverse_dependents(
         dependencies include ``target_name``. Empty list when nothing
         depends on it (safe to remove).
     """
-    plugins = _installed_plugins(answers)
-
     dependents: list[str] = []
-    for cand in candidates:
-        cand_name = getattr(cand, "name", None)
-        if cand_name is None or cand_name == target_name:
-            continue
-        if not _is_present(cand_name, answers, plugins):
+    for cand in installed(candidates, answers):
+        cand_name = cand.name
+        if cand_name == target_name:
             continue
 
         deps: list[str] = []

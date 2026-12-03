@@ -22,13 +22,7 @@ from .constants import (
     StorageBackends,
 )
 from .messages import t
-from .option_spec import multi_values, parse_options
-
-
-def answer_on(answers: Mapping[str, Any], key: str) -> bool:
-    """An answer is on: ``True``, or ``"yes"`` from an old answers file."""
-    value = answers.get(key)
-    return value is True or value == "yes"
+from .option_spec import answer_on, multi_values, parse_options
 
 
 def persisted(backend_key: str) -> Callable[[Mapping[str, Any]], bool]:

@@ -21,7 +21,12 @@ from ..core.service_resolver import ServiceResolver
 from ..core.services import SERVICES
 from ..core.version_compatibility import validate_version_compatibility
 from ..i18n import lazy_t, t
-from .remove import dependency_candidates, refuse_dependents
+from .remove import (
+    dependency_candidates,
+    refuse_dependents,
+    say_unused,
+    unused_after,
+)
 
 
 def _translated_service_desc(name: str, fallback: str) -> str:
@@ -72,8 +77,9 @@ def remove_service_command(
 
         - aegis --verbose remove-service auth (show detailed file operations)
 
-    Note: Removing a service does not remove its required components.
-    Use 'aegis remove' to remove components separately.
+    Note: Removing a service does not remove the components it brought.
+    Those nothing left in the stack uses are named, with the
+    'aegis remove' command that removes them.
 
     Global options: Use --verbose/-v before the command for detailed output.
     """
@@ -168,9 +174,9 @@ def remove_service_command(
         brand.success(t("remove_service.nothing_to_remove"))
         raise typer.Exit(0)
 
-    refuse_dependents(
-        services_to_remove, existing_answers, force, dependency_candidates()
-    )
+    candidates = dependency_candidates()
+    refuse_dependents(services_to_remove, existing_answers, force, candidates)
+    unused = unused_after(services_to_remove, existing_answers, candidates)
 
     # Show what will be removed
     brand.warn(f"\n{t('remove_service.services_to_remove')}")
@@ -230,9 +236,7 @@ def remove_service_command(
         Messages.print_review_changes()
         Messages.print_next_steps()
 
-        # Note about remaining components
-        typer.echo(f"\n{t('remove_service.deps_not_removed')}")
-        typer.echo(t("remove_service.deps_remove_hint"))
+        say_unused(unused)
 
     except Exception as e:
         brand.error(f"\n{t('remove_service.failed', error=e)}", err=True)

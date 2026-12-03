@@ -215,6 +215,13 @@
   serve what the plugin asks of AI (no embeddings server, or a local
   provider beside another engine), it is refused before the plan is
   shown.
+- **A removal names what it leaves unused.** Removing the AI service
+  left the inference component it brought, with only a general note
+  that dependencies stay. `aegis remove-service`, and `aegis remove` of
+  a component or a plugin, now name each component the removed part
+  brought that nothing left in the stack uses, with the command that
+  removes it. Nothing is removed on a guess: the answers do not record
+  who added a component.
 - **A component's wiring shows the containers it runs in.** Asked how
   inference is wired, the assistant drew the component and neither of
   its servers. A wiring card now draws a part's own containers as boxes

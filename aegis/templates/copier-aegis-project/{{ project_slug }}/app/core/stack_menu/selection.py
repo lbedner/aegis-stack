@@ -132,10 +132,19 @@ def typed_options(spec: Any) -> list[OptionSpec]:
     return [axis] if axis else list(spec.options)
 
 
+def typed(spec: Any) -> SimpleNamespace:
+    """``spec`` with the options ``init`` reads of it (``typed_options``),
+    for ``parse_options``, ``options_in`` and ``compute_auto_requires``."""
+    return SimpleNamespace(
+        name=spec.name,
+        options=typed_options(spec),
+        auto_requires=getattr(spec, "auto_requires", None),
+    )
+
+
 def _as_typed(component: str) -> SimpleNamespace:
     """A known component, as ``parse_options`` reads its brackets."""
-    spec = COMPONENTS[extract_base_component_name(component)]
-    return SimpleNamespace(name=spec.name, options=typed_options(spec))
+    return typed(COMPONENTS[extract_base_component_name(component)])
 
 
 def merged(components: list[str], extra: list[str]) -> list[str]:

@@ -24,8 +24,10 @@ from ..core.components import COMPONENTS, CORE_COMPONENTS
 from ..core.copier_manager import load_copier_answers
 from ..core.dependency_resolver import DependencyResolver
 from ..core.manual_updater import ManualUpdater
-from ..core.plugins.compat import reverse_dependents
+from ..core.option_spec import answer_on, compute_auto_requires, options_in
+from ..core.plugins.compat import installed, reverse_dependents
 from ..core.plugins.discovery import discover_plugins
+from ..core.selection import typed
 from ..core.services import SERVICES
 from ..core.stack_rules import stranded
 from ..core.version_compatibility import validate_version_compatibility
@@ -53,7 +55,9 @@ def _uninstall_plugin(
     plugin_spec, plugin_module_name = resolved
 
     answers = load_copier_answers(target_path)
-    refuse_dependents([plugin_spec.name], answers, force, dependency_candidates())
+    candidates = dependency_candidates()
+    refuse_dependents([plugin_spec.name], answers, force, candidates)
+    unused = unused_after([plugin_spec.name], answers, candidates)
 
     typer.echo(f"\n{t('remove.plugin_removing', name=plugin_spec.name)}")
     if not yes and not typer.confirm(
@@ -70,6 +74,7 @@ def _uninstall_plugin(
         raise typer.Exit(1)
 
     brand.success(f"\n{t('remove.plugin_success', name=plugin_spec.name)}")
+    say_unused(unused)
     if plugin_spec.migrations:
         typer.echo(
             "   Its tables were exported to <STORAGE_ROOT>/plugin-exports/ and "
@@ -96,6 +101,48 @@ def _remaining_dependents(
     return [
         d for d in reverse_dependents(name, candidates, answers) if d not in removing
     ]
+
+
+def _brings(spec: Any, answers: dict[str, Any]) -> set[str]:
+    """The components ``spec`` needs as the project holds it: those it
+    declares, and those its options bring (the AI service's inference)."""
+    held = typed(spec)
+    brought = compute_auto_requires(held, options_in(held, answers))
+    return {
+        extract_base_component_name(component)
+        for component in (*getattr(spec, "required_components", ()), *brought)
+    }
+
+
+def unused_after(
+    removing: list[str], answers: dict[str, Any], candidates: list[Any]
+) -> list[str]:
+    """The components ``removing`` brought that nothing staying in the
+    stack needs, and that are still there, with what those needed in
+    turn (meetings' runner, and the database under it): named after a
+    removal, never removed with it, since the answers do not say who
+    added one."""
+    here = installed(candidates, answers)
+    unused: set[str] = set()
+    while True:
+        leaving = {*removing, *unused}
+        gone: set[str] = set()
+        kept: set[str] = set(CORE_COMPONENTS) | leaving
+        for spec in here:
+            (gone if spec.name in leaving else kept).update(_brings(spec, answers))
+        more = {c for c in gone - kept if answer_on(answers, AnswerKeys.include_key(c))}
+        if not more:
+            return sorted(unused)
+        unused |= more
+
+
+def say_unused(unused: list[str]) -> None:
+    """After a removal: what it left that nothing uses (``unused_after``,
+    read before it), and the command that removes it."""
+    if not unused:
+        return
+    typer.echo(f"\n{t('remove.unused_components', components=', '.join(unused))}")
+    typer.echo(t("remove.unused_remove_hint", components=",".join(unused)))
 
 
 def _refuse(message: str, forced: str, force: bool) -> None:
@@ -331,6 +378,7 @@ def remove_command(
 
     refuse_dependents(components_to_remove, existing_answers, force, candidates)
     refuse_stranded_rag(components_to_remove, existing_answers, force)
+    unused = unused_after(components_to_remove, existing_answers, candidates)
 
     # Check for scheduler with sqlite backend - warn about persistence
     if ComponentNames.SCHEDULER in components_to_remove:
@@ -391,6 +439,7 @@ def remove_command(
 
         brand.success(f"\n{t('remove.success')}")
         Messages.print_next_steps()
+        say_unused(unused)
 
     except Exception as e:
         brand.error(f"\n{t('remove.failed', error=e)}", err=True)

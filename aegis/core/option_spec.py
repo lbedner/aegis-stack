@@ -27,7 +27,7 @@ branches in ``service_resolver.py``.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -85,6 +85,11 @@ class OptionSpec:
     (``auth_level``, ``ai_framework``). Set only on SINGLE options whose
     value is project-wide state; it is what lets a dependency such as
     ``auth[org]`` be compared against what the project already has."""
+
+    unless_key: str | None = None
+    """A flag with no answer of its own, on where this answer is off
+    (the AI's ``embed_in_process``: RAG's ``embed_server`` off). Read by
+    ``options_in``; nothing is written under it."""
 
     upgrades_from: str | None = None
     """A choice that holds nothing the others would lose (the AI's
@@ -338,7 +343,7 @@ def answers_delta(
                 delta[key] = ",".join(have + missing)
             continue
         if opt.mode is OptionMode.FLAG:
-            if current is not True:
+            if not answer_on(answers, key):
                 delta[key] = True
             continue
         if current not in opt.choices or current == opt.upgrades_from != wanted:
@@ -388,6 +393,33 @@ def _unknown_value_message(
 # ---------------------------------------------------------------------
 # Auto-requires
 # ---------------------------------------------------------------------
+
+
+def answer_on(answers: Mapping[str, Any], key: str) -> bool:
+    """An answer is on: ``True``, or ``"yes"`` from an old answers file."""
+    value = answers.get(key)
+    return value is True or value == "yes"
+
+
+def options_in(plugin_spec: Any, answers: Mapping[str, Any]) -> dict[str, Any]:
+    """The spec's options as a project's answers hold them, shaped as
+    ``parse_options`` shapes its brackets: what an installed service was
+    set up with, so ``compute_auto_requires`` can say what it brings. An
+    option with no answer, or an answer that is none of its choices, is
+    its default."""
+    held: dict[str, Any] = {}
+    for opt in getattr(plugin_spec, "options", []) or []:
+        value = answers.get(opt.answer_key) if opt.answer_key else None
+        if opt.mode is OptionMode.FLAG:
+            on = opt.answer_key is not None and answer_on(answers, opt.answer_key)
+            off = opt.unless_key is not None and not answer_on(answers, opt.unless_key)
+            held[opt.name] = on or off or bool(opt.default)
+        elif opt.mode is OptionMode.MULTI:
+            chosen = [v for v in multi_values(value) if v in opt.choices]
+            held[opt.name] = chosen or list(opt.default or [])
+        else:
+            held[opt.name] = value if value in opt.choices else opt.default
+    return held
 
 
 def compute_auto_requires(plugin_spec: Any, parsed: dict[str, Any]) -> list[str]:

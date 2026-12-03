@@ -3580,6 +3580,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#making-a-new-stack-stack_menu" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Making a new stack: stack_menu
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -7273,6 +7284,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#making-a-new-stack-stack_menu" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Making a new stack: stack_menu
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -7513,6 +7535,14 @@
 </span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>
 </span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="n">AGGREGATES</span> <span class="o">=</span> <span class="p">(</span><span class="n">Aggregate</span><span class="p">(</span><span class="s2">&quot;by_status&quot;</span><span class="p">,</span> <span class="s2">&quot;Orders by status&quot;</span><span class="p">,</span> <span class="n">orders_by_status</span><span class="p">),)</span>
 </span></code></pre></div>
+<h3 id="making-a-new-stack-stack_menu">Making a new stack: <code>stack_menu</code></h3>
+<p>Every stack carries the check <code>aegis init</code> runs on a selection, as <code>app/core/stack_menu</code> (written from the generator's own modules, so it needs no <code>aegis</code> package and no network). The <code>stack_menu</code> tool is how an agent uses it, and the default assistant has it:</p>
+<ul>
+<li><strong>No arguments:</strong> the menu in brief: each component and service with its options' names, the blueprints, the Python versions, the rules between parts (what <code>init</code> refuses and what a choice brings, each with an example), and a short guide to composing a stack with someone.</li>
+<li><strong><code>part</code></strong> (<code>ai</code>): that part whole, every option with its choices and default.</li>
+<li><strong><code>components</code>, <code>services</code> or a <code>blueprint</code></strong> (with an optional <code>python_version</code> and <code>name</code>): the selection checked. It comes back as the command that builds it and every part it makes, or as the rules it breaks and the components missing.</li>
+</ul>
+<p>The command is only ever the tool's: an agent checks the selection and gives that back, never writes one. The assistant's map names the tool, so "help me put together a stack for a booking site" is answered from the real menu. From a shell it is <code>&lt;app&gt; stack-menu show [part]</code> and <code>&lt;app&gt; stack-menu check -s "auth[org],ai[anthropic,rag]"</code> (exit 1 on a refused selection); over HTTP, <code>GET /api/v1/stack-menu</code>, <code>/api/v1/stack-menu/parts/{name}</code> and <code>/api/v1/stack-menu/check</code>.</p>
 <h2 id="proposals-writes-the-user-approves">Proposals: Writes the User Approves</h2>
 <p>A tool that changes something should not change it. It files a <strong>pending change</strong> instead: a card in the chat with <strong>Approve</strong> and <strong>Reject</strong>, and nothing runs until the user decides. The queue ships with every persistence-backed project (and with finance), and it knows nothing about any one service. A service makes a change proposable by registering a change type at import:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseModel</span>

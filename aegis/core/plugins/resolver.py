@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ...constants import AnswerKeys
-from ..ai_service_parser import embed_default
+from ..ai_service_parser import ai_delta, upgrade_inference
 from ..component_utils import extract_base_component_name
 from ..components import COMPONENTS, CORE_COMPONENTS
 from ..option_spec import (
@@ -194,13 +194,7 @@ def resolve_dependencies(
                 # A required service keeps the components the project
                 # has, as ``add-service`` does; only the target's own
                 # brackets ask to change one.
-                brought = {
-                    c
-                    for c in brought
-                    if not _is_present(
-                        extract_base_component_name(c), answers, plugins_present
-                    )
-                }
+                brought = set(_lacking(brought, answers, plugins_present))
             required_components = _normalise_bracket_variants(
                 required_components | brought
             )
@@ -271,6 +265,20 @@ def _resolve_one(
         delta = variant_delta(requested, spec, answers)
         if not delta:
             return
+        if dep_name == AnswerKeys.SERVICE_AI:
+            planned = _planned(answers, result)
+            delta = ai_delta(requested, delta, planned)
+            brought = upgrade_inference(requested, delta, planned)
+            for component in _lacking(brought, answers, plugins_present):
+                _resolve_one(
+                    component,
+                    "component",
+                    registry,
+                    plugins_present,
+                    answers,
+                    result,
+                    recurse,
+                )
     else:
         if spec is None:
             # Plugin-kind misses are recoverable: tell the user to pip
@@ -294,7 +302,7 @@ def _resolve_one(
         recurse(spec, parse_options(requested, spec) if of_service else None)
         delta = variant_answers(requested, spec) if variant else {}
         if variant and dep_name == AnswerKeys.SERVICE_AI:
-            delta.update(embed_default(requested, delta, answers))
+            delta = ai_delta(requested, delta, _planned(answers, result))
 
     if spec is None or any(d.name == dep_name for d in result.to_install):
         return
@@ -307,6 +315,30 @@ def _resolve_one(
             answers_delta=delta,
         )
     )
+
+
+def _planned(answers: dict[str, Any], result: ResolutionResult) -> dict[str, Any]:
+    """``answers`` as the plan so far leaves them: what is asked of a
+    service is judged against the components the same plan brings or
+    changes, not the project's alone."""
+    planned = dict(answers)
+    for dep in result.to_install:
+        planned |= {AnswerKeys.include_key(dep.name): True, **dep.answers_delta}
+    return planned
+
+
+def _lacking(
+    components: Iterable[str], answers: dict[str, Any], plugins_present: set[str]
+) -> list[str]:
+    """Those of ``components`` the project does not have: one it has
+    stays as it is, as ``add-service`` leaves it."""
+    return [
+        component
+        for component in components
+        if not _is_present(
+            extract_base_component_name(component), answers, plugins_present
+        )
+    ]
 
 
 def format_plan(result: ResolutionResult, target_name: str) -> str:

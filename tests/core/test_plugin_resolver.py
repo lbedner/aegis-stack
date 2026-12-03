@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from aegis.core.option_spec import VariantConflictError
 from aegis.core.plugins.resolver import (
     CircularDependencyError,
     ResolutionResult,
@@ -21,6 +22,14 @@ from aegis.core.plugins.spec import PluginKind, PluginSpec
 
 def _spec(name: str, kind: PluginKind = PluginKind.SERVICE, **kwargs) -> PluginSpec:
     return PluginSpec(name=name, kind=kind, description="", **kwargs)
+
+
+AI: dict[str, object] = {"include_ai": True, "ai_providers": "anthropic"}
+
+
+def _inference(engine: str, on: bool | str = True) -> dict[str, object]:
+    """A project's answers with an inference component on ``engine``."""
+    return {"include_inference": on, "inference_engine": engine}
 
 
 class TestNoDeps:
@@ -99,27 +108,90 @@ class TestBracketVariants:
             "database": _spec("database", kind=PluginKind.COMPONENT),
         }
 
-    def test_a_required_service_brings_what_its_option_values_need(self) -> None:
-        """As ``add-service`` would: ``ai[rag]`` beside a provider with no
-        embedding model brings the embeddings server, and RAG embeds
-        through it."""
-        target = _spec("notes", required_services=["ai[anthropic,rag]"])
-        result = resolve_dependencies(target, answers={})
+    @pytest.mark.parametrize(
+        ("requires", "has"),
+        [("ai[anthropic,rag]", {}), ("ai[rag,embed_server]", AI)],
+        ids=["new-ai", "installed-ai"],
+    )
+    def test_a_required_service_brings_what_its_option_values_need(
+        self, requires: str, has: dict[str, object]
+    ) -> None:
+        """As ``add-service`` would: RAG beside a provider with no
+        embedding model brings the embeddings server and embeds through
+        it, on a project that already has the AI service too, so the plan
+        shows it before it is agreed."""
+        target = _spec("notes", required_services=[requires])
+        result = resolve_dependencies(target, answers=dict(has))
         by_name = {d.name: d for d in result.to_install}
         assert by_name["inference"].variant == "inference[no_chat,embeddings]"
         assert by_name["ai"].answers_delta["ai_rag_embed_server"] is True
         names = [d.name for d in result.to_install]
         assert names.index("inference") < names.index("ai")
 
-    def test_a_required_service_keeps_the_inference_the_project_has(self) -> None:
+    @pytest.mark.parametrize("on", [True, "yes"])
+    def test_a_required_service_keeps_the_inference_the_project_has(
+        self, on: bool | str
+    ) -> None:
         """Its brackets would bring another engine; the project's stays,
-        and RAG embeds where that leaves it (here, in the app)."""
+        and RAG embeds where that leaves it (here, in the app). An old
+        answers file's ``"yes"`` reads as on."""
         target = _spec("notes", required_services=["ai[anthropic,rag]"])
-        has = {"include_inference": True, "inference_engine": "llamacpp"}
-        result = resolve_dependencies(target, answers=has)
+        result = resolve_dependencies(target, answers=_inference("llamacpp", on))
         by_name = {d.name: d for d in result.to_install}
         assert "inference" not in by_name
         assert by_name["ai"].answers_delta["ai_rag_embed_server"] is False
+
+    @pytest.mark.parametrize("on", [True, "yes"])
+    def test_an_inference_that_embeds_serves_the_rag_asked_for(
+        self, on: bool | str
+    ) -> None:
+        """Ollama embeds: nothing is brought and nothing refused."""
+        target = _spec("notes", required_services=["ai[rag,embed_server]"])
+        result = resolve_dependencies(target, answers=AI | _inference("ollama", on))
+        assert [d.name for d in result.to_install] == ["ai"]
+
+    @pytest.mark.parametrize(
+        ("requires", "has", "components"),
+        [
+            ("ai[rag,embed_server]", AI | _inference("llamacpp"), []),
+            ("ai[anthropic,rag,embed_server]", _inference("llamacpp"), []),
+            ("ai[llamacpp]", AI | _inference("ollama"), []),
+            ("ai[rag,embed_server]", AI, ["inference[llamacpp]"]),
+            ("ai[ollama]", AI, ["inference[llamacpp]"]),
+        ],
+        ids=[
+            "installed-ai-no-embedder",
+            "new-ai-no-embedder",
+            "provider-other-engine",
+            "planned-inference-no-embedder",
+            "planned-inference-other-engine",
+        ],
+    )
+    def test_what_the_inference_cannot_serve_is_refused(
+        self, requires: str, has: dict[str, object], components: list[str]
+    ) -> None:
+        """The inference the project has, or the plan already brings,
+        stays as it is: RAG through a server it has none to embed with,
+        or a local provider beside another engine, is refused while
+        planning, not after the plan is agreed."""
+        target = _spec(
+            "notes", required_components=components, required_services=[requires]
+        )
+        with pytest.raises(VariantConflictError):
+            resolve_dependencies(target, answers=dict(has))
+
+    def test_an_embeddings_server_the_plan_adds_serves_the_rag_asked_for(
+        self,
+    ) -> None:
+        """Judged against the plan, not the project alone: the same
+        plugin gives the project's inference the server RAG needs."""
+        target = _spec(
+            "notes",
+            required_components=["inference[embeddings]"],
+            required_services=["ai[rag,embed_server]"],
+        )
+        result = resolve_dependencies(target, answers=AI | _inference("llamacpp"))
+        assert [d.name for d in result.to_install] == ["inference", "ai"]
 
     def test_missing_service_is_queued_with_its_variant(self) -> None:
         target = _spec("stripe", required_services=["auth[org]"])

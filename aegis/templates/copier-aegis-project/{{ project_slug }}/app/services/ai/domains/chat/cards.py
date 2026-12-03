@@ -32,7 +32,7 @@ from app.core.chat_transcript import DRAWN_CARD, card_markers
 from app.core.db import get_async_session
 from app.core.figures import FIGURES, misfit, shape_of
 from app.core.tools import Refused, current_conversation_id, register_tool
-from app.services.ai.domains.chat import path_card
+from app.services.ai.domains.chat import path_card, stack_card
 from app.services.ai.models.chat_card import ChatCard
 
 MARKER = DRAWN_CARD
@@ -240,6 +240,13 @@ register_kind(
     stored=path_card.PathCard,
     prepare=path_card.prepare,
 )
+register_kind(
+    "stack",
+    stack_card.StackAsk,
+    rows=0,
+    stored=stack_card.StackCard,
+    prepare=stack_card.prepare,
+)
 
 
 def kinds_help() -> str:
@@ -337,6 +344,10 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
         what is inside a service, how it is built, its pieces -> path
           with inside (its id, service:ai): its pieces lane by lane, the
           ways in, wiring, facade, domains, data and what it reaches
+        a new Aegis stack someone is putting together -> stack: the
+          selection as stack_menu takes it (components, services or a
+          blueprint), drawn as the parts it builds; draw it once
+          stack_menu has checked the selection, beside its command
         call these a flow, a replay, a code path or its wiring, never a
           "path card"; a diagram of parts is this card, never arrows
           typed in your answer. Name its parts as the map titles them

@@ -313,6 +313,8 @@ async def _drawn(
         stack, links, tones = overseer_zoom.along_service(stack, tones, path, whole)
     elif path and shape is not None:
         stack, shape, tones = overseer_zoom.along_server(stack, shape, path, whole)
+    if path:
+        stack = await overseer_zoom.stated(stack)
     # A key line says why an outside provider cannot be used; no failure
     # follows it, so causes are named before it is drawn.
     drawn = links if service else shape.links if shape else None

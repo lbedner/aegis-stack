@@ -20,6 +20,18 @@
 </div>
 {% endmacro %}
 
+{# A map in a card, still (a path's scene, a stack): in the thread a
+   thumbnail, with what its caller lays over it (a play badge); opened
+   larger, the map whole, zoomed to fit the dialog (``data-fit-whole``,
+   static/js/app.js). #}
+{% macro card_map(map, large=False) %}
+{% if large %}<div data-scene-map data-fit-whole inert class="px-3 py-3 overflow-x-auto">{{ map }}</div>
+{% else %}<div data-thumb class="relative overflow-hidden">
+  <div data-scene-map inert class="pointer-events-none px-3 py-3 [zoom:0.55]">{{ map }}</div>
+  {% if caller is defined %}{{ caller() }}{% endif %}
+</div>{% endif %}
+{% endmacro %}
+
 {# A chart card, one series drawn by the app's own chart code: the frame,
    the values (money arrives in cents and is drawn in dollars), sized to
    where it shows, or a quiet line when the window held nothing. ``tones``

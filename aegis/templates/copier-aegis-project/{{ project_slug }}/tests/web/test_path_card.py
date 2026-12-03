@@ -7,14 +7,12 @@ from collections.abc import AsyncIterator
 import json
 
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 import pytest
 
-from app.components.backend.api.ai.service import ai_service
 from app.components.web_frontend import overseer_replay
-from app.components.web_frontend.overseer_ai_chat import OVERSEER
 from app.core import edges, replays
 from app.core.ontology.model import (
+    ContainerNode,
     EdgeKind,
     JobNode,
     Kind,
@@ -23,21 +21,21 @@ from app.core.ontology.model import (
     SystemModel,
     TaskNode,
 )
+from app.core.ownership import HOST
 from app.core.parts import Category
 from app.core.replays import Hop
 from app.services.ai.domains.chat.path_card import PathCard
-from app.services.ai.models import AIProvider
-from app.services.ai.models.chat_card import ChatCard
-from app.services.system import kept_requests, staged_paths, topology
+from app.services.system import kept_requests, staged_paths, topology, ui_runtime
 from app.services.system.kept_requests import RequestHops
 from app.services.system.models import ComponentStatus
 from tests._ontology import dry_walk, edge_of, model_of, node_of
 from tests._replays import kept
+from tests.web.cards import CARDS, stored
+from tests.web.cards import opened as _opened
 from tests.web.dom import none, one, select, text
-from tests.web.overseer import CACHE, VIEWER, page_html
+from tests.web.overseer import CACHE, page_html
 from tests.web.zoomed import DB, PIECES, auth_opens, zoomable
 
-CARDS = f"{OVERSEER.path}/cards"
 INGRESS = ComponentStatus(name="ingress", message="Routing", metadata={})
 ROUTES = "app/components/backend/api/auth/router.py"
 
@@ -50,37 +48,13 @@ async def fresh() -> AsyncIterator[None]:
 
 
 async def _card(card: PathCard) -> str:
-    """A path card drawn in the Overseer chat's conversation, stored as the
-    app stores one."""
-    from app.core.db import get_async_session
-
-    conversation = await ai_service.conversation_manager.create_conversation(
-        provider=AIProvider.OLLAMA,
-        model="gpt-6-luna",
-        user_id=VIEWER,
-        surface=OVERSEER.surface,
-    )
-    await ai_service.conversation_manager.save_conversation(conversation)
-    async with get_async_session() as session:
-        row = ChatCard(
-            conversation_id=conversation.id,
-            kind="path",
-            payload=card.model_dump(mode="json"),
-        )
-        session.add(row)
-        return row.id
+    return await stored("path", card)
 
 
 def _code_path(*edges_: tuple[str, str]) -> RequestHops:
     """``GET /api/v1/auth/me``'s code path, entered at Auth, through
     ``edges_``: no lines, so no pieces."""
     return staged_paths.dry(dry_walk("GET /api/v1/auth/me", "service:auth", *edges_))
-
-
-def _opened(client: TestClient, card_id: str) -> str:
-    """The card opened larger, where it plays."""
-    client.headers["HX-Request"] = "true"
-    return client.get(f"{CARDS}/{card_id}?size=large").text
 
 
 def _steps(html: str) -> list[dict[str, object]]:
@@ -344,6 +318,52 @@ async def test_redis_wiring_draws_each_queue_and_its_tasks(
     } <= _drawn(inline)
     one(inline, '[data-link][data-from="queue"][data-to="queue:load_test"]')
     one(inline, '[data-link][data-from="queue:load_test"][data-to="task:cpu_task"]')
+
+
+SHARED = "container:webserver"
+
+
+@pytest.mark.parametrize(
+    ("node", "box", "said"),
+    [
+        ("component:worker", "container:worker-system", "exited (1)"),
+        (f"component:{HOST}", SHARED, "Container"),
+        ("service:auth", None, ""),
+        ("component:cache", None, ""),
+    ],
+)
+async def test_a_parts_wiring_draws_the_containers_that_are_its_own(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch, node: str, box: str | None, said: str
+) -> None:
+    """Asked how inference is wired, she drew the component and no server
+    of its (2026-12-02): a part's own containers are boxes under it, each
+    saying how it was last sampled. The webserver is the Server's: not a
+    service's, nor a component's with none of its own."""
+    client = zoomable(app, monkeypatch, INGRESS, CACHE, WORKER)
+    worker, auth, cache = "component:worker", "service:auth", "component:cache"
+    server = f"component:{HOST}"
+    boxes = [ContainerNode(name=name) for name in ("worker-system", "webserver")]
+    model = model_of(
+        [*(node_of(k) for k in (worker, auth, cache, server)), *boxes],
+        [
+            edge_of(auth, worker),
+            edge_of(worker, cache, EdgeKind.DEPENDS_ON),
+            edge_of(worker, "container:worker-system", EdgeKind.RUNS_ON),
+            *(edge_of(k, SHARED, EdgeKind.RUNS_ON) for k in (auth, cache, server)),
+        ],
+    )
+    _serve(monkeypatch, model)
+
+    async def states() -> dict[str, tuple[str, str]]:
+        return {"worker-system": ("exited (1)", "unhealthy")}
+
+    monkeypatch.setattr(ui_runtime, "service_states", states)
+    html = _opened(client, await _card(PathCard(title=node, node=node)))
+
+    drawn = {key for key in _drawn(html) if key.startswith("container:")}
+    assert drawn == ({box} if box else set())
+    if box:
+        assert said in text(one(html, f"[data-node='{box}']"))
 
 
 async def test_a_queues_wiring_draws_its_own_tasks(

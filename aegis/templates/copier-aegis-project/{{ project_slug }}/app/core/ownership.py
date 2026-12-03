@@ -224,19 +224,19 @@ def _component(parts: list[str], index: source_index.Index) -> Owner | None:
         return _route(parts, index)
     if parts[2] == "web_frontend" and (shown := _page(parts)):
         return shown
-    name = _by_cli(parts[2])
+    name = by_cli(parts[2])
     return Owner(COMPONENT, name) if installed(COMPONENT, name) else None
 
 
-def _by_cli(folder: str) -> str:
-    """The part a component folder named for its CLI name is (``redis``
+def by_cli(folder: str) -> str:
+    """The part a component (or its folder) named for its CLI name is (``redis``
     is ``cache``), else the folder's own name."""
     return _BY_CLI.get(folder, folder)
 
 
 def folders(name: str) -> tuple[str, ...]:
     """The folder names a part's code can be in: its own, then its CLI's
-    (``_by_cli`` the other way)."""
+    (``by_cli`` the other way)."""
     cli = PARTS[name].cli if name in PARTS else name
     return tuple(dict.fromkeys((name, cli)))
 

@@ -86,7 +86,7 @@ def inference_embeds(has: bool, engine: str, embeddings: str) -> bool:
 def answers_embed(answers: dict[str, Any]) -> bool:
     """``inference_embeds``, of a project's answers."""
     return inference_embeds(
-        answers.get(AnswerKeys.INFERENCE) is True,
+        answer_on(answers, AnswerKeys.INFERENCE),
         answers.get(AnswerKeys.INFERENCE_ENGINE, InferenceEngines.DEFAULT),
         answers.get(AnswerKeys.INFERENCE_EMBEDDINGS, InferenceEmbeddings.NONE),
     )
@@ -107,13 +107,13 @@ def rag_embedder(providers: list[str], answers: Mapping[str, Any]) -> str | None
     in ``answers``, else the one ``ai_inference`` brings), else OpenAI
     where that is a chat provider. None where the stack has a component
     with neither and no OpenAI: the model stays in the app."""
-    if answers.get(AnswerKeys.INFERENCE) is not True:
+    if not answer_on(answers, AnswerKeys.INFERENCE):
         for brought in ai_inference(providers, True):
             answers = {
                 AnswerKeys.INFERENCE: True,
                 **component_option_answers(brought, providers),
             }
-    if answers.get(AnswerKeys.INFERENCE) is True:
+    if answer_on(answers, AnswerKeys.INFERENCE):
         embeddings = answers.get(
             AnswerKeys.INFERENCE_EMBEDDINGS, InferenceEmbeddings.NONE
         )
@@ -130,10 +130,7 @@ def embedder_rule(answers: Mapping[str, Any]) -> str | None:
     set to embed through a server, and the stack has neither a server
     that embeds (``answers_embed``) nor OpenAI among its chat providers."""
     out = answers.get(AnswerKeys.AI_RAG) and answers.get(AnswerKeys.AI_RAG_EMBED_SERVER)
-    if (
-        not out
-        or answers.get(AnswerKeys.include_key(AnswerKeys.SERVICE_AI)) is not True
-    ):
+    if not out or not answer_on(answers, AnswerKeys.include_key(AnswerKeys.SERVICE_AI)):
         return None
     providers = multi_values(answers.get(AnswerKeys.AI_PROVIDERS))
     if rag_embeds_out(providers, answers_embed(dict(answers))):

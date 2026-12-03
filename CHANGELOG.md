@@ -207,6 +207,14 @@
 
 ### Fixed
 
+- **A plugin that needs the embeddings server plans for it.** A plugin
+  requiring `ai[rag,embed_server]` on a project that already had the AI
+  service showed a plan without the inference component, then failed
+  after it was confirmed. The plan now brings the component, as
+  `aegis add-service` does. Where the project's own inference cannot
+  serve what the plugin asks of AI (no embeddings server, or a local
+  provider beside another engine), it is refused before the plan is
+  shown.
 - **A component's wiring shows the containers it runs in.** Asked how
   inference is wired, the assistant drew the component and neither of
   its servers. A wiring card now draws a part's own containers as boxes

@@ -20,6 +20,7 @@ from ..constants import (
     AIFrameworks,
     AIProviders,
     AnswerKeys,
+    InferenceEngines,
     StorageBackends,
 )
 from .option_spec import (
@@ -29,7 +30,14 @@ from .option_spec import (
     parse_options,
 )
 from .services import SERVICES
-from .stack_rules import ai_inference, embed_place_rule, rag_embedder
+from .stack_rules import (
+    ai_inference,
+    answer_on,
+    embed_place_rule,
+    local_engine_rule,
+    rag_embedder,
+    stranded,
+)
 
 # Re-exported for help-string callers (e.g. aegis/commands/init.py).
 # These mirror the AI service spec's option choices and exist purely
@@ -87,7 +95,7 @@ def embed_default(
     already has. VariantConflictError for ``embed_in_process`` where it
     embeds through a server: nothing here puts the model back."""
     asks_in_process = parse_ai_service_config(service).embed_in_process
-    has_ai = answers.get(AnswerKeys.include_key(AnswerKeys.SERVICE_AI)) is True
+    has_ai = answer_on(answers, AnswerKeys.include_key(AnswerKeys.SERVICE_AI))
     if has_ai and answers.get(AnswerKeys.AI_RAG):
         if asks_in_process and answers.get(AnswerKeys.AI_RAG_EMBED_SERVER):
             raise VariantConflictError(
@@ -104,6 +112,29 @@ def embed_default(
     now = {**answers, **changes}
     providers = multi_values(now.get(AnswerKeys.AI_PROVIDERS))
     return {AnswerKeys.AI_RAG_EMBED_SERVER: rag_embedder(providers, now) is not None}
+
+
+def ai_delta(
+    service: str, delta: Mapping[str, Any], answers: Mapping[str, Any]
+) -> dict[str, Any]:
+    """``delta`` (what a request changes of the AI service) with where
+    RAG embeds (``embed_default``). VariantConflictError where the
+    project's own inference, which stays as it is, cannot serve it: RAG
+    through a server with none to embed with, or a local provider the
+    request names beside another engine. Said before a plan is agreed."""
+    changes = {**delta, **embed_default(service, delta, answers)}
+    if not answer_on(answers, AnswerKeys.INFERENCE):
+        return changes
+    has_ai = {AnswerKeys.include_key(AnswerKeys.SERVICE_AI): True}
+    rule = stranded(answers, {**answers, **has_ai, **changes})
+    if AnswerKeys.AI_PROVIDERS in changes:
+        rule = rule or local_engine_rule(
+            multi_values(changes[AnswerKeys.AI_PROVIDERS]),
+            answers.get(AnswerKeys.INFERENCE_ENGINE, InferenceEngines.DEFAULT),
+        )
+    if rule:
+        raise VariantConflictError(rule)
+    return changes
 
 
 def upgrade_inference(

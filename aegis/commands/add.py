@@ -29,7 +29,7 @@ from ..core.component_utils import (
     extract_engine_info,
     split_bracket_list,
 )
-from ..core.components import COMPONENTS, CORE_COMPONENTS, component_option_answers
+from ..core.components import COMPONENTS, CORE_COMPONENTS
 from ..core.copier_manager import load_copier_answers
 from ..core.dependency_resolver import DependencyResolver
 from ..core.manual_updater import ManualUpdater
@@ -45,6 +45,7 @@ from ..core.plugins.naming import dist_name
 from ..core.plugins.spec import PluginSpec
 from ..core.project_map import render_project_map
 from ..core.services import SERVICES
+from ..core.stack_rules import component_option_answers
 from ..core.version_compatibility import validate_version_compatibility
 from ..i18n import lazy_t, t
 

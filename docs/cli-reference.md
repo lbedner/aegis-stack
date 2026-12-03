@@ -135,18 +135,21 @@ A blueprint only pre-fills the answers `aegis init` would ask for, so the stack 
 
 ### aegis menu
 
-The generator's menu as JSON, for tools and agents that compose a stack: every component and service, what its brackets take, and what it requires, recommends and conflicts with. `aegis components` and `aegis services` list the same data for a person. Each release also publishes it as `menu.json` on its GitHub release.
+The generator's menu as JSON, for tools and agents that compose a stack: every component and service, what its brackets take, and what it requires, recommends and conflicts with, the Python versions a stack can target, the blueprints, and the rules between parts. `aegis components` and `aegis services` list the same data for a person. Each release also publishes it as `menu.json` on its GitHub release.
 
 **Usage:**
 ```bash
 aegis menu
 aegis menu --components "worker[taskiq]" --services "ai[sqlite,openai]" --name my-app
+aegis menu --blueprint finance --python-version 3.13
 ```
 
 **Options:**
 
 - `--components, -c TEXT` - A component selection to check, as `aegis init` takes it
 - `--services, -s TEXT` - A service selection to check, as `aegis init` takes it
+- `--blueprint, -b TEXT` - A blueprint to check: the selection it stands for, spelled out. Components or services given beside it win, as at `aegis init`
+- `--python-version TEXT` - A Python version for the command, one of the menu's `python.versions`
 - `--name, -n TEXT` - The project name for the command (default: `my-app`)
 
 With a selection it runs the same checks `aegis init` runs, and prints either the command that builds it, with every component it brings spelled out:
@@ -159,6 +162,18 @@ or the rules `aegis init` refuses it for, with the components that would satisfy
 
 ```json
 {"rules": ["Service 'auth' requires component 'database'"], "missing": ["database"]}
+```
+
+The menu's `rules` say ahead of time what a check would: each has a `name`, a `kind` (`refuses`: `aegis init` turns the selection down; `brings`: a choice adds a component), the options it `reads` (`ai.providers`, `inference.engine`), a sentence (`says`) and an `example` selection that shows it.
+
+```json
+{
+  "name": "scheduler-database-engine",
+  "kind": "refuses",
+  "reads": ["scheduler.backend", "database.engine"],
+  "says": "A persistent scheduler keeps its jobs in the stack's database, so the two engines match (neon is postgres).",
+  "example": {"components": "scheduler[postgres],database[sqlite]"}
+}
 ```
 
 ---

@@ -425,9 +425,6 @@ class Messages:
     # Copier project validation
     NOT_COPIER_PROJECT = "Project was not generated with Copier"
 
-    # Component/service parsing
-    EMPTY_COMPONENT_NAME = "Empty component name is not allowed"
-
     # Interactive mode
     INTERACTIVE_IGNORES_ARGS = "Warning: --interactive flag ignores component arguments"
     NO_COMPONENTS_SELECTED = "No components selected"

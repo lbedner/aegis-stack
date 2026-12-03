@@ -5,6 +5,7 @@ endpoint's test acts as."""
 from importlib.util import find_spec
 from typing import Any
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
@@ -41,6 +42,16 @@ def as_admin(client: TestClient) -> TestClient:
     """``client`` acting as ``ADMIN``: its changes and its reads."""
     client.app.dependency_overrides[get_admin_actor] = lambda: ADMIN
     client.app.dependency_overrides[get_admin_reader] = lambda: None
+    return client
+
+
+def as_stranger(client: TestClient) -> TestClient:
+    """``client`` as someone an admin route turns away (403)."""
+
+    def refused() -> None:
+        raise HTTPException(status_code=403)
+
+    client.app.dependency_overrides[get_admin_actor] = refused
     return client
 
 

@@ -11,6 +11,11 @@ rule that blocks it, is ``aegis.core.selection``.
 from typing import Any
 
 from .. import __version__
+from ..blueprints import BLUEPRINTS, Blueprint
+from ..config.defaults import DEFAULT_PYTHON_VERSION, SUPPORTED_PYTHON_VERSIONS
+from . import rules
+from .catalog import blueprints
+from .component_utils import split_bracket_list
 from .components import COMPONENTS
 from .option_spec import OptionSpec
 from .plugins.spec import PluginSpec
@@ -45,10 +50,28 @@ def entry(spec: PluginSpec) -> dict[str, Any]:
     }
 
 
+def _blueprint(blueprint: Blueprint) -> dict[str, Any]:
+    """A named starting point, as the selection it builds."""
+    components, services = blueprints()[blueprint.slug]
+    return {
+        "slug": blueprint.slug,
+        "title": blueprint.title,
+        "description": blueprint.description,
+        "components": split_bracket_list(components or ""),
+        "services": split_bracket_list(services or ""),
+    }
+
+
 def menu() -> dict[str, Any]:
     """The whole menu, for the version that offers it."""
     return {
         "version": __version__,
+        "python": {
+            "versions": list(SUPPORTED_PYTHON_VERSIONS),
+            "default": DEFAULT_PYTHON_VERSION,
+        },
+        "blueprints": [_blueprint(BLUEPRINTS[slug]) for slug in sorted(BLUEPRINTS)],
         "components": [entry(spec) for spec in COMPONENTS.values()],
         "services": [entry(spec) for spec in SERVICES.values()],
+        "rules": rules.listed(),
     }

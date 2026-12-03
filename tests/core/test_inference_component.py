@@ -115,7 +115,7 @@ def test_a_new_rag_brings_the_embeddings_server_where_nothing_embeds() -> None:
     chat server; llama.cpp, which chats and does not embed, takes the
     server beside it. OpenAI and Ollama bring nothing more than before."""
     from aegis.core.service_resolver import ServiceResolver
-    from aegis.core.services import ai_inference
+    from aegis.core.stack_rules import ai_inference
 
     alone = ["inference[no_chat,embeddings]"]
     assert ai_inference(["anthropic"], True) == alone
@@ -366,7 +366,7 @@ def test_both_axes_in_one_bracket_reach_init() -> None:
 def test_adding_the_component_answers_every_axis_and_ollama_mode() -> None:
     """One helper for every add path: ``aegis add inference[...]`` and the
     component ``aegis add-service ai[ollama]`` pulls in."""
-    from aegis.core.components import component_option_answers
+    from aegis.core.stack_rules import component_option_answers
 
     assert component_option_answers("inference") == {
         AnswerKeys.INFERENCE_ENGINE: "ollama",
@@ -597,7 +597,7 @@ def test_an_unnamed_engine_follows_the_local_provider() -> None:
 def test_a_bare_inference_add_takes_the_providers_engine() -> None:
     """``aegis add inference`` beside ``ai[llamacpp]`` is llama.cpp, as at
     init; a bracket that names the engine still wins."""
-    from aegis.core.components import component_option_answers
+    from aegis.core.stack_rules import component_option_answers
 
     def engine(spec: str, providers: list[str] | None = None) -> str:
         return component_option_answers(spec, providers)[AnswerKeys.INFERENCE_ENGINE]
@@ -609,7 +609,7 @@ def test_a_bare_inference_add_takes_the_providers_engine() -> None:
 
 def test_adding_a_provider_keeps_the_installed_engine() -> None:
     """``aegis add-service ai[llamacpp]`` on an Ollama project is refused."""
-    from aegis.core.services import local_engine_rule
+    from aegis.core.stack_rules import local_engine_rule
 
     assert local_engine_rule(["llamacpp"], "ollama")
     assert local_engine_rule(["ollama", "openai"], "ollama") is None
@@ -634,7 +634,7 @@ def test_the_component_runs_with_no_chat_server() -> None:
 
 def test_a_local_provider_has_nothing_to_chat_with_without_a_chat_server() -> None:
     from aegis.core.selection import SelectionError, stack_components
-    from aegis.core.services import local_engine_rule
+    from aegis.core.stack_rules import local_engine_rule
 
     with pytest.raises(SelectionError, match="engine"):
         stack_components(["inference[no_chat]"], ["ai[ollama]"])
@@ -681,7 +681,7 @@ def test_rag_set_to_a_server_the_stack_lacks_is_refused() -> None:
     embeds through is removed."""
     from aegis.commands.remove import refuse_stranded_rag
     from aegis.core.selection import SelectionError, stack_components
-    from aegis.core.services import embedder_rule
+    from aegis.core.stack_rules import embedder_rule
 
     rag = {"include_ai": True, "ai_rag": True, "ai_rag_embed_server": True}
     hosted = rag | {"ai_providers": "anthropic"}

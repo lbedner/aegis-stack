@@ -29,7 +29,7 @@ from ..core.component_utils import (
     extract_base_component_name,
     extract_base_service_name,
 )
-from ..core.components import COMPONENTS, CORE_COMPONENTS, component_option_answers
+from ..core.components import COMPONENTS, CORE_COMPONENTS
 from ..core.copier_manager import load_copier_answers
 from ..core.copier_updater import (
     cleanup_backup_tag,
@@ -51,7 +51,8 @@ from ..core.post_gen_tasks import stack_holds_sqlite
 from ..core.project_map import render_project_map
 from ..core.selection import split_services
 from ..core.service_resolver import ServiceResolver
-from ..core.services import SERVICES, get_service_dependencies, rag_embedder
+from ..core.services import SERVICES, get_service_dependencies
+from ..core.stack_rules import component_option_answers, rag_embedder
 from ..core.version_compatibility import validate_version_compatibility
 from ..i18n import lazy_t, t
 from .add_service_finish import finish_add
@@ -307,7 +308,7 @@ def add_service_command(
     # A local provider needs the engine of its name, and an installed
     # inference component keeps the engine it has.
     if existing_answers.get(AnswerKeys.include_key(ComponentNames.INFERENCE)) is True:
-        from ..core.services import local_engine_rule
+        from ..core.stack_rules import local_engine_rule
 
         providers = ai_config.get("providers")
         rule = local_engine_rule(

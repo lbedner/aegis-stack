@@ -5,9 +5,10 @@
 own Postgres schema."""
 
 from aegis.constants import AnswerKeys, ComponentNames
-from aegis.core.components import COMPONENTS, ComponentType, component_option_answers
+from aegis.core.components import COMPONENTS, ComponentType
 from aegis.core.migration_generator import get_services_needing_migrations
 from aegis.core.option_spec import parse_options
+from aegis.core.stack_rules import component_option_answers
 from aegis.core.template_generator import TemplateGenerator
 
 

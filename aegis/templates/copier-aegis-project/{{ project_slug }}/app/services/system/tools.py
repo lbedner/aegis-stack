@@ -22,16 +22,17 @@ from app.core.ontology.summary import summary
 from app.core.tools import current_agent_slug, register_tool
 from app.services.shared.deps import caller_is_admin
 from app.services.system import (
+    aggregate_reads,  # noqa: F401 - registers ``aggregate``
     dry_path,
     kept_requests,
     live_status,
     pattern_findings,
     patterns,
     plugin_directory,
+    stack_menu,  # noqa: F401 - registers ``stack_menu``
     ui_errors,
     ui_logs,
 )
-from app.services.system import aggregate_reads  # noqa: F401 - registers ``aggregate``
 from app.services.system.models import ComponentStatus
 from app.services.system.node_now import (
     attention,

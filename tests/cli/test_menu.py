@@ -10,10 +10,16 @@ from pathlib import Path
 
 import pytest
 
-from aegis.blueprints import BLUEPRINTS, blueprint_selection
+from aegis.blueprints import BLUEPRINTS
 from aegis.core.components import COMPONENTS
 from aegis.core.menu import menu
-from aegis.core.selection import SelectionError, init_command_for
+from aegis.core.selection import (
+    SelectionError,
+    blueprint_flags,
+    checked_selection,
+    init_command_for,
+    project_name_rule,
+)
 from aegis.core.services import SERVICES
 
 from .test_utils import run_aegis_command
@@ -41,10 +47,7 @@ def test_the_menu_lists_every_part_with_what_its_brackets_take() -> None:
 
 @pytest.mark.parametrize("slug", sorted(BLUEPRINTS))
 def test_an_accepted_selection_yields_a_command_that_rebuilds_it(slug: str) -> None:
-    picked = blueprint_selection(BLUEPRINTS[slug])
-    command = init_command_for(
-        "demo", ",".join(picked.components) or None, ",".join(picked.services) or None
-    )
+    command = init_command_for("demo", *blueprint_flags(slug))
     flags = _flags(command)
     # Every component it brings spelled out, so the command checks again
     # with --components given and comes back the same stack.
@@ -110,3 +113,73 @@ def test_the_text_listing_says_what_the_json_says(kind: str) -> None:
         assert re.search(rf"^\s+{re.escape(part['name'])}\s+- ", text, re.M), part
         for dep in part["requires"]:
             assert dep in text, (part["name"], dep)
+
+
+def test_the_menu_lists_the_python_versions_and_the_blueprints() -> None:
+    """What ``init`` takes beyond components and services."""
+    from aegis.config.defaults import (
+        DEFAULT_PYTHON_VERSION,
+        SUPPORTED_PYTHON_VERSIONS,
+    )
+
+    data = menu()
+    assert data["python"] == {
+        "versions": list(SUPPORTED_PYTHON_VERSIONS),
+        "default": DEFAULT_PYTHON_VERSION,
+    }
+    assert [b["slug"] for b in data["blueprints"]] == sorted(BLUEPRINTS)
+    for listed in data["blueprints"]:
+        components, services = blueprint_flags(listed["slug"])
+        assert ",".join(listed["components"]) == (components or "")
+        assert ",".join(listed["services"]) == (services or "")
+
+
+def test_a_python_version_rides_in_the_command_or_is_refused() -> None:
+    from aegis.config.defaults import SUPPORTED_PYTHON_VERSIONS
+
+    oldest = SUPPORTED_PYTHON_VERSIONS[0]
+    command = init_command_for("demo", None, "auth", python_version=oldest)
+    assert f"--python-version {oldest}" in command
+    assert "--python-version" not in init_command_for("demo", None, "auth")
+    with pytest.raises(SelectionError, match="2.7"):
+        init_command_for("demo", None, "auth", python_version="2.7")
+
+
+@pytest.mark.parametrize("slug", sorted(BLUEPRINTS))
+def test_a_blueprint_is_the_selection_it_stands_for(slug: str) -> None:
+    """Spelled out, so the command needs no blueprint to rebuild it; flags
+    given beside it win, as ``init`` has it."""
+    spelled = init_command_for("demo", *blueprint_flags(slug))
+    assert init_command_for("demo", None, None, blueprint=slug) == spelled
+    own = _flags(init_command_for("demo", None, "blog", blueprint=slug))
+    assert own["services"] == "blog"
+
+
+def test_an_unknown_blueprint_is_refused() -> None:
+    with pytest.raises(SelectionError, match="nope"):
+        init_command_for("demo", None, None, blueprint="nope")
+
+
+def test_a_version_alone_is_checked_and_a_refused_service_option_is_refused() -> None:
+    result = run_aegis_command("menu", "--python-version", "2.7")
+    assert result.returncode == 1 and "2.7" in result.stdout
+    with pytest.raises(SelectionError, match="not both"):
+        init_command_for("demo", None, "ai[rag,embed_server,embed_in_process]")
+    with pytest.raises(SelectionError, match="database"):
+        init_command_for("demo", "redis", "auth[rbac]")
+    with pytest.raises(SelectionError, match="nope|Unknown"):
+        init_command_for("demo", None, "auth", blueprint="")
+
+
+def test_the_command_is_built_from_the_checked_selection() -> None:
+    """What an agent in a stack shows beside the command: the parts it builds."""
+    components, services = checked_selection("demo", None, "ai[sqlite]")
+    assert "database[sqlite]" in components and services == ["ai[sqlite]"]
+
+
+@pytest.mark.parametrize("name", ["--help", "-rf", "a\n"])
+def test_a_name_the_shell_would_misread_is_refused(name: str) -> None:
+    """The name is put in a command to paste: never an option, never a
+    second line."""
+    assert project_name_rule(name)
+    assert project_name_rule("my-app_2") is None

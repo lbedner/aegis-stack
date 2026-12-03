@@ -18,6 +18,7 @@ from app.core.ontology.summary import summary, text
 from app.services.ai.domains.chat import queries
 from app.services.shared.deps import caller_is_admin
 from app.services.system.aggregate_reads import listed
+from app.services.system.stack_menu import mapped
 
 from .fetchers import FetchContext, register_fetcher
 
@@ -68,14 +69,15 @@ async def app_map(ctx: FetchContext) -> str | None:
     the ``ontology`` tool answers each; for an admin, also the aggregates
     the ``aggregate`` tool reads. The model is built once a process."""
     if not await caller_is_admin():
-        return text(summary((await twin()).domain()))
+        return "\n\n".join((text(summary((await twin()).domain())), mapped()))
     return await whole_app()
 
 
 async def whole_app() -> str:
     """The app as an admin's map has it: its parts, its tables and the
     aggregates read from them."""
-    return "\n\n".join(part for part in (text(summary(await twin())), listed()) if part)
+    parts = (text(summary(await twin())), listed(), mapped())
+    return "\n\n".join(part for part in parts if part)
 
 
 # Built-in registration: importing this module makes these fetchers

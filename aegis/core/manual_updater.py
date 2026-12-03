@@ -29,7 +29,6 @@ from aegis.i18n import t
 
 from ..cli import brand
 from . import project_deps
-from .ai_service_parser import evals_rule
 from .auth_service_parser import auth_level_answers
 from .component_files import (
     JINJA_EXTENSION,
@@ -65,7 +64,7 @@ from .file_manifest import apply_cleanup_path
 from .plugins.composer import PLUGINS_ANSWER_KEY
 from .plugins.template_resolver import plugin_tree_files
 from .render_diff import FilePolicy, RenderDiffEngine, build_template_env
-from .services import stranded
+from .stack_rules import evals_rule, stranded
 from .template_cleanup import ruff_fix_files, run_ruff_on_text
 from .verbosity import verbose_print
 

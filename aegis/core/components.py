@@ -35,7 +35,7 @@ from .migration_generator import (
     SCHEDULER_MIGRATION,
     SECRETS_MIGRATION,
 )
-from .option_spec import OptionMode, OptionSpec, parse_options
+from .option_spec import OptionMode, OptionSpec
 from .plugins.spec import PartCategory, PluginKind, PluginSpec, ReadmeWiring
 
 
@@ -1005,44 +1005,6 @@ def get_components_by_type(component_type: ComponentType) -> dict[str, Component
     }
 
 
-def inference_answers(components: list[str], providers: list[str]) -> dict[str, Any]:
-    """The inference component among ``components`` as a project's
-    answers would hold it (``component_option_answers``), or none."""
-    for found in components:
-        if found.partition("[")[0] == ComponentNames.INFERENCE:
-            return {
-                AnswerKeys.INFERENCE: True,
-                **component_option_answers(found, providers),
-            }
-    return {}
-
-
 def list_available_components() -> list[str]:
     """Get list of all available component names."""
     return list(COMPONENTS.keys())
-
-
-def component_option_answers(
-    component: str, providers: list[str] | None = None
-) -> dict[str, str]:
-    """The answers a component's options record, from ``name[values]``
-    (defaults for any option not given); empty for one without options.
-    The inference engine not named is the one a local AI provider among
-    ``providers`` needs, and the placement also decides ``ollama_mode``,
-    which templates read. Raises ``ValueError`` on a value the spec does
-    not offer."""
-    spec = COMPONENTS.get(component.partition("[")[0])
-    if spec is None or not spec.options:
-        return {}
-    parsed = parse_options(component, spec)
-    answers = {
-        opt.answer_key: parsed[opt.name] for opt in spec.options if opt.answer_key
-    }
-    if spec.name == ComponentNames.INFERENCE:
-        from .services import inference_engine
-
-        answers[AnswerKeys.INFERENCE_ENGINE] = inference_engine(
-            component, providers or []
-        )
-        answers[AnswerKeys.OLLAMA_MODE] = parsed["placement"]
-    return answers

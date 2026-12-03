@@ -152,6 +152,7 @@ def run_ruff_on_text(
     project_path: Path,
     check_select: str | None,
     rel_path: str | None = None,
+    config: str | None = None,
 ) -> str | None:
     """Run ruff over ``src`` and return the result, or None on any failure.
 
@@ -164,6 +165,9 @@ def run_ruff_on_text(
       - a value like ``"I"`` → check with only those rules (used before a
         merge, where we must NOT delete code — isort never removes).
       - ``None`` → skip check entirely, format only.
+
+    ``config`` overrides one setting for the check step, as ruff's
+    ``--config`` takes it (another project's import order).
 
     ``src`` is piped over stdin with ``--stdin-filename`` set to ``rel_path``
     (the file's project-relative path) and ``cwd=project_path``, so ruff
@@ -183,6 +187,8 @@ def run_ruff_on_text(
         steps.append([ruff, "check", "--fix", "--quiet"])
     elif check_select is not None:
         steps.append([ruff, "check", "--fix", "--select", check_select, "--quiet"])
+    if config and steps:
+        steps[0] += ["--config", config]
     steps.append([ruff, "format", "--quiet"])
     try:
         for args in steps:

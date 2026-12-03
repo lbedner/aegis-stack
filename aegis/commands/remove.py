@@ -26,7 +26,8 @@ from ..core.dependency_resolver import DependencyResolver
 from ..core.manual_updater import ManualUpdater
 from ..core.plugins.compat import reverse_dependents
 from ..core.plugins.discovery import discover_plugins
-from ..core.services import SERVICES, stranded
+from ..core.services import SERVICES
+from ..core.stack_rules import stranded
 from ..core.version_compatibility import validate_version_compatibility
 from ..i18n import lazy_t, t
 from .add import _resolve_plugin
@@ -134,7 +135,7 @@ def refuse_stranded_rag(
     removing: list[str], answers: dict[str, Any], force: bool
 ) -> None:
     """Refuse removing the inference component RAG embeds through: the AI
-    service needs it by its options (``services.stranded``), which no
+    service needs it by its options (``stack_rules.stranded``), which no
     spec declares."""
     if ComponentNames.INFERENCE not in removing:
         return

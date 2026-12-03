@@ -9,6 +9,24 @@
 
 ### Added
 
+- **The menu says the rules, the Python versions and the blueprints.**
+  `aegis menu` now carries `rules` (what `aegis init` refuses and what a
+  choice brings, each as a sentence with the options it reads and an
+  example), `python` (the versions a stack can target) and `blueprints`,
+  and checks `--blueprint` and `--python-version` beside a selection, so
+  an agent composing a stack can explain a choice before making it and
+  end on the whole command.
+- **Every stack can check a selection for a new one.** The check
+  `aegis init` runs now ships in the generated app as
+  `app/core/stack_menu` (`init_command_for`, `MENU`), written by
+  `make parts` from the generator's own modules, so it needs no `aegis`
+  package and no network, and cannot say something `init` does not.
+- **The assistant can put a new stack together with you.** A
+  `stack_menu` tool (granted to the default assistant and served over
+  MCP) reads what `aegis init` offers and checks a selection into the
+  command that builds it, or the rules it breaks; the command is never
+  written by the model. The same from a shell (`<app> stack-menu`) and
+  over HTTP (`/api/v1/stack-menu`).
 - **RAG brings an embeddings server where the chat provider has no
   embedding model.** A new RAG beside a hosted provider other than OpenAI
   (the default `public` included) now comes with the inference
@@ -183,6 +201,18 @@
   call's turns, still run in the app.
 
 ### Fixed
+
+- **A project name the shell would misread is refused.** `aegis init`
+  took a name starting with a dash (`--help`) or ending in a newline.
+- **A service with brackets no longer skips the component check.** With
+  `--components` given, `aegis init` refused `--services auth` for a
+  missing `database` but accepted `--services "auth[rbac]"` and added the
+  database unasked. Both are refused now, naming what is missing.
+- **`aegis menu` refuses what `aegis init` refuses.** It accepted
+  `ai[embed_server,embed_in_process]`, which `init` then turned down.
+- **The replay command names a Python version that is not the default.**
+  The line `aegis init` prints to rebuild a stack dropped
+  `--python-version`.
 
 - **RAG is no longer left set to embed through a server the stack does
   not have.** `ai[rag, embed_server]` beside an inference component with

@@ -108,6 +108,16 @@ async def orders_by_status(session: AsyncSession, days: int | None) -> OrderCoun
 AGGREGATES = (Aggregate("by_status", "Orders by status", orders_by_status),)
 ```
 
+### Making a new stack: `stack_menu`
+
+Every stack carries the check `aegis init` runs on a selection, as `app/core/stack_menu` (written from the generator's own modules, so it needs no `aegis` package and no network). The `stack_menu` tool is how an agent uses it, and the default assistant has it:
+
+- **No arguments:** the menu in brief: each component and service with its options' names, the blueprints, the Python versions, the rules between parts (what `init` refuses and what a choice brings, each with an example), and a short guide to composing a stack with someone.
+- **`part`** (`ai`): that part whole, every option with its choices and default.
+- **`components`, `services` or a `blueprint`** (with an optional `python_version` and `name`): the selection checked. It comes back as the command that builds it and every part it makes, or as the rules it breaks and the components missing.
+
+The command is only ever the tool's: an agent checks the selection and gives that back, never writes one. The assistant's map names the tool, so "help me put together a stack for a booking site" is answered from the real menu. From a shell it is `<app> stack-menu show [part]` and `<app> stack-menu check -s "auth[org],ai[anthropic,rag]"` (exit 1 on a refused selection); over HTTP, `GET /api/v1/stack-menu`, `/api/v1/stack-menu/parts/{name}` and `/api/v1/stack-menu/check`.
+
 ## Proposals: Writes the User Approves
 
 A tool that changes something should not change it. It files a **pending change** instead: a card in the chat with **Approve** and **Reject**, and nothing runs until the user decides. The queue ships with every persistence-backed project (and with finance), and it knows nothing about any one service. A service makes a change proposable by registering a change type at import:

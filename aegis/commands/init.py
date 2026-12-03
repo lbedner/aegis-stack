@@ -8,7 +8,7 @@ from typing import cast
 
 import typer
 
-from ..blueprints import BLUEPRINTS, Blueprint, blueprint_selection, get_blueprint
+from ..blueprints import BLUEPRINTS, Blueprint
 from ..cli import brand
 from ..cli.build_plan import BuildPlan, resolve_build_plan
 from ..cli.callbacks import (
@@ -26,7 +26,6 @@ from ..cli.validators import validate_project_name
 from ..config.defaults import (
     DEFAULT_PYTHON_VERSION,
     GITHUB_TEMPLATE_URL,
-    SUPPORTED_PYTHON_VERSIONS,
 )
 from ..constants import StorageBackends
 from ..core.ai_service_parser import BACKENDS, FRAMEWORKS, PROVIDERS
@@ -41,9 +40,12 @@ from ..core.components import (
 from ..core.post_gen_tasks import next_steps
 from ..core.selection import (
     SelectionError,
+    blueprint_flags,
+    blueprint_rule,
     build_replay_command,
     check_components,
     check_services,
+    python_version_rule,
     stack_components,
 )
 from ..core.services import SERVICES
@@ -93,7 +95,9 @@ def _remove_existing_project(project_path: Path) -> None:
     shutil.rmtree(project_path, onerror=_ignore_vanished)
 
 
-def _print_guided_receipt(plan: BuildPlan, project_path: Path) -> None:
+def _print_guided_receipt(
+    plan: BuildPlan, project_path: Path, python_version: str
+) -> None:
     """Persistent scrollback summary after the guided experience closes.
 
     The full journey lived in the (ephemeral) alternate screen; this is
@@ -105,11 +109,11 @@ def _print_guided_receipt(plan: BuildPlan, project_path: Path) -> None:
     for line in next_steps(project_path):
         typer.echo(line)
     typer.echo()
-    _print_replay(plan.project_name, plan.components, plan.services)
+    _print_replay(plan.project_name, plan.components, plan.services, python_version)
 
 
 def _print_replay(
-    project_name: str, components: list[str], services: list[str]
+    project_name: str, components: list[str], services: list[str], python_version: str
 ) -> None:
     """The replay hint: the exact command that recreates this stack
     without the prompts."""
@@ -119,7 +123,7 @@ def _print_replay(
     from ..cli.brand import AEGIS_TEAL
 
     brand.muted(t("init.replay_hint"))
-    replay = build_replay_command(project_name, components, services)
+    replay = build_replay_command(project_name, components, services, python_version)
     # Text, not markup interpolation: bracket syntax like worker[taskiq]
     # would be parsed (and swallowed) as rich markup tags. soft_wrap: emit
     # one logical line. Rich would otherwise hard-wrap to the terminal
@@ -292,16 +296,8 @@ def init_command(
     # Validate project name first
     validate_project_name(project_name)
 
-    # Validate Python version
-    if python_version not in SUPPORTED_PYTHON_VERSIONS:
-        brand.error(
-            t(
-                "validation.invalid_python",
-                version=python_version,
-                supported=", ".join(SUPPORTED_PYTHON_VERSIONS),
-            ),
-            err=True,
-        )
+    if rule := python_version_rule(python_version):
+        brand.error(rule, err=True)
         raise typer.Exit(1)
 
     brand.accent(t("init.title"), bold=True)
@@ -357,17 +353,10 @@ def init_command(
 
     preset: Blueprint | None = None
     if blueprint is not None:
-        preset = get_blueprint(blueprint)
-        if preset is None:
-            brand.error(
-                t(
-                    "init.unknown_blueprint",
-                    name=blueprint,
-                    available=", ".join(sorted(BLUEPRINTS)),
-                ),
-                err=True,
-            )
+        if rule := blueprint_rule(blueprint):
+            brand.error(rule, err=True)
             raise typer.Exit(1)
+        preset = BLUEPRINTS[blueprint]
         # Interactive (the default) hands the preset to the guided flow so
         # the plan is reviewed on screen before building. --no-interactive
         # expands it headlessly here, as does mixing it with explicit
@@ -376,16 +365,18 @@ def init_command(
         # directly - the raw option params keep their real (str | None)
         # type and are never reassigned.
         if not interactive or components_given or services_given:
-            selection = blueprint_selection(preset)
+            own_components, own_services = blueprint_flags(blueprint)
             # Through the same checks as typed flags.
             try:
                 if not components_given:
-                    picked = ",".join(selection.components)
-                    selected_components = check_components(picked) if picked else []
+                    selected_components = (
+                        check_components(own_components) if own_components else []
+                    )
                     components_given = True
                 if not services_given:
-                    picked = ",".join(selection.services)
-                    selected_services = check_services(picked) if picked else []
+                    selected_services = (
+                        check_services(own_services) if own_services else []
+                    )
                     services_given = True
                     apply_service_option_handlers(selected_services)
             except SelectionError as e:
@@ -483,7 +474,7 @@ def init_command(
                     blueprint=preset,
                     builder=_guided_builder,
                     replay_command=lambda p: build_replay_command(
-                        p.project_name, p.components, p.services
+                        p.project_name, p.components, p.services, python_version
                     ),
                 )
             except GuidedBuildError as exc:
@@ -494,7 +485,7 @@ def init_command(
                 brand.error(t("init.error", error=exc.__cause__), err=True)
                 raise typer.Exit(1) from exc
 
-            _print_guided_receipt(plan, project_path)
+            _print_guided_receipt(plan, project_path, python_version)
             return
         else:
             (
@@ -575,7 +566,9 @@ def init_command(
         # which provides better status reporting and automated setup
 
         typer.echo()
-        _print_replay(project_name, list(selected_components), selected_services)
+        _print_replay(
+            project_name, list(selected_components), selected_services, python_version
+        )
 
     except Exception as e:
         brand.error(t("init.error", error=e), err=True)

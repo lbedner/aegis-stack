@@ -8676,11 +8676,13 @@ exports its tables before dropping them, so adding it back restores the data
 <li>Shared template files are regenerated (backups created automatically)</li>
 <li>Redis is auto-removed when worker is removed (no standalone functionality)</li>
 <li>A component an installed service requires (the database under auth, the runner under meetings) is refused, naming the service; <code>--force</code> removes it anyway</li>
+<li>A component the removed one brought that nothing left in the stack uses is named when it finishes, with the command that removes it</li>
 </ul>
 <hr />
 <h3 id="aegis-remove-service">aegis remove-service</h3>
 <p>Remove services from an existing Aegis Stack project. The components a
-service needed stay; remove them separately with <code>aegis remove</code>.</p>
+service brought stay. Those nothing left in the stack uses are named
+when it finishes, with the <code>aegis remove</code> command that removes them.</p>
 <p><strong>Usage:</strong>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-26-1"><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a>aegis<span class="w"> </span>remove-service<span class="w"> </span>SERVICES<span class="w"> </span><span class="o">[</span>OPTIONS<span class="o">]</span>
 </span></code></pre></div></p>

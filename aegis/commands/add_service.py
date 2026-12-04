@@ -19,12 +19,11 @@ from ..constants import (
     AIProviders,
     AnswerKeys,
     ComponentNames,
-    InferenceEngines,
     Messages,
     StorageBackends,
 )
 from ..core import project_deps
-from ..core.ai_service_parser import embed_default, upgrade_inference
+from ..core.ai_service_parser import ai_delta, upgrade_inference
 from ..core.component_utils import (
     extract_base_component_name,
     extract_base_service_name,
@@ -225,6 +224,8 @@ def add_service_command(
     # Check which services are already enabled
     already_enabled = []
     ai_upgrade: tuple[str, dict[str, Any]] | None = None
+    # What each AI request changes, as it was checked and will be applied.
+    ai_changes: dict[str, dict[str, Any]] = {}
     for service in selected_services:
         # Check if service is already enabled in answers (use base name for bracket syntax)
         base_service = service_base_map[service]
@@ -233,10 +234,10 @@ def add_service_command(
         # spec's options decide, not a per-service table.
         try:
             delta = installed_delta(service, SERVICES[base_service], existing_answers)
-            if base_service == AnswerKeys.SERVICE_AI:
-                embed_default(service, {}, existing_answers)  # refuses, or nothing
-                if delta is not None:
-                    ai_upgrade = (service, delta)
+            if base_service == AnswerKeys.SERVICE_AI and delta is not None:
+                # What the project's own inference cannot serve is refused.
+                ai_changes[service] = ai_delta(service, delta, existing_answers)
+                ai_upgrade = (service, ai_changes[service])
         except VariantConflictError as exc:
             brand.error(str(exc), err=True)
             raise typer.Exit(1) from None
@@ -305,19 +306,23 @@ def add_service_command(
                 ai_config["framework"] = config.framework
                 ai_config["providers"] = config.providers
 
-    # A local provider needs the engine of its name, and an installed
-    # inference component keeps the engine it has.
-    if existing_answers.get(AnswerKeys.include_key(ComponentNames.INFERENCE)) is True:
-        from ..core.stack_rules import local_engine_rule
-
+    # A new AI service is held to what an installed one's upgrade was
+    # above (``ai_delta``), starting from what a removal leaves: not what
+    # one removed before this left on.
+    resets = SERVICES[AnswerKeys.SERVICE_AI].reset_answers_on_remove
+    for asked in services_to_add:
+        if service_base_map[asked] != AnswerKeys.SERVICE_AI or asked in ai_changes:
+            continue
+        named = variant_answers(asked, SERVICES[AnswerKeys.SERVICE_AI])
         providers = ai_config.get("providers")
-        rule = local_engine_rule(
-            providers if isinstance(providers, list) else [],
-            existing_answers.get(AnswerKeys.INFERENCE_ENGINE, InferenceEngines.DEFAULT),
-        )
-        if rule:
-            brand.error(rule, err=True)
-            raise typer.Exit(1)
+        if isinstance(providers, list):
+            named[AnswerKeys.AI_PROVIDERS] = ",".join(providers)
+        try:
+            checked = ai_delta(asked, named, {**existing_answers, **resets})
+        except VariantConflictError as exc:
+            brand.error(str(exc), err=True)
+            raise typer.Exit(1) from None
+        ai_changes[asked] = {**resets, **checked}
 
     # Resolve service dependencies to components
     try:
@@ -516,17 +521,13 @@ def add_service_command(
             # still lacks: for a multi option that is the union with what it
             # has (``ai[openai]`` on an ollama project keeps ollama), for a
             # flag it is simply on.
-            service_data.update(
-                installed_delta(service, SERVICES[base_service], existing_answers) or {}
-            )
-            if base_service == AnswerKeys.SERVICE_AI:
+            if base_service != AnswerKeys.SERVICE_AI:
                 service_data.update(
-                    embed_default(service, service_data, existing_answers)
+                    installed_delta(service, SERVICES[base_service], existing_answers)
+                    or {}
                 )
-                if not service_installed:
-                    # Not what a service removed before this left on.
-                    for key in SERVICES[base_service].reset_answers_on_remove:
-                        service_data.setdefault(key, False)
+            else:
+                service_data.update(ai_changes[service])
 
             # For insights service, pass source flags
             if base_service == AnswerKeys.SERVICE_INSIGHTS:

@@ -14,10 +14,6 @@ from app.services.ai.domains.chat.conversation import ConversationManager
 {% if ai_voice %}
 from app.services.ai.domains.voice import STTService, TTSService
 {% endif %}
-{% if ai_rag %}
-from app.services.rag.config import get_rag_service
-from app.services.rag.service import RAGService
-{% endif %}
 
 
 class AIServiceError(Exception):
@@ -56,13 +52,6 @@ class AIServiceBase:
         once at import, and a value saved in the Overseer (applied as the
         process boots) or a model picked elsewhere applies on the next call."""
         return get_ai_config(self.settings)
-{% if ai_rag %}
-
-    @property
-    def rag_service(self) -> RAGService:
-        """Lazy initialization of RAG service."""
-        return get_rag_service()
-{% endif %}
 {% if ai_voice %}
 
     @property

@@ -11,6 +11,7 @@ import pytest
 from app.core.tools import acting_as, get_tool, load_tools
 from app.services.ai.domains.chat import knowledge
 from app.services.ai.domains.chat.agent_loader import default_agent_config
+from app.services.rag import collections
 from app.services.rag.models import SearchResult
 
 
@@ -35,7 +36,7 @@ class _Index:
 @pytest.fixture
 def index(monkeypatch: pytest.MonkeyPatch) -> _Index:
     held = _Index()
-    monkeypatch.setattr(knowledge, "get_rag_service", lambda: held)
+    monkeypatch.setattr(collections, "get_rag_service", lambda: held)
     return held
 
 

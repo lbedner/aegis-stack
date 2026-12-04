@@ -131,6 +131,7 @@ async def test_an_agent_is_told_why_nothing_was_searched(
     from types import SimpleNamespace
 
     from app.services.ai.domains.chat import knowledge as tool
+    from app.services.rag import collections
 
     async def agent(slug: str) -> SimpleNamespace:
         return SimpleNamespace(knowledge_base_ids=("kb-missing",))
@@ -139,12 +140,52 @@ async def test_an_agent_is_told_why_nothing_was_searched(
         return [f"Reindex {collections[0]} to search or add to it."]
 
     monkeypatch.setattr(tool, "resolve_agent", agent)
-    monkeypatch.setattr(tool, "get_rag_service", lambda: service)
-    monkeypatch.setattr(tool, "issues", issues)
+    monkeypatch.setattr(collections, "get_rag_service", lambda: service)
+    monkeypatch.setattr(collections, "issues", issues)
 
     said = await tool.knowledge("anything")
 
     assert said.passages == [] and "Reindex kb-missing" in (said.note or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("searching", "checking", "why"),
+    [
+        (SearchError("Failed to search: embedder down"), None, "embedder down"),
+        (None, RuntimeError("store locked"), "store locked"),
+    ],
+)
+async def test_what_fails_is_why_nothing_was_found(
+    monkeypatch: pytest.MonkeyPatch,
+    searching: Exception | None,
+    checking: Exception | None,
+    why: str,
+) -> None:
+    """The search failing, or the look at what is wrong failing after it:
+    either is said, neither raised."""
+    from types import SimpleNamespace
+
+    from app.services.rag import collections
+
+    async def search(*args: Any, **kwargs: Any) -> list[SearchResult]:
+        if searching:
+            raise searching
+        return []
+
+    async def issues(names: list[str]) -> list[str]:
+        if checking:
+            raise checking
+        return []
+
+    monkeypatch.setattr(
+        collections, "get_rag_service", lambda: SimpleNamespace(search_scoped=search)
+    )
+    monkeypatch.setattr(collections, "issues", issues)
+
+    found, said = await collections.search_or_why("anything", ["kb"])
+
+    assert found == [] and why in (said or "")
 
 
 class TestSearchFailing:

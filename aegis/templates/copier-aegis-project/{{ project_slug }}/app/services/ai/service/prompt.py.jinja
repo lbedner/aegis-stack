@@ -223,13 +223,19 @@ class PromptMixin(ContextsMixin):
 {% if ai_rag %}
     @staticmethod
     def _this_turn(rag_context: RAGContext | None, right_now: str | None) -> str:
-        """What this turn alone brings: the code retrieved for its question,
+        """What this turn alone brings: the code retrieved for its question
+        (or why none could be),
         then what is wrong right now (where it rides: ``_system_prompt_for``)."""
-        retrieved = (
-            codebase_context(rag_context.format_for_prompt(include_metadata=True))
-            if rag_context and rag_context.results
-            else None
-        )
+        retrieved = None
+        if rag_context and rag_context.results:
+            retrieved = codebase_context(
+                rag_context.format_for_prompt(include_metadata=True)
+            )
+        elif rag_context and rag_context.note:
+            retrieved = (
+                "Your knowledge could not be searched for this question: "
+                f"{rag_context.note}"
+            )
         return "\n\n".join(filter(None, (retrieved, right_now)))
 
 {% endif %}{% if ai_framework == "pydantic-ai" %}

@@ -819,6 +819,23 @@ class TestRetrievedCodeRidesTheMessage:
 
         assert "retrieved_helper" in captured["message"]
         assert "retrieved_helper" not in captured["system_prompt"]
+
+    async def test_a_search_that_cannot_run_still_answers_and_says_why(
+        self, harness: tuple[AIService, MagicMock, dict[str, Any], pytest.MonkeyPatch]
+    ) -> None:
+        from app.services.ai.service import contexts
+
+        service, _recorder, captured, monkeypatch = harness
+        _stub_resolve(monkeypatch, default_agent_config())
+        monkeypatch.setattr(
+            contexts,
+            "search_or_why",
+            AsyncMock(return_value=([], "Reindex code to search or add to it.")),
+        )
+
+        await service.chat("how does it work?", use_rag=True, rag_collection="code")
+
+        assert "Reindex code to search" in captured["message"]
 {% endif %}
 
 class TestChatAttribution:

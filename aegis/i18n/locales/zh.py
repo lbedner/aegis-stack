@@ -279,6 +279,10 @@ MESSAGES: dict[str, str] = {
     "remove.plugin_confirm": "Remove plugin {name} from this project?",
     "remove.plugin_success": "Plugin {name} removed.",
     "remove.still_required": "Cannot remove {name}: still required by {dependents}",
+    "remove.unused_components": (
+        "Nothing left in this stack uses: {components}. Left in place."
+    ),
+    "remove.unused_remove_hint": ("Remove with: aegis remove {components}"),
     "remove.still_required_hint": "Remove dependents first, or pass --force to override.",
     "remove.forcing_required": "Forcing removal of {name}, still required by {dependents}",
     # ── 手动更新器 ────────────────────────────────────────────────────
@@ -460,8 +464,6 @@ MESSAGES: dict[str, str] = {
     "remove_service.removed_files": "移除了 {count} 个文件",
     "remove_service.success": "服务已移除成功",
     "remove_service.failed": "服务移除失败：{error}",
-    "remove_service.deps_not_removed": ("注意：服务依赖的组件（数据库等）未被移除。"),
-    "remove_service.deps_remove_hint": ("可使用 aegis remove <组件名> 单独移除组件。"),
     # ── version 命令 ────────────────────────────────────────────────────
     "version.info": "Aegis Stack CLI v{version}",
     # ── components 命令 ─────────────────────────────────────────────────

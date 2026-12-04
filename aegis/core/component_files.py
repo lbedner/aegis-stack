@@ -16,7 +16,8 @@ from typing import Any
 import yaml
 
 from ..constants import AnswerKeys
-from .stack_rules import answer_on, persisted
+from .option_spec import answer_on
+from .stack_rules import persisted
 
 # Constants
 PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"

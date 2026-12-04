@@ -212,6 +212,7 @@ SERVICES: dict[str, Spec] = {
                 name="embed_in_process",
                 mode=OptionMode.FLAG,
                 choices=["embed_in_process"],
+                unless_key="ai_rag_embed_server",
             ),
         ],
         auto_requires=stack_rules.brought_inference,

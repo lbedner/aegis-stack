@@ -511,13 +511,15 @@ aegis remove --interactive
 - Shared template files are regenerated (backups created automatically)
 - Redis is auto-removed when worker is removed (no standalone functionality)
 - A component an installed service requires (the database under auth, the runner under meetings) is refused, naming the service; `--force` removes it anyway
+- A component the removed one brought that nothing left in the stack uses is named when it finishes, with the command that removes it
 
 ---
 
 ### aegis remove-service
 
 Remove services from an existing Aegis Stack project. The components a
-service needed stay; remove them separately with `aegis remove`.
+service brought stay. Those nothing left in the stack uses are named
+when it finishes, with the `aegis remove` command that removes them.
 
 **Usage:**
 ```bash

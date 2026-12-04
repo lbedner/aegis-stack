@@ -127,6 +127,7 @@ def _option(option: OptionSpec) -> str:
         "choices": list(option.choices),
         "default": option.default,
         "answer_key": option.answer_key,
+        "unless_key": option.unless_key,
         "upgrades_from": option.upgrades_from,
         "switchable": option.switchable,
         "ordered": option.ordered,

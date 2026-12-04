@@ -19,6 +19,7 @@ pytest.importorskip("app.services.rag", reason="no RAG in this stack")
 
 from app.components.web_frontend import overseer_ai_rag  # noqa: E402
 from app.components.web_frontend.overseer_live import JOB_DONE, JOB_EVENT  # noqa: E402
+from app.core.cache import CacheService, get_cache  # noqa: E402
 from app.services.rag import knowable, sources  # noqa: E402
 from app.services.rag.knowable import Knowable  # noqa: E402
 from app.services.rag.models import (  # noqa: E402
@@ -102,6 +103,8 @@ def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(knowable, "knowable", lambda: KNOWABLE)
     monkeypatch.setattr(knowable, "paths_of", _read)
     sign_in(app, monkeypatch, status_with(services=[AI]))
+    kept = CacheService()  # each test's own: a listing kept is not the next's
+    app.dependency_overrides[get_cache] = lambda: kept
     return TestClient(app)
 
 
@@ -238,27 +241,33 @@ def test_a_collections_files_are_under_their_folders() -> None:
     assert overseer_ai_rag.foldered([])["files"] == 0
 
 
+def _files(count: int, listings: list[str] | None = None) -> Any:
+    """A collection of ``count`` files in three folders, each listing of
+    it noted in ``listings``."""
+
+    async def files(name: str) -> list[IndexedFile]:
+        if listings is not None:
+            listings.append(name)
+        return [
+            IndexedFile(
+                source=f"/app/{n % 3}/f{n}.py",
+                chunks=1,
+                indexed_at=datetime(2026, 10, 1, 9),
+                content_type="python",
+            )
+            for n in range(count)
+        ]
+
+    return files
+
+
 def test_a_big_collection_opens_with_its_folders_shut(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A few files are all shown; hundreds would bury the drawer."""
 
-    def listed(count: int) -> Any:
-        async def files(name: str) -> list[IndexedFile]:
-            return [
-                IndexedFile(
-                    source=f"/app/{n % 3}/f{n}.py",
-                    chunks=1,
-                    indexed_at=datetime(2026, 10, 1, 9),
-                    content_type="python",
-                )
-                for n in range(count)
-            ]
-
-        return files
-
     def drawer(count: int) -> str:
-        monkeypatch.setattr(overseer_ai_rag, "collection_files", listed(count))
+        monkeypatch.setattr(overseer_ai_rag, "collection_files", _files(count))
         return client.get(f"{PARTIALS}/collections/docs/drawer").text
 
     def folders(html: str) -> list[Any]:
@@ -289,6 +298,26 @@ def test_a_big_collection_opens_with_its_folders_shut(
     assert text(select(rows[0], "[data-cell]")[0]) == "f0.py"
     gone = client.get(f"{PARTIALS}/collections/docs/folder?path=/nope")
     assert gone.status_code == 404
+
+
+def test_a_big_collections_folders_share_one_listing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Opening the drawer lists the collection; each folder opened after
+    reads that listing, until the drawer is sent again."""
+    listings: list[str] = []
+    files = _files(overseer_ai_rag.OPEN + 1, listings)
+    monkeypatch.setattr(overseer_ai_rag, "collection_files", files)
+
+    folder = f"{PARTIALS}/collections/docs/folder"
+
+    client.get(f"{PARTIALS}/collections/docs/drawer")
+    for path in ("/0", "/1", "/2"):
+        assert client.get(folder, params={"path": path}).status_code == 200
+    assert listings == ["docs"]
+
+    client.get(f"{PARTIALS}/collections/docs/drawer")
+    assert listings == ["docs", "docs"]
 
 
 def test_a_collection_that_is_not_there_is_a_404(client: TestClient) -> None:

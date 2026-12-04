@@ -19,10 +19,9 @@ from typing import Any
 from pydantic import BaseModel
 
 from app.core import ranges
-from app.core.cache import CACHE_ERRORS, get_cache
+from app.core.cache import get_cache
 from app.core.discovery import declared_by
 from app.core.key_family import KeyFamily
-from app.core.log import logger
 
 KEEP = 60  # seconds the same figures are served from the cache
 KEY = "aggregate:{name}:{days}"
@@ -93,27 +92,17 @@ def window(days: int | None) -> int | None:
 
 async def read(name: str, days: int | None = None) -> BaseModel:
     """``name``'s figures over the last ``days``: from the cache when the
-    same window was read in the last ``KEEP`` seconds. A cache that does
-    not answer costs the query, never the read."""
+    same window was read in the last ``KEEP`` seconds
+    (``CacheService.read_through``)."""
     found = declared()
     if name not in found:
         raise ValueError(f"No aggregate {name!r}; known: {', '.join(sorted(found))}")
     days = window(days)  # a window not the app's is refused either way
     days = days if found[name].dated else None
     key = KEY.format(name=name, days=days or "all")
-    try:
-        kept = await get_cache().get(key)
-    except CACHE_ERRORS as exc:
-        logger.warning("Aggregate read uncached", aggregate=name, error=str(exc))
-        return await _figures(found[name], days)
-    if kept is not None:
-        return kept
-    figures = await _figures(found[name], days)
-    try:
-        await get_cache().set(key, figures, ttl=KEEP)
-    except CACHE_ERRORS as exc:
-        logger.warning("Aggregate not kept", aggregate=name, error=str(exc))
-    return figures
+    return await get_cache().read_through(
+        key, lambda: _figures(found[name], days), KEEP
+    )
 
 
 async def _figures(one: Aggregate, days: int | None) -> BaseModel:

@@ -17,6 +17,7 @@ import os.path
 from pathlib import PurePosixPath
 from typing import Any
 
+from app.core.cache import CacheService
 from app.core.formatting import counted
 
 from .overseer_ai_common import PARTIALS, section_url
@@ -64,6 +65,17 @@ def _embedded(collection: Any) -> dict[str, Any] | None:
 
 async def collection_files(name: str) -> list[Any]:
     return await _service().list_files(name)
+
+
+async def listed(cache: CacheService, name: str, fresh: bool = False) -> list[Any]:
+    """``collection_files`` as the drawer last read them: read again when
+    it opens (``fresh``), kept for each folder opened after."""
+    from app.services.rag.collections import FILES_KEEP, FILES_KEY
+
+    key = FILES_KEY.format(name=name)
+    return await cache.read_through(
+        key, lambda: collection_files(name), FILES_KEEP, fresh=fresh
+    )
 
 
 async def delete_collection(name: str) -> bool:
@@ -315,14 +327,14 @@ async def _shown(name: str, node: dict[str, Any], whole: bool) -> dict[str, Any]
     return {"name": name, "node": node, "whole": whole, "folders": folder_url(name)}
 
 
-async def collection_context(name: str) -> dict[str, Any] | None:
+async def collection_context(cache: CacheService, name: str) -> dict[str, Any] | None:
     """A collection's drawer, or None when the index holds nothing of it
     and none is being made or failed to be (a new one has no collection
     until a batch is in; a deleted one, only its last job's record). A big
     one's folders start shut and empty: each reads its own rows when it
     is first opened (``folder_context``)."""
     job = last_job(name)
-    files = await collection_files(name)
+    files = await listed(cache, name, fresh=True)
     if not files and not (job and job.status != "done"):
         return None
     tree = foldered(_rows(files))
@@ -336,15 +348,14 @@ async def collection_context(name: str) -> dict[str, Any] | None:
     }
 
 
-async def folder_context(name: str, path: str) -> dict[str, Any] | None:
+async def folder_context(
+    cache: CacheService, name: str, path: str
+) -> dict[str, Any] | None:
     """One folder of a big collection, None when it has no such folder:
     whole when it is small itself (no fetch per folder under it), or its
-    own files and its folders' lines.
-
-    ponytail: the collection's files are listed again for each folder
-    opened (a scan of its chunks' metadata); keep the listing for a few
-    seconds if a collection of 100k chunks is ever browsed."""
-    node = _find(foldered(_rows(await collection_files(name))), path)
+    own files and its folders' lines, of the listing its drawer opened
+    with (``listed``)."""
+    node = _find(foldered(_rows(await listed(cache, name))), path)
     if node is None:
         return None
     return await _shown(name, node, node["files"] <= OPEN)

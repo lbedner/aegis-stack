@@ -4,9 +4,25 @@ the API and the aggregate."""
 
 from collections.abc import Sequence
 
+from app.core.key_family import KeyFamily
+
 from .config import get_rag_service
 from .models import CollectionInfo
 from .vectorstore import EmbedderChangedError
+
+FILES_KEEP = 60
+FILES_KEY = "rag:files:{name}"
+REDIS_KEYS = (
+    KeyFamily(
+        FILES_KEY.format(name="*"),
+        "string",
+        "Collection files",
+        "A collection's files as its drawer listed them, kept a minute for "
+        "the folders opened",
+        "RAG",
+        db="CACHE_REDIS_DB",
+    ),
+)
 
 
 async def issues(collections: Sequence[str] | None = None) -> list[str]:

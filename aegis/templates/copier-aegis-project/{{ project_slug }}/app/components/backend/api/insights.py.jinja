@@ -56,13 +56,7 @@ async def get_all_insights(
 {%- endif %}
 ) -> BulkInsightsResponse:
     """Bulk-load all insight data for the dashboard."""
-    cache_key = all_insights_key()
-    cached = await cache.get(cache_key)
-    if cached is not None:
-        return cached
-    result = await qs.load_all()
-    await cache.set(cache_key, result)
-    return result
+    return await cache.read_through(all_insights_key(), qs.load_all)
 
 {%- if insights_per_user %}
 
@@ -82,15 +76,9 @@ async def get_project_insights(
     qs: InsightQueryService = Depends(get_query_service),
 ) -> BulkInsightsResponse:
     """Bulk-load insights data for a single owned project."""
-    cache_key = project_insights_key(project.id)
-    cached = await cache.get(cache_key)
-    if cached is not None:
-        return cached
     # Bind the existing query service to this project for the request.
     qs.project_id = project.id
-    result = await qs.load_all()
-    await cache.set(cache_key, result)
-    return result
+    return await cache.read_through(project_insights_key(project.id), qs.load_all)
 
 
 # ---------------------------------------------------------------------------

@@ -13,6 +13,14 @@ await cache.invalidate_prefix("insights:")             # returns how many went
 
 A `ttl` of `0` or less means "don't cache this": the key is removed and nothing is written.
 
+A read that computes its value when the cache has none is one call:
+
+```python
+summary = await cache.read_through("insights:summary:7", load_summary, ttl=300)
+```
+
+`load_summary` is awaited only on a miss, and its answer is kept. A cache that cannot be reached costs the compute, never the read: the value is computed, a warning is logged, and nothing fails. `fresh=True` computes again whatever is kept.
+
 ## Where values live
 
 `cache` is the shared instance, and it picks its backend from the project:

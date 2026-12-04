@@ -263,3 +263,29 @@ class TestUnreadableEntries:
         cache._redis = Redis()  # type: ignore[assignment]
         assert await cache.get("series-latest:redis-keyspace") is None
         assert dropped == ["series-latest:redis-keyspace"]
+
+
+async def test_a_read_through_the_cache_computes_once() -> None:
+    cache = CacheService()
+    asked: list[str] = []
+
+    async def compute() -> list[int]:
+        asked.append("asked")
+        return []  # kept as it is: an empty answer is still an answer
+
+    first = await cache.read_through("files:docs", compute, 60)
+    again = await cache.read_through("files:docs", compute, 60)
+
+    assert first == again == []
+    assert asked == ["asked"]
+
+
+async def test_a_cache_that_does_not_answer_costs_the_compute_never_the_read() -> None:
+    class Down(CacheService):
+        async def get(self, key: str) -> None:
+            raise ConnectionError("no Redis")
+
+    async def compute() -> int:
+        return 3
+
+    assert await Down().read_through("files:docs", compute, 60) == 3

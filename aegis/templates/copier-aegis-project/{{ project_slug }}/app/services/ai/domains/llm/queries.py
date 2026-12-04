@@ -116,17 +116,16 @@ async def price_for_model(session: AsyncSession, model_name: str) -> Rates | Non
     """
     from app.core.cache import get_cache
 
-    cache = get_cache()
-    key = f"{PRICE_CACHE_PREFIX}{model_name}"
-    cached = await cache.get(key)
-    if cached is not None:
-        return None if cached == _NOT_CATALOGUED else cached
-    row = await latest_price_for_model(session, model_name)
-    price = None if row is None else {name: getattr(row, name) for name in RATE_FIELDS}
-    await cache.set(
-        key, _NOT_CATALOGUED if price is None else price, ttl=PRICE_CACHE_TTL
+    async def rates() -> Rates | tuple[()]:
+        row = await latest_price_for_model(session, model_name)
+        if row is None:
+            return _NOT_CATALOGUED
+        return {name: getattr(row, name) for name in RATE_FIELDS}
+
+    kept = await get_cache().read_through(
+        f"{PRICE_CACHE_PREFIX}{model_name}", rates, PRICE_CACHE_TTL
     )
-    return price
+    return None if kept == _NOT_CATALOGUED else kept
 
 
 async def latest_price_for_model(

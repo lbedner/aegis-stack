@@ -11,8 +11,7 @@ and when no Redis URL is configured.
 
 Async-first API
 ---------------
-All ops (`get`, `set`, `invalidate`, `invalidate_prefix`, `clear`)
-are coroutines. Callers ``await`` each call. Production callers are
+Every op is a coroutine. Callers ``await`` each call. Production callers are
 already async (FastAPI handlers, collector loops, CLI entrypoints
 under ``asyncio.run``), so the cost is just one ``await`` token per
 callsite — and the win is not blocking the event loop on Redis I/O.
@@ -40,6 +39,7 @@ accidentally take down the worker, and arq purges can't blow away
 view cache.
 """
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import pickle
 import time
@@ -206,6 +206,32 @@ class CacheService:
             return
         assert self._store is not None
         self._store[key] = (value, time.time() + ttl_eff)
+
+    async def read_through(
+        self,
+        key: str,
+        compute: Callable[[], Awaitable[Any]],
+        ttl: int | None = None,
+        *,
+        fresh: bool = False,
+    ) -> Any:
+        """``key``'s value: what is kept, or computed and kept ``ttl``
+        seconds (``set``'s default without one) when nothing is; ``fresh``
+        computes it again whatever is kept. A cache that does not answer
+        costs the compute, never the read."""
+        try:
+            kept = None if fresh else await self.get(key)
+        except CACHE_ERRORS as exc:
+            logger.warning("Read uncached", key=key, error=str(exc))
+            return await compute()
+        if kept is not None:
+            return kept
+        value = await compute()
+        try:
+            await self.set(key, value, ttl=ttl)
+        except CACHE_ERRORS as exc:
+            logger.warning("Read not kept", key=key, error=str(exc))
+        return value
 
     async def push(self, key: str, value: Any, keep: int, ttl: int) -> list[Any]:
         """``value`` onto the list at ``key``, which keeps only its newest

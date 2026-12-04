@@ -101,21 +101,6 @@ async def test_an_unknown_aggregate_names_the_known_ones(
         await aggregates.read("scheduler.run", 7)
 
 
-async def test_without_the_cache_it_reads_each_time(
-    asked: list[int | None], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The cache saves a query; it never fails the read."""
-
-    class Down(CacheService):
-        async def get(self, key: str) -> None:
-            raise ConnectionError("no Redis")
-
-    down = Down()
-    monkeypatch.setattr(aggregates, "get_cache", lambda: down)
-
-    assert await aggregates.read("scheduler.runs", 7) == Runs(total=3)
-
-
 async def test_one_kept_outside_the_database_opens_no_session(
     asked: list[int | None], monkeypatch: pytest.MonkeyPatch
 ) -> None:

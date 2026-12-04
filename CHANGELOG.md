@@ -207,6 +207,11 @@
 
 ### Fixed
 
+- **A big collection's folders share one listing.** In Overseer's
+  collection drawer, each folder opened listed every file in the
+  collection again to find its own. The drawer's listing is now kept
+  a minute for the folders opened after it, and read again each time
+  the drawer is sent.
 - **A plugin that needs the embeddings server plans for it.** A plugin
   requiring `ai[rag,embed_server]` on a project that already had the AI
   service showed a plan without the inference component, then failed

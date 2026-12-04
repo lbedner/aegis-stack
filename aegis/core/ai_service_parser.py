@@ -34,6 +34,7 @@ from .stack_rules import (
     ai_inference,
     answer_on,
     embed_place_rule,
+    evals_rule,
     local_engine_rule,
     rag_embedder,
     stranded,
@@ -114,6 +115,26 @@ def embed_default(
     return {AnswerKeys.AI_RAG_EMBED_SERVER: rag_embedder(providers, now) is not None}
 
 
+_EVALS_READ = (AnswerKeys.AI_EVALS, AnswerKeys.AI_FRAMEWORK, AnswerKeys.AI_BACKEND)
+
+
+def _evals_refusal(
+    answers: Mapping[str, Any], changes: Mapping[str, Any]
+) -> str | None:
+    """Why ``changes`` bring evals the project cannot run, or None. A
+    project already holding evals it cannot run is not refused for it
+    (as ``stranded``), and one without the AI service is judged on the
+    request alone: what a removed service left in its answers is not
+    what the new one will be."""
+    has_ai = answer_on(answers, AnswerKeys.include_key(AnswerKeys.SERVICE_AI))
+    held = (
+        answers
+        if has_ai
+        else {k: v for k, v in answers.items() if k not in _EVALS_READ}
+    )
+    return None if evals_rule(held) else evals_rule({**held, **changes})
+
+
 def ai_delta(
     service: str, delta: Mapping[str, Any], answers: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -121,8 +142,12 @@ def ai_delta(
     RAG embeds (``embed_default``). VariantConflictError where the
     project's own inference, which stays as it is, cannot serve it: RAG
     through a server with none to embed with, or a local provider the
-    request names beside another engine. Said before a plan is agreed."""
+    request names beside another engine. And where the request brings
+    evals the project cannot run (``_evals_refusal``). Said before a plan
+    is agreed."""
     changes = {**delta, **embed_default(service, delta, answers)}
+    if rule := _evals_refusal(answers, changes):
+        raise VariantConflictError(rule)
     if not answer_on(answers, AnswerKeys.INFERENCE):
         return changes
     has_ai = {AnswerKeys.include_key(AnswerKeys.SERVICE_AI): True}

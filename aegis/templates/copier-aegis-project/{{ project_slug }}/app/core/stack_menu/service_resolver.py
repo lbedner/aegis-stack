@@ -6,6 +6,8 @@ This module handles service dependency resolution, converting service selections
 to their required components and validating service-to-component compatibility.
 """
 
+from collections.abc import Collection
+
 from .catalog import SERVICES
 from .component_utils import extract_base_component_name, extract_base_service_name
 from .constants import AnswerKeys, AuthLevels
@@ -97,6 +99,8 @@ class ServiceResolver:
     @staticmethod
     def resolve_service_dependencies(
         selected_services: list[str],
+        *,
+        installed_services: Collection[str] = (),
     ) -> tuple[list[str], list[str]]:
         """
         Resolve services to their required components.
@@ -104,6 +108,7 @@ class ServiceResolver:
         Args:
             selected_services: List of service names selected by user
                               (may include bracket syntax like ai[sqlite])
+            installed_services: As ``validate_services`` takes them
 
         Returns:
             Tuple of (resolved_components, service_added_components)
@@ -114,7 +119,9 @@ class ServiceResolver:
             ValueError: If any selected services are invalid
         """
         # Validate services first
-        errors = ServiceResolver.validate_services(selected_services)
+        errors = ServiceResolver.validate_services(
+            selected_services, installed_services=installed_services
+        )
         if errors:
             raise ValueError(f"Invalid services: {'; '.join(errors)}")
 
@@ -155,13 +162,20 @@ class ServiceResolver:
         return resolved_components, service_added_components
 
     @staticmethod
-    def validate_services(services: list[str]) -> list[str]:
+    def validate_services(
+        services: list[str],
+        *,
+        installed_services: Collection[str] = (),
+    ) -> list[str]:
         """
         Validate service selection and return errors.
 
         Args:
             services: List of service names to validate
                      (may include bracket syntax like ai[langchain, sqlite, openai])
+            installed_services: Services the project already has. Their
+                     evals are checked against its answers (``ai_delta``),
+                     not against the brackets alone.
 
         Returns:
             List of error messages (empty if valid)
@@ -193,7 +207,9 @@ class ServiceResolver:
                 except ValueError as e:
                     errors.append(f"Invalid {base_service} service syntax: {e}")
                 else:
-                    if rule := evals_rule(variant_answers(service, spec)):
+                    if base_service not in installed_services and (
+                        rule := evals_rule(variant_answers(service, spec))
+                    ):
                         errors.append(rule)
                     if base_service == AnswerKeys.SERVICE_AI and (
                         rule := embed_place_rule(parsed)

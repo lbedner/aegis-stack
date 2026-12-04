@@ -306,3 +306,68 @@ def test_each_of_two_upgrades_is_applied(tmp_path: Path) -> None:
 
     assert [a.get("ai_rag") for a in added] == [True, None]
     assert [a.get("ai_voice") for a in added] == [None, True]
+
+
+EVALS = """\
+project_name: Demo
+project_slug: demo
+include_ai: {has_ai}
+ai_framework: {framework}
+ai_backend: sqlite
+ai_with_persistence: true
+ai_evals: {evals}
+_commit: None
+_src_path: aegis/templates/copier-aegis-project
+"""
+
+
+def _evals_project(
+    framework: str = "pydantic-ai", has_ai: str = "true", evals: str = "false"
+) -> str:
+    return EVALS.format(framework=framework, has_ai=has_ai, evals=evals)
+
+
+def test_evals_are_checked_against_the_project_they_join(tmp_path: Path) -> None:
+    """The brackets name no backend, and the project has one."""
+    said, added = _asked(tmp_path, _evals_project(), "ai[evals]")
+
+    assert [a.get("ai_evals") for a in added] == [True], said
+
+
+def test_evals_the_project_cannot_run_are_refused_before_the_plan(
+    tmp_path: Path,
+) -> None:
+    """The brackets name no framework, and the project's is LangChain."""
+    said, added = _asked(tmp_path, _evals_project("langchain"), "ai[sqlite,evals]")
+
+    assert "Pydantic AI" in said
+    assert added == []
+
+
+def test_a_removed_ai_services_framework_refuses_no_evals(tmp_path: Path) -> None:
+    """A new AI service is the framework its brackets name, not the one a
+    removed service left in the answers."""
+    said, added = _asked(
+        tmp_path, _evals_project("langchain", has_ai="false"), "ai[sqlite,evals]"
+    )
+
+    assert [a.get("ai_evals") for a in added] == [True], said
+
+
+def test_evals_a_project_already_cannot_run_refuse_nothing_else(
+    tmp_path: Path,
+) -> None:
+    """Only a request that makes it so is refused."""
+    said, added = _asked(
+        tmp_path, _evals_project("langchain", evals="true"), "ai[voice]"
+    )
+
+    assert [a.get("ai_voice") for a in added] == [True], said
+
+
+def test_evals_on_a_database_the_stack_holds_are_refused(tmp_path: Path) -> None:
+    """The backend is the project's, which the brackets do not name."""
+    with patch("aegis.commands.add_service.stack_holds_sqlite", return_value=True):
+        _said, added = _asked(tmp_path, _evals_project(), "ai[evals]")
+
+    assert added == []

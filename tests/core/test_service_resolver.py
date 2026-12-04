@@ -563,3 +563,15 @@ class TestBlogServiceResolver:
 
         assert resolved.count("backend") == 1
         assert resolved.count("database") == 1
+
+
+class TestInstalledAIEvalsValidation:
+    """Evals on a service the project has are not judged by the brackets
+    alone: its answers hold the framework and backend they name none of."""
+
+    def test_brackets_alone_refuse_evals_only_of_a_new_service(self) -> None:
+        assert ServiceResolver.validate_services(["ai[evals]"]) != []
+        assert (
+            ServiceResolver.validate_services(["ai[evals]"], installed_services={"ai"})
+            == []
+        )

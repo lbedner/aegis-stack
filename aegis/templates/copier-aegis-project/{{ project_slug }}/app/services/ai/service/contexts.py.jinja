@@ -12,6 +12,7 @@ from app.services.ai.service.usage import UsageMixin
 {% if ai_rag %}
 from app.services.ai.domains.chat.rag_context import RAGContext
 from app.services.ai.service.base import AIServiceError
+from app.services.rag.collections import search_or_why
 {% endif %}
 
 
@@ -85,7 +86,7 @@ class ContextsMixin(UsageMixin):
                 ``collection`` inside the scope narrows to just it).
 
         Returns:
-            RAGContext with search results
+            RAGContext with the results, or a note saying why there are none
 
         Raises:
             AIServiceError: If no collection is specified
@@ -104,25 +105,19 @@ class ContextsMixin(UsageMixin):
                     "Requested RAG collection is outside the agent's scope; "
                     f"searching scope instead (collection={collection})"
                 )
-            target_collection = ",".join(scope)
-            results = await self.rag_service.search_scoped(
-                query,
-                allowed_collections=scope,
-                top_k=k,
-            )
         else:
-            # Unscoped: existing single-collection behavior.
+            # Unscoped: the one collection asked for, or the default.
             target_collection = collection or self.config.rag_default_collection
             if not target_collection:
                 raise AIServiceError(
                     "No RAG collection specified. Either pass rag_collection "
                     "parameter or set RAG_CHAT_DEFAULT_COLLECTION in config."
                 )
-            results = await self.rag_service.search(
-                query=query,
-                collection_name=target_collection,
-                top_k=k,
-            )
+            scope = [target_collection]
+
+        # A search that cannot run leaves the turn answered without it,
+        # and told why.
+        results, why = await search_or_why(query, scope, k)
 
         # Near enough, or holding a name the question spelled out.
         filtered_results = [
@@ -146,7 +141,8 @@ class ContextsMixin(UsageMixin):
 
         return RAGContext(
             query=query,
-            collection=target_collection,
+            collection=",".join(scope),
             results=results_to_use,
+            note=why,
         )
 {% endif %}

@@ -207,6 +207,19 @@
 
 ### Fixed
 
+- **`add-service` refuses RAG it cannot embed for before the plan.**
+  `aegis add-service "ai[rag,embed_server]"` on a project whose own
+  inference component has no embeddings server showed the plan, took
+  the confirmation, then failed and rolled back. It is now refused
+  first, for an AI service the project has and for one it is adding,
+  by the rule the plugin resolver uses (`ai_delta`), and what is
+  applied is what was checked.
+- **A chat turn answers when its knowledge cannot be searched.** A turn
+  with RAG failed outright when its collection was embedded by another
+  model or the embedder was down. The turn is now answered without the
+  retrieved context, and where nothing was found the model is told why
+  (a stale collection among several included), as the `knowledge` tool
+  already was; both read one `search_or_why`.
 - **A search the index refuses says why.** Searching a collection
   embedded by a model the stack no longer uses was a server error: in
   Overseer with no results and no reason, from the API a 500. Overseer

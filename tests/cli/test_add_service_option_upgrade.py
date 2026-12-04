@@ -225,3 +225,84 @@ def test_adding_embed_server_takes_torch_out(project_factory: ProjectFactory) ->
     # However the line is wrapped once formatted.
     assert re.search(r'RAG_EMBEDDING_PROVIDER: str = \(?\s*"openai"', config)
     assert "1536M" not in (project / "docker-compose.yml").read_text()
+
+
+STRANDING = """\
+project_name: Demo
+project_slug: demo
+include_ai: {has_ai}
+ai_providers: llamacpp
+ai_rag: {rag}
+ai_rag_embed_server: {rag}
+include_inference: true
+inference_engine: llamacpp
+inference_embeddings: none
+_commit: None
+_src_path: aegis/templates/copier-aegis-project
+"""
+
+
+def _asked(tmp_path: Path, answers: str, services: str) -> tuple[str, list[dict]]:
+    """``add-service services`` on a project of ``answers`` alone, its
+    updater stood in for: what was said, and what each ``ai`` add was
+    given."""
+    import subprocess
+
+    import typer
+    from typer.testing import CliRunner
+
+    from aegis.commands.add_service import add_service_command
+
+    (tmp_path / ".copier-answers.yml").write_text(answers)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-qm", "init"], cwd=tmp_path, check=True)
+    app = typer.Typer()
+    app.command(name="add-service")(add_service_command)
+
+    with patch("aegis.commands.add_service.ManualUpdater") as updater:
+        result = CliRunner().invoke(
+            app, [services, "--project-path", str(tmp_path), "--yes"]
+        )
+    adds = updater.return_value.add_component.call_args_list
+    return result.output, [c.args[1] for c in adds if c.args[0] == "ai"]
+
+
+@pytest.mark.parametrize("has_ai", ["true", "false"])
+def test_rag_with_nothing_to_embed_is_refused_before_the_plan(
+    tmp_path: Path, has_ai: str
+) -> None:
+    """The project's own inference stays as it is, so a RAG it cannot
+    embed for is said before anything is agreed to (``ai_delta``), of an
+    AI service it has and of one it is adding."""
+    said, added = _asked(
+        tmp_path,
+        STRANDING.format(has_ai=has_ai, rag="false"),
+        "ai[llamacpp,rag,embed_server]",
+    )
+
+    assert "nothing to embed with" in said
+    assert added == []
+
+
+def test_what_a_removed_ai_left_on_refuses_nothing(tmp_path: Path) -> None:
+    """A new AI service starts from what a removal resets, which is what
+    it is checked against."""
+    said, added = _asked(
+        tmp_path, STRANDING.format(has_ai="false", rag="true"), "ai[llamacpp]"
+    )
+
+    assert "nothing to embed with" not in said
+    assert [(a["ai_rag"], a["ai_rag_embed_server"]) for a in added] == [(False, False)]
+
+
+def test_each_of_two_upgrades_is_applied(tmp_path: Path) -> None:
+    _said, added = _asked(
+        tmp_path,
+        STRANDING.format(has_ai="true", rag="false"),
+        "ai[embed_in_process,rag],ai[voice]",
+    )
+
+    assert [a.get("ai_rag") for a in added] == [True, None]
+    assert [a.get("ai_voice") for a in added] == [None, True]

@@ -5,9 +5,11 @@ the API and the aggregate."""
 from collections.abc import Sequence
 
 from app.core.key_family import KeyFamily
+from app.core.log import logger
 
 from .config import get_rag_service
-from .models import CollectionInfo
+from .models import CollectionInfo, SearchResult
+from .service import SearchError
 from .vectorstore import EmbedderChangedError
 
 FILES_KEEP = 60
@@ -42,6 +44,26 @@ async def issues(collections: Sequence[str] | None = None) -> list[str]:
         except EmbedderChangedError as e:
             found.append(str(e))
     return found
+
+
+async def search_or_why(
+    question: str, collections: Sequence[str], top_k: int | None = None
+) -> tuple[list[SearchResult], str | None]:
+    """The passages of ``collections`` nearest ``question`` and, where
+    there are none, what is wrong if anything is (the search failing, or
+    ``issues``): nothing found may be nothing searched."""
+    try:
+        found = await get_rag_service().search_scoped(question, collections, top_k)
+    except SearchError as e:
+        logger.warning("rag.search_or_why.failed", error=str(e))
+        return [], str(e)
+    if found:
+        return found, None
+    try:
+        return [], " ".join(await issues(collections)) or None
+    except Exception as e:  # the store itself failing: said, never raised
+        logger.warning("rag.search_or_why.unchecked", error=str(e))
+        return [], f"The knowledge index could not be checked: {e}"
 
 
 async def collection_info(name: str) -> CollectionInfo | None:

@@ -25,6 +25,9 @@ class RAGContext(BaseModel):
         default_factory=list,
         description="Search results from RAG",
     )
+    note: str | None = Field(
+        default=None, description="Why the search could not run, where it could not"
+    )
 
     def format_for_prompt(self, include_metadata: bool = True) -> str:
         """

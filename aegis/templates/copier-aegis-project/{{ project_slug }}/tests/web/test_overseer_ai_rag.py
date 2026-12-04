@@ -28,6 +28,7 @@ from app.services.rag.models import (  # noqa: E402
     IndexedFile,
 )
 from app.services.rag.uploads import PATTERN  # noqa: E402
+from app.services.rag.vectorstore import EmbedderChangedError  # noqa: E402
 from app.services.system.jobs import JobSnapshot  # noqa: E402
 from tests.services.rag.fakes import FakeIndex, index_fixture  # noqa: E402, F401
 from tests.web.dom import (  # noqa: E402
@@ -618,6 +619,25 @@ def test_search_offers_each_collection(
         )
     ]
     assert options == ["docs", "code"]
+
+
+def test_a_search_the_index_refuses_says_why(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A collection another model embedded is not searched until it is
+    re-indexed: said as the error toast, the form as it was."""
+
+    stale = EmbedderChangedError("code", "one-model", "another")
+
+    async def refused(**kwargs: Any) -> list[Any]:
+        raise stale
+
+    monkeypatch.setattr(overseer_ai_rag, "search", refused)
+    response = client.post(
+        f"{PARTIALS}/rag/search", data={"collection": "code", "query": "tools"}
+    )
+
+    assert triggers(response)["toast"] == {"text": str(stale), "tone": "error"}
 
 
 def test_a_search_returns_ranked_chunks(

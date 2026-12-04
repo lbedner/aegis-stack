@@ -207,6 +207,12 @@
 
 ### Fixed
 
+- **A search the index refuses says why.** Searching a collection
+  embedded by a model the stack no longer uses was a server error: in
+  Overseer with no results and no reason, from the API a 500. Overseer
+  now says which collection and that it needs re-indexing, the API
+  answers 409 with the same sentence, and an agent searching several
+  collections skips that one as it does a missing one.
 - **A big collection's folders share one listing.** In Overseer's
   collection drawer, each folder opened listed every file in the
   collection again to find its own. The drawer's listing is now kept

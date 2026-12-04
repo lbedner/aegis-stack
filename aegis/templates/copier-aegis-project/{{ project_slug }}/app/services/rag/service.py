@@ -22,7 +22,7 @@ from .loaders import CodebaseLoader
 from .models import Document, FileIndexResult, IndexedFile, IndexStats, SearchResult
 from .shaping import deduplicate_results
 from .uploads import forget_kept, kept_folder
-from .vectorstore import VectorStoreManager
+from .vectorstore import EmbedderChangedError, VectorStoreManager
 
 
 class RAGServiceError(Exception):
@@ -196,7 +196,9 @@ class RAGService:
         """The ``top_k`` (the configured default when None) nearest chunks
         of ``collection_name`` to ``query``, ranked, within
         ``filter_metadata``; ``vector`` is the query embedded already, for
-        one asked of several collections. SearchError when it fails."""
+        one asked of several collections. SearchError when it fails; a
+        collection another model embedded is refused as it is
+        (``EmbedderChangedError``, a ValueError), for the caller to say."""
         try:
             k = top_k or self.config.default_top_k
             results = await self.vectorstore.search(
@@ -204,6 +206,8 @@ class RAGService:
             )
             self._last_activity = datetime.now(UTC)
             return results
+        except EmbedderChangedError:
+            raise
         except Exception as e:
             raise SearchError(f"Failed to search: {e}") from e
 
@@ -245,7 +249,7 @@ class RAGService:
                         query, collection_name, k, filter_metadata, vector
                     )
                 )
-            except SearchError as e:
+            except (SearchError, EmbedderChangedError) as e:
                 logger.warning(
                     "rag.search_scoped.collection_skipped",
                     collection=collection_name,

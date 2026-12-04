@@ -7,6 +7,7 @@ import pytest
 from app.services.rag.chunking import CHUNKING_STRATEGIES, chunk_params_for_strategy
 from app.services.rag.models import SearchResult
 from app.services.rag.service import RAGService, SearchError
+from app.services.rag.vectorstore import EmbedderChangedError
 
 
 class TestChunkingStrategies:
@@ -68,6 +69,8 @@ def service(monkeypatch: pytest.MonkeyPatch) -> RAGService:
         vector: list[float] | None = None,
     ) -> list[SearchResult]:
         assert vector == [1.0]  # the question, embedded once for them all
+        if collection_name == "kb-stale":
+            raise EmbedderChangedError(collection_name, "one-model", "another")
         if collection_name not in per_collection:
             raise SearchError(f"no such collection: {collection_name}")
         return per_collection[collection_name]
@@ -109,6 +112,15 @@ class TestScopedSearch:
 
         assert [r.metadata["source"] for r in results] == ["health.md"]
 
+    async def test_one_another_model_embedded_is_skipped_too(
+        self, service: RAGService
+    ) -> None:
+        results = await service.search_scoped(
+            "query", allowed_collections=["kb-stale", "kb-health"], top_k=5
+        )
+
+        assert [r.metadata["source"] for r in results] == ["health.md"]
+
 
 @pytest.mark.asyncio
 async def test_an_agent_is_told_why_nothing_was_searched(
@@ -133,3 +145,31 @@ async def test_an_agent_is_told_why_nothing_was_searched(
     said = await tool.knowledge("anything")
 
     assert said.passages == [] and "Reindex kb-missing" in (said.note or "")
+
+
+class TestSearchFailing:
+    """A refusal reaches the caller as it is, to be said; anything else
+    is a ``SearchError``."""
+
+    @pytest.mark.parametrize(
+        ("raised", "seen"),
+        [
+            (EmbedderChangedError("code", "one-model", "another"), ValueError),
+            (RuntimeError("the store is down"), SearchError),
+        ],
+        ids=["refused", "failed"],
+    )
+    async def test_a_search_that_cannot_be_made(
+        self, monkeypatch: pytest.MonkeyPatch, raised: Exception, seen: type
+    ) -> None:
+        from app.services.rag.config import get_rag_config
+
+        rag = RAGService(get_rag_config(MockSettings()))
+
+        async def search(*args: Any, **kwargs: Any) -> list[SearchResult]:
+            raise raised
+
+        monkeypatch.setattr(rag.vectorstore, "search", search)
+
+        with pytest.raises(seen, match=str(raised)):
+            await rag.search("query", "code")

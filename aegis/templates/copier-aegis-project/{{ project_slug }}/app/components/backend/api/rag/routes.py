@@ -23,6 +23,7 @@ from app.services.rag.service import (
 )
 from app.services.rag.sources import idle
 from app.services.rag.uploads import check_name
+from app.services.rag.vectorstore import EmbedderChangedError
 from app.services.shared.deps import get_admin_actor, get_owner_user_id
 
 from .sources import router as sources_router
@@ -197,6 +198,8 @@ async def search_documents(request: SearchRequest) -> SearchResponse:
             result_count=len(results),
         )
 
+    except EmbedderChangedError as e:  # the caller's to fix: re-index it
+        raise HTTPException(status_code=409, detail=str(e)) from None
     except SearchError as e:
         raise HTTPException(status_code=500, detail=f"Search failed: {e}")
     except Exception as e:

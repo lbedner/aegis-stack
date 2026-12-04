@@ -168,12 +168,16 @@ async def rag_search(
     query: Annotated[str, Form()] = "",
     top_k: Annotated[int, Form()] = 5,
 ) -> Response:
-    """The chunks the index returns for ``query``, ranked."""
+    """The chunks the index returns for ``query``, ranked; a search it
+    refuses (a collection another model embedded) is the error toast."""
     if not query.strip():
         return toast_response("Ask the index something.", "error")
-    results = await overseer_ai_rag.search(
-        query=query.strip(), collection_name=collection, top_k=top_k
-    )
+    try:
+        results = await overseer_ai_rag.search(
+            query=query.strip(), collection_name=collection, top_k=top_k
+        )
+    except ValueError as exc:
+        return toast_response(str(exc), "error")
     return dialog(
         request,
         "pages/overseer/ai/_search_results.html",

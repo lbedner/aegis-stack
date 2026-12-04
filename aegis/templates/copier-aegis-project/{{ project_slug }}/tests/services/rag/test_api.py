@@ -173,3 +173,26 @@ def test_a_collection_is_reindexed_whole_or_one_source_it_holds(
         ["/srv/docs/a.md", "/srv/docs/b.md"],
         ["/srv/docs/a.md"],
     ]
+
+
+def test_a_search_the_index_refuses_is_a_conflict_saying_why(
+    client: TestClient, index: FakeIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A collection another model embedded: the caller's to fix by
+    re-indexing, said as it is."""
+    from app.components.backend.api.rag import routes
+    from app.services.rag.vectorstore import EmbedderChangedError
+
+    stale = EmbedderChangedError("code", "one-model", "another")
+
+    async def refused(**kwargs: object) -> list[object]:
+        raise stale
+
+    monkeypatch.setattr(index, "search", refused, raising=False)
+    monkeypatch.setattr(routes, "get_rag_service", lambda: index)
+
+    response = client.post(
+        "/api/v1/rag/search", json={"query": "tools", "collection_name": "code"}
+    )
+
+    assert (response.status_code, response.json()["detail"]) == (409, str(stale))

@@ -207,6 +207,20 @@
 
 ### Fixed
 
+- **A local model on Ollama stays loaded between chat turns.** A chat
+  turn asked Ollama nothing, so its 5-minute default dropped the model
+  and the next turn re-read the whole prompt (over 80 seconds on 70k
+  tokens). Every turn now sends `OLLAMA_KEEP_ALIVE` (30m), the one
+  setting the Overseer's load also reads.
+- **A local model on Ollama runs at the window the catalog records.** A
+  chat turn over Ollama's OpenAI-compatible API cannot send a window, so
+  every model loaded at Ollama's own default (32k on a 48 GiB Mac, for a
+  model that holds 1M) and lost the start of a longer prompt. With
+  `OLLAMA_CONTEXT` set, the local sync gives each model that window
+  (`num_ctx` on the model, up to what it was trained for; a larger one it
+  has is kept), and the catalog records it, so the history budget and
+  Ollama agree.
+
 - **`add-service` refuses RAG it cannot embed for before the plan.**
   `aegis add-service "ai[rag,embed_server]"` on a project whose own
   inference component has no embeddings server showed the plan, took

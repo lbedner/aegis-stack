@@ -262,7 +262,8 @@ class LLMSyncService(UpsertMixin):
     async def sync_local(self, dry_run: bool = False) -> SyncResult:
         """Sync the models the app's inference engine serves to the catalog
         (Ollama's, or llama.cpp's one), under the engine's name, each at the
-        context it serves while loaded (unknown, 0, while it is not).
+        window it is given (``fit_context``) or serves while loaded
+        (unknown, 0, while neither).
 
         Args:
             dry_run: If True, don't commit changes to database.
@@ -296,7 +297,8 @@ class LLMSyncService(UpsertMixin):
             result.errors.append(error_msg)
             return result
         models = status.installed_models
-        served = {m.name: m.context_length for m in status.running_models}
+        windows = {} if dry_run else await client.fit_context([m.name for m in models])
+        served = {m.name: m.context_length for m in status.running_models} | windows
 
         # Pre-load caches
         self._load_caches()

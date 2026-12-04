@@ -40,6 +40,14 @@ class InferenceEngineSettings(BaseSettings):
     # The most a reply may think before it answers, in tokens (a chat turn
     # is several replies); -1 leaves it to the model, as llama-server's own.
     LLAMACPP_THINKING_TOKENS: int = 512
+    # How long Ollama keeps a model loaded after a request: every chat turn
+    # and the Overseer's load send it. Unsent, Ollama's own default (5m)
+    # dropped the model between turns and the next re-read the whole prompt.
+    OLLAMA_KEEP_ALIVE: str = "30m"
+    # The window each Ollama model is given (``num_ctx`` on the model, set
+    # by the local sync), up to what it was trained for; 0 leaves Ollama's
+    # own (by memory: 32k on a 48 GiB Mac, whatever the model holds).
+    OLLAMA_CONTEXT: int = 0
 {%- if inference_engine == "llamacpp" %}
 {%- if inference_placement == "docker" %}
     LLAMACPP_BASE_URL: str = "http://llamacpp:8080"  # the compose service

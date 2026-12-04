@@ -2,6 +2,8 @@
 (``engine``), and models loaded and freed through ``/api/generate``."""
 
 import asyncio
+import re
+from typing import Any
 
 import httpx
 from pydantic import BaseModel, ConfigDict
@@ -12,7 +14,19 @@ from app.components.inference.engine import (
     InferenceServerStatus,
     RunningModel,
 )
+from app.core.config import settings
 from app.core.log import logger
+
+
+def _windows(shown: dict[str, Any]) -> tuple[int, int]:
+    """``/api/show``'s window set on the model (``num_ctx``) and the most it
+    was trained for, each 0 where unsaid."""
+    own = re.search(r"^num_ctx\s+(\S+)", shown.get("parameters") or "", re.M)
+    most = next(
+        (v for k, v in (shown.get("model_info") or {}).items() if k.endswith(".context_length")),
+        0,
+    )
+    return int(float(own[1])) if own else 0, int(most)
 
 
 class _Tags(BaseModel):
@@ -55,14 +69,52 @@ class OllamaEngine(BaseInferenceEngine):
         return any(model in (m.name, m.model) for m in running)
 
     async def _move(self, action: str, model_name: str) -> None:
-        """An empty ``/api/generate``: loads the model and keeps it 30
-        minutes, or (``keep_alive`` 0) frees it now; generates nothing."""
+        """An empty ``/api/generate``: loads the model and keeps it as long
+        as a chat turn does (``OLLAMA_KEEP_ALIVE``), or (``keep_alive`` 0)
+        frees it now; generates nothing."""
         loading = action == "load"
+        keep = settings.OLLAMA_KEEP_ALIVE if loading else 0
         await self._post(
             "/api/generate",
-            {"model": model_name, "prompt": "", "keep_alive": "30m" if loading else 0},
+            {"model": model_name, "prompt": "", "keep_alive": keep},
             60.0 if loading else 30.0,
         )
+
+    async def fit_context(self, models: list[str]) -> dict[str, int]:
+        """Each model's window, set on the model (``num_ctx``): a chat turn
+        over the OpenAI-compatible API cannot send one, and a model loaded
+        without it runs at Ollama's default, cutting the start of a longer
+        prompt. ``OLLAMA_CONTEXT`` up to what the model was trained for; a
+        larger window a model already has is kept, and a model Ollama will
+        not describe is left as it is."""
+        want = settings.OLLAMA_CONTEXT
+        if not want:
+            return {}
+        windows: dict[str, int] = {}
+        async with self._client(60.0) as client:
+            shown = await asyncio.gather(
+                *(self._ask(client, "/api/show", {"model": m}) for m in models),
+                return_exceptions=True,
+            )
+            for name, show in zip(models, shown, strict=True):
+                if isinstance(show, BaseException):
+                    logger.warning(f"Ollama would not describe {name}: {show}")
+                    continue
+                own, most = _windows(show)
+                fit = min(want, most) if most else want
+                if fit > own:
+                    await self._ask(
+                        client,
+                        "/api/create",
+                        {
+                            "model": name,
+                            "from": name,
+                            "parameters": {"num_ctx": fit},
+                            "stream": False,
+                        },
+                    )
+                windows[name] = max(fit, own)
+        return windows
 
     async def get_server_status(self) -> InferenceServerStatus:
         """In one connection: the installed models' ``/api/tags`` also

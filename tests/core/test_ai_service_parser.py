@@ -14,9 +14,11 @@ import pytest
 
 from aegis.core.ai_service_parser import (
     AIServiceConfig,
+    ai_delta,
     is_ai_service_with_options,
     parse_ai_service_config,
 )
+from aegis.core.option_spec import VariantConflictError
 
 
 class TestAIServiceParserDefaults:
@@ -637,3 +639,20 @@ class TestRagAddedLaterEmbedsWhereANewOneWould:
             self._added("ai[embed_in_process]", **has | {"ai_rag_embed_server": False})
             == {}
         )
+
+
+class TestEvalsAddedLaterAreCheckedAgainstTheProject:
+    """``ai_delta`` reads the project's answers beside the request."""
+
+    ANSWERS = {"include_ai": True, "ai_backend": "sqlite", "ai_evals": False}
+
+    def test_a_langchain_project_is_refused(self) -> None:
+        answers = {**self.ANSWERS, "ai_framework": "langchain"}
+
+        with pytest.raises(VariantConflictError, match="Pydantic AI"):
+            ai_delta("ai[sqlite,evals]", {"ai_evals": True}, answers)
+
+    def test_a_pydantic_ai_project_with_a_database_is_not(self) -> None:
+        answers = {**self.ANSWERS, "ai_framework": "pydantic-ai"}
+
+        assert ai_delta("ai[evals]", {"ai_evals": True}, answers)["ai_evals"] is True

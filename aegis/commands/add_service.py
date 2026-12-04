@@ -46,6 +46,7 @@ from ..core.option_spec import (
     variant_answers,
 )
 from ..core.overseer_url import local_url
+from ..core.plugins.compat import installed as installed_specs
 from ..core.post_gen_tasks import stack_holds_sqlite
 from ..core.project_map import render_project_map
 from ..core.selection import split_services
@@ -201,9 +202,22 @@ def add_service_command(
         s: extract_base_service_name(s) for s in selected_services
     }
 
+    # Load existing project configuration
+    try:
+        existing_answers = load_copier_answers(target_path)
+    except Exception as e:
+        brand.error(t("add_service.load_config_failed", error=e), err=True)
+        raise typer.Exit(1)
+
+    installed_services = {
+        spec.name for spec in installed_specs(SERVICES.values(), existing_answers)
+    }
+
     # Validate services exist
     try:
-        errors = ServiceResolver.validate_services(selected_services)
+        errors = ServiceResolver.validate_services(
+            selected_services, installed_services=installed_services
+        )
         if errors:
             for error in errors:
                 brand.error(f"{error}", err=True)
@@ -212,13 +226,6 @@ def add_service_command(
         raise
     except Exception as e:
         brand.error(t("add_service.validation_failed", error=e), err=True)
-        raise typer.Exit(1)
-
-    # Load existing project configuration
-    try:
-        existing_answers = load_copier_answers(target_path)
-    except Exception as e:
-        brand.error(t("add_service.load_config_failed", error=e), err=True)
         raise typer.Exit(1)
 
     # Check which services are already enabled
@@ -327,7 +334,7 @@ def add_service_command(
     # Resolve service dependencies to components
     try:
         required_components, _ = ServiceResolver.resolve_service_dependencies(
-            services_to_add
+            services_to_add, installed_services=installed_services
         )
     except ValueError as e:
         brand.error(t("add_service.resolve_failed", error=e), err=True)
@@ -399,9 +406,14 @@ def add_service_command(
     # Services whose schema this add migrates (AI on the memory backend has
     # none). Known before anything is written, so a database the running
     # stack holds is refused up front rather than after the files land.
-    ai_needs_migrations = (
-        ai_config.get("backend", StorageBackends.MEMORY) != StorageBackends.MEMORY
-    )
+    ai_backend = ai_config.get("backend", StorageBackends.MEMORY)
+    if AnswerKeys.SERVICE_AI in installed_services:
+        # An upgrade's brackets need not name the backend the project has.
+        held = dict(existing_answers)
+        for changes in ai_changes.values():
+            held.update(changes)
+        ai_backend = held.get(AnswerKeys.AI_BACKEND, StorageBackends.MEMORY)
+    ai_needs_migrations = ai_backend != StorageBackends.MEMORY
     services_with_migrations = [
         s
         for s in services_to_add

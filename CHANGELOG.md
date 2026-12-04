@@ -214,6 +214,12 @@
   first, for an AI service the project has and for one it is adding,
   by the rule the plugin resolver uses (`ai_delta`), and what is
   applied is what was checked.
+- **`add-service` checks evals against the project they join.**
+  `aegis add-service "ai[evals]"` on a project whose AI service already
+  has a database was refused as needing one, because only the brackets
+  were read. `ai[sqlite,evals]` on a LangChain project showed the plan,
+  took the confirmation, then failed and rolled back. Both are now
+  checked against the project's answers, before the plan (`ai_delta`).
 - **A chat turn answers when its knowledge cannot be searched.** A turn
   with RAG failed outright when its collection was embedded by another
   model or the embedder was down. The turn is now answered without the

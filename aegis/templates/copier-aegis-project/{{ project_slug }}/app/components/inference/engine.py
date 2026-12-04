@@ -186,6 +186,12 @@ class BaseInferenceEngine(ABC):
         response.raise_for_status()
         return response.json()
 
+    async def _ask(self, client: httpx.AsyncClient, path: str, body: Any) -> Any:
+        """``path``'s JSON for a POST of ``body``, or the HTTP error."""
+        response = await client.post(f"{self.base_url}{path}", json=body)
+        response.raise_for_status()
+        return response.json()
+
     async def _post(self, path: str, body: dict[str, Any], timeout: float) -> None:
         """POST ``body`` to ``path``, raising the HTTP error."""
         async with self._client(timeout) as client:
@@ -199,6 +205,12 @@ class BaseInferenceEngine(ABC):
     @abstractmethod
     async def fetch_models(self) -> list[InferenceModel]:
         """The models it has; raises the HTTP error when it is down."""
+
+    async def fit_context(self, models: list[str]) -> dict[str, int]:
+        """Give each of ``models`` the window chat runs it at, where the
+        engine keeps one per model; that window by name. None here:
+        llama-server's is its start flag (``LLAMACPP_CONTEXT``)."""
+        return {}
 
     @abstractmethod
     async def _move(self, action: str, model_name: str) -> None:

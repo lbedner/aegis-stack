@@ -1,6 +1,7 @@
 {%- if ai_framework == "pydantic-ai" -%}
 """Tests for AI provider factory including Ollama support."""
 
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from pydantic_ai.models.test import TestModel
@@ -399,30 +400,38 @@ class TestLocalModelPatience:
         assert client.call_args.kwargs["max_retries"] == 0
 
 
-def _budget(monkeypatch: pytest.MonkeyPatch, tokens: int) -> None:
-    """The thinking budget the app is set to, with or without the setting."""
+def _sent(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: AIProvider,
+    tokens: int = 256,
+    keep: str | None = "30m",
+) -> dict[str, Any]:
+    """What every request to ``provider``'s model carries, with the
+    inference component's settings as given (None: without them)."""
     from types import SimpleNamespace
 
     from app.services.ai.domains.llm import model_factory
 
     monkeypatch.setattr(
-        model_factory, "app_settings", SimpleNamespace(LLAMACPP_THINKING_TOKENS=tokens)
+        model_factory,
+        "app_settings",
+        SimpleNamespace(LLAMACPP_THINKING_TOKENS=tokens, OLLAMA_KEEP_ALIVE=keep),
     )
+    model = model_factory._local_model(
+        AIServiceConfig(provider=provider, model="qwen"), MagicMock()
+    )
+    return (model.settings or {}).get("extra_body", {})
 
 
-class TestLlamaCppThinkingBudget:
-    """A local model writes its thinking at the speed it writes its answer,
-    and unbounded it was most of a turn: llama-server takes a budget per
-    request (``thinking_budget_tokens``), which only it is sent. The setting
-    is the inference component's, so a stack without it sets none."""
+class TestLocalServerExtras:
+    """What only a local server reads rides on the model, so every caller's
+    requests carry it: a call's turns and its warm-up build their own
+    settings, and Ollama dropped the model between them."""
 
     def test_llamacpp_thinks_within_the_budget(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _budget(monkeypatch, 256)
-        config = AIServiceConfig(provider=AIProvider.LLAMACPP, model="qwen")
-
-        assert _model_settings(config)["extra_body"] == {
+        assert _sent(monkeypatch, AIProvider.LLAMACPP) == {
             "return_progress": True,
             "thinking_budget_tokens": 256,
         }
@@ -432,20 +441,28 @@ class TestLlamaCppThinkingBudget:
     ) -> None:
         """Prefill progress (``return_progress``) rides every llama-server
         request: the chat says how far a long prompt's read is."""
-        _budget(monkeypatch, -1)
-        config = AIServiceConfig(provider=AIProvider.LLAMACPP, model="qwen")
+        assert _sent(monkeypatch, AIProvider.LLAMACPP, tokens=-1) == {
+            "return_progress": True
+        }
 
-        assert _model_settings(config)["extra_body"] == {"return_progress": True}
-
-    @pytest.mark.parametrize("provider", [AIProvider.OLLAMA, AIProvider.OPENAI])
-    def test_another_server_is_sent_neither(
-        self, monkeypatch: pytest.MonkeyPatch, provider: AIProvider
+    def test_ollama_keeps_the_model_loaded_between_turns(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _budget(monkeypatch, 256)
+        assert _sent(monkeypatch, AIProvider.OLLAMA, keep="45m") == {
+            "keep_alive": "45m"
+        }
 
-        assert "extra_body" not in _model_settings(
-            AIServiceConfig(provider=provider, model="m")
-        )
+    def test_without_the_setting_ollama_keeps_its_own(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert _sent(monkeypatch, AIProvider.OLLAMA, keep=None) == {}
+
+    def test_an_agents_settings_carry_none(self) -> None:
+        """Agent-level settings would miss every caller that builds its own."""
+        for provider in (AIProvider.LLAMACPP, AIProvider.OLLAMA, AIProvider.OPENAI):
+            assert "extra_body" not in _model_settings(
+                AIServiceConfig(provider=provider, model="m")
+            )
 
     @pytest.mark.parametrize(
         ("provider", "tees"), [(AIProvider.LLAMACPP, True), (AIProvider.OLLAMA, False)]

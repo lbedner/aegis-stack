@@ -530,3 +530,84 @@ class TestNoChatServer:
         assert {text_unset(), "Speech", "Healthy", "Not added"} <= set(texts(dialog))
         assert not [n for n in walk(dialog) if isinstance(n, OverviewSection)]
         assert polls == []
+
+
+@pytest.mark.parametrize(("action", "keep"), [("load", "45m"), ("unload", 0)])
+async def test_a_load_keeps_the_model_as_long_as_a_chat_turn_does(
+    monkeypatch: pytest.MonkeyPatch, action: str, keep: str | int
+) -> None:
+    """One setting (``OLLAMA_KEEP_ALIVE``) for the Overseer's load and every
+    chat turn: a turn asking less would cut the load short."""
+    monkeypatch.setattr(settings, "OLLAMA_KEEP_ALIVE", "45m")
+    sent: list[dict[str, Any]] = []
+
+    async def post(_self: Any, _path: str, body: dict[str, Any], _t: float) -> None:
+        sent.append(body)
+
+    monkeypatch.setattr(OllamaEngine, "_post", post)
+    await OllamaEngine()._move(action, "qwen")
+
+    assert sent[0]["keep_alive"] == keep
+
+
+def _showing(
+    models: dict[str, tuple[int, int]], created: list[dict[str, Any]]
+) -> httpx.MockTransport:
+    """An Ollama answering ``/api/show`` with each model's (``num_ctx``,
+    trained) and taking ``/api/create``."""
+    import json
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if request.url.path == "/api/create":
+            created.append(body)
+            return httpx.Response(200, json={"status": "success"})
+        own, most = models[body["model"]]
+        return httpx.Response(
+            200,
+            json={
+                "parameters": f"temperature 1\nnum_ctx {own}" if own else "top_k 20",
+                "model_info": {"qwen4_moe.context_length": most},
+            },
+        )
+
+    return httpx.MockTransport(answer)
+
+
+class TestFitContext:
+    """Qwen 4 (1M) loaded at Ollama's 32k default and lost the start of a
+    36k prompt (2026-12-04)."""
+
+    async def test_each_model_gets_the_setting_up_to_what_it_holds(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings, "OLLAMA_CONTEXT", 131072)
+        created: list[dict[str, Any]] = []
+        engine = OllamaEngine(
+            "http://ollama:11434",
+            transport=_showing(
+                {"qwen4": (0, 1048576), "small": (0, 8192), "wide": (262144, 1048576)},
+                created,
+            ),
+        )
+
+        windows = await engine.fit_context(["qwen4", "small", "wide"])
+
+        assert windows == {"qwen4": 131072, "small": 8192, "wide": 262144}
+        # A larger window a model already has is kept, not cut to the setting.
+        assert [(c["model"], c["parameters"]) for c in created] == [
+            ("qwen4", {"num_ctx": 131072}),
+            ("small", {"num_ctx": 8192}),
+        ]
+
+    async def test_unset_leaves_ollama_its_own(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings, "OLLAMA_CONTEXT", 0)
+        created: list[dict[str, Any]] = []
+        engine = OllamaEngine(
+            "http://ollama:11434", transport=_showing({}, created)
+        )
+
+        assert await engine.fit_context(["qwen4"]) == {}
+        assert created == []

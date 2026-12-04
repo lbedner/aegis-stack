@@ -178,15 +178,6 @@ def _model_settings(config: Any) -> ModelSettings:
     }
     if _supports_custom_temperature(config.model):
         kwargs["temperature"] = config.temperature
-    # llama-server alone reads these: how far it is through reading the
-    # prompt, put into the stream (``waiting.PrefillTee``), and the cap on
-    # a reply's thinking, which it writes no faster than the answer.
-    if getattr(config, "provider", None) == AIProvider.LLAMACPP:
-        extra: dict[str, Any] = {"return_progress": True}
-        budget = getattr(app_settings, "LLAMACPP_THINKING_TOKENS", -1)
-        if budget >= 0:
-            extra["thinking_budget_tokens"] = budget
-        kwargs["extra_body"] = extra
     # Effort is an Anthropic-only knob (thinking depth / token spend). Lazy
     # import mirrors ``_get_model_class``: the anthropic extra may not be
     # installed when another provider is configured.
@@ -204,6 +195,22 @@ def _prefill_client() -> httpx.AsyncClient:
     client was never closed (openai's own closes itself; a plain one does
     not). ``PrefillTee`` reads the watching turn per request."""
     return httpx.AsyncClient(transport=PrefillTee())
+
+
+def _server_extras(provider: AIProvider) -> dict[str, Any]:
+    """What only a local server reads, on every request it gets: llama-server's
+    reading progress, put into the stream (``waiting.PrefillTee``), and the
+    cap on a reply's thinking, which it writes no faster than the answer;
+    how long Ollama keeps the model loaded (``OLLAMA_KEEP_ALIVE``). The
+    settings are the inference component's: without it, none."""
+    if provider == AIProvider.LLAMACPP:
+        extra: dict[str, Any] = {"return_progress": True}
+        budget = getattr(app_settings, "LLAMACPP_THINKING_TOKENS", -1)
+        if budget >= 0:
+            extra["thinking_budget_tokens"] = budget
+        return extra
+    keep = getattr(app_settings, "OLLAMA_KEEP_ALIVE", None)
+    return {"keep_alive": keep} if provider == AIProvider.OLLAMA and keep else {}
 
 
 def _local_model(config: AIServiceConfig, settings: Any) -> Any:
@@ -231,10 +238,14 @@ def _local_model(config: AIServiceConfig, settings: Any) -> Any:
     # generation runs uncapped; llama-server takes it too.
     from pydantic_ai.profiles.openai import OpenAIModelProfile
 
+    # On the model, not an agent's settings: every caller's requests carry
+    # them (a call's turns, its warm-up, evals), under whatever it sends.
+    extras = _server_extras(config.provider)
     return OpenAIChatModel(
         model_name=config.model,
         provider=OpenAIProvider(openai_client=openai_client),
         profile=OpenAIModelProfile(openai_chat_supports_max_completion_tokens=False),
+        settings=ModelSettings(extra_body=extras) if extras else None,
     )
 
 

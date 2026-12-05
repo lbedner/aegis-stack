@@ -8,6 +8,7 @@ before awaiting it, so the command died with a TypeError every time.
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -64,3 +65,39 @@ def test_an_interactive_chat_is_the_named_users(
 
     assert result.exit_code == 0, result.output
     assert seen == [("a" * 32, "alice")]
+
+
+@pytest.mark.parametrize(
+    ("stored_model", "expected_model"),
+    [("selected-model", "selected-model"), (None, "dotenv-model")],
+)
+def test_chat_uses_the_saved_model(
+    monkeypatch: pytest.MonkeyPatch,
+    stored_model: str | None,
+    expected_model: str,
+) -> None:
+    from app.cli.ai import chat
+    from app.core.config import settings
+    from app.services.ai import service
+
+    active_model = pytest.importorskip("app.services.ai.domains.llm.active_model")
+    selection = (
+        SimpleNamespace(model_id=stored_model, provider=None) if stored_model else None
+    )
+    resolved = AsyncMock(return_value=selection)
+    seen: list[str] = []
+
+    def create_service(config: Any) -> SimpleNamespace:
+        seen.append(config.AI_MODEL)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(settings, "AI_MODEL", "dotenv-model")
+    monkeypatch.setattr(active_model, "_env_defaults", None)
+    monkeypatch.setattr(active_model, "resolve_override", resolved)
+    monkeypatch.setattr(service, "AIService", create_service)
+    monkeypatch.setattr(chat, "_send_message", AsyncMock())
+
+    result = invoke(["ai", "chat", "--new", "model check"])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [expected_model]

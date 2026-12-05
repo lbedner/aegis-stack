@@ -5,11 +5,11 @@ import typer
 from app.cli import theme
 from app.cli.ai.shared import (
     app,
+    cli_ai_service,
     console,
 )
 from app.i18n import lazy_t, t
 
-from ...core.config import settings
 from ...core.log import suppress_logs
 
 
@@ -28,7 +28,7 @@ async def voice(
 ) -> None:
     from pathlib import Path
 
-    from app.services.ai.service import AIService, AudioFormat, AudioInput
+    from app.services.ai.service import AudioFormat, AudioInput
 
     async def run_voice() -> None:
         try:
@@ -64,7 +64,7 @@ async def voice(
             )
 
             with suppress_logs():
-                ai_service = AIService(settings)
+                ai_service = await cli_ai_service()
 
             # Show transcription progress
             from rich.progress import Progress, SpinnerColumn, TextColumn

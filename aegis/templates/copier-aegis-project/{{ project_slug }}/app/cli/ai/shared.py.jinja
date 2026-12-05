@@ -5,15 +5,19 @@ command modules can import it without importing the package that
 imports them.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import typer
 
 from app.cli import theme
 from app.i18n import lazy_t
+from app.services.ai.service import AIProvider, get_provider_capabilities
 
-from ...services.ai.models import (
-    AIProvider,
-    get_provider_capabilities,
-)
+if TYPE_CHECKING:
+    from app.services.ai.service import AIService
+
 
 app = typer.Typer(help=lazy_t("ai.help"))
 console = theme.console()
@@ -39,3 +43,16 @@ def get_provider_display_name(provider: AIProvider | str) -> str:
     """Get display name for a provider, with aliases for branding."""
     value = provider.value if isinstance(provider, AIProvider) else provider
     return PROVIDER_DISPLAY_NAMES.get(value, value)
+
+
+async def cli_ai_service() -> AIService:
+    """Build the CLI service with the model in force."""
+    from app.core.config import settings
+    from app.services.ai.service import AIService
+{%- if ai_backend != "memory" %}
+    from app.services.ai.service import active_model
+
+    await active_model.sync_from_db(settings)
+{%- endif %}
+
+    return AIService(settings)

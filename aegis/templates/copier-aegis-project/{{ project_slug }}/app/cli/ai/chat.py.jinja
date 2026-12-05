@@ -5,13 +5,13 @@ import typer
 from app.cli.ai.session import _interactive_chat_session
 from app.cli.ai.shared import (
     app,
+    cli_ai_service,
     get_provider_display_name,
 )
 from app.cli.ai.streaming import _send_message
 from app.i18n import lazy_t, t
 from app.services.ai.service import MessageRole
 
-from ...core.config import settings
 from ...core.log import suppress_logs
 
 
@@ -32,13 +32,11 @@ async def chat(
         False, "--verbose", "-v", help=lazy_t("ai.opt_verbose")
     ),
 ) -> None:
-    from app.services.ai.service import AIService
-
     async def run_chat() -> None:
         nonlocal conversation_id
         try:
             with suppress_logs():
-                ai_service = AIService(settings)
+                ai_service = await cli_ai_service()
 
                 # Resume most recent conversation by default
                 if not new and not conversation_id:
@@ -84,10 +82,8 @@ async def conversations(
     ),
     limit: int = typer.Option(10, "--limit", "-l", help=lazy_t("ai.opt_limit")),
 ) -> None:
-    from app.services.ai.service import AIService
-
     with suppress_logs():
-        ai_service = AIService(settings)
+        ai_service = await cli_ai_service()
     convos = (await ai_service.list_conversations(user_id))[:limit]
 
     if not convos:
@@ -114,10 +110,8 @@ async def history(
         "cli-user", "--user-id", "-u", help=lazy_t("ai.opt_user_id")
     ),
 ) -> None:
-    from app.services.ai.service import AIService
-
     with suppress_logs():
-        ai_service = AIService(settings)
+        ai_service = await cli_ai_service()
     conversation = await ai_service.get_conversation(conversation_id, user_id=user_id)
 
     if not conversation:

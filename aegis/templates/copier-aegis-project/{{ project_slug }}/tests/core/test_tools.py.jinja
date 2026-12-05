@@ -339,6 +339,13 @@ class TestWithDollars:
         assert result["months"][0]["net_usd"] == "-$1,492.03"
         assert "count_usd" not in result and result["label"] == "x_cents"
 
+    def test_a_map_of_cents_gets_a_map_of_dollars(self) -> None:
+        """Spending by month came back as bare cents, and a model read
+        150811 as "about $151"."""
+        result = with_dollars({"by_month_cents": {"2026-06": 150_811}})
+        assert result["by_month_cents"] == {"2026-06": 150_811}
+        assert result["by_month_usd"] == {"2026-06": "$1,508.11"}
+
     def test_only_whole_numbers_of_cents_are_money(self) -> None:
         assert with_dollars({"flag_cents": True, "odd_cents": "12"}) == {
             "flag_cents": True,

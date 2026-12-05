@@ -16,6 +16,7 @@ from app.services.ai.domains.chat.attachments import (
 )
 from app.services.ai.domains.chat.titles import conversation_title
 {%- if ai_backend != "memory" %}
+from app.services.ai.domains.llm.timing import output_ms, tokens_per_second
 from app.services.ai.domains.spend.calls import handed_off_call
 {%- endif %}
 from app.services.ai.models import Conversation, MessageRole
@@ -60,6 +61,7 @@ async def reply_metadata(
     provider: Any,
     model: str,
     response_time_ms: float,
+    timing: dict[str, int],
     tool_trace: list[dict[str, Any]],
     finish_reason: str | None,
     rag: dict[str, Any] | None = None,
@@ -75,17 +77,16 @@ async def reply_metadata(
     input_tokens = usage.get("input_tokens", 0)
     output_tokens = usage.get("output_tokens", 0)
 
-    # Calculate TPS (tokens per second) for performance metrics
-    # This is especially useful for Ollama but works for all providers
-    gen_tps: float | None = None
-    if output_tokens > 0 and response_time_ms > 0:
-        gen_tps = round(output_tokens * 1000 / response_time_ms, 1)
+    gen_tps = tokens_per_second(output_tokens, output_ms(timing), response_time_ms)
+    if gen_tps is not None:
+        gen_tps = round(gen_tps, 1)
 {%- endif %}
     metadata: dict[str, Any] = {
         "conversation_id": conversation_id,
         "provider": provider,
         "model": model,
         "response_time_ms": response_time_ms,
+        "timing": timing,
         "stream_complete": True,
 {%- if ai_backend != "memory" %}
         # Token usage and cost for CLI status line

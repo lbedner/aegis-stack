@@ -16,6 +16,7 @@ from app.core.log import logger
 from app.core.time import utcnow
 from app.core.tools import current_owner_user_id
 from app.services.ai.domains.llm import queries as llm_queries
+from app.services.ai.domains.llm.timing import tokens_per_second
 from app.services.ai.models.llm import LLMUsage
 
 
@@ -185,15 +186,20 @@ async def _write(row: LLMUsage, what: str) -> None:
         logger.error(f"Failed to record {what}", error=str(e))
 
 
-async def _chart(model: str, usage: dict[str, int], duration_ms: float | None) -> None:
+async def _chart(
+    model: str,
+    usage: dict[str, int],
+    duration_ms: float | None,
+    output_ms: float | None,
+) -> None:
     """The call as points on the live charts (``app.core.series``), pushed as
     it happens: seconds taken, and output tokens a second."""
     if not duration_ms:
         return
-    seconds = duration_ms / 1000
-    points = {f"{series.LLM}:{model}:{series.LATENCY}": seconds}
-    if output := usage.get("output_tokens", 0):
-        points[f"{series.LLM}:{model}:{series.TOKENS_PER_SECOND}"] = output / seconds
+    points = {f"{series.LLM}:{model}:{series.LATENCY}": duration_ms / 1000}
+    speed = tokens_per_second(usage.get("output_tokens", 0), output_ms, duration_ms)
+    if speed is not None:
+        points[f"{series.LLM}:{model}:{series.TOKENS_PER_SECOND}"] = speed
     await series.record(points)
 
 
@@ -207,6 +213,7 @@ async def record_usage(
     duration_ms: float | None = None,
     tool_calls: int | None = None,
     conversation_id: str | None = None,
+    output_ms: float | None = None,
 ) -> float:
     """Write one ``llm_usage`` ledger row; returns the calculated cost.
 
@@ -247,7 +254,7 @@ async def record_usage(
         "LLM usage",
     )
     logger.info("Usage recorded", model=bare, tokens=usage, cost=total_cost)
-    await _chart(bare, usage, duration_ms)
+    await _chart(bare, usage, duration_ms, output_ms)
     return total_cost
 
 

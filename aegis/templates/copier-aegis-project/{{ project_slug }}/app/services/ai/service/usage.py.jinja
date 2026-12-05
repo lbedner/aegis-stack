@@ -76,6 +76,7 @@ class UsageMixin(AIServiceBase):
         duration_ms: float | None = None,
         conversation_id: str | None = None,
         model: str | None = None,
+        output_ms: int | None = None,
     ) -> float:
         """Write one ledger row for this request, priced at ``model`` (the
         one that answered; the global when not given); never raises.
@@ -94,6 +95,7 @@ class UsageMixin(AIServiceBase):
             error_message=error_message,
             duration_ms=duration_ms,
             conversation_id=conversation_id,
+            output_ms=output_ms,
         )
 
     async def get_usage_stats(

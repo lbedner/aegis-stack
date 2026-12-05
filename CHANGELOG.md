@@ -207,6 +207,12 @@
 
 ### Fixed
 
+- **A code-mode agent runs on the current sandbox rules.** A persona row
+  seeded when the rules lived in it kept that copy, and the current rules
+  were never added beside it. The copy a row carries is now replaced. New
+  rules: never name a variable after a tool (the next call crashes), read
+  every tool about one thing in the first script, and a total a tool
+  returns is the answer, not a figure to recompute.
 - **A local model on Ollama stays loaded between chat turns.** A chat
   turn asked Ollama nothing, so its 5-minute default dropped the model
   and the next turn re-read the whole prompt (over 80 seconds on 70k

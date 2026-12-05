@@ -25,6 +25,23 @@ def test_a_persona_that_carries_them_already_carries_them_once() -> None:
     assert with_sandbox_rules(stored, code_mode=True) == stored
 
 
+def test_a_persona_carrying_old_rules_gets_the_current_ones() -> None:
+    """The finance assistant's row kept the rules it was seeded with -
+    an example script for a mode since removed, "state persists between
+    calls" - and the current ones never reached her. The rules a row
+    carries are replaced, and what follows them in it is kept."""
+    old = (
+        f"{PERSONA}\n\n## SANDBOX RULES\n\nState persists.\n\n## MEMORY\n\nSave facts."
+    )
+
+    ruled = with_sandbox_rules(old, code_mode=True)
+
+    assert "State persists." not in ruled
+    assert ruled.count("## SANDBOX RULES") == 1
+    assert ruled.startswith(f"{PERSONA}\n\n## MEMORY\n\nSave facts.")
+    assert ruled.endswith(SANDBOX_RULES)
+
+
 def test_the_example_says_what_it_is_for() -> None:
     """A script's first comment is what a viewer sees of it
     (``steps.doing``), so the script a first one copies opens with one."""

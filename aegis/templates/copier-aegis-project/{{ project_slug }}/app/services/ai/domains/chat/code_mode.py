@@ -49,6 +49,9 @@ to line-at-a-time execution.
 after another. You never need the `asyncio` MODULE (`gather`, `run`): \
 the tools are millisecond reads, so concurrency saves nothing, and \
 `asyncio.gather` without its import is this sandbox's most common crash.
+- Never name a variable after a tool (`bills = (await bills())["bills"]`): \
+the name then holds the data, and the next `await bills()` - in this run \
+or a later one - crashes. Name the data for what it holds: `rows`, `found`.
 - Show results ONLY by print()-ing plain data (strings, numbers, lists, \
 dicts). Never end a script on a bare non-data expression such as \
 `type(x)` - the tool report cannot carry it. `json.dumps` extras like \
@@ -66,14 +69,25 @@ oversized output gets truncated.
 - The first script's output must be enough to answer: print beside the \
 result whatever you would check next (a read's `total` or `note`, a row \
 count), never confirm it in a second run.
+- Asked about one thing (an account, a card, a payee), read every tool \
+that knows it in that first script - its account, its bills, its \
+transactions - not one tool a run. A later run never fetches again what \
+an earlier one fetched: its variables are still set.
+- A total a tool returns (net worth, a month's spending) is the answer. \
+Never recompute it or adjust it in another run with a figure from memory \
+or the conversation; say that figure beside it instead.
 - If `draw_card` is among your functions, end that same script with it \
 (its description shows how): never skip it, never draw in a later run."""
 
 
 def with_sandbox_rules(prompt: str, *, code_mode: bool) -> str:
     """``prompt`` with the sandbox's rules after it while ``code_mode`` is
-    on; once, should the prompt carry them already (a row seeded when they
-    lived in its persona)."""
-    if not code_mode or HEADING in prompt:
+    on, once: a row seeded when they lived in its persona has that copy
+    replaced (up to its next heading), so it never runs on old rules."""
+    if not code_mode:
         return prompt
+    before, found, after = prompt.partition(HEADING)
+    if found:
+        _old, heading, rest = after.partition("\n## ")
+        prompt = before.rstrip() + (f"\n\n## {rest}" if heading else "")
     return f"{prompt.rstrip()}\n\n{SANDBOX_RULES}"

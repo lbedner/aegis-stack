@@ -57,7 +57,7 @@ dependencies = [
     # …). Guaranteed transitively via copier, but declared explicitly since we
     # ``import yaml`` in ~9 runtime modules.
     "pyyaml>=6.0",
-    "filelock>=3.20.1",
+    "filelock>=4.3.0",
     "urllib3>=2.7.0",
     # Runtime, not just dev: `aegis update` / add-service 3-way merges shell
     # out to ruff to look through formatting (template_cleanup.run_ruff_on_text,

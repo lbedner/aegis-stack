@@ -207,6 +207,15 @@
 
 ### Fixed
 
+- **A reply's tokens per second is the model's speed, and its footer says
+  how long the turn took.** The figure divided a reply's tokens by the whole
+  turn, so reading a long prompt or running tools halved it: a local model
+  writing at 80 a second showed 40. A turn's clock now splits its time into
+  reading the prompt, thinking, writing and tools, kept on the reply as
+  `timing`; tokens per second is over thinking and writing alone, in the
+  reply's footer and on the Inference page's live chart, and the footer
+  adds how long the turn took.
+
 - **A code-mode agent runs on the current sandbox rules.** A persona row
   seeded when the rules lived in it kept that copy, and the current rules
   were never added beside it. The copy a row carries is now replaced. New

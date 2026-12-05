@@ -6,7 +6,6 @@ steps it took and their cost as the chat page does.
 """
 
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
 from typing import Any
 import uuid
 
@@ -48,6 +47,7 @@ from app.services.ai.domains.chat.cards import attach_cards, card_stage
 from app.services.ai.domains.chat.user_memory import memory_user
 {%- endif %}
 from app.services.ai.domains.llm.providers import ProviderNotInstalledError
+from app.services.ai.domains.llm.timing import TurnClock, output_ms
 {%- if ai_backend != "memory" %}
 from app.services.ai.domains.spend.recording import chat_action
 {%- endif %}
@@ -227,8 +227,7 @@ class StreamingMixin(ChatMixin):
             llm, messages, tools = setup.llm, setup.messages, setup.tools or {}
 {%- endif %}
 
-            start_time = datetime.now(UTC)
-
+            turn_clock = TurnClock()
             message_id = str(uuid.uuid4())
 
             # Turn state the bookkeeping after the stream reads, whichever
@@ -276,6 +275,7 @@ class StreamingMixin(ChatMixin):
                     build_user_content(conversation_context, attachments)
                 ) as events:
                     async for event in interleave(events, reads):
+                        turn_clock.observe(event)
                         text_chunk = ""
                         notice = step_notice(
                             event,
@@ -404,10 +404,9 @@ class StreamingMixin(ChatMixin):
                 )
 {% endif %}
 
-            end_time = datetime.now(UTC)
-            response_time_ms = (end_time - start_time).total_seconds() * 1000
+            timing = turn_clock.spent()
+            response_time_ms = turn_clock.elapsed_ms
 
-            # Add final message to conversation using accumulated streaming content
             final_content = streaming_conv.accumulated_content or "No content received"
             ai_message = conversation.add_message(
                 MessageRole.ASSISTANT, final_content, message_id=message_id
@@ -439,6 +438,7 @@ class StreamingMixin(ChatMixin):
                 stream_usage,
                 user_id,
                 duration_ms=response_time_ms,
+                output_ms=output_ms(timing),
                 conversation_id=conversation.id,
                 model=current.model,
             )
@@ -454,6 +454,7 @@ class StreamingMixin(ChatMixin):
                 provider=current.provider,
                 model=current.model,
                 response_time_ms=response_time_ms,
+                timing=timing,
 {% if ai_rag %}                rag=rag_metadata,
 {% endif %}                tool_trace=tool_trace,
                 finish_reason=finish_reason,

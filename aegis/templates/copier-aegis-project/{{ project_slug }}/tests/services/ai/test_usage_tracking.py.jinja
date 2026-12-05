@@ -263,6 +263,32 @@ class TestWhatTheLedgerKeeps:
             f"qwen2.5:7b:{series.TOKENS_PER_SECOND}": [25.0],
         }
 
+    async def test_tokens_a_second_is_over_the_models_own_output_time(
+        self,
+        async_db_session: AsyncSession,
+        llm: LargeLanguageModel,
+        price: LLMPrice,
+    ) -> None:
+        """A turn that read its prompt for most of its time charts the
+        whole turn as its latency and the model's speed over its output."""
+        from app.core import series
+        from app.services.ai.domains.spend import recording as usage_recording
+
+        with _store_session(async_db_session):
+            await usage_recording.record_usage(
+                action="chat",
+                model_name="ollama/qwen2.5:7b",
+                usage={"input_tokens": 10, "output_tokens": 50},
+                user_id="u-live",
+                duration_ms=2000.0,
+                output_ms=500,
+            )
+        found = await series.read(f"{series.LLM}:", window=60)
+        assert {name: [v for _, v in points] for name, points in found.items()} == {
+            f"qwen2.5:7b:{series.LATENCY}": [2.0],
+            f"qwen2.5:7b:{series.TOKENS_PER_SECOND}": [100.0],
+        }
+
     async def test_an_untimed_call_records_nothing_rather_than_zero(
         self,
         async_db_session: AsyncSession,

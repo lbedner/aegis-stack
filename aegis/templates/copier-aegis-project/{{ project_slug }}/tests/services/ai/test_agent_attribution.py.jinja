@@ -27,6 +27,7 @@ from app.core import steps
 from app.services.ai.domains.chat.agent_loader import AgentConfig, default_agent_config
 from app.services.ai.domains.chat.prompts import LEGACY_SYSTEM_PROMPT
 from app.services.ai.domains.chat.user_memory import UserContext
+from app.services.ai.domains.llm.timing import TurnClock
 from app.services.ai.models import AIProvider, Conversation, MessageRole
 from app.services.ai.service import AIService
 import app.services.ai.service.chat as chat_module
@@ -1072,6 +1073,24 @@ class TestToolUseSurfacing:
         run_code = next(entry for entry in trace if entry["tool"] == "run_code")
         assert "42" in run_code["result"]
         assert [n["tool"] for n in run_code["nested"]] == ["ledger", "accounts"]
+
+    async def test_the_reply_keeps_where_its_time_went(
+        self, harness: tuple[AIService, MagicMock, dict[str, Any], pytest.MonkeyPatch]
+    ) -> None:
+        """The split rides the final frame and the saved message, and tps is
+        over the model's own output time, not the prompt read or the tools."""
+        service, _recorder, _captured, monkeypatch = harness
+        _stub_resolve(monkeypatch, _scripting())
+
+        spent = {"read_ms": 8000, "think_ms": 200, "write_ms": 300, "tools_ms": 1500}
+        monkeypatch.setattr(TurnClock, "spent", lambda self: spent)
+
+        chunks = [chunk async for chunk in service.stream_chat("hello")]
+
+        meta = chunks[-1].metadata
+        assert meta["timing"] == spent
+        assert meta["output_tokens"] > 0
+        assert meta["gen_tps"] == round(meta["output_tokens"] * 1000 / 500, 1)
 
     async def test_the_saved_answer_keeps_what_the_final_frame_reported(
         self, harness: tuple[AIService, MagicMock, dict[str, Any], pytest.MonkeyPatch]

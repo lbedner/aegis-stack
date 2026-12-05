@@ -150,6 +150,9 @@ health-probe: ## Health probe (exits 1 if unhealthy)
 bench-engines: ## Compare ASGI engines head to head (ARGS="--path /health/ -n 3000")
 	@uv run {{ project_slug }} bench engines $(ARGS)
 
+footprint: ## Import footprint of each entrypoint, one fresh subprocess each (ARGS="app.entrypoints.scheduler")
+	@uv run python scripts/footprint.py $(ARGS)
+
 test: ## Run tests locally
 	@echo "Running tests..."
 	@uv run pytest
@@ -313,7 +316,7 @@ help: ## Show this help message
 	@echo
 	@echo "TIP: Use 'make refresh' when everything is broken!"
 
-.PHONY: build{% if include_htmx %} build-static lint-frontend format-frontend{% endif %}{% if include_inference and inference_placement != "docker" %} llama llama-unload kokoro{% endif %} serve serve-bg serve-prod stop-prod stop clean rebuild refresh restart logs logs-web logs-worker logs-redis{% if include_scheduler %} logs-scheduler{% endif %} shell shell-worker ps redis-cli redis-stats redis-keys redis-reset health health-detailed health-json health-probe test test-verbose lint fix format typecheck check install deps-update clean-cache docs-serve docs-build{% if include_database %} migrate migrate-check migrate-history migrate-reset{% if database_engine == "postgres" %} db-clean db-fresh{% endif %}{% endif %}{% if include_worker and worker_backend == "arq" %} worker-test{% endif %} status help
+.PHONY: build{% if include_htmx %} build-static lint-frontend format-frontend{% endif %}{% if include_inference and inference_placement != "docker" %} llama llama-unload kokoro{% endif %} serve serve-bg serve-prod stop-prod stop clean rebuild refresh restart logs logs-web logs-worker logs-redis{% if include_scheduler %} logs-scheduler{% endif %} shell shell-worker ps redis-cli redis-stats redis-keys redis-reset health health-detailed health-json health-probe footprint test test-verbose lint fix format typecheck check install deps-update clean-cache docs-serve docs-build{% if include_database %} migrate migrate-check migrate-history migrate-reset{% if database_engine == "postgres" %} db-clean db-fresh{% endif %}{% endif %}{% if include_worker and worker_backend == "arq" %} worker-test{% endif %} status help
 
 # Default target - show help
 .DEFAULT_GOAL := help

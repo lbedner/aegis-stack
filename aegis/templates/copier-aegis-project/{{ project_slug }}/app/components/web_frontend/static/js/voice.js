@@ -390,7 +390,8 @@
     call.speaker?.close();
     // A turn saved as the call closed never reached this page.
     showSaved(call.conversation);
-    for (const timer of ['audioEnd', 'idle', 'leave', 'grace']) clearTimeout(call[timer]);
+    for (const timer of ['audioEnd', 'idle', 'leave', 'grace', 'unring']) clearTimeout(call[timer]);
+    unring();
     unfollow();
     stopTyping();
     stopBar();
@@ -415,10 +416,12 @@
   const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
   const tick = () => {
     if (!call || !field('timer')) return; // no chat on screen to show it in
-    const seconds = (Date.now() - call.started) / 1000;
-    field('timer').textContent = clock(seconds);
+    // The clock from its pickup; the cost from the call coming up, when the
+    // engine started billing.
+    const now = Date.now();
+    field('timer').textContent = clock(call.answeredAt ? (now - call.answeredAt) / 1000 : 0);
     if (call.engine?.per_second) {
-      call.voice = seconds * call.engine.per_second;
+      call.voice = ((now - call.started) / 1000) * call.engine.per_second;
       showCost();
     }
     if (call.state.nudged) sayState(); // the countdown
@@ -481,18 +484,26 @@
     // A line into the quiet: the server's, named.
     if (out.cue) call.ws.send(JSON.stringify({ type: 'cue', line: out.cue }));
     if (out.hangUp) return hangUp();
+    // Picked up: its first word, or yours where its opening never came.
+    if (now.answered && !was.answered) {
+      unring();
+      call.answeredAt = Date.now();
+    }
     // Redrawn on a change it shows: a step's own label too; the quiet's
     // re-arming only once it is a countdown.
-    const changed = ['talking', 'working', 'owed', 'muted', 'nudged'].some((key) => now[key] !== was[key]);
+    const changed = ['talking', 'working', 'owed', 'muted', 'nudged', 'answered'].some(
+      (key) => now[key] !== was[key],
+    );
     if (changed || event.type === 'begin' || event.type === 'step' || (out.quiet && now.nudged)) draw();
   };
   // The call as it stands: speaking, working (the typing under it while it
   // says nothing: a step running, or your turn heard and its answer owed),
   // or listening.
   const draw = () => {
-    const { talking, working, owed } = call.state;
+    const { talking, working, owed, answered } = call.state;
     const busy = working || owed;
-    show(phone(), talking ? 'speaking' : busy ? 'working' : 'recording');
+    show(phone(), !answered ? 'thinking' : talking ? 'speaking' : busy ? 'working' : 'recording');
+    show(callBar(), answered ? 'live' : 'ringing');
     if (busy && !talking) startTyping();
     else stopTyping();
     sayState();
@@ -502,13 +513,14 @@
   // running (as the relay names it and the trail will), your turn heard, or
   // listening.
   const sayState = () => {
-    const { nudged, muted: mute, working, owed } = call.state;
+    const { nudged, muted: mute, working, owed, answered } = call.state;
     const left = nudged && call.quietEnds && Math.ceil((call.quietEnds - Date.now()) / 1000);
     if (left > 0) {
       const line = phrase('hanging-up').cloneNode(true);
       line.querySelector('[data-countdown]').textContent = left;
       return say(null, line.textContent);
     }
+    if (!answered && !mute) return say('ringing');
     say(mute ? 'muted' : working ? 'working' : owed ? 'thinking' : 'live', working ? call.step : null);
   };
   // A step it runs (the relay names it), and the end of its steps.
@@ -621,6 +633,7 @@
         return say('unsupported');
       }
       startBar(event.engine);
+      call.unring = setTimeout(unring, event.deaf_for * 1000);
       happen({ type: 'begin', chooses: event.chooses });
     } else if (event.type === 'interrupted') {
       interrupted();
@@ -703,8 +716,47 @@
     const elt = event.detail.elt;
     if (elt.id === 'chat-live' || elt.querySelector?.('#chat-live')) reattach();
   });
+  // A phone's ringback (two tones, two seconds on, four off) while the call
+  // comes up and the assistant reads its way to its opening: a bar alone
+  // went unnoticed, and the silence read as broken (2026-12-06). Made here,
+  // no file to fetch; the stop it hands back ends it (``unring``).
+  const RING_HZ = [440, 480];
+  const RING_CYCLES = 30; // three minutes, past any opening
+  const ringback = () => {
+    if (!ear) return null;
+    ear.resume(); // taking the mic can suspend it (iOS Safari)
+    const gain = ear.createGain();
+    gain.gain.value = 0;
+    gain.connect(ear.destination);
+    const tones = RING_HZ.map((hz) => {
+      const tone = ear.createOscillator();
+      tone.frequency.value = hz;
+      tone.connect(gain);
+      tone.start();
+      return tone;
+    });
+    const t0 = ear.currentTime;
+    for (let i = 0; i < RING_CYCLES; i++) {
+      gain.gain.setValueAtTime(0.04, t0 + i * 6);
+      gain.gain.setValueAtTime(0, t0 + i * 6 + 2);
+    }
+    return () => {
+      for (const tone of tones) tone.stop();
+      gain.disconnect();
+    };
+  };
+  // The ringback stopped: picked up, hung up, or the server hearing you
+  // whether or not it has (``deaf_for``), so the tone never reaches a live mic.
+  const unring = () => {
+    call.ring?.();
+    call.ring = null;
+  };
+  let dialing = false; // a second press while the mic is asked for dials nothing
   const dial = async (button) => {
-    const stream = await microphone(window.AudioWorkletNode);
+    dialing = true;
+    const stream = await microphone(window.AudioWorkletNode).finally(() => {
+      dialing = false;
+    });
     if (!stream) return;
     const url = new URL(button.dataset.relay, location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -713,6 +765,7 @@
     const ws = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
     call = { ws, stream, sources: [], follows: [], playhead: 0, state: callState.start(voice().idle * 1000) };
+    call.ring = ringback();
     engaged(button);
     ws.addEventListener('message', ({ data }) => (typeof data === 'string' ? relayed(JSON.parse(data)) : voiceChunk(data)));
     // Closed with no word from the server (an end says why: ``ended``):
@@ -731,6 +784,7 @@
     if (!button) return;
     ear ??= new AudioContext();
     if (call) return hangUp();
+    if (dialing) return;
     hush();
     dial(button);
   });

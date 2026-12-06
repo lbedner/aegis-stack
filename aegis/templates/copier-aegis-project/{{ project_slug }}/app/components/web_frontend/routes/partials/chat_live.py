@@ -241,6 +241,7 @@ async def _carry(
             # chooses: an "Okay" can go by unanswered, so a turn of yours
             # owes nothing until it speaks.
             "chooses": bool(session.profile.get("synthesizes_turn_boundary")),
+            "deaf_for": DEAF_UNTIL_OPENED_SECONDS,  # its ringback stops then
         }
     )
 

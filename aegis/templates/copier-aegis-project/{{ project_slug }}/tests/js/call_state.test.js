@@ -39,8 +39,22 @@ const CHECKED_IN = [...GREETED, IDLE, audio(true), audio(false)];
 // Quiet again, until its goodbye has played.
 const SAID_GOODBYE = [...CHECKED_IN, IDLE, audio(true), audio(false)];
 
-test('the quiet is counted once the call is up', () => {
-  assert.equal(play().last.quiet, 'count');
+test('the quiet is counted once it has answered', () => {
+  // 2026-12-06: her opening is the model's own words now, a long read on a
+  // cold local model; counted from the call coming up, it checked in and
+  // said goodbye before it had said hello.
+  assert.equal(play().state.answered, false);
+  assert.notEqual(play().last.quiet, 'count');
+  assert.equal(play(audio(true)).state.answered, true);
+  assert.equal(play(audio(true), audio(false)).last.quiet, 'count');
+});
+
+test('your words answer a call whose opening never came', () => {
+  // A lost opening must not leave the quiet uncounted for good.
+  const { state, last } = play(speech(true), WORDS, speech(false), HEARD);
+  assert.equal(state.answered, true);
+  assert.equal(play(WORDS).state.answered, true);
+  assert.notEqual(last, undefined);
 });
 
 test('your talking is never quiet, however long you go on', () => {
@@ -52,8 +66,8 @@ test('your talking is never quiet, however long you go on', () => {
 });
 
 test('its audio is never quiet; the count starts when it has played out', () => {
-  assert.equal(play(audio(true)).last.quiet, 'stop');
-  assert.equal(play(audio(true), audio(false)).last.quiet, 'count');
+  assert.equal(play(...GREETED, audio(true)).last.quiet, 'stop');
+  assert.equal(play(...GREETED, audio(true), audio(false)).last.quiet, 'count');
 });
 
 test('a noise pauses the count but is not you answering its', () => {

@@ -1,4 +1,4 @@
-"""The words of a chain call: how it opens, where a spoken answer's
+"""The words of a chain call: where a spoken answer's
 sentences end, the caller's sounds of thinking, and the text a model's
 stream adds."""
 
@@ -7,10 +7,6 @@ from typing import Any
 
 from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta
 
-# How a call opens: said at once, while the model reads the call's context
-# (``connection.CascadeConnection._open``). Fits a first call, a resumed one and one
-# carried on alike.
-OPENING = "Hi, I'm here. Go ahead."
 # Where a sentence ends, as the chat's own voice splits a streamed answer.
 ENDS = re.compile(r"(?<=[.!?])\s+|\n+")
 # A turn of these alone is the caller thinking aloud: "Um" and "Hm." were

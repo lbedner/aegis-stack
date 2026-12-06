@@ -1,0 +1,49 @@
+name: Bug report
+description: Something behaves wrongly. Written so someone who was not there, or their agent, can fix it in one PR.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Title: the wrong behaviour as a fact, with its cause where known
+        ("`make footprint` understates the webserver: its entrypoint does not
+        import the app"), not a task. Name real commands, files and functions
+        in backticks so the reader can open them. The `file-issue` skill
+        (`.claude/skills/file-issue/SKILL.md`) has the full guide.
+
+  - type: textarea
+    id: what_happens
+    attributes:
+      label: What happens
+      description: What you did and what came back, then why if you know (the file and function that cause it). Say how you found it and link any ticket or PR it came out of.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduce
+      description: Numbered steps someone else can run, or the measured numbers that show it. Use placeholder values, not your machine's real ones.
+      value: |
+        1.
+        2.
+    validations:
+      required: false
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: One checkable line per outcome. The fix is built against this list, so put everything it must include here - the behaviour, where the fix belongs if you know, the test, the changelog entry, any docs line.
+      value: |
+        -
+    validations:
+      required: true
+
+  - type: textarea
+    id: verified
+    attributes:
+      label: Verified, and not
+      description: What you confirmed and how. Anything you only suspect goes here as "possibly related, unverified", not above as fact.
+    validations:
+      required: false

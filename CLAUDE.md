@@ -127,6 +127,8 @@ matches the skill's description. Reach for:
 - `add-cli-command` - add a command to the `aegis` tool CLI
 - `release` - cut a version or rc release (bump, gates, TestPyPI, tagging)
 - `template-dev` - modify templates, or backport a change from a generated project
+- `file-issue` - file a bug or gap as a ticket a stranger (or their agent) can
+  fix in one PR: title, evidence, and an "Expected" list the fix is built against
 
 See `.claude/skills/README.md` for the skill format; `example-skill` is the
 copy-from template.

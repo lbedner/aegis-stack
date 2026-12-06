@@ -48,15 +48,18 @@ async def test_a_miss_leaves_the_initial(
     assert org.icon_b64 is None
 
 
-async def test_llamacpp_wears_the_mark_it_ships(
-    etl_session: Session, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("slug", "name"), [("llamacpp", "llama.cpp"), ("splash", "Splash")]
+)
+async def test_an_engine_on_github_wears_the_mark_it_ships(
+    etl_session: Session, monkeypatch: pytest.MonkeyPatch, slug: str, name: str
 ) -> None:
-    """llama.cpp's homepage is a GitHub repo (GitHub's logo), so the app
-    ships the mark llama.cpp's own web UI wears, asks no one for it, and
-    writes it over whatever an earlier sync stored."""
+    """llama.cpp's homepage, and Splash's, is a GitHub repo (GitHub's
+    logo), so the app ships the mark each one's own web UI wears, asks no
+    one for it, and writes it over whatever an earlier sync stored."""
     # An earlier sync stored GitHub's logo, its homepage's: the shipped
     # mark replaces it.
-    etl_session.add(LLMOrg(slug="llamacpp", name="llama.cpp", icon_b64="octocat"))
+    etl_session.add(LLMOrg(slug=slug, name=name, icon_b64="octocat"))
     etl_session.commit()
     asked: list[str] = []
 
@@ -66,7 +69,7 @@ async def test_llamacpp_wears_the_mark_it_ships(
 
     monkeypatch.setattr(provider_marks, "fetch_icons", fetch)
     assert await provider_marks.attach_provider_marks(etl_session) == 1
-    org = etl_session.exec(select(LLMOrg).where(LLMOrg.slug == "llamacpp")).one()
+    org = etl_session.exec(select(LLMOrg).where(LLMOrg.slug == slug)).one()
     assert base64.b64decode(org.icon_b64 or "").startswith(b"\x89PNG")
     assert asked == []
 

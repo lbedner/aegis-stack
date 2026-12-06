@@ -582,7 +582,8 @@ COMPONENTS: dict[str, ComponentSpec] = {
             reach=(
                 "Ollama (OLLAMA_BASE_URL, :11434) or llama.cpp's llama-server "
                 "(LLAMACPP_BASE_URL, :8080), on the host or as a compose "
-                "service; get_inference_engine()"
+                "service, or Splash (SPLASH_BASE_URL, :8095) on a Mac; "
+                "get_inference_engine()"
             ),
             cli_groups=["inference"],
             env_groups=["COMPONENT SETTINGS"],
@@ -594,13 +595,14 @@ COMPONENTS: dict[str, ComponentSpec] = {
         order=110,
         type=ComponentType.INFRASTRUCTURE,
         description=(
-            "Local AI models via Ollama or llama.cpp, speech via Kokoro, "
-            "hearing via speaches, embeddings via llama.cpp"
+            "Local AI models via Ollama, llama.cpp or Splash, speech via "
+            "Kokoro, hearing via speaches, embeddings via llama.cpp"
         ),
         long_description=(
             "Runs language models locally: an Ollama server, or llama.cpp's "
             "llama-server serving one model, on the machine, where a Mac's "
-            "GPU is, or as a compose service. The AI service's local "
+            "GPU is, or as a compose service; or Splash, on Apple silicon "
+            "alone. The AI service's local "
             "provider of the same name talks to it, the model catalog lists "
             "what it serves, and the dashboards show its models and "
             "activity. A "
@@ -615,7 +617,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
         # ``placement=docker``; the hearing server's wherever it is chosen.
         # The template generator drops the rest.
         docker_services=[
-            *InferenceEngines.ALL,
+            *InferenceEngines.CONTAINERS,
             *InferenceSpeech.SERVICES.values(),
             *InferenceHearing.SERVICES.values(),
             *InferenceEmbeddings.SERVICES.values(),
@@ -700,6 +702,8 @@ COMPONENTS: dict[str, ComponentSpec] = {
                 "tests/components/frontend/test_inference_model_table.py",
                 "tests/_fake_ollama.py",
                 "tests/_fake_llamacpp.py",
+                "tests/_fake_splash.py",
+                "tests/test_dev_tasks_host_servers.py",
             ],
             extras={
                 # The Overseer's Inference page, only where the htmx frontend

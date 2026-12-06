@@ -4,10 +4,11 @@ activity tracker, and the sampler that reads it."""
 from app.components.inference.engine import BaseInferenceEngine, NoEngine
 from app.components.inference.llamacpp import LlamaCppEngine
 from app.components.inference.ollama import OllamaEngine
+from app.components.inference.splash import SplashEngine
 
 # Engines by their ``inference[<engine>]`` name.
 ENGINES: dict[str, type[BaseInferenceEngine]] = {
-    e.NAME: e for e in (OllamaEngine, LlamaCppEngine)
+    e.NAME: e for e in (OllamaEngine, LlamaCppEngine, SplashEngine)
 }
 
 

@@ -117,6 +117,7 @@ jobs:
           - ai_ollama
           - inference_docker
           - inference_llamacpp
+          - inference_splash
           - inference_no_chat
           - inference_speech
           - deploy

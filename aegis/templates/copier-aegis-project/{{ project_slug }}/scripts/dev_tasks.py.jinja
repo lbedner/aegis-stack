@@ -12,15 +12,29 @@ import argparse
 import os
 import platform
 import shutil
+{%- if include_inference %}
+import signal
+{%- endif %}
 import subprocess
 import sys
+{%- if include_inference %}
+from collections.abc import Callable
+{%- endif %}
 from pathlib import Path
-{%- if include_finance and finance_plaid %}
+{%- if include_inference %}
+from typing import TYPE_CHECKING, NamedTuple
+{%- endif %}
+{%- if (include_finance and finance_plaid) or include_inference %}
 
 from dotenv import dotenv_values
 {%- endif %}
 
 from scripts.resolve_ports import docs_port, resolve_ports
+{%- if include_inference %}
+
+if TYPE_CHECKING:
+    from pydantic_settings import BaseSettings
+{%- endif %}
 
 _COMPOSE_DEV = [
     "docker",
@@ -42,7 +56,7 @@ _COMPOSE_PROD = [
 {%- else %}
 _COMPOSE_PROD = ["docker", "compose", "-f", "docker-compose.yml"]
 {%- endif %}
-{%- if include_finance and finance_plaid %}
+{%- if (include_finance and finance_plaid) or include_inference %}
 
 # The project's .env, which compose also reads for its own variables.
 _DOTENV = Path(".env")
@@ -57,6 +71,120 @@ def _env_file() -> Path:
     if named is None and _DOTENV.exists():
         named = dotenv_values(_DOTENV).get("AEGIS_STACK_ENV_FILE")
     return Path(named) if named else _DOTENV
+{%- endif %}
+{%- if include_inference %}
+
+
+def _env_value(key: str) -> str | None:
+    """One variable of the containers' env file (``_env_file``)."""
+    env_file = _env_file()
+    return dotenv_values(env_file).get(key) if env_file.exists() else None
+
+
+def _setting(settings: type[BaseSettings], key: str) -> str:
+    """``key`` as the containers have it: their env file's, else its
+    default in ``settings``."""
+    return _env_value(key) or settings.model_fields[key].default
+{%- if inference_placement != "docker" %}
+
+
+def _speech_checkout() -> bool:
+    """A Kokoro-FastAPI checkout at SPEECH_SERVER_DIR, or its default, as
+    ``inference kokoro`` finds it."""
+    from app.core.speech_settings import SpeechServerSettings
+
+    named = _setting(SpeechServerSettings, "SPEECH_SERVER_DIR")
+    return Path(named).expanduser().is_dir()
+{%- endif %}
+
+
+def _splash_engine() -> bool:
+    """Splash is the engine (INFERENCE_ENGINE, or its default) and is
+    installed."""
+    from app.core.speech_settings import InferenceEngineSettings
+
+    engine = _setting(InferenceEngineSettings, "INFERENCE_ENGINE")
+    return engine == "splash" and shutil.which("splash") is not None
+
+
+class _HostServer(NamedTuple):
+    """A server that runs on the host, on its GPU (a Mac's, which Docker
+    cannot reach). Compose starts containers only, so serve starts it with
+    its make target's command (``inference <command>``) where it is
+    ``wanted``, keeps its pid in ``.<command>.pid``, and stop stops it."""
+
+    label: str
+    command: str
+    wanted: Callable[[], bool]
+
+    @property
+    def pid(self) -> Path:
+        return Path(f".{self.command}.pid")
+
+    @property
+    def log(self) -> Path:
+        return Path(f".{self.command}.log")
+{%- if inference_placement != "docker" %}
+
+
+_HOST_SERVERS = (
+    _HostServer("Kokoro-FastAPI", "kokoro", _speech_checkout),
+    _HostServer("Splash", "splash", _splash_engine),
+)
+{%- else %}
+
+
+_HOST_SERVERS = (_HostServer("Splash", "splash", _splash_engine),)
+{%- endif %}
+
+
+def _host_server_running(server: _HostServer) -> bool:
+    """The one an earlier serve started (``serve-bg``) is still up."""
+    try:
+        os.kill(int(server.pid.read_text()), 0)
+    except (FileNotFoundError, ValueError, ProcessLookupError):
+        return False
+    except PermissionError:
+        return True  # alive, as someone else
+    return True
+
+
+def _start_host_server(server: _HostServer) -> None:
+    """``server`` in its own process group, logging to its log: Ctrl-C on
+    serve reaches compose, and serve stops it after. One already up is
+    kept: a second could not bind its port, and its pid would hide the
+    first from stop."""
+    if not server.wanted() or _host_server_running(server):
+        return
+    with server.log.open("ab") as log:
+        started = subprocess.Popen(
+            ["uv", "run", "{{ project_slug }}", "inference", server.command],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    server.pid.write_text(str(started.pid))
+    print(f"{server.label} started on the host (log: {server.log})")
+
+
+def _signal_group(pid: int) -> None:
+    """Its start script and the server it runs; Windows has no groups."""
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(pid, signal.SIGTERM)
+        else:
+            os.kill(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass  # already gone
+
+
+def _stop_host_servers() -> None:
+    for server in _HOST_SERVERS:
+        if server.pid.exists():
+            _signal_group(int(server.pid.read_text()))
+            server.pid.unlink()
+{%- endif %}
+{%- if include_finance and finance_plaid %}
 
 
 def _plaid_configured() -> bool:
@@ -161,7 +289,27 @@ def serve(*, detach: bool = False) -> None:
 {%- if include_deploy and include_redis %}
     _deploy_agent_ready(env)
 {%- endif %}
+{%- if include_inference %}
+    for server in _HOST_SERVERS:
+        _start_host_server(server)
+    try:
+        subprocess.run(cmd, env=env, check=True)
+    finally:
+        if not detach:
+            _stop_host_servers()
+{%- else %}
     subprocess.run(cmd, env=env, check=True)
+{%- endif %}
+
+
+def stop() -> None:
+    print("Stopping services...")
+{%- if include_inference %}
+    _stop_host_servers()
+{%- endif %}
+    subprocess.run(
+        [*_COMPOSE_DEV, "--profile", "dev", "down", "--remove-orphans"], check=True
+    )
 
 
 def serve_bg() -> None:
@@ -276,6 +424,7 @@ def main(argv: list[str] | None = None) -> None:
             "serve",
             "serve-bg",
             "serve-prod",
+            "stop",
             "docs",
             {%- if include_database %}
             "migrate-reset",
@@ -291,6 +440,8 @@ def main(argv: list[str] | None = None) -> None:
             serve_bg()
         elif args.action == "serve-prod":
             serve_prod()
+        elif args.action == "stop":
+            stop()
         elif args.action == "docs":
             docs()
         {%- if include_database %}

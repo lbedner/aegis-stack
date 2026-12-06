@@ -346,6 +346,7 @@ SERVICES: dict[str, ServiceSpec] = {
                 "tests/api/test_auth_endpoints.py",
                 "tests/_bearer.py",
                 "tests/services/test_auth_integration.py",
+                "tests/services/test_auth_jobs.py",
                 "tests/services/test_ui_auth.py",
                 # Goal service is auth-coupled (Goal.user_id FK to user table);
                 # cleanup_components removes it on the auth-off path. Note: it

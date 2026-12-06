@@ -341,3 +341,56 @@ def test_llama_unload_with_nothing_loaded_says_so(
     assert result.exit_code == 0
     assert moved == []
     assert "Nothing loaded" in result.output
+
+
+def test_splash_serves_its_model_where_the_app_reaches_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``make splash``: this process becomes Splash serving SPLASH_MODEL on
+    SPLASH_BASE_URL's port, with SPLASH_ARGS as typed, accepting the Host a
+    container asks for: Splash refuses one it was not started accepting
+    (403), and from a container the app asks for ``host.docker.internal``."""
+    import os
+
+    from app.components.inference.splash import SplashEngine
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "SPLASH_MODEL", "owner/repo:Q4")
+    monkeypatch.setattr(settings, "SPLASH_ARGS", "--idle-release 1h")
+    monkeypatch.setattr(
+        SplashEngine, "configured_url", classmethod(lambda cls: "http://localhost:8097")
+    )
+    became: list[list[str]] = []
+    monkeypatch.setattr(os, "execvp", lambda path, argv: became.append(argv))
+
+    assert invoke(["inference", "splash"]).exit_code == 0
+    assert became == [
+        [
+            "splash",
+            "serve",
+            "--model",
+            "owner/repo:Q4",
+            "--port",
+            "8097",
+            "--allowed-host",
+            "host.docker.internal",
+            "--idle-release",
+            "1h",
+        ]
+    ]
+
+
+def test_splash_not_installed_says_how_to_get_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    def missing(path: str, argv: list[str]) -> None:
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(os, "execvp", missing)
+
+    result = invoke(["inference", "splash"])
+
+    assert result.exit_code == 1
+    assert "brew install" in result.output

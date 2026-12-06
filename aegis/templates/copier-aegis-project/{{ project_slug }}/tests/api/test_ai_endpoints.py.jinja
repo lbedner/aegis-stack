@@ -429,13 +429,16 @@ class TestLLMPickerGating:
         assert response.status_code == 200
         # ONE catalog call carrying every callable vendor - the old
         # per-vendor loop opened a session per vendor (confirmed slow).
-        assert calls == [["llamacpp", "ollama", "openai", "pollinations", "public"]]
+        assert calls == [
+            ["llamacpp", "ollama", "openai", "pollinations", "public", "splash"]
+        ]
         assert [m["model_id"] for m in response.json()] == [
             "llamacpp-model",
             "ollama-model",
             "openai-model",
             "pollinations-model",
             "public-model",
+            "splash-model",
         ]
 
     def test_a_model_billed_by_time_carries_its_rate(

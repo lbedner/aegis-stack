@@ -2,7 +2,7 @@
 
 ![LLM Catalog](../../images/llm_catalog.png)
 
-The LLM Catalog is a local database of ~2000 language models synced from cloud APIs and the local inference engine (Ollama, llama.cpp). It provides model discovery, pricing, capabilities, and one-command model switching.
+The LLM Catalog is a local database of ~2000 language models synced from cloud APIs and the local inference engine (Ollama, llama.cpp, Splash). It provides model discovery, pricing, capabilities, and one-command model switching.
 
 !!! info "Requires Database Backend"
     The LLM Catalog requires a database backend (`ai[sqlite]` or `ai[postgres]`). With the in-memory backend, catalog features are not available.
@@ -40,7 +40,7 @@ my-app llm use gpt-4o
 
 ### llm sync
 
-Sync model data from cloud APIs or the local inference engine (Ollama, llama.cpp) into the local database.
+Sync model data from cloud APIs or the local inference engine (Ollama, llama.cpp, Splash) into the local database.
 
 ```bash
 # Default: sync chat models from cloud (OpenRouter + LiteLLM)

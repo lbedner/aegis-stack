@@ -177,9 +177,9 @@ MENU: dict[str, Any] = {
             "name": "inference",
             "title": "Inference",
             "group": "infra",
-            "description": "Local AI models via Ollama or llama.cpp, "
-            "speech via Kokoro, hearing via speaches, "
-            "embeddings via llama.cpp",
+            "description": "Local AI models via Ollama, llama.cpp or "
+            "Splash, speech via Kokoro, hearing via "
+            "speaches, embeddings via llama.cpp",
             "experimental": False,
             "requires": [],
             "recommends": [],
@@ -189,7 +189,7 @@ MENU: dict[str, Any] = {
                 {
                     "name": "engine",
                     "mode": "single",
-                    "choices": ["ollama", "llamacpp", "no_chat"],
+                    "choices": ["ollama", "llamacpp", "splash", "no_chat"],
                     "default": "ollama",
                 },
                 {
@@ -386,6 +386,7 @@ MENU: dict[str, Any] = {
                         "ollama",
                         "openai",
                         "public",
+                        "splash",
                     ],
                     "default": ["public"],
                 },
@@ -595,9 +596,9 @@ MENU: dict[str, Any] = {
             "kind": "refuses",
             "reads": ["ai.providers", "inference.engine"],
             "says": "An inference component named beside a local AI provider "
-            "(ollama, llamacpp) runs that provider's engine: one local "
-            "provider, not no_chat, not the other engine. Leave "
-            "inference out and the provider brings it.",
+            "(ollama, llamacpp, splash) runs that provider's engine: "
+            "one local provider, not no_chat, not the other engine. "
+            "Leave inference out and the provider brings it.",
             "example": {"components": "inference[no_chat]", "services": "ai[ollama]"},
         },
         {

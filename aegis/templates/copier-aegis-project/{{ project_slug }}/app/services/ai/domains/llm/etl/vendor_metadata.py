@@ -89,4 +89,10 @@ VENDOR_METADATA: dict[str, dict[str, str]] = {
         "api_base": "http://localhost:8080/v1",
         "auth_method": "none",
     },
+    "splash": {
+        "description": "Splash - one local model, on Apple silicon",
+        "color": "#FFFFFF",
+        "api_base": "http://localhost:8095/v1",
+        "auth_method": "none",
+    },
 }

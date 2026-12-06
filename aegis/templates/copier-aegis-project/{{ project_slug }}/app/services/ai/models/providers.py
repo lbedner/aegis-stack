@@ -20,6 +20,7 @@ class AIProvider(str, Enum):
     COHERE = "cohere"
     OLLAMA = "ollama"  # Local LLM inference via Ollama
     LLAMACPP = "llamacpp"  # Local LLM inference via llama.cpp's llama-server
+    SPLASH = "splash"  # Local LLM inference via Splash, on Apple silicon
     PUBLIC = "public"  # LLM7.io: keyless anonymous tier; key unlocks premium
     POLLINATIONS = "pollinations"  # Pollinations: keyless anonymous tier
     OPENROUTER = "openrouter"  # Aggregator; speaks the OpenAI API
@@ -126,6 +127,13 @@ PROVIDER_CAPABILITIES = {
         provider=AIProvider.LLAMACPP,
         supports_streaming=True,
         supports_function_calling=False,
+        supports_vision=False,
+        free_tier_available=True,  # Local models, no API key required
+    ),
+    AIProvider.SPLASH: ProviderCapabilities(
+        provider=AIProvider.SPLASH,
+        supports_streaming=True,
+        supports_function_calling=True,  # every model it serves calls tools
         supports_vision=False,
         free_tier_available=True,  # Local models, no API key required
     ),
@@ -257,6 +265,12 @@ PROVIDERS: dict[AIProvider, ProviderSpec] = {
     AIProvider.LLAMACPP: ProviderSpec(
         env_var="LLAMACPP_API_KEY",
         capabilities=PROVIDER_CAPABILITIES[AIProvider.LLAMACPP],
+        model=_OPENAI_CHAT,
+        builds_own_client=True,
+    ),
+    AIProvider.SPLASH: ProviderSpec(
+        env_var="SPLASH_API_KEY",
+        capabilities=PROVIDER_CAPABILITIES[AIProvider.SPLASH],
         model=_OPENAI_CHAT,
         builds_own_client=True,
     ),

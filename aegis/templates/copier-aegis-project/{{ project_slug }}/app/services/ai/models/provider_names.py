@@ -12,7 +12,7 @@ from app.services.ai.models import AIProvider
 # read it.
 # Providers served by the inference component, each by the engine of its
 # name (``app.components.inference``): free, on this machine.
-LOCAL_PROVIDERS = frozenset({AIProvider.OLLAMA, AIProvider.LLAMACPP})
+LOCAL_PROVIDERS = frozenset({AIProvider.OLLAMA, AIProvider.LLAMACPP, AIProvider.SPLASH})
 KEYLESS_PROVIDERS = (
     frozenset({AIProvider.PUBLIC, AIProvider.POLLINATIONS}) | LOCAL_PROVIDERS
 )
@@ -47,6 +47,7 @@ _PROVIDER_HOMEPAGES = {
     AIProvider.COHERE: "https://cohere.com",
     AIProvider.OLLAMA: "https://ollama.com",
     AIProvider.LLAMACPP: "https://github.com/ggml-org/llama.cpp",
+    AIProvider.SPLASH: "https://github.com/incoai/splash",
     AIProvider.PUBLIC: "https://llm7.io",
     AIProvider.POLLINATIONS: "https://pollinations.ai",
     AIProvider.OPENROUTER: "https://openrouter.ai",

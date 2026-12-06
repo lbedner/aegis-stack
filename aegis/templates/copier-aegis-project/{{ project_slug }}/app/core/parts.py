@@ -107,6 +107,7 @@ PARTS: dict[str, Part] = {
                     "ollama",
                     "openai",
                     "public",
+                    "splash",
                 ),
                 default=("public",),
                 answer="ai_providers",
@@ -306,12 +307,12 @@ PARTS: dict[str, Part] = {
         tier=2,
         page="inference",
         order=110,
-        description="Local AI models via Ollama or llama.cpp, speech via Kokoro, hearing via speaches, embeddings via llama.cpp",
+        description="Local AI models via Ollama, llama.cpp or Splash, speech via Kokoro, hearing via speaches, embeddings via llama.cpp",
         options=(
             Option(
                 name="engine",
                 mode="single",
-                choices=("ollama", "llamacpp", "no_chat"),
+                choices=("ollama", "llamacpp", "splash", "no_chat"),
                 default="ollama",
                 answer="inference_engine",
             ),

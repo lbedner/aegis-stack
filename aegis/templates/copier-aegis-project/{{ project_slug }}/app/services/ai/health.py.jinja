@@ -137,6 +137,7 @@ async def check_ai_service_health() -> ComponentStatus:
                     "provider_free_tier": current_config.provider in free_providers,
                 }
             )
+            from .models.provider_names import LOCAL_PROVIDERS
 
             # Add Ollama-specific health info when using Ollama provider
             # NOTE: Detailed model/VRAM info is reported by
@@ -144,10 +145,11 @@ async def check_ai_service_health() -> ComponentStatus:
             # lightweight availability check to avoid redundant timeout
             # costs.
             ollama_url = settings.ollama_base_url_effective
-            # llama.cpp stands in for Ollama: no Ollama to probe beside it.
-            llamacpp = current_config.provider == AIProvider.LLAMACPP
-            models = None if llamacpp else await _ollama_models(ollama_url)
-            if current_config.provider == AIProvider.OLLAMA:
+            # Another engine stands in for Ollama: no Ollama to probe beside it.
+            ollama = current_config.provider == AIProvider.OLLAMA
+            other_engine = current_config.provider in LOCAL_PROVIDERS and not ollama
+            models = None if other_engine else await _ollama_models(ollama_url)
+            if ollama:
                 metadata["ollama_available"] = models is not None
                 metadata["ollama_base_url"] = ollama_url
                 if models is None:
@@ -155,18 +157,22 @@ async def check_ai_service_health() -> ComponentStatus:
                     message = (
                         "AI service configured for Ollama but server not reachable"
                     )
-            elif llamacpp:
-                # Only valid with inference[llamacpp], so its engine is here.
+            elif other_engine:
+                # Only valid with the inference engine of its name, so it is here.
                 from app.components.inference import get_inference_engine
 
-                engine = get_inference_engine(AIProvider.LLAMACPP.value)
-                reachable = (await engine.get_server_status()).available
-                metadata["llamacpp_available"] = reachable
-                metadata["llamacpp_base_url"] = engine.base_url
+                engine = get_inference_engine(current_config.provider.value)
+                # One small read; the component's own check reads the rest.
+                reachable = (
+                    await engine.waiting_reason(current_config.model) is not None
+                )
+                metadata[f"{engine.NAME}_available"] = reachable
+                metadata[f"{engine.NAME}_base_url"] = engine.base_url
                 if not reachable:
                     status = ComponentStatusType.WARNING
                     message = (
-                        "AI service configured for llama.cpp but server not reachable"
+                        f"AI service configured for {engine.LABEL} "
+                        "but server not reachable"
                     )
             else:
                 # Auto-discovery: Ollama running even when not configured

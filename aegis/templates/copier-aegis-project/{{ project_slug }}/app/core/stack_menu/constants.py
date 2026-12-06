@@ -24,11 +24,12 @@ class AIProviders:
     COHERE = "cohere"
     OLLAMA = "ollama"
     LLAMACPP = "llamacpp"  # the inference component's llama-server
+    SPLASH = "splash"  # the inference component's Splash (Apple silicon)
 
-    # All valid providers (used for validation)
-    ALL = {PUBLIC, OPENAI, ANTHROPIC, GOOGLE, GROQ, MISTRAL, COHERE, OLLAMA, LLAMACPP}
     # Served by the inference component, each by the engine of its name.
-    LOCAL = {OLLAMA, LLAMACPP}
+    LOCAL = {OLLAMA, LLAMACPP, SPLASH}
+    # All valid providers (used for validation)
+    ALL = {PUBLIC, OPENAI, ANTHROPIC, GOOGLE, GROQ, MISTRAL, COHERE} | LOCAL
 
     # Default providers for bracket syntax (non-interactive)
     DEFAULT = [PUBLIC]
@@ -53,6 +54,7 @@ class AIProviders:
         (COHERE, "Cohere", "Enterprise focus", "Limited free", False),
         (OLLAMA, "Ollama", "Local inference", "Free (local)", False),
         (LLAMACPP, "llama.cpp", "Local inference", "Free (local)", False),
+        (SPLASH, "Splash", "Local inference (Apple silicon)", "Free (local)", False),
     ]
 
 
@@ -229,9 +231,13 @@ class InferenceEngines:
 
     OLLAMA = "ollama"
     LLAMACPP = "llamacpp"  # llama.cpp's llama-server, one model
+    # Splash, one model, on Apple silicon: on the host whatever the
+    # placement (it runs on Metal, so it has no compose service).
+    SPLASH = "splash"
     NONE = "no_chat"  # not ``none``: in the brackets that is no speech server
 
-    ALL = [OLLAMA, LLAMACPP]  # the servers
+    ALL = [OLLAMA, LLAMACPP, SPLASH]  # the servers
+    CONTAINERS = [OLLAMA, LLAMACPP]  # those with a compose service, named as they are
     CHOICES = [*ALL, NONE]
     DEFAULT = OLLAMA
 

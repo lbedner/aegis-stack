@@ -54,6 +54,10 @@ coverage.xml
 
 # Django stuff:
 *.log
+{%- if include_inference %}
+.kokoro.pid
+.splash.pid
+{%- endif %}
 local_settings.py
 db.sqlite3
 

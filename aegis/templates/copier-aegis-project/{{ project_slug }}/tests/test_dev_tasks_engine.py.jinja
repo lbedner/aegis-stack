@@ -47,6 +47,11 @@ def serve_kwargs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     # Never this machine's ~/.ssh or ssh-agent, unless a test asks for them.
     monkeypatch.setattr(dev_tasks, "_deploy_agent_ready", lambda env: None)
 {%- endif %}
+{%- if include_inference %}
+    # Nor its Kokoro-FastAPI or Splash: serve starts them, and stops the
+    # ones a running stack's pid files name (``test_dev_tasks_host_servers``).
+    monkeypatch.setattr(dev_tasks, "_HOST_SERVERS", ())
+{%- endif %}
     return captured
 
 

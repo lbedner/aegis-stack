@@ -50,7 +50,7 @@ COMPONENTS: dict[str, Spec] = {
             OptionSpec(
                 name="engine",
                 mode=OptionMode.SINGLE,
-                choices=["ollama", "llamacpp", "no_chat"],
+                choices=["ollama", "llamacpp", "splash", "no_chat"],
                 default="ollama",
                 answer_key="inference_engine",
                 switchable=True,
@@ -183,6 +183,7 @@ SERVICES: dict[str, Spec] = {
                     "ollama",
                     "openai",
                     "public",
+                    "splash",
                 ],
                 default=["public"],
                 answer_key="ai_providers",

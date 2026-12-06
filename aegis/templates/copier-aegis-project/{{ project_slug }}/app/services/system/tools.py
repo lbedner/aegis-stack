@@ -15,10 +15,11 @@ from starlette.datastructures import QueryParams
 from app.core import replays, runtime
 from app.core import storage as storage_seam
 from app.core.audit import audit_emitter
-from app.core.ontology import Kind, PartNode, graph
-from app.core.ontology.model import STRUCTURE_KINDS, Node, SystemModel
+from app.core.ontology import PartNode, graph
+from app.core.ontology.model import STRUCTURE_KINDS, Node, SystemModel, kind_named
 from app.core.ontology.observed import running
 from app.core.ontology.summary import summary
+from app.core.parts import Category
 from app.core.tools import current_agent_slug, register_tool
 from app.services.shared.deps import caller_is_admin
 from app.services.system import (
@@ -337,8 +338,13 @@ async def ontology(
         return Paths(paths=graph.paths(model, node, to), note=note)
     if node:
         return await _node(model, node, depth, note, live)
-    if kind is not None and kind not in set(Kind):
-        raise ValueError(f"No kind {kind!r}; known: {', '.join(Kind)}")
+    if kind is not None:
+        kind = kind_named(kind)
+    if category is not None and category not in set(Category):
+        known = ", ".join(Category)
+        raise ValueError(
+            f"No category {category!r}; known: {known} (a kind goes in `kind`)"
+        )
     if kind or category or text:
         matches = [
             n

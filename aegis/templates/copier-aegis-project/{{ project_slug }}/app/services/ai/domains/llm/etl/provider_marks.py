@@ -6,8 +6,8 @@ providers never get one there. At sync time each provider org without a
 mark gets its brand's logo from the provider's homepage, by the shared
 fetcher (``app.core.brand_icons``). An org that has a mark keeps it, and a
 miss leaves the initial the page already falls back to. A brand whose
-homepage wears someone else's mark (llama.cpp's is a GitHub repo) ships its
-own instead (``SHIPPED``).
+homepage wears someone else's mark (llama.cpp's and Splash's are GitHub
+repos) ships its own instead (``SHIPPED``).
 """
 
 import base64
@@ -22,8 +22,12 @@ from app.services.ai.domains.llm.etl import queries
 from app.services.ai.models import PROVIDERS, AIProvider
 from app.services.ai.models.provider_names import provider_homepage, provider_label
 
-# The mark llama.cpp's own web UI wears (its favicon.svg, as a PNG).
-SHIPPED = {AIProvider.LLAMACPP: Path(__file__).parent / "marks" / "llamacpp.png"}
+# The mark each one's own web UI wears (its favicon.svg, as a PNG).
+_MARKS = Path(__file__).parent / "marks"
+SHIPPED = {
+    AIProvider.LLAMACPP: _MARKS / "llamacpp.png",
+    AIProvider.SPLASH: _MARKS / "splash.png",
+}
 
 
 @functools.cache

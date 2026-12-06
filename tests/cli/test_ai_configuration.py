@@ -64,6 +64,7 @@ class TestAIProviderSelection:
             False,  # cohere
             False,  # ollama
             False,  # llamacpp
+            False,  # splash
             True,  # Enable RAG? Yes (default)
             True,  # Enable voice?
             True,  # Where RAG embeds: the default
@@ -112,6 +113,7 @@ class TestAIProviderSelection:
             False,  # cohere
             False,  # ollama
             False,  # llamacpp
+            False,  # splash
             True,  # Enable RAG? Yes (default)
             True,  # Enable voice?
             True,  # Where RAG embeds: the default
@@ -161,6 +163,7 @@ class TestAIProviderSelection:
             False,  # cohere
             False,  # ollama
             False,  # llamacpp
+            False,  # splash
             True,  # Enable RAG? Yes (default)
             True,  # Enable voice?
             True,  # Where RAG embeds: the default
@@ -261,6 +264,7 @@ class TestAIBackendSelection:
                 False,  # cohere
                 False,  # ollama
                 False,  # llamacpp
+                False,  # splash
                 True,  # Enable RAG? Yes (default)
                 True,  # Enable voice?
                 True,  # Where RAG embeds: the default
@@ -324,6 +328,7 @@ class TestAIBackendSelection:
                 False,  # cohere
                 False,  # ollama
                 False,  # llamacpp
+                False,  # splash
                 True,  # Enable RAG? Yes (default)
                 True,  # Enable voice?
                 True,  # Where RAG embeds: the default
@@ -377,6 +382,7 @@ class TestAIBackendSelection:
             False,  # cohere
             False,  # ollama
             False,  # llamacpp
+            False,  # splash
             True,  # Enable RAG? Yes (default)
             True,  # Enable voice?
             True,  # Where RAG embeds: the default
@@ -549,6 +555,7 @@ class TestAIConfigurationEndToEnd:
             False,
             False,  # Provider selection (openai yes, anthropic no, google yes, groq yes, mistral no, cohere no, ollama no)
             False,  # llamacpp no
+            False,  # splash no
             True,  # Enable RAG? Yes (default)
             True,  # Enable voice?
             True,  # Where RAG embeds: the default
@@ -660,6 +667,7 @@ class TestOllamaModeSelection:
             False,  # cohere
             True,  # SELECT Ollama
             False,  # llamacpp
+            False,  # splash
             True,  # Ollama mode: connect to host (True = HOST)
             True,  # Enable RAG
             True,  # Enable voice?

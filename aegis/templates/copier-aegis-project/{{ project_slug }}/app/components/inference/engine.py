@@ -8,7 +8,8 @@ pages leave it out.
 
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, computed_field, field_validator
@@ -89,6 +90,19 @@ class RunningModel(BaseModel):
     details: ModelDetails = ModelDetails()
     expires_at: datetime | None = None  # when it unloads if idle
     context_length: int = 0  # the context it serves
+
+    @classmethod
+    def of(cls, model: InferenceModel, context_length: int, size_vram: int = 0) -> Self:
+        """``model``, in memory: at the context it is served at, holding
+        ``size_vram`` where the engine says."""
+        return cls(
+            name=model.name,
+            model=model.model,
+            size=model.size,
+            size_vram=size_vram,
+            details=model.details,
+            context_length=context_length,
+        )
 
     @computed_field
     @property
@@ -175,6 +189,13 @@ class BaseInferenceEngine(ABC):
         from app.core.config import settings
 
         return getattr(settings, f"{cls.NAME}_base_url_effective", cls.DEFAULT_URL)
+
+    @classmethod
+    def port(cls) -> int:
+        """The port it is served on here: the configured URL's, else its
+        default's (a command that starts it listens there)."""
+        configured = urlsplit(cls.configured_url()).port
+        return configured or urlsplit(cls.DEFAULT_URL).port or 0
 
     def _client(self, timeout: float = TIMEOUT) -> httpx.AsyncClient:
         """A client for one call or one status read (shared by its reads)."""

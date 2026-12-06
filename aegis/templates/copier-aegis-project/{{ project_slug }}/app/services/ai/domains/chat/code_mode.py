@@ -77,7 +77,8 @@ an earlier one fetched: its variables are still set.
 Never recompute it or adjust it in another run with a figure from memory \
 or the conversation; say that figure beside it instead.
 - If `draw_card` is among your functions, end that same script with it \
-(its description shows how): never skip it, never draw in a later run."""
+(its description shows how), from the figures that script fetched: \
+decide the card before you run, never skip it, never draw in a later run."""
 
 
 def with_sandbox_rules(prompt: str, *, code_mode: bool) -> str:

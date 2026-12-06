@@ -210,7 +210,10 @@
 - **A model reads a map of cents in dollars.** `with_dollars` joins a
   `*_cents` map of whole numbers (spending by month) with the same map
   in dollars as `*_usd`; left to convert, a model read 150811 cents as
-  "about $151".
+  "about $151". The output schema an MCP client reads names that map.
+- **A card is drawn by the script that fetched its figures.** The
+  sandbox rule says to decide the card before the script runs; a model
+  read the figures, then drew in a second run.
 - **A reply's tokens per second is the model's speed, and its footer says
   how long the turn took.** The figure divided a reply's tokens by the whole
   turn, so reading a long prompt or running tools halved it: a local model

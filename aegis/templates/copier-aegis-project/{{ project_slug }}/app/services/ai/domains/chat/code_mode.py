@@ -76,9 +76,12 @@ an earlier one fetched: its variables are still set.
 - A total a tool returns (net worth, a month's spending) is the answer. \
 Never recompute it or adjust it in another run with a figure from memory \
 or the conversation; say that figure beside it instead.
-- If `draw_card` is among your functions, end that same script with it \
-(its description shows how), from the figures that script fetched: \
-decide the card before you run, never skip it, never draw in a later run."""
+- If `draw_card` is among your functions, the card is the LAST line of \
+the script that fetches its figures, built from that script's variables \
+- the example above would end `await draw_card(kind="bar", payload=\
+{{"title": "Errors by page", "rows": [{{"label": p, "value": n}} for p, n \
+in by_page.items()]}})`. Decide the card before you run: never skip it, \
+never draw in a later run, never type in numbers an earlier run printed."""
 
 
 def with_sandbox_rules(prompt: str, *, code_mode: bool) -> str:

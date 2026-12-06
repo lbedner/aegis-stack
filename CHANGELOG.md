@@ -207,6 +207,10 @@
 
 ### Fixed
 
+- **A card is the last line of the script that fetches its figures.**
+  The sandbox's card rule shows it ending the example script, built from
+  its variables, and forbids typing in numbers an earlier run printed: a
+  model printed counts, then drew them by hand in a later run.
 - **A model reads a map of cents in dollars.** `with_dollars` joins a
   `*_cents` map of whole numbers (spending by month) with the same map
   in dollars as `*_usd`; left to convert, a model read 150811 cents as

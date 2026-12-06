@@ -7,6 +7,7 @@ import typer
 from app.cli import theme
 from app.cli.ai.shared import (
     app,
+    cli_ai_service,
     console,
 )
 from app.i18n import lazy_t, t
@@ -40,7 +41,7 @@ async def transcribe(
     import json
     from pathlib import Path
 
-    from app.services.ai.service import AIService, AudioFormat, AudioInput
+    from app.services.ai.service import AudioFormat, AudioInput
 
     async def run_transcribe() -> None:
         try:
@@ -77,7 +78,7 @@ async def transcribe(
             )
 
             with suppress_logs():
-                ai_service = AIService(await speaking_settings())
+                ai_service = await cli_ai_service(await speaking_settings())
 
             # Show transcription progress
             from rich.progress import Progress, SpinnerColumn, TextColumn
@@ -146,10 +147,8 @@ async def transcribe(
 
 @app.command("stt-status", help=lazy_t("ai.help_stt_status"))
 async def stt_status() -> None:
-    from app.services.ai.service import AIService
-
     with suppress_logs():
-        ai_service = AIService(await speaking_settings())
+        ai_service = await cli_ai_service(await speaking_settings())
 
     status = await ai_service.stt.get_status()
 
@@ -191,12 +190,12 @@ async def speak(
 ) -> None:
     from pathlib import Path
 
-    from app.services.ai.service import AIService, SpeechRequest
+    from app.services.ai.service import SpeechRequest
 
     async def run_speak() -> None:
         try:
             with suppress_logs():
-                ai_service = AIService(await speaking_settings())
+                ai_service = await cli_ai_service(await speaking_settings())
 
             # Show synthesis progress
             from rich.progress import Progress, SpinnerColumn, TextColumn
@@ -245,10 +244,10 @@ async def speak(
 
 @app.command("tts-status", help=lazy_t("ai.help_tts_status"))
 async def tts_status() -> None:
-    from app.services.ai.service import AIService, get_tts_voices
+    from app.services.ai.service import get_tts_voices
 
     with suppress_logs():
-        ai_service = AIService(await speaking_settings())
+        ai_service = await cli_ai_service(await speaking_settings())
 
     status = await ai_service.tts.get_status()
 

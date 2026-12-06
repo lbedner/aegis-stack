@@ -207,6 +207,13 @@
 
 ### Fixed
 
+- **CLI AI commands run on the model in force, and `ai chat --no-stream`
+  stops streaming.** Every `ai` command (including `ai record` and the
+  speech commands, over the active voice profile's settings) now builds
+  its service through `cli_ai_service()` so the stored database model
+  selection overrides `.env`'s `AI_MODEL` (#2273, #2281, #2284).
+  `ai chat --no-stream` in interactive mode now forwards `stream=False`
+  into the chat session instead of streaming every turn (#2284).
 - **A model reads a map of cents in dollars.** `with_dollars` joins a
   `*_cents` map of whole numbers (spending by month) with the same map
   in dollars as `*_usd`; left to convert, a model read 150811 cents as

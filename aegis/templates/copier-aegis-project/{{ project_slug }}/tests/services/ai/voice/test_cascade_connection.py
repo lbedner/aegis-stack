@@ -31,7 +31,7 @@ from pydantic_ai.models.function import (
 import pytest
 
 from app.core import steps
-from app.services.ai.domains.voice.cascade import call, connection, words
+from app.services.ai.domains.voice.cascade import call, connection
 from app.services.ai.domains.voice.cascade.call import CascadeRealtimeModel
 from app.services.ai.domains.voice.models import AudioFormat
 from app.services.ai.domains.voice.tts import realtime
@@ -52,11 +52,6 @@ def _model(brain: Any, say: Any = _say, hear: Any = _hear) -> CascadeRealtimeMod
     return CascadeRealtimeModel(
         FunctionModel(stream_function=brain), hear=hear, say=say, ear=ear
     )
-
-
-def _warming(info: AgentInfo) -> bool:
-    """The call's warm-up request: one token, its answer thrown away."""
-    return (info.model_settings or {}).get("max_tokens") == 1
 
 
 async def _ask(session: Any) -> None:
@@ -224,22 +219,15 @@ async def test_a_failed_answer_ends_the_call_with_its_error() -> None:
                     pass
 
 
-async def test_the_opening_is_said_at_once_while_the_model_warms_up() -> None:
-    """A local model took minutes to read her prompt before its greeting
-    (2026-11-21): the call opens on a fixed line, and the model reads the
-    call's context behind it, one token long, so its cache is warm by the
-    first question."""
-    asked: list[Any] = []
-
-    async def warming(
-        messages: list[ModelMessage], info: AgentInfo
-    ) -> AsyncIterator[str]:
-        asked.append(info.model_settings)
-        yield "Hello there, I am the model."
-
+async def test_the_model_says_the_opening_its_cue_asks_for() -> None:
+    """The call opens on the model's answer to its cue (``chat_live_lines``:
+    a greeting, or picking up where the conversation was), as a realtime
+    engine's does; that read of her prompt is what warms the cache."""
+    asked: list[list[str]] = []
     said: list[str] = []
-    async with Agent().realtime(_model(warming)).session() as session:
-        await session.send("Greet them.")
+    model = _model(_asking(asked, answer="Welcome back. Still on the budget?"))
+    async with Agent().realtime(model).session() as session:
+        await session.send("Pick up where you were.")
         async for event in session:
             if (
                 isinstance(event, PartDeltaEvent)
@@ -249,12 +237,9 @@ async def test_the_opening_is_said_at_once_while_the_model_warms_up() -> None:
                 said.append(event.delta.audio_chunk.decode())
             if isinstance(event, RealtimeTurnCompleteEvent):
                 break
-        async with asyncio.timeout(5):
-            while not asked:
-                await asyncio.sleep(0.01)
 
-    assert said == [words.OPENING]
-    assert asked == [{"max_tokens": 1}]
+    assert asked == [["Pick up where you were."]]
+    assert said == ["Welcome back.", "Still on the budget?"]
 
 
 async def _staged(model: CascadeRealtimeModel) -> list[Any]:
@@ -295,8 +280,7 @@ async def test_the_model_thinking_is_a_stage_of_its_own() -> None:
     async def thinking(
         messages: list[ModelMessage], info: AgentInfo
     ) -> AsyncIterator[Any]:
-        if not _warming(info):
-            yield {0: DeltaThinkingPart(content="They want the balance.")}
+        yield {0: DeltaThinkingPart(content="They want the balance.")}
         yield "You have 42 dollars."
 
     told = await _staged(_model(thinking))
@@ -322,29 +306,23 @@ async def test_a_turn_with_no_words_ends_its_steps() -> None:
     assert told == [connection.HEARING, None]
 
 
-async def test_a_question_asked_while_the_model_warms_up_says_it_waits() -> None:
-    """The question waits behind the warm-up's read of the prompt (Ollama
+async def test_a_question_asked_during_the_openings_read_says_it_waits() -> None:
+    """The question waits behind the opening's read of the prompt (Ollama
     runs one request at a time)."""
     gate = asyncio.Event()
-
-    async def slow(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        if _warming(info):
-            await gate.wait()
-        yield "Fine."
-
     told: list[Any] = []
     with connection.stages.watching(told.append):
-        async with Agent().realtime(_model(slow)).session() as session:
+        async with Agent().realtime(_model(_asking([], gate))).session() as session:
             await session.send("Greet them.")
             await _ask(session)
             async with asyncio.timeout(5):
                 while connection.WARMING not in told:
                     await asyncio.sleep(0.01)
                 gate.set()
-                while connection.READING not in told:
+                while told.count(connection.READING) < 2:
                     await asyncio.sleep(0.01)
 
-    assert told[:3] == [connection.HEARING, connection.WARMING, connection.READING]
+    assert told[:3] == [connection.READING, connection.HEARING, connection.WARMING]
 
 
 def _hearing(*heard: str) -> Any:
@@ -357,41 +335,34 @@ def _hearing(*heard: str) -> Any:
     return hear
 
 
-async def test_a_question_waits_for_the_warm_up_so_it_reads_from_its_cache() -> None:
-    """Sent beside the warm-up, the question read the whole prompt again
-    as it ran, and both crawled (2026-11-21): the cache is kept only once
-    a request ends."""
+async def test_a_question_waits_for_the_opening_so_it_reads_from_its_cache() -> None:
+    """Sent beside the opening's read, the question read the whole prompt
+    again as it ran, and both crawled (2026-11-21): the cache is kept only
+    once a request ends. Spoken over before its first word, the opening
+    carries on."""
     gate = asyncio.Event()
-    order: list[str] = []
-
-    async def brain(
-        messages: list[ModelMessage], info: AgentInfo
-    ) -> AsyncIterator[str]:
-        warm = _warming(info)
-        order.append("warm" if warm else "question")
-        if warm:
-            await gate.wait()
-            order.append("warmed")
-        yield "Fine."
-
-    async with Agent().realtime(_model(brain)).session() as session:
+    asked: list[list[str]] = []
+    async with Agent().realtime(_model(_asking(asked, gate))).session() as session:
         await session.send("Greet them.")
         async with asyncio.timeout(5):
-            while not order:
+            while not asked:
                 await asyncio.sleep(0.01)
             await _ask(session)
             await asyncio.sleep(0.1)
-            assert order == ["warm"]
+            assert len(asked) == 1
             gate.set()
-            while "question" not in order:
+            while len(asked) < 2:
                 await asyncio.sleep(0.01)
 
-    assert order == ["warm", "warmed", "question"]
+    assert asked[1][-1] == "What is in checking?"
+    assert "Greet them." in asked[1]
 
 
-def _asking(asked: list[list[str]], gate: asyncio.Event | None = None) -> Any:
+def _asking(
+    asked: list[list[str]], gate: asyncio.Event | None = None, answer: str = "Fine."
+) -> Any:
     """A brain that notes the words of each request (a user-prompt part
-    each), then answers; the first waits on ``gate`` when one is given."""
+    each), then says ``answer``; the first waits on ``gate`` when given."""
 
     async def brain(
         messages: list[ModelMessage], info: AgentInfo
@@ -407,7 +378,7 @@ def _asking(asked: list[list[str]], gate: asyncio.Event | None = None) -> Any:
         )
         if gate is not None and len(asked) == 1:
             await gate.wait()
-        yield "Fine."
+        yield answer
 
     return brain
 
@@ -458,3 +429,51 @@ async def test_a_turn_of_only_um_waits_for_the_words_after_it() -> None:
                     break
 
     assert asked == [["Um. Hm, show me checking."]]
+
+
+async def test_a_script_function_called_as_a_tool_runs_in_a_script() -> None:
+    """On a call she sent ``web_search`` as a tool of its own and told the
+    caller she could not reach the web; a call runs no model-request
+    hooks, so the cascade sends it as the script it meant, as typed."""
+    from app.services.ai.domains.chat.agent_loader import agent_capabilities
+    from app.services.ai.domains.chat.tools import resolve_tools
+    from tests.services.ai.test_agent_loader import a_script_function
+
+    async def brain(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[Any]:
+        returned = [
+            str(part.content)
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        ]
+        if not returned:
+            yield {
+                0: DeltaToolCall(
+                    "find_page", '{"query": "hard cider"}', tool_call_id="c1"
+                )
+            }
+            return
+        yield returned[-1] if returned else "ok"
+
+    with a_script_function() as config:
+        agent = Agent(
+            tools=resolve_tools(config.tool_names),
+            capabilities=agent_capabilities(config),
+        )
+        async with agent.realtime(_model(brain)).session() as session:
+            await _ask(session)
+            async for event in session:
+                if isinstance(event, RealtimeTurnCompleteEvent):
+                    break
+            history = session.all_messages()
+
+    returns = [
+        str(part.content)
+        for message in history
+        for part in message.parts
+        if isinstance(part, ToolReturnPart)
+    ]
+    assert any("page about hard cider" in r for r in returns), returns

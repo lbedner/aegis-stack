@@ -30,6 +30,7 @@ from app.core.tools import (
     result_text,
     unregister_tool,
     with_dollars,
+    with_dollars_schema,
 )
 
 
@@ -345,6 +346,19 @@ class TestWithDollars:
         result = with_dollars({"by_month_cents": {"2026-06": 150_811}})
         assert result["by_month_cents"] == {"2026-06": 150_811}
         assert result["by_month_usd"] == {"2026-06": "$1,508.11"}
+
+    def test_the_schema_names_a_map_of_dollars_beside_a_map_of_cents(
+        self,
+    ) -> None:
+        schema = with_dollars_schema(
+            {"properties": {"by_month_cents": {"type": "object"}, "n_cents": {}}}
+        )
+        assert schema is not None
+        assert schema["properties"]["by_month_usd"] == {
+            "type": "object",
+            "additionalProperties": {"type": "string"},
+        }
+        assert schema["properties"]["n_usd"] == {"type": "string"}
 
     def test_only_whole_numbers_of_cents_are_money(self) -> None:
         assert with_dollars({"flag_cents": True, "odd_cents": "12"}) == {

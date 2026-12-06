@@ -58,6 +58,7 @@ async def _interactive_chat_session(
     ai_service,
     conversation_id: str | None = None,
     user_id: str = "cli-user",
+    stream: bool = True,
 ) -> None:
     """Start an interactive chat session with continuous conversation."""
 
@@ -231,7 +232,9 @@ async def _interactive_chat_session(
 
             console.print()  # Blank line between You: and Illiana:
 
-            use_streaming = _use_streaming(ai_service.config.provider)
+            use_streaming = _use_streaming(
+                ai_service.config.provider, requested=stream
+            )
 
             try:
                 if use_streaming:

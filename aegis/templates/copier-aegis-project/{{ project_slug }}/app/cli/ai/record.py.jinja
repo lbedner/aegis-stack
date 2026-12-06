@@ -9,6 +9,7 @@ import typer
 from app.cli import theme
 from app.cli.ai.shared import (
     app,
+    cli_ai_service,
     console,
 )
 from app.cli.ai.speech import speaking_settings
@@ -65,7 +66,6 @@ async def record(
         raise typer.Exit(1)
 
     from app.services.ai.service import (
-        AIService,
         AudioFormat,
         AudioInput,
         SpeechRequest,
@@ -202,7 +202,7 @@ async def record(
             )
 
             with suppress_logs():
-                ai_service = AIService(await speaking_settings())
+                ai_service = await cli_ai_service(await speaking_settings())
 
             # Transcribe
             from rich.progress import Progress, SpinnerColumn, TextColumn

@@ -55,7 +55,9 @@ def test_an_interactive_chat_is_the_named_users(
 
     seen: list[tuple[str | None, str]] = []
 
-    async def session(_: Any, conversation_id: str | None, user_id: str) -> None:
+    async def session(
+        _: Any, conversation_id: str | None, user_id: str, *, stream: bool = True
+    ) -> None:
         seen.append((conversation_id, user_id))
 
     monkeypatch.setattr(AIService, "list_conversations", listed)
@@ -101,3 +103,60 @@ def test_chat_uses_the_saved_model(
 
     assert result.exit_code == 0, result.output
     assert seen == [expected_model]
+
+
+def test_interactive_chat_forwards_no_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``ai chat --no-stream`` reaches the interactive session with streaming off."""
+    from app.cli.ai import chat
+    from app.services.ai.service import AIService
+
+    async def listed(self: Any, user_id: str) -> list[SimpleNamespace]:
+        return []
+
+    seen: list[bool] = []
+
+    async def session(
+        _: Any, conversation_id: str | None, user_id: str, *, stream: bool = True
+    ) -> None:
+        seen.append(stream)
+
+    monkeypatch.setattr(AIService, "list_conversations", listed)
+    monkeypatch.setattr(chat, "_interactive_chat_session", session)
+
+    result = invoke(["ai", "chat", "--new", "--no-stream"])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [False]
+
+
+@pytest.mark.asyncio
+async def test_cli_ai_service_syncs_model_onto_speaking_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``cli_ai_service(speaking_settings)`` applies the stored chat model without
+    dropping the active voice profile's settings."""
+    from app.cli.ai.shared import cli_ai_service
+    from app.core.config import settings
+    from app.services.ai import service
+
+    active_model = pytest.importorskip("app.services.ai.domains.llm.active_model")
+    selection = SimpleNamespace(model_id="selected-model", provider=None)
+    resolved = AsyncMock(return_value=selection)
+    seen: list[tuple[str, str]] = []
+
+    def create_service(config: Any) -> SimpleNamespace:
+        seen.append((config.AI_MODEL, config.TTS_PROVIDER))
+        return SimpleNamespace()
+
+    voice_settings = settings.model_copy(
+        update={"AI_MODEL": "dotenv-model", "TTS_PROVIDER": "local_server"}
+    )
+    monkeypatch.setattr(active_model, "_env_defaults", None)
+    monkeypatch.setattr(active_model, "resolve_override", resolved)
+    monkeypatch.setattr(service, "AIService", create_service)
+
+    await cli_ai_service(voice_settings)
+
+    assert seen == [("selected-model", "local_server")]

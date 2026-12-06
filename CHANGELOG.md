@@ -207,6 +207,13 @@
 
 ### Fixed
 
+- **`make footprint` measures the webserver app and reports import delta.**
+  The default webserver target now points at `app.integrations.main` (the
+  module of `APP_TARGET`) instead of the thin `app.entrypoints.webserver`
+  supervisor, and the probe subtracts baseline interpreter + `psutil`
+  memory and modules so each row reflects what importing the target
+  actually added (#1205, #2282, #2283). Documented `make footprint` in the
+  generated project's development guide.
 - **CLI AI commands run on the model in force, and `ai chat --no-stream`
   stops streaming.** Every `ai` command (including `ai record` and the
   speech commands, over the active voice profile's settings) now builds

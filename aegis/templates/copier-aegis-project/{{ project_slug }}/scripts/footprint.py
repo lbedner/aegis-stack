@@ -31,8 +31,11 @@ from typing import Any
 
 # The entrypoints the stack actually ships, in process order. Existence is
 # checked on disk, so a base stack (no scheduler) skips its rows quietly.
+# The webserver row points at APP_TARGET's module rather than
+# app.entrypoints.webserver: the entrypoint only supervises uvicorn/granian
+# and loads the app lazily inside it (#2283).
 DEFAULT_TARGETS = (
-    "app.entrypoints.webserver",
+    "app.integrations.main",
     "app.entrypoints.scheduler",
     "app.components.worker.queues.system",
 )
@@ -40,9 +43,10 @@ DEFAULT_TARGETS = (
 TOP_TENANTS = 5  # heaviest top-level packages shown per target
 _MB = 1024 * 1024
 
-# The child: a fresh interpreter, import the target, report its RSS. The
-# result goes to a file, not stdout: an entrypoint may log to stdout on
-# import (the scheduler does), and stdout is not a clean channel.
+# The child: a fresh interpreter, snapshot baseline RSS and loaded modules,
+# import the target, and report the delta the import added. The result goes
+# to a file, not stdout: an entrypoint may log to stdout on import (the
+# scheduler does), and stdout is not a clean channel.
 _PROBE = """
 import importlib
 import json
@@ -51,12 +55,18 @@ from collections import Counter
 
 import psutil
 
+process = psutil.Process()
+before_rss = process.memory_info().rss
+before_modules = set(sys.modules)
+
 importlib.import_module(sys.argv[1])
-tenants = Counter(name.split(".")[0] for name in sys.modules)
+
+added_modules = [name for name in sys.modules if name not in before_modules]
+tenants = Counter(name.split(".")[0] for name in added_modules)
 with open(sys.argv[2], "w") as result:
     json.dump({
-        "rss": psutil.Process().memory_info().rss,
-        "modules": len(sys.modules),
+        "rss": max(0, process.memory_info().rss - before_rss),
+        "modules": len(added_modules),
         "tenants": tenants.most_common(5),
     }, result)
 """

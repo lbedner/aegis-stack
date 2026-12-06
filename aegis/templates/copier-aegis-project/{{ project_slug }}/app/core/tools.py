@@ -183,7 +183,8 @@ def result_json(result: Any) -> str:
 
 def with_dollars(result: Any) -> Any:
     """``result`` with every ``*_cents`` whole number joined by its dollars
-    as ``*_usd`` (``-149203`` -> ``"-$1,492.03"``), all the way down: what a
+    as ``*_usd`` (``-149203`` -> ``"-$1,492.03"``), and every ``*_cents``
+    map of them by the same map in dollars, all the way down: what a
     model reads of a tool. Tools keep cents (scripts and cards compute with
     them, and a later script reuses the exact figure); a model left to
     convert read an unlabelled 297614 as dollars. A model is read as its
@@ -218,8 +219,14 @@ def _joined(data: Any) -> tuple[Any, bool]:
         changed = changed or inner
         usd = _usd_key(key)
         # ``type is int``: a bool is an int, and never money.
-        if usd is not None and type(item) is int and usd not in data:
+        if usd is None or usd in data:
+            continue
+        if type(item) is int:
             out[usd] = format_value(item / 100, "money")
+            changed = True
+        # A map of cents (spending by month): its dollars, the same map.
+        elif isinstance(item, dict) and all(type(v) is int for v in item.values()):
+            out[usd] = {k: format_value(v / 100, "money") for k, v in item.items()}
             changed = True
     return (out, True) if changed else (data, False)
 

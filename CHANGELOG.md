@@ -207,6 +207,10 @@
 
 ### Fixed
 
+- **A model reads a map of cents in dollars.** `with_dollars` joins a
+  `*_cents` map of whole numbers (spending by month) with the same map
+  in dollars as `*_usd`; left to convert, a model read 150811 cents as
+  "about $151".
 - **A reply's tokens per second is the model's speed, and its footer says
   how long the turn took.** The figure divided a reply's tokens by the whole
   turn, so reading a long prompt or running tools halved it: a local model

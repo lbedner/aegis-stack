@@ -207,6 +207,21 @@
 
 ### Fixed
 
+- **A script function sent as a tool runs in a script.** In code mode a
+  call to a name the request does not declare (`web_search`, kept inside
+  run_code) is sent as the `run_code` it meant (`in_scripts`): typed turns
+  in the run_code guard, calls in the voice cascade, since realtime runs
+  no model-request hooks. The generic "Unknown tool name" listed only
+  run_code, and a model told the caller it could not reach the web.
+- **A cascade call opens on the model's own words.** It answers its cue
+  (a greeting, or picking up the conversation), as a realtime engine's
+  does, instead of the fixed "Hi, I'm here. Go ahead."; that read of the
+  prompt is the cache's warm-up, so the opening is not cut off before its
+  first word and a question asked during it waits behind it.
+- **A call rings until the assistant picks up.** The call bar says
+  "Calling..." with a ringback tone until its first word, then Live with
+  the clock from there; the quiet is not counted before it answers, and
+  the tone stops when the server starts hearing you (`deaf_for`).
 - **A model reads a map of cents in dollars.** `with_dollars` joins a
   `*_cents` map of whole numbers (spending by month) with the same map
   in dollars as `*_usd`; left to convert, a model read 150811 cents as

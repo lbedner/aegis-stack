@@ -1,7 +1,8 @@
 """Tests for the agent config loader (DB source, fallback, cache)."""
 {% if ai_backend != "memory" %}
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 {%- if ai_framework == "pydantic-ai" %}
 from typing import Any
 {%- endif %}
@@ -415,6 +416,12 @@ def _code_mode(*tool_names: str) -> AgentConfig:
 def _run_code_once(code: str) -> Any:
     """A model that sends one ``run_code`` and then answers, keeping what
     the sandbox told it."""
+    return _call_once("run_code", {"code": code})
+
+
+def _call_once(tool_name: str, args: dict[str, Any]) -> Any:
+    """A model that calls ``tool_name`` once and then answers with what
+    the call told it."""
     from pydantic_ai.messages import (
         ModelMessage,
         ModelResponse,
@@ -433,7 +440,7 @@ def _run_code_once(code: str) -> Any:
             if isinstance(part, ToolReturnPart | RetryPromptPart)
         ]
         if not answered:
-            return ModelResponse(parts=[ToolCallPart("run_code", {"code": code})])
+            return ModelResponse(parts=[ToolCallPart(tool_name, args)])
         return ModelResponse(parts=[TextPart(str(answered[-1].content))])
 
     return FunctionModel(model)
@@ -491,6 +498,43 @@ class TestAWriteCalledFromAScript:
 
         assert "save_memory" in told  # the sandbox's own error
         assert ("`save_memory` is its own tool" in told) is hinted
+
+
+@contextmanager
+def a_script_function() -> Iterator[AgentConfig]:
+    """A code-mode agent holding one read, ``find_page``, that answers
+    "page about <query>"; registered while the block runs."""
+    from app.core.tools import register_tool, unregister_tool
+
+    async def find_page(query: str) -> dict[str, str]:
+        """Find a page."""
+        return {"found": f"page about {query}"}
+
+    register_tool("find_page", find_page, effect="read", replace=True)
+    try:
+        yield _code_mode("find_page")
+    finally:
+        unregister_tool("find_page")
+
+
+async def test_a_script_function_called_as_a_tool_runs_in_a_script() -> None:
+    """She sent ``web_search`` as a tool of its own, heard "Unknown tool
+    name", and told the caller she could not reach the web. A function
+    that lives in the sandbox, called directly, runs there."""
+    from pydantic_ai import Agent as PydanticAgent
+
+    from app.services.ai.domains.chat.tools import resolve_tools
+
+    with a_script_function() as config:
+        agent = PydanticAgent(
+            _call_once("find_page", {"query": "hard cider"}),
+            tools=resolve_tools(config.tool_names),
+            capabilities=agent_capabilities(config),
+        )
+        told = (await agent.run("look it up")).output
+
+    assert "page about hard cider" in told
+    assert "Unknown tool" not in told
 
 
 async def test_run_code_asks_for_one_script_not_a_repl() -> None:

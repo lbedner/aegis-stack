@@ -60,10 +60,11 @@ except ImportError:  # before: it yields its codec events alone
 from app.core.hooks import Hook
 from app.core.log import logger
 from app.core.steps import THINKING
+from app.services.ai.domains.chat.chat_kit.run_code_guard import in_scripts
 
 from ..tts import realtime
 from . import turns
-from .words import ENDS, OPENING, filler, text_of
+from .words import ENDS, filler, text_of
 
 if TYPE_CHECKING:
     from .call import CascadeRealtimeModel
@@ -120,7 +121,7 @@ class CascadeConnection(RealtimeConnection):
         self._waiting: dict[str, str] = {}  # tool call id -> tool name
         self._returned: list[ToolReturnPart] = []
         self._opened = False  # the first words sent are the opening cue
-        self._warming: asyncio.Task[None] | None = None
+        self._opening: asyncio.Task[None] | None = None  # its answer
         # Words heard and not yet sent to the model (``_replied``).
         self._unasked: list[str] = []
         self._spoke = False  # the answer in flight has said something
@@ -153,10 +154,10 @@ class CascadeConnection(RealtimeConnection):
                 self._unasked.append(content)
                 self._owed = True
                 self._answer()
-            else:  # the opening's cue: read by the warm-up, not answered
+            else:  # the opening's cue: answered, its read warming the cache
                 self._opened = True
                 self._asked(content)
-                self._reply = self._run(self._open())
+                self._reply = self._opening = self._run(self._replied())
         elif isinstance(content, TextContext):
             self._asked(content.text)
         elif isinstance(content, ToolResult):
@@ -218,6 +219,10 @@ class CascadeConnection(RealtimeConnection):
         self._answer()
         if self._reply is None or self._reply.done():
             self._staged(None)  # no answer to come
+        elif self._reply is self._opening and not self._spoke and self._owed:
+            # Asked behind the opening's read: sent beside it, the question
+            # read the whole prompt again as it ran (2026-11-21).
+            self._staged(WARMING)
 
     def _asked(self, words: str) -> ModelRequest:
         """Words of theirs (or a cue) into the history the model reads."""
@@ -253,35 +258,18 @@ class CascadeConnection(RealtimeConnection):
             self._owed = False
             self._reply = self._run(self._replied())
 
-    async def _open(self) -> None:
-        """The opening, said at once (``OPENING``); the model reads the
-        call's context behind it, one token long, so the first question
-        meets a warm cache: a local model read her prompt for minutes
-        before its greeting (2026-11-21)."""
-        if self._model.warm:
-            self._warming = self._run(self._warm([*self._history]), kept=True)
-        await self._say(OPENING, [])
-        self._history.append(ModelResponse(parts=[TextPart(OPENING)]))
-        self._tell(ResponseDone(finish_reason="stop"))
-
-    async def _warm(self, history: list[ModelMessage]) -> None:
-        brain = self._model.brain
-        settings = {**(self._settings or {}), "max_tokens": 1}
-        messages = brain.prepare_messages(history)
-        began = time.monotonic()
-        async with brain.request_stream(messages, settings, self._parameters) as stream:
-            async for _ in stream:
-                pass
-        logger.info(f"Call: the model warmed up in {time.monotonic() - began:.1f}s")
-
     async def _cut_off(self) -> None:
         """The reply in flight stops where it is (the caller spoke over it).
         One that has said nothing yet is dropped unheard: the caller was not
         done, and its question joins what they say next ("Um" was answered
-        while they went on, 2026-11-22). A local model's first read of the
-        prompt is the warm-up's, which carries on (``_open``)."""
+        while they went on, 2026-11-22). The opening is not cut off before
+        its first word: its read of her prompt fills the model's cache, and
+        a local model took minutes over it (2026-11-21); once it speaks, the
+        read is done."""
         reply = self._reply
         if reply is None or reply.done():
+            return
+        if reply is self._opening and not self._spoke:
             return
         reply.cancel()
         with suppress(asyncio.CancelledError):
@@ -297,11 +285,6 @@ class CascadeConnection(RealtimeConnection):
         said: list[str] = []
         pending = ""
         self._spoke = False
-        if self._warming is not None and not self._warming.done():
-            # The cache is kept once a request ends: sent beside the
-            # warm-up, the question read the whole prompt again (2026-11-21).
-            self._staged(WARMING)
-            await asyncio.wait({self._warming})
         asked: ModelRequest | None = None
         if self._unasked:
             words = " ".join(self._unasked)
@@ -343,6 +326,7 @@ class CascadeConnection(RealtimeConnection):
                     self._unasked.insert(0, words)
                 self._owed = True
             raise
+        response = in_scripts(response, self._parameters)
         self._history.append(response)
         calls = [p for p in response.parts if isinstance(p, ToolCallPart)]
         for call in calls:

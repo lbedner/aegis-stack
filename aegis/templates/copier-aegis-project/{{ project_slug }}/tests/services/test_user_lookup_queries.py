@@ -60,6 +60,7 @@ class TestUsersByIds:
         gone = await user_factory()
         service = UserService(async_db_session)
         await service.delete_user(gone.id)
+        await async_db_session.connection()  # the fixture's savepoint, not counted
 
         with assert_max_queries(1):
             unknown = max(kept.id, other.id, gone.id) + 1_000

@@ -28,7 +28,6 @@ from app.services.ai.domains.llm.etl.provider_marks import attach_provider_marks
 from app.services.ai.domains.llm.etl.queries import (  # noqa: F401
     CatalogStats,
     catalog_is_populated,
-    former_engine_models,
     get_catalog_stats,
     local_models_present,
 )
@@ -51,11 +50,12 @@ from app.services.ai.models.llm import (
 from app.services.ai.models.provider_names import LOCAL_PROVIDERS
 
 try:
-    from app.components.inference import get_inference_engine
-    from app.components.inference.engine import InferenceModel
+    from app.components.inference import ENGINES, get_inference_engine
+    from app.components.inference.engine import BaseInferenceEngine, InferenceModel
 except (ModuleNotFoundError, ImportError):
     # Inference component not generated, or a missing dependency — either way, gracefully degrade
     get_inference_engine = None  # type: ignore[assignment]
+    ENGINES = {}  # type: ignore[assignment]
     InferenceModel = None  # type: ignore[assignment, misc]
 
 
@@ -260,10 +260,17 @@ class LLMSyncService(UpsertMixin):
         self._sync_modalities(model, data, result, dry_run)
 
     async def sync_local(self, dry_run: bool = False) -> SyncResult:
-        """Sync the models the app's inference engine serves to the catalog
-        (all Ollama has pulled, or a single-model server's one), under the engine's name, each at the
-        window it is given (``fit_context``) or serves while loaded
-        (unknown, 0, while neither).
+        """Sync the models each local engine serves to the catalog (all
+        Ollama has pulled, or a single-model server's one), under the
+        engine's name, each at the window it is given (``fit_context``) or
+        serves while loaded (unknown, 0, while neither). Every engine that
+        answers, not only the app's: picking a model is what makes its
+        engine the app's (``inference_engine_class``). One that does not
+        answer keeps its models.
+
+        ponytail: a model id two engines serve is one row, under the last
+        engine synced. Ollama's models are linked into llama.cpp's folder
+        untagged (``qwen3.8-27b``), so they no longer share Ollama's id.
 
         Args:
             dry_run: If True, don't commit changes to database.
@@ -277,35 +284,52 @@ class LLMSyncService(UpsertMixin):
             result.errors.append("Local inference integration not available")
             return result
 
-        client = get_inference_engine()
-        if not client.SERVES:  # no chat model server: nothing local is served
-            if former_engine_models(self.session, client.NAME):
+        if not get_inference_engine().SERVES:  # no chat model server
+            if local_models_present(self.session):
                 self._load_caches()
-                self._retire_former(None, result, dry_run)
+                self._retire_local(result, dry_run)
                 if not dry_run:
                     self.session.commit()
             return result
-        logger.info(f"Syncing models from {client.LABEL} at {client.base_url}")
 
+        self._load_caches()
+        answered = [
+            ids
+            for name in ENGINES
+            if (
+                ids := await self._sync_engine(
+                    get_inference_engine(name), result, dry_run
+                )
+            )
+            is not None
+        ]
+        if not answered:
+            result.errors.append("No local engine answered. Make sure one is running.")
+            return result
+        synced = [model_id for ids in answered for model_id in ids]
+
+        if not dry_run:
+            self.session.commit()
+            await invalidate_price_cache()
+            await attach_labs(self.session, synced)
+        return result
+
+    async def _sync_engine(
+        self, client: BaseInferenceEngine, result: SyncResult, dry_run: bool
+    ) -> list[str] | None:
+        """One engine's models synced under its name; their ids, None when
+        it does not answer."""
         status = await client.get_server_status()
         if not status.available:
-            error_msg = (
-                f"Cannot read models from {client.LABEL} at {client.base_url}. "
-                f"Make sure {client.LABEL} is running."
-            )
-            logger.error(error_msg)
-            result.errors.append(error_msg)
-            return result
+            logger.info(f"{client.LABEL} at {client.base_url} is not running")
+            return None
         models = status.installed_models
         windows = {} if dry_run else await client.fit_context([m.name for m in models])
         served = {m.name: m.context_length for m in status.running_models} | windows
 
-        # Pre-load caches
-        self._load_caches()
-
         vendor = self._upsert_vendor(client.NAME, result, dry_run)
         if not vendor:
-            return result
+            return []
 
         for model in models:
             try:
@@ -316,31 +340,16 @@ class LLMSyncService(UpsertMixin):
                 error_msg = f"Failed to sync {client.LABEL} model {model.name}: {e}"
                 logger.warning(error_msg)
                 result.errors.append(error_msg)
-                continue
         self._retire_unserved(vendor, {m.model_id for m in models}, result, dry_run)
-        self._retire_former(vendor, result, dry_run)
+        logger.info(f"{client.LABEL} synced: {len(models)} models")
+        return [m.model_id for m in models]
 
-        if not dry_run:
-            self.session.commit()
-            await invalidate_price_cache()
-            await attach_labs(self.session, [m.model_id for m in models])
-
-        logger.info(
-            f"{client.LABEL} sync complete: {result.models_added} models added, "
-            f"{result.models_updated} updated, {len(result.errors)} errors"
-        )
-
-        return result
-
-    def _retire_former(
-        self, vendor: LLMOrg | None, result: SyncResult, dry_run: bool
-    ) -> None:
-        """Turn off every model of an engine the app no longer runs (left
-        from before a switch; it runs one, ``vendor``, or none): nothing
-        serves them."""
-        for name, former in self._vendor_cache.items():
-            if name in LOCAL_PROVIDERS and former is not vendor:
-                self._retire_unserved(former, set(), result, dry_run)
+    def _retire_local(self, result: SyncResult, dry_run: bool) -> None:
+        """Turn off every local engine's models: the app runs no chat model
+        server (``inference[no_chat]``), so nothing serves them."""
+        for name, org in self._vendor_cache.items():
+            if name in LOCAL_PROVIDERS:
+                self._retire_unserved(org, set(), result, dry_run)
 
     def _retire_unserved(
         self, vendor: LLMOrg, served: set[str], result: SyncResult, dry_run: bool

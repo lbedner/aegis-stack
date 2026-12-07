@@ -884,7 +884,17 @@ async def async_db_session(async_engine) -> AsyncGenerator[AsyncSession, None]:
     """
     async with async_engine.connect() as connection:
         transaction = await connection.begin()
-        session_factory = async_sessionmaker(bind=connection, class_=AsyncSession, expire_on_commit=False)
+        # A savepoint per session transaction: code under test that commits
+        # or rolls back ends only that, never the test's own. Joined plainly,
+        # a rollback in the code (``open_realtime`` on an error) ended the
+        # test's transaction, and every later commit was real: a call row
+        # left behind on the worker's database for the next tests to find.
+        session_factory = async_sessionmaker(
+            bind=connection,
+            class_=AsyncSession,
+            expire_on_commit=False,
+            join_transaction_mode="create_savepoint",
+        )
 
         async with session_factory() as session:
             yield session

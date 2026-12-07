@@ -1,0 +1,41 @@
+{%- if include_ai and ai_backend != "memory" and include_inference %}
+"""The boot sync of the catalog (``startup/llm_catalog.py``): it asks about
+the picked model's engine, not ``.env``'s."""
+
+from contextlib import nullcontext
+from typing import Any
+
+import pytest
+
+
+async def test_boot_asks_about_the_engine_of_the_model_picked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Startup hooks run in no set order: read before the pick was applied,
+    it asked about .env's engine on every boot, whatever was picked."""
+    from app.components.backend.startup import llm_catalog
+    from app.core.config import settings
+    from app.services.ai.service import active_model
+
+    monkeypatch.setattr(settings, "INFERENCE_ENGINE", "llamacpp")
+    monkeypatch.setattr(settings, "AI_PROVIDER", "openai")
+
+    async def picked(live: Any) -> bool:
+        monkeypatch.setattr(live, "AI_PROVIDER", "splash")
+        return True
+
+    asked: list[str | None] = []
+
+    def present(session: Any, engine: str | None = None) -> bool:
+        asked.append(engine)
+        return True
+
+    monkeypatch.setattr(active_model, "sync_from_db", picked)
+    monkeypatch.setattr(llm_catalog, "local_models_present", present)
+    monkeypatch.setattr(llm_catalog, "Session", lambda engine: nullcontext())
+
+    await llm_catalog.seed_llm_catalog()
+
+    assert asked == ["splash"]
+
+{%- endif %}

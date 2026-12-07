@@ -133,8 +133,9 @@ def check_provider_dependency_installed(provider: str) -> bool:
 
     Uses importlib to check if the provider's SDK module, or its own
     LangChain client, can be found. A local provider's SDK ships with every
-    stack: beside the inference component, what it needs is to be the
-    engine the app runs.
+    stack: beside the inference component, what it needs is a chat model
+    server. Every engine's is offered: picking one makes it the engine
+    (``inference_engine_class``).
 
     Args:
         provider: Provider name to check
@@ -146,7 +147,7 @@ def check_provider_dependency_installed(provider: str) -> bool:
     if name in LOCAL_PROVIDERS and present("app.components.inference"):
         from app.components.inference import inference_engine_class
 
-        return inference_engine_class().NAME == name
+        return inference_engine_class().SERVES
     modules = PROVIDER_MODULE_CHECKS.get(name), PROVIDER_LANGCHAIN_MODULES.get(name)
     return any(_importable(module) for module in modules if module)
 

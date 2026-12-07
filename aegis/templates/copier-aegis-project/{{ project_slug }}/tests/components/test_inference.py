@@ -356,11 +356,15 @@ class TestSpeechServer:
             raise RuntimeError("no engine")
 
         monkeypatch.setattr(inference, "get_inference_engine", broken)
+        # The engine of the model picked, not .env's: under its own name
+        # whether its check passes or fails.
+        picked = inference.ENGINES["splash"]
+        monkeypatch.setattr(inference, "inference_engine_class", lambda: picked)
         self._answers(monkeypatch, SPEECH_READY)
 
         status = await check_inference_health()
 
-        engine = status.sub_components[settings.INFERENCE_ENGINE]
+        engine = status.sub_components["splash"]
         assert engine.status == ComponentStatusType.UNHEALTHY
         assert speech_server.SLUG in status.sub_components
 
@@ -605,9 +609,7 @@ class TestFitContext:
     ) -> None:
         monkeypatch.setattr(settings, "OLLAMA_CONTEXT", 0)
         created: list[dict[str, Any]] = []
-        engine = OllamaEngine(
-            "http://ollama:11434", transport=_showing({}, created)
-        )
+        engine = OllamaEngine("http://ollama:11434", transport=_showing({}, created))
 
         assert await engine.fit_context(["qwen4"]) == {}
         assert created == []

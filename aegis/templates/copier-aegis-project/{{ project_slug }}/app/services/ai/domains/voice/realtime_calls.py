@@ -381,13 +381,13 @@ async def drive(
         """Save one turn with its share of the call, billing the call's row;
         the call's cost so far."""
         nonlocal so_far
-        await handed_to(session)
+        row_id, _ = await row(), await handed_to(session)  # row first: no write met
         now = {
             "input_tokens": session.usage.input_tokens or 0,
             "output_tokens": session.usage.output_tokens or 0,
             "cost": await calls.bill_realtime(
                 ledger,
-                await row(),
+                row_id,
                 session.usage,
                 seconds=_elapsed(started),
                 rates=rates,

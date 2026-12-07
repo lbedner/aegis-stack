@@ -6,6 +6,7 @@ bootstrap default. The override has to take effect without a restart, which
 is what these tests pin.
 """
 
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -14,6 +15,15 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.services.ai.domains.llm import active_model
 from app.services.ai.domains.llm.config import get_ai_config
 from tests._session import opens
+
+
+@pytest.fixture(autouse=True)
+def _fresh_env_capture() -> Iterator[None]:
+    """The .env capture is once per process: one test's settings left in it
+    were handed to the next test's on a cleared pick."""
+    active_model._env_defaults = None
+    yield
+    active_model._env_defaults = None
 
 
 class _Settings:
@@ -228,13 +238,6 @@ class TestClearOverride:
     exactly the confusion that costs an hour.
     """
 
-    def setup_method(self) -> None:
-        # The .env capture is once-per-process; isolate it per test.
-        active_model._env_defaults = None
-
-    def teardown_method(self) -> None:
-        active_model._env_defaults = None
-
     @pytest.mark.asyncio
     async def test_clear_deletes_the_row_and_restores_env_values(
         self, async_db_session: AsyncSession
@@ -255,6 +258,26 @@ class TestClearOverride:
         assert await active_model.get_active_override(async_db_session) is None
         assert settings.AI_MODEL == "auto"
         assert settings.AI_PROVIDER == "public"
+
+    @pytest.mark.asyncio
+    async def test_a_selection_cleared_elsewhere_hands_back_to_env(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        """Cleared by another process (``llm clear``), this one reads no row:
+        it answers from .env again, not the pick it had, which would keep
+        it on that pick's engine too (``inference_engine_class``)."""
+        settings = _Settings()
+        await active_model.set_active_override(
+            async_db_session, model_id="qwen4-gguf", provider="llamacpp"
+        )
+        await async_db_session.flush()
+        await active_model.load_into_settings(async_db_session, settings)
+        await active_model.clear_active_override(async_db_session, _Settings())
+
+        assert (
+            await active_model.load_into_settings(async_db_session, settings) is False
+        )
+        assert (settings.AI_MODEL, settings.AI_PROVIDER) == ("auto", "public")
 
     @pytest.mark.asyncio
     async def test_clear_without_a_row_is_a_quiet_noop(

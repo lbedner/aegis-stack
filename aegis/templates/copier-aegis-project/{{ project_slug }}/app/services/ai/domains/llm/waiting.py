@@ -8,7 +8,8 @@ is the one its prompt was built for (``self_context``); its engine, through
 the inference interface, says whether that model is in memory. A cloud
 model, or a stack without the inference component, has no reason to give.
 
-A prompt being read (prefill) is said as it moves: llama-server, asked
+A prompt being read (prefill) is said as it moves: a server that reports it
+(llama-server, Splash: ``model_factory._REPORTS_PROGRESS``), asked
 (``return_progress``), puts how far it is into the answer's own stream, and
 ``PrefillTee`` keeps the latest on the turn's ``Prefill`` as the bytes pass.
 The stream reads it at every quiet tick, so nothing polls the server.
@@ -119,7 +120,7 @@ class _Teed(httpx.AsyncByteStream):
 
 
 class PrefillTee(httpx.AsyncBaseTransport):
-    """The transport a llama-server model's client sends through: each
+    """The transport a progress-reporting server's client sends through: each
     response streams as it came, and while a turn watches, what it says of
     its reading lands on that turn's ``Prefill``."""
 

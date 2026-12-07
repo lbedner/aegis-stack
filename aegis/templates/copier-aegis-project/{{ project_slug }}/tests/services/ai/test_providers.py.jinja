@@ -453,12 +453,18 @@ class TestLocalServerExtras:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """``SPLASH_THINKING_TOKENS``, in the field Splash reads it from."""
-        assert _sent(monkeypatch, AIProvider.SPLASH) == {"thinking_token_budget": 256}
+        assert _sent(monkeypatch, AIProvider.SPLASH) == {
+            "return_progress": True,
+            "thinking_token_budget": 256,
+        }
 
     def test_splash_without_a_budget_thinks_as_the_model_does(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        assert _sent(monkeypatch, AIProvider.SPLASH, tokens=-1) == {}
+        """Splash reports its reading as llama-server does, in the same shape."""
+        assert _sent(monkeypatch, AIProvider.SPLASH, tokens=-1) == {
+            "return_progress": True
+        }
 
     def test_ollama_keeps_the_model_loaded_between_turns(
         self, monkeypatch: pytest.MonkeyPatch
@@ -480,9 +486,14 @@ class TestLocalServerExtras:
             )
 
     @pytest.mark.parametrize(
-        ("provider", "tees"), [(AIProvider.LLAMACPP, True), (AIProvider.OLLAMA, False)]
+        ("provider", "tees"),
+        [
+            (AIProvider.LLAMACPP, True),
+            (AIProvider.SPLASH, True),
+            (AIProvider.OLLAMA, False),
+        ],
     )
-    def test_only_llamacpp_reads_through_the_prefill_tee(
+    def test_the_servers_that_report_progress_read_through_the_prefill_tee(
         self, provider: AIProvider, tees: bool
     ) -> None:
         from app.services.ai.domains.llm.model_factory import _local_model

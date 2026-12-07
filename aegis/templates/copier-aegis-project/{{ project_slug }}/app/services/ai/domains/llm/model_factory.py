@@ -189,11 +189,17 @@ def _model_settings(config: Any) -> ModelSettings:
     return ModelSettings(**kwargs)
 
 
+# The servers that stream llama-server's ``prompt_progress`` when asked
+# (``return_progress``).
+_REPORTS_PROGRESS = (AIProvider.LLAMACPP, AIProvider.SPLASH)
+
+
 @functools.cache
 def _prefill_client() -> httpx.AsyncClient:
-    """llama.cpp's one client, through ``PrefillTee``: built per turn, a
-    client was never closed (openai's own closes itself; a plain one does
-    not). ``PrefillTee`` reads the watching turn per request."""
+    """The progress-reporting servers' one client, through ``PrefillTee``:
+    built per turn, a client was never closed (openai's own closes itself;
+    a plain one does not). ``PrefillTee`` reads the watching turn per
+    request."""
     return httpx.AsyncClient(transport=PrefillTee())
 
 
@@ -206,13 +212,14 @@ _THINKING_CAP = {
 
 
 def _server_extras(provider: AIProvider) -> dict[str, Any]:
-    """What only a local server reads, on every request it gets: llama-server's
-    reading progress, put into the stream (``waiting.PrefillTee``); the cap
-    on a reply's thinking (``_THINKING_CAP``; why, at each setting); how
-    long Ollama keeps the model loaded (``OLLAMA_KEEP_ALIVE``). The
-    settings are the inference component's: without it, none."""
+    """What only a local server reads, on every request it gets: its
+    reading progress (``_REPORTS_PROGRESS``), put into the stream
+    (``waiting.PrefillTee``); the cap on a reply's thinking
+    (``_THINKING_CAP``; why, at each setting); how long Ollama keeps the
+    model loaded (``OLLAMA_KEEP_ALIVE``). The settings are the inference
+    component's: without it, none."""
     extra: dict[str, Any] = {}
-    if provider == AIProvider.LLAMACPP:
+    if provider in _REPORTS_PROGRESS:
         extra["return_progress"] = True
     if provider in _THINKING_CAP:
         setting, field = _THINKING_CAP[provider]
@@ -239,9 +246,8 @@ def _local_model(config: AIServiceConfig, settings: Any) -> Any:
         # A retry would queue behind the abandoned request, still reading
         # the same prompt, and start reading it again after.
         max_retries=0,
-        # llama-server says how far its prompt reading is, in the stream.
         http_client=(
-            _prefill_client() if config.provider == AIProvider.LLAMACPP else None
+            _prefill_client() if config.provider in _REPORTS_PROGRESS else None
         ),
     )
     # Ollama's OpenAI-compat endpoint silently DROPS the modern

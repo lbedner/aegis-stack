@@ -2258,6 +2258,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#running-splash" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running Splash
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#running-llama-server" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7205,6 +7216,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#running-splash" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running Splash
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#running-llama-server" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7335,11 +7357,12 @@
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>docker<span class="o">]</span><span class="w">           </span><span class="c1"># Ollama as a container in the compose stack</span>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>llamacpp<span class="o">]</span><span class="w">         </span><span class="c1"># llama.cpp&#39;s llama-server on the host</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>llamacpp,docker<span class="o">]</span><span class="w">  </span><span class="c1"># llama-server as a container</span>
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>no_chat,embeddings<span class="o">]</span><span class="w">  </span><span class="c1"># no chat model server: its other servers only</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>splash<span class="o">]</span><span class="w">           </span><span class="c1"># Splash on the host (Apple silicon)</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>no_chat,embeddings<span class="o">]</span><span class="w">  </span><span class="c1"># no chat model server: its other servers only</span>
 </span></code></pre></div>
-<p>The AI service's local provider of the same name pulls the component in, so <code>aegis init --services "ai[ollama]"</code> (or <code>ai[llamacpp]</code>) gets it without asking; a local provider needs the engine of its name. It also stands alone: a model server with no AI service still gets the client, the health check and the dashboard.</p>
+<p>The AI service's local provider of the same name pulls the component in, so <code>aegis init --services "ai[ollama]"</code> (or <code>ai[llamacpp]</code>, <code>ai[splash]</code>) gets it without asking; a local provider needs the engine of its name. It also stands alone: a model server with no AI service still gets the client, the health check and the dashboard.</p>
 <h2 id="which-engine">Which engine</h2>
-<p>Both sit behind one interface (<code>get_inference_engine()</code>), so the health check, the dashboards, the CLI and the catalog read either the same way.</p>
+<p>All sit behind one interface (<code>get_inference_engine()</code>), so the health check, the dashboards, the CLI and the catalog read each the same way.</p>
 <table>
 <thead>
 <tr>
@@ -7359,13 +7382,29 @@
 <td><code>llama-server</code>: a router over a folder of GGUFs (<code>make llama</code>) loads and frees them on request; started on one model, it offers no load or unload.</td>
 <td>Chat that runs long tool loops. Its prompt cache rereads a shared prefix fast: a follow-up on a 12k-token prefix takes 0.6 s, where Ollama takes 4.6 s (measured on an M4 Max, the same GGUF).</td>
 </tr>
+<tr>
+<td><code>splash</code></td>
+<td><a href="https://github.com/incoai/splash">Splash</a>: one model, on Apple silicon, started on it (<code>make splash</code>); no load or unload.</td>
+<td>Chat that runs long tool loops, on a Mac. It keeps a cached state every 32 tokens, so a turn's start rereads little: on real multi-turn chats over a 37k-token prompt, a median turn took 11.4 s where Ollama's MLX runner took 22.8 s (Qwen4-35B-A3B on a 48 GB M4 Max, 48 turns each).</td>
+</tr>
 </tbody>
 </table>
+<h3 id="running-splash">Running Splash</h3>
+<p>Splash runs on Metal, so it is on the host whatever the placement, and has no compose service. <code>make splash</code> (<code>my-app inference splash</code>) serves <code>SPLASH_MODEL</code>, a Hugging Face <code>owner/repo[:variant]</code> it downloads at the first start, on <code>SPLASH_BASE_URL</code>'s port (default 8095; Splash's own default, 8000, is the app's).</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>brew<span class="w"> </span>install<span class="w"> </span>incoai/tap/splash
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>make<span class="w"> </span>splash
+</span></code></pre></div>
+<ul>
+<li><strong>It is started accepting the name a container asks for the host by</strong> (<code>--allowed-host host.docker.internal</code>). Started by hand without it, Splash answers the app 403.</li>
+<li><strong><code>SPLASH_THINKING_TOKENS</code></strong> (default 512, <code>-1</code> for no cap) is the most a reply may think before it answers, sent with every request. Uncapped, 7 of 48 turns of the chats above thought until the reply limit and answered nothing; capped at 512, none did.</li>
+<li><strong><code>make serve</code> starts it</strong> where <code>INFERENCE_ENGINE</code> is <code>splash</code> and <code>splash</code> is installed, and <code>make stop</code> (or Ctrl-C on a foreground serve) stops it; its output goes to <code>.splash.log</code>. A Splash already serving on the port refuses a second one, so stop one started by hand first.</li>
+<li><strong><code>SPLASH_ARGS</code></strong> takes any further <code>splash serve</code> flags. It frees its weights after 10 idle minutes unless told otherwise (<code>--idle-release 30m</code>).</li>
+</ul>
 <h3 id="running-llama-server">Running llama-server</h3>
 <p>On the host, <code>make llama</code> (<code>my-app inference llama</code>) serves every GGUF in <code>LLAMACPP_MODELS_DIR</code> (default <code>~/models</code>) as a router, with the flags chat needs. Ollama's models are linked in first when <code>OLLAMA_MODELS</code> (default <code>~/.ollama/models</code>) holds any, so one download serves both; <code>my-app inference link-ollama</code> links them without serving. It runs in the foreground: Ctrl-C stops it.</p>
 <p>It holds one model at a time (<code>--models-max 1</code>): picking another frees the last, since two large ones at once can fail with "Compute error". <code>make llama-unload</code> (<code>my-app inference llama-unload</code>) frees the one it holds; the next chat turn loads its own again.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>brew<span class="w"> </span>install<span class="w"> </span>llama.cpp
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>make<span class="w"> </span>llama
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>brew<span class="w"> </span>install<span class="w"> </span>llama.cpp
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>make<span class="w"> </span>llama
 </span></code></pre></div>
 <table>
 <thead>
@@ -7399,8 +7438,8 @@
 </tbody>
 </table>
 <p>To serve one model instead, start it by hand, and name the model with <code>--alias</code>, which is how the catalog shows it:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>llama-server<span class="w"> </span>-hf<span class="w"> </span>ggml-org/Qwen3-1.7B-GGUF<span class="w"> </span>--alias<span class="w"> </span>qwen3:1.7b<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span>--jinja<span class="w"> </span>-c<span class="w"> </span><span class="m">32768</span><span class="w"> </span>-np<span class="w"> </span><span class="m">1</span><span class="w"> </span>--metrics<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>llama-server<span class="w"> </span>-hf<span class="w"> </span>ggml-org/Qwen3-1.7B-GGUF<span class="w"> </span>--alias<span class="w"> </span>qwen3:1.7b<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span>--jinja<span class="w"> </span>-c<span class="w"> </span><span class="m">32768</span><span class="w"> </span>-np<span class="w"> </span><span class="m">1</span><span class="w"> </span>--metrics<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
 </span></code></pre></div>
 <ul>
 <li><code>--jinja</code>: the model's chat template, which tool calls need.</li>
@@ -7419,13 +7458,13 @@
 </ul>
 <h3 id="switching-engines">Switching engines</h3>
 <p>The engine holds nothing of the project's (its models live where it keeps them), so an installed component switches in place. The AI service's local provider moves with it, the placement stays, and everything that branches on the engine re-renders:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>llamacpp<span class="o">]</span><span class="w">   </span><span class="c1"># an Ollama project, now on llama.cpp</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>ollama<span class="o">]</span><span class="w">     </span><span class="c1"># and back</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>llamacpp<span class="o">]</span><span class="w">   </span><span class="c1"># an Ollama project, now on llama.cpp</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>ollama<span class="o">]</span><span class="w">     </span><span class="c1"># and back</span>
 </span></code></pre></div>
 <p>Point <code>LLAMACPP_BASE_URL</code> in <code>.env</code> at the server if it is not on the default port.</p>
 <h3 id="no-chat-model-server">No chat model server</h3>
 <p>The chat model server is one of four the component runs, beside the <a href="#a-speech-server">speech</a>, <a href="#a-hearing-server">hearing</a> and <a href="#an-embeddings-server">embeddings</a> servers, and like them it can be left out. <code>no_chat</code> in its place makes a stack that chats with a hosted provider and still runs the others here:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>aegis<span class="w"> </span>init<span class="w"> </span>my-app<span class="w"> </span>--components<span class="w"> </span><span class="s2">&quot;inference[no_chat,embeddings]&quot;</span><span class="w"> </span>--services<span class="w"> </span><span class="s2">&quot;ai[anthropic,rag]&quot;</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>aegis<span class="w"> </span>init<span class="w"> </span>my-app<span class="w"> </span>--components<span class="w"> </span><span class="s2">&quot;inference[no_chat,embeddings]&quot;</span><span class="w"> </span>--services<span class="w"> </span><span class="s2">&quot;ai[anthropic,rag]&quot;</span>
 </span></code></pre></div>
 <p><code>ai[anthropic,rag]</code> alone makes the same stack: RAG beside a provider with no embedding model <a href="../../services/ai/rag/#a-stack-without-torch">brings this</a>.</p>
 <ul>
@@ -7447,23 +7486,23 @@
 <tr>
 <td><code>host</code> (default)</td>
 <td>No container. The server runs where it already lives, with the host's GPU.</td>
-<td>Ollama: <code>http://host.docker.internal:11434</code>; llama.cpp: <code>http://host.docker.internal:8080</code>. <code>127.0.0.1</code> from the host.</td>
+<td>Ollama: <code>http://host.docker.internal:11434</code>; llama.cpp: <code>http://host.docker.internal:8080</code>; Splash: <code>http://host.docker.internal:8095</code>. <code>127.0.0.1</code> from the host.</td>
 </tr>
 <tr>
 <td><code>docker</code></td>
-<td>An <code>ollama</code> or <code>llamacpp</code> service in the compose stack, models in a volume.</td>
+<td>An <code>ollama</code> or <code>llamacpp</code> service in the compose stack, models in a volume. Splash stays on the host.</td>
 <td><code>http://ollama:11434</code>, <code>http://llamacpp:8080</code></td>
 </tr>
 </tbody>
 </table>
 <p>Install Ollama from <a href="https://ollama.com/">ollama.com</a> for host placement, then pull a model:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>ollama<span class="w"> </span>pull<span class="w"> </span>llama3.1
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>ollama<span class="w"> </span>pull<span class="w"> </span>llama3.1
 </span></code></pre></div>
 <h2 id="what-you-get">What you get</h2>
 <ul>
-<li><strong><code>app/components/inference/</code></strong>: <code>engine.py</code>, the one interface; <code>ollama.py</code> and <code>llamacpp.py</code>, async clients for each server's models, running models, and (Ollama) load and unload; <code>activity.py</code>, an in-memory record of models moving in and out of memory.</li>
-<li><strong>Settings:</strong> <code>INFERENCE_ENGINE</code>; <code>OLLAMA_BASE_URL</code> or <code>LLAMACPP_BASE_URL</code> (defaulted from the placement), <code>OLLAMA_BASE_URL_LOCAL</code> for CLI commands run on the host, <code>OLLAMA_HOST_PORT</code> / <code>LLAMACPP_HOST_PORT</code> for the port <code>make serve</code> publishes, <code>OLLAMA_API_KEY</code> for a server behind auth.</li>
-<li><strong>A health check</strong> on the system status, named <code>inference</code>, with each engine under it by name (<code>ollama</code> or <code>llamacpp</code>, <code>kokoro_fastapi</code> where a speech server is set, <code>speaches</code> where a hearing server is, and <code>embeddings</code> where an embeddings server is): reachable, installed and running models, VRAM in use.</li>
+<li><strong><code>app/components/inference/</code></strong>: <code>engine.py</code>, the one interface; <code>ollama.py</code>, <code>llamacpp.py</code> and <code>splash.py</code>, async clients for each server's models, running models, and (Ollama) load and unload; <code>activity.py</code>, an in-memory record of models moving in and out of memory.</li>
+<li><strong>Settings:</strong> <code>INFERENCE_ENGINE</code>; <code>OLLAMA_BASE_URL</code>, <code>LLAMACPP_BASE_URL</code> (defaulted from the placement) or <code>SPLASH_BASE_URL</code>, <code>OLLAMA_BASE_URL_LOCAL</code> for CLI commands run on the host, <code>OLLAMA_HOST_PORT</code> / <code>LLAMACPP_HOST_PORT</code> for the port <code>make serve</code> publishes, <code>OLLAMA_API_KEY</code> for a server behind auth.</li>
+<li><strong>A health check</strong> on the system status, named <code>inference</code>, with each engine under it by name (<code>ollama</code>, <code>llamacpp</code> or <code>splash</code>, <code>kokoro_fastapi</code> where a speech server is set, <code>speaches</code> where a hearing server is, and <code>embeddings</code> where an embeddings server is): reachable, installed and running models, VRAM in use.</li>
 <li><strong>Overseer &gt; Inference</strong> (with the htmx frontend):<ul>
 <li><strong>Overview:</strong> a row per engine, with its job, whether it answers, what it holds, its memory and who runs on it (the agents whose model it serves, the voice that speaks or listens through it). One bar shows the memory the engines report together.</li>
 <li><strong>Engines it lacks</strong> are listed with the command or <code>.env</code> address that adds them, never an install button.</li>
@@ -7492,6 +7531,10 @@
 <td>None (<code>/metrics</code> counts tokens and requests)</td>
 </tr>
 <tr>
+<td>Splash</td>
+<td>The whole engine's: weights, draft model and caches</td>
+</tr>
+<tr>
 <td>Kokoro-FastAPI</td>
 <td>Its whole process, with <code>ENABLE_DEBUG_ENDPOINTS</code> on</td>
 </tr>
@@ -7501,8 +7544,8 @@
 <p>The bar adds up what the engines report, or their containers use. It is not the machine's total: the webserver runs in Docker and sees the VM's memory, not the host's.</p>
 <h2 id="a-speech-server">A speech server</h2>
 <p>A speech server runs beside Ollama, where Ollama runs, and <code>ai[voice]</code> speaks through it. Kokoro-FastAPI is the one so far: Kokoro-82M, text to speech only.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>kokoro_fastapi<span class="o">]</span><span class="w">          </span><span class="c1"># Kokoro-FastAPI on the host</span>
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>docker,kokoro_fastapi<span class="o">]</span><span class="w">   </span><span class="c1"># a kokoro-fastapi service in the compose stack</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>kokoro_fastapi<span class="o">]</span><span class="w">          </span><span class="c1"># Kokoro-FastAPI on the host</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>docker,kokoro_fastapi<span class="o">]</span><span class="w">   </span><span class="c1"># a kokoro-fastapi service in the compose stack</span>
 </span></code></pre></div>
 <p>An installed inference takes one later the same way: <code>aegis add inference[kokoro_fastapi]</code> keeps its engine and placement and adds the server.</p>
 <table>
@@ -7516,7 +7559,7 @@
 <tbody>
 <tr>
 <td><code>host</code></td>
-<td>No container. Run it yourself, with <code>make kokoro</code> (below).</td>
+<td>No container. <code>make serve</code> starts it where a checkout is at <code>SPEECH_SERVER_DIR</code>, and <code>make stop</code> stops it; or run it yourself, with <code>make kokoro</code> (below).</td>
 <td><code>http://host.docker.internal:8880/v1</code> from containers, <code>127.0.0.1:8880</code> from the host</td>
 </tr>
 <tr>
@@ -7540,8 +7583,8 @@
 <li><strong><code>ai[voice]</code></strong> offers it as the Kokoro-FastAPI provider, with every voice it lists (<a href="../../services/ai/voice/#a-speech-server">Voice</a>).</li>
 </ul>
 <p>A server with OpenAI's speech API alone shows its voices, its models and the app's own timings. Kokoro-FastAPI reports its version always, and the rest only with its flags on. A server you run yourself needs them set, or the page names the ones missing. <code>make kokoro</code> (<code>my-app inference kokoro</code>) sets them and runs the start script of a checkout at <code>SPEECH_SERVER_DIR</code> (default <code>~/Kokoro-FastAPI</code>): on its GPU where it has one (a Mac, or an NVIDIA card with <code>nvidia-smi</code> on the PATH), the CPU one elsewhere, and on Windows the <code>.ps1</code> one through PowerShell (which serves on 8880 whatever <code>SPEECH_BASE_URL</code> says). It runs in the foreground: Ctrl-C stops it.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/remsky/Kokoro-FastAPI<span class="w"> </span>~/Kokoro-FastAPI
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>make<span class="w"> </span>kokoro
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/remsky/Kokoro-FastAPI<span class="w"> </span>~/Kokoro-FastAPI
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>make<span class="w"> </span>kokoro
 </span></code></pre></div>
 <table>
 <thead>
@@ -7563,7 +7606,7 @@
 </table>
 <h2 id="a-hearing-server">A hearing server</h2>
 <p>A hearing server transcribes for <code>ai[voice]</code>. speaches is the one so far: Parakeet TDT 0.6B v3 on the CPU, 25 languages.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>speaches<span class="o">]</span><span class="w">   </span><span class="c1"># a speaches service in the compose stack</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>speaches<span class="o">]</span><span class="w">   </span><span class="c1"># a speaches service in the compose stack</span>
 </span></code></pre></div>
 <p>It runs in docker whatever the placement, since it has no host GPU to use. Its models are kept in the <code>speaches-models</code> volume (the first call downloads Parakeet, 2.4 GB), it never unloads one, and <code>HEARING_BASE_URL</code> defaults to <code>http://speaches:8000/v1</code>. With an address set:</p>
 <ul>
@@ -7575,7 +7618,7 @@
 <p>Any OpenAI-compatible transcription server works at <code>HEARING_BASE_URL</code>; one without speaches' own routes lists its models, and what is in memory goes unsaid.</p>
 <h2 id="an-embeddings-server">An embeddings server</h2>
 <p>An embeddings server turns text into vectors for RAG, so the app holds no embedding model and ships without torch. It is llama.cpp's server holding one model: <code>nomic-embed-text</code> (v1.5, 768 dimensions, 140 MB), which takes chunks far longer than the in-process default does.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>embeddings<span class="o">]</span><span class="w">   </span><span class="c1"># an embeddings service in the compose stack</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>embeddings<span class="o">]</span><span class="w">   </span><span class="c1"># an embeddings service in the compose stack</span>
 </span></code></pre></div>
 <p>It runs in docker whatever the placement and whichever engine chats (or none: <code>inference[no_chat,embeddings]</code>), in about 300 MB of memory. Its model is kept in the <code>embeddings-models</code> volume (the first start downloads it).</p>
 <ul>
@@ -7589,8 +7632,8 @@
 <p>A collection embedded in the app (<code>sentence-transformers:...</code>) is embedded again once RAG moves to the server, as for any change of model.</p>
 <h2 id="changing-placement">Changing placement</h2>
 <p>The placement is an answer in <code>.copier-answers.yml</code> (<code>inference_placement</code>), the speech server another (<code>inference_speech</code>), the hearing server a third (<code>inference_hearing</code>), and the embeddings server a fourth (<code>inference_embeddings</code>). Speech, hearing and embeddings servers are added in place (above); to change the placement, remove and re-add the component:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>aegis<span class="w"> </span>remove<span class="w"> </span>inference
-</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>docker<span class="o">]</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>aegis<span class="w"> </span>remove<span class="w"> </span>inference
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>aegis<span class="w"> </span>add<span class="w"> </span>inference<span class="o">[</span>docker<span class="o">]</span>
 </span></code></pre></div>
 
 

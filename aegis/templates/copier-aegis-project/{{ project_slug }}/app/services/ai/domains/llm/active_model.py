@@ -170,11 +170,14 @@ async def sync_from_db(settings: Any) -> bool:
     Opens its own session, so a caller with no request and no session of its
     own can still ask. A database without the catalog table yet (a fresh
     install, a test) leaves the bootstrap defaults in place.
+
+    A reader: as a writer it held the write lock across its read, and it
+    runs often (each eval job, each chat request).
     """
     from app.core.db import get_async_session
 
     try:
-        async with get_async_session() as session:
+        async with get_async_session(read_only=True) as session:
             return await load_into_settings(session, settings)
     except SQLAlchemyError as exc:
         logger.debug(f"Active-model selection unavailable, using .env: {exc}")

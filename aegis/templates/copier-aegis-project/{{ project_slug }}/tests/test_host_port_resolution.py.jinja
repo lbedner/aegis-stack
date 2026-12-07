@@ -141,6 +141,23 @@ class TestOllamaBaseUrlEffective:
         )
         assert s.ollama_base_url_effective == "http://localhost:9999"
 {% endif %}
+{% if include_inference %}
+
+
+class TestSplashBaseUrlEffective:
+    """Splash runs on the host alone (Metal): a container asks for it at
+    ``host.docker.internal``, a shell on the host at its loopback."""
+
+    URL = "http://host.docker.internal:8095"
+
+    def test_translates_host_docker_internal(self) -> None:
+        s = Settings(SPLASH_BASE_URL=self.URL)
+        assert s.splash_base_url_effective == "http://127.0.0.1:8095"
+
+    def test_in_docker_keeps_the_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(Settings, "is_docker", property(lambda self: True))
+        assert Settings(SPLASH_BASE_URL=self.URL).splash_base_url_effective == self.URL
+{% endif %}
 
 
 {% if include_ingress %}

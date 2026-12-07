@@ -568,6 +568,25 @@ async def test_a_filter_lists_the_first_hundred_and_says_how_many() -> None:
     assert result["total"] == 151
 
 
+@pytest.mark.usefixtures("model")
+async def test_a_kind_asked_for_in_the_plural_is_its_kind() -> None:
+    """Asked for ``routes``, she was refused, then searched a category that
+    matched nothing (2026-12-07)."""
+    result = result_data(await tools.ontology(kind="routes"))
+
+    assert result["total"] == 151
+
+
+@pytest.mark.usefixtures("model")
+async def test_a_category_there_is_none_of_is_refused_with_the_ones_there_are() -> None:
+    """``category="route"`` matched nothing, and nothing said it was the
+    wrong word: none read as there being none (2026-12-07)."""
+    with pytest.raises(ValueError, match="No category 'route'") as refused:
+        await tools.ontology(category="route")
+
+    assert "stack" in str(refused.value) and "kind" in str(refused.value)
+
+
 async def test_a_queue_has_its_own_health_and_a_part_named_like_it_does_not(
     model: SystemModel, monkeypatch: pytest.MonkeyPatch
 ) -> None:

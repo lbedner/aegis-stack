@@ -197,32 +197,44 @@ def _prefill_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=PrefillTee())
 
 
+# The cap on a reply's thinking, where a server takes one: the setting that
+# holds it, and the request field the server reads it from.
+_THINKING_CAP = {
+    AIProvider.LLAMACPP: ("LLAMACPP_THINKING_TOKENS", "thinking_budget_tokens"),
+    AIProvider.SPLASH: ("SPLASH_THINKING_TOKENS", "thinking_token_budget"),
+}
+
+
 def _server_extras(provider: AIProvider) -> dict[str, Any]:
     """What only a local server reads, on every request it gets: llama-server's
-    reading progress, put into the stream (``waiting.PrefillTee``), and the
-    cap on a reply's thinking, which it writes no faster than the answer;
-    how long Ollama keeps the model loaded (``OLLAMA_KEEP_ALIVE``). The
+    reading progress, put into the stream (``waiting.PrefillTee``); the cap
+    on a reply's thinking (``_THINKING_CAP``; why, at each setting); how
+    long Ollama keeps the model loaded (``OLLAMA_KEEP_ALIVE``). The
     settings are the inference component's: without it, none."""
+    extra: dict[str, Any] = {}
     if provider == AIProvider.LLAMACPP:
-        extra: dict[str, Any] = {"return_progress": True}
-        budget = getattr(app_settings, "LLAMACPP_THINKING_TOKENS", -1)
+        extra["return_progress"] = True
+    if provider in _THINKING_CAP:
+        setting, field = _THINKING_CAP[provider]
+        budget = getattr(app_settings, setting, -1)
         if budget >= 0:
-            extra["thinking_budget_tokens"] = budget
-        return extra
+            extra[field] = budget
     keep = getattr(app_settings, "OLLAMA_KEEP_ALIVE", None)
-    return {"keep_alive": keep} if provider == AIProvider.OLLAMA and keep else {}
+    if provider == AIProvider.OLLAMA and keep:
+        extra["keep_alive"] = keep
+    return extra
 
 
 def _local_model(config: AIServiceConfig, settings: Any) -> Any:
-    """The model for a local server (Ollama, llama.cpp's llama-server),
-    over its OpenAI-compatible API. Both stream reasoning in a field
-    pydantic-ai reads (``reasoning``, ``reasoning_content``).
+    """The model for a local server (``LOCAL_PROVIDERS``), over its
+    OpenAI-compatible API. Each streams reasoning in a field pydantic-ai
+    reads (``reasoning``, ``reasoning_content``).
 
     ``AsyncOpenAI``, ``OpenAIChatModel`` and ``OpenAIProvider`` are read off
     this module (not imported locally) so tests can patch them here.
     """
     openai_client = AsyncOpenAI(
-        api_key="local",  # neither needs auth; the client demands something
+        api_key="local",  # none needs auth; the client demands something
         base_url=local_base_url(config.provider, settings),
         # A retry would queue behind the abandoned request, still reading
         # the same prompt, and start reading it again after.
@@ -235,7 +247,7 @@ def _local_model(config: AIServiceConfig, settings: Any) -> Any:
     # Ollama's OpenAI-compat endpoint silently DROPS the modern
     # ``max_completion_tokens`` field (only ``max_tokens`` maps to
     # num_predict), so route the cap to the legacy field or every
-    # generation runs uncapped; llama-server takes it too.
+    # generation runs uncapped; the other local servers take it too.
     from pydantic_ai.profiles.openai import OpenAIModelProfile
 
     # On the model, not an agent's settings: every caller's requests carry

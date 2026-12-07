@@ -24,11 +24,13 @@ from app.services.shared.deps import caller_is_admin
 from app.services.system import kept_requests, service_pieces, staged_paths
 from app.services.system.kept_requests import RequestHops
 
-SOURCES = ("request_id", "route", "stops", "node", "inside")
+# The narrowest ask first: of several named, the first usable is drawn.
+SOURCES = ("request_id", "route", "node", "inside", "stops")
 
 
 class PathAsk(BaseModel):
-    """What she asks for: a title and exactly one source."""
+    """What she asks for: a title and a source; of several, the first
+    usable in ``SOURCES``' order, the rest dropped."""
 
     title: str
     request_id: str | None = None  # a kept request's ``id``
@@ -39,18 +41,20 @@ class PathAsk(BaseModel):
 
     @model_validator(mode="after")
     def _one_source(self) -> PathAsk:
-        given = [n for n in SOURCES if getattr(self, n) is not None]
-        if len(given) != 1:
+        given = [n for n in SOURCES if getattr(self, n)]  # "" and [] name nothing
+        if not given:
             raise ValueError(
                 "name one of request_id (a kept request: its replay), route "
                 "('METHOD /path': its code path, drawn for you), stops (two "
                 "or more node ids such as service:auth, for a flow no request "
                 "or route shows), node (one node id: how it is wired) or "
-                "inside (a service id such as service:ai: what is inside it); got "
-                f"{', '.join(given) or 'none'}"
+                "inside (a service id such as service:ai: what is inside it); got none"
             )
-        if self.stops is not None and len(self.stops) < 2:
+        usable = [n for n in given if n != "stops" or len(self.stops or []) > 1]
+        if not usable:
             raise ValueError("stops: a flow goes from one part to another; name two")
+        for dropped in set(SOURCES) - {usable[0]}:
+            setattr(self, dropped, None)
         return self
 
 

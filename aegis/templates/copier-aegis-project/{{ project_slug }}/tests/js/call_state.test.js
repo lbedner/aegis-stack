@@ -134,6 +134,14 @@ test('its next reply is no longer the cut one', () => {
   assert.equal(state.leaving, true);
 });
 
+test('what it says to your next turn is no longer the cut one', () => {
+  // 2026-12-06: a fast local model had written its whole answer before you
+  // spoke over it, so the cut reply had no end left to come; "you can stop
+  // talking" got a goodbye whose end_call was taken for the cut reply's.
+  const { state } = play(...GREETED, audio(true), CUT, ONSET, TURN_END, GOODBYE);
+  assert.equal(state.leaving, true);
+});
+
 test('speaking over the tail of its goodbye keeps the call', () => {
   // Its audio ends on its own with you already talking: no cut comes.
   const tail = [...CHECKED_IN, IDLE, audio(true), speech(true), audio(false)];

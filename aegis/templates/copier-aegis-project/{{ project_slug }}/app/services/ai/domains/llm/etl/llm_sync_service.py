@@ -261,7 +261,7 @@ class LLMSyncService(UpsertMixin):
 
     async def sync_local(self, dry_run: bool = False) -> SyncResult:
         """Sync the models the app's inference engine serves to the catalog
-        (Ollama's, or llama.cpp's one), under the engine's name, each at the
+        (all Ollama has pulled, or a single-model server's one), under the engine's name, each at the
         window it is given (``fit_context``) or serves while loaded
         (unknown, 0, while neither).
 

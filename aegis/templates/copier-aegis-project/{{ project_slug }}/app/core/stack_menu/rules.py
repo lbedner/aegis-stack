@@ -77,7 +77,7 @@ RULES: tuple[Rule, ...] = (
         reads=("ai.providers", "inference.engine"),
         says=(
             "An inference component named beside a local AI provider "
-            "(ollama, llamacpp) runs that provider's engine: one local "
+            "(ollama, llamacpp, splash) runs that provider's engine: one local "
             "provider, not no_chat, not the other engine. Leave inference "
             "out and the provider brings it."
         ),

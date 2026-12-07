@@ -29,7 +29,9 @@ def answer_length(level: str) -> str:
     """The section that sets how long an answer runs (``ANSWER_LENGTHS``),
     over anything said about length above it."""
     return (
-        f"## ANSWER LENGTH\n\n{ANSWER_LENGTHS[level]} Never close by offering to say more. This "
+        f"## ANSWER LENGTH\n\n{ANSWER_LENGTHS[level]} Never close by offering to say more. "
+        "What you wrote before a tool call was already read: after its result, "
+        "add only what the result changed, never the same answer again. This "
         "decides how long you answer, over anything above."
     )
 

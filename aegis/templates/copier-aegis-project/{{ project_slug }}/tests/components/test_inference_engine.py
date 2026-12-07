@@ -16,7 +16,7 @@ from app.components.inference.engine import (
     InferenceServerStatus,
     RunningModel,
 )
-from tests import _fake_llamacpp, _fake_ollama
+from tests import _fake_llamacpp, _fake_ollama, _fake_splash
 from tests._fake_ollama import down, serving
 
 # Each engine's fake server: its name in ``ENGINES`` and the JSON it
@@ -25,15 +25,17 @@ SERVERS = [
     pytest.param("ollama", _fake_ollama.ROUTES, id="ollama"),
     pytest.param("llamacpp", _fake_llamacpp.ROUTES, id="llamacpp"),
     pytest.param("llamacpp", _fake_llamacpp.ROUTER, id="llamacpp-router"),
+    pytest.param("splash", _fake_splash.ROUTES, id="splash"),
 ]
 TWO = {"qwen2.5:7b", "llama3.1:8b"}
 # What each serves: the models installed, and those loaded. Ollama and a
-# llama-server router have two with one loaded; a single-model llama-server,
-# its one.
+# llama-server router have two with one loaded; a single-model llama-server
+# and Splash, their one.
 SERVES = {
     id(_fake_ollama.ROUTES): (TWO, ["qwen2.5:7b"]),
     id(_fake_llamacpp.ROUTES): ({"qwen2.5:7b"}, ["qwen2.5:7b"]),
     id(_fake_llamacpp.ROUTER): (TWO, ["qwen2.5:7b"]),
+    id(_fake_splash.ROUTES): ({_fake_splash.MODEL}, [_fake_splash.MODEL]),
 }
 
 
@@ -52,7 +54,9 @@ class TestTheContract:
         installed, loaded = SERVES[id(routes)]
 
         assert isinstance(status, InferenceServerStatus)
-        assert status.available and status.version
+        assert status.available
+        # Splash's API does not say which Splash it is.
+        assert bool(status.version) == (name != "splash")
         assert {m.name for m in status.installed_models} == installed
         assert [m.name for m in status.running_models] == loaded
         assert all(isinstance(m, InferenceModel) for m in status.installed_models)
@@ -133,13 +137,65 @@ def test_an_engine_is_had_by_its_name() -> None:
     assert get_inference_engine("llamacpp").NAME == "llamacpp"
 
 
-async def test_a_single_model_llama_server_cannot_move_its_model() -> None:
+@pytest.mark.parametrize(
+    ("name", "routes"),
+    [("llamacpp", _fake_llamacpp.ROUTES), ("splash", _fake_splash.ROUTES)],
+)
+async def test_a_single_model_server_cannot_move_its_model(
+    name: str, routes: dict[str, Any]
+) -> None:
     """Its one model is the one it was started with: there is no load or
     unload to offer, and asking for one does nothing."""
-    engine = _engine("llamacpp", serving(_fake_llamacpp.ROUTES))
+    engine = _engine(name, serving(routes))
 
     assert not (await engine.get_server_status()).can_load_unload
     assert not await engine.move("unload", "qwen2.5:7b")
+
+
+async def test_splash_reports_its_one_model_and_what_it_holds() -> None:
+    """The model it was started with, once: a further name it answers to
+    (``--served-model-name``) is that model, not a second one. Its size is
+    its weights; what it holds in memory is the whole engine's."""
+    status = await _engine("splash", serving(_fake_splash.ROUTES)).get_server_status()
+    [model], [running] = status.installed_models, status.running_models
+
+    assert model.size == 19766936576
+    assert model.details.context_length == 1048576
+    assert model.capabilities == ["completion", "tools", "vision", "thinking"]
+    assert running.size_vram == 25834553344
+    assert running.context_length == 1048576
+
+
+async def test_splash_with_its_weights_released_holds_nothing() -> None:
+    """Idle (10 minutes, unless told otherwise) it frees its weights, and
+    the next request waits while it restores them: the model is still what
+    it serves, in memory no longer, and a quiet turn is loading."""
+    routes = _fake_splash.ROUTES | {
+        "/status": _fake_splash.ROUTES["/status"] | {"weights": {"released": True}}
+    }
+    engine = _engine("splash", serving(routes))
+    status = await engine.get_server_status()
+
+    assert status.available and status.running_models == []
+    assert [m.name for m in status.installed_models] == [_fake_splash.MODEL]
+    assert await engine.waiting_reason(_fake_splash.MODEL) == "loading"
+
+
+@pytest.mark.parametrize(("setting", "window"), [(131072, 131072), (0, 1048576)])
+async def test_chat_runs_splash_at_the_window_it_is_set_to(
+    monkeypatch: pytest.MonkeyPatch, setting: int, window: int
+) -> None:
+    """Splash holds as much as the model takes (a million tokens of Qwen4);
+    chat sizes its history to ``SPLASH_CONTEXT``, up to that, and the
+    catalog has it whether or not the weights are in memory."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "SPLASH_CONTEXT", setting)
+    engine = _engine("splash", serving(_fake_splash.ROUTES))
+
+    assert await engine.fit_context([_fake_splash.MODEL]) == {
+        _fake_splash.MODEL: window
+    }
 
 
 @pytest.mark.parametrize("action", ["load", "unload"])

@@ -415,7 +415,11 @@ def _sent(
     monkeypatch.setattr(
         model_factory,
         "app_settings",
-        SimpleNamespace(LLAMACPP_THINKING_TOKENS=tokens, OLLAMA_KEEP_ALIVE=keep),
+        SimpleNamespace(
+            LLAMACPP_THINKING_TOKENS=tokens,
+            SPLASH_THINKING_TOKENS=tokens,
+            OLLAMA_KEEP_ALIVE=keep,
+        ),
     )
     model = model_factory._local_model(
         AIServiceConfig(provider=provider, model="qwen"), MagicMock()
@@ -444,6 +448,17 @@ class TestLocalServerExtras:
         assert _sent(monkeypatch, AIProvider.LLAMACPP, tokens=-1) == {
             "return_progress": True
         }
+
+    def test_splash_thinks_within_the_budget(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``SPLASH_THINKING_TOKENS``, in the field Splash reads it from."""
+        assert _sent(monkeypatch, AIProvider.SPLASH) == {"thinking_token_budget": 256}
+
+    def test_splash_without_a_budget_thinks_as_the_model_does(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert _sent(monkeypatch, AIProvider.SPLASH, tokens=-1) == {}
 
     def test_ollama_keeps_the_model_loaded_between_turns(
         self, monkeypatch: pytest.MonkeyPatch

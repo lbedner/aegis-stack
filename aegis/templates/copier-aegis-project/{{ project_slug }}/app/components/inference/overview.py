@@ -62,7 +62,7 @@ class Engine(NamedTuple):
 
 
 def text_engine() -> Engine:
-    """The app's text engine (Ollama, or llama.cpp; ``NoEngine`` where it
+    """The app's text engine (one of ``ENGINES``; ``NoEngine`` where it
     runs none, for the page that says how to add one)."""
     engine = inference_engine_class()
     return Engine(engine.NAME, engine.LABEL, TEXT)

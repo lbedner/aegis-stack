@@ -287,7 +287,7 @@ Manage the local model catalog. See [LLM Catalog](llm-catalog.md) for full docum
 
 ### llm sync
 
-Sync model data from cloud APIs or the local inference engine (Ollama, llama.cpp):
+Sync model data from cloud APIs or the local inference engine (Ollama, llama.cpp, Splash):
 
 ```bash
 # Default: sync chat models from cloud (OpenRouter + LiteLLM)

@@ -60,6 +60,41 @@ async def test_a_server_that_is_not_ollama_is_not_ollama(
     assert await health._ollama_models("http://localhost:11434") is None
 
 
+{% if include_inference %}
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "label"),
+    [
+{%- if inference_engine == "llamacpp" %}
+        ("llamacpp", "llama.cpp"),
+{%- endif %}
+        ("splash", "Splash"),
+    ],
+)
+async def test_a_local_engine_that_does_not_answer_is_a_warning(
+    monkeypatch: pytest.MonkeyPatch, provider: str, label: str
+) -> None:
+    """A provider served by an inference engine other than Ollama is asked
+    through that engine, and said by its name; Ollama is not probed beside
+    it."""
+    from app.core import config
+
+    monkeypatch.setattr(config.settings, "AI_PROVIDER", provider)
+    monkeypatch.setattr(
+        config.settings, f"{provider.upper()}_BASE_URL", "http://127.0.0.1:1"
+    )
+
+    status = await check_ai_service_health()
+
+    assert status.status == ComponentStatusType.WARNING
+    assert (
+        status.message == f"AI service configured for {label} but server not reachable"
+    )
+    assert status.metadata[f"{provider}_available"] is False
+    assert "ollama_detected" not in status.metadata
+{% endif %}
+
+
 class TestAIHealthCheck:
     """Test AI service health check functionality."""
 

@@ -46,6 +46,15 @@ class Mode(StrEnum):
     ASYNC = "async"  # handed to the queue, never waited on
 
 
+def kind_named(text: str) -> Kind:
+    """The kind ``text`` names, as it is or in the plural (``routes``,
+    ``components``); ValueError listing the kinds there are."""
+    for name in (text, text.removesuffix("s")):
+        if name in set(Kind):
+            return Kind(name)
+    raise ValueError(f"No kind {text!r}; known: {', '.join(Kind)}")
+
+
 def parse_node_id(found: str) -> tuple[Kind, str]:
     """``node_id`` the other way, in the system model's kinds."""
     return parse_id(found, Kind)

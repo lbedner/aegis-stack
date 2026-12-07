@@ -41,7 +41,7 @@ from app.services.ai.models.provider_names import LOCAL_PROVIDERS, local_base_ur
     openai extra, which is installed only for OpenAI-compatible providers.
     Skip these module-level imports otherwise (e.g. an anthropic-only build),
     or the module fails to import a package that was never installed. #}
-{%- set _has_openai = "openai" in ai_providers or "public" in ai_providers or "pollinations" in ai_providers or "openrouter" in ai_providers or "ollama" in ai_providers or "llamacpp" in ai_providers or "mistral" in ai_providers or "cohere" in ai_providers %}
+{%- set _has_openai = "openai" in ai_providers or "public" in ai_providers or "pollinations" in ai_providers or "openrouter" in ai_providers or "ollama" in ai_providers or "llamacpp" in ai_providers or "splash" in ai_providers or "mistral" in ai_providers or "cohere" in ai_providers %}
 
 import json
 import importlib

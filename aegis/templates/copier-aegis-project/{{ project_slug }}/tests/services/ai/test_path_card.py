@@ -13,7 +13,7 @@ from app.core.ontology.model import ContainerNode, EdgeKind, SystemModel
 from app.core.tools import acting_as, result_data
 from app.services.ai.domains.chat import cards, path_card
 from app.services.ai.domains.chat.cards import card_stage, draw_card
-from app.services.ai.domains.chat.path_card import PathAsk, PathCard
+from app.services.ai.domains.chat.path_card import SOURCES, PathAsk, PathCard
 from app.services.ai.domains.chat.user_memory import memory_user
 from app.services.ai.models.chat_card import ChatCard
 from app.services.system.kept_requests import RequestHops
@@ -116,21 +116,48 @@ async def test_a_route_is_its_dry_path(monkeypatch: pytest.MonkeyPatch) -> None:
     assert card.path == KEPT
 
 
+def test_a_card_naming_no_source_says_what_each_is_for() -> None:
+    """The refusal says what each source is for, so the next call is the
+    right one, not another guess."""
+    with pytest.raises(ValueError, match="one of") as refused:
+        PathAsk(title="x")
+    assert "got none" in str(refused.value)
+    assert "drawn for you" in str(refused.value)
+
+
 @pytest.mark.parametrize(
-    ("sources", "got"),
+    ("sources", "kept"),
     [
-        ({}, "got none"),
-        ({"request_id": "a" * 32, "route": "GET /x"}, "got request_id, route"),
-        ({"route": "GET /x", "stops": ["a", "b"]}, "got route, stops"),
+        (
+            {"node": "component:cache", "inside": "one Redis"},
+            {"node": "component:cache"},
+        ),
+        (
+            {"stops": ["component:backend", "service:ai"], "node": "component:cache"},
+            {"node": "component:cache"},
+        ),
+        ({"route": "", "node": "component:cache"}, {"node": "component:cache"}),
+        (
+            {"stops": ["service:ai"], "node": "component:cache"},
+            {"node": "component:cache"},
+        ),
+        ({"request_id": "a" * 32, "route": "GET /x"}, {"request_id": "a" * 32}),
     ],
 )
-def test_a_card_names_exactly_one_source(sources: dict[str, Any], got: str) -> None:
-    """The refusal says what was given and what each source is for, so the
-    next call is the right one, not another guess."""
-    with pytest.raises(ValueError, match="one of") as refused:
-        PathAsk(title="x", **sources)
-    assert got in str(refused.value)
-    assert "drawn for you" in str(refused.value)
+def test_a_card_naming_several_sources_draws_the_first(
+    sources: dict[str, Any], kept: dict[str, Any]
+) -> None:
+    """Asked for the cache's wiring with a note in ``inside``, then with
+    ``stops`` beside it, she was refused twice before it drew (2026-12-07):
+    the first usable source, in ``SOURCES``' order, is drawn, the rest
+    dropped."""
+    ask = PathAsk(title="x", **sources)
+    assert {n: getattr(ask, n) for n in SOURCES if getattr(ask, n) is not None} == kept
+
+
+def test_one_stop_alone_is_refused() -> None:
+    with pytest.raises(ValueError, match="name two"):
+        PathAsk(title="x", stops=["service:ai"])
 
 
 async def test_only_an_admin_draws_one() -> None:

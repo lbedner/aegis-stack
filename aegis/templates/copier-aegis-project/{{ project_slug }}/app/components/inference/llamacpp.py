@@ -174,15 +174,7 @@ class LlamaCppEngine(BaseInferenceEngine):
             available=True,
             version=props.get("build_info"),
             running_models=[
-                RunningModel(
-                    name=m.name,
-                    model=m.model,
-                    size=m.size,
-                    details=m.details,
-                    context_length=context,
-                )
-                for m, warm, context in served
-                if warm
+                RunningModel.of(m, context) for m, warm, context in served if warm
             ],
             installed_models=[m for m, _, _ in served],
             can_load_unload=_routing(listing),

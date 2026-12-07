@@ -9,6 +9,19 @@
 
 ### Added
 
+- **Splash is a third local engine.** `inference[splash]` (and the
+  `ai[splash]` provider that brings it) serves one model on Apple
+  silicon through [Splash](https://github.com/incoai/splash): `make
+  splash` starts it on `SPLASH_MODEL`, on the host whatever the
+  placement, accepting the name a container asks for the host by. Every
+  request carries `SPLASH_THINKING_TOKENS` (default 512): uncapped, 7 of
+  48 turns of a long tool-calling chat thought to the reply limit and
+  answered nothing; capped, none did. On the same chats a median turn
+  took 11.4 s, where Ollama's MLX runner took 22.8 s (Qwen4-35B-A3B,
+  48 GB M4 Max). Overseer shows its model as loaded only while its
+  weights are in memory (it frees them when idle). `make serve` starts
+  it, and a host Kokoro-FastAPI where a checkout is, and `make stop`
+  stops them.
 - **The assistant draws the stack she is putting together.** A `stack`
   card kind: she passes the selection, the check stages what it builds,
   and the card shows it on Overseer's own map: every part, its options,

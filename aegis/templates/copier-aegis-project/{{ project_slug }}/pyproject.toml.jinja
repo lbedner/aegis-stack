@@ -138,7 +138,7 @@ dependencies = [
    ollama, mistral, cohere — all via OpenAI-compatible endpoints) needs the
    openai extra, not its own native SDK. The agent builder imports that SDK
    whatever the provider (llm/agents.py), so the extra is always there. #}
-{%- set _mapped_extras = (ai_providers | replace("public", "openai") | replace("openrouter", "openai") | replace("llamacpp", "openai") | replace("ollama", "openai") | replace("mistral", "openai") | replace("cohere", "openai")) ~ ",openai" %}
+{%- set _mapped_extras = (ai_providers | replace("public", "openai") | replace("openrouter", "openai") | replace("llamacpp", "openai") | replace("splash", "openai") | replace("ollama", "openai") | replace("mistral", "openai") | replace("cohere", "openai")) ~ ",openai" %}
 {#- Several providers collapse to "openai"; dedupe so the extras list stays clean (e.g. openai + mistral -> [openai], not [openai,openai]). #}
 {%- set pydantic_extras = _mapped_extras.split(",") | map("trim") | unique | join(",") %}
 {#- A live call is a Pydantic AI realtime session (2.51 brought them): the
@@ -152,7 +152,7 @@ dependencies = [
     installs carry the dependency but never touch it. #}
     "pydantic-ai-harness[codemode]>=0.24.0,<0.37",
     "httpx>=0.27.0,<0.29",
-{%- if ai_voice and ("ollama" in ai_providers or "llamacpp" in ai_providers) %}
+{%- if ai_voice and ("ollama" in ai_providers or "llamacpp" in ai_providers or "splash" in ai_providers) %}
     # A live call on a local model hears its turns in the app (Silero VAD
     # and Smart Turn, voice/cascade): small ONNX models, no torch.
     "onnxruntime>=1.32,<2",
@@ -160,7 +160,7 @@ dependencies = [
 {%- else %}
     # LangChain framework dependencies
     "langchain-core>=1.1.0,<2",
-{%- if "openai" in ai_providers or "public" in ai_providers or "ollama" in ai_providers or "llamacpp" in ai_providers %}
+{%- if "openai" in ai_providers or "public" in ai_providers or "ollama" in ai_providers or "llamacpp" in ai_providers or "splash" in ai_providers %}
     "langchain-openai>=1.1.0,<2",
 {%- endif %}
 {%- if "anthropic" in ai_providers %}
@@ -395,8 +395,8 @@ cmd = "docker compose -f docker-compose.yml --profile prod down --remove-orphans
 {% endif %}
 
 [tool.poe.tasks.stop]
-help = "Gracefully stop all services"
-cmd = "docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile dev down --remove-orphans"
+help = "Gracefully stop all services{% if include_inference %} (and the host servers serve started){% endif %}"
+script = "scripts.dev_tasks:stop"
 
 [tool.poe.tasks.clean]
 help = "Clean up project containers, networks, volumes, and images"

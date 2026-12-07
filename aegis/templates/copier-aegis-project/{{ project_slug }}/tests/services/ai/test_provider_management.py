@@ -268,15 +268,10 @@ class TestProviderApiKeyUrls:
 
     def test_all_paid_providers_have_urls(self) -> None:
         """All paid providers should have API key URLs."""
-        # PUBLIC and the local providers don't need API keys
-        no_api_key_providers = {
-            AIProvider.PUBLIC,
-            AIProvider.OLLAMA,
-            AIProvider.LLAMACPP,
-            AIProvider.POLLINATIONS,
-        }
+        from app.services.ai.models.provider_names import KEYLESS_PROVIDERS
+
         for provider in AIProvider:
-            if provider not in no_api_key_providers:
+            if provider not in KEYLESS_PROVIDERS:
                 url = get_provider_api_key_url(provider.value)
                 assert url is not None, f"Provider {provider.value} missing API key URL"
                 assert url.startswith("https://"), (

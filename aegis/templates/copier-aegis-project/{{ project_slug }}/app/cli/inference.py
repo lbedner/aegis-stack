@@ -15,6 +15,8 @@ Inference and the inference API:
   (``make llama``).
 - ``inference llama-unload`` - every model it holds out of memory
   (``make llama-unload``).
+- ``inference splash`` - Splash serving ``SPLASH_MODEL``, here
+  (``make splash``).
 - ``inference kokoro`` - Kokoro-FastAPI served from its checkout, here
   (``make kokoro``).
 """
@@ -34,6 +36,7 @@ from app.cli import theme
 from app.components.inference import overview
 from app.components.inference.llamacpp import LlamaCppEngine, router_command
 from app.components.inference.ollama_library import link_ollama as link
+from app.components.inference.splash import SplashEngine, serve_command
 from app.core import hearing_server, speech_server
 from app.core.config import settings
 
@@ -141,6 +144,16 @@ async def hearing_model(
     theme.good(f"{hearing_server.NAME}: {model} {action}ed")
 
 
+def _become(argv: list[str], install: str) -> None:
+    """This process becomes the server ``argv`` starts (Ctrl-C stops it),
+    said first; where it is not installed, how to get it."""
+    theme.good(" ".join(argv))
+    try:
+        os.execvp(argv[0], argv)
+    except FileNotFoundError:
+        theme.fail(f"{argv[0]} is not installed: {install}")
+
+
 def _folders() -> tuple[Path, Path]:
     """Ollama's folder, and the one a llama-server router serves."""
     return (
@@ -179,15 +192,25 @@ async def llama() -> None:
     folder.mkdir(parents=True, exist_ok=True)
     argv = router_command(
         str(folder),
-        urlsplit(LlamaCppEngine.configured_url()).port or 8080,
+        LlamaCppEngine.port(),
         settings.LLAMACPP_CONTEXT,
         settings.LLAMACPP_ARGS,
     )
-    theme.good(" ".join(argv))
-    try:
-        os.execvp(argv[0], argv)
-    except FileNotFoundError:
-        theme.fail("llama-server is not installed: brew install llama.cpp")
+    _become(argv, "brew install llama.cpp")
+
+
+@app.command()
+async def splash() -> None:
+    """Serve Splash on this machine (make splash): this process becomes
+    Splash serving SPLASH_MODEL (downloaded at the first start) on
+    SPLASH_BASE_URL's port, where the app's containers reach it, with
+    SPLASH_ARGS. Ctrl-C stops it."""
+    argv = serve_command(
+        settings.SPLASH_MODEL,
+        SplashEngine.port(),
+        settings.SPLASH_ARGS,
+    )
+    _become(argv, "brew install incoai/tap/splash")
 
 
 @app.command("llama-unload")

@@ -34,7 +34,7 @@
     leaving: false, // its goodbye is under way
     played: false, // ... and has played out
     spoke: false, // ... and you started speaking since
-    cut: false, // its reply was spoken over and is not yet done
+    cut: false, // its reply was spoken over: until that reply ends, or your next turn does
     turns: false, // the provider reports when you start and stop
     owed: false, // your turn ended: its answer is coming
     chooses: false, // it answers when it chooses to, not every turn (GPT-Live)
@@ -79,6 +79,7 @@
         // turn ends ('reply'); a timeout if a provider ever drops a turn.
         s.hearing = false;
         s.owed = !s.chooses;
+        s.cut = false; // what it says next answers this, not the cut reply
         break;
       case 'heard': // your transcript is done: the turn's end only where
         // the provider reports none (Gemini); elsewhere it can come late

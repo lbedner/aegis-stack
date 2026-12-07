@@ -366,7 +366,7 @@ def _create_local_agent(
     agent_name: str | None = None,
 ) -> Agent:
     """
-    Create agent for a local provider (Ollama, llama.cpp), over its
+    Create agent for a local provider (``LOCAL_PROVIDERS``), over its
     server's OpenAI-compatible API endpoint.
 
     Args:

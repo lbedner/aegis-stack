@@ -155,6 +155,7 @@ inference_engine:
   choices:
     - "ollama"
     - "llamacpp"
+    - "splash"
     - "no_chat"
   when: "{{ include_inference }}"
 

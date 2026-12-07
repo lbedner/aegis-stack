@@ -45,6 +45,14 @@ def engine_database(engine: str | None) -> list[str]:
     return [f"{ComponentNames.DATABASE}[{engine}]"] if engine else []
 
 
+def _own_engine(providers: list[str]) -> list[str]:
+    """The engine a chosen local provider other than Ollama's needs, the
+    one of its name (llama.cpp, Splash); none where there is no such
+    provider."""
+    named = [e for e in InferenceEngines.ALL if e != InferenceEngines.OLLAMA]
+    return [e for e in named if e in providers][:1]
+
+
 def ai_inference(providers: list[str], rag: bool) -> list[str]:
     """The inference component the AI service brings. A local provider
     brings its engine of the same name (on the host, unless
@@ -53,7 +61,7 @@ def ai_inference(providers: list[str], rag: bool) -> list[str]:
     out of the app (``rag``) brings the embeddings server where nothing
     else embeds: no OpenAI key, no Ollama. That is the whole component,
     with no chat server, beside a hosted provider."""
-    engine = [InferenceEngines.LLAMACPP] if AIProviders.LLAMACPP in providers else []
+    engine = _own_engine(providers)
     ollama = AIProviders.OLLAMA in providers and not engine
     if rag and not rag_embeds_out(providers, ollama):
         axes = [*(engine or [InferenceEngines.NONE]), InferenceEmbeddings.EMBEDDINGS]
@@ -146,9 +154,7 @@ def inference_engine(component: str, providers: list[str]) -> str:
     for engine in named:
         if engine.strip() in InferenceEngines.CHOICES:
             return engine.strip()
-    if AIProviders.LLAMACPP in providers:
-        return InferenceEngines.LLAMACPP
-    return InferenceEngines.DEFAULT
+    return (_own_engine(providers) or [InferenceEngines.DEFAULT])[0]
 
 
 def local_engine_rule(providers: list[str], engine: str) -> str | None:

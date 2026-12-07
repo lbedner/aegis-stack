@@ -6,11 +6,14 @@ bootstrap default. The override has to take effect without a restart, which
 is what these tests pin.
 """
 
+from typing import Any
+
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.ai.domains.llm import active_model
 from app.services.ai.domains.llm.config import get_ai_config
+from tests._session import opens
 
 
 class _Settings:
@@ -196,6 +199,25 @@ class TestSettingsApplication:
         assert applied is False
         assert settings.AI_MODEL == "auto"
         assert settings.AI_PROVIDER == "public"
+
+    @pytest.mark.asyncio
+    async def test_adopting_the_selection_takes_no_write_lock(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """It only reads, and runs often: opened as a writer it took the
+        write lock for that read, and a blocking session on the same loop
+        waiting for that lock kept every process out for the whole busy
+        timeout."""
+        asked: list[dict[str, bool]] = []
+        opener = opens(async_db_session)
+
+        def get_async_session(**how: bool) -> Any:
+            asked.append(how)
+            return opener(**how)
+
+        monkeypatch.setattr("app.core.db.get_async_session", get_async_session)
+        await active_model.sync_from_db(_Settings())
+        assert asked == [{"read_only": True}]
 
 
 class TestClearOverride:

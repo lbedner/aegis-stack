@@ -257,6 +257,15 @@ AI_PROVIDER=llamacpp
 AI_MODEL=qwen3:1.7b   # the server's --alias
 ```
 
+## Splash (Local)
+
+[Splash](https://github.com/incoai/splash) serving one model on Apple silicon, behind the same [Inference component](../../components/inference.md): `ai[splash]` brings in `inference[splash]`. See the component page for how to start it (`make splash`) and for the cap on a reply's thinking, `SPLASH_THINKING_TOKENS`, which every request carries.
+
+```bash
+AI_PROVIDER=splash
+AI_MODEL=mlx-community/Qwen4-35B-A3B-4bit   # the model it was started on (SPLASH_MODEL)
+```
+
 ### Switching Models via CLI
 
 With the LLM Catalog, you can discover and switch Ollama models:

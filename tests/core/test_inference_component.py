@@ -125,6 +125,8 @@ def test_a_new_rag_brings_the_embeddings_server_where_nothing_embeds() -> None:
     assert ai_inference(["openai", "anthropic"], True) == []
     assert ai_inference(["anthropic"], False) == []
     assert ai_inference(["llamacpp"], False) == ["inference[llamacpp]"]
+    assert ai_inference(["splash"], False) == ["inference[splash]"]
+    assert ai_inference(["splash"], True) == ["inference[splash,embeddings]"]
 
     def brought(service: str) -> list[str]:
         return ServiceResolver.resolve_service_dependencies([service])[1]
@@ -465,6 +467,43 @@ def test_the_llamacpp_provider_pulls_in_its_engine() -> None:
     brought = compute_auto_requires(ai, parse_options("ai[llamacpp,sqlite]", ai))
     assert "inference[llamacpp]" in brought
     assert "inference" not in brought
+
+
+def test_the_splash_provider_pulls_in_its_engine() -> None:
+    ai = SERVICES["ai"]
+    brought = compute_auto_requires(ai, parse_options("ai[splash,sqlite]", ai))
+    assert "inference[splash]" in brought
+    assert "inference" not in brought
+
+
+def test_splash_stays_on_the_host_whatever_the_placement() -> None:
+    """It runs on Metal, which a container does not have: placed in Docker,
+    the component's other servers get their containers and Splash none,
+    and the app still asks the host for it."""
+    found = TemplateGenerator(
+        "demo", ["inference[splash,docker,kokoro_fastapi]"]
+    ).get_template_context()
+    assert found[AnswerKeys.INFERENCE_ENGINE] == "splash"
+    assert found["docker_services"][-1] == "kokoro-fastapi"
+    assert "splash" not in found["docker_services"]
+
+    compose = _compose(inference_engine="splash", inference_placement="docker")
+    assert not {"splash", "ollama", "llamacpp"} & set(compose["services"])
+    assert not any(v.startswith("splash") for v in compose.get("volumes") or {})
+    assert "splash" not in compose["services"]["webserver"].get("depends_on", {})
+    settings = _render(
+        "app/core/speech_settings.py.jinja",
+        include_inference=True,
+        inference_engine="splash",
+        inference_placement="docker",
+        ollama_mode="docker",
+    )
+    assert 'INFERENCE_ENGINE: str = "splash"' in settings
+    assert 'SPLASH_BASE_URL: str = "http://host.docker.internal:8095"' in settings
+    makefile = _render(
+        "Makefile.jinja", include_inference=True, inference_placement="docker"
+    )
+    assert "\nsplash: " in makefile and "\nllama: " not in makefile
 
 
 def test_llamacpp_in_docker_runs_its_own_container() -> None:

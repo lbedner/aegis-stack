@@ -712,6 +712,23 @@ class TestWhatIsWrongRidesTheMessage:
             < context.index("User: how are you?")
         )
 
+    def test_a_thread_asked_nothing_is_not_told_it(
+        self, mock_ai_settings: MagicMock
+    ) -> None:
+        """A call opens on the thread alone, no question: the line was the
+        newest thing she read, and she took it for the latest topic,
+        picking up the missing keys it listed after the talk had moved on
+        (2026-12-07). It goes beside a question."""
+        thread = _short_thread()
+        thread.add_message(MessageRole.ASSISTANT, "fine")
+
+        context = AIService(mock_ai_settings)._build_conversation_context(
+            thread, right_now=COMMS.message
+        )
+
+        assert context.endswith("Assistant: fine")
+        assert COMMS.message not in context
+
 
 class TestHistoryBudget:
     """History is budgeted by size, not message count: one agent's answers

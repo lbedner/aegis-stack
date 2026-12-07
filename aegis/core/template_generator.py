@@ -448,7 +448,7 @@ class TemplateGenerator:
         the hearing and embeddings servers' wherever there is one."""
         found: list[str] = []
         if self.inference_placement == InferencePlacement.DOCKER:
-            if self.inference_engine in InferenceEngines.ALL:
+            if self.inference_engine in InferenceEngines.CONTAINERS:
                 found.append(self.inference_engine)
             if service := InferenceSpeech.SERVICES.get(self.inference_speech):
                 found.append(service)
@@ -620,6 +620,7 @@ class TemplateGenerator:
                 "pollinations": "openai",  # Pollinations uses OpenAI-compatible API
                 "openrouter": "openai",  # OpenRouter uses OpenAI-compatible API
                 "llamacpp": "openai",  # llama-server's OpenAI-compatible API
+                "splash": "openai",  # Splash's OpenAI-compatible API
                 # Future OpenAI-compatible providers go here:
                 # "together": "openai",
                 # "fireworks": "openai",
@@ -660,7 +661,7 @@ class TemplateGenerator:
                 if provider in langchain_packages:
                     deps.append(langchain_packages[provider])
                 elif (
-                    provider in ("public", "pollinations", "ollama", "llamacpp")
+                    provider in ("public", "pollinations", *AIProviders.LOCAL)
                     and "langchain-openai>=1.1.0,<2" not in deps
                 ):
                     # Keyless and local providers use OpenAI-compatible endpoints

@@ -37,11 +37,9 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.realtime.codec import (
-    AudioDelta,
     CancelResponse,
     CreateResponse,
     InputTranscript,
-    OutputTranscript,
     RealtimeCodecEvent,
     RealtimeConnection,
     RealtimeInput,
@@ -62,16 +60,12 @@ from app.core.log import logger
 from app.core.steps import THINKING
 from app.services.ai.domains.chat.chat_kit.run_code_guard import in_scripts
 
-from ..tts import realtime
 from . import turns
+from .voice import Voice
 from .words import ENDS, filler, text_of
 
 if TYPE_CHECKING:
     from .call import CascadeRealtimeModel
-
-# What the call hears in (Silero and Smart Turn's rate) and says out (Kokoro's).
-INPUT_RATE = turns.RATE
-OUTPUT_RATE = realtime.RATE
 
 # Each stage of a turn as it starts, to whoever watches the call (the
 # relay: its status line and trail), and logged with how long the one
@@ -124,11 +118,16 @@ class CascadeConnection(RealtimeConnection):
         self._opening: asyncio.Task[None] | None = None  # its answer
         # Words heard and not yet sent to the model (``_replied``).
         self._unasked: list[str] = []
-        self._spoke = False  # the answer in flight has said something
+        self._voice = Voice(model._say, self._tell)
         self._speaking = False  # the caller, between a turn's start and end
         # An answer is due: real words heard, or tool results back. It waits
         # while the caller speaks, so the next words join the question.
         self._owed = False
+        # Words not the caller's own are among the unasked (an approval
+        # told beside the call, a cue): they wait for what she is saying,
+        # ``_due`` the wait.
+        self._told = False
+        self._due: asyncio.Task[None] | None = None
         self._stage: tuple[str | None, float] = (None, time.monotonic())
 
     @property
@@ -152,7 +151,7 @@ class CascadeConnection(RealtimeConnection):
         elif isinstance(content, str):
             if self._opened:
                 self._unasked.append(content)
-                self._owed = True
+                self._owed = self._told = True
                 self._answer()
             else:  # the opening's cue: answered, its read warming the cache
                 self._opened = True
@@ -185,11 +184,13 @@ class CascadeConnection(RealtimeConnection):
             yield event
 
     async def close(self) -> None:
-        for task in [*self._turns, *filter(None, [self._reply])]:
+        tasks = [*self._turns, *filter(None, [self._reply])]
+        for (
+            task
+        ) in tasks:  # all stopped before any is waited for: none starts an answer
             task.cancel()
-            # A task's failure already ended the call (``_failed``).
-            with suppress(asyncio.CancelledError, Exception):
-                await task
+        # A task's failure already ended the call (``_failed``).
+        await asyncio.gather(*tasks, return_exceptions=True)
         self._events.put_nowait(None)
 
     # --- hearing ---------------------------------------------------------------
@@ -219,7 +220,7 @@ class CascadeConnection(RealtimeConnection):
         self._answer()
         if self._reply is None or self._reply.done():
             self._staged(None)  # no answer to come
-        elif self._reply is self._opening and not self._spoke and self._owed:
+        elif self._reply is self._opening and not self._voice.spoke and self._owed:
             # Asked behind the opening's read: sent beside it, the question
             # read the whole prompt again as it ran (2026-11-21).
             self._staged(WARMING)
@@ -251,44 +252,65 @@ class CascadeConnection(RealtimeConnection):
     def _answer(self) -> None:
         """An answer owed is started, unless one is in flight, its tools'
         results are not all back (``_tool_returned``) or the caller is
-        still speaking (their next words join the question)."""
+        still speaking (their next words join the question). Words told
+        beside the call wait for what she is saying (``_told``); the
+        caller's own have cut it off (``_cut_off``)."""
         if not self._owed or self._waiting or self._speaking:
             return
         if self._reply is None or self._reply.done():
-            self._owed = False
+            if self._told and self._voice.left():
+                if self._due is None or self._due.done():
+                    self._due = self._run(self._once_said(), kept=True)
+                return
+            self._voice.spoke = False
             self._reply = self._run(self._replied())
 
+    async def _once_said(self) -> None:
+        await self._voice.heard()
+        self._answer()
+
     async def _cut_off(self) -> None:
-        """The reply in flight stops where it is (the caller spoke over it).
-        One that has said nothing yet is dropped unheard: the caller was not
+        """What she is saying stops where it is (the caller spoke over it):
+        the reply in flight, and what is written but not yet heard. A reply
+        that has said nothing yet is dropped unheard: the caller was not
         done, and its question joins what they say next ("Um" was answered
         while they went on, 2026-11-22). The opening is not cut off before
         its first word: its read of her prompt fills the model's cache, and
         a local model took minutes over it (2026-11-21); once it speaks, the
         read is done."""
         reply = self._reply
-        if reply is None or reply.done():
-            return
-        if reply is self._opening and not self._spoke:
-            return
-        reply.cancel()
-        with suppress(asyncio.CancelledError):
-            await reply
-        if self._spoke:
+        cut = False  # a reply stopped part said
+        if reply is not None and not reply.done():
+            if reply is self._opening and not self._voice.spoke:
+                return
+            reply.cancel()
+            with suppress(asyncio.CancelledError):
+                await reply
+            cut = self._voice.spoke
+        if cut or self._voice.left():
+            # ponytail: an answer written whole stays whole in the history
+            # she reads, though part went unheard; trim it to the sentences
+            # played if she starts answering as though they heard it all.
+            self._voice.drop()
+            if self._due is not None:
+                self._due.cancel()  # asked with what they say next
             self._tell(RealtimeResponseInterruptedEvent())
+        if cut:
             self._tell(ResponseDone(interrupted=True))
 
     async def _replied(self) -> None:
         """One answer: written by the brain, said a sentence at a time as it
         comes; its tool calls handed to the session, which runs them and
         sends their results back (``_tool_returned``)."""
+        self._owed = (
+            False  # here, not where it is started: one stopped first owes it still
+        )
         said: list[str] = []
         pending = ""
-        self._spoke = False
         asked: ModelRequest | None = None
         if self._unasked:
             words = " ".join(self._unasked)
-            self._unasked = []
+            self._unasked, self._told = [], False
             asked = self._asked(words)
         brain = self._model.brain
         messages = brain.prepare_messages(self._history)
@@ -313,9 +335,9 @@ class CascadeConnection(RealtimeConnection):
                         self._staged(None, tell=False)  # thought
                     *whole, pending = ENDS.split(pending + delta)
                     for sentence in filter(str.strip, whole):
-                        await self._say(sentence, said)
+                        await self._voice.say(sentence, said)
                 if pending.strip():
-                    await self._say(pending, said)
+                    await self._voice.say(pending, said)
                 response = stream.get()
         except asyncio.CancelledError:
             if said:
@@ -342,14 +364,6 @@ class CascadeConnection(RealtimeConnection):
         self._tell(ResponseDone(finish_reason=response.finish_reason))
         self._reply = None
         self._answer()  # heard while it read
-
-    async def _say(self, sentence: str, said: list[str]) -> None:
-        text = sentence.strip()
-        separator = " " if said else ""
-        self._spoke = True
-        self._tell(AudioDelta(await self._model._say(text)))
-        self._tell(OutputTranscript(separator + text))
-        said.append(text)
 
     def _staged(self, stage: str | None, *, tell: bool = True) -> None:
         """``stage`` starting (None: the last one over), to whoever watches

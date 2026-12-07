@@ -350,6 +350,21 @@ STACK_COMBINATIONS = [
         expected_pyproject_deps=["fastapi", "flet", "pydantic-ai"],
     ),
     StackCombination(
+        name="inference_splash",
+        # The third engine, with the AI provider that chats with it: on
+        # the host alone (it runs on Metal), so no container ships.
+        components=["inference[splash]"],
+        services=["ai[pydantic-ai,sqlite,splash]"],
+        description="Splash on the host with the splash provider",
+        expected_files=[
+            "app/components/inference/splash.py",
+            "tests/_fake_splash.py",
+            "app/services/system/health_inference.py",
+        ],
+        expected_docker_services=["webserver"],
+        expected_pyproject_deps=["fastapi", "flet", "pydantic-ai"],
+    ),
+    StackCombination(
         name="inference_no_chat",
         # No chat model server: a hosted provider chats, and the component
         # runs only its embeddings server, which RAG embeds through.

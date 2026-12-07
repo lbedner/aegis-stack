@@ -7,19 +7,35 @@ aegis add inference                   # Ollama on the host (the default)
 aegis add inference[docker]           # Ollama as a container in the compose stack
 aegis add inference[llamacpp]         # llama.cpp's llama-server on the host
 aegis add inference[llamacpp,docker]  # llama-server as a container
+aegis add inference[splash]           # Splash on the host (Apple silicon)
 aegis add inference[no_chat,embeddings]  # no chat model server: its other servers only
 ```
 
-The AI service's local provider of the same name pulls the component in, so `aegis init --services "ai[ollama]"` (or `ai[llamacpp]`) gets it without asking; a local provider needs the engine of its name. It also stands alone: a model server with no AI service still gets the client, the health check and the dashboard.
+The AI service's local provider of the same name pulls the component in, so `aegis init --services "ai[ollama]"` (or `ai[llamacpp]`, `ai[splash]`) gets it without asking; a local provider needs the engine of its name. It also stands alone: a model server with no AI service still gets the client, the health check and the dashboard.
 
 ## Which engine
 
-Both sit behind one interface (`get_inference_engine()`), so the health check, the dashboards, the CLI and the catalog read either the same way.
+All sit behind one interface (`get_inference_engine()`), so the health check, the dashboards, the CLI and the catalog read each the same way.
 
 | Engine | What it is | Pick it for |
 |---|---|---|
 | `ollama` (default) | Pulls, loads and frees many models on request. | Trying models; switching between several. |
 | `llamacpp` | `llama-server`: a router over a folder of GGUFs (`make llama`) loads and frees them on request; started on one model, it offers no load or unload. | Chat that runs long tool loops. Its prompt cache rereads a shared prefix fast: a follow-up on a 12k-token prefix takes 0.6 s, where Ollama takes 4.6 s (measured on an M4 Max, the same GGUF). |
+| `splash` | [Splash](https://github.com/incoai/splash): one model, on Apple silicon, started on it (`make splash`); no load or unload. | Chat that runs long tool loops, on a Mac. It keeps a cached state every 32 tokens, so a turn's start rereads little: on real multi-turn chats over a 37k-token prompt, a median turn took 11.4 s where Ollama's MLX runner took 22.8 s (Qwen4-35B-A3B on a 48 GB M4 Max, 48 turns each). |
+
+### Running Splash
+
+Splash runs on Metal, so it is on the host whatever the placement, and has no compose service. `make splash` (`my-app inference splash`) serves `SPLASH_MODEL`, a Hugging Face `owner/repo[:variant]` it downloads at the first start, on `SPLASH_BASE_URL`'s port (default 8095; Splash's own default, 8000, is the app's).
+
+```bash
+brew install incoai/tap/splash
+make splash
+```
+
+- **It is started accepting the name a container asks for the host by** (`--allowed-host host.docker.internal`). Started by hand without it, Splash answers the app 403.
+- **`SPLASH_THINKING_TOKENS`** (default 512, `-1` for no cap) is the most a reply may think before it answers, sent with every request. Uncapped, 7 of 48 turns of the chats above thought until the reply limit and answered nothing; capped at 512, none did.
+- **`make serve` starts it** where `INFERENCE_ENGINE` is `splash` and `splash` is installed, and `make stop` (or Ctrl-C on a foreground serve) stops it; its output goes to `.splash.log`. A Splash already serving on the port refuses a second one, so stop one started by hand first.
+- **`SPLASH_ARGS`** takes any further `splash serve` flags. It frees its weights after 10 idle minutes unless told otherwise (`--idle-release 30m`).
 
 ### Running llama-server
 
@@ -91,8 +107,8 @@ aegis init my-app --components "inference[no_chat,embeddings]" --services "ai[an
 
 | Placement | What ships | Reaches the engine at |
 |---|---|---|
-| `host` (default) | No container. The server runs where it already lives, with the host's GPU. | Ollama: `http://host.docker.internal:11434`; llama.cpp: `http://host.docker.internal:8080`. `127.0.0.1` from the host. |
-| `docker` | An `ollama` or `llamacpp` service in the compose stack, models in a volume. | `http://ollama:11434`, `http://llamacpp:8080` |
+| `host` (default) | No container. The server runs where it already lives, with the host's GPU. | Ollama: `http://host.docker.internal:11434`; llama.cpp: `http://host.docker.internal:8080`; Splash: `http://host.docker.internal:8095`. `127.0.0.1` from the host. |
+| `docker` | An `ollama` or `llamacpp` service in the compose stack, models in a volume. Splash stays on the host. | `http://ollama:11434`, `http://llamacpp:8080` |
 
 Install Ollama from [ollama.com](https://ollama.com/) for host placement, then pull a model:
 
@@ -102,9 +118,9 @@ ollama pull llama3.1
 
 ## What you get
 
-- **`app/components/inference/`**: `engine.py`, the one interface; `ollama.py` and `llamacpp.py`, async clients for each server's models, running models, and (Ollama) load and unload; `activity.py`, an in-memory record of models moving in and out of memory.
-- **Settings:** `INFERENCE_ENGINE`; `OLLAMA_BASE_URL` or `LLAMACPP_BASE_URL` (defaulted from the placement), `OLLAMA_BASE_URL_LOCAL` for CLI commands run on the host, `OLLAMA_HOST_PORT` / `LLAMACPP_HOST_PORT` for the port `make serve` publishes, `OLLAMA_API_KEY` for a server behind auth.
-- **A health check** on the system status, named `inference`, with each engine under it by name (`ollama` or `llamacpp`, `kokoro_fastapi` where a speech server is set, `speaches` where a hearing server is, and `embeddings` where an embeddings server is): reachable, installed and running models, VRAM in use.
+- **`app/components/inference/`**: `engine.py`, the one interface; `ollama.py`, `llamacpp.py` and `splash.py`, async clients for each server's models, running models, and (Ollama) load and unload; `activity.py`, an in-memory record of models moving in and out of memory.
+- **Settings:** `INFERENCE_ENGINE`; `OLLAMA_BASE_URL`, `LLAMACPP_BASE_URL` (defaulted from the placement) or `SPLASH_BASE_URL`, `OLLAMA_BASE_URL_LOCAL` for CLI commands run on the host, `OLLAMA_HOST_PORT` / `LLAMACPP_HOST_PORT` for the port `make serve` publishes, `OLLAMA_API_KEY` for a server behind auth.
+- **A health check** on the system status, named `inference`, with each engine under it by name (`ollama`, `llamacpp` or `splash`, `kokoro_fastapi` where a speech server is set, `speaches` where a hearing server is, and `embeddings` where an embeddings server is): reachable, installed and running models, VRAM in use.
 - **Overseer > Inference** (with the htmx frontend):
     - **Overview:** a row per engine, with its job, whether it answers, what it holds, its memory and who runs on it (the agents whose model it serves, the voice that speaks or listens through it). One bar shows the memory the engines report together.
     - **Engines it lacks** are listed with the command or `.env` address that adds them, never an install button.
@@ -119,6 +135,7 @@ Each engine reports memory its own way, and a row that reports none says why rat
 |---|---|
 | Ollama | Each loaded model's |
 | llama.cpp | None (`/metrics` counts tokens and requests) |
+| Splash | The whole engine's: weights, draft model and caches |
 | Kokoro-FastAPI | Its whole process, with `ENABLE_DEBUG_ENDPOINTS` on |
 
 An engine that reports none but runs as a container in this stack (the embeddings server, speaches, llama.cpp in Docker) shows its container's memory instead, as Docker last measured it, and says so.
@@ -138,7 +155,7 @@ An installed inference takes one later the same way: `aegis add inference[kokoro
 
 | Placement | What ships | Reaches it at |
 |---|---|---|
-| `host` | No container. Run it yourself, with `make kokoro` (below). | `http://host.docker.internal:8880/v1` from containers, `127.0.0.1:8880` from the host |
+| `host` | No container. `make serve` starts it where a checkout is at `SPEECH_SERVER_DIR`, and `make stop` stops it; or run it yourself, with `make kokoro` (below). | `http://host.docker.internal:8880/v1` from containers, `127.0.0.1:8880` from the host |
 | `docker` | A `kokoro-fastapi` service (the CPU image, 2G memory limit), started with `ALLOW_DEV_UNLOAD` and `ENABLE_DEBUG_ENDPOINTS` on. | `http://kokoro-fastapi:8880/v1` |
 
 The answer sets `SPEECH_BASE_URL`'s default; `.env` can point it anywhere. With an address set:

@@ -21,12 +21,15 @@ from ..live_engines import split_model
 from ..models import AudioFormat, AudioInput, SpeechRequest
 from ..tts import realtime
 from . import turns
-from .connection import INPUT_RATE, OUTPUT_RATE, CascadeConnection
+from .connection import CascadeConnection
+from .voice import OUTPUT_RATE, Say
 
 SYSTEM = "cascade"
 
+# What the call hears in (Silero and Smart Turn's rate).
+INPUT_RATE = turns.RATE
+
 Hear = Callable[[bytes], Awaitable[str]]
-Say = Callable[[str], Awaitable[bytes]]
 
 
 class CascadeRealtimeModel(RealtimeModel):

@@ -15,7 +15,7 @@ from starlette.requests import Request
 
 from app.core.client_session import cookie_name
 from app.core.constants import ComponentName
-from app.core.ontology import Kind
+from app.core.ontology.model import kind_named
 from app.core.ontology.parts import concern_of
 from app.core.overseer_pages import service_pages
 from app.core.parts import Category
@@ -266,7 +266,7 @@ def sidebar_sections(
     else:
         tagged = [(e, e.concern or Category.APP) for e in pages]
         tagged += [
-            (e, concern_of(Kind(group.removesuffix("s")), e.name))
+            (e, concern_of(kind_named(group), e.name))
             for group in ("components", "services")
             for e in navigation[group]
         ]

@@ -22,6 +22,7 @@ from pydantic_ai.messages import (
     SpeechPartDelta,
     ToolReturnPart,
 )
+from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import (
     AgentInfo,
     DeltaThinkingPart,
@@ -31,7 +32,7 @@ from pydantic_ai.models.function import (
 import pytest
 
 from app.core import steps
-from app.services.ai.domains.voice.cascade import call, connection
+from app.services.ai.domains.voice.cascade import call, connection, voice
 from app.services.ai.domains.voice.cascade.call import CascadeRealtimeModel
 from app.services.ai.domains.voice.models import AudioFormat
 from app.services.ai.domains.voice.tts import realtime
@@ -339,10 +340,12 @@ async def test_a_question_waits_for_the_opening_so_it_reads_from_its_cache() -> 
     """Sent beside the opening's read, the question read the whole prompt
     again as it ran, and both crawled (2026-11-21): the cache is kept only
     once a request ends. Spoken over before its first word, the opening
-    carries on."""
+    carries on; the question is read as it ends, under its greeting, not
+    once that has played."""
     gate = asyncio.Event()
     asked: list[list[str]] = []
-    async with Agent().realtime(_model(_asking(asked, gate))).session() as session:
+    model = _model(_asking(asked, gate), _saying(30))
+    async with Agent().realtime(model).session() as session:
         await session.send("Greet them.")
         async with asyncio.timeout(5):
             while not asked:
@@ -411,6 +414,116 @@ async def test_an_answer_not_yet_said_gives_way_to_more_words() -> None:
         ["Can you show me"],
         ["Can you show me the spending chart?"],
     ]
+
+
+def _saying(seconds: float) -> Any:
+    """A voice whose every sentence lasts ``seconds``."""
+
+    async def say(sentence: str) -> bytes:
+        return bytes(int(voice.OUTPUT_RATE * seconds) * 2)  # PCM16
+
+    return say
+
+
+async def test_speaking_over_an_answer_written_but_not_yet_said_cuts_it_off() -> None:
+    """A fast model has written its whole answer while the first sentence
+    still plays: told to stop, she talked on to the end of it, the reply
+    no longer in flight to cut (Splash, 2026-12-06). What is not yet heard
+    is dropped all the same."""
+    async with Agent().realtime(_model(_asking([]), _saying(30))).session() as session:
+        await _ask(session)
+        async with asyncio.timeout(5):  # never told, it waits here
+            async for event in session:
+                if isinstance(event, RealtimeTurnCompleteEvent):
+                    await session.send(BinaryContent(said(), media_type="audio/pcm"))
+                if isinstance(event, RealtimeResponseInterruptedEvent):
+                    break
+
+
+async def test_an_answer_heard_to_its_end_is_not_cut_off() -> None:
+    kinds: list[str] = []
+    async with Agent().realtime(_model(_asking([]))).session() as session:
+        await _ask(session)
+        async with asyncio.timeout(5):
+            async for event in session:
+                kinds.append(type(event).__name__)
+                if isinstance(event, RealtimeTurnCompleteEvent):
+                    if kinds.count("RealtimeTurnCompleteEvent") == 2:
+                        break
+                    await asyncio.sleep(0.05)  # said: its audio is a moment long
+                    await _ask(session)
+
+    assert "RealtimeResponseInterruptedEvent" not in kinds
+
+
+async def test_words_told_beside_the_call_wait_for_what_she_is_saying() -> None:
+    """An approval made on a card as she read an answer out was answered
+    at once, under the answer still being said (2026-12-06): told beside
+    the call, words are asked once she has said what she is saying."""
+    asked: list[list[str]] = []
+    at: list[float] = []
+
+    async def brain(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        at.append(asyncio.get_running_loop().time())
+        async for piece in _asking(asked)(messages, info):
+            yield piece
+
+    async with Agent().realtime(_model(brain, _saying(0.6))).session() as session:
+        await session.send("Greet them.")
+        async with asyncio.timeout(5):
+            async for event in session:
+                if isinstance(event, RealtimeTurnCompleteEvent):
+                    if len(asked) == 2:
+                        break
+                    session.enqueue("They approved the change.")
+
+    assert asked[1][-1] == "They approved the change."
+    assert at[1] - at[0] >= 0.5
+
+
+async def test_words_told_join_what_the_caller_says_over_her() -> None:
+    """Spoken over while told words wait, she answers both as one: the
+    wait is over with what she was saying, not left to run out and answer
+    the told words alone ahead of the caller's."""
+    asked: list[list[str]] = []
+
+    async def hear(pcm: bytes) -> str:
+        await asyncio.sleep(0.8)  # past where what she was saying would end
+        return "What is in checking?"
+
+    model = _model(_asking(asked), _saying(0.6), hear)
+    async with Agent().realtime(model).session() as session:
+        await session.send("Greet them.")
+        async with asyncio.timeout(5):
+            async for event in session:
+                if isinstance(event, RealtimeTurnCompleteEvent):
+                    if len(asked) == 2:
+                        break
+                    session.enqueue("They approved the change.")
+                    await asyncio.sleep(0.1)
+                    await _ask(session)
+
+    assert asked[1][-1] == "They approved the change. What is in checking?"
+
+
+async def test_an_answer_cut_off_before_it_starts_still_owes_its_question() -> None:
+    """Their words landing as they start to speak again: the answer is
+    stopped before its first step, and was owed to nobody after (a cough
+    next, and the question was never answered). Nor is it told as cut off,
+    with nothing of it said."""
+    conn = connection.CascadeConnection(
+        _model(_brain), [], None, ModelRequestParameters()
+    )
+    conn._voice.spoke = True  # the answer before this one was said
+    conn._unasked, conn._owed = ["What is in checking?"], True
+    conn._answer()
+    await conn._cut_off()
+
+    assert (conn._owed, conn._unasked) == (True, ["What is in checking?"])
+    assert conn._events.empty()
+    await conn.close()
 
 
 async def test_a_turn_of_only_um_waits_for_the_words_after_it() -> None:

@@ -91,19 +91,41 @@ class TestCheckProviderDependencyInstalled:
         assert check_provider_dependency_installed("mistral") is True
 
 
-def test_a_local_provider_is_installed_only_as_the_engine_the_app_runs(
+def test_every_local_engine_is_installed_where_the_app_serves_chat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Its SDK ships with every stack; what it needs is its engine."""
+    """Its SDK ships with every stack; what it needs is a chat server. Any
+    engine's model can be picked (the pick makes it the engine), so each
+    is offered, not only ``INFERENCE_ENGINE``'s; with no chat server none."""
     pytest.importorskip("app.components.inference")
     from app.core.config import settings
     from tests._fake_ollama import no_chat
 
     monkeypatch.setattr(settings, "INFERENCE_ENGINE", "llamacpp")
-    assert check_provider_dependency_installed("llamacpp")
-    assert not check_provider_dependency_installed("ollama")
+    assert all(map(check_provider_dependency_installed, ["llamacpp", "splash"]))
     no_chat(monkeypatch)
     assert not check_provider_dependency_installed("llamacpp")
+
+
+@pytest.mark.parametrize(
+    ("picked", "engine"),
+    [("splash", "splash"), ("llamacpp", "llamacpp"), ("openai", "ollama")],
+)
+def test_the_engine_is_the_one_the_picked_model_runs_on(
+    monkeypatch: pytest.MonkeyPatch, picked: str, engine: str
+) -> None:
+    """A local model picked in the chat makes its engine the app's: the
+    switch is the picker, not ``.env``. A cloud model leaves
+    ``INFERENCE_ENGINE`` the engine; with no chat server it stays none."""
+    inference = pytest.importorskip("app.components.inference")
+    from app.core.config import settings
+    from tests._fake_ollama import no_chat
+
+    monkeypatch.setattr(settings, "INFERENCE_ENGINE", "ollama")
+    monkeypatch.setattr(settings, "AI_PROVIDER", picked)
+    assert inference.get_inference_engine().NAME == engine
+    no_chat(monkeypatch)
+    assert not inference.get_inference_engine().SERVES
 
 
 class TestGetMissingDependency:

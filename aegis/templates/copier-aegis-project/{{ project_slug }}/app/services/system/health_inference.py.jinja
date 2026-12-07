@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from app.core.config import settings
 from app.core.constants import ComponentName
 from app.core.log import logger
 
@@ -65,15 +64,15 @@ def inference_status(
 
 
 async def _engine_health() -> ComponentStatus:
-    try:
-        from app.components.inference import get_inference_engine
+    from app.components.inference import get_inference_engine, inference_engine_class
 
+    try:
         engine = get_inference_engine()
         return engine_status(await engine.get_server_status(), engine.base_url)
     except Exception as e:
         logger.error(f"Inference health check failed: {e}")
         return ComponentStatus(
-            name=settings.INFERENCE_ENGINE,
+            name=inference_engine_class().NAME,  # the picked one, as healthy
             status=ComponentStatusType.UNHEALTHY,
             message=f"Inference health check failed: {str(e)}",
             response_time_ms=None,

@@ -178,6 +178,8 @@ def serve(
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "INFERENCE_ENGINE", client.NAME)
+    if hasattr(settings, "AI_PROVIDER"):  # none without the AI service
+        monkeypatch.setattr(settings, "AI_PROVIDER", client.NAME)
     monkeypatch.setitem(inference.ENGINES, client.NAME, client)
     monkeypatch.setattr(activity, "_tracker", activity.ActivityTracker())
     # Its host section too, which a stack with no chat server leaves out.
@@ -223,17 +225,27 @@ def down(request: httpx.Request) -> httpx.Response:
     raise httpx.ConnectError("refused", request=request)
 
 
-def pulled(ollama: Path, repo: str, tag: str, data: bytes, kind: str = "") -> Path:
+def pulled(
+    ollama: Path, repo: str, tag: str, data: bytes, kind: str = "", v2: bool = False
+) -> Path:
     """A model Ollama pulled onto disk (``ollama_library``): its blob, and a
-    manifest naming it; a GGUF model's layer unless ``kind`` says otherwise."""
+    manifest naming it; a GGUF model's layer unless ``kind`` says otherwise.
+    ``v2``: Ollama 0.40's store, the manifest a blob linked from
+    ``manifests-v2``."""
     from app.components.inference.ollama_library import GGUF_LAYER
 
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
     blob = ollama / "blobs" / digest.replace(":", "-")
     blob.parent.mkdir(parents=True, exist_ok=True)
     blob.write_bytes(data)
-    manifest = ollama / "manifests" / repo / tag
+    manifest = ollama / ("manifests-v2" if v2 else "manifests") / repo / tag
     manifest.parent.mkdir(parents=True, exist_ok=True)
     layer = {"mediaType": kind or GGUF_LAYER, "digest": digest}
-    manifest.write_text(json.dumps({"layers": [layer]}))
+    text = json.dumps({"layers": [layer]})
+    if v2:
+        kept = blob.with_name(f"sha256-{hashlib.sha256(text.encode()).hexdigest()}")
+        kept.write_text(text)
+        manifest.symlink_to(kept)
+    else:
+        manifest.write_text(text)
     return blob

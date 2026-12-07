@@ -16,7 +16,9 @@ its own ``/props?model=``, and only for a loaded one, asked with
 """
 
 import asyncio
+from pathlib import Path
 import shlex
+import struct
 from typing import Any
 from urllib.parse import urlencode
 
@@ -86,9 +88,69 @@ def _served(
     return models
 
 
-def router_command(folder: str, port: int, context: int, extra: str = "") -> list[str]:
+# A GGUF declares a multi-token prediction (MTP) head with this key.
+MTP_KEY = b".nextn_predict_layers"
+GGUF_UINT32 = 4
+
+
+def mtp_layers(path: Path) -> int:
+    """How many MTP layers the GGUF at ``path`` declares
+    (``<arch>.nextn_predict_layers``); 0 for none or an unreadable file.
+
+    ponytail: a byte search of the header's first MiB, not a GGUF parse.
+    Every writer seen (llama.cpp, Ollama, unsloth) puts the architecture's
+    keys in the first few KB, before the tokenizer arrays; a model whose key
+    lands later is served without drafting.
+    """
+    try:
+        with path.open("rb") as f:
+            head = f.read(1 << 20)
+    except OSError:
+        return 0
+    at = head.find(MTP_KEY)
+    try:
+        kind, value = struct.unpack_from("<II", head, at + len(MTP_KEY))
+    except struct.error:
+        return 0
+    return value if at >= 0 and kind == GGUF_UINT32 else 0
+
+
+def mtp_preset(folder: Path, drafts: int) -> str:
+    """A router preset (``--models-preset``) that drafts ``drafts`` tokens
+    ahead with each model in ``folder`` that has an MTP head, by the name
+    the router lists it under (a file's stem, a folder's name: a model split
+    into parts is a folder, its first part read).
+
+    ponytail: a name with a tag (a file the user named ``x:27b``; Ollama's
+    links carry none) is left out. llama.cpp reads a preset's tag as a quant
+    and upper-cases it (``x:27B``), so the preset is a second model beside
+    the folder's, never the folder's own (``dedup-cache-models`` does not
+    merge them); such a model runs without drafting until llama.cpp matches
+    the two.
+    """
+    sections = []
+    for entry in sorted(folder.iterdir()):
+        if entry.name.startswith("."):
+            continue
+        if entry.is_dir():
+            first = min(entry.glob("*.gguf"), default=None)
+            name = entry.name
+        else:
+            first = entry if entry.suffix == ".gguf" else None
+            name = entry.stem
+        if first is not None and ":" not in name and mtp_layers(first):
+            sections.append(
+                f"[{name}]\nspec-type = draft-mtp\nspec-draft-n-max = {drafts}\n"
+            )
+    return "\n".join(sections)
+
+
+def router_command(
+    folder: str, port: int, context: int, extra: str = "", preset: str | None = None
+) -> list[str]:
     """A llama-server router over ``folder``, with the flags chat needs
-    (``make llama`` runs it); ``extra`` is any further flags, as typed.
+    (``make llama`` runs it); ``extra`` is any further flags, as typed, and
+    ``preset`` a file of per-model ones (``mtp_preset``).
     One model in memory at a time: picking another unloads the last, and
     two large ones at once fail with "Compute error"."""
     return [
@@ -104,6 +166,7 @@ def router_command(folder: str, port: int, context: int, extra: str = "") -> lis
         "--port",
         str(port),
         *shlex.split(extra),
+        *(["--models-preset", preset] if preset else []),
     ]
 
 

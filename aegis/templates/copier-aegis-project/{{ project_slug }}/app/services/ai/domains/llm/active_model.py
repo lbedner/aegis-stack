@@ -139,10 +139,15 @@ async def clear_active_override(
         return False
     await db.delete(selection)
     await db.flush()
+    _back_to_env(settings)
+    return True
+
+
+def _back_to_env(settings: Any) -> None:
+    """``settings`` on the .env model and provider captured at boot."""
     if _env_defaults is not None:
         settings.AI_MODEL = _env_defaults["model"]
         settings.AI_PROVIDER = _env_defaults["provider"]
-    return True
 
 
 async def load_into_settings(
@@ -156,7 +161,8 @@ async def load_into_settings(
     """
     remember_env_defaults(settings)
     selection = await resolve_override(db, owner_user_id=owner_user_id)
-    if selection is None:
+    if selection is None:  # none, or cleared by another process since
+        _back_to_env(settings)
         return False
     apply_to_settings(
         settings, model_id=selection.model_id, provider=selection.provider

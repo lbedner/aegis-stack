@@ -649,6 +649,7 @@ SERVICES: dict[str, ServiceSpec] = {
                 # rows) at boot. Pure AI surface.
                 "app/components/backend/startup/agent_registry.py",
                 "app/components/backend/startup/llm_catalog.py",
+                "tests/components/test_llm_catalog_boot.py",
                 "app/components/frontend/dashboard/cards/ai_card.py",
                 "app/components/frontend/dashboard/modals/ai_modal.py",
             ],

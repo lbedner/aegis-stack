@@ -277,7 +277,9 @@ async def test_a_router_never_loads_a_model_freed_while_it_reads() -> None:
 async def test_llama_server_reports_what_the_ollama_shaped_list_leaves_empty() -> None:
     """Size, context and quantization come from ``data[].meta``, not from
     the Ollama-shaped ``models`` list beside it, whose fields are empty."""
-    status = await _engine("llamacpp", serving(_fake_llamacpp.ROUTES)).get_server_status()
+    status = await _engine(
+        "llamacpp", serving(_fake_llamacpp.ROUTES)
+    ).get_server_status()
     model = status.installed_models[0]
 
     assert status.version == "b6700-cd959bae9"

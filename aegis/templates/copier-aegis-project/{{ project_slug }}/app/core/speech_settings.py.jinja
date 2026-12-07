@@ -24,6 +24,8 @@ class InferenceEngineSettings(BaseSettings):
     provider of the same name chats with."""
 {%- if include_inference %}
 
+    # The engine while a cloud model is picked; a local model picked in the
+    # chat makes its own engine the app's (``inference_engine_class``).
     INFERENCE_ENGINE: str = "{{ inference_engine }}"
     # On the host: the folder a llama-server router serves (``--models-dir``),
     # and where Ollama keeps its pulls (its own variable, and its default),
@@ -36,6 +38,10 @@ class InferenceEngineSettings(BaseSettings):
     # does not evict the chat's cached prompt.
     LLAMACPP_CONTEXT: int = 32768
     LLAMACPP_ARGS: str = "-fa on -np 2 -kvu"
+    # Tokens a model with its own MTP head drafts ahead (``make llama``: a
+    # preset for each such model; the flag on one without fails its load).
+    # One sped Qwen4's writing 15-30% here; 0 turns it off.
+    LLAMACPP_MTP_DRAFTS: int = 1
     # The model the compose service's router downloads and loads at start
     # (a Hugging Face repo[:quant]), listed under this name.
     LLAMACPP_MODEL: str = "ggml-org/Qwen3-1.7B-GGUF"

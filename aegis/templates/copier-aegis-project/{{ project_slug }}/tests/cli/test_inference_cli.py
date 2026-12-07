@@ -4,6 +4,7 @@ a model of its loaded or unloaded; the clients the inference API and their
 Overseer pages call, faked here."""
 
 from pathlib import Path
+import struct
 
 import pytest
 
@@ -118,8 +119,8 @@ def test_link_ollama_links_its_models_into_the_router_folder(
     result = invoke(["inference", "link-ollama"])
 
     assert result.exit_code == 0
-    assert (tmp_path / "models" / "qwen:7b.gguf").is_symlink()
-    assert "qwen:7b" in result.output
+    assert (tmp_path / "models" / "qwen-7b.gguf").is_symlink()
+    assert "qwen-7b" in result.output
     assert "make llama" in result.output
 
 
@@ -136,25 +137,14 @@ def test_link_ollama_without_ollama_says_where_it_looked(
     assert "OLLAMA_MODELS" in result.output
 
 
-def test_llama_links_ollama_then_becomes_the_router(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """``make llama``: Ollama's models linked in, then the process becomes a
-    llama-server router over the folder, on LLAMACPP_BASE_URL's port, at
-    LLAMACPP_CONTEXT, with LLAMACPP_ARGS; its terminal is the server's."""
+def _serve_llama(monkeypatch: pytest.MonkeyPatch, **values: object) -> list[list[str]]:
+    """``make llama`` with these settings, on port 8090: the argv it became."""
     import os
 
     from app.components.inference.llamacpp import LlamaCppEngine
     from app.core.config import settings
-    from tests._fake_ollama import pulled
 
-    pulled(tmp_path / "ollama", "registry.ollama.ai/library/qwen", "7b", b"GGUF")
-    for name, value in {
-        "OLLAMA_MODELS": str(tmp_path / "ollama"),
-        "LLAMACPP_MODELS_DIR": str(tmp_path / "models"),
-        "LLAMACPP_CONTEXT": 65536,
-        "LLAMACPP_ARGS": "-np 2 -kvu",
-    }.items():
+    for name, value in values.items():
         monkeypatch.setattr(settings, name, value)
     monkeypatch.setattr(
         LlamaCppEngine,
@@ -163,11 +153,28 @@ def test_llama_links_ollama_then_becomes_the_router(
     )
     became: list[list[str]] = []
     monkeypatch.setattr(os, "execvp", lambda path, argv: became.append(argv))
+    assert invoke(["inference", "llama"]).exit_code == 0
+    return became
 
-    result = invoke(["inference", "llama"])
 
-    assert result.exit_code == 0
-    assert (tmp_path / "models" / "qwen:7b.gguf").is_symlink()
+def test_llama_links_ollama_then_becomes_the_router(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``make llama``: Ollama's models linked in, then the process becomes a
+    llama-server router over the folder, on LLAMACPP_BASE_URL's port, at
+    LLAMACPP_CONTEXT, with LLAMACPP_ARGS; its terminal is the server's."""
+    from tests._fake_ollama import pulled
+
+    pulled(tmp_path / "ollama", "registry.ollama.ai/library/qwen", "7b", b"GGUF")
+    became = _serve_llama(
+        monkeypatch,
+        OLLAMA_MODELS=str(tmp_path / "ollama"),
+        LLAMACPP_MODELS_DIR=str(tmp_path / "models"),
+        LLAMACPP_CONTEXT=65536,
+        LLAMACPP_ARGS="-np 2 -kvu",
+    )
+
+    assert (tmp_path / "models" / "qwen-7b.gguf").is_symlink()
     assert became == [
         [
             "llama-server",
@@ -188,21 +195,61 @@ def test_llama_links_ollama_then_becomes_the_router(
     ]
 
 
+def _gguf(path: Path, mtp_layers: int | None) -> None:
+    """A GGUF header, declaring MTP layers when ``mtp_layers`` is given
+    (``<arch>.nextn_predict_layers``, a uint32)."""
+    key = b"qwen.nextn_predict_layers"
+    meta = (
+        b""
+        if mtp_layers is None
+        else (struct.pack("<Q", len(key)) + key + struct.pack("<II", 4, mtp_layers))
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"GGUF" + meta + b"tokenizer.ggml.tokens")
+
+
+def test_llama_drafts_ahead_only_with_models_that_have_an_mtp_head(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """MTP drafting is a per-model preset: the flag on a model without the
+    head fails its load ("model doesn't contain MTP layers"), so set for
+    every model it took Inkling down (2026-12-06). A tagged name is left
+    out: llama.cpp upper-cases a preset's tag, listing it a second time."""
+    models = tmp_path / "models"
+    _gguf(models / "qwen3.8:27b.gguf", 1)
+    _gguf(models / "qwen3.9.gguf", 1)
+    _gguf(models / "inkling.gguf", None)
+    _gguf(models / "flat.gguf", 0)
+    _gguf(models / "qwen4" / "Qwen4-Q4-00001-of-00002.gguf", 1)
+    _gguf(models / "qwen4" / "Qwen4-Q4-00002-of-00002.gguf", None)
+    became = _serve_llama(
+        monkeypatch,
+        OLLAMA_MODELS=str(tmp_path / "no-ollama"),
+        LLAMACPP_MODELS_DIR=str(models),
+        LLAMACPP_ARGS="",
+        LLAMACPP_MTP_DRAFTS=2,
+    )
+
+    preset = models / ".mtp.ini"
+    assert became[0][-2:] == ["--models-preset", str(preset)]
+    assert preset.read_text() == (
+        "[qwen3.9]\nspec-type = draft-mtp\nspec-draft-n-max = 2\n\n"
+        "[qwen4]\nspec-type = draft-mtp\nspec-draft-n-max = 2\n"
+    )
+
+
 def test_llama_without_ollama_serves_the_folder_alone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """An install that only ever picks llama.cpp has no Ollama: the folder
     (made if new) and llama.cpp's own downloads are the list."""
-    import os
-
     from app.core.config import settings
 
-    monkeypatch.setattr(settings, "OLLAMA_MODELS", str(tmp_path / "none"))
-    monkeypatch.setattr(settings, "LLAMACPP_MODELS_DIR", str(tmp_path / "models"))
-    became: list[list[str]] = []
-    monkeypatch.setattr(os, "execvp", lambda path, argv: became.append(argv))
-
-    assert invoke(["inference", "llama"]).exit_code == 0
+    became = _serve_llama(
+        monkeypatch,
+        OLLAMA_MODELS=str(tmp_path / "none"),
+        LLAMACPP_MODELS_DIR=str(tmp_path / "models"),
+    )
     assert (tmp_path / "models").is_dir() and became
     # Unset, it still starts with what chat needs of it.
     assert type(settings).model_fields["LLAMACPP_ARGS"].default == "-fa on -np 2 -kvu"

@@ -34,8 +34,13 @@ import typer
 
 from app.cli import theme
 from app.components.inference import overview
-from app.components.inference.llamacpp import LlamaCppEngine, router_command
+from app.components.inference.llamacpp import (
+    LlamaCppEngine,
+    mtp_preset,
+    router_command,
+)
 from app.components.inference.ollama_library import link_ollama as link
+from app.components.inference.ollama_library import pulled_here
 from app.components.inference.splash import SplashEngine, serve_command
 from app.core import hearing_server, speech_server
 from app.core.config import settings
@@ -174,7 +179,7 @@ async def link_ollama() -> None:
     """Link Ollama's GGUF models into llama-server's --models-dir
     (LLAMACPP_MODELS_DIR)."""
     ollama, folder = _folders()
-    if not (ollama / "manifests").is_dir():
+    if not pulled_here(ollama):
         theme.fail(f"No Ollama models at {ollama} (OLLAMA_MODELS)")
     await _link(ollama, folder)
     typer.echo("Serve the folder: make llama")
@@ -185,16 +190,24 @@ async def llama() -> None:
     """Serve llama.cpp's models on this machine (make llama): Ollama's
     linked in when it is here, then this process becomes a llama-server
     router over LLAMACPP_MODELS_DIR, on LLAMACPP_BASE_URL's port, at
-    LLAMACPP_CONTEXT, with LLAMACPP_ARGS. Ctrl-C stops it."""
+    LLAMACPP_CONTEXT, with LLAMACPP_ARGS; each model with an MTP head drafts
+    LLAMACPP_MTP_DRAFTS tokens ahead. Ctrl-C stops it."""
     ollama, folder = _folders()
-    if (ollama / "manifests").is_dir():
+    if pulled_here(ollama):
         await _link(ollama, folder)
     folder.mkdir(parents=True, exist_ok=True)
+    preset = None
+    drafts = settings.LLAMACPP_MTP_DRAFTS
+    if drafts and (text := await asyncio.to_thread(mtp_preset, folder, drafts)):
+        path = folder / ".mtp.ini"
+        await asyncio.to_thread(path.write_text, text)
+        preset = str(path)
     argv = router_command(
         str(folder),
         LlamaCppEngine.port(),
         settings.LLAMACPP_CONTEXT,
         settings.LLAMACPP_ARGS,
+        preset,
     )
     _become(argv, "brew install llama.cpp")
 

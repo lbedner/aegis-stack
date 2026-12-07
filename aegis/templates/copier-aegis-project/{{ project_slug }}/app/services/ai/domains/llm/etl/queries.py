@@ -82,34 +82,24 @@ def catalog_is_populated(session: Session) -> bool:
     return first is not None
 
 
-def local_models_present(session: Session, engine: str) -> bool:
-    """Whether a model ``engine`` serves is in the catalog.
+def local_models_present(session: Session, engine: str | None = None) -> bool:
+    """Whether a model ``engine`` serves (any local engine, with None) is
+    in the picker: enabled in the catalog.
 
     The remote catalog never carries a local tag, and the picker's
     ``usable`` filter shows only vendors the install can call - with no
     API keys, the local engine alone. A fresh local stack therefore opened
     an empty picker until someone knew to run ``llm sync --source local``.
     The startup hook syncs local tags when this says none are there, asked
-    for the engine it runs: an install switched engines still holds the
-    old one's tags, and none of the new one's.
+    for the picked model's engine; a model turned off (served before a
+    switch away and back) is not one it serves. With no chat server, any
+    local model still offered is one for the local sync to turn off.
     """
+    names = [engine] if engine else sorted(LOCAL_PROVIDERS)
     first = session.exec(
         select(LargeLanguageModel.id)
         .join(LLMOrg, LargeLanguageModel.served_by_org_id == LLMOrg.id)
-        .where(LLMOrg.name == engine)
-        .limit(1)
-    ).first()
-    return first is not None
-
-
-def former_engine_models(session: Session, engine: str) -> bool:
-    """Whether the picker still offers a model of a local engine other than
-    ``engine`` (the one the app runs; its name for none matches no vendor):
-    left from before a switch, for the local sync to turn off."""
-    first = session.exec(
-        select(LargeLanguageModel.id)
-        .join(LLMOrg, LargeLanguageModel.served_by_org_id == LLMOrg.id)
-        .where(col(LLMOrg.slug).in_(LOCAL_PROVIDERS - {engine}))
+        .where(or_(*(LLMOrg.name == name for name in names)))
         .where(col(LargeLanguageModel.enabled))
         .limit(1)
     ).first()

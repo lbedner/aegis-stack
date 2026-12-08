@@ -196,7 +196,10 @@ def test_update_advances_the_recorded_version(
 # takes no such argument. Every pair above passed while that was true.
 #
 # So one pair generates the project the way the user got it: by running the
-# published CLI of that release. Network-dependent and slower, hence one.
+# CLI of that release. Network-dependent and slower, hence one. It is built
+# from the release's tag, not fetched from PyPI: every fetch is counted as a
+# download of that version, and a nightly run made it look like 0.10.1 was
+# most of what people installed.
 PUBLISHED_FROM = "0.10.1"
 PUBLISHED_STACK = ["--components", "database", "--services", "auth,ai[sqlite]"]
 
@@ -210,7 +213,9 @@ def test_update_from_a_published_release_leaves_nothing_to_resolve(
     install = subprocess.run(
         [
             "uvx",
-            f"aegis-stack@{PUBLISHED_FROM}",
+            "--from",
+            f"git+https://github.com/lbedner/aegis-stack@v{PUBLISHED_FROM}",
+            "aegis-stack",
             "init",
             name,
             *PUBLISHED_STACK,

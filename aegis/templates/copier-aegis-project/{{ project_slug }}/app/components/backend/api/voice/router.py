@@ -27,7 +27,6 @@ from app.services.ai.service import (
     get_tts_providers,
     get_tts_voices,
     get_voice,
-    speaking_model,
 )
 
 router = APIRouter(prefix="/voice", tags=["voice"])
@@ -316,7 +315,7 @@ async def _generate_preview(
 ) -> Response:
     """The voice saying ``text`` (else its preview line), in the delivery in
     use, on ``model`` or the model in use where either speaks it, else on
-    one that does (``speaking_model``): a voice listed always plays."""
+    one that does (``TTSConfig.get_model``): a voice listed always plays."""
     voice = get_voice(voice_id)
     if not voice:
         raise HTTPException(status_code=404, detail=f"Voice not found: {voice_id}")
@@ -325,7 +324,7 @@ async def _generate_preview(
     spoken = settings.model_copy(
         update={
             "TTS_PROVIDER": voice.provider_id,
-            "TTS_MODEL": speaking_model(voice_id, model or settings.TTS_MODEL),
+            "TTS_MODEL": model or settings.TTS_MODEL,
             "TTS_VOICE": voice_id,
         }
     )

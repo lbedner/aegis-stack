@@ -3,7 +3,14 @@ the delivery instructions a speech model takes."""
 
 import pytest
 
-from app.services.ai.domains.voice.delivery import STYLES, Delivery, compose, styled
+from app.services.ai.domains.voice.delivery import (
+    STYLES,
+    WRITES,
+    Delivery,
+    compose,
+    styled,
+    wording,
+)
 
 
 def test_a_style_fills_in_how_it_is_said() -> None:
@@ -39,3 +46,23 @@ def test_without_a_style_only_the_dials_are_said() -> None:
 def test_a_choice_not_on_offer_is_refused() -> None:
     with pytest.raises(ValueError):
         Delivery(pace="glacial")
+
+
+def test_how_she_words_things_is_not_said_to_the_speech_model() -> None:
+    """Her wording is for the model that writes what she says; the speech
+    model only says it, so it is left out of the delivery it takes."""
+    said = compose(Delivery(writes="british"))
+
+    assert WRITES["british"] not in said
+
+
+@pytest.mark.parametrize("writes", ["american", "british"])
+def test_the_writer_is_told_how_she_words_things(writes: str) -> None:
+    assert wording({"writes": writes}) == WRITES[writes]
+
+
+@pytest.mark.parametrize("choices", [None, {}, {"writes": "either"}])
+def test_the_writer_is_told_nothing_she_was_not_given(
+    choices: dict[str, str] | None,
+) -> None:
+    assert wording(choices) is None

@@ -15,6 +15,7 @@ from typing import Any, get_args
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.db import get_async_session
 from app.core.time import utcnow
 from app.core.voice_settings import (
     LIVE_IDLE_MAX_SECONDS,
@@ -47,14 +48,13 @@ SETUP = {
     "live_idle_seconds": "VOICE_LIVE_IDLE_SECONDS",
     "live_engine": "VOICE_LIVE_ENGINE",
 }
+# How it sounds: a new voice copies these from the active one.
 VOICE = {
     "voices": "TTS_VOICES",
     "tts_speed": "TTS_SPEED",
     "tts_instructions": "TTS_INSTRUCTIONS",
+    "tts_delivery": "TTS_DELIVERY",
 }
-# What a new voice copies from the active one: how it sounds, the
-# designer's choices included.
-COPIED = (*VOICE, "tts_delivery")
 
 
 def setting_values(
@@ -71,7 +71,9 @@ def setting_values(
 
 def _speaking(settings: Any) -> Any:
     """``settings`` with ``TTS_VOICE`` the voice's for its provider, else
-    None (the provider's own default)."""
+    None (the provider's own default). The model stays the setup's: one
+    that cannot say the voice is passed over where it is read
+    (``TTSConfig.get_model``)."""
     settings.TTS_VOICE = settings.TTS_VOICES.get(settings.TTS_PROVIDER)
     return settings
 
@@ -172,10 +174,22 @@ def settings_for(
     given; on ``engine``, her voice there, where she has one) - for a
     preview, which must not change the voice in use."""
     update = setting_values(profile, setup)
-    if engine and (voice := profile.voices.get(engine)):
-        model = speaking_model(voice, update.get("TTS_MODEL", settings.TTS_MODEL))
-        update |= {"TTS_PROVIDER": engine, "TTS_MODEL": model}
+    if engine and engine in profile.voices:
+        update["TTS_PROVIDER"] = engine
     return _speaking(settings.model_copy(update=update))
+
+
+async def profile_voice(
+    profile_id: int, settings: Any, engine: str | None = None
+) -> Any:
+    """``settings`` in a saved profile's voice, whichever is in use (on
+    ``engine``, hers there); None for a profile there is not. Read on a
+    session that takes no write lock: a preview is said next, and the
+    speech's usage row, written on a connection of its own, waited out the
+    busy timeout behind a lock held over it (every preview)."""
+    async with get_async_session(read_only=True) as db:
+        profile = await db.get(VoiceProfile, profile_id)
+    return settings_for(profile, settings, engine=engine) if profile else None
 
 
 class VoiceProfileError(ValueError):
@@ -261,7 +275,7 @@ async def create(session: AsyncSession, *, name: str, **changes: Any) -> VoicePr
         raise VoiceProfileError(NEEDS_NAME)
     await _refuse_taken(session, name)
     base = await active_profile(session)
-    values = {column: getattr(base, column) for column in COPIED} if base else {}
+    values = {column: getattr(base, column) for column in VOICE} if base else {}
     values.update(changes)
     made = VoiceProfile(name=name, is_active=False, **values)
     session.add(made)

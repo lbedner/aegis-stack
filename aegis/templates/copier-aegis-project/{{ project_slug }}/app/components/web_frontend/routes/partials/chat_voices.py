@@ -370,14 +370,12 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
         )
 
     @router.get("/voices/{profile_id}/preview")
-    async def preview_voice(
-        profile_id: int,
-        engine: str | None = None,
-        db: AsyncSession = Depends(get_async_db),
-    ) -> Response:
+    async def preview_voice(profile_id: int, engine: str | None = None) -> Response:
         """The preview passage in THIS profile's voice, whichever one is
         active: on ``engine``, her voice there."""
-        profile = await owned(db, profile_id)
-        tts = TTSService(profiles.settings_for(profile, settings, engine=engine))
+        voice_settings = await profiles.profile_voice(profile_id, settings, engine)
+        if voice_settings is None:
+            raise HTTPException(status_code=404)
+        tts = TTSService(voice_settings)
         said = await chat.synthesize(design.PREVIEW_TEXT, tts=tts)
         return Response(content=said.audio, media_type=said.media_type)

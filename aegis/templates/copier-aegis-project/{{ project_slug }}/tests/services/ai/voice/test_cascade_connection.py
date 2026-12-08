@@ -590,3 +590,38 @@ async def test_a_script_function_called_as_a_tool_runs_in_a_script() -> None:
         if isinstance(part, ToolReturnPart)
     ]
     assert any("page about hard cider" in r for r in returns), returns
+
+
+async def test_she_says_nothing_after_hanging_up() -> None:
+    """Asked again once ``end_call`` returned, she said "The call has
+    wrapped up - nothing further to add." after her goodbye (2026-12-08):
+    the goodbye is her last word, so its result asks for no answer."""
+    from app.services.ai.domains.voice.call_turns import end_call
+
+    asked: list[int] = []
+
+    async def brain(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[Any]:
+        asked.append(len(messages))
+        if len(asked) > 1:
+            yield "The call has wrapped up."
+            return
+        yield "Take care!"
+        yield {0: DeltaToolCall("end_call", "{}", tool_call_id="bye")}
+
+    said: list[bytes] = []
+    agent = Agent(tools=[end_call])
+    async with agent.realtime(_model(brain)).session() as session:
+        await _ask(session)
+        async with asyncio.timeout(1):  # the turn ends, kept whole
+            async for event in session:
+                if isinstance(event, RealtimeTurnCompleteEvent):
+                    break
+                if isinstance(event, PartDeltaEvent) and isinstance(
+                    event.delta, SpeechPartDelta
+                ):
+                    said.append(event.delta.audio_chunk or b"")
+
+    assert len(asked) == 1
+    assert b"".join(said) == b"Take care!"

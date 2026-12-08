@@ -5,7 +5,7 @@
    carries hidden), and the form is drawn again as it changes. #}
 {% from "components/macros/chat.html" import speak_button %}
 {% from "components/macros/layout.html" import avatar %}
-{% from "components/macros/form.html" import checklist, control, field, primary_button, range_chips, search_input, textarea %}
+{% from "components/macros/form.html" import action, checklist, control, field, primary_button, range_chips, search_input, slider, textarea %}
 {% set v = view %}
 {% set d = v.delivery %}
 {% macro carry(shown) %}{% for name, value in v.form.items() if name not in shown %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}{% endmacro %}
@@ -45,6 +45,21 @@
   <input type="hidden" name="filtered" value="1">
   <div role="radiogroup" aria-label="Voice" class="space-y-3">
     {{ chosen_bar(pick=True) }}
+    {% if v.blend %}
+    {# Its server mixes voices: a row per part, an empty one to add. #}
+    <div data-voice-blend class="space-y-2 rounded border border-aegis-border px-3 py-2">
+      <input type="hidden" name="blend_of" value="{{ v.blend.of }}">
+      <p class="text-xs text-aegis-muted">Blend: the heavier a voice, the more of it{% if v.blend.room %}; add one with + Blend in the list below{% endif %}</p>
+      {% for name, weight in v.blend.parts %}
+      <div data-blend-part class="flex flex-wrap items-center gap-3">
+        <input type="hidden" name="mix{{ loop.index0 }}" value="{{ name }}">
+        <span class="w-44 truncate text-sm text-aegis-text">{{ name }}</span>
+        {{ slider("weight" ~ loop.index0, weight, 1, 5, 1, "Weight", width="w-32") }}
+        {% if v.blend.parts|length > 1 %}{{ action("Remove", 'name="blend_drop" value="' ~ loop.index0 ~ '" aria-label="Remove ' ~ name ~ '"', type="submit") }}{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
     <div class="flex flex-wrap items-center gap-3">
       {{ search_input("q", f.q, placeholder="Search voices") }}
       {{ checklist("ai-voice-provider", "provider", "Provider", f.options.provider) }}
@@ -62,6 +77,7 @@
         {{ avatar(c.provider_name, marks.get(c.provider)) }}
         <span class="w-44 truncate text-sm text-aegis-text">{{ c.name }}</span>
         <span class="flex-1 text-xs text-aegis-muted">{{ c.detail }}</span>
+        {% if v.blend and v.blend.addable(c.id) %}{{ action("+ Blend", 'name="blend_add" value="' ~ c.id ~ '"', type="submit") }}{% endif %}
         {{ speak_button(sample_url ~ c.id ~ "?" ~ {"model": v.model}|urlencode) }}
       </label>
       {% else %}<p data-voice-none class="px-2 py-2 text-sm text-aegis-muted">No other voice matches all of those: clear a filter or the search.</p>{% endfor %}
@@ -82,7 +98,7 @@
   {% elif step == "delivery" %}
   {{ carry(["style", "extra"] + v.dials.keys()|list + (["speed"] if v.speed_range else [])) }}
   {{ chosen_bar() }}
-  {% if not v.follows %}<p data-voice-ignores class="text-xs text-warning">{{ v.model }} ignores delivery instructions: a style and fine-tuning change nothing. Pick a model that follows them on the Voice step.</p>{% endif %}
+  {% if not v.follows %}<p data-voice-ignores class="text-xs text-warning">{{ v.model }} {{ v.ignored_note }}</p>{% endif %}
   <div class="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Style">
     {% for key, s in v.styles.items() %}
     <label data-voice-style="{{ key }}" class="cursor-pointer">
@@ -96,12 +112,11 @@
   </div>
   {% if v.speed_range %}
   <div class="flex flex-wrap items-center gap-3"><span class="w-16 text-xs text-aegis-muted">Speed</span>
-    <input type="range" name="speed" min="{{ v.speed_range[0] }}" max="{{ v.speed_range[1] }}" step="0.05" value="{{ v.speed }}" class="range range-xs w-64" aria-label="Speed">
-    <span class="text-xs font-mono text-aegis-muted">{{ v.speed }}</span>
+    {{ slider("speed", v.speed, v.speed_range[0], v.speed_range[1], 0.05, "Speed") }}
   </div>
   {% endif %}
   <details data-fold="voice-fine-tune" class="space-y-3"{% if v.tuned %} open{% endif %}>
-    <summary class="cursor-pointer text-sm text-aegis-muted hover:text-aegis-text">Fine-tune <span class="text-xs">(hints the model follows loosely; accents most of all)</span></summary>
+    <summary class="cursor-pointer text-sm text-aegis-muted hover:text-aegis-text">Fine-tune <span class="text-xs">({{ v.tuning_note }})</span></summary>
     <div class="space-y-3 pt-3">
       {% for name, choices in v.dials.items() %}{{ chips(name|title, choices.items()|list, d[name], name) }}{% endfor %}
       {% if not v.steers_accent %}<p data-voice-accent-note class="text-xs text-aegis-muted">On {{ v.model }} the accent comes with the voice{% if v.chosen and v.chosen.accent %} ({{ v.chosen.name }}: {{ v.chosen.accent }}){% endif %}: pick a voice by accent on the Voice step.</p>{% endif %}

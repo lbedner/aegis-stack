@@ -41,3 +41,15 @@ async def test_the_price_read_does_not_wait(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(recording.logger, "warning", failed)
     assert await calls.realtime_price("gpt-live-1") is None
     assert await recording.speech_cost("gpt-transcribe", input_seconds=60) == 0
+
+
+@pytest.mark.usefixtures("holder")
+async def test_a_profiles_preview_read_does_not_wait() -> None:
+    """A preview reads the profile, then says the passage, and the speech's
+    usage row is written on a connection of its own: a write lock held over
+    the speech kept that row (and every other writer) waiting the busy
+    timeout, every preview (2026-12-08)."""
+    from app.core.config import settings
+    from app.services.ai.domains.voice import profiles
+
+    assert await profiles.profile_voice(999_999, settings) is None

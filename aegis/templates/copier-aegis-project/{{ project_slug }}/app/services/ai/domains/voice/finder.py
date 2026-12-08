@@ -14,6 +14,7 @@ from typing import Any
 
 from .overview import Frozen
 from .traits import TONE_FAMILIES
+from .tts import server
 
 # Each filter by the name it rides in the query as, and the voice's field.
 FILTERS = {
@@ -156,8 +157,72 @@ def find(voices: list[VoiceChoice], chosen: VoiceChoice | None, query: Any) -> F
         ],
         "accent": _accents(voices, filters),
     }
+    # An accent or language the other filters leave no voice of is not
+    # offered, so it cannot be seen to clear: it is let go, not kept
+    # narrowing the list to nothing.
+    offered = {o.value for o in options["accent"]}
+    for name in ("accent_of", "language"):
+        filters[name] = [value for value in filters[name] if value in offered]
     mine = chosen.id if chosen else None
     kept = [v for v in voices if v.id != mine and _fits(v, filters, q)]
     return Finding(
         q=q, filters=filters, options=options, cards=kept[:LIMIT], matched=len(kept)
     )
+
+
+class Blend(Frozen):
+    """The voice step's blend rows for a voice its server mixes: the voice
+    they are drawn for, and each part with its weight as the server spells
+    it. Parts are added from the list (``addable``)."""
+
+    of: str
+    parts: list[tuple[str, str]]
+
+    @property
+    def room(self) -> bool:
+        """Whether another part fits (up to ``BLEND_SLOTS``)."""
+        return len(self.parts) < server.BLEND_SLOTS
+
+    def addable(self, voice_id: str) -> bool:
+        """Whether ``voice_id`` can join: it fits, its server mixes, and it
+        is not a part already."""
+        return (
+            self.room
+            and server.blends(voice_id)
+            and server.served_as(voice_id) not in dict(self.parts)
+        )
+
+
+def blend_for(voice_id: str) -> Blend | None:
+    """The blend rows for ``voice_id``; None where its server mixes none."""
+    if not server.blends(voice_id):
+        return None
+    mix = server.parts(server.served_as(voice_id))
+    return Blend(of=voice_id, parts=[(v, server.weight(w)) for v, w in mix])
+
+
+def mixed(form: Any) -> str | None:
+    """The voice a form's blend rows make, where they were drawn for the
+    voice it holds (``blend_of``): a voice just picked is that voice. A
+    part dropped (``blend_drop``) leaves; a voice added (``blend_add``)
+    joins, by 1."""
+    voice = str(form.get("voice") or "")
+    if not server.blends(voice) or voice != form.get("blend_of"):
+        return None
+    drop = str(form.get("blend_drop") or "")
+    mix = []
+    for slot in range(server.BLEND_SLOTS):
+        if (name := str(form.get(f"mix{slot}") or "")) and str(slot) != drop:
+            # Read as the server's own spelling is: a bad weight is 1.
+            mix += server.parts(f"{name}({form.get(f'weight{slot}') or 1})")
+    added = str(form.get("blend_add") or "")
+    if server.blends(added):
+        mix += server.parts(server.served_as(added))
+    mix = mix[: server.BLEND_SLOTS]
+    return server.PREFIX + server.blended(mix) if mix else None
+
+
+def voice_from(form: Any) -> str:
+    """The voice a form picks: its blend rows' mix (``mixed``), else the
+    voice it holds."""
+    return mixed(form) or str(form.get("voice") or "")

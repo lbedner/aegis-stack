@@ -28,7 +28,7 @@ from app.services.ai.domains.chat.prompts import answer_length
 from app.services.ai.domains.chat.readings import reading_stage
 from app.services.ai.domains.chat.user_memory import memory_user
 from app.services.ai.domains.spend import calls
-from app.services.ai.domains.voice import gpt_live, live_engines
+from app.services.ai.domains.voice import delivery, gpt_live, live_engines
 from app.services.ai.domains.voice.call_turns import (
     END_CALL as END_CALL,  # what the call path reads it as
 )
@@ -210,19 +210,18 @@ async def realtime_for(
     call's ``subject`` by the function a typed turn builds her with
     (``_build_turn``), and the slug of the agent she is (``held_agent``:
     ``agent_slug``, else the one the conversation is held with), for
-    ``drive`` to bind, answering at its call length. The engine's
-    ``instructions`` (how to talk on a call) close its prompt, and ``max_output_tokens`` caps one
-    reply. Without ``hang_up`` she has no ``end_call``: a call that answers
-    one question after another ends when its caller ends it. The voice's
-    delivery (``voice``: settings sounding as the active voice) and the
-    pronunciation list ride with the call manners, which reach whichever
-    model speaks on each engine; a chain's own speech takes the delivery
-    itself."""
+    ``drive`` to bind, at its call length; ``instructions`` close its
+    prompt, ``max_output_tokens`` caps a reply. Without ``hang_up`` she has
+    no ``end_call``: the caller ends it. Her delivery (``voice``) and
+    pronunciations ride with the manners to the model that speaks (a chain's
+    speech takes its own); how she words things, to the one that writes."""
     from app.services.ai.service.chat import held_agent
 
     live = is_gpt_live(model)
     live_manners = live_engines.GPT_LIVE_MANNERS if live else None
     style = None if chained else voice.TTS_INSTRUCTIONS
+    wording = delivery.wording(voice.TTS_DELIVERY)
+    instructions = "\n\n".join(filter(None, (instructions, wording))) or None
     manners = (instructions, style, pronunciation_instructions(), live_manners)
     spoken = "\n\n".join(filter(None, manners))
     # A call answers as its agent without taking the thread: typed turns

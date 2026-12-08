@@ -339,9 +339,7 @@ class VoiceEditor(ft.Column):
                     data="chosen",
                 ),
                 SecondaryText(
-                    f"{view['model']} ignores delivery instructions: a style and "
-                    "fine-tuning change nothing. Pick a model that follows them on "
-                    "the Voice step.",
+                    f"{view['model']} {view['ignored_note']}",
                     color=Theme.Colors.WARNING,
                     visible=not view["follows"],
                     data="ignores",
@@ -366,9 +364,7 @@ class VoiceEditor(ft.Column):
                 ),
                 self._speed(view),
                 ft.ExpansionTile(
-                    title=SecondaryText(
-                        "Fine-tune (hints the model follows loosely; accents most of all)"
-                    ),
+                    title=SecondaryText(f"Fine-tune ({view['tuning_note']})"),
                     initially_expanded=self._tuning,
                     on_change=lambda e: setattr(self, "_tuning", e.data == "true"),
                     controls=[

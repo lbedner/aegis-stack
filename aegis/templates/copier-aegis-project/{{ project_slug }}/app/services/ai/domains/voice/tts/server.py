@@ -62,6 +62,8 @@ class Server:
     whole: Mapping[str, Any]
     # The voices it is known to have before it is asked.
     voices: tuple[str, ...]
+    # Whether it mixes its voices by weight (``parts``).
+    blends: bool = False
 
 
 SERVERS = {
@@ -69,6 +71,7 @@ SERVERS = {
         name=speech_server.NAME,
         whole={"stream": False},  # it streams unless told not to
         voices=KOKORO_VOICES,
+        blends=True,
     ),
 }
 # The one SPEECH_SERVER names so far, so the catalog's from the start.
@@ -98,17 +101,56 @@ def served_as(voice: str) -> str:
     return voice.removeprefix(PREFIX)
 
 
+# Kokoro-FastAPI mixes its voices by weight (``bf_emma(2)+af_heart``); the
+# designer offers this many parts.
+BLEND_SLOTS = 3
+
+
+def parts(name: str) -> list[tuple[str, float]]:
+    """A voice's parts and their weights; one voice is itself, by 1."""
+    found = []
+    for part in name.split("+"):
+        voice, _, weight = part.partition("(")
+        try:
+            found.append((voice, float(weight.rstrip(")") or 1)))
+        except ValueError:
+            found.append((voice, 1.0))
+    return found
+
+
+def blended(mix: list[tuple[str, float]], joined: str = "+") -> str:
+    """Parts and their weights as the server names their mix (``joined``
+    apart: a reader's ``" + "``); one part is that voice (the server weighs
+    a mix, so one weighs as much alone)."""
+    if len(mix) == 1:
+        return mix[0][0]
+    return joined.join(v if w == 1 else f"{v}({weight(w)})" for v, w in mix)
+
+
+def weight(value: float) -> str:
+    """A part's weight as the server spells it (``2``, ``1.5``)."""
+    return f"{value:g}"
+
+
+def blends(voice_id: str) -> bool:
+    """Whether a voice is the server's, where the server mixes its voices."""
+    return SERVER.blends and voice_id.startswith(PREFIX)
+
+
 def _voice(name: str) -> VoiceInfo:
     """One of its voices as the catalog lists it, its accent and gender read
-    off its name (``bf_``: British, female); a name past that (a mix the
-    server saved) is listed as it is."""
-    accent, gender = speech_server.traits(name) or (None, None)
+    off its name (``bf_``: British, female), a mix's off its heaviest
+    part's; a name past that (a mix the server saved) as it is."""
+    mix = parts(name)
+    heaviest = max(mix, key=lambda p: p[1])[0]
+    accent, gender = speech_server.traits(heaviest) or (None, None)
+    kind = "Kokoro blend" if len(mix) > 1 else "Kokoro"
     return VoiceInfo(
         id=PREFIX + name,
-        name=name,
+        name=blended(mix, " + "),
         provider_id=PROVIDER_ID,
         model_ids=[m.id for m in MODELS],
-        description=f"Kokoro, {accent} {gender}" if accent else "Kokoro",
+        description=f"{kind}, {accent} {gender}" if accent else kind,
         gender=gender,
         accent=accent,
     )

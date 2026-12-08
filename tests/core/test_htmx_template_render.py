@@ -385,6 +385,7 @@ class TestWebFrontendScaffolding:
                 "filter_input",
                 "select",
                 "select_field",
+                "slider",
                 "submit_button",
                 "text_input",
                 "textarea",

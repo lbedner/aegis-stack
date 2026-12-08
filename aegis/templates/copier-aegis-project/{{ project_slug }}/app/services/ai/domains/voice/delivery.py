@@ -6,10 +6,12 @@ Gemini takes the same words as the line's ``speech_metadata`` style).
 
 A voice profile keeps the choices (``tts_delivery``), so the voice designer
 opens on them again, and the text they make (``tts_instructions``), which
-is what is sent.
+is what is sent. How she words things (``writes``) is not said to the
+speech model: it is told to the model that writes what she says, on a call
+(``wording``).
 """
 
-from typing import Self
+from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -36,7 +38,33 @@ ACCENTS = {
     "british": "Standard British",
     "australian": "Australian",
 }
-DIALS = {"pace": PACES, "energy": ENERGIES, "emotion": EMOTIONS, "accent": ACCENTS}
+# How she words things, as the model that writes her words is told it;
+# "either" leaves it to that model.
+_WORDING = (
+    "## HOW YOU WORD THINGS\n\nUse {0} English: {0} vocabulary, idiom and "
+    "spelling, the way a person there says it. Money stays in its own currency."
+)
+WRITES = {
+    "either": None,
+    "american": _WORDING.format("American"),
+    "british": _WORDING.format("British"),
+}
+DIALS = {
+    "pace": PACES,
+    "energy": ENERGIES,
+    "emotion": EMOTIONS,
+    "accent": ACCENTS,
+    "writes": WRITES,
+}
+# The editors' notes on the dials, in both front ends.
+TUNING_NOTE = (
+    "the voice dials are loose hints, accents most of all; Writes is for her words"
+)
+IGNORED_NOTE = (
+    "ignores delivery instructions: a style and the voice dials change "
+    "nothing (Writes still holds). Pick a model that follows them on the "
+    "Voice step."
+)
 
 
 class Style(BaseModel):
@@ -119,6 +147,7 @@ class Delivery(BaseModel):
     energy: str = "medium"
     emotion: str = "neutral"
     accent: str = "none"
+    writes: str = "either"
     extra: str | None = None
 
     @model_validator(mode="after")
@@ -161,3 +190,9 @@ def compose(delivery: Delivery, accent: bool = True) -> str:
     said = "\n".join(lines)
     extra = (delivery.extra or "").strip()
     return f"{said}\n\n{extra}" if extra else said
+
+
+def wording(choices: dict[str, Any] | None) -> str | None:
+    """What the model that writes her words is told of how she words them,
+    by her saved choices (``tts_delivery``); None when it is left to it."""
+    return WRITES[Delivery(**(choices or {})).writes]

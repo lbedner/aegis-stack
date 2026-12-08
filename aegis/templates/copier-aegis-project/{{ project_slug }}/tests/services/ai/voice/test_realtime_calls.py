@@ -51,11 +51,15 @@ def _voice(
     voices: dict[str, str] | None = None,
     speed: float = 1.0,
     style: str | None = None,
+    writes: str | None = None,
 ) -> SimpleNamespace:
     """Settings sounding as a voice: hers on each provider, her speed, her
-    delivery."""
+    delivery, and how she words things (``writes``)."""
     return SimpleNamespace(
-        TTS_VOICES=voices or {}, TTS_SPEED=speed, TTS_INSTRUCTIONS=style
+        TTS_VOICES=voices or {},
+        TTS_SPEED=speed,
+        TTS_INSTRUCTIONS=style,
+        TTS_DELIVERY={"writes": writes} if writes else None,
     )
 
 
@@ -410,6 +414,33 @@ class TestACallKnowsWhoSheIs:
         settings = realtime["model_settings"]
         spoken = settings.get("openai_voice") or settings.get("google_voice")
         assert spoken == ("marin" if model.startswith("openai") else "Kore")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("model", "chained"),
+        [
+            ("ollama:qwen3.8:27b", True),
+            ("openai:gpt-live-1", False),
+            ("google:gemini-3.8-live", False),
+        ],
+    )
+    async def test_the_model_that_writes_her_words_is_told_how_she_words_them(
+        self, monkeypatch: pytest.MonkeyPatch, model: str, chained: bool
+    ) -> None:
+        """A chain's thinking model wrote in its own English while a British
+        clone said it (2026-12-08): the model that writes what she says, on
+        every engine, is told how she words things with the call manners."""
+        from app.services.ai.domains.voice.delivery import WRITES
+
+        _, realtime = await _built(
+            monkeypatch,
+            model=model,
+            chained=chained,
+            instructions="Keep it short.",
+            voice=_voice({"openai": "marin"}, writes="british"),
+        )
+
+        assert WRITES["british"] in realtime["manners"]
 
     @pytest.mark.asyncio
     async def test_gpt_lives_voice_hears_the_thread_as_the_turns_it_was(

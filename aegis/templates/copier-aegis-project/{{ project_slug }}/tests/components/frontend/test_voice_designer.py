@@ -16,6 +16,10 @@ from app.components.frontend.dashboard.modals.voice_settings import (  # noqa: E
     designer,
     profiles,
 )
+from app.services.ai.domains.voice.delivery import (  # noqa: E402
+    IGNORED_NOTE,
+    TUNING_NOTE,
+)
 
 MARIN = {
     "id": "marin",
@@ -99,6 +103,8 @@ VIEW: dict[str, Any] = {
     "speed": 1.0,
     "speed_range": [0.25, 1.5],
     "tuned": False,
+    "tuning_note": TUNING_NOTE,
+    "ignored_note": IGNORED_NOTE,
     "instructions": "Voice Affect: Calm.",
     "form": {"voice": "marin", "style": "calm", "pace": "slow", "was_style": "calm"},
 }
@@ -215,6 +221,7 @@ def test_a_model_that_ignores_instructions_is_said_on_delivery() -> None:
     ignores = next(c for c in editor._how().controls if c.data == "ignores")
 
     assert ignores.visible is True
+    assert ignores.value.endswith(IGNORED_NOTE)
 
 
 def test_speed_is_offered_only_where_the_model_takes_one() -> None:

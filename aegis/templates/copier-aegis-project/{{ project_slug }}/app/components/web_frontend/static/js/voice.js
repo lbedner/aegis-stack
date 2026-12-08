@@ -235,6 +235,9 @@
     player.addEventListener('ended', stop);
     player.addEventListener('error', function () {
       if (player !== this) return; // stopped already
+      // The browser's own why (a policy refusing it, a format it cannot
+      // read): the toast says only that it failed.
+      console.error('voice: could not play', button.dataset.speak, this.error?.message);
       stop();
       toast('This audio could not be played', 'error');
     });

@@ -8,6 +8,7 @@ from app.services.ai.service import (
     ChatAttachment,
     ConversationError,
     ProviderError,
+    TokenLimitExhaustedError,
 )
 from fastapi import (
     APIRouter,
@@ -129,6 +130,9 @@ async def chat(
     # provider's or the service's text is logged, not returned: it can
     # carry keys or URLs. A conversation error is ours and says what the
     # caller got wrong.
+    except TokenLimitExhaustedError as e:
+        logger.warning("Chat token limit exhausted: %s", e)
+        raise HTTPException(status_code=502, detail=e.user_message) from None
     except ProviderError:
         logger.exception("Chat provider error")
         raise HTTPException(status_code=502, detail="AI provider error") from None

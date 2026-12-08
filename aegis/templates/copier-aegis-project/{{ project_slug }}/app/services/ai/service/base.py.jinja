@@ -7,6 +7,7 @@ service-level exception types live here too so every mixin (and external
 caller) imports them from one place.
 """
 
+import re
 from typing import Any
 
 from app.services.ai.domains.llm.config import AIServiceConfig, get_ai_config
@@ -26,6 +27,37 @@ class ProviderError(AIServiceError):
     """Exception raised when AI provider fails."""
 
     pass
+
+
+_TOKEN_LIMIT_RE = re.compile(r"token limit\s*\((\d+)\)\s*exceeded", re.IGNORECASE)
+
+
+def token_limit_from_error(exc: BaseException) -> tuple[bool, int | None]:
+    """Detect a model-output token-limit exhaustion error and extract its limit."""
+    text = str(exc)
+    if match := _TOKEN_LIMIT_RE.search(text):
+        return True, int(match.group(1))
+    lower = text.lower()
+    if "token limit" in lower and "exceeded" in lower:
+        return True, None
+    return False, None
+
+
+class TokenLimitExhaustedError(ProviderError):
+    """The model spent its whole output budget (e.g. reasoning) before answering."""
+
+    def __init__(self, message: str, *, limit: int | None = None) -> None:
+        super().__init__(message)
+        self.limit = limit
+
+    @property
+    def user_message(self) -> str:
+        """Safe, actionable explanation for end users (never echoes raw provider text)."""
+        budget = f" ({self.limit:,} tokens)" if self.limit is not None else ""
+        return (
+            f"The model used its whole output budget{budget} thinking before "
+            "writing an answer. Raise Max Tokens or lower thinking effort and try again."
+        )
 
 
 class ConversationError(AIServiceError):

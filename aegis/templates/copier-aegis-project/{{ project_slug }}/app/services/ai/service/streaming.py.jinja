@@ -61,6 +61,8 @@ from app.services.ai.service.base import (
     AIServiceError,
 {%- if ai_framework == "pydantic-ai" %}
     ProviderError,
+    TokenLimitExhaustedError,
+    token_limit_from_error,
 {%- endif %}
 )
 from app.services.ai.service.chat import ChatMixin, reply_metadata
@@ -484,6 +486,10 @@ class StreamingMixin(ChatMixin):
 {% if ai_framework == "pydantic-ai" %}        except (ModelRetry, UnexpectedModelBehavior) as e:
             error_msg = f"AI provider streaming error: {e}"
             logger.error(error_msg)
+            if isinstance(e, UnexpectedModelBehavior):
+                exhausted, limit = token_limit_from_error(e)
+                if exhausted:
+                    raise TokenLimitExhaustedError(error_msg, limit=limit) from e
             raise ProviderError(error_msg) from e
 {% endif %}
         except ProviderNotInstalledError:

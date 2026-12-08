@@ -23,6 +23,7 @@ from app.services.ai.service import (
     ConversationError,
     ProviderError,
     StreamingMessage,
+    TokenLimitExhaustedError,
     waiting_reason,
     watch_prefill,
 )
@@ -123,6 +124,9 @@ async def _events(
     # Subclasses before AIServiceError, or their branches never run. An
     # error's text is logged, not sent: a provider's or the service's can
     # carry keys or URLs, and the label says enough.
+    except TokenLimitExhaustedError as e:
+        logger.warning("Chat stream token limit exhausted: %s", e)
+        yield event("error", {"error": e.user_message})
     except ProviderError:
         logger.exception("Chat stream provider error")
         yield event("error", {"error": "AI provider error"})

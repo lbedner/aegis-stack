@@ -25,6 +25,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession  # noqa: E402
 from app.components.web_frontend import overseer_ai_voice  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.services.ai.domains.voice import profiles  # noqa: E402
+from app.services.ai.domains.voice.delivery import IGNORED_NOTE  # noqa: E402
 from app.services.ai.models.voice import VoiceProfile  # noqa: E402
 from tests._voice_catalog import keep_voice_settings, only_profile  # noqa: E402
 from tests.web.dom import one, row_text, select, text, triggers  # noqa: E402
@@ -462,7 +463,7 @@ async def test_delivery_says_the_model_and_when_it_ignores_the_choices(
     )
 
     assert "tts-1" in text(one(html, "[data-voice-chosen]"))
-    one(html, "[data-voice-ignores]")
+    assert text(one(html, "[data-voice-ignores]")).endswith(IGNORED_NOTE)
     one(html, "input[type=hidden][name=model][value=tts-1]")  # carried
 
 
@@ -622,6 +623,17 @@ async def test_the_filters_narrow_and_a_cleared_one_stays_cleared(
     assert not _ticked(every, "gender")
 
 
+async def test_an_accent_the_provider_leaves_no_voice_of_is_let_go(
+    client: TestClient, hers: VoiceProfile, heard: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """British ticked on Kokoro, then the provider changed to one with no
+    British voice: the accent is no longer offered, so it no longer
+    narrows (it would empty the list with nothing ticked to clear)."""
+    html = _editor(client, hers, filtered="1", provider="gemini", accent_of="British")
+
+    assert "Puck" in _cards(html)
+
+
 # Each step reads the call setup once (as each request does); the
 # test takes 3 on purpose, so 4 would be one read too many.
 @pytest.mark.queryspy(threshold=4)
@@ -738,3 +750,31 @@ async def test_each_voice_plays_on_the_model_picked(
 
     puck = one(html, '[data-voice-card="Puck"] [data-speak]').get("data-speak")
     assert puck.endswith("/Puck?model=gemini-3.8-flash-lite-tts")
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # two editors, one after the other
+async def test_a_kokoro_voice_offers_blend_rows_and_others_do_not(
+    client: TestClient, hers: VoiceProfile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Kokoro voice is mixed on the Voice step: a row per part, its weight
+    and a remove, and a "+ Blend" on each other Kokoro voice the filters
+    leave; a voice that cannot blend has none of it."""
+    monkeypatch.setattr(settings, "SPEECH_BASE_URL", "http://server:8880/v1")
+    blend = "local_server:bf_emma(2)+af_heart"
+    html = _editor(client, hers, voice=blend, filtered="1", provider="local_server")
+    other = _editor(client, hers, voice="alloy")
+
+    rows = select(html, "[data-voice-blend] [data-blend-part]")
+    assert [one(r, "input[type=hidden]").get("value") for r in rows] == [
+        "bf_emma",
+        "af_heart",
+    ]
+    assert one(rows[0], "input[name=weight0]").get("value") == "2"
+    assert one(rows[1], "button[name=blend_drop]").get("value") == "1"
+    assert one(html, "input[name=blend_of]").get("value") == blend
+    add = one(html, '[data-voice-card="local_server:af_sky"] button[name=blend_add]')
+    assert add.get("value") == "local_server:af_sky"
+    assert not select(
+        html, '[data-voice-card="local_server:af_heart"] [name=blend_add]'
+    )
+    assert not select(other, "[data-voice-blend], button[name=blend_add]")

@@ -267,3 +267,44 @@ async def test_the_speed_is_the_models_own(
     await async_db_session.refresh(hers)
 
     assert view.speed == 1.5 and hers.tts_speed == 1.5
+
+
+def test_a_kokoro_voice_is_blended_from_the_rows_drawn_for_it() -> None:
+    """The blend rows mix the voice they were drawn for (``blend_of``),
+    each voice by its weight; a voice just picked from the list is that
+    voice, not the old rows' blend."""
+    form = {
+        "voice": "local_server:bf_emma",
+        "blend_of": "local_server:bf_emma",
+        "mix0": "bf_emma",
+        "weight0": "2",
+        "mix1": "af_heart",
+        "weight1": "1",
+        "mix2": "",
+        "weight2": "1",
+    }
+
+    picked, _ = design.parse_design(form)
+    other, _ = design.parse_design(form | {"voice": "local_server:af_sky"})
+
+    assert picked is not None and picked.voice == "local_server:bf_emma(2)+af_heart"
+    assert other is not None and other.voice == "local_server:af_sky"
+
+
+def test_a_voice_is_added_to_the_blend_or_dropped_from_it() -> None:
+    """A voice's "+ Blend" adds it, by 1; a part's remove drops it."""
+    form = {
+        "voice": "local_server:bf_emma(2)+af_heart",
+        "blend_of": "local_server:bf_emma(2)+af_heart",
+        "mix0": "bf_emma",
+        "weight0": "2",
+        "mix1": "af_heart",
+        "weight1": "1",
+    }
+
+    added, _ = design.parse_design(form | {"blend_add": "local_server:jf_alpha"})
+    dropped, _ = design.parse_design(form | {"blend_drop": "0"})
+
+    assert added is not None
+    assert added.voice == "local_server:bf_emma(2)+af_heart+jf_alpha"
+    assert dropped is not None and dropped.voice == "local_server:af_heart"

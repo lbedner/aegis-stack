@@ -47,6 +47,9 @@ class VoiceSettings(SpeechServerSettings):
     # How it is said - tone, emotion, pacing - sent as ``instructions``
     # (gpt-4o models only). OpenAI's documented way to steer delivery.
     TTS_INSTRUCTIONS: str | None = None
+    # The designer's choices behind them (``delivery.Delivery``): how she
+    # words things rides here to the model that writes what she says.
+    TTS_DELIVERY: dict[str, Any] | None = None
 
     # Which speech server is at SPEECH_BASE_URL (``SpeechServerSettings``)
     # says what it is asked (``tts/server.py`` SERVERS).

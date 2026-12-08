@@ -59,6 +59,7 @@ from app.core.hooks import Hook
 from app.core.log import logger
 from app.core.steps import THINKING
 from app.services.ai.domains.chat.chat_kit.run_code_guard import in_scripts
+from app.services.ai.domains.voice.call_turns import END_CALL
 
 from . import turns
 from .voice import Voice
@@ -243,9 +244,11 @@ class CascadeConnection(RealtimeConnection):
         )
         if not self._waiting:
             self._history.append(self._request(*self._returned))
+            # Her goodbye is her last word: no answer, the turn done (asked,
+            # she said the call had wrapped up, 2026-12-08).
+            self._owed = all(r.tool_name != END_CALL for r in self._returned)
             self._returned = []
-            self._owed = True
-            self._answer()
+            self._answer() if self._owed else self._tell(ResponseDone())
 
     # --- answering -------------------------------------------------------------
 

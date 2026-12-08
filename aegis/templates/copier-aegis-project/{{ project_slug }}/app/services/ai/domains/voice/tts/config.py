@@ -63,8 +63,17 @@ class TTSConfig(BaseModel):
         )
 
     def get_model(self) -> str:
-        """Get the model to use, falling back to provider default."""
-        return self.model or DEFAULT_TTS_MODELS[self.provider]
+        """The model to use (else the provider's default), where it speaks
+        the voice; else one that does (``speaking_model``): a provider's
+        models need not speak the same voices (Qwen's Base only clones,
+        OpenAI's tts-1 none of its newest)."""
+        from ..catalog import get_voice, speaking_model  # it imports this module
+
+        model = self.model or DEFAULT_TTS_MODELS[self.provider]
+        voice = get_voice(self.get_voice())
+        if voice is None or voice.provider_id != self.provider.value:
+            return model  # a voice of another provider's: none of these speak it
+        return speaking_model(voice.id, model) or model
 
     def get_voice(self) -> str:
         """Get the voice to use, falling back to provider default."""

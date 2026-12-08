@@ -197,3 +197,20 @@ def test_a_voice_it_has_not_listed_yet_is_found_by_its_id(
     assert voice is not None
     assert (voice.provider_id, voice.name) == ("local_server", "jf_alpha")
     assert speaking_model(voice.id, None) == "kokoro"
+
+
+def test_a_blend_of_kokoros_voices_is_one_of_its_voices() -> None:
+    """Kokoro-FastAPI mixes its voices by weight (``bf_emma(2)+af_heart``):
+    the mix is a voice of its own, sounding most like its heaviest part."""
+    from app.services.ai.domains.voice import get_voice
+
+    blend = get_voice("local_server:bf_emma(2)+af_heart")
+
+    assert server.parts("bf_emma(2)+af_heart") == [("bf_emma", 2), ("af_heart", 1)]
+    assert server.blended([("bf_emma", 2), ("af_heart", 1)]) == "bf_emma(2)+af_heart"
+    assert server.blended([("bf_lily", 5)]) == "bf_lily"  # it weighs a mix
+    assert blend is not None and (blend.name, blend.gender) == (
+        "bf_emma(2) + af_heart",
+        "female",
+    )
+    assert blend.accent == get_voice("local_server:bf_emma").accent  # type: ignore[union-attr]

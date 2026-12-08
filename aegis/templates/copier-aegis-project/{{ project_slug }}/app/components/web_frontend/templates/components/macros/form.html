@@ -93,6 +93,12 @@ btn btn-outline {{ {"sm": "btn-sm", "xs": "btn-xs"}[size] }} {{ tones.get(tone, 
 {% if label %}</label>{% endif %}
 {% endmacro %}
 
+{# A slider from ``low`` to ``high``, ``step`` apart, its value beside it;
+   ``width`` a width class written out where it is called. #}
+{% macro slider(name, value, low, high, step, label, width="w-64") %}
+<span class="inline-flex items-center gap-2"><input type="range" name="{{ name }}" min="{{ low }}" max="{{ high }}" step="{{ step }}" value="{{ value }}" class="range range-xs {{ width }}" aria-label="{{ label }}"><span class="text-xs font-mono text-aegis-muted">{{ value }}</span></span>
+{% endmacro %}
+
 {% macro date_input(name, value=None, label=None, block=False) %}
 {% if label %}<label class="inline-flex items-center gap-2 text-xs text-aegis-muted"><span>{{ label }}</span>{% endif %}
 <input type="date" name="{{ name }}" {% if value %}value="{{ value.isoformat() if value.isoformat is defined else value }}"{% endif %} class="{{ control("input") }}{% if block %} block w-full mt-1{% endif %}">

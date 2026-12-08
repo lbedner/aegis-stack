@@ -6,9 +6,7 @@ heard unsaved (``design_settings``) and saved onto the profile
 
 ``design_view`` is the one home of what an editor shows: both Overseers
 draw it as it comes, the voices already narrowed and the design already
-the form fields the server reads back (``parse_design``).
-
-Needs a database, as voice profiles do.
+the form fields the server reads back (``parse_design``). Needs a database.
 """
 
 from typing import Any, Self
@@ -32,16 +30,26 @@ from app.services.ai.domains.voice.catalog import (
 )
 from app.services.ai.domains.voice.delivery import (
     DIALS,
+    IGNORED_NOTE,
     STYLES,
+    TUNING_NOTE,
     Delivery,
     compose,
     tuned,
 )
-from app.services.ai.domains.voice.finder import Finding, VoiceChoice, find
+from app.services.ai.domains.voice.finder import (
+    Blend,
+    Finding,
+    VoiceChoice,
+    blend_for,
+    find,
+    voice_from,
+)
 from app.services.ai.domains.voice.models import (
     TTS_KEYS,
     TTS_ORGS,
     TTSProvider,
+    VoiceInfo,
 )
 from app.services.ai.domains.voice.overview import (
     Frozen,
@@ -141,9 +149,8 @@ class Logo(Frozen):
 
 class DesignView(Frozen):
     """An editor as it is drawn: the profile; the chosen voice and the Voice
-    step's search for others, with the providers locked out; the styles and the dials the
-    model takes; what is picked, what it makes, and the design as the form
-    fields the server reads back (``form``)."""
+    step's search, providers locked out; the styles and dials the model
+    takes; what is picked, what it makes, and the form the server reads."""
 
     profile: ProfileRef
     active: bool
@@ -151,6 +158,8 @@ class DesignView(Frozen):
     # The chosen voice, pinned above the search (``find``).
     chosen: VoiceChoice | None
     find: Finding
+    # Its blend rows, for a voice its server mixes.
+    blend: Blend | None = None
     # Each speech provider's logo, where the catalog holds one.
     logos: dict[str, Logo]
     locked: list[LockedProvider]
@@ -168,8 +177,10 @@ class DesignView(Frozen):
     speed: float
     # The speeds the model takes; None when it has no speed (Gemini).
     speed_range: tuple[float, float] | None
-    # Whether Fine-tune holds a pick, so the editor opens it.
+    # Whether Fine-tune holds a pick, so the editor opens it; its notes.
     tuned: bool
+    tuning_note: str = TUNING_NOTE
+    ignored_note: str = IGNORED_NOTE
     instructions: str
     form: dict[str, str]
 
@@ -200,9 +211,11 @@ def voice_engines(profile: VoiceProfile) -> list[dict[str, Any]]:
     ]
 
 
-async def _voices(chosen: str) -> tuple[list[VoiceChoice], list[LockedProvider]]:
-    """The voices that can be heard (and the chosen one, whatever), and
-    each provider locked out by what it lacks."""
+async def _voices(
+    chosen: str, own: VoiceInfo | None
+) -> tuple[list[VoiceChoice], list[LockedProvider]]:
+    """The voices that can be heard (and the chosen one, whatever: ``own``,
+    listed or not, a blend), and each provider locked out by what it lacks."""
     providers = get_tts_providers()
     found = await read_keys(*(provider_key(p) for p in providers))
     if gemini := found.get(TTS_KEYS[TTSProvider.GEMINI]):
@@ -211,6 +224,12 @@ async def _voices(chosen: str) -> tuple[list[VoiceChoice], list[LockedProvider]]
     locked: list[LockedProvider] = []
     for provider in providers:
         theirs = get_tts_voices(provider.id)
+        if (
+            own
+            and own.provider_id == provider.id
+            and own.id not in {v.id for v in theirs}
+        ):
+            theirs = [*theirs, own]
         if needs := blocked(provider, found):
             locked.append(
                 LockedProvider(
@@ -293,7 +312,7 @@ async def design_view(
     )
     model = speaking_model(shown.voice, shown.model or on) or ""
     spoken, accent = get_voice(shown.voice), "accent" in steers(model)
-    voices, locked = await _voices(shown.voice)
+    voices, locked = await _voices(shown.voice, spoken)
     chosen = next((v for v in voices if v.id == shown.voice), None)
     speed = _fit(shown.speed, model)
     return DesignView(
@@ -302,6 +321,7 @@ async def design_view(
         steps=STEPS,
         chosen=chosen,
         find=find(voices, chosen, query),
+        blend=blend_for(shown.voice),
         logos=await _logos(db),
         locked=locked,
         styles={"": PLAIN}
@@ -361,7 +381,7 @@ def parse_design(form: Any) -> tuple[Design | None, list[str]]:
         speed = -1.0  # refused below, as any speed out of range is
     try:
         picked = Design(
-            voice=str(form.get("voice") or ""),
+            voice=voice_from(form),
             model=str(form.get("model") or "") or None,
             delivery=delivery or Delivery(),
             speed=speed,
@@ -433,12 +453,12 @@ def design_settings(picked: Design, settings: Any) -> Any:
     provider = voice.provider_id if voice else settings.TTS_PROVIDER
     columns = _columns(picked, settings.TTS_MODEL)
     return settings.model_copy(
-        update={profiles.VOICE[c]: v for c, v in columns.items() if c in profiles.VOICE}
+        update={profiles.VOICE[c]: v for c, v in columns.items()}
         | {
             "TTS_VOICES": {**settings.TTS_VOICES, provider: picked.voice},
             "TTS_VOICE": picked.voice,
             "TTS_PROVIDER": provider,
-            "TTS_MODEL": _spoken_on(picked, settings.TTS_MODEL) or None,
+            "TTS_MODEL": picked.model or settings.TTS_MODEL,
         }
     )
 
@@ -468,13 +488,6 @@ async def profile_summaries(db: AsyncSession) -> list[ProfileSummary]:
         )
         for p in sorted(every, key=lambda p: not p.is_active)
     ]
-
-
-async def profile_voice(db: AsyncSession, profile_id: int, settings: Any) -> Any:
-    """``settings`` in a saved profile's voice, whichever is in use; None
-    for a profile there is not."""
-    profile = await db.get(VoiceProfile, profile_id)
-    return profiles.settings_for(profile, settings) if profile else None
 
 
 async def make_profile(db: AsyncSession, name: str) -> VoiceProfile:

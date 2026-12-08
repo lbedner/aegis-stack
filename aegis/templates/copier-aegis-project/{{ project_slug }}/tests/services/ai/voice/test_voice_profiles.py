@@ -27,6 +27,7 @@ def _settings(**overrides: Any) -> SimpleNamespace:
         "TTS_VOICES": {},
         "TTS_SPEED": 1.2,
         "TTS_INSTRUCTIONS": "Voice Affect: Warm.",
+        "TTS_DELIVERY": None,
         "VOICE_REPLY": "live",
         "VOICE_WORKING_SOUND": "typing",
         "VOICE_LIVE_IDLE_SECONDS": 30,
@@ -294,3 +295,51 @@ async def test_a_model_the_hearing_server_listed_can_be_picked_on_the_form(
     assert speaking.WHISPER in {c["id"] for c in profiles.form_choices()["stt_model"]}
     _, errors = profiles.parse_form({"stt_model": speaking.WHISPER})
     assert not [e for e in errors if e.startswith("stt model")]
+
+
+@pytest.mark.parametrize(
+    ("voice", "kept"),
+    [
+        ("marin", False),  # tts-1 speaks none of OpenAI's newest voices
+        ("alloy", True),
+    ],
+)
+def test_a_profile_speaks_on_a_model_that_speaks_its_voice(
+    voice: str, kept: bool
+) -> None:
+    """The model in use is kept where it speaks the voice; else one that
+    does: a provider's models need not share their voices."""
+    from app.core.config import settings
+    from app.services.ai.domains.voice import get_voice
+    from app.services.ai.domains.voice.tts.config import get_tts_config
+
+    profile = VoiceProfile(name="Her", voices={"openai": voice})
+    used = settings.model_copy(update={"TTS_PROVIDER": "openai", "TTS_MODEL": "tts-1"})
+
+    spoken = get_tts_config(profiles.settings_for(profile, used)).get_model()
+
+    assert spoken in get_voice(voice).model_ids  # type: ignore[union-attr]
+    assert (spoken == "tts-1") is kept
+
+
+def test_applying_a_profile_leaves_the_setups_model_be() -> None:
+    """The model is the call setup's: a profile whose voice another model
+    speaks is said on that one without the setup's model being moved (it
+    drifted from the row, and the next profile inherited it)."""
+    from app.core.config import settings
+
+    on = settings.model_copy(update={"TTS_PROVIDER": "openai", "TTS_MODEL": "tts-1"})
+    profiles.apply(
+        VoiceProfile(name="Her", voices={"openai": "marin"}), on, SimpleNamespace()
+    )
+
+    assert on.TTS_MODEL == "tts-1"
+
+
+def test_a_profile_brings_how_she_words_things_onto_the_settings() -> None:
+    """A call reads her wording off the settings sounding as her."""
+    from app.core.config import settings
+
+    her = VoiceProfile(name="Her", voices={}, tts_delivery={"writes": "british"})
+
+    assert profiles.settings_for(her, settings).TTS_DELIVERY == {"writes": "british"}

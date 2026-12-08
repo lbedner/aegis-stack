@@ -87,7 +87,7 @@ if KEEPS_PROFILES:
 
     from app.components.backend.api.ai.speech import said
     from app.core.config import settings
-    from app.services.ai.service import SpeechRequest, TTSService, design
+    from app.services.ai.service import SpeechRequest, TTSService, design, profiles
 
     async def _heard(voice_settings: Any, missing: str = "") -> Response:
         """The preview passage said with ``voice_settings`` (404 ``missing``
@@ -135,10 +135,10 @@ if KEEPS_PROFILES:
         )
 
     @router.get("/design/profiles/{profile_id}/preview")
-    async def profile_preview(profile_id: int, db: Any = Depends(_session)) -> Response:
+    async def profile_preview(profile_id: int) -> Response:
         """A saved profile's voice, whichever one is in use."""
         return await _heard(
-            await design.profile_voice(db, profile_id, settings),
+            await profiles.profile_voice(profile_id, settings),
             missing=f"No voice profile {profile_id}",
         )
 

@@ -24,7 +24,9 @@ from app.components.web_frontend.routes.partials import chat_voices
 from app.core import speech_server
 from app.core.config import settings
 from app.services.ai.domains.voice import call_setup, profiles
+from app.services.ai.domains.voice.tts.config import get_tts_config
 from app.services.ai.models.voice import CallSetup, VoiceProfile
+from tests._session import opens
 from tests._speech_server import PARAKEET
 from tests._voice_catalog import keep_voice_settings, no_voices
 from tests.web.dom import none, one, oob, select, text, triggers
@@ -44,8 +46,10 @@ def client(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_db_session: AsyncSession
 ) -> TestClient:
     """Signed in to the Overseer, on the test's own session: the routes and
-    the assertions read one database."""
+    the assertions read one database (a profile's preview reads it on a
+    session of its own)."""
     on_session(app, async_db_session)
+    monkeypatch.setattr(profiles, "get_async_session", opens(async_db_session))
     sign_in(app, monkeypatch, status_with(services=[AI]))
     return TestClient(app)
 
@@ -924,7 +928,8 @@ class TestPreviewing:
         assert response.status_code == 200
         assert response.headers["content-type"] == "audio/mpeg"
         preview_settings, request = heard
-        assert (preview_settings.TTS_VOICE, preview_settings.TTS_MODEL) == (
+        heard_on = get_tts_config(preview_settings)
+        assert (heard_on.get_voice(), heard_on.get_model()) == (
             "nova",
             "gpt-4o-mini-tts-2025-03-20",
         )
@@ -958,7 +963,8 @@ class TestPreviewing:
         url = f"{VOICES}/{marin.id}/preview?engine=local_server"
         assert client.get(url).status_code == 200
         (used,) = heard
-        assert (used.TTS_PROVIDER, used.TTS_VOICE, used.TTS_MODEL) == (
+        on = get_tts_config(used)
+        assert (on.provider.value, on.get_voice(), on.get_model()) == (
             "local_server",
             "local_server:af_heart",
             "kokoro",

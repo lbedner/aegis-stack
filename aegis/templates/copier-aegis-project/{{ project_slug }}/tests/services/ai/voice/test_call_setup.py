@@ -93,8 +93,9 @@ class TestTheSummary:
     async def test_cloud_speech_is_added_up_by_the_minute(self) -> None:
         """Up to a minute heard and a minute said in each minute of call,
         at the catalog's rates: the local model is free, the call is not."""
+        nova = VoiceProfile(name="Nova", voices={"openai": "nova"})  # tts-1 says it
         said = await call_setup.chain_summary(
-            MARIN, _setup(TTS_MODEL="tts-1"), thinks_local=True, wait_ms=None
+            nova, _setup(TTS_MODEL="tts-1"), thinks_local=True, wait_ms=None
         )
 
         assert said.where == "Hears and speaks in the cloud"

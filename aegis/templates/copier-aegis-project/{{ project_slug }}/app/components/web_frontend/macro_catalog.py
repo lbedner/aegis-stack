@@ -365,6 +365,7 @@ EXAMPLES: dict[str, dict[str, str]] = {
         "honeypot": "{{ honeypot() }}",
         "no_autofill": """{{ text_input("api_key", placeholder="Paste a key", attrs=no_autofill()) }}""",
         "range_chips": """{{ range_chips([(1, "1d"), (7, "7d"), (30, "30d")], 7) }}""",
+        "slider": """{{ slider("speed", 1.0, 0.5, 2.0, 0.05, "Speed") }}""",
         "checklist": """{{ checklist("example-services", "service", "Services", [{"value": "redis", "label": "Cache", "checked": True}, {"value": "worker", "label": "Worker", "checked": False, "count": 3}]) }}""",
         "range_form": """{{ range_form([(1, "1d"), (7, "7d"), (30, "30d")], 7, "/overseer", "#overseer-main") }}""",
         "action": """

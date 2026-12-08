@@ -422,6 +422,7 @@ class TestVoicePreview:
         """Whatever model is in use: tts-1 knows nine of OpenAI's voices,
         and none of Gemini's. The audio is served as what it is."""
         from app.core.config import settings
+        from app.services.ai.domains.voice.tts.config import get_tts_config
 
         monkeypatch.setattr(settings, "TTS_MODEL", "tts-1")
         tts = MagicMock()
@@ -438,8 +439,8 @@ class TestVoicePreview:
             ("Kore", "gemini-3.8-flash-tts"),
         ):
             response = client.get(f"/api/v1/voice/preview/{voice}")
-            used = tts_class.call_args.args[0]
-            assert (used.TTS_VOICE, used.TTS_MODEL) == (voice, model)
+            used = get_tts_config(tts_class.call_args.args[0])
+            assert (used.get_voice(), used.get_model()) == (voice, model)
 
         assert response.headers["content-type"] == "audio/wav"
 
@@ -789,6 +790,7 @@ def test_every_profile_is_listed_at_a_glance(client: TestClient) -> None:
     )
 
 
+@pytest.mark.queryspy(allow_n_plus_one=True)  # two previews, one after the other
 def test_a_saved_profile_is_heard_in_its_own_voice(client: TestClient) -> None:
     """Both Overseers' profile lists play a profile over the API."""
     pytest.importorskip("app.services.ai.domains.voice.design")

@@ -105,7 +105,7 @@ class TestSpeaking:
     async def test_a_spoken_reply_is_priced_by_its_characters(
         self, ledger: AsyncSession
     ) -> None:
-        tts = TTSService(voice_settings(TTS_MODEL="tts-1", TTS_VOICE="marin"))
+        tts = TTSService(voice_settings(TTS_MODEL="tts-1", TTS_VOICE="nova"))
         await tts._record_usage(
             input_characters=2_000,
             output_duration_seconds=None,

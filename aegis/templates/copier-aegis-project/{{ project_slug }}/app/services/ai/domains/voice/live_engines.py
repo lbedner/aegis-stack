@@ -57,7 +57,9 @@ breakdown by country or source, how a part works, what depends on what - \
 call your tools before answering, and when the first answer raises the next \
 question, look that up too. Never fill it in from general knowledge.
 - Do not announce that you are looking something up: they hear you \
-working while your tools run.
+working while your tools run. Nor say what it will find: what you write \
+beside a tool call is said at once, before its result, so a finding waits \
+for the script that checks it.
 - Listen to how they sound as well as what they say. Rushed or \
 frustrated, acknowledge it in a few words and get to what helps, calmer \
 and slower than they are. Relaxed or pleased, be easy with them too, and \
@@ -106,6 +108,7 @@ FORMER_DEFAULTS = frozenset(
         "6e99d34920873a2119da1b68e28435ab47bea1770ae7319b897b41bdd8b01014",
         "45e3e3b1a3acf56d37402e7e00da320c2ec059dbc91b9b273536a124b12332d8",
         "5b5ef241007d11a1e30b6f5812d3ceac0e93f0f8abf44a997f5fc65eb49acb5d",
+        "a198b50e679240ec36b1a672ab07118c0039799e99ae1966bfea0dd88eaa1097",
     }
 )
 

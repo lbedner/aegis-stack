@@ -121,10 +121,18 @@ def hears(settings: Any) -> Part:
     )
 
 
+def _in(voice: VoiceProfile | None, settings: Any) -> Any:
+    """``settings`` in ``voice``'s voice, where one is given: its model is
+    then one that speaks her (``TTSConfig.get_model``)."""
+    from .profiles import settings_for  # it reads this module's setup
+
+    return settings_for(voice, settings) if voice else settings
+
+
 def speaks(voice: VoiceProfile | None, settings: Any) -> Part:
     """What speaks the answer: the call setup's TTS, in the voice's own
     voice for it (a note when she has none there)."""
-    used = _models(settings)
+    used = _models(_in(voice, settings))
     found = get_tts_model(used["tts_model"])
     name = found.name if found else used["tts_model"]
     speed = getattr(voice, "tts_speed", 1.0) or 1.0
@@ -158,7 +166,7 @@ async def chain_summary(
     most a minute and says at most a minute, so speech is costed at both
     (an upper bound); a cloud part the catalog does not price makes the
     whole unknown, not cheaper."""
-    used = _models(settings)
+    used = _models(_in(voice, settings))
     heard, said = hears(settings), speaks(voice, settings)
     cloud = [
         verb for verb, part in (("hears", heard), ("speaks", said)) if not part.local

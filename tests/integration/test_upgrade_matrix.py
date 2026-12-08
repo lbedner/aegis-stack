@@ -19,6 +19,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from aegis.config.defaults import GITHUB_REPO_URL, version_to_git_tag
+
 from .test_update_integration import find_rej_files, run_update
 
 pytestmark = [pytest.mark.slow, pytest.mark.integration]
@@ -214,7 +216,7 @@ def test_update_from_a_published_release_leaves_nothing_to_resolve(
         [
             "uvx",
             "--from",
-            f"git+https://github.com/lbedner/aegis-stack@v{PUBLISHED_FROM}",
+            f"git+{GITHUB_REPO_URL}@{version_to_git_tag(PUBLISHED_FROM)}",
             "aegis-stack",
             "init",
             name,

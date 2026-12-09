@@ -220,6 +220,11 @@
 
 ### Fixed
 
+- TaskIQ workers retry failed tasks using `WORKER_MAX_TRIES`, preserving
+  meeting/eval opt-outs and recording only the terminal outcome. Overlapping
+  retry attempts keep separate stream claims, and stream acknowledgements
+  avoid a version-specific taskiq-redis private API (#2314).
+
 - **A thinking model that exhausts Max Tokens says why instead of
   `AI provider error`.** When a reasoning model spends its entire output
   token budget thinking and `pydantic-ai` raises `UnexpectedModelBehavior`

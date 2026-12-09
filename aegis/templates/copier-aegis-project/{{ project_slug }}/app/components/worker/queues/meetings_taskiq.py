@@ -30,7 +30,7 @@ broker = (
 
 # ponytail: a day stands in for no timeout, as on the arq queue (the bot's
 # own rules decide when it leaves).
-@broker.task(timeout=24 * 60 * 60)
+@broker.task(timeout=24 * 60 * 60, retry_on_error=False)
 async def run_meeting_task(meeting_id: int) -> None:
     """Take the bot through one meeting (``bot.run_meeting``). No retry: a
     call delivered twice finds its meeting taken."""

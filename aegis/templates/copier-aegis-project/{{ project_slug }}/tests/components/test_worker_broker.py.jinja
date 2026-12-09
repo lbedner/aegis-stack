@@ -236,7 +236,8 @@ async def test_a_running_job_keeps_its_claim_until_it_finishes(conn: AsyncMock) 
     twice; once it finishes, the refreshing stops."""
     b = _make_broker()
     b.idle_timeout = 150  # ms: refreshed every 50 ms
-    b._claims["task-1"] = ("q", b"1-0")
+    claim = ("task-1", 0)
+    b._claims[claim] = ("q", b"1-0")
 
     b.keep_claim("task-1")
     await asyncio.sleep(0.2)
@@ -247,28 +248,33 @@ async def test_a_running_job_keeps_its_claim_until_it_finishes(conn: AsyncMock) 
     refreshed = conn.xclaim.await_count
     await asyncio.sleep(0.2)
     assert conn.xclaim.await_count == refreshed
-    assert "task-1" not in b._claims
+    assert claim not in b._claims
 
 
 @pytest.mark.asyncio
 async def test_listen_remembers_each_messages_claim(conn: AsyncMock) -> None:
-    """The job's task id leads back to its stream entry, for the claim."""
+    """Each retry attempt keeps and acknowledges its own stream entry."""
     from taskiq import TaskiqMessage
     from taskiq.formatters.json_formatter import JSONFormatter
 
     message = TaskiqMessage(
-        task_id="task-7", task_name="t", labels={}, args=[], kwargs={}
+        task_id="task-7", task_name="t", labels={"_retries": 1}, args=[], kwargs={}
     )
     data = JSONFormatter().dumps(message).message
     conn.get.return_value = None
     conn.xreadgroup.return_value = [(b"q", [(b"7-0", {b"data": data})])]
     b = _make_broker()
     b.formatter = JSONFormatter()
-    with patch.object(b, "_ack_generator", return_value=AsyncMock()):
-        agen = b.listen()
-        await asyncio.wait_for(agen.__anext__(), timeout=1.0)
+    agen = b.listen()
+    try:
+        delivery = await asyncio.wait_for(agen.__anext__(), timeout=1.0)
+        ack = delivery.ack()
+        assert ack is not None
+        await ack
+    finally:
         await agen.aclose()
-    assert b._claims["task-7"] == (b"q", b"7-0")
+    assert b._claims[("task-7", 1)] == (b"q", b"7-0")
+    conn.xack.assert_awaited_once_with(b"q", "g", b"7-0")
 
 
 @pytest.mark.asyncio

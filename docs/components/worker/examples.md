@@ -443,14 +443,21 @@ Essential patterns for the worker component.
 
         except TemporaryError as e:
             logger.warning(f"Temporary error: {e}")
-            raise  # TaskIQ will mark as failed; configure retries via middleware
+            raise  # The shared broker retries this task
 
         except PermanentError as e:
             logger.error(f"Permanent error: {e}")
             return {"status": "failed", "error": str(e), "permanent": True}
     ```
 
-    TaskIQ retry behavior is configured via middleware rather than per-task decorators. Unhandled exceptions cause the task result to have `is_err=True`.
+    The shared TaskIQ broker retries unhandled exceptions up to `WORKER_MAX_TRIES`
+    total attempts (default 3), including the first attempt. Only the final
+    outcome is recorded as completed or failed; pending retries keep the same
+    task ID. Set `@broker.task(retry_on_error=False)` for tasks whose side effects
+    must not be repeated. Meetings and eval runs already opt out. Other tasks
+    should tolerate repeated attempts: a failed attempt may have completed some
+    of its work. `WORKER_MAX_REDELIVERIES` separately limits redelivery after a
+    worker dies.
 
 ### Task Progress Tracking
 

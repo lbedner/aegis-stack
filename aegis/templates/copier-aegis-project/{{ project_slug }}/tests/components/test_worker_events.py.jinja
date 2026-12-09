@@ -140,13 +140,15 @@ async def test_a_running_job_holds_its_claim_from_start_to_finish() -> None:
     message = MagicMock()
     message.task_id = "task-9"
     message.task_name = "cleanup"
+    message.labels = {"_retries": 2}
 
     await mw.pre_execute(message)
-    mw.broker.keep_claim.assert_called_once_with("task-9")
+    mw.broker.keep_claim.assert_called_once_with("task-9", 2)
+    message.labels["_retries"] = 3
     result = MagicMock()
     result.is_err = False
     await mw.post_execute(message, result)
-    mw.broker.release_claim.assert_called_once_with("task-9")
+    mw.broker.release_claim.assert_called_once_with("task-9", 2)
 
 
 @pytest.mark.asyncio

@@ -192,8 +192,12 @@ async def generate_evals_task(
 
 # Registered only where evals keep their runs: elsewhere it reaches nothing.
 if present("app.services.ai.domains.evals.jobs"):
-    run_evals_task = broker.task(timeout=SLOW_SECONDS)(run_evals_task)
-    generate_evals_task = broker.task(timeout=SLOW_SECONDS)(generate_evals_task)
+    run_evals_task = broker.task(timeout=SLOW_SECONDS, retry_on_error=False)(
+        run_evals_task
+    )
+    generate_evals_task = broker.task(timeout=SLOW_SECONDS, retry_on_error=False)(
+        generate_evals_task
+    )
 
 
 # The scheduled service jobs, bound here so the registry sees them as this

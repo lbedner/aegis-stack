@@ -12,7 +12,7 @@ import sys
 from typing import Any
 
 import redis.asyncio as aioredis
-from taskiq import TaskiqMessage, TaskiqMiddleware, TaskiqResult
+from taskiq import NoResultError, TaskiqMessage, TaskiqMiddleware, TaskiqResult
 
 from app.components.worker import runtime
 from app.components.worker.events import publish_event
@@ -99,7 +99,10 @@ class EventPublishMiddleware(TaskiqMiddleware):
         The job holds its claim while it runs (``keep_claim``).
         """
         if hasattr(broker := getattr(self, "broker", None), "keep_claim"):
-            broker.keep_claim(message.task_id)
+            attempt = int(message.labels.get("_retries", 0))
+            # SimpleRetryMiddleware increments _retries on this same message.
+            message.labels["_aegis_claim_attempt"] = attempt
+            broker.keep_claim(message.task_id, attempt)
         if broker is not None:
             edges.into(unwrap(broker.find_task(message.task_name)), source=edges.QUEUE)
         run_log.bind(message.task_id)
@@ -133,8 +136,13 @@ class EventPublishMiddleware(TaskiqMiddleware):
         inspection.
         """
         if hasattr(broker := getattr(self, "broker", None), "release_claim"):
-            broker.release_claim(message.task_id)
+            broker.release_claim(
+                message.task_id, int(message.labels.get("_aegis_claim_attempt", 0))
+            )
         run_log.unbind()
+        if self._redis and isinstance(result.error, NoResultError):
+            await mark_idle(self._redis)
+            return
         if self._redis:
             event_type = "job.failed" if result.is_err else "job.completed"
             await publish_event(

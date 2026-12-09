@@ -24,7 +24,7 @@ import time
 from typing import Any
 
 import redis.asyncio as aioredis
-from taskiq import AckableMessage, TaskiqMessage, TaskiqMiddleware
+from taskiq import AckableMessage, SimpleRetryMiddleware, TaskiqMessage, TaskiqMiddleware
 from taskiq_redis import RedisStreamBroker
 from taskiq_redis.redis_broker import logger as _broker_logger
 
@@ -109,11 +109,17 @@ class PausableRedisStreamBroker(RedisStreamBroker):
         # holding the claim of each one running (``keep_claim``).
         # ponytail: an entry the receiver drops unrun (an unknown task) is
         # never released; rare, and bounded by the redelivery cap.
-        self._claims: dict[str, tuple[Any, Any]] = {}
-        self._keeping: dict[str, asyncio.Task[None]] = {}
+        self._claims: dict[tuple[str, int], tuple[Any, Any]] = {}
+        self._keeping: dict[tuple[str, int], asyncio.Task[None]] = {}
         # When ``listen`` next drops finished jobs (``time.monotonic``).
         self._drop_due = 0.0
-        self.add_middlewares(QueueTimeout())
+        self.add_middlewares(
+            QueueTimeout(),
+            SimpleRetryMiddleware(
+                default_retry_count=settings.WORKER_MAX_TRIES,
+                default_retry_label=True,
+            ),
+        )
 
     async def startup(self) -> None:
         await super().startup()
@@ -175,21 +181,21 @@ class PausableRedisStreamBroker(RedisStreamBroker):
                         pipe.xgroup_delconsumer(stream, self.consumer_group_name, name)
                     await pipe.execute()
 
-    def keep_claim(self, task_id: str) -> None:
+    def keep_claim(self, task_id: str, attempt: int = 0) -> None:
         """Hold a running job's claim. ``xautoclaim`` (``listen``) hands a
         job unacked past ``idle_timeout`` to another worker, for a worker
         that died; refreshing the claim every third of that (``XCLAIM ...
         JUSTID``, no delivery counted) keeps a job that is still running
         from being run twice."""
-        if task_id in self._claims and task_id not in self._keeping:
-            self._keeping[task_id] = asyncio.create_task(
-                self._keep(*self._claims[task_id])
-            )
+        claim = (task_id, attempt)
+        if claim in self._claims and claim not in self._keeping:
+            self._keeping[claim] = asyncio.create_task(self._keep(*self._claims[claim]))
 
-    def release_claim(self, task_id: str) -> None:
+    def release_claim(self, task_id: str, attempt: int = 0) -> None:
         """The job finished: stop holding its claim."""
-        self._claims.pop(task_id, None)
-        if (keeping := self._keeping.pop(task_id, None)) is not None:
+        claim = (task_id, attempt)
+        self._claims.pop(claim, None)
+        if (keeping := self._keeping.pop(claim, None)) is not None:
             keeping.cancel()
 
     async def _keep(self, stream: Any, msg_id: Any) -> None:
@@ -214,10 +220,18 @@ class PausableRedisStreamBroker(RedisStreamBroker):
         """A message for the receiver, its stream entry remembered by task
         id so the job can hold its claim while it runs."""
         try:
-            self._claims[self.formatter.loads(message=data).task_id] = (stream, msg_id)
+            message = self.formatter.loads(message=data)
+            # A retry may start before the previous attempt releases its claim.
+            claim = (message.task_id, int(message.labels.get("_retries", 0)))
+            self._claims[claim] = (stream, msg_id)
         except Exception as exc:  # the receiver skips it too
             _broker_logger.debug("No task id in %s: %s", msg_id, exc)
-        return AckableMessage(data=data, ack=self._ack_generator(msg_id))
+
+        async def ack() -> None:
+            async with aioredis.Redis(connection_pool=self.connection_pool) as conn:
+                await conn.xack(stream, self.consumer_group_name, msg_id)
+
+        return AckableMessage(data=data, ack=ack)
 
     async def _is_paused(self, conn: aioredis.Redis) -> bool:
         try:

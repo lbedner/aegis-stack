@@ -28,7 +28,7 @@ from app.services.ai.domains.voice import profiles  # noqa: E402
 from app.services.ai.domains.voice.delivery import IGNORED_NOTE  # noqa: E402
 from app.services.ai.models.voice import VoiceProfile  # noqa: E402
 from tests._voice_catalog import keep_voice_settings, only_profile  # noqa: E402
-from tests.web.dom import one, row_text, select, text, triggers  # noqa: E402
+from tests.web.dom import none, one, row_text, select, text, triggers  # noqa: E402
 from tests.web.overseer import AI, on_session, sign_in, status_with  # noqa: E402
 
 PAGE = "/overseer/services/ai"
@@ -342,6 +342,58 @@ async def test_the_review_says_what_is_sent_and_hears_it_unsaved(
     assert listen.get("data-speak") == "/api/v1/voice/design/preview"
     assert listen.get("data-speak-form") is not None
     one(html, "input[type=hidden][name=voice][value=marin]")
+
+
+async def _calls_on(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """Calls run on the seeded engine ``key``."""
+    from app.services.ai.domains.voice import live_engines
+    from tests._voice_catalog import seed_voice_catalog
+
+    await seed_voice_catalog(session)
+    await live_engines.seed_missing(session)
+    monkeypatch.setattr(settings, "VOICE_LIVE_ENGINE", key)
+
+
+async def test_the_review_says_what_a_call_speaks_her_in(
+    client: TestClient,
+    hers: VoiceProfile,
+    monkeypatch: pytest.MonkeyPatch,
+    async_db_session: AsyncSession,
+) -> None:
+    """A realtime call speaks her voice on its own vendor, not the one she
+    reads aloud in: the review says which, and what of her it takes, as
+    edited (the call page's Speaks-as line)."""
+    await _calls_on(async_db_session, monkeypatch, "gpt-realtime-2.1")
+    html = _editor(
+        client,
+        hers,
+        go="review",
+        step="delivery",
+        voice="marin",
+        style="calm",
+        was_style="calm",
+        speed="1.2",
+    )
+
+    on_calls = one(html, "[data-voice-on-calls] [data-speaking]")
+    assert text(on_calls).endswith(": Marin · her style · 1.2×")
+
+
+async def test_a_chain_speaks_as_she_reads_aloud_so_says_nothing_more(
+    client: TestClient,
+    hers: VoiceProfile,
+    monkeypatch: pytest.MonkeyPatch,
+    async_db_session: AsyncSession,
+) -> None:
+    from app.services.ai.domains.voice import live_engines
+
+    await _calls_on(async_db_session, monkeypatch, "gpt-realtime-2.1")
+    monkeypatch.setattr(live_engines, "chained", lambda engine: True)
+    html = _editor(client, hers, go="review", step="delivery", voice="marin")
+
+    none(html, "[data-voice-on-calls]")
 
 
 # Each step reads the call setup once (as each request does); the

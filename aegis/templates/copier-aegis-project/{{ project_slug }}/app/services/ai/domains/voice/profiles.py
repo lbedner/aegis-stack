@@ -302,6 +302,11 @@ async def update(
     return profile
 
 
+def voices_with(voices: dict[str, str], voice: Any | None) -> dict[str, str]:
+    """A profile's ``voices`` with catalog ``voice`` its provider's own."""
+    return {**voices, voice.provider_id: voice.id} if voice else voices
+
+
 async def give_voice(
     session: AsyncSession,
     setup: CallSetup,
@@ -321,7 +326,7 @@ async def give_voice(
         raise VoiceProfileError(f"{voice_id} is not in the voice catalog.")
     for column, value in columns.items():
         setattr(profile, column, value)
-    profile.voices = {**profile.voices, voice.provider_id: voice.id}
+    profile.voices = voices_with(profile.voices, voice)
     profile.updated_at = utcnow()
     session.add(profile)
     if voice.provider_id == setup.tts_provider:

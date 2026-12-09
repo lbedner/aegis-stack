@@ -148,7 +148,9 @@ class VoiceEditor(ft.Column):
                             on_click=lambda _: self._back(),
                         ),
                         H3Text(self._view["profile"]["name"]),
-                        SecondaryText("In use" if self._view["active"] else ""),
+                        SecondaryText(
+                            "In use" if self._view["profile"]["is_active"] else ""
+                        ),
                     ]
                 ),
                 ft.Row(

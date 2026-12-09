@@ -119,7 +119,7 @@ async def view(
             "modes": modes,
             "parts": [{**one, **_opens(path, ONE, ONE, listing)}],
             "listing": listing,
-            "speaking": _speaking(
+            "speaking": speaking_line(
                 voice,
                 shown["title"],
                 f"{shown['vendor']}:{shown['model_id']}",
@@ -181,7 +181,7 @@ async def view(
             for key, label in SLOTS.items()
         ],
         "listing": listing,
-        "speaking": _speaking(voice, _speaker(settings)) if voice else None,
+        "speaking": speaking_line(voice, _speaker(settings)) if voice else None,
         "summary": await call_setup.chain_summary(
             voice, settings, thinks_local=is_local_model(shown), wait_ms=wait
         )
@@ -228,9 +228,20 @@ def _speaker(settings: Any) -> str:
     return next((p.name for p in get_tts_providers() if p.id == provider), provider)
 
 
-def _speaking(voice: Any, engine: str, model: str | None = None) -> dict[str, Any]:
-    """The Speaks-as line: ``engine`` named, then what of her it takes
-    (``call_setup.speaking``)."""
+def on_calls(voice: Any, engine: Any | None) -> dict[str, Any] | None:
+    """What a call on ``engine`` speaks ``voice`` in (``speaking_line``);
+    None with no engine, or on a chain: it speaks as she reads aloud."""
+    from app.services.ai.service import live_engines
+
+    if engine is None or live_engines.chained(engine):
+        return None
+    model = live_engines.realtime_model(engine)
+    return speaking_line(voice, engine.llm.title, model)
+
+
+def speaking_line(voice: Any, engine: str, model: str | None = None) -> dict[str, Any]:
+    """The Speaks-as line (the ``speaking_line`` macro): ``engine`` named,
+    then what of her it takes (``call_setup.speaking``)."""
     from app.core.config import settings
     from app.services.ai.service import call_setup
 

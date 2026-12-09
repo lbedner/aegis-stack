@@ -3,7 +3,7 @@
    Drawn from the designer's view as it comes. The whole design rides the
    one form from step to step (``v.form``: what a step does not show it
    carries hidden), and the form is drawn again as it changes. #}
-{% from "components/macros/chat.html" import speak_button %}
+{% from "components/macros/chat.html" import speak_button, speaking_line %}
 {% from "components/macros/layout.html" import avatar %}
 {% from "components/macros/form.html" import action, checklist, control, field, primary_button, range_chips, search_input, slider, textarea %}
 {% set v = view %}
@@ -31,7 +31,7 @@
   <div class="flex items-center gap-3 text-sm">
     <a href="{{ back_url }}" {{ hx_replace(back_url, "#overseer-main") }} class="text-aegis-muted hover:text-aegis-text">← Profiles</a>
     <span class="text-aegis-text font-semibold">{{ v.profile.name }}</span>
-    {% if v.active %}<span class="text-xs text-aegis-teal">In use</span>{% endif %}
+    {% if v.profile.is_active %}<span class="text-xs text-aegis-teal">In use</span>{% endif %}
   </div>
   <nav class="flex items-center gap-1 border-b border-aegis-border" aria-label="Steps">
     {% for key, label in v.steps.items() %}
@@ -131,6 +131,7 @@
     <dt class="text-aegis-muted">Model</dt><dd class="text-aegis-text font-mono text-xs">{{ v.model }}{% if not v.follows %} <span class="font-sans text-warning">(ignores delivery instructions)</span>{% endif %}</dd>
     <dt class="text-aegis-muted">Style</dt><dd class="text-aegis-text">{{ v.styles[d.style or ""].label }}</dd>
     {% if v.speed_range %}<dt class="text-aegis-muted">Speed</dt><dd class="text-aegis-text font-mono">{{ v.speed }}</dd>{% endif %}
+    {% if on_calls %}<dt class="text-aegis-muted">On calls</dt><dd data-voice-on-calls>{{ speaking_line(on_calls) }}</dd>{% endif %}
   </dl>
   <div class="space-y-1">
     <p class="text-xs text-aegis-muted">What gets sent</p>

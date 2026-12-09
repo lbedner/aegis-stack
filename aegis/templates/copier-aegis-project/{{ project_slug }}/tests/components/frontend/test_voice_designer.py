@@ -48,8 +48,7 @@ def _option(name: str, value: str, checked: bool = False, indent: bool = False) 
 
 
 VIEW: dict[str, Any] = {
-    "profile": {"id": 3, "name": "Hers"},
-    "active": True,
+    "profile": {"id": 3, "name": "Hers", "is_active": True},
     "steps": {"voice": "Voice", "delivery": "Delivery", "review": "Review"},
     "chosen": MARIN,
     "find": {

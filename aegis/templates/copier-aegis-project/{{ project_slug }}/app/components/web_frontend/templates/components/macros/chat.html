@@ -63,6 +63,11 @@
    one every speaker but a bubble's (which shows on hover) takes; ``extra``
    adds to it. #}
 
+{# What a call speaks her in (``chat_calls.speaking_line``): the engine,
+   her voice there (amber where she has none of its own) and what of her it
+   takes. #}
+{% macro speaking_line(said, extra="") %}<p data-speaking class="text-xs text-aegis-muted {{ extra }}">On {{ said.engine }}: <span class="{{ '' if said.voiced else 'text-aegis-amber' }}">{{ said.said }}</span>{% for t in said.takes %} · {{ t }}{% endfor %}</p>{% endmacro %}
+
 {% macro speak_button(url, extra="", form=False, labelled=False, tone="text-aegis-muted hover:text-aegis-text") %}
 <button type="button" data-speak="{{ url }}" data-state="idle" {% if form %}data-speak-form{% endif %} aria-label="Listen" title="Listen" aria-pressed="false" class="group relative {% if labelled %}inline-flex items-center gap-1 text-sm {% endif %}{{ tone }} {{ extra }} aria-pressed:text-aegis-text data-[state=speaking]:text-aegis-teal">
   {% call voice_states("w-3.5 h-3.5") %}{{ icon("speaker", "w-3.5 h-3.5") }}{% endcall %}{% if labelled %}Listen{% endif %}

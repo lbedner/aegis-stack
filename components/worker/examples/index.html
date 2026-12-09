@@ -7935,13 +7935,20 @@
 </span><span id="__span-25-7"><a id="__codelineno-25-7" name="__codelineno-25-7" href="#__codelineno-25-7"></a>
 </span><span id="__span-25-8"><a id="__codelineno-25-8" name="__codelineno-25-8" href="#__codelineno-25-8"></a>    <span class="k">except</span> <span class="n">TemporaryError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
 </span><span id="__span-25-9"><a id="__codelineno-25-9" name="__codelineno-25-9" href="#__codelineno-25-9"></a>        <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;Temporary error: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
-</span><span id="__span-25-10"><a id="__codelineno-25-10" name="__codelineno-25-10" href="#__codelineno-25-10"></a>        <span class="k">raise</span>  <span class="c1"># TaskIQ will mark as failed; configure retries via middleware</span>
+</span><span id="__span-25-10"><a id="__codelineno-25-10" name="__codelineno-25-10" href="#__codelineno-25-10"></a>        <span class="k">raise</span>  <span class="c1"># The shared broker retries this task</span>
 </span><span id="__span-25-11"><a id="__codelineno-25-11" name="__codelineno-25-11" href="#__codelineno-25-11"></a>
 </span><span id="__span-25-12"><a id="__codelineno-25-12" name="__codelineno-25-12" href="#__codelineno-25-12"></a>    <span class="k">except</span> <span class="n">PermanentError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
 </span><span id="__span-25-13"><a id="__codelineno-25-13" name="__codelineno-25-13" href="#__codelineno-25-13"></a>        <span class="n">logger</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;Permanent error: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
 </span><span id="__span-25-14"><a id="__codelineno-25-14" name="__codelineno-25-14" href="#__codelineno-25-14"></a>        <span class="k">return</span> <span class="p">{</span><span class="s2">&quot;status&quot;</span><span class="p">:</span> <span class="s2">&quot;failed&quot;</span><span class="p">,</span> <span class="s2">&quot;error&quot;</span><span class="p">:</span> <span class="nb">str</span><span class="p">(</span><span class="n">e</span><span class="p">),</span> <span class="s2">&quot;permanent&quot;</span><span class="p">:</span> <span class="kc">True</span><span class="p">}</span>
 </span></code></pre></div>
-<p>TaskIQ retry behavior is configured via middleware rather than per-task decorators. Unhandled exceptions cause the task result to have <code>is_err=True</code>.</p>
+<p>The shared TaskIQ broker retries unhandled exceptions up to <code>WORKER_MAX_TRIES</code>
+total attempts (default 3), including the first attempt. Only the final
+outcome is recorded as completed or failed; pending retries keep the same
+task ID. Set <code>@broker.task(retry_on_error=False)</code> for tasks whose side effects
+must not be repeated. Meetings and eval runs already opt out. Other tasks
+should tolerate repeated attempts: a failed attempt may have completed some
+of its work. <code>WORKER_MAX_REDELIVERIES</code> separately limits redelivery after a
+worker dies.</p>
 </div>
 </div>
 </div>

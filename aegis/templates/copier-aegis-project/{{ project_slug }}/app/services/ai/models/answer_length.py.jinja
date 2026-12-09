@@ -1,0 +1,73 @@
+"""How long she answers, as rows: an agent's level for typed turns
+(``Agent.answer_length``) and for calls (``Agent.call_length``), each a
+key here. People read faster than they listen, so calls default shorter.
+
+The ``RULE`` row closes every level (``prompts.length_section``): it is
+not a level an agent can take. The seeds fill a new table once, on
+its creation (``create_all``, or the ``ai`` revision that adds it); after
+that the rows are the only home of the text. Without a database the seeds
+are what a length reads as (``SEEDED``).
+"""
+
+from typing import Any
+{% if ai_backend != "memory" %}
+from sqlmodel import Field, SQLModel
+
+from app.core.seed import seeded_on_create
+{% endif %}
+DEFAULT_ANSWER_LENGTH = "normal"
+DEFAULT_CALL_LENGTH = "brief"
+RULE = "rule"
+LENGTH_KEY = 16
+{% if ai_backend != "memory" %}
+
+class AnswerLength(SQLModel, table=True):
+    """One level's text, or the ``RULE``."""
+
+    __tablename__ = "answer_length"
+
+    id: int | None = Field(default=None, primary_key=True)
+    key: str = Field(unique=True, index=True, max_length=LENGTH_KEY)
+    text: str
+    sort_order: int = 0
+{% endif %}
+
+SEEDS: tuple[dict[str, Any], ...] = (
+    {
+        "key": DEFAULT_CALL_LENGTH,
+        "text": "A sentence or two, the answer first: no lead-in and no "
+        "restating the question. When a card shows the detail, say what it "
+        "means and stop.",
+        "sort_order": 0,
+    },
+    {
+        "key": DEFAULT_ANSWER_LENGTH,
+        "text": "The answer first, then as much as the question needs: a quick "
+        "question gets a sentence or two, a how or why question a short "
+        "explanation with its reasons. No lead-in.",
+        "sort_order": 1,
+    },
+    {
+        "key": "detailed",
+        "text": "The answer first, then all of it: walk it through end to end "
+        "with the reasons and the figures behind it, in one reply, not a step "
+        "a turn.",
+        "sort_order": 2,
+    },
+    {
+        "key": RULE,
+        "text": "Never close by offering to say more. What you wrote before a "
+        "tool call was already read: after its result, add only what the "
+        "result changed, never the same answer again. This decides how long "
+        "you answer, over anything above.",
+        "sort_order": 3,
+    },
+)
+# The seeds' text by key: what a length reads as with no table to ask.
+SEEDED: dict[str, str] = {seed["key"]: seed["text"] for seed in SEEDS}
+{% if ai_backend != "memory" %}
+
+# A new table starts with the seeds, an agent's level a key here
+# (``create_all``, or the ``ai`` revision that adds it).
+seeded_on_create(AnswerLength.__table__, lambda: list(SEEDS))
+{% endif %}

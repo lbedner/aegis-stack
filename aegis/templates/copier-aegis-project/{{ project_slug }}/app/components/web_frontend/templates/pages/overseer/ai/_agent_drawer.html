@@ -1,10 +1,10 @@
-{# One agent's definition in the drawer: persona, sampling, model pin and
-   whether it is active. Grants are shown; the registry does not let an
-   admin surface change them. Opened from a chat reply it leads with what
+{# One agent's definition in the drawer: persona, sampling, model pin,
+   whether it is active, and its grants (its tools and context modules,
+   ticked). Opened from a chat reply it leads with what
    that reply used (``used``), lands on ``focus``, and saves without
    leaving the chat (``stay``). #}
 {% from "components/macros/layout.html" import card, dialog_title, facts %}
-{% from "components/macros/form.html" import checkbox, field, form_footer, form_section, select, text_input, textarea %}
+{% from "components/macros/form.html" import checkbox, checklist, field, form_footer, form_section, select, text_input, textarea %}
 <div class="space-y-4">
   {{ dialog_title(agent.name, facts=agent.slug) }}
   {% if used %}
@@ -35,8 +35,17 @@
       {% call field("On a call") %}{{ select("call_length", lengths, selected=agent.call_length, blank=None, block=True) }}{% endcall %}
     </div>
     {% endcall %}
+    {% call form_section("Grants") %}
+    <div class="flex flex-wrap gap-2">
+      {{ checklist("agent-tools-" ~ agent.slug, "tools", "Tools", tool_options) }}
+      {{ checklist("agent-modules-" ~ agent.slug, "context_modules", "Context modules", module_options) }}
+    </div>
+    {% if agent.extends %}
+    <p class="text-xs text-aegis-muted" data-inherits>Tools or modules left with none ticked are {{ agent.extends }}'s.</p>
+    {% endif %}
+    <div id="ai-agent-grants">{{ facts(grants) }}</div>
+    {% endcall %}
     {% call form_section("System prompt") %}{{ textarea("system_prompt", agent.system_prompt or "", rows=10, attrs='aria-label="System prompt"') }}{% endcall %}
     {{ form_footer("Save", attrs="data-write") }}
   </form>
-  {% call card("Grants", id="ai-agent-grants") %}{{ facts(grants) }}{% endcall %}
 </div>

@@ -13,7 +13,6 @@ from app.core.db import get_async_session
 from app.core.tools import registered_tool_names
 from app.services.ai.domains.chat.agent_loader import resolve_agent
 from app.services.ai.domains.chat.builtin_fetchers import whole_app
-from app.services.ai.domains.chat.prompts import meant
 from app.services.ai.domains.evals import jobs, queries
 from app.services.ai.domains.evals.datasets import parse
 from app.services.ai.domains.evals.script import Step
@@ -147,7 +146,7 @@ async def test_the_model_is_told_the_app_the_assistant_and_what_is_already_asked
     await jobs.generate_evals("ops", about=ABOUT)
 
     said = "\n".join(written)
-    assert meant((await resolve_agent()).system_prompt) in said
+    assert (await resolve_agent()).system_prompt in said
     assert await whole_app() in said
     assert "- tidy up" in said
 

@@ -116,8 +116,13 @@ async def save_agent(
 ) -> Response:
     """Save the drawer's editor. A value the registry refuses is the toast."""
     form = await form_fields(request)
+    ticked = await request.form()  # the same form (cached): its ticks by name
     try:
-        changes = overseer_ai_agents.parse_agent_form(form)
+        changes = overseer_ai_agents.parse_agent_form(
+            form,
+            [str(name) for name in ticked.getlist("tools")],
+            [str(slug) for slug in ticked.getlist("context_modules")],
+        )
         agent = await update_agent(db, slug, changes)
     except ValueError as exc:  # the registry's errors are ValueErrors too
         return toast_response(str(exc), "error")

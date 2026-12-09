@@ -25,6 +25,8 @@ if TYPE_CHECKING:
     from app.services.ai.domains.chat.agent_registry import (
         AgentNotFoundError,
         InvalidAgentUpdateError,
+        grant_agent,
+        grantable,
         list_agents,
         prompt_history,
         seed_agent,
@@ -56,7 +58,6 @@ if TYPE_CHECKING:
     from app.services.ai.domains.chat.path_card import PathCard
 {%- endif %}
     from app.services.ai.domains.chat.prompts import (
-        ANSWER_LENGTHS,
         DEFAULT_SYSTEM_PROMPT,
         build_system_prompt,
     )
@@ -69,7 +70,10 @@ if TYPE_CHECKING:
         read_picture,
         store_paste,
     )
-    from app.services.ai.domains.chat.queries import conversation_stats
+    from app.services.ai.domains.chat.queries import (
+        answer_levels,
+        conversation_stats,
+    )
     from app.services.ai.domains.chat.sentiment import (
         SentimentMix,
         queue_unscored,
@@ -204,6 +208,7 @@ if TYPE_CHECKING:
         get_current_voice_config,
         get_stt_models,
         get_stt_providers,
+        get_tts_config,
         get_tts_models,
         get_tts_providers,
         get_tts_voices,
@@ -212,6 +217,7 @@ if TYPE_CHECKING:
         speaking_model,
     )
     from app.services.ai.domains.voice.tts.service import unsaid
+    from app.services.ai.domains.voice.lines import line
     from app.services.ai.domains.voice.overview import (
         VoiceOverview,
         can_run_now,
@@ -222,8 +228,6 @@ if TYPE_CHECKING:
     from app.services.ai.domains.voice.spoken import (
         Pronunciation,
         pronunciation_list,
-        register_pronunciation,
-        saved_keys,
         to_spoken,
     )
 {%- endif %}

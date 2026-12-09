@@ -92,7 +92,7 @@ A tool hands back a typed model, never a `dict`: what an agent reads is that mod
 
 Chat shows each step's call under the answer, a script by its first comment (`run_code: The AI service's wiring`), and under a script the reads it dispatched, marked `└ ontology(...)`: those are the script's, not calls of the model's own, so the step count leaves them out. With `AI_CHAT_SHOW_CALLS=false` it shows the same `doing` phrase instead, live and in the stored answer, so a viewer reads what the agent is doing rather than its code. The run each line opens is unchanged. Code mode's rules ask every script to open with that comment.
 
-Then grant it to an agent by inserting a `tool` row named `lookup_order` and linking it via `agent_tool`. A row naming a tool with no registered callable is skipped with a warning, never an error: a stale grant degrades that one tool, not the agent.
+Then grant it to an agent: `my-app agents grant <slug> --tool lookup_order`, the Tools checklist in the agent's Overseer drawer, or `tools` on `PATCH /api/v1/ai/agents/{slug}`. A seed definition naming it grants it once, when the tool first appears in the install; boot never puts back a grant taken off. A row naming a tool with no registered callable is skipped with a warning, never an error: a stale grant degrades that one tool, not the agent.
 
 ### What each part holds: `aggregate`
 
@@ -200,6 +200,8 @@ my-app ai sentiment
 my-app agents list              # every agent with grants at a glance
 my-app agents show assistant    # full definition including the prompt
 my-app agents test assistant    # one chat turn as the agent
+my-app agents grant assistant --tool lookup_order --module notes
+my-app agents revoke assistant --tool lookup_order
 my-app context-modules list      # the module catalog
 ```
 
@@ -209,10 +211,13 @@ my-app context-modules list      # the module catalog
 
 ```bash
 GET   /api/v1/ai/agents          # list definitions with tool/module grants
-PATCH /api/v1/ai/agents/{slug}   # {"is_active": bool}
+PATCH /api/v1/ai/agents/{slug}   # any of name, description, category, model_id,
+                                 # temperature, max_tokens, system_prompt, is_active,
+                                 # code_mode, answer_length, call_length, tools,
+                                 # context_modules (each grant list whole)
 ```
 
-Edits through the API invalidate the loader's warm cache, so the next chat request sees the change immediately.
+Every edit (API, CLI or drawer) stamps the agent's `updated_at`, and the loader's warm cache is keyed on it, so the next chat request in any process sees the change.
 
 ## Related Pages
 

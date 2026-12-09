@@ -20,6 +20,7 @@ import sqlalchemy as sa
 from jinja2 import Environment, FileSystemLoader
 
 from aegis.core.component_files import get_copier_defaults, get_template_path
+from tests.core._data_after import stub_module
 
 PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
 
@@ -36,27 +37,21 @@ def _env_py() -> str:
     )
 
 
-def _module(name: str, **attrs: object) -> ModuleType:
-    module = ModuleType(name)
-    module.__dict__.update(attrs)
-    return module
-
-
 def _load_env(monkeypatch: pytest.MonkeyPatch, sqltypes: ModuleType) -> None:
     """Execute env.py against stubs for everything but the sqltypes module."""
-    sql = _module("sqlmodel.sql", sqltypes=sqltypes)
+    sql = stub_module("sqlmodel.sql", sqltypes=sqltypes)
     stubs = {
-        "sqlmodel": _module(
+        "sqlmodel": stub_module(
             "sqlmodel", SQLModel=SimpleNamespace(metadata=None), sql=sql
         ),
         "sqlmodel.sql": sql,
         "sqlmodel.sql.sqltypes": sqltypes,
-        "app": _module("app"),
-        "app.core": _module("app.core"),
-        "app.core.config": _module(
+        "app": stub_module("app"),
+        "app.core": stub_module("app.core"),
+        "app.core.config": stub_module(
             "app.core.config", settings=SimpleNamespace(DATABASE_URL="sqlite://")
         ),
-        "app.core.model_registry": _module(
+        "app.core.model_registry": stub_module(
             "app.core.model_registry", import_all_models=lambda: None
         ),
     }
@@ -69,7 +64,7 @@ def _load_env(monkeypatch: pytest.MonkeyPatch, sqltypes: ModuleType) -> None:
 def test_a_revision_naming_utc_datetime_loads_below_0_0_45(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sqltypes = _module("sqlmodel.sql.sqltypes")
+    sqltypes = stub_module("sqlmodel.sql.sqltypes")
     _load_env(monkeypatch, sqltypes)
 
     column_type = sqltypes.UTCDateTime()
@@ -80,7 +75,7 @@ def test_a_revision_naming_utc_datetime_loads_below_0_0_45(
 
 def test_a_real_utc_datetime_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     real = object()
-    sqltypes = _module("sqlmodel.sql.sqltypes", UTCDateTime=real)
+    sqltypes = stub_module("sqlmodel.sql.sqltypes", UTCDateTime=real)
     _load_env(monkeypatch, sqltypes)
 
     assert sqltypes.UTCDateTime is real

@@ -6,12 +6,11 @@ AI realtime model that IS the brain - the voice agent's prompt, tools and
 code mode - and every call takes the one path (``realtime_calls``): the
 app's server holds the provider session and carries the audio over its
 own WebSocket. The defaults below are seeded when missing; a seeded row is
-the app's, and an edit is never overwritten.
+the app's, never overwritten.
 """
 
 from __future__ import annotations
 
-import hashlib
 import statistics
 from typing import Any
 
@@ -22,7 +21,11 @@ from app.core.voice_settings import setting_default
 from app.services.ai.domains.llm.queries import price_for_model
 from app.services.ai.domains.spend import calls
 from app.services.ai.domains.voice import queries
-from app.services.ai.domains.voice.catalog import GEMINI_PREBUILT
+from app.services.ai.domains.voice.catalog import (
+    GEMINI_PREBUILT,
+    GEMINI_STEERS,
+    OPENAI_STEERS,
+)
 from app.services.ai.domains.voice.models import TTS_ORGS, TTSProvider
 from app.services.ai.models.provider_names import LOCAL_PROVIDERS
 from app.services.ai.models.voice import LiveEngine
@@ -82,7 +85,8 @@ REPLY_CAP = 2_400
 # GPT-Live's voice speaks for itself, owns its turn-taking and hands the
 # work to its backend: the manners replace its default, which is what says
 # when to hand off, and OpenAI's prompting guide steers the rest there.
-# It leaves the app's cues to its backend (``chat_live_lines.say``).
+# It leaves the app's cues to its backend (``chat_live_lines.say``). A
+# seed: the engine row's ``voice_instructions`` is its home.
 GPT_LIVE_MANNERS = (
     "When they ask for something you cannot answer from this conversation "
     "alone, or for anything to be shown, drawn or changed (a table, a "
@@ -98,24 +102,16 @@ GPT_LIVE_MANNERS = (
     "they cut in, stop and answer what they said."
 )
 
-# Every default LIVE_CALL_INSTRUCTIONS has had, by digest: an engine still
-# holding one was never edited, so it takes the current default. Add the
-# old one here whenever the default changes.
-FORMER_DEFAULTS = frozenset(
-    {
-        "0cd96842a556cdcdad725d0aaa26f15789dafea55931f1d325c03a9d3bc8f9a5",
-        "a146cd9f48ccb02cc3511d8fdb24b256d9a5af71832746796d6661b2edbc9a8c",
-        "6e99d34920873a2119da1b68e28435ab47bea1770ae7319b897b41bdd8b01014",
-        "45e3e3b1a3acf56d37402e7e00da320c2ec059dbc91b9b273536a124b12332d8",
-        "5b5ef241007d11a1e30b6f5812d3ceac0e93f0f8abf44a997f5fc65eb49acb5d",
-        "a198b50e679240ec36b1a672ab07118c0039799e99ae1966bfea0dd88eaa1097",
-    }
-)
+# What a seeded engine's voice steers (``LiveEngine.steers``): Gemini Live
+# takes an accent in its instructions ("with a French accent", its Live
+# API docs), unlike Gemini's TTS, and holds it only in its locale.
+GEMINI_LIVE = [*GEMINI_STEERS, "accent", "locale"]
 
 # The engines a fresh app offers, by catalog model id.
 ENGINE_SEEDS: tuple[dict[str, Any], ...] = (
     {
         "key": "gemini-live",
+        "steers": GEMINI_LIVE,
         "model": "gemini-3.8-live",
         "note": "turn-taking, the agent's own brain; billed by its tokens",
         "instructions": LIVE_CALL_INSTRUCTIONS,
@@ -124,6 +120,7 @@ ENGINE_SEEDS: tuple[dict[str, Any], ...] = (
     },
     {
         "key": "gpt-realtime-2.1",
+        "steers": OPENAI_STEERS,
         "model": "gpt-realtime-2.1",
         "note": "turn-taking, the agent's own brain; billed by its tokens",
         "instructions": LIVE_CALL_INSTRUCTIONS,
@@ -132,6 +129,7 @@ ENGINE_SEEDS: tuple[dict[str, Any], ...] = (
     },
     {
         "key": "gpt-realtime-2.1-mini",
+        "steers": OPENAI_STEERS,
         "model": "gpt-realtime-2.1-mini",
         "note": "turn-taking, cheapest",
         "instructions": LIVE_CALL_INSTRUCTIONS,
@@ -140,9 +138,11 @@ ENGINE_SEEDS: tuple[dict[str, Any], ...] = (
     },
     {
         "key": "gpt-live",
+        "steers": OPENAI_STEERS,
         "model": "gpt-live-1",
         "note": "full duplex; billed by the minute",
         "instructions": LIVE_CALL_INSTRUCTIONS,
+        "voice_instructions": GPT_LIVE_MANNERS,
         "sort_order": 3,
     },
 )
@@ -242,9 +242,12 @@ async def per_second(session: AsyncSession, engine: LiveEngine) -> float | None:
 
 async def choose(session: AsyncSession, model_id: str) -> LiveEngine | None:
     """The engine for a catalog model picked for calls, offered again if it
-    was turned off, or made on the spot with the seeded call instructions
-    and reply cap, to be tuned on its row afterwards. None when the
-    catalog lacks the model or no call can reach it (``reachable``)."""
+    was turned off, or made on the spot: its kind's engine (GPT-Live or
+    turn-taking) lends its instructions, its voice's and, to a realtime
+    model, its reply cap (a chain's is its model's, ``reply_cap``) as its
+    row holds them (the seed's only when that row is gone), to be tuned on
+    the new row afterwards. None when the catalog lacks the model or no
+    call can reach it (``reachable``)."""
     engine = await queries.engine_for_model(session, model_id)
     if engine is None:
         found = await queries.model_vendor(session, model_id)
@@ -253,13 +256,18 @@ async def choose(session: AsyncSession, model_id: str) -> LiveEngine | None:
         llm_id, vendor, mode, tools = found
         if not reachable(vendor, mode, model_id, tools):
             return None
+        live = is_gpt_live(model_id)
+        kind = next(seed for seed in ENGINE_SEEDS if is_gpt_live(seed["model"]) == live)
+        kin = await queries.engine_keyed(session, kind["key"])
+        lent = kin.model_dump() if kin else kind
         engine = LiveEngine(
             key=model_id,
             llm_id=llm_id,
-            instructions=LIVE_CALL_INSTRUCTIONS,
-            # A chain's reply cap is its model's (``reply_cap``).
-            max_output_tokens=REPLY_CAP
-            if mode == "realtime" and not is_gpt_live(model_id)
+            instructions=lent.get("instructions"),
+            voice_instructions=lent.get("voice_instructions"),
+            steers=lent.get("steers", []) if mode == "realtime" else [],
+            max_output_tokens=lent.get("max_output_tokens")
+            if mode == "realtime"
             else None,
             sort_order=len(ENGINE_SEEDS),
         )
@@ -295,26 +303,6 @@ async def seed_missing(
     if added:
         await session.commit()
     return len(added)
-
-
-def digest(instructions: str) -> str:
-    return hashlib.sha256(instructions.encode()).hexdigest()
-
-
-async def refresh_defaults(session: AsyncSession) -> int:
-    """Hand the current instructions to each engine still holding a former
-    default; an edited engine keeps its own. Returns how many changed."""
-    stale = [
-        engine
-        for engine in await queries.all_engines(session)
-        if engine.instructions and digest(engine.instructions) in FORMER_DEFAULTS
-    ]
-    for engine in stale:
-        engine.instructions = LIVE_CALL_INSTRUCTIONS
-    session.add_all(stale)
-    if stale:
-        await session.commit()
-    return len(stale)
 
 
 # How many recent turns a model's wait is the median of.

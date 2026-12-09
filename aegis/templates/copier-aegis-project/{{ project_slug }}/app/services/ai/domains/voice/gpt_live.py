@@ -21,7 +21,7 @@ class PatientLive(OpenAILiveModel):
     """GPT-Live, slow to fill a wait (``ACKNOWLEDGE_AFTER_MS``).
 
     ``_session_config`` is Pydantic AI's own (2.66 to 2.77 have no setting
-    for the delay): when it has one, set it in ``_model_settings`` and
+    for the delay): when it has one, set it in ``session_settings`` and
     delete this class."""
 
     def _session_config(self, **kwargs: Any) -> dict[str, Any]:

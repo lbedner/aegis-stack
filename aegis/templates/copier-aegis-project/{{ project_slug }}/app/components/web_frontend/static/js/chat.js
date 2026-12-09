@@ -411,6 +411,7 @@ function pageAction({ action, target, value }) {
           message: bubble.dataset.text,
           conversation_id: ids.conversation,
           attachments,
+          heard: 'heard' in chatComposer().dataset, // read out (voice.js)
           page: chatPage(), // what it declares is the mount's to say
         }),
       });

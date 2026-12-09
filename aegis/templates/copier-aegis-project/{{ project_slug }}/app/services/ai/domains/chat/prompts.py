@@ -5,35 +5,14 @@ Centralized prompt management for Illiana, the Aegis Stack AI assistant.
 """
 
 from app.services.ai.models import AIProvider
+from app.services.ai.models.answer_length import RULE
 from app.services.ai.models.provider_names import LOCAL_PROVIDERS, provider_label
 
 
-# How long an answer runs, by level: an agent's for typed turns
-# (``Agent.answer_length``) and for spoken ones (``Agent.call_length``). It
-# closes the prompt (``PromptMixin._system_prompt_for``), so a cached head
-# stays the same whichever level is set.
-ANSWER_LENGTHS = {
-    "brief": "A sentence or two, the answer first: no lead-in and no "
-    "restating the question. When a card shows the detail, say what it means "
-    "and stop.",
-    "normal": "The answer first, then as much as the question needs: a quick "
-    "question gets a sentence or two, a how or why question a short "
-    "explanation with its reasons. No lead-in.",
-    "detailed": "The answer first, then all of it: walk it through end to end "
-    "with the reasons and the figures behind it, in one reply, not a step a "
-    "turn.",
-}
-
-
-def answer_length(level: str) -> str:
-    """The section that sets how long an answer runs (``ANSWER_LENGTHS``),
-    over anything said about length above it."""
-    return (
-        f"## ANSWER LENGTH\n\n{ANSWER_LENGTHS[level]} Never close by offering to say more. "
-        "What you wrote before a tool call was already read: after its result, "
-        "add only what the result changed, never the same answer again. This "
-        "decides how long you answer, over anything above."
-    )
+def length_section(lengths: dict[str, str], key: str) -> str:
+    """How long an answer runs: level ``key``'s text, closed by the rule
+    (``answer_length.RULE``), from the ``answer_length`` rows."""
+    return f"## ANSWER LENGTH\n\n{lengths[key]} {lengths.get(RULE, '')}"
 
 
 def build_system_prompt(
@@ -187,25 +166,11 @@ and their prices) are a table card too, never a table typed in my answer.
 - Components own infrastructure; services own business logic.
 """
 
-# What a row seeded before the persona moved into it holds: a marker that
-# meant "the persona built in code". It still means the persona.
-LEGACY_SYSTEM_PROMPT = (
-    "You are Illiana, an AI assistant for Aegis Stack development. "
-    "Help with codebase questions, service connections, FastAPI patterns, "
-    "and component configuration. Be precise with file paths and code."
-)
-
 CODE_EXPERT_PROMPT = DEFAULT_SYSTEM_PROMPT + "\n\n{rag_context}"
 
 
-def meant(persona: str) -> str:
-    """The prompt a row means: the default for one still holding
-    ``LEGACY_SYSTEM_PROMPT``, else its own."""
-    return DEFAULT_SYSTEM_PROMPT if persona == LEGACY_SYSTEM_PROMPT else persona
-
-
 def get_default_system_prompt() -> str:
-    """Get the default system prompt (legacy)."""
+    """Get the default system prompt."""
     return DEFAULT_SYSTEM_PROMPT
 
 
@@ -220,8 +185,6 @@ __all__ = [
     "build_system_prompt",
     "codebase_context",
     "DEFAULT_SYSTEM_PROMPT",
-    "LEGACY_SYSTEM_PROMPT",
-    "meant",
     "CODE_EXPERT_PROMPT",
     "get_default_system_prompt",
     "get_rag_system_prompt",

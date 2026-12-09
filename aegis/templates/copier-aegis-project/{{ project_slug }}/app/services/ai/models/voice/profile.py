@@ -7,13 +7,13 @@ call runs on is not the voice's: that is the call setup (``CallSetup``).
 """
 
 from datetime import datetime
-from typing import Any
 
 from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
 
 from app.core.time import utcnow
 from app.core.voice_settings import TTS_SPEED_MAX, TTS_SPEED_MIN, setting_default
+from app.services.ai.models.voice.delivery import CHOICE_KEY
 
 
 class VoiceProfile(SQLModel, table=True):
@@ -31,11 +31,39 @@ class VoiceProfile(SQLModel, table=True):
     tts_speed: float = Field(
         default=setting_default("TTS_SPEED"), ge=TTS_SPEED_MIN, le=TTS_SPEED_MAX
     )
-    # OpenAI's labeled delivery text (Voice Affect, Tone, Emotion,
-    # Pronunciation, Pauses, Pacing); a live call takes it as instructions.
-    tts_instructions: str | None = None
-    # The voice designer's choices those instructions were made from
-    # (``domains/voice/delivery.Delivery``), so it opens on them again;
-    # None for instructions written by hand.
-    tts_delivery: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
+    # How it says things (``domains/voice/delivery``): a style and a choice
+    # of each dial, keys into their tables, and anything extra. With no
+    # dial picked, its delivery is ``extra`` as written by hand.
+    style: str | None = Field(
+        default=None, foreign_key="voice_style.key", max_length=CHOICE_KEY
+    )
+    pace: str | None = Field(
+        default=None, foreign_key="voice_pace.key", max_length=CHOICE_KEY
+    )
+    energy: str | None = Field(
+        default=None, foreign_key="voice_energy.key", max_length=CHOICE_KEY
+    )
+    emotion: str | None = Field(
+        default=None, foreign_key="voice_emotion.key", max_length=CHOICE_KEY
+    )
+    accent: str | None = Field(
+        default=None, foreign_key="voice_accent.key", max_length=CHOICE_KEY
+    )
+    writes: str | None = Field(
+        default=None, foreign_key="voice_writes.key", max_length=CHOICE_KEY
+    )
+    extra: str | None = None
+
+    @property
+    def picked(self) -> bool:
+        """Whether its dials are picked (else its delivery, if any, is its
+        text written by hand, ``extra``)."""
+        return self.pace is not None
+
+    @property
+    def styled(self) -> bool:
+        """Whether it says things a way of its own: choices picked, or its
+        text written by hand."""
+        return self.picked or bool(self.extra)
+
     updated_at: datetime = Field(default_factory=utcnow)

@@ -432,6 +432,7 @@ def get_current_voice_config(settings: Any) -> dict[str, Any]:
         "tts_model": tts.get_model(),
         "tts_voice": tts.get_voice(),
         "tts_speed": tts.speed,
+        "tts_instructions": tts.instructions,
         "stt_provider": stt.provider.value,
         "stt_model": stt.get_model(),
         "stt_language": stt.language,

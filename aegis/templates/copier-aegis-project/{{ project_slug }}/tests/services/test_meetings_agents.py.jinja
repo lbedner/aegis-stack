@@ -11,6 +11,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.ai.domains.chat.agent_loader import AgentConfig
 from app.services.ai.domains.spend import recording
+from app.services.ai.fixtures import load_agent_registry_fixtures
 from app.services.ai.models.agents import Agent, ContextModule
 from app.services.meetings.domains.notes import writer as notes
 from app.services.meetings.domains import agents
@@ -26,12 +27,12 @@ def _slugs(session: Session) -> list[str]:
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # seeded twice, on purpose
 def test_each_writer_is_seeded_once_and_an_edit_is_kept(db_session: Session) -> None:
-    agents.load_meetings_agent_fixtures(db_session)
+    load_agent_registry_fixtures(db_session)
     guide = db_session.exec(select(Agent).where(Agent.slug == agents.GUIDE_AGENT)).one()
     guide.system_prompt = "Mine."
     db_session.commit()
 
-    agents.load_meetings_agent_fixtures(db_session)
+    load_agent_registry_fixtures(db_session)
 
     assert _slugs(db_session) == sorted(
         [
@@ -50,15 +51,12 @@ def test_overseers_chat_is_granted_the_meetings_and_how_to_read_them(
     db_session: Session,
 ) -> None:
     """The default agent, whose answers Overseer's chat gives (and hers in
-    a call), can search the meetings and read each series once the
-    meetings' agents are seeded, with a module of its own saying how: text
-    only, edited in Agents like any other, never rewritten by a re-seed."""
+    a call), is seeded able to search the meetings and read each series,
+    with a module of its own saying how: text only, edited in Agents like
+    any other, never rewritten by a re-seed."""
     from app.services.ai.domains.chat.agent_loader import DEFAULT_AGENT_SLUG
-    from app.services.ai.fixtures.agent_fixtures import load_agent_fixtures
 
-    load_agent_fixtures(db_session)  # the tool rows, from the registry
-
-    agents.load_meetings_agent_fixtures(db_session)
+    load_agent_registry_fixtures(db_session)
 
     assistant = db_session.exec(
         select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
@@ -72,7 +70,7 @@ def test_overseers_chat_is_granted_the_meetings_and_how_to_read_them(
     assert module.prompt_content == agents.MEETINGS_GUIDE
     module.prompt_content = "Mine."
     db_session.commit()
-    agents.load_meetings_agent_fixtures(db_session)
+    load_agent_registry_fixtures(db_session)
     db_session.refresh(module)
     assert module.prompt_content == "Mine."
 

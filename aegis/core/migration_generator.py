@@ -155,9 +155,35 @@ ORG_MIGRATION = ServiceMigrationSpec(
     description="Organization and membership tables",
 )
 
+# A seeded table (``app.core.seed.seeded_on_create``: answer lengths, how
+# terms are said, what each delivery choice and each line a voice model is
+# told says) starts with its seeds. ``op.create_table`` fires no
+# ``after_create``, so a revision seeds each registered table that is
+# empty, in the order the app registered them; only an empty one, as this
+# runs again with every later revision of the group. The app is asked only
+# when some table is empty.
+# ponytail: a table emptied by hand is seeded again by the next revision;
+# a once-only marker per table if that ever matters.
+_SEEDED_TABLES = """
+    bind = op.get_bind()
+    empty = {
+        name
+        for name in sa.inspect(bind).get_table_names()
+        if not bind.execute(
+            sa.select(sa.literal(1)).select_from(sa.table(name)).limit(1)
+        ).first()
+    }
+    if empty:
+        from app.core.seed import SEEDED
+
+        for name, seed in SEEDED.items():
+            if name in empty:
+                seed(bind)"""
+
 AI_MIGRATION = ServiceMigrationSpec(
     service_name="ai",
     description="AI service tables (LLM catalog, usage tracking, conversations)",
+    data_after=_SEEDED_TABLES,
     # ``llm_deployment`` and ``llm_price`` are catalog rows, written by the
     # LLM sync and derived from it entirely. When a revision adds a required
     # column they cannot supply (``org_id``, from the vendor-to-org change),
@@ -247,10 +273,40 @@ _AGENT_MODEL_CARRY_OVER = """
                 batch.drop_index("ix_agent_model_id")
             batch.drop_column("model_id")"""
 
+# What a row seeded before the persona moved into it holds: a marker that
+# meant "the persona built in code". Such a row takes that persona, once;
+# from then on the row is its only home.
+LEGACY_SYSTEM_PROMPT = (
+    "You are Illiana, an AI assistant for Aegis Stack development. "
+    "Help with codebase questions, service connections, FastAPI patterns, "
+    "and component configuration. Be precise with file paths and code."
+)
+_LEGACY_PROMPT_FIX = f"""
+    inspector = sa.inspect(bind)
+    legacy = {{"legacy": {LEGACY_SYSTEM_PROMPT!r}}}
+    if (
+        inspector.has_table("agent")
+        and "system_prompt" in {{c["name"] for c in inspector.get_columns("agent")}}
+        and bind.execute(
+            sa.text("SELECT 1 FROM agent WHERE system_prompt = :legacy"), legacy
+        ).first()
+    ):
+        from app.services.ai.domains.chat.prompts import DEFAULT_SYSTEM_PROMPT
+
+        bind.execute(
+            sa.text(
+                "UPDATE agent SET system_prompt = :persona "
+                "WHERE system_prompt = :legacy"
+            ),
+            {{**legacy, "persona": DEFAULT_SYSTEM_PROMPT}},
+        )"""
+
 AGENTS_MIGRATION = ServiceMigrationSpec(
     service_name="ai_agents",
     description="AI agent registry tables (agents, tools, agent-tool links)",
-    data_after=_CONTEXT_MODULE_CARRY_OVER + _AGENT_MODEL_CARRY_OVER,
+    data_after=_CONTEXT_MODULE_CARRY_OVER
+    + _AGENT_MODEL_CARRY_OVER
+    + _LEGACY_PROMPT_FIX,
 )
 
 KNOWLEDGE_MIGRATION = ServiceMigrationSpec(
@@ -318,10 +374,118 @@ _VOICE_SETUP_CARRY_OVER = f"""\
         with op.batch_alter_table("voice_pronunciation") as batch:
             batch.drop_column("ipa")"""
 
+# GPT-Live's voice manners were code applied to every GPT-Live call; their
+# home is now its engine's row (``live_engine.voice_instructions``). Filled
+# from the seed while no engine holds any, as this runs again with every
+# later revision of the group: once one does, the rows are theirs.
+_GPT_LIVE_VOICE_BACKFILL = """
+    untold = bind.execute(
+        sa.text(
+            "SELECT e.id, m.model_id FROM live_engine e "
+            "JOIN large_language_model m ON m.id = e.llm_id "
+            "WHERE NOT EXISTS "
+            "(SELECT 1 FROM live_engine WHERE voice_instructions IS NOT NULL)"
+        )
+    ).all()
+    if untold:
+        from app.services.ai.domains.voice.live_engines import (
+            GPT_LIVE_MANNERS,
+            is_gpt_live,
+        )
+
+        told = [
+            {"id": engine, "manners": GPT_LIVE_MANNERS}
+            for engine, model in untold
+            if is_gpt_live(model)
+        ]
+        if told:
+            bind.execute(
+                sa.text(
+                    "UPDATE live_engine SET voice_instructions = :manners "
+                    "WHERE id = :id"
+                ),
+                told,
+            )"""
+
+# A profile kept its choices as a JSON blob (``tts_delivery``) and the text
+# they made (``tts_instructions``); it now holds keys into the choice rows,
+# and text written by hand as ``extra``, no dial picked. Saved choices carry
+# over where the text is still what they make; other text is kept as
+# written. A database without the old columns (a fresh one, or one already
+# moved) is left alone.
+_DELIVERY_CARRY_OVER = """
+    said = {c["name"] for c in sa.inspect(bind).get_columns("voice_profile")}
+    if "tts_instructions" in said:
+        import json
+
+        from app.services.ai.domains.voice.delivery import Delivery, compose
+
+        saved = "tts_delivery" if "tts_delivery" in said else "NULL"
+        picked = tuple(Delivery.model_fields)  # its choices, then ``extra``
+        picks = []
+        for profile, written, choices in bind.execute(
+            sa.text(f"SELECT id, tts_instructions, {saved} FROM voice_profile")
+        ).all():
+            choices = json.loads(choices) if isinstance(choices, str) else choices
+            try:
+                delivery = Delivery(**choices) if choices else None
+            except ValueError:  # a choice no longer on offer: kept as written
+                delivery = None
+            kept = delivery is not None and written in (
+                None,
+                compose(delivery),
+                compose(delivery, accent=False),
+            )
+            held = delivery.model_dump() if kept else {"extra": written}
+            picks.append({"id": profile, **dict.fromkeys(picked), **held})
+        if picks:
+            setting = ", ".join(f"{name} = :{name}" for name in picked)
+            bind.execute(
+                sa.text(f"UPDATE voice_profile SET {setting} WHERE id = :id"), picks
+            )
+        # By name, as the setup carry-over drops its columns.
+        with op.batch_alter_table("voice_profile") as batch:
+            if "tts_delivery" in said:
+                batch.drop_column("tts_delivery")
+            batch.drop_column("tts_instructions")"""
+
+# What a live engine's voice steers is its row (``live_engine.steers``),
+# once guessed from its vendor in code: a realtime engine already there
+# takes its vendor's seeded list, a chain none (its TTS steers). Filled
+# while no engine holds any, as this runs again with every later revision
+# of the group: once one does, the rows are theirs.
+_LIVE_ENGINE_STEERS = """
+    if bind.execute(
+        sa.text(
+            "SELECT 1 FROM live_engine WHERE NOT EXISTS "
+            "(SELECT 1 FROM live_engine WHERE CAST(steers AS TEXT) <> '[]')"
+        )
+    ).first():
+        from app.services.ai.domains.voice.catalog import OPENAI_STEERS
+        from app.services.ai.domains.voice.live_engines import GEMINI_LIVE
+
+        bind.execute(
+            sa.text(
+                "UPDATE live_engine SET steers = :steers WHERE EXISTS "
+                "(SELECT 1 FROM large_language_model m "
+                "JOIN llm_org o ON o.id = m.served_by_org_id "
+                "WHERE m.id = live_engine.llm_id AND m.mode = 'realtime' "
+                "AND o.slug = :vendor)"
+            ).bindparams(sa.bindparam("steers", type_=sa.JSON)),
+            [
+                {"vendor": "openai", "steers": OPENAI_STEERS},
+                {"vendor": "google", "steers": GEMINI_LIVE},
+            ],
+        )"""
+
 VOICE_MIGRATION = ServiceMigrationSpec(
     service_name="ai_voice",
     description="AI voice tables (voice profiles, the call setup and live-call engines)",
-    data_after=_VOICE_SETUP_CARRY_OVER,
+    data_after=_VOICE_SETUP_CARRY_OVER
+    + _GPT_LIVE_VOICE_BACKFILL
+    + _SEEDED_TABLES
+    + _DELIVERY_CARRY_OVER
+    + _LIVE_ENGINE_STEERS,
 )
 
 EVALS_MIGRATION = ServiceMigrationSpec(

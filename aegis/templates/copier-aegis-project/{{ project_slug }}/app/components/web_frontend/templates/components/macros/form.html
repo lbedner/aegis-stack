@@ -143,7 +143,9 @@ btn btn-outline {{ {"sm": "btn-sm", "xs": "btn-xs"}[size] }} {{ tones.get(tone, 
    (``hx-preserve``, which needs the ``id``), so the menu stays open while
    several are ticked; a click anywhere else closes it. The button at its
    top ticks every option, or clears them when all are ticked, and the form
-   refreshes as for any tick. #}
+   refreshes as for any tick. Its ticks outlive a swap of the same ``id``
+   (``hx-preserve``), so a record's own checklist names the record in its
+   id. #}
 {% macro checklist(id, name, label, options) %}
 {% set ticked = options|selectattr("checked")|list|length %}
 <details id="{{ id }}" data-checklist hx-preserve class="relative" @click.outside="$el.removeAttribute('open')"

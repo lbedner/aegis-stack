@@ -8,9 +8,9 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.config import settings
 from app.services.ai.domains.voice import design, profiles
-from app.services.ai.domains.voice.delivery import compose, styled
+from app.services.ai.domains.voice.delivery import compose, of, styled
 from app.services.ai.models.voice import VoiceProfile
-from tests._voice_catalog import keep_voice_settings, only_profile
+from tests._voice_catalog import keep_voice_settings, only_profile, told
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ async def test_saving_puts_the_voice_and_its_delivery_on_the_profile(
 ) -> None:
     """Marin is not spoken on tts-1: saving her moves the call setup,
     which speaks on OpenAI, to a model that speaks her. The choices are
-    kept, and the text they make is sent."""
+    kept."""
     picked = design.Design(voice="marin", delivery=styled("calm"), speed=1.1)
 
     await design.save_design(
@@ -56,8 +56,7 @@ async def test_saving_puts_the_voice_and_its_delivery_on_the_profile(
 
     assert (hers.voices, hers.tts_speed) == ({"openai": "marin"}, 1.1)
     assert setup is not None and setup.tts_model == "gpt-realtime-2.1-mini"
-    assert hers.tts_instructions == compose(styled("calm"))
-    assert hers.tts_delivery == styled("calm").model_dump()
+    assert of(hers) == styled("calm")
     assert settings.TTS_VOICE == "marin"  # in use at once
 
 
@@ -67,7 +66,7 @@ def test_a_design_is_heard_unsaved_as_it_would_be_said() -> None:
     heard = design.design_settings(picked, settings)
 
     assert (heard.TTS_PROVIDER, heard.TTS_VOICE) == ("gemini", "Kore")
-    assert heard.TTS_INSTRUCTIONS == compose(styled("newsreader"))
+    assert told(heard) == compose(styled("newsreader"))
 
 
 def test_a_design_from_a_form_says_what_is_wrong() -> None:
@@ -231,7 +230,8 @@ async def test_an_accent_the_model_cannot_steer_is_left_to_the_voice(
     view = await design.design_view(async_db_session, hers.id, picked)
 
     assert view.steers_accent is False and "Accent" not in view.instructions
-    assert "Accent" not in design.design_settings(picked, settings).TTS_INSTRUCTIONS
+    heard = design.design_settings(picked, settings)
+    assert "Accent" not in told(heard)
 
 
 def test_a_design_refuses_a_voice_or_speed_there_is_not() -> None:

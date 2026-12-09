@@ -4,11 +4,11 @@
    pressed again, the recording is transcribed into the composer and sent
    through chat.js like anything typed.
 
-   How it is heard is the server's, on the mic as data-voice: `reply`
-   "live" speaks each sentence as soon as it is complete, "answer" plays
-   the settled answer; `sound` is what plays while the assistant works and
-   has said nothing yet (taps.js: keys, papers, or both). Any answer's Listen button
-   plays it on demand.
+   How the answer comes back is the server's, on the mic as data-voice:
+   `reply` (voice_settings.Reply) and whether it is `heard` at all;
+   `sound` is what plays while the assistant works and has said nothing
+   yet (taps.js: keys, papers, or both). Any answer's Listen button plays
+   it on demand.
 
    Nothing is recorded until the microphone is pressed - that is when the
    browser asks. The status line's wording lives in the surface partial's
@@ -97,8 +97,8 @@
 
   // What was heard goes straight out, as if typed and sent. While a turn is
   // still streaming the box is locked, so it waits there to be sent. The
-  // composer carries data-spoken until the post goes out, so the answer is
-  // heard.
+  // composer carries data-spoken until the post goes out, so the answer
+  // comes back as the server's reply says.
   const place = (text) => {
     const input = box();
     if (!input) return;
@@ -340,18 +340,26 @@
     }, QUIET_MS);
   });
 
-  // A turn sent from a transcript is answered aloud, in the server's chosen
-  // way; a typed one is not.
+  // A turn sent from a transcript is answered aloud where the server says
+  // its reply is heard, in its chosen way; the composer's data-heard tells
+  // the stream (chat.js), for the length it is heard at. A typed turn, or
+  // one whose reply is written, is not.
   document.body.addEventListener('htmx:configRequest', (event) => {
     const form = event.detail.elt;
     if (form.id !== 'chat-composer') return;
     const spoken = 'spoken' in form.dataset;
     delete form.dataset.spoken;
-    live = spoken && voice().reply === 'live';
-    speakReply = spoken && !live;
+    const { reply, heard } = voice();
+    const aloud = spoken && heard;
+    form.toggleAttribute('data-heard', aloud);
+    live = aloud && reply === 'live';
+    speakReply = aloud && !live;
     told = false;
     say(null);
-    if (!spoken) return;
+    if (!aloud) {
+      if (spoken) mood('idle'); // written: the mic is done
+      return;
+    }
     mood('thinking');
     startTyping();
   });

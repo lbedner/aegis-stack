@@ -29,13 +29,16 @@ from app.services.ai.domains.voice.catalog import (
     voice_name,
 )
 from app.services.ai.domains.voice.delivery import (
+    DIAL_NAMES,
     DIALS,
     IGNORED_NOTE,
     STYLES,
     TUNING_NOTE,
     Delivery,
     compose,
+    opened,
     tuned,
+    voiced,
 )
 from app.services.ai.domains.voice.finder import (
     Blend,
@@ -285,7 +288,7 @@ def _form(shown: Design, model: str, speed: float) -> dict[str, str]:
         "model": model,
         "speed": str(speed),
         "style": style,
-        **{dial: getattr(shown.delivery, dial) for dial in DIALS},
+        **{dial: getattr(shown.delivery, dial) for dial in DIAL_NAMES},
         "extra": shown.delivery.extra or "",
         "was_style": style,
     }
@@ -307,7 +310,7 @@ async def design_view(
     shown = picked or Design(
         voice=_voice_of(profile, setup),
         model=on,
-        delivery=Delivery(**(profile.tts_delivery or {})),
+        delivery=opened(profile),
         speed=profile.tts_speed,
     )
     model = speaking_model(shown.voice, shown.model or on) or ""
@@ -368,7 +371,7 @@ def parse_design(form: Any) -> tuple[Design | None, list[str]]:
             style=style or None,
             **{
                 dial: str(form.get(dial) or Delivery.model_fields[dial].default)
-                for dial in DIALS
+                for dial in DIAL_NAMES
             },
             extra=str(form.get("extra") or "").strip() or None,
         )
@@ -405,14 +408,11 @@ def _spoken_on(picked: Design, model: str | None) -> str:
 def _columns(picked: Design, model: str | None) -> dict[str, Any]:
     """The profile's columns a design sets besides the voice itself
     (``profiles.give_voice``): the speed it takes on the model it is heard
-    on, the choices and the text they make."""
+    on, and the choices."""
     spoken_on = _spoken_on(picked, model)
     return {
         "tts_speed": _fit(picked.speed, spoken_on),
-        "tts_delivery": picked.delivery.model_dump(),
-        "tts_instructions": compose(
-            picked.delivery, accent="accent" in steers(spoken_on)
-        ),
+        **picked.delivery.model_dump(),
     }
 
 
@@ -451,10 +451,10 @@ def design_settings(picked: Design, settings: Any) -> Any:
     it, for hearing it unsaved."""
     voice = get_voice(picked.voice)
     provider = voice.provider_id if voice else settings.TTS_PROVIDER
-    columns = _columns(picked, settings.TTS_MODEL)
     return settings.model_copy(
-        update={profiles.VOICE[c]: v for c, v in columns.items()}
-        | {
+        update={
+            "TTS_SPEED": _columns(picked, settings.TTS_MODEL)["tts_speed"],
+            **voiced(picked.delivery, None),
             "TTS_VOICES": {**settings.TTS_VOICES, provider: picked.voice},
             "TTS_VOICE": picked.voice,
             "TTS_PROVIDER": provider,
@@ -478,11 +478,7 @@ async def profile_summaries(db: AsyncSession) -> list[ProfileSummary]:
                 if (found := get_voice(spoken := _voice_of(p, setup)))
                 else spoken
             ),
-            style=(
-                STYLES[style].label
-                if (style := (p.tts_delivery or {}).get("style")) in STYLES
-                else PLAIN.label
-            ),
+            style=STYLES[p.style].label if p.style in STYLES else PLAIN.label,
             speed=p.tts_speed,
             active=p.is_active,
         )

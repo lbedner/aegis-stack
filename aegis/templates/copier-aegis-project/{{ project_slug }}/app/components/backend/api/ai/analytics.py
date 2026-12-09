@@ -93,6 +93,10 @@ class AgentUpdateRequest(BaseModel):
     code_mode: bool | None = None
     answer_length: str | None = None
     call_length: str | None = None
+    # Its grants, by name: the whole list each, a tool or module left out
+    # is taken off.
+    tools: list[str] | None = None
+    context_modules: list[str] | None = None
 
 
 @router.get("/agents")

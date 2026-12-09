@@ -160,6 +160,17 @@ def test_a_turn_runs_as_the_mount_says_whatever_the_body_claims(
     assert (turn["surface"], turn["agent_slug"]) == ("metrics", "illiana")
 
 
+def test_a_turn_read_out_is_heard(
+    client: TestClient, turns: list[dict[str, Any]]
+) -> None:
+    """The client says it reads the answer out (``ChatTurn.heard``), as it
+    plays it; a turn that does not say is written, at the typed length."""
+    client.post("/chat/stream", json={"message": "downloads?", "heard": True})
+    client.post("/chat/stream", json={"message": "downloads?"})
+
+    assert [turn["heard"] for turn in turns] == [True, False]
+
+
 def test_a_turn_continues_only_the_mounts_own_conversation(
     client: TestClient, turns: list[dict[str, Any]]
 ) -> None:
@@ -315,6 +326,24 @@ def test_a_mount_may_count_the_quiet_on_a_call_its_own_way(
     app.include_router(chat_router(replace(MOUNT, idle_seconds=20), allow))
     drawer = TestClient(app, headers={"x-user": "7"}).get("/chat/drawer").text
     assert json.loads(one(drawer, "#chat-mic").get("data-voice"))["idle"] == 20
+
+
+@pytest.mark.skipif(not chat_surface.HAS_VOICE, reason="no voice, no mic")
+@pytest.mark.parametrize(
+    ("reply", "heard"), [("live", True), ("answer", True), ("text", False)]
+)
+def test_the_mic_is_told_whether_its_answer_is_heard(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, reply: str, heard: bool
+) -> None:
+    """Which replies are read out is the server's (``voice_settings.HEARD``):
+    "text" only writes the answer, the mic dictating."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "VOICE_REPLY", reply)
+    drawer = client.get("/chat/drawer").text
+
+    told = json.loads(one(drawer, "#chat-mic").get("data-voice"))
+    assert (told["reply"], told["heard"]) == (reply, heard)
 
 
 @pytest.mark.skipif(not chat_surface.HAS_VOICE, reason="no voice, no calls")

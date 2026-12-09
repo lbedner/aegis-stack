@@ -16,7 +16,6 @@ from app.core.log import logger
 from app.core.pages import BUILT_IN, Page, staged_page
 from app.core.tools import Refused, register_tool
 from app.services.ai.domains.chat.agent_loader import AgentConfig
-from app.services.ai.domains.chat.prompts import meant
 
 PAGE_ACTION = "page_action"
 
@@ -97,8 +96,7 @@ def on_page(config: AgentConfig) -> AgentConfig:
     return replace(
         config,
         tool_names=(*others, PAGE_ACTION),
-        # After what the row means: a legacy row still gets the default.
-        system_prompt=f"{meant(config.system_prompt)}\n\n{page_brief(staged[0])}",
+        system_prompt=f"{config.system_prompt}\n\n{page_brief(staged[0])}",
     )
 
 

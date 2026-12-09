@@ -55,6 +55,7 @@ from app.services.ai.service import (
     ChatAttachment,
     LiveEngine,
     call_stages,
+    line,
     live_engines,
     realtime_calls,
     to_spoken,
@@ -62,17 +63,7 @@ from app.services.ai.service import (
 from app.services.ai.service.trace import record_tool_call
 from app.services.shared.deps import get_optional_owner_user_id
 
-from .chat_live_lines import (
-    CUES,
-    NOT_SEEN,
-    SAW,
-    SEEN_CHARS,
-    SHOWN,
-    TIME_UP,
-    WRAP_UP,
-    opening,
-    say,
-)
+from .chat_live_lines import CUES, SEEN_CHARS, TIME_UP, opening, say
 
 # A mount's longest call (``ChatSurface.longest_call``): this long before
 # it, the assistant is cued to wrap up; at it, the call ends and the page
@@ -185,9 +176,10 @@ def _said(text: str) -> dict[str, Any]:
 
 
 def _cue(said: dict[str, Any]) -> str | None:
-    """The line a page's cue names (``{"line": "check_in"}``): only the
-    server's own, so the page never puts words in the assistant's mouth."""
-    return CUES.get(said.get("line"))
+    """The line a page's cue names (``{"line": "check_in"}``), by name: only
+    the server's own, so the page never puts words in the assistant's mouth."""
+    named = said.get("line")
+    return named if named in CUES else None
 
 
 async def _shown(
@@ -208,11 +200,12 @@ async def _shown(
         await _send(ws, {"type": "looked"})
         return
     try:
-        cue = SAW.format(seen=await see(picture))
+        seen = await see(picture)
     except Exception:
         logger.exception("Looking at a picture on a call failed")
-        cue = NOT_SEEN
-    await say(session, cue, as_app=as_app)
+        await say(session, "not_seen", as_app=as_app)
+    else:
+        await say(session, "saw", as_app=as_app, seen=seen)
     await _send(ws, {"type": "looked"})
 
 
@@ -280,14 +273,15 @@ async def _carry(
                 )
                 looks.add(looking)
                 looking.add_done_callback(looks.discard)
-            elif line := _cue(said):
-                await say(session, line, as_app=as_app)
+            elif cue := _cue(said):
+                await say(session, cue, as_app=as_app)
 
     tasks = [asyncio.create_task(speak())]
     if clock:
         tasks.append(asyncio.create_task(clock(session)))
     try:
-        await say(session, opening(conversation), as_app=as_app)
+        key, fields = opening(conversation)
+        await say(session, key, as_app=as_app, **fields)
         hearing = asyncio.create_task(listen())
         tasks += [hearing, asyncio.create_task(stopped.wait())]
         await asyncio.wait(tasks[-2:], return_when=asyncio.FIRST_COMPLETED)
@@ -408,7 +402,7 @@ def live_router(
                     wrap = min(WRAP_UP_SECONDS, longest)
                     await asyncio.sleep(longest - wrap)
                     with contextlib.suppress(Exception):  # the limit holds regardless
-                        await say(session, WRAP_UP, as_app=as_app)
+                        await say(session, "wrap_up", as_app=as_app)
                     await asyncio.sleep(wrap)
                     await end("limit", TIME_UP)
 
@@ -417,7 +411,7 @@ def live_router(
                     the call's conversation; what it saw, to say."""
                     nonlocal thinking
                     reply = await ai_service.chat(
-                        SHOWN,
+                        line("shown"),
                         conversation_id=conversation.id,
                         user_id=bound.user,
                         owner_user_id=owner_user_id,
@@ -426,6 +420,7 @@ def live_router(
                         # The call's agent looks; the thread stays held
                         # with the agent its typed turns answer as.
                         hand_over=False,
+                        heard=True,  # said aloud (``AgentConfig.heard``)
                         surface=bound.surface,
                         attachments=[picture],
                         subject=bound.subject,

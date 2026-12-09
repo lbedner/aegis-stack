@@ -1,14 +1,7 @@
-{% if include_ai and ai_backend != "memory" %}"""The database handoff: agent + context-module seed rows and their loader."""
+{% if include_ai and ai_backend != "memory" %}"""The database handoff: agent + context-module seed rows (the agent
+registry seeds them, ``load_agent_registry_fixtures``)."""
 
 from typing import Any
-
-from sqlmodel import (
-    Session,
-    select,
-)
-
-from app.core.log import logger
-from app.services.ai.service import Agent, ContextModule, seed_agent
 
 from app.core.tools import load_tools
 from app.services.finance.domains.detection.analyst.prompts import (
@@ -100,9 +93,8 @@ def deep_dive_agent_definition() -> dict[str, Any]:
 
 
 # The chat agent's data surface: the finance host tools registered by
-# ``app.services.finance.tools``. Attachment is by name against the
-# tool rows the fixture sync seeds; a missing row is skipped, never an
-# error, so seed order cannot brick the chat tab.
+# ``app.services.finance.tools``, granted when her agent is seeded
+# (``seed_agent``).
 FINANCE_CHAT_TOOL_NAMES = (
     "ledger",
     "accounts",
@@ -165,62 +157,17 @@ def finance_chat_agent_definition() -> dict[str, Any]:
         "max_tokens": FINANCE_CHAT_MAX_TOKENS,
         "context_modules": [SNAPSHOT_MODULE_SLUG],
         "knowledge_base_ids": [],
+        "tools": list(FINANCE_CHAT_TOOL_NAMES),
         "is_active": True,
         "code_mode": True,
     }
 
 
-def load_finance_agent_fixtures(session: Session) -> dict[str, int]:
-    """Seed the finance agents and their context module, skipping existing rows.
-
-    Idempotent, and never mutates a row that is already there: all of it is
-    editable from the dashboard, and a re-seed must not undo that. Tool
-    attachments for the chat agent are additive by name.
-    """
-    counts = {
-        "finance_agents": 0,
-        "finance_context_modules": 0,
-        "finance_tool_links": 0,
-    }
-
-    module = snapshot_module_definition()
-    if (
-        session.exec(
-            select(ContextModule).where(ContextModule.slug == module["slug"])
-        ).first()
-        is None
-    ):
-        session.add(ContextModule(**module))
-        counts["finance_context_modules"] = 1
-        logger.info(f"Seeded context module '{module['slug']}'")
-
-    for definition in (
+def finance_agent_definitions() -> tuple[dict[str, Any], ...]:
+    """Every agent the finance service seeds, in seeding order."""
+    return (
         analyst_agent_definition(),
         deep_dive_agent_definition(),
         finance_chat_agent_definition(),
-    ):
-        if (
-            session.exec(select(Agent).where(Agent.slug == definition["slug"])).first()
-            is not None
-        ):
-            continue
-        seed_agent(session, definition)
-        counts["finance_agents"] += 1
-        logger.info(f"Seeded agent '{definition['slug']}'")
-
-    if any(counts.values()):
-        session.commit()
-
-    # Here, not at the top: the AI fixtures package loads finance's seeds.
-    from app.services.ai.fixtures.agent_fixtures import attach_tools
-
-    counts["finance_tool_links"] = attach_tools(
-        session, FINANCE_CHAT_AGENT_SLUG, FINANCE_CHAT_TOOL_NAMES
     )
-    if counts["finance_tool_links"]:
-        session.commit()
-        logger.info(
-            f"Attached {counts['finance_tool_links']} tool(s) to the chat agent"
-        )
-    return counts
 {% endif %}

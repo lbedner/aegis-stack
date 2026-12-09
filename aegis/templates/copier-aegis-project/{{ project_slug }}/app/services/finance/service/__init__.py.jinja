@@ -28,10 +28,11 @@ if TYPE_CHECKING:
 {%- if ai_framework == "pydantic-ai" %}
         existing_note,
 {%- endif %}
-        load_finance_agent_fixtures,
+        finance_agent_definitions,
 {%- if ai_framework == "pydantic-ai" %}
         run_analyst_note,
 {%- endif %}
+        snapshot_module_definition,
     )
     from app.services.finance.domains.detection.analyst.shared import (
         STANDALONE_USER_ID,

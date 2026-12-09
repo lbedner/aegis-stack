@@ -1,7 +1,6 @@
-"""How terms are said, saved as rows over the list in code (``spoken``).
-Each change puts the saved rows to work at once, so the next thing said in
-this process says it; anything else loads them where it reads its voice
-(``profiles``)."""
+"""How terms are said: the rows are the list (``spoken``). Each change
+loads them at once, so the next thing said in this process says it;
+anything else loads them where it reads its voice (``profiles``)."""
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -13,17 +12,16 @@ from app.services.ai.models.voice.pronunciation import TERM_LENGTH
 NEEDS_BOTH = "A term needs how it is said."
 TOO_LONG = f"A term is at most {TERM_LENGTH} characters."
 
-saved = queries.pronunciations
-
 
 class PronunciationError(ValueError):
     """A pronunciation that cannot be saved."""
 
 
 async def load(session: AsyncSession) -> None:
-    """Put the saved rows to work over the list in code."""
-    spoken.use_saved(
-        spoken.Pronunciation(term=row.term, say=row.say) for row in await saved(session)
+    """Put the rows to work as the whole list."""
+    spoken.use(
+        spoken.Pronunciation(term=row.term, say=row.say)
+        for row in await queries.pronunciations(session)
     )
 
 
@@ -47,8 +45,7 @@ async def save(session: AsyncSession, term: str, say: str) -> None:
 
 
 async def remove(session: AsyncSession, term: str) -> None:
-    """Drop ``term``'s saved row: it is said the way the code says it
-    again, or as written."""
+    """Drop ``term``'s row: it is said as written."""
     row = await queries.pronunciation_of(session, spoken.term_key(term))
     if row is not None:
         await session.delete(row)

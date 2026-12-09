@@ -242,6 +242,7 @@ async def record(
                         conversation_id=conversation_id,
                         user_id=user_id,
                         admin=True,  # the operator's own shell, as MCP's stdio
+                        heard=voice_response,  # ``AgentConfig.heard``
                     )
 
                 console.print(f"[bold]{t('ai.response_label')}[/bold]")

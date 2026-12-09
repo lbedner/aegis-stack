@@ -5,8 +5,6 @@ it runs on the active one."""
 
 from typing import Any
 
-from sqlmodel import Session
-
 JUDGE = "eval-judge"
 JUDGING = """You grade an assistant's answer to a message against a rubric.
 The answer passes when the rubric's statement is true of it. Read holds
@@ -19,7 +17,10 @@ def judge_agent_definition() -> dict[str, Any]:
     """The seed row for the judge: the active model, no memory, knowledge
     or code of the chat's."""
     # Here, not at the top: the AI fixtures package loads these seeds.
-    from app.services.ai.fixtures.agent_fixtures import default_agent_definition
+    from app.services.ai.fixtures.agent_fixtures import (
+        NO_CHAT_GRANTS,
+        default_agent_definition,
+    )
 
     return default_agent_definition() | {
         "slug": JUDGE,
@@ -27,15 +28,6 @@ def judge_agent_definition() -> dict[str, Any]:
         "description": "Grades an eval case's answer against its rubric (Judged)",
         "category": "analysis",
         "system_prompt": JUDGING,
-        "context_modules": [],
-        "knowledge_base_ids": [],
-        "code_mode": False,
+        **NO_CHAT_GRANTS,
     }
-
-
-def load_evals_agent_fixtures(session: Session) -> dict[str, int]:
-    """Seed the judge if it is missing; a row edited in Agents is kept."""
-    from app.services.ai.fixtures.agent_fixtures import seed_missing_agents
-
-    return {"evals_agents": seed_missing_agents(session, [judge_agent_definition()])}
 {%- endif %}

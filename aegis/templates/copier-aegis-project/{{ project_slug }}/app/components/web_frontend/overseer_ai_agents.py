@@ -1,8 +1,8 @@
 """The Overseer AI page's Agents and Memory sections.
 
 Agents: the agent registry, each agent's definition edited in the drawer
-(persona, sampling, model pin, active). Grants (tools, context modules) are
-shown, not edited: the registry keeps them out of its editable fields.
+(persona, sampling, model pin, active, and its grants: its tools and
+context modules, ticked).
 
 Memory: the context modules an agent opts into, edited in the drawer beside
 a preview of what the module renders right now (the only way to tell a
@@ -17,6 +17,7 @@ from typing import Any
 
 from . import chat_models
 from .overseer_ai_common import PARTIALS, section_url
+from .overseer_logs import options
 from .rendering import drawer_state, form_number, status_cell
 
 AGENT_PARAM = "agent"
@@ -78,19 +79,26 @@ async def agents_context(db: Any, query: Any) -> dict[str, Any]:
 
 async def agent_context(db: Any, slug: str) -> dict[str, Any] | None:
     """One agent for the drawer's editor, or None when there is no such agent."""
-    from app.services.ai.service import ANSWER_LENGTHS
+    from app.services.ai.service import answer_levels, grantable
 
     agent = await agent_row(db, slug)
     if agent is None:
         return None
+    offered = await grantable(db)
     return {
         "agent": agent,
         "save_url": f"{PARTIALS}/agents/{slug}",
         "model_choices": await chat_models.model_choices(db, agent.get("model_id")),
-        "lengths": [{"id": level, "name": level.title()} for level in ANSWER_LENGTHS],
+        "lengths": [
+            {"id": level, "name": level.title()} for level in await answer_levels(db)
+        ],
+        "tool_options": options(
+            [(name, name) for name in offered.tools], agent.get("tools") or []
+        ),
+        "module_options": options(
+            offered.modules, agent.get("context_modules") or []
+        ),
         "grants": [
-            ("Tools", ", ".join(agent.get("tools") or []) or None),
-            ("Context modules", ", ".join(agent.get("context_modules") or []) or None),
             (
                 "Knowledge bases",
                 ", ".join(map(str, agent.get("knowledge_base_ids") or [])) or None,
@@ -100,10 +108,13 @@ async def agent_context(db: Any, slug: str) -> dict[str, Any] | None:
     }
 
 
-def parse_agent_form(form: dict[str, str]) -> dict[str, Any]:
+def parse_agent_form(
+    form: dict[str, str], tools: list[str], modules: list[str]
+) -> dict[str, Any]:
     """The editor's fields as registry changes: blanks are "unset" (None),
-    numbers are numbers, and an unticked box is off. Raises ``ValueError``
-    on a number that is not one."""
+    numbers are numbers, an unticked box is off, and the grants are the
+    ``tools`` and ``modules`` ticked. Raises ``ValueError`` on a number
+    that is not one."""
 
     return {
         "name": (form.get("name") or "").strip(),
@@ -117,6 +128,8 @@ def parse_agent_form(form: dict[str, str]) -> dict[str, Any]:
         "code_mode": form.get("code_mode") == "on",
         "answer_length": form.get("answer_length"),
         "call_length": form.get("call_length"),
+        "tools": tools,
+        "context_modules": modules,
     }
 
 

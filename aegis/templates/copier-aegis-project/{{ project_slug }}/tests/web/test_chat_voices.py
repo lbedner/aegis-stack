@@ -23,7 +23,13 @@ from app.components.web_frontend.overseer_ai_chat import OVERSEER
 from app.components.web_frontend.routes.partials import chat_voices
 from app.core import speech_server
 from app.core.config import settings
-from app.services.ai.domains.voice import call_setup, profiles
+from app.services.ai.domains.voice import (
+    call_setup,
+    profiles,
+    pronunciations,
+    queries,
+    spoken,
+)
 from app.services.ai.domains.voice.tts.config import get_tts_config
 from app.services.ai.models.voice import CallSetup, VoiceProfile
 from tests._session import opens
@@ -174,7 +180,7 @@ async def voices(async_db_session: AsyncSession) -> dict[str, VoiceProfile]:
         is_active=True,
         voices={"openai": "marin"},
         tts_speed=1.2,
-        tts_instructions="Voice Affect: Warm.",
+        extra="Voice Affect: Warm.",
     )
     nova = VoiceProfile(name="Nova, plain", voices={"openai": "nova"})
     async_db_session.add_all([setup, marin, nova])
@@ -992,12 +998,6 @@ class TestPronunciation:
 
     SAID = f"{VOICES}/pronunciation"
 
-    @pytest.fixture(autouse=True)
-    def _fresh_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from app.services.ai.domains.voice import spoken
-
-        monkeypatch.setattr(spoken, "_saved", {})
-
     def _said(self, html: str) -> dict[str, str]:
         rows = select(html, "#voice-pronunciation tbody tr")
         return {text(row[0]): text(row[1]) for row in rows}
@@ -1012,42 +1012,58 @@ class TestPronunciation:
     async def test_a_saved_term_is_said_its_way_from_the_next_turn(
         self, hx: TestClient, async_db_session: AsyncSession
     ) -> None:
-        from app.services.ai.domains.voice import pronunciations, spoken
-
         response = hx.post(self.SAID, data={"term": "Illiana", "say": "ill-ee-ah-na"})
 
         assert response.status_code == 200
         assert self._said(response.text)["Illiana"] == "ill-ee-ah-na"
         assert spoken.pronounced("Hi Illiana") == "Hi ill-ee-ah-na"
-        rows = await pronunciations.saved(async_db_session)
-        assert [(r.term, r.say) for r in rows] == [("Illiana", "ill-ee-ah-na")]
+        rows = await queries.pronunciations(async_db_session)
+        assert ("Illiana", "ill-ee-ah-na") in [(r.term, r.say) for r in rows]
 
     async def test_saving_a_listed_term_again_changes_how_it_is_said(
         self, hx: TestClient, async_db_session: AsyncSession
     ) -> None:
-        from app.services.ai.domains.voice import pronunciations, spoken
-
         hx.post(self.SAID, data={"term": "redis", "say": "ree-dis"})
         hx.post(self.SAID, data={"term": "Redis", "say": "red-dis"})
 
         assert spoken.pronounced("Redis") == "red-dis"
-        assert len(await pronunciations.saved(async_db_session)) == 1
+        rows = await queries.pronunciations(async_db_session)
+        assert [r.say for r in rows if r.key == "redis"] == ["red-dis"]
 
-    async def test_removing_a_saved_term_brings_back_the_default(
+    async def test_any_term_can_go_and_is_then_said_as_written(
         self, hx: TestClient, async_db_session: AsyncSession
     ) -> None:
-        from app.services.ai.domains.voice import pronunciations, spoken
-
-        hx.post(self.SAID, data={"term": "Traefik", "say": "tray-fik"})
+        """A seeded term is a row like any other: removing it leaves the
+        word as written, with nothing in code to put it back."""
         listed = hx.get(self.SAID).text
-        (remove,) = select(listed, "#voice-pronunciation tbody button[hx-post]")
-        assert remove.get("hx-vals") == '{"term": "Traefik"}'
+        rows = select(listed, "#voice-pronunciation tbody tr")
+        assert len(select(listed, "#voice-pronunciation tbody button[hx-post]")) == len(
+            rows
+        )
 
         response = hx.post(f"{self.SAID}/delete", data={"term": "Traefik"})
 
-        assert self._said(response.text)["Traefik"] == "traffic"
-        assert await pronunciations.saved(async_db_session) == []
-        assert spoken.pronounced("Traefik") == "traffic"
+        assert "Traefik" not in self._said(response.text)
+        keys = [r.key for r in await queries.pronunciations(async_db_session)]
+        assert "traefik" not in keys
+        assert spoken.pronounced("Traefik") == "Traefik"
+
+    async def test_a_new_table_starts_with_the_seeds(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        rows = await queries.pronunciations(async_db_session)
+
+        assert {(r.term, r.say) for r in rows} == {
+            (s.term, s.say) for s in spoken.SEEDED
+        }
+
+    async def test_loading_says_the_rows_as_edited(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        await pronunciations.remove(async_db_session, "Traefik")
+        await pronunciations.save(async_db_session, "Redis", "ree-dis")
+
+        assert spoken.pronounced("Traefik and Redis") == "Traefik and ree-dis"
 
     def test_a_term_needs_how_it_is_said(self, hx: TestClient) -> None:
         response = hx.post(self.SAID, data={"term": "Illiana", "say": " "})
@@ -1058,10 +1074,8 @@ class TestPronunciation:
     async def test_the_app_starts_with_the_saved_list(
         self, async_db_session: AsyncSession
     ) -> None:
-        from app.services.ai.domains.voice import pronunciations, spoken
-
         await pronunciations.save(async_db_session, "Steward", "stew-ard")
-        spoken.use_saved([])
+        spoken.use([])
 
         await profiles.load_active(async_db_session, settings, SimpleNamespace())
 
@@ -1072,10 +1086,8 @@ class TestPronunciation:
     ) -> None:
         """The meeting bot and the CLI read the voice themselves
         (``active_settings``); the saved list comes with it."""
-        from app.services.ai.domains.voice import pronunciations, spoken
-
         await pronunciations.save(async_db_session, "Steward", "stew-ard")
-        spoken.use_saved([])
+        spoken.use([])
 
         await profiles.active_settings(async_db_session, settings)
 

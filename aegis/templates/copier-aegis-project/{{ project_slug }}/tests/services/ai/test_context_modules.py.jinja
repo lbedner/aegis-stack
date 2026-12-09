@@ -19,6 +19,7 @@ from app.services.ai.domains.chat.context_modules import (
     set_context_entry,
     update_context_module,
 )
+from tests.services.ai._agents import add_agent
 
 
 @pytest.fixture
@@ -169,6 +170,23 @@ class TestCrud:
         await delete_context_module("house-rules", session=session)
 
         assert await get_context_module(session, "house-rules") is None
+
+    async def test_a_deleted_module_is_taken_off_its_agents(
+        self, session: AsyncSession
+    ) -> None:
+        """An agent's grants never name a module there is not: an edit that
+        sends them back would be refused."""
+        await create_context_module(
+            slug="house-rules", name="House Rules", prompt_content="x", session=session
+        )
+        agent = await add_agent(
+            session, "helper", context_modules=["app_map", "house-rules"]
+        )
+
+        await delete_context_module("house-rules", session=session)
+
+        await session.refresh(agent)
+        assert agent.context_modules == ["app_map"]
 
     async def test_delete_unknown_is_an_error(self, session: AsyncSession) -> None:
         with pytest.raises(InvalidContextModuleError, match="not found"):

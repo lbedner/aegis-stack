@@ -370,9 +370,10 @@ async def test_save_puts_the_design_on_the_profile(
     assert hers.voices == {"openai": "marin"}
     setup = await profiles.call_setup(async_db_session)
     assert setup is not None and setup.tts_model == "gpt-realtime-2.1-mini"
-    assert hers.tts_delivery["accent"] == "british"
-    assert hers.tts_instructions.endswith("Say Aegis as EE-jis.")
-    assert settings.TTS_INSTRUCTIONS == hers.tts_instructions
+    assert (hers.accent, hers.extra) == ("british", "Say Aegis as EE-jis.")
+    from tests._voice_catalog import told
+
+    assert told(settings).endswith("Say Aegis as EE-jis.")
 
 
 def test_an_upload_is_transcribed(
@@ -546,12 +547,12 @@ async def test_editing_opens_fine_tune_on_what_was_tuned(
 ) -> None:
     """A profile opened to edit shows everything it was saved with: its
     Fine-tune picks are not hidden in a closed fold."""
-    from app.services.ai.domains.voice.delivery import styled
+    from app.services.ai.domains.voice.delivery import Delivery, styled
 
     await _speaks_marin(async_db_session, hers)
 
     async def fine_tune(delivery: dict[str, Any]) -> Any:
-        hers.tts_delivery = delivery
+        hers.sqlmodel_update(Delivery(**delivery).model_dump())
         async_db_session.add(hers)
         await async_db_session.commit()
         html = _editor(client, hers, go="delivery")

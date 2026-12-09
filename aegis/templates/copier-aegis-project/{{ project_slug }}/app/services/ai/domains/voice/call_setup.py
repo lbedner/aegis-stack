@@ -86,7 +86,7 @@ def speaking(
         provider = _models(settings)["tts_provider"]
         said = voice.voices.get(provider)
         paced = True
-    takes = ["her style"] if voice.tts_instructions else []
+    takes = ["her style"] if voice.styled else []
     if paced:
         takes.append(f"{voice.tts_speed:g}×")
     if said or provider is None:

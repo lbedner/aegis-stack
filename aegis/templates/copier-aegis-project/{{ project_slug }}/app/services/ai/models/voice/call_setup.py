@@ -29,7 +29,8 @@ class CallSetup(SQLModel, table=True):
     # is the active profile's for this provider (``VoiceProfile.voices``).
     tts_provider: str = Field(default=setting_default("TTS_PROVIDER"))
     tts_model: str | None = None
-    # How a spoken turn's reply is heard, and what plays while it works.
+    # How a mic turn's answer comes back (``voice_settings.Reply``), and
+    # what plays while it works.
     reply: str = Field(default=setting_default("VOICE_REPLY"))
     working_sound: str = Field(default=setting_default("VOICE_WORKING_SOUND"))
     # Seconds of quiet on a live call before the assistant checks in

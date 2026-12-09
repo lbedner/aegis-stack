@@ -20,8 +20,11 @@ from app.services.ai.domains.chat.agent_loader import (
     invalidate_agent_cache,
     resolve_agent,
 )
+from app.services.ai.domains.chat.prompts import length_section
 from app.services.ai.models import Agent, AgentTool, Tool
+from app.services.ai.models.answer_length import RULE, SEEDED, AnswerLength
 from app.services.ai.models.providers import AIProvider
+from tests.services.ai._agents import add_agent
 from tests.services.ai._catalog import listed
 
 
@@ -42,19 +45,15 @@ def session(async_db_session: AsyncSession) -> AsyncSession:
 
 
 async def _add_agent(session: AsyncSession, **overrides: object) -> Agent:
-    data: dict[str, object] = {
+    """Support, unless ``overrides`` say otherwise."""
+    fields: dict[str, object] = {
         "slug": "support",
         "name": "Support",
         "system_prompt": "You are support.",
         "temperature": 0.2,
         "max_tokens": 512,
-    }
-    data.update(overrides)
-    agent = Agent(**data)  # type: ignore[arg-type]
-    session.add(agent)
-    await session.commit()
-    await session.refresh(agent)
-    return agent
+    } | overrides
+    return await add_agent(session, **fields)  # type: ignore[arg-type]
 
 
 class TestResolveFromDb:
@@ -70,7 +69,50 @@ class TestResolveFromDb:
             model_id=None,
             temperature=0.2,
             max_tokens=512,
+            answer_section=length_section(SEEDED, "normal"),
+            call_section=length_section(SEEDED, "brief"),
         )
+
+    def test_the_fallback_answers_at_the_seeded_lengths(self) -> None:
+        """With no row to read (none seeded, or no database at all), the
+        code's agent still closes on how long it answers: the seeds."""
+        config = default_agent_config()
+
+        assert config.answer_section == length_section(SEEDED, "normal")
+        assert config.heard().answer_section == length_section(SEEDED, "brief")
+
+    async def test_its_lengths_are_the_rows_text(self, session: AsyncSession) -> None:
+        """How long it answers is the ``answer_length`` rows' text, as
+        edited: the code holds only the seeds a new table starts with."""
+        from sqlmodel import col, update
+
+        await _add_agent(session, answer_length="detailed")
+        level = col(AnswerLength.key) == "detailed"
+        await session.exec(update(AnswerLength).where(level).values(text="All of it."))
+        rule = col(AnswerLength.key) == RULE
+        await session.exec(update(AnswerLength).where(rule).values(text="Then stop."))
+        await session.commit()
+
+        config = await resolve_agent("support", session=session)
+
+        assert config.answer_section == length_section(
+            {"detailed": "All of it.", RULE: "Then stop."}, "detailed"
+        )
+
+    async def test_with_no_row_it_still_answers_at_the_rows_lengths(
+        self, session: AsyncSession
+    ) -> None:
+        """The code's fallback agent reads the same rows: an edited length
+        reaches it as it reaches any agent with a row."""
+        from sqlmodel import col, update
+
+        normal = col(AnswerLength.key) == "normal"
+        await session.exec(update(AnswerLength).where(normal).values(text="Say it."))
+        await session.commit()
+
+        config = await resolve_agent("nobody", session=session)
+
+        assert config.answer_section.startswith("## ANSWER LENGTH\n\nSay it.")
 
     @pytest.mark.queryspy(allow_n_plus_one=True)  # two agents resolved
     async def test_a_pinned_model_runs_on_the_provider_that_serves_it(
@@ -253,7 +295,7 @@ class TestCache:
         stale = await resolve_agent("support", session=session)
         assert stale.system_prompt == "You are support."
 
-        invalidate_agent_cache("support")
+        invalidate_agent_cache()
         fresh = await resolve_agent("support", session=session)
         assert fresh.system_prompt == "Updated."
 
@@ -276,6 +318,24 @@ class TestCache:
 
         fresh = await resolve_agent("support", session=session)
         assert fresh.system_prompt == "Updated."
+
+    async def test_an_edit_from_another_process_reaches_the_next_turn(
+        self, session: AsyncSession
+    ) -> None:
+        """A grant made by the CLI records no prompt change: its stamp
+        (``updated_at``) is what tells this process's cache."""
+        from app.core.time import utcnow
+
+        agent = await _add_agent(session)
+        await resolve_agent("support", session=session)
+
+        agent.code_mode = True
+        agent.updated_at = utcnow()
+        session.add(agent)
+        await session.commit()
+
+        fresh = await resolve_agent("support", session=session)
+        assert fresh.code_mode is True
 
     async def test_invalidate_all_clears_every_slug(
         self, session: AsyncSession
@@ -393,7 +453,7 @@ class TestExtends:
         session.add(row)
         await session.commit()
 
-        invalidate_agent_cache("writer")
+        invalidate_agent_cache()
         child = await resolve_agent("writer-voice", session=session)
         assert child.system_prompt.endswith("You are the writer, revised.")
 {%- if ai_framework == "pydantic-ai" %}

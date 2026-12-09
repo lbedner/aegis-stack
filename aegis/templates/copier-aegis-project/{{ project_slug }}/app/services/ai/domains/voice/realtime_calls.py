@@ -24,7 +24,6 @@ from app.core.log import logger
 from app.services.ai.domains.chat.cards import card_stage
 from app.services.ai.domains.chat.chat_kit import ChatMessage, to_model_history
 from app.services.ai.domains.chat.chat_kit.models import ChatRole
-from app.services.ai.domains.chat.prompts import answer_length
 from app.services.ai.domains.chat.readings import reading_stage
 from app.services.ai.domains.chat.user_memory import memory_user
 from app.services.ai.domains.spend import calls
@@ -34,15 +33,11 @@ from app.services.ai.domains.voice.call_turns import (
 )
 from app.services.ai.domains.voice.call_turns import TurnLog, end_call, save_turn
 from app.services.ai.domains.voice.cascade import call as cascade
-from app.services.ai.domains.voice.live_engines import call_voice, is_gpt_live
+from app.services.ai.domains.voice.live_engines import is_gpt_live
+from app.services.ai.domains.voice.session_settings import session_settings
 from app.services.ai.domains.voice.spoken import pronunciation_instructions
 from app.services.ai.models import AIProvider, MessageRole
 
-# What OpenAI transcribes the caller's side with: a saved turn needs both
-# sides, and only OpenAI's realtime models need asking.
-INPUT_TRANSCRIPTION = "gpt-4o-mini-transcribe"
-# How fast OpenAI's realtime models will speak (``openai_output_speed``).
-OPENAI_SPEEDS = (0.25, 1.5)
 # How long a dropped call stays one to pick up: a call within this of the
 # cut resumes it; after, it is a new call. The conversation is the memory;
 # this is only its age.
@@ -64,60 +59,6 @@ def _elapsed(started: datetime) -> float:
 # phrase the page listens for: a model can drop a phrase. The page hangs up
 # when it sees the call.
 CALL_TOOLS = FunctionToolset([end_call])
-
-
-def _model_settings(
-    model: str,
-    voice: Any,
-    max_output_tokens: int | None,
-    instructions: str | None = None,
-    chained: bool = False,
-) -> dict[str, Any]:
-    """The session's settings for its provider (a chain's: its reply cap).
-    Each speaks the voice's own for its vendor (``voice``: settings
-    sounding as the active voice), else its own; OpenAI's realtime models
-    at the voice's speed. OpenAI transcribes the caller only when asked,
-    Gemini by default."""
-    if chained:  # it hears and speaks in the voice's own models
-        return {"max_tokens": max_output_tokens} if max_output_tokens else {}
-    settings: dict[str, Any] = {}
-    speaks = call_voice(model, voice.TTS_VOICES)
-    if model.startswith("openai:"):
-        if speaks:
-            settings["openai_voice"] = speaks
-        if is_gpt_live(model):
-            # GPT-Live's voice takes the call manners, when to hand off and
-            # the running summary (``realtime_for``); its thread rides as past
-            # turns, the agent's prompt is the backend's. It transcribes
-            # itself.
-            if instructions:
-                settings["openai_live_instructions"] = instructions
-            return settings
-        settings["input_transcription_model"] = INPUT_TRANSCRIPTION
-        low, high = OPENAI_SPEEDS
-        settings["openai_output_speed"] = min(max(voice.TTS_SPEED, low), high)
-        # Sounds took its turn: a laptop's keys and room set off the default
-        # detector, so it answered noise with "what's next?" and cut in on a
-        # pause mid-thought. Noise filtered for a laptop mic, and a turn
-        # that ends when the thought does.
-        settings["openai_input_noise_reduction"] = "far_field"
-        settings["openai_turn_detection"] = {"type": "semantic_vad", "eagerness": "low"}
-    if model.startswith("google:"):
-        if speaks:
-            settings["google_voice"] = speaks
-        # Background talk (a TV in the room) held Gemini's turn open with
-        # its default detector: stricter about what STARTS a turn, quicker
-        # to END one - but not on a breath mid-thought (Google's advice
-        # against cutting in is 500-800ms of silence). Gemini has no noise
-        # filter to set; the strict start is its defence against noise.
-        settings["google_vad"] = {
-            "start_sensitivity": "low",
-            "end_sensitivity": "high",
-            "silence_duration_ms": 800,
-        }
-    if max_output_tokens:
-        settings["max_tokens"] = max_output_tokens
-    return settings
 
 
 def resumed(conversation: Any, now: datetime | None = None) -> str | None:
@@ -200,41 +141,42 @@ async def realtime_for(
     subject: str | None = None,
     admin: bool | None = None,
     instructions: str | None = None,
+    voice_instructions: str | None = None,
     max_output_tokens: int | None = None,
     hang_up: bool = True,
     chained: bool = False,
+    steering: list[str] | None = None,
 ) -> tuple[Any, str]:
-    """The agent on ``model`` (a Pydantic AI realtime model string, or a
-    chat model's a ``chained`` call thinks with), built
-    for the caller (``user_id``, ``owner_user_id``, ``admin``) about the
-    call's ``subject`` by the function a typed turn builds her with
-    (``_build_turn``), and the slug of the agent she is (``held_agent``:
-    ``agent_slug``, else the one the conversation is held with), for
-    ``drive`` to bind, at its call length; ``instructions`` close its
-    prompt, ``max_output_tokens`` caps a reply. Without ``hang_up`` she has
-    no ``end_call``: the caller ends it. Her delivery (``voice``) and
-    pronunciations ride with the manners to the model that speaks (a chain's
-    speech takes its own); how she words things, to the one that writes."""
+    """The agent on ``model`` (a Pydantic AI realtime model string, or a chat
+    model's a ``chained`` call thinks with), built for the caller (``user_id``,
+    ``owner_user_id``, ``admin``) about the call's ``subject`` by the function
+    a typed turn builds her with (``_build_turn``), and the slug of the agent
+    she is (``held_agent``: ``agent_slug``, else the one the conversation is
+    held with), for ``drive`` to bind, at its call length; ``instructions``
+    close its prompt, ``max_output_tokens`` caps a reply. Without ``hang_up``
+    she has no ``end_call``: the caller ends it. Her delivery (``voice``),
+    fitted to what it steers (``steering``), and her pronunciations go to the
+    model that speaks (a chain's TTS fits its own); how she words things, to
+    the one that writes."""
     from app.services.ai.service.chat import held_agent
 
     live = is_gpt_live(model)
-    live_manners = live_engines.GPT_LIVE_MANNERS if live else None
-    style = None if chained else voice.TTS_INSTRUCTIONS
-    wording = delivery.wording(voice.TTS_DELIVERY)
+    style = None if chained else delivery.spoken_by(voice, steering or [])
+    wording = delivery.wording(voice)
     instructions = "\n\n".join(filter(None, (instructions, wording))) or None
-    manners = (instructions, style, pronunciation_instructions(), live_manners)
+    manners = (instructions, style, pronunciation_instructions(), voice_instructions)
     spoken = "\n\n".join(filter(None, manners))
     # A call answers as its agent without taking the thread: typed turns
     # after it would answer as the voice model.
     config = await held_agent(conversation, agent_slug, hand_over=False)
     slug = config.slug
-    # GPT-Live's voice takes the call manners as its own (``_model_settings``),
+    # GPT-Live's voice takes the call manners as its own (``session_settings``),
     # at the call length; its backend, which writes what the voice says,
     # takes the call's section. Told nothing, it answered as typed, and the
     # voice read that out (2026-11-30).
     config = config.heard().led_by(instructions if live else spoken)
     if live:
-        spoken = f"{spoken}\n\n{answer_length(config.answer_length)}"
+        spoken = f"{spoken}\n\n{config.answer_section}"
     seeded = _seed_size(conversation) if live else 0
     setup = await ai._build_turn(
         conversation,
@@ -258,8 +200,8 @@ async def realtime_for(
         if chained
         else gpt_live.for_call(model),
         instructions=await call_instructions(agent, history),
-        model_settings=_model_settings(
-            model, voice, max_output_tokens, spoken, chained=chained
+        model_settings=session_settings(
+            model, voice, max_output_tokens, spoken, chained, steering
         ),
         toolsets=[CALL_TOOLS] if hang_up else [],
         # GPT-Live's voice: its thread as past turns (``_seeded``). Every
@@ -311,9 +253,11 @@ async def open_call(
         subject=subject,
         admin=admin,
         instructions=engine.instructions if instructions is None else instructions,
+        voice_instructions=engine.voice_instructions,
         max_output_tokens=live_engines.reply_cap(engine),
         hang_up=hang_up,
         chained=live_engines.chained(engine),
+        steering=engine.steers,
     )
     return conversation, realtime, slug
 

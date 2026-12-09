@@ -102,7 +102,7 @@
   <section class="space-y-3 rounded-lg border border-aegis-border p-4 lg:col-span-2" data-voice-card>
     <div>
       <p class="flex items-center justify-between gap-2"><span class="text-base text-aegis-text" data-name>{{ active.name }}</span><span class="text-xs text-aegis-teal">In use</span></p>
-      <p data-style class="text-xs text-aegis-muted line-clamp-2" title="{{ active.tts_instructions or '' }}">{% if active.tts_instructions %}Style: {{ active.tts_instructions }} · {% endif %}Speed {{ active.tts_speed }}×</p>
+      <p data-style class="text-xs text-aegis-muted line-clamp-2" title="{{ style_said or '' }}">{% if style_said %}Style: {{ style_said }} · {% endif %}Speed {{ active.tts_speed }}×</p>
     </div>
     <h3 class="micro-label text-aegis-muted">Her voice on each engine</h3>
     {{ engine_rows(engines, path ~ "/" ~ active.id ~ "/preview", active) }}
@@ -124,7 +124,7 @@
       {{ speak_button(path ~ "/" ~ voice.id ~ "/preview") }}
       <span class="min-w-0 flex-1">
         <span class="block text-sm text-aegis-text truncate" data-name>{{ voice.name }}</span>
-        <span class="block text-xs text-aegis-muted truncate">{{ voice.tts_speed }}×{% if voice.tts_instructions %} · styled{% endif %}</span>
+        <span class="block text-xs text-aegis-muted truncate">{{ voice.tts_speed }}×{% if voice.styled %} · styled{% endif %}</span>
       </span>
       {% if voice.is_active %}
       {{ icon("check", "w-4 h-4 text-aegis-teal shrink-0", 2, '', label="In use") }}
@@ -156,7 +156,7 @@
   {{ error_banner(errors) }}
   {% call field("Name") %}{{ text_input("name", values.name, required=True) }}{% endcall %}
   {{ engine_rows(engines, path ~ "/" ~ voice.id ~ "/preview", voice) }}
-  <p class="text-xs text-aegis-muted">{{ voice.tts_speed }}×{% if voice.tts_instructions %} · styled{% endif %}.
+  <p class="text-xs text-aegis-muted">{{ voice.tts_speed }}×{% if voice.styled %} · styled{% endif %}.
     <a data-voice-design href="/overseer/services/ai/voice?profile={{ voice.id }}" class="text-aegis-teal hover:underline">Design the voice</a></p>
   <div class="flex items-center justify-between gap-2">
     {{ action("Back", hx_dialog(path)) }}
@@ -173,7 +173,7 @@
   {{ error_banner(errors) }}
   <div class="grid grid-cols-2 gap-3">
     {% call field("Hearing model") %}{{ select("stt_model", choices.stt_model, values.stt_model, blank=None, block=True) }}{% endcall %}
-    {% call field("Reply") %}{{ select("reply", choices.reply, values.reply, blank=None, block=True) }}{% endcall %}
+    {% call field("Mic reply") %}{{ select("reply", choices.reply, values.reply, blank=None, block=True) }}{% endcall %}
     {% call field("Live: check in after (seconds of quiet, 0 never)") %}{{ number_input("live_idle_seconds", values.live_idle_seconds, min=idle[0], max=idle[1]) }}{% endcall %}
     {% call field("While it works") %}{{ select("working_sound", choices.working_sound, values.working_sound, blank=None, block=True) }}{% endcall %}
   </div>
@@ -188,11 +188,7 @@
   {{ dialog_title("Pronunciation", "How every voice says these terms, read aloud and on a live call. A change takes effect on the next thing said.") }}
   <div class="max-h-72 overflow-y-auto">
     {% call(row) data_table([{"key": "term", "label": "Term"}, {"key": "say", "label": "Said as"}], said, flush=False) %}
-    {% if row.key in saved %}
     {{ action("Remove", hx_dialog_post(path ~ "/pronunciation/delete"), tone="danger", vals={"term": row.term}) }}
-    {% else %}
-    <span class="text-xs text-aegis-muted">default</span>
-    {% endif %}
     {% endcall %}
   </div>
   {# Saving a listed term changes how it is said; a new one joins the list. #}

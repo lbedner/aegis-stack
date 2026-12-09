@@ -9,8 +9,6 @@ import pytest
 from sqlmodel import Session, select
 
 from app.core.tools import register_tool, unregister_tool
-from app.services.ai.domains.chat.agent_loader import default_agent_config
-from app.services.ai.domains.chat.agent_registry import seed_agent
 from app.services.ai.domains.chat.builtin_fetchers import APP_MAP
 from app.services.ai.domains.chat.prompts import get_default_system_prompt
 from app.services.ai.domains.chat.sentiment import (
@@ -24,7 +22,6 @@ from app.services.ai.domains.chat.tools import resolve_tools
 from app.services.ai.fixtures.agent_fixtures import (
     DEFAULT_AGENT_SLUG,
     built_in_agents,
-    default_agent_definition,
     load_agent_fixtures,
 )
 from app.services.ai.models import Agent, AgentTool, Tool
@@ -111,33 +108,31 @@ class TestAgentSeed:
             (c.agent_id, c.system_prompt, c.source) for c in changes
         ) == sorted((a.id, a.system_prompt, "seed") for a in agents)
 
-    def test_the_default_agent_reads_the_app_from_the_ontology(
-        self, session: Session
-    ) -> None:
-        """Granted on a fresh seed, and on a re-seed of a database seeded
-        before the grant existed: a grant is additive by name."""
+    @pytest.mark.queryspy(allow_n_plus_one=True)  # seeds twice, reads her twice
+    def test_her_grants_are_given_once(self, session: Session) -> None:
+        """Her tools and modules are granted when she is seeded, once: one
+        taken off her stays off, and the next boot gives nothing back."""
         load_agent_fixtures(session)
         agent = session.exec(
             select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
         ).one()
         assert "ontology" in {t.name for t in agent.tools}
 
-        for link in session.exec(
-            select(AgentTool).where(AgentTool.agent_id == agent.id)
-        ).all():
-            session.delete(link)
+        agent.tools = []
+        agent.context_modules = []
+        session.add(agent)
         session.commit()
-        regranted = load_agent_fixtures(session)["tool_links"]
-        assert regranted == len(default_agent_config().tool_names)
+        load_agent_fixtures(session)
+
         session.refresh(agent)
-        assert "ontology" in {t.name for t in agent.tools}
+        assert (agent.tools, agent.context_modules) == ([], [])
 
 {%- if ai_rag %}
 
+    @pytest.mark.queryspy(allow_n_plus_one=True)  # seeds twice, reads her twice
     def test_the_default_agent_is_granted_her_knowledge(self, session: Session) -> None:
-        """Her knowledge base, on a fresh seed and on a re-seed of one seeded
-        before: additive by name, like a tool, so what someone else granted
-        stays."""
+        """Her knowledge base, when she is seeded; an edit to it is her
+        row's, and the next boot gives nothing back."""
         load_agent_fixtures(session)
         agent = session.exec(
             select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
@@ -147,9 +142,9 @@ class TestAgentSeed:
         agent.knowledge_base_ids = ["policies"]
         session.add(agent)
         session.commit()
-        assert load_agent_fixtures(session)["knowledge_links"] == 1
+        load_agent_fixtures(session)
         session.refresh(agent)
-        assert agent.knowledge_base_ids == ["policies", "default"]
+        assert agent.knowledge_base_ids == ["policies"]
 {%- endif %}
 
     def test_the_default_agent_looks_up_what_left_her_prompt(
@@ -177,20 +172,7 @@ class TestAgentSeed:
         ).one()
         assert APP_MAP in agent.context_modules
 
-    def test_a_database_seeded_before_the_map_gets_it(self, session: Session) -> None:
-        """Its agent has neither the grant nor the module's row: the next
-        seed adds both, additive by name."""
-        seed_agent(session, default_agent_definition() | {"context_modules": []})
-        session.commit()
-
-        assert load_agent_fixtures(session)["module_links"] == 1
-
-        assert APP_MAP in {m.slug for m in session.exec(select(ContextModule)).all()}
-        agent = session.exec(
-            select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
-        ).one()
-        assert APP_MAP in agent.context_modules
-
+    @pytest.mark.queryspy(allow_n_plus_one=True)  # seeds twice
     def test_seed_is_idempotent(self, session: Session) -> None:
         load_agent_fixtures(session)
         counts = load_agent_fixtures(session)
@@ -200,6 +182,69 @@ class TestAgentSeed:
         agents = session.exec(select(Agent)).all()
         assert len(agents) == len(built_in_agents())
 
+    @pytest.mark.queryspy(allow_n_plus_one=True)  # three boots in turn
+    def test_a_tool_new_to_the_install_reaches_an_existing_agent(
+        self, session: Session
+    ) -> None:
+        """A tool that first appears on a later boot (``aegis add``, a
+        plugin, an update) is granted to every agent whose seed names it,
+        one seeded before it included, the default agent given it by
+        another service (``assistant_tools``), each stamped edited so a
+        warm loader cache lets it go; once taken off, it stays off."""
+        helper = {"slug": "helper", "name": "Helper", "system_prompt": "Hi."}
+        load_agent_fixtures(session, [helper])
+        agent = session.exec(select(Agent).where(Agent.slug == "helper")).one()
+        seeded = agent.updated_at
+
+        async def probe() -> str:
+            """Probe tool."""
+            return "ok"
+
+        register_tool("cm_new", probe, effect="read", replace=True)
+        try:
+            load_agent_fixtures(
+                session, [helper | {"tools": ["cm_new"]}], assistant_tools=["cm_new"]
+            )
+            session.refresh(agent)
+            assert [t.name for t in agent.tools] == ["cm_new"]
+            assert agent.updated_at > seeded
+            default = session.exec(
+                select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
+            ).one()
+            assert "cm_new" in [t.name for t in default.tools]
+
+            agent.tools = []
+            session.add(agent)
+            session.commit()
+            load_agent_fixtures(session, [helper | {"tools": ["cm_new"]}])
+            session.refresh(agent)
+            assert agent.tools == []
+        finally:
+            unregister_tool("cm_new")
+
+    @pytest.mark.queryspy(allow_n_plus_one=True)  # three boots in turn
+    def test_a_module_new_to_the_install_reaches_an_existing_agent(
+        self, session: Session
+    ) -> None:
+        """The same for a context module: granted when its row is first
+        seeded, never again once taken off."""
+        helper = {"slug": "helper", "name": "Helper", "system_prompt": "Hi."}
+        notes = {"slug": "notes", "name": "Notes", "prompt_content": "x", "context_key": "notes"}
+        load_agent_fixtures(session, [helper])
+
+        later = [helper | {"context_modules": ["notes"]}]
+        load_agent_fixtures(session, later, [notes])
+        agent = session.exec(select(Agent).where(Agent.slug == "helper")).one()
+        assert agent.context_modules == ["notes"]
+
+        agent.context_modules = []
+        session.add(agent)
+        session.commit()
+        load_agent_fixtures(session, later, [notes])
+        session.refresh(agent)
+        assert agent.context_modules == []
+
+    @pytest.mark.queryspy(threshold=3)  # seeds, then reads the rows back
     def test_registered_tools_get_grantable_rows(self, session: Session) -> None:
         """Every name in the Python tool registry gets a ``tool`` row."""
 
@@ -219,6 +264,7 @@ class TestAgentSeed:
         finally:
             unregister_tool("cm_probe")
 
+    @pytest.mark.queryspy(allow_n_plus_one=True)  # the row read before and after
     def test_seed_never_overwrites_edited_agent(self, session: Session) -> None:
         load_agent_fixtures(session)
         agent = session.exec(

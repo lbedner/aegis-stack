@@ -10,10 +10,10 @@ the storage backend:
 - Memory backend: the code default, always. Same shape, same behavior,
   no tables involved.
 
-CRUD paths that edit agent rows must call ``invalidate_agent_cache`` so
-the next request sees the change. A prompt change made in another process
-(the CLI) cannot call it here, so the cache also carries the newest
-recorded prompt change and empties itself when a newer one appears.
+The cache carries the newest recorded prompt change and agent edit
+(``updated_at``) and empties itself when either moves, so an edit from
+any process (the CLI, another worker) reaches the next request; the
+registry stamps every edit.
 """
 
 {% if ai_backend != "memory" and ai_framework == "pydantic-ai" %}from collections.abc import Awaitable, Callable, Sequence
@@ -34,14 +34,8 @@ from app.services.ai.domains.chat.chat_kit import ContextProvider, ToolChatAgent
 from app.services.ai.domains.chat.chat_kit.run_code_guard import run_code_guard
 from app.services.ai.domains.chat.code_mode import with_sandbox_rules
 from app.services.ai.domains.chat.module_context import ContextModuleProvider
-from app.services.ai.domains.chat.prompts import get_default_system_prompt
 from app.services.ai.domains.chat.tools import resolve_tools
 from app.services.ai.models.agents import Agent
-from app.services.ai.models.answer_length import (
-    DEFAULT_ANSWER_LENGTH,
-    DEFAULT_CALL_LENGTH,
-)
-from app.services.ai.models.providers import AIProvider
 from app.services.ai.domains.spend.recording import chat_action, record_usage
 {% elif ai_backend != "memory" %}
 from contextvars import ContextVar
@@ -54,26 +48,24 @@ from app.core.db import get_async_session
 from app.core.log import logger
 from app.services.ai.domains.chat import queries
 from app.services.ai.domains.chat.builtin_fetchers import APP_MAP
-from app.services.ai.domains.chat.prompts import get_default_system_prompt
 from app.services.ai.models.agents import Agent
-from app.services.ai.models.answer_length import (
-    DEFAULT_ANSWER_LENGTH,
-    DEFAULT_CALL_LENGTH,
-)
-from app.services.ai.models.providers import AIProvider
 {% else %}
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 
 from app.core.config import settings
 from app.core.log import logger
-from app.services.ai.domains.chat.prompts import get_default_system_prompt
+{% endif %}
+from app.services.ai.domains.chat.prompts import (
+    get_default_system_prompt,
+    length_section,
+)
 from app.services.ai.models.answer_length import (
     DEFAULT_ANSWER_LENGTH,
     DEFAULT_CALL_LENGTH,
+    SEEDED,
 )
 from app.services.ai.models.providers import AIProvider
-{% endif %}
 DEFAULT_AGENT_SLUG = "assistant"
 
 
@@ -103,8 +95,9 @@ class AgentConfig:
     context_modules: tuple[str, ...] = ()
     knowledge_base_ids: tuple[str, ...] = ()
     code_mode: bool = False
-    answer_length: str = DEFAULT_ANSWER_LENGTH
-    call_length: str = DEFAULT_CALL_LENGTH
+    # How long it answers (``prompts.length_section``), typed and on a call.
+    answer_section: str = ""
+    call_section: str = ""
     manners: str | None = None
     # The agent this one extends (``_to_config``), None for most.
     extends: str | None = None
@@ -118,27 +111,31 @@ class AgentConfig:
 
     def heard(self) -> "AgentConfig":
         """This agent answering at its call length: what it says is heard."""
-        return replace(self, answer_length=self.call_length)
+        return replace(self, answer_section=self.call_section)
 
 
-def default_agent_config() -> AgentConfig:
-    """The in-code default agent - the memory-mode and fallback config.
+def default_agent_config(lengths: dict[str, str] | None = None) -> AgentConfig:
+    """The in-code default agent - the memory-mode and fallback config,
+    answering at ``lengths`` (the rows' text; the seeds' with no table).
 
     Sampling parameters come from settings so a memory-backend project
     keeps its env-driven behavior; the seeded DB row copies these same
     values at generation time.
     """
+    lengths = lengths or SEEDED
     return AgentConfig(
         slug=DEFAULT_AGENT_SLUG,
         name="Assistant",
         system_prompt=get_default_system_prompt(),
+        answer_section=length_section(lengths, DEFAULT_ANSWER_LENGTH),
+        call_section=length_section(lengths, DEFAULT_CALL_LENGTH),
         model_id=None,
         temperature=settings.AI_TEMPERATURE,
         max_tokens=settings.AI_MAX_TOKENS,
         # What the app is, read from its code (tables for anyone, the rest
         # for an admin) and what a new stack is made of; the model catalog
         # and a card, where there is a database; for an admin, its health,
-        # errors, requests, buckets and plugins. The seed grants these.
+        # errors, requests, buckets and plugins. Her seed grants these, once.
         # Her reads run inside one script (``run_code``): fetched, counted
         # and joined there, only the answer printed back.
         code_mode={{ "True" if ai_framework == "pydantic-ai" and ai_backend != "memory" else "False" }},
@@ -189,26 +186,22 @@ def default_agent_config() -> AgentConfig:
 {% if ai_backend != "memory" %}
 
 _cache: dict[str, AgentConfig] = {}
-# The newest recorded prompt change when ``_cache`` was filled.
-_cache_version: int | None = None
+# The newest recorded prompt change and agent edit when ``_cache`` was filled.
+_cache_version: tuple[object, ...] | None = None
 
 
-def _expire_if_changed(version: int | None) -> None:
-    """Empty the cache when a prompt change was recorded since it filled."""
+def _expire_if_changed(version: tuple[object, ...]) -> None:
+    """Empty the cache when an agent changed since it filled."""
     global _cache_version
     if version != _cache_version:
         _cache.clear()
         _cache_version = version
 
 
-def invalidate_agent_cache(slug: str | None = None) -> None:
-    """Drop cached config for one slug and the agents that extend it, or
-    all when ``slug`` is None."""
-    if slug is None:
-        _cache.clear()
-        return
-    for cached in [s for s, c in _cache.items() if slug in (s, c.extends)]:
-        del _cache[cached]
+def invalidate_agent_cache() -> None:
+    """Drop every cached config: a test's reset. A write empties it in every
+    process by itself, through ``agents_version``."""
+    _cache.clear()
 
 
 def _tool_names(row: Agent) -> tuple[str, ...]:
@@ -222,7 +215,9 @@ def provider_of(row: Agent) -> AIProvider | None:
     return AIProvider.from_name(served.name) if served else None
 
 
-def _to_config(row: Agent, parent: Agent | None = None) -> AgentConfig:
+def _to_config(
+    row: Agent, parent: Agent | None, lengths: dict[str, str]
+) -> AgentConfig:
     """A row as a config; with ``parent`` (the row it ``extends``), the
     row's section goes FIRST - an instruction at the end of a long prompt
     is the one that gets ignored - and the grants the row leaves empty
@@ -246,8 +241,8 @@ def _to_config(row: Agent, parent: Agent | None = None) -> AgentConfig:
         context_modules=tuple(row.context_modules or base.context_modules),
         knowledge_base_ids=tuple(row.knowledge_base_ids or base.knowledge_base_ids),
         code_mode=row.code_mode,
-        answer_length=row.answer_length,
-        call_length=row.call_length,
+        answer_section=length_section(lengths, row.answer_length),
+        call_section=length_section(lengths, row.call_length),
         extends=row.extends,
     )
 
@@ -261,26 +256,27 @@ async def resolve_agent(
 
     Only DB-sourced configs are cached; a fallback for a missing row is
     returned uncached so a row seeded later wins the next resolve. Each
-    resolve reads the newest recorded prompt change, one cheap query, so
-    a change from another process reaches the next turn.
+    resolve reads the newest recorded change and edit, one cheap query,
+    so a change from another process reaches the next turn.
     """
     if session is None:
         async with get_async_session() as owned_session:
             return await resolve_agent(slug, session=owned_session)
 
-    _expire_if_changed(await queries.latest_prompt_change_id(session))
+    _expire_if_changed(await queries.agents_version(session))
     cached = _cache.get(slug)
     if cached is not None:
         return cached
 
     row, parent = await queries.agent_and_parent(session, slug)
+    lengths = await queries.answer_lengths(session)
 
     if row is None or not row.is_active:
         logger.warning(
             "Agent not found or inactive; using code default",
             agent_slug=slug,
         )
-        return default_agent_config()
+        return default_agent_config(lengths)
 
     if row.extends and (parent is None or not parent.is_active):
         logger.warning(
@@ -289,13 +285,13 @@ async def resolve_agent(
         parent = None
     elif parent is not None and parent.extends:
         logger.warning("Agent inheritance is one level; not following", agent_slug=slug)
-    config = _to_config(row, parent)
+    config = _to_config(row, parent, lengths)
     _cache[slug] = config
     return config
 {% else %}
 
 
-def invalidate_agent_cache(slug: str | None = None) -> None:
+def invalidate_agent_cache() -> None:
     """No-op on the memory backend: config always comes from code."""
 
 

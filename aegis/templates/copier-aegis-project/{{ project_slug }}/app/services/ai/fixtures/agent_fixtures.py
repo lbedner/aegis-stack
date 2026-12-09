@@ -23,7 +23,7 @@ from app.services.ai.domains.chat.agent_loader import (
     DEFAULT_AGENT_SLUG,
     default_agent_config,
 )
-from app.services.ai.domains.chat.agent_registry import seed_agent
+from app.services.ai.domains.chat.agent_registry import grant_new, seed_agent
 from app.services.ai.domains.chat.builtin_fetchers import APP_MAP
 from app.services.ai.domains.chat.sentiment import (
     SENTIMENT_AGENT_SLUG,
@@ -42,81 +42,28 @@ load_tools()
 
 __all__ = [
     "DEFAULT_AGENT_SLUG",
-    "attach_modules",
-    "attach_tools",
+    "NO_CHAT_GRANTS",
     "built_in_agents",
     "default_agent_definition",
-    "grant_knowledge",
     "load_agent_fixtures",
-    "seed_missing_agents",
 ]
 
 
-def attach_tools(session: Session, slug: str, names: Sequence[str]) -> int:
-    """Grant agent ``slug`` the tools ``names`` it lacks, by their rows,
-    and say how many: additive and by name, so a re-seed grants what a
-    newer seed added and never takes back what someone else attached. A
-    missing row (its tool not registered here) is skipped with a warning.
-    The caller commits."""
-    agent = session.exec(
-        select(Agent).where(Agent.slug == slug).options(selectinload(Agent.tools))
-    ).first()
-    if agent is None or agent.id is None:
-        return 0
-    have = {tool.name for tool in agent.tools}
-    missing = [name for name in names if name not in have]
-    if not missing:
-        return 0  # a re-seed: nothing to look up
-    rows = {
-        t.name: t for t in session.exec(select(Tool).where(col(Tool.name).in_(missing)))
-    }
-    attached = 0
-    for name in missing:
-        tool = rows.get(name)
-        if tool is None or tool.id is None:
-            logger.warning(f"Tool row missing, not granted to {slug}: {name}")
-            continue
-        agent.tools.append(tool)
-        attached += 1
-    return attached
-
-
-def _extend(session: Session, slug: str, field: str, names: Sequence[str]) -> int:
-    """Add to agent ``slug``'s list ``field`` the ``names`` it lacks, and say
-    how many: additive by name, as ``attach_tools``. The caller commits."""
-    agent = session.exec(select(Agent).where(Agent.slug == slug)).first()
-    if agent is None:
-        return 0
-    held: list[str] = getattr(agent, field)
-    missing = [name for name in names if name not in held]
-    if not missing:
-        return 0  # a re-seed: nothing to look up
-    setattr(agent, field, [*held, *missing])  # a new list: tracked
-    session.add(agent)
-    return len(missing)
-
-
-def attach_modules(session: Session, slug: str, names: Sequence[str]) -> int:
-    """Give agent ``slug`` the context modules ``names`` it lacks."""
-    return _extend(session, slug, "context_modules", names)
-
-
-def grant_knowledge(session: Session, slug: str, names: Sequence[str]) -> int:
-    """Grant agent ``slug`` the knowledge bases ``names`` it lacks."""
-    return _extend(session, slug, "knowledge_base_ids", names)
-
-
-def seed_missing_modules(session: Session, definitions: list[dict[str, Any]]) -> int:
-    """Seed each of ``definitions`` whose slug has no row yet, and say how
-    many: an existing (possibly edited) row is never touched. The caller
+def seed_missing_modules(
+    session: Session, definitions: list[dict[str, Any]]
+) -> list[str]:
+    """Seed each of ``definitions`` whose slug has no row yet, and say which
+    slugs: an existing (possibly edited) row is never touched. The caller
     commits."""
     slugs = [definition["slug"] for definition in definitions]
     present = set(
-        session.exec(select(ContextModule.slug).where(col(ContextModule.slug).in_(slugs)))
+        session.exec(
+            select(ContextModule.slug).where(col(ContextModule.slug).in_(slugs))
+        )
     )
     missing = [d for d in definitions if d["slug"] not in present]
     session.add_all(ContextModule(**definition) for definition in missing)
-    return len(missing)
+    return [definition["slug"] for definition in missing]
 
 
 def app_map_module_definition() -> dict[str, Any]:
@@ -133,7 +80,9 @@ def app_map_module_definition() -> dict[str, Any]:
     }
 
 
-def default_agent_definition() -> dict[str, Any]:
+def default_agent_definition(
+    tools: Sequence[str] = (), modules: Sequence[str] = ()
+) -> dict[str, Any]:
     """The seed row for the default agent.
 
     Built from the loader's in-code config so the DB source and the
@@ -149,11 +98,22 @@ def default_agent_definition() -> dict[str, Any]:
         "system_prompt": config.system_prompt,
         "temperature": config.temperature,
         "max_tokens": config.max_tokens,
-        "context_modules": list(config.context_modules),
+        "context_modules": [*config.context_modules, *modules],
         "knowledge_base_ids": list(config.knowledge_base_ids),
+        "tools": [*config.tool_names, *tools],
         "is_active": True,
         "code_mode": config.code_mode,
     }
+
+
+# What a batch agent (sentiment, summarizer, reviewer, the eval judge)
+# leaves off the chat's seed: no memory, knowledge, tools or code.
+NO_CHAT_GRANTS: dict[str, Any] = {
+    "context_modules": [],
+    "knowledge_base_ids": [],
+    "tools": [],
+    "code_mode": False,
+}
 
 
 def sentiment_agent_definition() -> dict[str, Any]:
@@ -168,9 +128,7 @@ def sentiment_agent_definition() -> dict[str, Any]:
         "system_prompt": SENTIMENT_SYSTEM_PROMPT,
         "temperature": SENTIMENT_TEMPERATURE,
         "max_tokens": SENTIMENT_MAX_TOKENS,
-        "context_modules": [],
-        "knowledge_base_ids": [],
-        "code_mode": False,
+        **NO_CHAT_GRANTS,
     }
 
 
@@ -187,9 +145,7 @@ def summarizer_agent_definition() -> dict[str, Any]:
         "description": "Folds a long conversation's older turns into its summary",
         "category": "analysis",
         "system_prompt": SUMMARY_PROMPT,
-        "context_modules": [],
-        "knowledge_base_ids": [],
-        "code_mode": False,
+        **NO_CHAT_GRANTS,
     }
 
 
@@ -204,89 +160,81 @@ def reviewer_agent_definition() -> dict[str, Any]:
         "category": "analysis",
         "system_prompt": reviewer_prompt(default_agent_config().system_prompt),
         "max_tokens": 8000,
-        "context_modules": [],
-        "knowledge_base_ids": [],
-        "code_mode": False,
+        **NO_CHAT_GRANTS,
     }
 
 
-def built_in_agents() -> list[dict[str, Any]]:
-    """Every agent the AI service seeds."""
+def built_in_agents(
+    tools: Sequence[str] = (), modules: Sequence[str] = ()
+) -> list[dict[str, Any]]:
+    """Every agent the AI service seeds, the default one granted another
+    service's ``tools`` and ``modules`` too."""
     folds = discovery.present("app.services.ai.domains.chat.summary")
     return [
-        default_agent_definition(),
+        default_agent_definition(tools, modules),
         sentiment_agent_definition(),
         *([summarizer_agent_definition()] if folds else []),
         reviewer_agent_definition(),
     ]
 
 
-def seed_missing_agents(session: Session, definitions: list[dict[str, Any]]) -> int:
-    """Seed each of ``definitions`` whose slug has no row yet, and say how
-    many: an existing (possibly user-edited) row is never touched."""
+def seed_missing_agents(
+    session: Session, definitions: list[dict[str, Any]], tool_rows: dict[str, Tool]
+) -> int:
+    """Seed each of ``definitions`` whose slug has no row yet, its tools
+    granted from ``tool_rows`` (``seed_agent``), and say how many: an
+    existing (possibly user-edited) row is never touched. The caller
+    commits."""
     slugs = [definition["slug"] for definition in definitions]
     present = set(session.exec(select(Agent.slug).where(col(Agent.slug).in_(slugs))))
     missing = [d for d in definitions if d["slug"] not in present]
     for definition in missing:
-        seed_agent(session, definition)
-        session.commit()
+        seed_agent(session, definition, tool_rows)
         logger.info(f"Seeded agent '{definition['slug']}'")
     return len(missing)
 
 
-def load_agent_fixtures(session: Session) -> dict[str, int]:
-    """Seed the built-in agents, skipping rows that already exist.
+def load_agent_fixtures(
+    session: Session,
+    agents: Sequence[dict[str, Any]] = (),
+    modules: Sequence[dict[str, Any]] = (),
+    *,
+    assistant_tools: Sequence[str] = (),
+    assistant_modules: Sequence[str] = (),
+) -> dict[str, int]:
+    """Seed the tool rows, the built-in agents with ``agents`` (another
+    service's) and ``modules``, the default agent granted
+    ``assistant_tools`` and ``assistant_modules`` (another service's),
+    skipping rows that already exist: one
+    lookup each, and re-running against a seeded database adds nothing and
+    never mutates an existing (possibly user-edited) row.
 
-    Idempotent: re-running against a seeded database adds nothing and
-    never mutates an existing (possibly user-edited) agent row.
-
-    Args:
-        session: Database session
-
-    Returns:
-        dict with counts: agents, tools and the tools, knowledge bases and
-        context modules granted the default agent (``tool_links``,
-        ``knowledge_links``, ``module_links``)
+    Returns the counts of agents, tool rows and modules added.
     """
-    added = seed_missing_agents(session, built_in_agents())
-
-    # Sync registered tools into grantable rows: every callable in the
-    # Python registry gets a matching ``tool`` row (by name) so the agent
-    # CRUD can attach it. Rows are never mutated or deleted here - a
-    # stale row degrades to a skipped-name warning at resolve time.
-    tools_added = 0
-    present = set(session.exec(select(Tool.name)).all())
-    for name in registered_tool_names():
-        if name in present:
-            continue
-        entry = get_tool(name)
-        session.add(Tool(name=name, description=entry.description if entry else None))
-        tools_added += 1
-    if tools_added:
+    # Every callable in the Python registry gets a ``tool`` row (by name),
+    # before the agents: a new agent's seed grants its tools by these rows,
+    # read once. Rows are never mutated or deleted here - a stale row
+    # degrades to a skipped-name warning at resolve time.
+    tool_rows = {tool.name: tool for tool in session.exec(select(Tool)).all()}
+    new_tools = [
+        Tool(name=name, description=entry.description if entry else None)
+        for name in registered_tool_names()
+        if name not in tool_rows
+        for entry in [get_tool(name)]
+    ]
+    session.add_all(new_tools)
+    tool_rows |= {tool.name: tool for tool in new_tools}
+    if new_tools:
+        logger.info(f"Seeded {len(new_tools)} tool row(s) from the registry")
+    definitions = [*built_in_agents(assistant_tools, assistant_modules), *agents]
+    added = seed_missing_agents(session, definitions, tool_rows)
+    # The app map's row only when an agent is new: a re-seed with no other
+    # modules looks nothing up.
+    wanted = [*modules, *([app_map_module_definition()] if added else [])]
+    new_modules = seed_missing_modules(session, wanted) if wanted else []
+    if new_tools or new_modules:
+        agents_now = session.exec(select(Agent).options(selectinload(Agent.tools)))  # type: ignore[arg-type]
+        grant_new(agents_now.all(), definitions, new_tools, new_modules)
+    if new_tools or added or new_modules:
         session.commit()
-        logger.info(f"Seeded {tools_added} tool row(s) from the registry")
-
-    tool_links = attach_tools(
-        session, DEFAULT_AGENT_SLUG, default_agent_config().tool_names
-    )
-    knowledge_links = grant_knowledge(
-        session, DEFAULT_AGENT_SLUG, default_agent_config().knowledge_base_ids
-    )
-    if tool_links or knowledge_links:
-        session.commit()
-
-    module_links = attach_modules(
-        session, DEFAULT_AGENT_SLUG, default_agent_config().context_modules
-    )
-    # Its row, looked up only when this seed added an agent or a grant, so
-    # a re-seed looks nothing up.
-    if added or module_links:
-        seed_missing_modules(session, [app_map_module_definition()])
-        session.commit()
-    return {
-        "agents": added,
-        "tools": tools_added,
-        "tool_links": tool_links,
-        "knowledge_links": knowledge_links,
-        "module_links": module_links,
-    }
+    return {"agents": added, "tools": len(new_tools), "modules": len(new_modules)}

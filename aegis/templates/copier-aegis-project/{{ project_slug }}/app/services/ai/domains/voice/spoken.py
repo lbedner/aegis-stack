@@ -7,12 +7,12 @@ nobody asked for, and could say something the agent had not. Markdown is
 layout, not content, so it is stripped here instead.
 
 How a term is said is one list for every voice, each term once whatever
-its case (``term_key``): the stack's own names (``DEFAULTS``), an app's own
-over them (``register_pronunciation``), and the rows saved in the Voices
-dialog over both (``use_saved``, loaded from the database where there is
-one). Read aloud, the speech service says each term the list's way
-(``pronounced``); a live call's model speaks for itself, so it is told the
-list instead (``pronunciation_instructions``).
+its case (``term_key``): the ``voice_pronunciation`` rows, edited in the
+Voices dialog (``use``, loaded from the database), or with no table to
+read, the seeds a new one starts with (``SEEDED``). Read aloud, the speech
+service says each term the list's way (``pronounced``); a live call's
+model speaks for itself, so it is told the list instead
+(``pronunciation_instructions``).
 """
 
 from collections.abc import Iterable
@@ -22,6 +22,8 @@ from pydantic import BaseModel
 
 from app.core.figures import FIGURES
 from app.core.terms import term_key, terms_pattern
+from app.services.ai.domains.voice.held import Held
+from app.services.ai.domains.voice.lines import line
 
 _FENCED = re.compile(r"```.*?```", re.DOTALL)
 # Link text holds no "[" and a target no "(": each attempt then stops at the
@@ -74,7 +76,9 @@ class Pronunciation(BaseModel):
         return term_key(self.term)
 
 
-DEFAULTS = tuple(
+# What a new ``voice_pronunciation`` table starts with (its model seeds
+# it), and what is said before, or without, any table to read.
+SEEDED = tuple(
     Pronunciation(term=term, say=say)
     for term, say in (
         ("Traefik", "traffic"),
@@ -90,56 +94,34 @@ DEFAULTS = tuple(
         ("OTel", "oh-tel"),
     )
 )
-_registered: dict[str, Pronunciation] = {}
-_saved: dict[str, Pronunciation] = {}
+_said: Held[Pronunciation] = Held({said.key: said for said in SEEDED})
 
 
-def register_pronunciation(term: str, say: str, *, replace: bool = False) -> None:
-    """Add an app's own term to the list. Raises ValueError on a term
-    already registered unless ``replace=True``, so two modules can't
-    silently fight over one."""
-    said = Pronunciation(term=term, say=say)
-    if not replace and said.key in _registered:
-        claimed = _registered[said.key].term
-        raise ValueError(f"Pronunciation of {claimed!r} is already registered")
-    _registered[said.key] = said
-
-
-def use_saved(rows: Iterable[Pronunciation]) -> None:
-    """The Voices dialog's rows, from the next thing said."""
-    _saved.clear()
-    _saved.update((row.key, row) for row in rows)
-
-
-def saved_keys() -> frozenset[str]:
-    """The terms a saved row says, which removing it gives back."""
-    return frozenset(_saved)
-
-
-def _by_key() -> dict[str, Pronunciation]:
-    return {p.key: p for p in DEFAULTS} | _registered | _saved
+def use(rows: Iterable[Pronunciation]) -> None:
+    """The rows as the whole list, from the next thing said."""
+    _said.use({row.key: row for row in rows})
 
 
 def pronunciation_list() -> list[Pronunciation]:
     """The whole list, by term."""
-    found = _by_key()
-    return [found[key] for key in sorted(found)]
+    return [_said[key] for key in sorted(_said)]
 
 
 def pronounced(text: str) -> str:
     """``text`` with each listed term, as a whole word in any case, said
     the list's way. A match whose case does not fold back to its term (a
     dotted capital I) is left as written."""
-    found = _by_key()
 
     def said(match: re.Match[str]) -> str:
-        known = found.get(term_key(match.group()))
+        known = _said.get(term_key(match.group()))
         return known.say if known else match.group()
 
-    return terms_pattern(found).sub(said, text)
+    return terms_pattern(_said).sub(said, text)
 
 
 def pronunciation_instructions() -> str:
     """The list as a live call's model is told it."""
-    lines = [f'- Say "{p.term}" as "{p.say}".' for p in pronunciation_list()]
-    return "Pronunciation (say these terms this way):\n" + "\n".join(lines)
+    terms = [
+        line("pronunciation_term", term=p.term, say=p.say) for p in pronunciation_list()
+    ]
+    return "\n".join([line("pronunciation_header"), *terms])

@@ -484,34 +484,25 @@ call and a tool to end it.
 ## Pronunciation
 
 One list says how every voice says a term: answers read aloud, the meeting
-bot, previews, and live calls. It starts with the stack's own names
-(Traefik as "traffic", Redis as "red-iss", PostgreSQL, SQLite, htmx,
-Pydantic, Ollama, uvicorn, Aegis, MCP, OTel), kept in code in
-`app/services/ai/domains/voice/spoken.py`, so a stack without a database
-still has it.
+bot, previews, and live calls. The list is its rows (`voice_pronunciation`):
+a new table starts with the stack's own names (Traefik as "traffic", Redis
+as "red-iss", PostgreSQL, SQLite, htmx, Pydantic, Ollama, uvicorn, Aegis,
+MCP, OTel; `SEEDED` in `app/services/ai/domains/voice/spoken.py`, which is
+also what a stack without a database says), and from then on the rows are
+the only home of it.
 
 - **Read aloud**, the speech service swaps each term as a whole word, in
   any case, before the text is sent (`Traefiker` is left alone).
 - **On a live call** the model speaks for itself, so it is told the list
   as a "Say X as Y" section with the engine's call manners, which reach
   whichever model speaks (GPT-Live's voice model takes them as its own).
-- **An app's own terms** join it with one call, at import:
-
-  ```python
-  from app.services.ai.service import register_pronunciation
-
-  register_pronunciation("Steward", "stew-ard")
-  ```
-
-- **Edits** are rows (`voice_pronunciation`), made in the chat's voice
-  dialog (Pronunciation) or over the API. A row wins over a default or an
-  app's own term and takes effect on the next thing said, with no restart;
-  removing it brings the default back. An entry may also keep an IPA
-  spelling, for a provider's own dictionary; none reads it yet.
+- **Edits** are made in the chat's voice dialog (Pronunciation) or over the
+  API, and take effect on the next thing said, with no restart. Any row can
+  go, a seeded one too: its term is then said as written.
 
 ```bash
 curl http://localhost:8000/api/v1/voice/pronunciation | jq
-# An admin's: save one, or drop the saved row for a term
+# An admin's: save one, or drop a term's row
 curl -X POST http://localhost:8000/api/v1/voice/pronunciation \
   -H "Content-Type: application/json" -d '{"term": "Illiana", "say": "ill-ee-ah-na"}'
 curl -X DELETE http://localhost:8000/api/v1/voice/pronunciation/Illiana
@@ -550,8 +541,18 @@ from the one in use. Edit opens the profile in three steps:
    Gemini takes the same words as the line's style), Listen to hear them
    unsaved, and Save.
 
-The profile keeps the choices, so the editor opens on them again. The
-chat's voice dialog keeps a profile's name, hearing model, reply and
+The profile keeps the choices, so the editor opens on them again. What
+each choice says is a row: a table per dial (`voice_pace`, `voice_energy`,
+`voice_emotion`, `voice_accent`, `voice_writes`) and `voice_style`, seeded
+once from `delivery.py` and edited after; the profile holds keys into them
+(a profile with no dial picked speaks its text written by hand, `extra`).
+The instructions are put together for the model that says them: the
+accent line only where that model steers one, and a live engine's row says
+what its voice steers (`live_engine.steers`; Gemini Live also takes the
+accent's locale, `voice_accent.locale`). What the app tells a voice model
+in so many words (a call's greeting, check-in, goodbye and wrap-up, how a
+speech model reads a line, the pronunciation list's wording) is
+`voice_line` rows the same way. The chat's voice dialog keeps a profile's name, hearing model, reply and
 check-in, and opens the editor for the voice itself.
 
 **Models** is one tight table: what the active profile uses, every speech,

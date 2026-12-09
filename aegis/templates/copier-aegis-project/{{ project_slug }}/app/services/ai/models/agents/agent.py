@@ -2,13 +2,14 @@
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Column
+from sqlalchemy import JSON, Column, ForeignKey
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.core.time import utcnow
 from app.services.ai.models.answer_length import (
     DEFAULT_ANSWER_LENGTH,
     DEFAULT_CALL_LENGTH,
+    LENGTH_KEY,
 )
 from app.services.ai.models.llm import LargeLanguageModel
 
@@ -52,9 +53,18 @@ class Agent(SQLModel, table=True):
     # runs it in the Monty interpreter. Off by default; flipping it is a
     # capability grant, deliberately DB-driven like tool attachments.
     code_mode: bool = Field(default=False)
-    # How long she answers, typed and on a call.
-    answer_length: str = Field(default=DEFAULT_ANSWER_LENGTH, max_length=16)
-    call_length: str = Field(default=DEFAULT_CALL_LENGTH, max_length=16)
+    # How long she answers, typed and on a call: each a key of
+    # ``answer_length``. The keys are named: SQLite adds one in a batch.
+    answer_length: str = Field(
+        default=DEFAULT_ANSWER_LENGTH,
+        max_length=LENGTH_KEY,
+        sa_column_args=[ForeignKey("answer_length.key", name="fk_agent_answer_length")],
+    )
+    call_length: str = Field(
+        default=DEFAULT_CALL_LENGTH,
+        max_length=LENGTH_KEY,
+        sa_column_args=[ForeignKey("answer_length.key", name="fk_agent_call_length")],
+    )
     # The agent this one extends, one level deep: its section goes in front
     # of the parent's prompt, and tools, context modules and knowledge
     # bases come from the parent unless this row names its own. Model,

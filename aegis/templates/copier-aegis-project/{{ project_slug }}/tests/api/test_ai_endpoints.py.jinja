@@ -569,6 +569,30 @@ def test_an_agent_update_sets_its_answer_lengths(operator: TestClient) -> None:
 
     assert response.status_code == 200, response.text
     update.assert_awaited_once_with("assistant", lengths)
+
+
+def test_the_api_takes_every_field_the_registry_edits() -> None:
+    """One list of what is editable (``EDITABLE_FIELDS``): a field the
+    request model lacks could never be set over PATCH."""
+    from app.components.backend.api.ai.analytics import AgentUpdateRequest
+    from app.services.ai.domains.chat.agent_registry import EDITABLE_FIELDS
+
+    assert set(AgentUpdateRequest.model_fields) == EDITABLE_FIELDS
+
+
+def test_an_agent_update_sets_its_grants(operator: TestClient) -> None:
+    """Its tools and context modules, by name, as the registry takes them."""
+    grants = {"tools": ["ledger"], "context_modules": []}
+    with (
+        patch(
+            "app.services.ai.service.update_agent", AsyncMock(return_value=object())
+        ) as update,
+        patch("app.services.ai.service.serialize_agent", return_value={}),
+    ):
+        response = operator.patch("/api/v1/ai/agents/assistant", json=grants)
+
+    assert response.status_code == 200, response.text
+    update.assert_awaited_once_with("assistant", grants)
 {% endif %}
 
 

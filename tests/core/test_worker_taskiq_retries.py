@@ -8,12 +8,13 @@ TaskIQ dependencies available; the CLI environment alone skips those cases.
 from __future__ import annotations
 
 import ast
-import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
+from tests.core._data_after import stub_module
 
 WORKER_DIR = (
     Path(__file__).parent.parent.parent
@@ -150,10 +151,12 @@ def _load_post_execute(
     async def no_io(*args: Any, **kwargs: Any) -> None:
         pass
 
-    history = ModuleType("app.components.worker.task_history")
-    history.record_task_started = no_io  # type: ignore[attr-defined]
-    history.record_task_finished = record_task_finished  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "app.components.worker.task_history", history)
+    stub_module(
+        "app.components.worker.task_history",
+        monkeypatch,
+        record_task_started=no_io,
+        record_task_finished=record_task_finished,
+    )
 
     ns: dict[str, Any] = {
         "Any": Any,

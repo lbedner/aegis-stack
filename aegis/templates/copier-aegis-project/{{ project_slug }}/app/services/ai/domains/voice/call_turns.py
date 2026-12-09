@@ -22,6 +22,7 @@ from pydantic_ai.messages import (
 )
 
 from app.services.ai.domains.chat.cards import attach_cards
+from app.services.ai.domains.voice.lines import line
 from app.services.ai.models import MessageRole
 from app.services.ai.service.trace import record_tool_call, record_tool_result
 
@@ -32,7 +33,7 @@ def end_call() -> str:
     goodbye, and say nothing after it. Never on a turn with no words of
     theirs in it (a noise, a breath, your own voice heard back): that is
     not a goodbye, so carry on or ask what they meant."""
-    return "The call ends when your goodbye has played. Say nothing more."
+    return line("end_call")
 
 
 # The tool a call ends on (``realtime_calls.CALL_TOOLS``).

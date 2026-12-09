@@ -24,7 +24,9 @@ from app.services.ai.models.agents import (
     AgentUserMemory,
     ContextModule,
     ContextModuleEntry,
+    Tool,
 )
+from app.services.ai.models.answer_length import RULE, AnswerLength
 from app.services.ai.models.conversation import ConversationStats
 from app.services.ai.models.llm import LargeLanguageModel
 from app.services.ai.models.sentiment import SentimentAnalysis
@@ -289,6 +291,23 @@ async def agent_by_slug(session: AsyncSession, slug: str) -> Agent | None:
     ).first()
 
 
+async def answer_lengths(session: AsyncSession) -> dict[str, str]:
+    """Every length's text by key, in order, the closing rule (``RULE``)
+    among them."""
+    # ponytail: resolved configs cache this text until an agent's prompt or
+    # row changes (``agents_version``); an editor for these rows must move
+    # that version too (stamp the agents' ``updated_at``).
+    rows = await session.exec(
+        select(AnswerLength).order_by(col(AnswerLength.sort_order))
+    )
+    return {row.key: row.text for row in rows.all()}
+
+
+async def answer_levels(session: AsyncSession) -> list[str]:
+    """The lengths an agent can take, in order: every one but the rule."""
+    return [key for key in await answer_lengths(session) if key != RULE]
+
+
 # Who serves an agent's model: the provider it runs on.
 _SERVED = selectinload(Agent.llm).selectinload(LargeLanguageModel.served_by)  # type: ignore[arg-type]
 
@@ -327,9 +346,14 @@ async def prompt_changes(
     ).all()
 
 
-async def latest_prompt_change_id(session: AsyncSession) -> int | None:
-    """The newest recorded prompt change: the loader cache's version."""
-    return (await session.exec(select(func.max(AgentPromptChange.id)))).one()
+async def agents_version(
+    session: AsyncSession,
+) -> tuple[int | None, datetime | None]:
+    """The loader cache's version: the newest recorded prompt change and
+    the newest agent edit (``updated_at``), in one read."""
+    edited = select(func.max(Agent.updated_at)).scalar_subquery()
+    newest = await session.exec(select(func.max(AgentPromptChange.id), edited))
+    return tuple(newest.one())  # type: ignore[return-value]
 
 
 async def active_agents(session: AsyncSession) -> Sequence[Agent]:
@@ -354,6 +378,27 @@ async def all_agents(session: AsyncSession) -> Sequence[Agent]:
             .order_by(Agent.slug)  # type: ignore[arg-type]
         )
     ).all()
+
+
+async def agent_rows(session: AsyncSession) -> Sequence[Agent]:
+    """Every agent row, nothing related loaded."""
+    return (await session.exec(select(Agent))).all()
+
+
+async def tools_by_name(session: AsyncSession) -> dict[str, Tool]:
+    """Every tool row, by name: what an agent can be granted."""
+    return {tool.name: tool for tool in (await session.exec(select(Tool))).all()}
+
+
+async def module_choices(session: AsyncSession) -> list[tuple[str, str]]:
+    """Every context module as (slug, name), lowest priority number first:
+    the modules an agent can be granted."""
+    rows = await session.exec(
+        select(ContextModule.slug, ContextModule.name).order_by(
+            col(ContextModule.priority)
+        )
+    )
+    return [(slug, name) for slug, name in rows.all()]
 
 
 async def context_module_by_slug(

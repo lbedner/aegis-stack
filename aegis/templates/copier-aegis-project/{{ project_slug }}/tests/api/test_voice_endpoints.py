@@ -779,7 +779,9 @@ class TestDesign:
             and response.headers["content-type"] == "audio/wav"
         )
         assert heard[0].TTS_VOICE == "Kore"
-        assert heard[0].TTS_INSTRUCTIONS.startswith("Voice Affect: Authoritative")
+        from tests._voice_catalog import told
+
+        assert told(heard[0]).startswith("Voice Affect: Authoritative")
 
     def test_a_design_that_is_not_one_is_refused(self, client: TestClient) -> None:
         pytest.importorskip("app.services.ai.domains.voice.design")

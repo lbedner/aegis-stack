@@ -196,6 +196,7 @@ class AgentRoundTripMixin(RecorderState):
                 json={
                     "message": self._transcribed_text,
                     "conversation_id": self._conversation_id,
+                    "heard": self._tts_enabled,
                 },
             )
             if not isinstance(result, dict):

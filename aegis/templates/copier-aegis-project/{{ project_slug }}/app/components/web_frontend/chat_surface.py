@@ -253,13 +253,16 @@ async def synthesize(text: str, tts: Any = None) -> Any:
 
 
 def _voice(chat: ChatSurface) -> dict[str, Any]:
-    """How a spoken turn is heard (static/js/voice.js): each sentence as it
-    streams or the settled answer, and what plays while the assistant works
-    in silence - the active voice profile's, applied onto the settings."""
+    """How a mic turn's answer comes back (static/js/voice.js), the reply
+    (``voice_settings.Reply``) and whether it is ``heard``, and what plays
+    while the assistant works in silence - the active voice profile's,
+    applied onto the settings."""
     from app.core.config import settings
+    from app.core.voice_settings import HEARD
 
     return {
         "reply": settings.VOICE_REPLY,
+        "heard": settings.VOICE_REPLY in HEARD,
         "sound": settings.VOICE_WORKING_SOUND,
         # Seconds of quiet on a live call before the assistant checks in
         # (0: never); call-state.js counts it. The mount's, else the profile's.

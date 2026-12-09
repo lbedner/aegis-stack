@@ -177,6 +177,7 @@ def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:
                 surface=bound.surface,
                 attachments=turn.attachments,
                 subject=bound.subject,
+                heard=turn.heard,
                 lifted=lifted,
             ),
             page=bound.page_at(turn.page),

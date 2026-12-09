@@ -1,24 +1,12 @@
-"""One pronunciation list for every voice (``spoken``): the stack's own
-names by default, an app's own registered beside them, and the rows saved
-in the Voices dialog over both. Read aloud, a term is swapped as a whole
-word; on a live call, the list goes into the model's instructions."""
-
-from collections.abc import Iterator
-
-import pytest
+"""One pronunciation list for every voice (``spoken``): the
+``voice_pronunciation`` rows, which start as the model's seeds and are
+edited in the Voices dialog. Read aloud, a term is swapped as a whole word;
+on a live call, the list goes into the model's instructions."""
 
 from app.services.ai.domains.voice import spoken
 from app.services.ai.domains.voice.models import SpeechRequest
 from app.services.ai.domains.voice.spoken import Pronunciation
 from app.services.ai.domains.voice.tts import TTSService
-
-
-@pytest.fixture(autouse=True)
-def _fresh_list(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Each test starts from the defaults alone."""
-    monkeypatch.setattr(spoken, "_registered", {})
-    monkeypatch.setattr(spoken, "_saved", {})
-    yield
 
 
 def test_a_term_is_said_as_written_whole_word_any_case() -> None:
@@ -34,35 +22,27 @@ def test_a_spelling_the_case_rule_cannot_fold_is_left_as_written() -> None:
 
 
 def test_a_term_with_marks_in_it_is_still_a_whole_word() -> None:
-    spoken.register_pronunciation("C++", "see plus plus")
+    spoken.use([Pronunciation(term="C++", say="see plus plus")])
 
     assert spoken.pronounced("Written in C++, not C++x.") == (
         "Written in see plus plus, not C++x."
     )
 
 
-def test_an_apps_own_term_joins_the_list_and_may_not_claim_one_twice() -> None:
-    spoken.register_pronunciation("Steward", "stew-ward")
-
-    with pytest.raises(ValueError, match="Steward"):
-        spoken.register_pronunciation("steward", "stoo-erd")
-    assert spoken.pronounced("Steward") == "stew-ward"
-
-
-def test_a_saved_row_wins_over_the_default_and_adds_its_own() -> None:
-    spoken.use_saved(
+def test_the_list_is_the_rows_alone() -> None:
+    """Loaded, the rows are the whole list: a seed a row no longer holds
+    is said as written, not put back from code."""
+    spoken.use(
         [
             Pronunciation(term="redis", say="ree-dis"),
             Pronunciation(term="Illiana", say="ill-ee-ah-na"),
         ]
     )
 
-    found = {p.term.lower(): p for p in spoken.pronunciation_list()}
-
-    assert found["redis"].say == "ree-dis"
-    assert found["illiana"].say == "ill-ee-ah-na"
-    assert found["traefik"].say == "traffic"
-    assert spoken.pronounced("Redis and Illiana") == "ree-dis and ill-ee-ah-na"
+    assert [p.term for p in spoken.pronunciation_list()] == ["Illiana", "redis"]
+    assert spoken.pronounced("Redis, Illiana, Traefik") == (
+        "ree-dis, ill-ee-ah-na, Traefik"
+    )
 
 
 def test_a_call_is_told_the_list() -> None:

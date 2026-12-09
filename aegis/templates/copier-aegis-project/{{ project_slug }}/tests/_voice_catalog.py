@@ -9,7 +9,13 @@ from typing import Any
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.ai.domains.voice.tts import get_tts_config
 from app.services.ai.fixtures.llm_fixtures import load_all_llm_fixtures
+
+
+def told(settings: Any) -> str:
+    """The delivery instructions settings send the model that speaks them."""
+    return get_tts_config(settings).instructions or ""
 
 
 async def seed_voice_catalog(session: AsyncSession) -> None:

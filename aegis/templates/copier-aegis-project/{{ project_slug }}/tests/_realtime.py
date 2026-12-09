@@ -19,11 +19,15 @@ from typing import Any
 
 from pydantic_ai.messages import SystemPromptPart
 
+from app.services.ai.domains.voice.live_engines import GEMINI_LIVE
+
 VOICE = b"\x00\x01\x02\x03"
 # A live engine as ``live_engines.resolve`` gives it.
 ENGINE = SimpleNamespace(
     key="gemini-live",
     instructions="## THIS IS A LIVE VOICE CALL",
+    voice_instructions=None,
+    steers=GEMINI_LIVE,
     max_output_tokens=1_200,
     llm=SimpleNamespace(
         model_id="gemini-3.8-live",

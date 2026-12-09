@@ -23,6 +23,8 @@ my-app agents list             # All agents with their grants
 my-app agents show <slug>      # One agent's full definition
 my-app agents test <slug>      # One chat turn as the agent
 my-app agents code-mode <slug> --on   # Its reads run in one script (--off: plain tools)
+my-app agents grant <slug> --tool <name> --module <slug>   # Add grants
+my-app agents revoke <slug> --tool <name> --module <slug>  # Take them off
 my-app context-modules list     # Context module catalog
 my-app context-modules show <slug>  # One module's definition
 
@@ -269,6 +271,15 @@ my-app agents code-mode assistant --off
 ```
 
 Turns an agent's code mode on or off: on, its reads run inside one `run_code` script per answer; off, it calls each tool directly. The next turn uses it. The same switch is the agent drawer's "Code mode" checkbox in Overseer and `code_mode` on `PATCH /api/v1/ai/agents/{slug}`.
+
+### agents grant / revoke
+
+```bash
+my-app agents grant assistant --tool lookup_order --module notes
+my-app agents revoke assistant --tool lookup_order
+```
+
+Adds tools (`--tool`) and context modules (`--module`) to an agent, or takes them off; each option repeats. A name with no tool row or module is refused. The grants are the agent's rows: a boot never puts back one taken off, and the next turn uses them. The same lists are the agent drawer's Tools and Context modules checklists in Overseer and `tools` / `context_modules` on `PATCH /api/v1/ai/agents/{slug}`.
 
 ### context-modules list / show
 

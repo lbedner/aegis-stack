@@ -93,13 +93,13 @@ def test_overseers_chat_is_granted_the_arrivals(db_session: Session) -> None:
     """Registering a tool grants it to nobody: the default agent, whose
     answers Overseer's chat gives, is handed it when the agents are seeded
     (asked "what came in by mail?", it had no such tool, 2026-11-20)."""
-    fixtures = pytest.importorskip("app.services.ai.fixtures.agent_fixtures")
+    fixtures = pytest.importorskip("app.services.ai.fixtures")
+    from app.services.ai.fixtures.agent_fixtures import DEFAULT_AGENT_SLUG
     from app.services.ai.models.agents import Agent
 
-    fixtures.load_agent_fixtures(db_session)  # the tool rows, from the registry
-    mail_tools.load_mail_agent_fixtures(db_session)
+    fixtures.load_agent_registry_fixtures(db_session)
 
     assistant = db_session.exec(
-        select(Agent).where(Agent.slug == fixtures.DEFAULT_AGENT_SLUG)
+        select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
     ).one()
     assert "arrivals" in {t.name for t in assistant.tools}

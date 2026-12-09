@@ -33,10 +33,7 @@ from app.services.ai.domains.chat.attachments import (
     LiftedTurn,
     build_user_content,
 )
-from app.services.ai.domains.chat.readings import (
-    merge_staged_readings,
-    reading_stage,
-)
+from app.services.ai.domains.chat.readings import merge_staged_readings, reading_stage
 {%- else %}
 from app.services.ai.domains.chat.attachments import ChatAttachment, LiftedTurn
 from app.services.ai.domains.chat.readings import Reading, merge_staged_readings
@@ -94,6 +91,7 @@ class StreamingMixin(ChatMixin):
         subject: str | None = None,
         instructions: str | None = None,
         hand_over: bool = True,
+        heard: bool = False,
         lifted: LiftedTurn | None = None,
 {% if ai_rag %}
         use_rag: bool = False,
@@ -116,6 +114,7 @@ class StreamingMixin(ChatMixin):
             subject=subject,
             instructions=instructions,
             hand_over=hand_over,
+            heard=heard,
             lifted=lifted,
 {% if ai_rag %}
             use_rag=use_rag,
@@ -148,6 +147,7 @@ class StreamingMixin(ChatMixin):
         subject: str | None = None,
         instructions: str | None = None,
         hand_over: bool = True,
+        heard: bool = False,
         lifted: LiftedTurn | None = None,
 {% if ai_rag %}
         use_rag: bool = False,
@@ -169,6 +169,7 @@ class StreamingMixin(ChatMixin):
             instructions: This turn's manners (a meeting's), over its prompt
             hand_over: Whether naming ``agent_slug`` hands the conversation
                 to it (``held_agent``); a live call's look does not
+            heard: Said aloud (``AgentConfig.heard``)
             lifted: The turn its way in lifted before it (``lift_turn``),
                 in a session of its own: none is held across the answer
 {% if ai_rag %}
@@ -200,6 +201,7 @@ class StreamingMixin(ChatMixin):
                 admin=admin,
                 instructions=instructions,
                 hand_over=hand_over,
+                heard=heard,
                 lifted=lifted,
 {% if ai_rag %}
                 use_rag=use_rag,
@@ -266,10 +268,7 @@ class StreamingMixin(ChatMixin):
                 script_reads(sandboxed_tools(agent_config)) as reads,
             ):
 {% else %}
-            with (
-                reading_stage() as staged_readings,
-                script_reads(frozenset()) as reads,
-            ):
+            with reading_stage() as staged_readings, script_reads(frozenset()) as reads:
 {% endif %}
                 async with agent.run_stream_events(
                     build_user_content(conversation_context, attachments)

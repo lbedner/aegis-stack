@@ -117,7 +117,7 @@ Everything about the agent lives in its database row and is editable from the AI
 | `code_mode` | on | arithmetic is computed, not estimated |
 | `context_modules` | `finance_snapshot` | the briefing above |
 
-Seeding is idempotent and never overwrites a row that already exists, so an edited prompt survives a re-seed. Tool attachment is additive by name; a tool row that is missing is skipped with a warning rather than breaking the tab.
+Seeding is idempotent and never overwrites a row that already exists, so an edited prompt survives a re-seed. Its tools are granted once, when it is first seeded or when a tool first appears in the install; one taken off stays off. A tool row that is missing is skipped with a warning rather than breaking the tab.
 
 ## The Panel Itself
 

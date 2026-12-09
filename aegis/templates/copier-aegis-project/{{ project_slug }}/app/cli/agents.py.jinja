@@ -2,12 +2,17 @@
 
 Inspect and smoke-test the database-driven agent registry: list agents,
 show one agent's full definition, run a single test turn through the
-agent loader against the configured model, and change an agent's system
-prompt (``agents prompt``), which records why. The context-modules commands
-inspect the reusable context blocks agents opt into.
+agent loader against the configured model, change an agent's system
+prompt (``agents prompt``), which records why, and grant or revoke its
+tools and context modules (``agents grant``, ``agents revoke``). The
+context-modules commands inspect the reusable context blocks agents opt
+into.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import typer
 from rich.panel import Panel
@@ -31,18 +36,10 @@ console = theme.console()
 
 
 async def _load_agents() -> list[Agent]:
-    from sqlalchemy.orm import selectinload
-    from sqlmodel import select
+    """Every agent, its tools loaded (``list_agents``)."""
+    from app.services.ai.service import list_agents
 
-    from app.core.db import get_async_session
-
-    async with get_async_session() as session:
-        result = await session.exec(
-            select(Agent)
-            .options(selectinload(Agent.tools))  # type: ignore[arg-type]
-            .order_by(Agent.slug)  # type: ignore[arg-type]
-        )
-        return list(result.all())
+    return await list_agents()
 
 
 async def _load_agent(slug: str) -> Agent | None:
@@ -56,16 +53,27 @@ async def _load_history(slug: str) -> list[AgentPromptChange]:
     return await prompt_history(slug)
 
 
-async def _set_prompt(slug: str, prompt: str, note: str) -> None:
+async def _update(slug: str, changes: dict[str, Any], note: str | None = None) -> None:
     from app.services.ai.service import update_agent
 
-    await update_agent(slug, {"system_prompt": prompt}, source="cli", note=note)
+    await update_agent(slug, changes, source="cli", note=note)
 
 
-async def _set_code_mode(slug: str, on: bool) -> None:
-    from app.services.ai.service import update_agent
+async def _regrant(
+    slug: str, tools: list[str], modules: list[str], revoke: bool
+) -> None:
+    from app.core.db import get_async_session
+    from app.services.ai.service import grant_agent
 
-    await update_agent(slug, {"code_mode": on}, source="cli")
+    async with get_async_session() as session:
+        await grant_agent(
+            slug,
+            tools=tools,
+            context_modules=modules,
+            revoke=revoke,
+            session=session,
+            source="cli",
+        )
 
 
 async def _load_modules() -> list[ContextModule]:
@@ -207,25 +215,54 @@ def _error(message: str) -> None:
     console.print(f"[{theme.ERROR}]{message}[/{theme.ERROR}]")
 
 
+@contextmanager
+def _refused() -> Iterator[None]:
+    """An edit the registry refuses (no such agent, a bad value) is the
+    error printed and exit 1."""
+    import sys
+
+    from app.services.ai.service import AgentNotFoundError, InvalidAgentUpdateError
+
+    try:
+        yield
+    except (AgentNotFoundError, InvalidAgentUpdateError) as e:
+        _error(str(e))
+        sys.exit(1)
+
+
 @app.command("code-mode", help=lazy_t("agents.help_code_mode"))
 async def set_code_mode(
     slug: str = typer.Argument(...),
     on: bool = typer.Option(..., "--on/--off"),
 ) -> None:
-    import sys
-
-    from app.services.ai.service import (
-        AgentNotFoundError,
-        InvalidAgentUpdateError,
-    )
-
-    try:
-        await _set_code_mode(slug, on)
-    except (AgentNotFoundError, InvalidAgentUpdateError) as e:
-        _error(str(e))
-        sys.exit(1)
+    with _refused():
+        await _update(slug, {"code_mode": on})
     key = "agents.code_mode_on" if on else "agents.code_mode_off"
     console.print(theme.good_text(t(key, slug=slug)))
+
+
+async def _grant(slug: str, tools: list[str], modules: list[str], revoke: bool) -> None:
+    with _refused():
+        await _regrant(slug, tools, modules, revoke)
+    console.print(theme.good_text(t("agents.grants_set", slug=slug)))
+
+
+@app.command("grant", help=lazy_t("agents.help_grant"))
+async def grant(
+    slug: str = typer.Argument(...),
+    tool: list[str] = typer.Option([], "--tool"),
+    module: list[str] = typer.Option([], "--module"),
+) -> None:
+    await _grant(slug, tool, module, revoke=False)
+
+
+@app.command("revoke", help=lazy_t("agents.help_revoke"))
+async def revoke(
+    slug: str = typer.Argument(...),
+    tool: list[str] = typer.Option([], "--tool"),
+    module: list[str] = typer.Option([], "--module"),
+) -> None:
+    await _grant(slug, tool, module, revoke=True)
 
 
 @prompt_app.command("set", help=lazy_t("agents.prompt_help_set"))
@@ -241,15 +278,10 @@ async def set_prompt(
 ) -> None:
     import sys
 
-    from app.services.ai.service import (
-        AgentNotFoundError,
-        InvalidAgentUpdateError,
-    )
-
     if (file is None) == (version is None):
         _error(t("agents.prompt_file_or_version"))
         sys.exit(1)
-    try:
+    with _refused():
         if file is not None:
             prompt = file.read_text()
         else:
@@ -259,10 +291,7 @@ async def set_prompt(
                 _error(t("agents.prompt_no_version", slug=slug, version=version))
                 sys.exit(1)
             prompt = earlier.system_prompt
-        await _set_prompt(slug, prompt, note)
-    except (AgentNotFoundError, InvalidAgentUpdateError) as e:
-        _error(str(e))
-        sys.exit(1)
+        await _update(slug, {"system_prompt": prompt}, note)
     console.print(theme.good_text(t("agents.prompt_set", slug=slug)))
 
 

@@ -22,7 +22,7 @@ from app.core.voice_settings import (
     Reply,
     WorkingSound,
 )
-from app.services.ai.domains.voice import pronunciations, queries
+from app.services.ai.domains.voice import delivery, lines, pronunciations, queries
 from app.services.ai.domains.voice.catalog import (
     get_stt_model,
     get_stt_models,
@@ -48,13 +48,10 @@ SETUP = {
     "live_idle_seconds": "VOICE_LIVE_IDLE_SECONDS",
     "live_engine": "VOICE_LIVE_ENGINE",
 }
-# How it sounds: a new voice copies these from the active one.
-VOICE = {
-    "voices": "TTS_VOICES",
-    "tts_speed": "TTS_SPEED",
-    "tts_instructions": "TTS_INSTRUCTIONS",
-    "tts_delivery": "TTS_DELIVERY",
-}
+# How it sounds, as settings; with its delivery choices, what a new voice
+# copies from the active one.
+VOICE = {"voices": "TTS_VOICES", "tts_speed": "TTS_SPEED"}
+COPIED = (*VOICE, *delivery.Delivery.model_fields)
 
 
 def setting_values(
@@ -66,6 +63,7 @@ def setting_values(
         values |= {key: getattr(setup, column) for column, key in SETUP.items()}
     if profile is not None:
         values |= {key: getattr(profile, column) for column, key in VOICE.items()}
+        values |= delivery.voiced(delivery.of(profile), profile.extra)
     return values
 
 
@@ -213,9 +211,13 @@ call_setup = queries.call_setup
 def _from_settings(settings: Any) -> dict[str, Any]:
     """A first voice's columns, from .env: its voice on its provider."""
     voice = settings.TTS_VOICE
-    return {column: getattr(settings, key) for column, key in VOICE.items()} | {
-        "voices": {settings.TTS_PROVIDER: voice} if voice else {}
-    }
+    picked = delivery.riding(settings)
+    return (
+        {column: getattr(settings, key) for column, key in VOICE.items()}
+        | {"voices": {settings.TTS_PROVIDER: voice} if voice else {}}
+        # Choices where .env names them, else its text as written by hand.
+        | (picked.model_dump() if picked else {"extra": settings.TTS_INSTRUCTIONS})
+    )
 
 
 async def seed_from_settings(
@@ -275,7 +277,7 @@ async def create(session: AsyncSession, *, name: str, **changes: Any) -> VoicePr
         raise VoiceProfileError(NEEDS_NAME)
     await _refuse_taken(session, name)
     base = await active_profile(session)
-    values = {column: getattr(base, column) for column in VOICE} if base else {}
+    values = {column: getattr(base, column) for column in COPIED} if base else {}
     values.update(changes)
     made = VoiceProfile(name=name, is_active=False, **values)
     session.add(made)
@@ -363,12 +365,29 @@ def apply(
     service._tts_service = None
 
 
+async def _load_said(session: AsyncSession) -> None:
+    """How terms are said, what each delivery choice and each line the app
+    tells a voice model says, from their rows, for what this process speaks
+    next."""
+    await pronunciations.load(session)
+    lines.use(await queries.voice_lines(session))
+    choices, locales = await queries.dial_choices(session)
+    delivery.use(
+        choices,
+        {
+            row.key: delivery.Style.model_validate(row)
+            for row in await queries.voice_styles(session)
+        },
+        locales,
+    )
+
+
 async def active_settings(session: AsyncSession, settings: Any) -> Any:
     """``settings`` in the active voice, on the call setup: what anything
     headless (a worker, the CLI) speaks and hears with, as only the
     webserver applies them at startup (``load_active``). The saved
     pronunciations come with the voice, as they do there."""
-    await pronunciations.load(session)
+    await _load_said(session)
     return await profile_settings(session, settings)
 
 
@@ -396,7 +415,7 @@ async def load_active(
     """At startup: seed the call setup and a first profile from .env where
     there are none, then run on them, saying terms the saved way. After the
     first boot the tables win over .env."""
-    await pronunciations.load(session)
+    await _load_said(session)
     setup = await seeded_setup(session, settings)
     active = await seeded_active(session, settings)
     apply(active, settings, service, setup)

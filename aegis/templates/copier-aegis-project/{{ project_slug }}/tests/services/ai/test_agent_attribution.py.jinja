@@ -25,7 +25,6 @@ import pytest
 
 from app.core import steps
 from app.services.ai.domains.chat.agent_loader import AgentConfig, default_agent_config
-from app.services.ai.domains.chat.prompts import LEGACY_SYSTEM_PROMPT
 from app.services.ai.domains.chat.user_memory import UserContext
 from app.services.ai.domains.llm.timing import TurnClock
 from app.services.ai.models import AIProvider, Conversation, MessageRole
@@ -613,16 +612,14 @@ class TestAgentSlugSelection:
         """Manners for the turn (a meeting's) close the agent's own prompt,
         ahead of its length, as a live call's do: the head a typed turn
         cached is reused. What was asked is kept as asked."""
-        from app.services.ai.domains.chat.prompts import answer_length
-
         service, _recorder, captured, monkeypatch = harness
-        _stub_resolve(monkeypatch, _custom_config())
+        _stub_resolve(monkeypatch, _custom_config(answer_section="## LENGTH"))
 
         await service.chat("hello", instructions="You are in a meeting.")
 
         prompt = captured["system_prompt"]
         assert prompt.startswith("You are Support.")
-        assert prompt.endswith(f"You are in a meeting.\n\n{answer_length('normal')}")
+        assert prompt.endswith("You are in a meeting.\n\n## LENGTH")
         assert "You are in a meeting." not in captured["message"]
 
 
@@ -869,17 +866,6 @@ class TestChatAttribution:
         action = recorder.call_args.args[0]
         assert action == "chat:assistant"
 
-    async def test_a_row_seeded_before_the_persona_moved_in_still_gets_it(
-        self, harness: tuple[AIService, MagicMock, dict[str, Any], pytest.MonkeyPatch]
-    ) -> None:
-        """Its row holds the old marker, not the persona."""
-        service, _, captured, monkeypatch = harness
-        _stub_resolve(monkeypatch, _custom_config(system_prompt=LEGACY_SYSTEM_PROMPT))
-
-        await service.chat("hello")
-
-        assert captured["system_prompt"].startswith("I'm Illiana.")
-
     async def test_custom_agent_persona_and_sampling_reach_the_provider(
         self, harness: tuple[AIService, MagicMock, dict[str, Any], pytest.MonkeyPatch]
     ) -> None:
@@ -945,25 +931,39 @@ class TestTheAnswerLength:
     ) -> None:
         """Last, so a cached head is the same at any length
         (``PromptMixin._system_prompt_for``)."""
-        from app.services.ai.domains.chat.prompts import answer_length
-
         service, _, captured, monkeypatch = harness
-        config = replace(default_agent_config(), answer_length="detailed")
+        config = replace(default_agent_config(), answer_section="## DETAILED")
         _stub_resolve(monkeypatch, config)
 
         await service.chat("hello", user_id="u9")
 
-        assert captured["system_prompt"].endswith(answer_length("detailed"))
+        assert captured["system_prompt"].endswith("## DETAILED")
+
+    async def test_a_heard_turn_answers_at_the_call_length(
+        self, harness: tuple[AIService, MagicMock, dict[str, Any], pytest.MonkeyPatch]
+    ) -> None:
+        """A turn said aloud (a picture shown on a call) answers at the call
+        length: at the typed one, a long description was cut off mid-thought
+        when spoken."""
+        service, _, captured, monkeypatch = harness
+        config = replace(
+            default_agent_config(), answer_section="## TYPED", call_section="## CALL"
+        )
+        _stub_resolve(monkeypatch, config)
+
+        await service.chat("look", user_id="u9", heard=True)
+
+        assert captured["system_prompt"].endswith("## CALL")
 
     def test_what_is_heard_answers_at_the_call_length(self) -> None:
         """``heard``, not manners, sets it: a typed turn with manners (a
         meeting's chat answer) keeps the typed length."""
         config = replace(
-            default_agent_config(), answer_length="detailed", call_length="brief"
+            default_agent_config(), answer_section="typed", call_section="spoken"
         )
 
-        assert config.heard().answer_length == "brief"
-        assert config.led_by("In a meeting.").answer_length == "detailed"
+        assert config.heard().answer_section == "spoken"
+        assert config.led_by("In a meeting.").answer_section == "typed"
 
 
 def test_call_args_preview_summarizes_scripts() -> None:

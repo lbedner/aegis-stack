@@ -2,7 +2,7 @@
 
 A live call runs on an engine: a Pydantic AI realtime model that is the
 agent's brain, reached on the one call path. Engines are rows, like agents
-and voice profiles: seeded when missing, never overwritten once edited.
+and voice profiles: seeded when missing, never overwritten.
 The model an engine runs on - its name, its maker, its price - is the
 catalog's row.
 """
@@ -10,7 +10,7 @@ catalog's row.
 from __future__ import annotations
 
 import pytest
-from sqlmodel import select
+from sqlmodel import col, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.ai.domains.voice import live_engines, realtime_calls
@@ -19,6 +19,24 @@ from app.services.ai.domains.voice.profiles import SETUP
 from app.services.ai.models.voice import LiveEngine
 from tests._voice_catalog import seed_voice_catalog
 from tests.services.ai._catalog import listed
+
+# The first call manners an engine was seeded with: a real former default,
+# which the old startup refresh would have rewritten.
+FORMER = """\
+## THIS IS A LIVE VOICE CALL
+
+You are talking with them out loud, in real time. Everything below still \
+applies - your role, your tools, how you work - except how you answer, which \
+this section decides:
+
+- One or two short sentences a reply. Lead with the answer.
+- Never read out a list, a table or markdown. Round figures the way a person \
+would say them, and say dates the way a person would.
+- If there is more, say you can tell them more and let them ask.
+- Before you look something up, say a few words ("Let me check") so there is \
+no silence.
+- When they are done - a goodbye, "that's all", thanks with nothing more to \
+ask - say a short goodbye, then call end_call and say nothing more."""
 
 
 @pytest.fixture
@@ -42,6 +60,16 @@ class TestTheRows:
             "gpt-live",
         ]
         assert live_engines.DEFAULT == "gemini-live"
+
+    @pytest.mark.asyncio
+    async def test_each_says_what_its_voice_steers(self, seeded: AsyncSession) -> None:
+        """An accent on every seeded engine; a locale only on Gemini Live's,
+        which holds an accent only in its locale."""
+        rows = await _keyed(seeded)
+        assert all("accent" in row.steers for row in rows.values())
+        assert [key for key, row in rows.items() if "locale" in row.steers] == [
+            "gemini-live"
+        ]
 
     @pytest.mark.asyncio
     async def test_each_names_its_model_as_pydantic_ai_does(
@@ -68,34 +96,40 @@ class TestTheRows:
         assert stored.one() == "Be terse."
 
     @pytest.mark.asyncio
-    async def test_an_unedited_engine_takes_the_new_default(
+    async def test_startup_never_rewrites_an_engines_manners(
         self, seeded: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """An engine still holding a former default was never edited, so
-        the current one replaces it; an edited engine keeps its own."""
-        former = "Say what you see."
-        monkeypatch.setattr(
-            live_engines, "FORMER_DEFAULTS", frozenset({live_engines.digest(former)})
-        )
-        rows = await _keyed(seeded)
-        rows["gemini-live"].instructions = former
-        rows["gpt-live"].instructions = "Be terse."
-        seeded.add_all(rows.values())
+        """An engine's instructions are its row's alone: startup swapped
+        any it recognised as a former default for code's current text, so
+        engines that held an older copy kept it while the rest moved
+        (2026-12-08). Startup only adds a missing engine."""
+        from app.components.backend.startup.live_engine import startup_hook
+        import app.core.db as db
+        from tests._session import opens
+
+        monkeypatch.setattr(db, "get_async_session", opens(seeded))
+        mine = col(LiveEngine.key) == "gemini-live"
+        await seeded.exec(update(LiveEngine).where(mine).values(instructions=FORMER))
         await seeded.commit()
 
-        assert await live_engines.refresh_defaults(seeded) == 1
+        await startup_hook()
 
-        stored = dict(
-            (await seeded.exec(select(LiveEngine.key, LiveEngine.instructions))).all()
-        )
-        assert stored["gemini-live"] == live_engines.LIVE_CALL_INSTRUCTIONS
-        assert stored["gpt-live"] == "Be terse."
+        kept = await seeded.exec(select(LiveEngine.instructions).where(mine))
+        assert kept.one() == FORMER
 
-    def test_the_current_default_is_not_a_former_one(self) -> None:
-        assert (
-            live_engines.digest(live_engines.LIVE_CALL_INSTRUCTIONS)
-            not in live_engines.FORMER_DEFAULTS
-        )
+    @pytest.mark.asyncio
+    async def test_only_gpt_lives_voice_is_told_when_to_hand_off(
+        self, seeded: AsyncSession
+    ) -> None:
+        """GPT-Live's voice owns its turn-taking and hands its work off, so
+        its row tells it how; every other engine's turns are its detector's
+        (``session_settings``) and it does the work itself."""
+        told = {
+            key: row.voice_instructions for key, row in (await _keyed(seeded)).items()
+        }
+
+        assert told.pop("gpt-live") == live_engines.GPT_LIVE_MANNERS
+        assert set(told.values()) == {None}
 
 
 class TestHowTheyTalk:
@@ -178,6 +212,25 @@ class TestChoosing:
         assert made is not None and made.is_enabled
         assert made.instructions == live_engines.LIVE_CALL_INSTRUCTIONS
         assert made.max_output_tokens == live_engines.REPLY_CAP
+        assert made.steers == live_engines.GEMINI_LIVE  # lent, to be tuned
+
+    @pytest.mark.asyncio
+    async def test_a_new_engine_talks_like_its_kinds_row_not_codes(
+        self, seeded: AsyncSession
+    ) -> None:
+        """The manners are the rows': a model picked for calls takes its
+        kind's engine's instructions as edited, code's seed only when that
+        row is gone."""
+        kin = (await _keyed(seeded))["gemini-live"]
+        kin.instructions = "Mine."
+        seeded.add(kin)
+        await seeded.commit()
+        await _cataloged(seeded, "qwen3.8:27b", "chat")
+
+        made = await live_engines.choose(seeded, "qwen3.8:27b")
+
+        assert made is not None and made.instructions == "Mine."
+        assert made.steers == []  # a chain's TTS steers for it
 
     @pytest.mark.asyncio
     async def test_a_vendor_no_call_can_reach_is_refused(

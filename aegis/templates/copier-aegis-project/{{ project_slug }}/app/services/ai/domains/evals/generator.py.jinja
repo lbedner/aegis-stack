@@ -21,7 +21,6 @@ from app.core.tools import get_tool, load_tools
 from app.services.ai.domains.chat.agent_loader import AgentConfig, resolve_agent
 from app.services.ai.domains.chat.builtin_fetchers import whole_app
 from app.services.ai.domains.chat.code_mode import with_sandbox_rules
-from app.services.ai.domains.chat.prompts import meant
 from app.services.ai.domains.llm.active_model import model_for_active
 
 from . import queries
@@ -125,7 +124,7 @@ def instructions(
     it answers for, the tools it may call, what ``summaries`` already ask,
     and the dataset to write like (``like``, its YAML)."""
     guide = GUIDE.format(spans=", ".join(kind.get_serialization_name() for kind in SPANS))
-    persona = with_sandbox_rules(meant(agent.system_prompt), code_mode=agent.code_mode)
+    persona = with_sandbox_rules(agent.system_prompt, code_mode=agent.code_mode)
     told = [
         guide,
         f"The dataset checks: {about}",

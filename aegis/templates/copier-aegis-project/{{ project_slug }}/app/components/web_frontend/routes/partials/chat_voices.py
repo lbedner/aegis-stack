@@ -37,10 +37,10 @@ from app.services.ai.service import (
     TTSService,
     VoiceProfile,
     design,
+    get_tts_config,
     profiles,
     pronunciation_list,
     pronunciations,
-    saved_keys,
 )
 
 TEMPLATE = "partials/chat/voices.html"
@@ -85,6 +85,12 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
             voices=rows,
             path=voices_path,
             active=active,
+            # What the voice in use is told, on the model that says it.
+            style_said=(
+                get_tts_config(profiles.settings_for(active, settings)).instructions
+                if active
+                else None
+            ),
             engines=design.voice_engines(active) if active else [],
             terms=len(pronunciation_list()),
             setup=await chat_calls.view(
@@ -171,14 +177,13 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
         values: dict[str, str] | None = None,
         errors: list[str] | None = None,
     ) -> Response:
-        """The whole list as every voice says it; a saved row can go."""
+        """The whole list as every voice says it; any row can go."""
         return dialog(
             request,
             TEMPLATE,
             status_code=422 if errors else 200,
             view="said",
             said=pronunciation_list(),
-            saved=saved_keys(),
             values=values or {},
             errors=errors or [],
             path=voices_path,

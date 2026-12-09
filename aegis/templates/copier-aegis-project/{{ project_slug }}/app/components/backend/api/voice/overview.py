@@ -75,7 +75,7 @@ async def activate(profile_id: int, db: Any = Depends(_session)) -> VoiceOvervie
 
 @router.get("/pronunciation", response_model=list[Pronunciation])
 async def pronunciation() -> list[Pronunciation]:
-    """How every voice says terms: the defaults, an app's own, the saved."""
+    """How every voice says terms: the rows."""
     return pronunciation_list()
 
 
@@ -184,6 +184,6 @@ if KEEPS_PROFILES:
     async def pronunciation_remove(
         term: str, db: Any = Depends(_session)
     ) -> list[Pronunciation]:
-        """Drop ``term``'s saved row: it is said the default way again."""
+        """Drop ``term``'s row: it is said as written."""
         await pronunciations.remove(db, term)
         return pronunciation_list()

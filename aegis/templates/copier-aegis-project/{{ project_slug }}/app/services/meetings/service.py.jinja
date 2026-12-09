@@ -78,7 +78,10 @@ if TYPE_CHECKING:
     )
 {%- if include_ai and ai_backend != "memory" and ai_framework == "pydantic-ai" %}
     from app.services.meetings.domains.agents import (  # noqa: F401
-        load_meetings_agent_fixtures,
+        DEFAULT_AGENT_MODULES,
+        DEFAULT_AGENT_TOOLS,
+        meetings_agent_definitions,
+        meetings_module_definition,
     )
 {%- endif %}
     from app.services.meetings.domains.bot.login import (  # noqa: F401

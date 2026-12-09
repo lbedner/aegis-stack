@@ -16,9 +16,13 @@ TTS_SPEED_MIN, TTS_SPEED_MAX = 0.25, 4.0
 LIVE_IDLE_MAX_SECONDS = 600
 
 
-# How a spoken reply is heard, and what plays while the assistant works: the values
-# the settings, a profile and its form all take.
-Reply = Literal["live", "answer"]
+# How the answer to a mic turn comes back, and what plays while the assistant
+# works: the values the settings, a profile and its form all take. "live"
+# reads each sentence out as soon as it is complete, narration included;
+# "answer" the settled answer, once; "text" only writes it, the mic
+# dictating. The first two are ``HEARD``: answered at the call length.
+Reply = Literal["live", "answer", "text"]
+HEARD: frozenset[str] = frozenset({"live", "answer"})
 WorkingSound = Literal["typing", "papers", "desk", "none"]
 
 
@@ -44,21 +48,19 @@ class VoiceSettings(SpeechServerSettings):
     TTS_VOICES: dict[str, str] = Field(default_factory=dict)
     # Sent to the model as ``speed`` (it used to be read and never sent).
     TTS_SPEED: float = Field(default=1.0, ge=TTS_SPEED_MIN, le=TTS_SPEED_MAX)
-    # How it is said - tone, emotion, pacing - sent as ``instructions``
-    # (gpt-4o models only). OpenAI's documented way to steer delivery.
+    # How it is said, as a voice's text written by hand: sent as is when no
+    # choices are picked (``TTS_DELIVERY``). In .env, a first voice's text.
     TTS_INSTRUCTIONS: str | None = None
-    # The designer's choices behind them (``delivery.Delivery``): how she
-    # words things rides here to the model that writes what she says.
+    # The voice's choices (``delivery.Delivery``), put together for the
+    # model that speaks them (``delivery.spoken_by``); how she words things
+    # goes to the model that writes what she says.
     TTS_DELIVERY: dict[str, Any] | None = None
 
     # Which speech server is at SPEECH_BASE_URL (``SpeechServerSettings``)
     # says what it is asked (``tts/server.py`` SERVERS).
     SPEECH_SERVER: Literal["kokoro_fastapi"] = "kokoro_fastapi"
 
-    # How a spoken turn's reply is heard. "live": each sentence as it
-    # streams, narration included, as soon as it is complete. "answer": the
-    # settled answer, once. A list, not a flag, so a later mode is one more
-    # value rather than new plumbing.
+    # How a mic turn's answer comes back (``Reply``).
     VOICE_REPLY: Reply = "live"
     # What plays while the assistant works and has said nothing yet: soft
     # generated key taps ("typing"), or nothing. Narrating its tool calls

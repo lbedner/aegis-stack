@@ -286,6 +286,19 @@ def _no_background_sampling(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(series, "get_store", lambda: history)
 
 
+{% if include_ai and ai_voice -%}
+@pytest.fixture(autouse=True)
+def _fresh_said() -> None:
+    """Each test starts from the seeded pronunciations, delivery and lines, as
+    a process with no table read: a test that loads or edits the rows
+    cannot leak them."""
+    from app.services.ai.domains.voice.held import Held
+
+    for held in Held.every:
+        held.reseed()
+
+
+{% endif -%}
 {% if (include_ai and ai_voice) or ollama_mode != "none" -%}
 @pytest.fixture(autouse=True)
 def _no_speech_server(monkeypatch: pytest.MonkeyPatch) -> None:

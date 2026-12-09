@@ -1,0 +1,175 @@
+"""How a voice says things (``delivery``): premade choices, each a row
+(a table per dial, ``voice_style`` for the styles), composed into the
+delivery instructions a speech model takes."""
+
+from types import SimpleNamespace
+
+import pytest
+{%- if ai_backend != "memory" %}
+from sqlmodel import col, update
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.core.config import settings
+from app.services.ai.domains.voice import delivery, profiles
+{%- else %}
+
+from app.services.ai.domains.voice import delivery
+{%- endif %}
+from app.services.ai.domains.voice.catalog import steers
+from app.services.ai.domains.voice.delivery import (
+    DIALS,
+    STYLES,
+    Delivery,
+    compose,
+{%- if ai_backend != "memory" %}
+    of,
+{%- endif %}
+    spoken_by,
+    styled,
+{%- if ai_backend != "memory" %}
+    voiced,
+{%- endif %}
+    wording,
+)
+{%- if ai_backend != "memory" %}
+from app.services.ai.domains.voice.live_engines import GEMINI_LIVE
+from app.services.ai.models.voice import VoicePace, VoiceProfile, VoiceStyle
+{%- endif %}
+
+
+def test_a_style_fills_in_how_it_is_said() -> None:
+    calm = styled("calm")
+
+    assert (calm.pace, calm.energy, calm.emotion) == (
+        STYLES["calm"].pace,
+        STYLES["calm"].energy,
+        STYLES["calm"].emotion,
+    )
+
+
+def test_the_choices_become_the_instructions_extra_last() -> None:
+    told = compose(
+        styled("calm").model_copy(
+            update={"accent": "british", "extra": "Say Aegis as EE-jis."}
+        )
+    )
+
+    lines = told.splitlines()
+    assert lines[0].startswith("Voice Affect: ") and lines[1].startswith("Tone: ")
+    assert any(line.startswith("Accent: ") for line in lines)
+    assert told.endswith("Say Aegis as EE-jis.")
+
+
+def test_without_a_style_only_the_dials_are_said() -> None:
+    told = compose(Delivery(pace="brisk"))
+
+    assert not told.startswith("Voice Affect")
+    assert told.startswith("Pacing: ") and "Accent" not in told
+
+
+def test_a_choice_not_on_offer_is_refused() -> None:
+    with pytest.raises(ValueError):
+        Delivery(pace="glacial")
+
+
+def test_how_she_words_things_is_not_said_to_the_speech_model() -> None:
+    """Her wording is for the model that writes what she says; the speech
+    model only says it, so it is left out of the delivery it takes."""
+    told = compose(Delivery(writes="british"))
+
+    assert DIALS["writes"]["british"] not in told
+
+
+@pytest.mark.parametrize("writes", ["american", "british"])
+def test_the_writer_is_told_how_she_words_things(writes: str) -> None:
+    on = SimpleNamespace(TTS_DELIVERY={"writes": writes})
+    assert wording(on) == DIALS["writes"][writes]
+
+
+@pytest.mark.parametrize("choices", [None, {}, {"writes": "either"}])
+def test_the_writer_is_told_nothing_she_was_not_given(
+    choices: dict[str, str] | None,
+) -> None:
+    assert wording(SimpleNamespace(TTS_DELIVERY=choices)) is None
+
+
+{% if ai_backend != "memory" -%}
+def test_a_profile_rides_its_choices_or_its_own_words() -> None:
+    """Choices picked ride as choices, put together where the model that
+    speaks is known; with none, its text as written by hand rides."""
+    picked = VoiceProfile(name="Picked", **styled("calm").model_dump())
+    written = VoiceProfile(name="Written", extra="Speak like a lighthouse.")
+
+    assert voiced(of(picked), picked.extra) == {
+        "TTS_DELIVERY": styled("calm").model_dump(),
+        "TTS_INSTRUCTIONS": None,
+    }
+    assert voiced(of(written), written.extra) == {
+        "TTS_DELIVERY": None,
+        "TTS_INSTRUCTIONS": "Speak like a lighthouse.",
+    }
+
+
+{% endif -%}
+@pytest.mark.parametrize(
+    ("steering", "accented"),
+    [
+        (steers("gpt-4o-mini-tts"), True),
+        (steers("gemini-3.8-flash-tts"), False),
+{%- if ai_backend != "memory" %}
+        # Gemini Live, as its row says (``LiveEngine.steers``): unlike
+        # Gemini's TTS, it steers an accent.
+        (GEMINI_LIVE, True),
+{%- endif %}
+    ],
+)
+def test_the_accent_is_said_only_to_a_model_that_steers_one(
+    steering: list[str], accented: bool
+) -> None:
+    """Settled where the model is: a British voice switched onto a model
+    that takes no accent is not told one, and a live model that does is."""
+    british = Delivery(accent="british").model_dump()
+    told = spoken_by(SimpleNamespace(TTS_DELIVERY=british), steering) or ""
+
+    assert ("Accent: Standard British." in told) is accented
+
+
+def test_every_seeded_accent_has_its_locale() -> None:
+    """An accent without one would leave a live model on its own (en-US)."""
+    seeded = delivery.SEEDED_DIALS["accent"]
+    assert set(delivery.SEEDED_LOCALES) == {key for key, said in seeded.items() if said}
+
+
+{% if ai_backend != "memory" -%}
+async def test_a_new_table_starts_with_the_seeds(
+    async_db_session: AsyncSession,
+) -> None:
+    await profiles.active_settings(async_db_session, settings)
+
+    assert DIALS == delivery.SEEDED_DIALS
+    assert STYLES == delivery.SEEDED_STYLES
+    on = SimpleNamespace(TTS_DELIVERY={"accent": "british"})
+    assert delivery.locale(on) == delivery.SEEDED_LOCALES["british"]
+
+
+async def test_what_a_choice_says_is_its_rows_text_as_edited(
+    async_db_session: AsyncSession,
+) -> None:
+    """Edited rows are what is said once loaded: the code holds only the
+    seeds a new table starts with."""
+    slow = col(VoicePace.key) == "slow"
+    await async_db_session.exec(
+        update(VoicePace).where(slow).values(text="Take your time")
+    )
+    calm = col(VoiceStyle.key) == "calm"
+    await async_db_session.exec(
+        update(VoiceStyle).where(calm).values(affect="Like a still lake")
+    )
+    await async_db_session.commit()
+
+    await profiles.active_settings(async_db_session, settings)
+    told = compose(styled("calm"))
+
+    assert "Voice Affect: Like a still lake." in told
+    assert "Pacing: Take your time." in told
+{%- endif %}

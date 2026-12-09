@@ -15,6 +15,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.log import logger
 from app.core.time import utcnow
 from app.services.ai.domains.chat import queries
+from app.services.ai.domains.chat.agent_registry import take_module_off_agents
 from app.services.ai.models.agents import ContextModule, ContextModuleEntry
 
 
@@ -132,12 +133,15 @@ async def update_context_module(
 
 
 async def delete_context_module(slug: str, *, session: AsyncSession) -> None:
-    """Delete a module by slug, and its entries with it: deleted here, not
-    left to the key's cascade, which SQLite runs only with foreign keys on.
-    Unknown slugs are an error, not a no-op."""
+    """Delete a module by slug, its entries and its grants with it: deleted
+    here, not left to the key's cascade, which SQLite runs only with
+    foreign keys on, and taken off every agent that has it, whose grants
+    would otherwise name a module there is not. Unknown slugs are an
+    error, not a no-op."""
     module = await _require_module(session, slug)
     for entry in await queries.context_entries_of(session, module.id):
         await session.delete(entry)
+    await take_module_off_agents(session, slug)
     await session.delete(module)
     await session.commit()
     logger.info("Deleted context module", module_slug=slug)

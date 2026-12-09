@@ -148,6 +148,16 @@
 
 ### Changed
 
+- **Seeded text and links have one home, their row.** Answer lengths,
+  pronunciations, delivery dials and styles, voice lines and live
+  engines' steers are rows, seeded once (a live engine when its row is
+  missing) and never refreshed, compared or put back at boot. An agent's tools and
+  context modules are its rows too, edited in one place behind the
+  service, the API (`PATCH /ai/agents/{slug}`), the CLI (`agents grant`,
+  `agents revoke`) and the Overseer agent drawer; a grant is seeded once,
+  when the agent or the thing granted first appears in the install (`aegis
+  add`, a plugin's `agent_tools`, an update), so one taken off stays off
+  (#2311).
 - **A new RAG embeds out of the app wherever the stack has something to
   embed with.** It already did with Ollama or the inference component's
   embeddings server; a stack whose chat provider is OpenAI now embeds
@@ -1287,10 +1297,9 @@
   (#1850, #1859)
 
 - **Voices say the stack's names right.** One pronunciation list (Traefik,
-  PostgreSQL, htmx, Pydantic, uvicorn and the rest by default; an app adds
-  its own with `register_pronunciation`, and saved rows are edited from the
-  voice dialog or `/voice/pronunciation`) is used by every path that
-  speaks: read aloud, the meeting bot, previews and live calls. (#1843)
+  PostgreSQL, htmx, Pydantic, uvicorn and the rest to start, as rows edited
+  from the voice dialog or `/voice/pronunciation`) is used by every path
+  that speaks: read aloud, the meeting bot, previews and live calls. (#1843)
 
 - **A plugin grants its tools and declares their effect.**
   `PluginWiring.agent_tools` names each tool with its effect (`read` or

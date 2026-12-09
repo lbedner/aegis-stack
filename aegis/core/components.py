@@ -359,6 +359,8 @@ COMPONENTS: dict[str, ComponentSpec] = {
         files=FileManifest(
             primary=[
                 "app/core/db.py",
+                # Seeding a new table's rows (``seeded_on_create``).
+                "app/core/seed.py",
                 "app/components/database",
                 "app/cli/storage_cli.py",
                 "tests/cli/test_storage_cli.py",

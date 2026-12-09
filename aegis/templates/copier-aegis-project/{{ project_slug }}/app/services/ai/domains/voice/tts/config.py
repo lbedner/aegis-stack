@@ -52,15 +52,20 @@ class TTSConfig(BaseModel):
         except ValueError:
             provider = DEFAULT_TTS_PROVIDER
 
-        return cls(
+        from ..catalog import steers  # it imports this module
+        from ..delivery import spoken_by
+
+        config = cls(
             provider=provider,
             model=getattr(settings, "TTS_MODEL", None),
             voice=getattr(settings, "TTS_VOICE", None),
             speed=getattr(settings, "TTS_SPEED", None) or setting_default("TTS_SPEED"),
-            instructions=getattr(settings, "TTS_INSTRUCTIONS", None),
             server_url=server_url(provider, settings),
             server=getattr(settings, "SPEECH_SERVER", setting_default("SPEECH_SERVER")),
         )
+        # The voice's delivery, put together for the model that says it.
+        config.instructions = spoken_by(settings, steers(config.get_model()))
+        return config
 
     def get_model(self) -> str:
         """The model to use (else the provider's default), where it speaks

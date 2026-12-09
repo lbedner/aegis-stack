@@ -49,7 +49,7 @@ class TestSeeding:
 
         assert seeded is not None and seeded.is_active
         assert seeded.voices == {"openai": "marin"}
-        assert (seeded.tts_speed, seeded.tts_instructions) == (
+        assert (seeded.tts_speed, seeded.extra) == (
             1.2,
             "Voice Affect: Warm.",
         )
@@ -92,7 +92,6 @@ class TestActivating:
             async_db_session,
             name="Nova, plain",
             voices={"openai": "nova"},
-            tts_instructions=None,
         )
 
         await profiles.activate(async_db_session, second.id)
@@ -110,15 +109,13 @@ class TestActivating:
     ) -> None:
         seeded = await profiles.seed_from_settings(async_db_session, _settings())
         assert seeded is not None and seeded.id is not None
-        await profiles.update(
-            async_db_session, seeded.id, tts_delivery={"style": "warm"}
-        )
+        await profiles.update(async_db_session, seeded.id, style="calm", pace="slow")
 
         made = await profiles.create(async_db_session, name="Faster", tts_speed=1.4)
 
         assert made.tts_speed == 1.4
         assert made.voices == {"openai": "marin"}
-        assert made.tts_delivery == {"style": "warm"}
+        assert (made.style, made.pace) == ("calm", "slow")
         assert not made.is_active
 
     # Calls the same function twice on purpose (that is the behaviour under
@@ -190,7 +187,6 @@ class TestApplying:
             name="Nova",
             voices={"openai": "nova", "kokoro": "af_heart"},
             tts_speed=1.0,
-            tts_instructions=None,
         )
         setup = CallSetup(
             tts_provider="kokoro",
@@ -258,6 +254,9 @@ class TestAtStartup:
         assert service._tts_service is None
 
 
+# Reads the active voice twice on purpose (before and after one is made),
+# so each read of the rows it loads runs exactly twice.
+@pytest.mark.queryspy(allow_n_plus_one=True)
 async def test_anything_headless_speaks_in_the_active_voice(
     async_db_session: AsyncSession,
 ) -> None:
@@ -339,7 +338,22 @@ def test_applying_a_profile_leaves_the_setups_model_be() -> None:
 def test_a_profile_brings_how_she_words_things_onto_the_settings() -> None:
     """A call reads her wording off the settings sounding as her."""
     from app.core.config import settings
+    from app.services.ai.domains.voice.delivery import Delivery
 
-    her = VoiceProfile(name="Her", voices={}, tts_delivery={"writes": "british"})
+    picked = Delivery(writes="british")
+    her = VoiceProfile(name="Her", voices={}, **picked.model_dump())
 
-    assert profiles.settings_for(her, settings).TTS_DELIVERY == {"writes": "british"}
+    on = profiles.settings_for(her, settings)
+    assert on.TTS_DELIVERY == picked.model_dump()
+    assert on.TTS_INSTRUCTIONS is None  # put together where it is said
+
+
+def test_a_voice_written_by_hand_speaks_its_own_words() -> None:
+    """No dial picked: its delivery is its text as written, with nothing
+    put together from the choices."""
+    from app.core.config import settings
+
+    her = VoiceProfile(name="Her", voices={}, extra="Speak like a lighthouse.")
+
+    on = profiles.settings_for(her, settings)
+    assert (on.TTS_INSTRUCTIONS, on.TTS_DELIVERY) == ("Speak like a lighthouse.", None)

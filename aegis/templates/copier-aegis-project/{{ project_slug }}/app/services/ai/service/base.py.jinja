@@ -60,6 +60,15 @@ class TokenLimitExhaustedError(ProviderError):
         )
 
 
+def provider_error_for(exc: BaseException, message: str) -> ProviderError:
+    """Wrap a model error, preserving token-limit exhaustion as its own subclass."""
+    if type(exc).__name__ == "UnexpectedModelBehavior":
+        exhausted, limit = token_limit_from_error(exc)
+        if exhausted:
+            return TokenLimitExhaustedError(message, limit=limit)
+    return ProviderError(message)
+
+
 class ConversationError(AIServiceError):
     """Exception raised when conversation management fails."""
 

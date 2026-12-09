@@ -187,9 +187,9 @@ async def voice_chat(
         raise
     # ProviderError before AIServiceError when it subclasses it. Each is
     # logged, not returned: a provider's text can carry keys or URLs.
-    except ProviderError:
+    except ProviderError as e:
         logger.exception("Voice chat provider error")
-        raise HTTPException(status_code=502, detail="AI provider error") from None
+        raise HTTPException(status_code=502, detail=e.user_message) from None
     except AIServiceError:
         logger.exception("Voice chat service error")
         raise HTTPException(status_code=503, detail="AI service error") from None

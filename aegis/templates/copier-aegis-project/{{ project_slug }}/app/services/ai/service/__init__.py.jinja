@@ -315,6 +315,7 @@ if TYPE_CHECKING:
         AIServiceError,
         ConversationError,
         ProviderError,
+        TokenLimitExhaustedError,
     )
 
 __getattr__, __all__ = facade.lazy(__name__, __file__)

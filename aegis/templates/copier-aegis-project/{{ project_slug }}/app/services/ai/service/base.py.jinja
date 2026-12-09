@@ -7,6 +7,7 @@ service-level exception types live here too so every mixin (and external
 caller) imports them from one place.
 """
 
+import re
 from typing import Any
 
 from app.services.ai.domains.llm.config import AIServiceConfig, get_ai_config
@@ -25,7 +26,47 @@ class AIServiceError(Exception):
 class ProviderError(AIServiceError):
     """Exception raised when AI provider fails."""
 
-    pass
+    @property
+    def user_message(self) -> str:
+        """What a client is told. A provider's own text is logged, never sent:
+        it can carry keys or URLs."""
+        return "AI provider error"
+
+
+class TokenLimitExhaustedError(ProviderError):
+    """The model spent its whole output budget (often thinking) before answering.
+
+    Its text is ours, not the provider's, so it is safe to show anywhere.
+    """
+
+    def __init__(self, limit: int | None = None) -> None:
+        budget = f" ({limit:,} tokens)" if limit is not None else ""
+        super().__init__(
+            f"The model used its whole output budget{budget} thinking before "
+            "writing an answer. Raise Max Tokens or lower thinking effort and try again."
+        )
+        self.limit = limit
+
+    @property
+    def user_message(self) -> str:
+        return str(self)
+
+
+# pydantic-ai's wording when the budget ran out before any answer (the
+# limit is a number or "provider default"). Its cut-off-output and
+# cut-off-tool-call cases say "while generating" and stay ProviderError.
+_SPENT_BEFORE_ANSWER = re.compile(
+    r"token limit \(([^)]*)\) exceeded before any response", re.IGNORECASE
+)
+
+
+def provider_error_for(exc: BaseException, message: str) -> ProviderError:
+    """Wrap a model error, keeping a spent token budget as its own error."""
+    match = _SPENT_BEFORE_ANSWER.search(str(exc))
+    if match is None:
+        return ProviderError(message)
+    limit = match.group(1)
+    return TokenLimitExhaustedError(int(limit) if limit.isdigit() else None)
 
 
 class ConversationError(AIServiceError):

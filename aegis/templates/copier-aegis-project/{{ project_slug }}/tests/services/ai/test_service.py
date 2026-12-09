@@ -216,3 +216,45 @@ def test_a_value_the_config_would_refuse_is_refused_when_saved(
 
     with pytest.raises(secrets.SecretRejectedError):
         saved_settings.coerce(name, value)
+
+
+class TestProviderErrorFor:
+    """pydantic-ai's "Model token limit (N) exceeded" becomes its own error,
+    whose text is the advice, so the CLI, the API and Overseer all say it."""
+
+    @pytest.mark.parametrize(
+        ("limit", "expected"), [("4906", 4906), ("provider default", None)]
+    )
+    def test_a_budget_spent_before_any_answer_is_its_own_error(
+        self, limit: str, expected: int | None
+    ) -> None:
+        from app.services.ai.service.base import (
+            TokenLimitExhaustedError,
+            provider_error_for,
+        )
+
+        error = provider_error_for(
+            Exception(
+                f"Model token limit ({limit}) exceeded before any response was "
+                "generated. Increase the `max_tokens` model setting."
+            ),
+            "AI provider streaming error",
+        )
+
+        assert isinstance(error, TokenLimitExhaustedError)
+        assert error.limit == expected
+        assert "Max Tokens" in str(error)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "bad tool call",
+            "Model token limit (4906) exceeded while generating a tool call",
+        ],
+    )
+    def test_any_other_failure_stays_a_provider_error(self, text: str) -> None:
+        from app.services.ai.service.base import ProviderError, provider_error_for
+
+        error = provider_error_for(Exception(text), "streaming error")
+
+        assert type(error) is ProviderError

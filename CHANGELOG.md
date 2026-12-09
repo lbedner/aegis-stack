@@ -220,6 +220,14 @@
 
 ### Fixed
 
+- **A thinking model that exhausts Max Tokens says why instead of
+  `AI provider error`.** When a reasoning model spends its entire output
+  token budget thinking and `pydantic-ai` raises `UnexpectedModelBehavior`
+  with a token-limit-exceeded error, `stream_chat` now raises
+  `TokenLimitExhaustedError`, whose text is the advice: the token budget,
+  and to raise Max Tokens or lower thinking effort. Chat, the chat stream,
+  voice chat, Overseer and the CLI all show it; any other provider error
+  still says only `AI provider error` (#2275).
 - **`make footprint` measures the webserver app and reports import delta.**
   The default webserver target now points at `app.integrations.main` (the
   module of `APP_TARGET`) instead of the thin `app.entrypoints.webserver`

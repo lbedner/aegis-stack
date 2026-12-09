@@ -710,6 +710,25 @@ class TestVoiceChatCarriesTheTurn:
         assert kwargs["surface"] == "support"
         assert kwargs["transcription_hint"] == "Illiana"
 
+    @pytest.mark.usefixtures("sign_in_off")
+    def test_a_spent_token_budget_says_what_to_change(
+        self, client: TestClient
+    ) -> None:
+        from app.services.ai.service import TokenLimitExhaustedError
+
+        service = MagicMock()
+        service.voice_chat = AsyncMock(
+            side_effect=TokenLimitExhaustedError(limit=4906)
+        )
+        with patch("app.components.backend.api.ai.speech.ai_service", service):
+            response = client.post(
+                "/api/v1/ai/voice-chat",
+                files={"audio": ("a.webm", b"x", "audio/webm")},
+            )
+
+        assert response.status_code == 502
+        assert "Max Tokens" in response.json()["detail"]
+
 
 class TestOverview:
     """What the stack's voice uses and every model and voice there is, as

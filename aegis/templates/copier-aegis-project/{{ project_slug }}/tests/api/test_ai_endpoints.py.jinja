@@ -707,6 +707,37 @@ class TestChatErrorsReachTheClientCorrectly:
 
         assert "AI provider error" in body
 
+    def test_the_stream_explains_when_thinking_exhausts_max_tokens(
+        self, client: TestClient
+    ) -> None:
+        from app.services.ai.service import TokenLimitExhaustedError
+
+        with self._stream_raising(TokenLimitExhaustedError(limit=4906)):
+            body = client.post(
+                "/api/v1/ai/chat/stream", json={"message": "hi", "user_id": "u"}
+            ).text
+
+        assert "event: error" in body
+        assert "4,906" in body
+        assert "thinking" in body.lower()
+        assert "Max Tokens" in body
+
+    def test_chat_explains_when_thinking_exhausts_max_tokens(
+        self, client: TestClient
+    ) -> None:
+        from app.services.ai.service import TokenLimitExhaustedError
+
+        with self._chat_raising(TokenLimitExhaustedError(limit=4906)):
+            response = client.post(
+                "/api/v1/ai/chat", json={"message": "hi", "user_id": "u"}
+            )
+
+        assert response.status_code == 502
+        detail = response.json()["detail"]
+        assert "4,906" in detail
+        assert "thinking" in detail.lower()
+        assert "Max Tokens" in detail
+
     def test_the_stream_keeps_unexpected_text_server_side(
         self, client: TestClient
     ) -> None:

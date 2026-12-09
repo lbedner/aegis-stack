@@ -499,6 +499,7 @@
     if (now.answered && !was.answered) {
       unring();
       call.answeredAt = Date.now();
+      call.ws.send(JSON.stringify({ type: 'answered' })); // you are heard from here
     }
     // Redrawn on a change it shows: a step's own label too; the quiet's
     // re-arming only once it is a countdown.

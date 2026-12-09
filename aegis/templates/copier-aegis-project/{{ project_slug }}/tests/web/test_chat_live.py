@@ -352,11 +352,17 @@ class TestTheStage:
 
 class TestTheCall:
     def test_it_carries_the_audio_both_ways(
-        self, client: TestClient, gemini: FakeRealtime, ended: threading.Event
+        self,
+        client: TestClient,
+        gemini: FakeRealtime,
+        ended: threading.Event,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        monkeypatch.setattr(chat_live, "HEARD_AFTER_ANSWER_SECONDS", 0.0)
         with client.websocket_connect(SOCKET) as ws:
             ready = ws.receive_json()
             voice = ws.receive_bytes()  # she has started speaking
+            ws.send_json({"type": "answered"})  # the page plays her
             ws.send_bytes(b"\x10\x20")
             _, told = _hear(ws, "saved")
             ws.close()
@@ -384,25 +390,34 @@ class TestTheCall:
         assert {"type": "hang_up"} in told
         assert told[-1]["type"] == "saved"  # the thread reloads
 
-    def test_you_are_not_heard_until_she_has_started_her_opening(
-        self, client: TestClient, gemini: FakeRealtime, ended: threading.Event
+    def test_you_are_not_heard_until_the_page_plays_her_opening(
+        self,
+        client: TestClient,
+        gemini: FakeRealtime,
+        ended: threading.Event,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """An "um" heard before its greeting began GPT-Live's voice
-        answered itself, then it said the greeting too, twice over
-        (2026-11-16). Until her first word, what
-        the page sends goes on as silence of the same length."""
+        answered itself, then it said the greeting too (2026-11-16); and
+        heard as her first word left the server, the ring's tail and her
+        opening through the speakers took a turn ("诶!", "이?", "ChatGPT",
+        2026-12-09). Until the page says it plays her, what it sends goes
+        on as silence of the same length."""
+        monkeypatch.setattr(chat_live, "HEARD_AFTER_ANSWER_SECONDS", 0.0)
         gemini.live.speaks_after_audio = True
         with client.websocket_connect(SOCKET) as ws:
             ws.receive_json()  # ready
             ws.send_bytes(b"\x10\x20")  # before she has said a word
             while not ws.receive().get("bytes"):  # until her first word
                 pass
-            ws.send_bytes(b"\x30\x40")
+            ws.send_bytes(b"\x30\x40")  # sent, not yet playing on the page
+            ws.send_json({"type": "answered"})
+            ws.send_bytes(b"\x50\x60")
             _hear(ws, "saved")
             ws.close()
             assert ended.wait(5)
 
-        assert gemini.live.audio == [b"\x00\x00", b"\x30\x40"]
+        assert gemini.live.audio == [b"\x00\x00", b"\x00\x00", b"\x50\x60"]
 
     def test_talked_over_she_is_cut_where_the_page_had_played_to(
         self,

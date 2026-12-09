@@ -69,11 +69,13 @@ from .chat_live_lines import CUES, SEEN_CHARS, TIME_UP, opening, say
 # it, the assistant is cued to wrap up; at it, the call ends and the page
 # is told why.
 WRAP_UP_SECONDS = 20.0
-# Until she starts her opening, the caller goes on as silence: GPT-Live's
-# voice answered an "um" heard before its greeting began, then said the
-# greeting too (2026-11-16). Heard past this however it went, so a lost
-# opening never leaves the call deaf.
+# Until the page plays her opening, the caller goes on as silence: GPT-Live
+# answered an "um" heard before its greeting (2026-11-16), and the ring's
+# tail and her first words through the speakers, before echo cancelling
+# settles, took turns (2026-12-09). Heard past this however it went, so a
+# lost opening never leaves the call deaf; once she plays, a beat later.
 DEAF_UNTIL_OPENED_SECONDS = 15.0
+HEARD_AFTER_ANSWER_SECONDS = 1.0
 
 # How a call the gate let through ended (``ChatSurface.on_call_end``): as
 # ``drive`` says (the page or the provider hung up, it failed), or the
@@ -238,13 +240,10 @@ async def _carry(
         }
     )
 
-    # Her first word ends it early (``DEAF_UNTIL_OPENED_SECONDS``).
     deaf_until = asyncio.get_running_loop().time() + DEAF_UNTIL_OPENED_SECONDS
 
     async def speak() -> None:
-        nonlocal deaf_until
         async for chunk in session.stream_audio():
-            deaf_until = 0.0
             await ws.send_bytes(chunk)
 
     def heard(audio: bytes) -> bytes:
@@ -256,6 +255,7 @@ async def _carry(
     looks: set[asyncio.Task[None]] = set()
 
     async def listen() -> None:
+        nonlocal deaf_until
         while True:
             message = await ws.receive()
             if message["type"] == "websocket.disconnect":
@@ -273,6 +273,9 @@ async def _carry(
                 )
                 looks.add(looking)
                 looking.add_done_callback(looks.discard)
+            elif said.get("type") == "answered":  # never deaf again once heard
+                now = asyncio.get_running_loop().time()
+                deaf_until = min(deaf_until, now + HEARD_AFTER_ANSWER_SECONDS)
             elif said.get("type") == "played":  # talked over: heard this far
                 if await realtime_calls.cut_where_heard(session, said.get("bytes")):
                     await _send(ws, {"type": "interrupted"})

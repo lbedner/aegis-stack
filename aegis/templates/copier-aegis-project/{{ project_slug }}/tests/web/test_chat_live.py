@@ -404,6 +404,54 @@ class TestTheCall:
 
         assert gemini.live.audio == [b"\x00\x00", b"\x30\x40"]
 
+    def test_talked_over_she_is_cut_where_the_page_had_played_to(
+        self,
+        client: TestClient,
+        gemini: FakeRealtime,
+        ended: threading.Event,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Her voice reaches the page faster than it plays, so only the page
+        knows how much was heard: told, the session cuts her turn there and
+        the page drops the rest (unsaid, she talked on over you)."""
+        monkeypatch.setattr(gemini.live, "profile", {"supports_interruption": True})
+        with client.websocket_connect(SOCKET) as ws:
+            ws.receive_json()
+            ws.send_json({"type": "played", "bytes": 2})
+            _, told = _hear(ws, "interrupted")
+            ws.close()
+            assert ended.wait(5)
+
+        assert gemini.live.interrupted == [2]
+        assert told[-1] == {"type": "interrupted"}
+
+    @pytest.mark.parametrize(
+        ("interruptible", "played"),
+        [
+            (False, 2),  # GPT-Live: it takes no interrupting
+            (True, -1),  # no place in her voice
+            (True, "2"),
+        ],
+    )
+    def test_a_cut_it_cannot_make_is_not_asked_for(
+        self,
+        client: TestClient,
+        gemini: FakeRealtime,
+        ended: threading.Event,
+        monkeypatch: pytest.MonkeyPatch,
+        interruptible: bool,
+        played: Any,
+    ) -> None:
+        profile = {"supports_interruption": interruptible}
+        monkeypatch.setattr(gemini.live, "profile", profile)
+        with client.websocket_connect(SOCKET) as ws:
+            ws.receive_json()
+            ws.send_json({"type": "played", "bytes": played})
+            ws.close()
+            assert ended.wait(5)
+
+        assert gemini.live.interrupted == []
+
     def test_the_page_cues_its_check_in_and_goodbye(
         self, client: TestClient, gemini: FakeRealtime, ended: threading.Event
     ) -> None:

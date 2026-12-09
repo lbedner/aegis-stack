@@ -262,6 +262,19 @@ async def open_call(
     return conversation, realtime, slug
 
 
+async def cut_where_heard(session: Any, played: Any) -> bool:
+    """Talked over on a call: her turn cut where the page had played her
+    voice to (``played`` bytes of it), on an engine that takes cutting
+    (GPT-Live does not); True when cut. Only the page knows: her voice
+    reaches it faster than it plays, so the session counts all of it heard
+    (``handle_barge_in`` is for a device that plays as it pulls)."""
+    if not session.profile.get("supports_interruption"):
+        return False
+    if type(played) is not int or played < 0:
+        return False
+    return bool(await session.interrupt(played_bytes=played))
+
+
 async def drive(
     ai: Any,
     realtime: Any,

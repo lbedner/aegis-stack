@@ -597,10 +597,14 @@
     };
     call.mic.createMediaStreamSource(call.stream).connect(node);
   };
+  // How much of her voice is queued here, not yet played, in seconds.
+  const queued = () => (call?.speaker ? Math.max(0, call.playhead - call.speaker.currentTime) : 0);
   // The voice, each chunk queued behind the last; the call shows it
   // speaking until the queue has played out.
   const voiceChunk = (data) => {
-    if (!call?.speaker) return;
+    if (!call) return;
+    call.received += data.byteLength; // a chunk not played is passed over all the same
+    if (!call.speaker) return;
     const samples = new Int16Array(data);
     const buffer = call.speaker.createBuffer(1, samples.length, call.speaker.sampleRate);
     const channel = buffer.getChannelData(0);
@@ -613,12 +617,22 @@
     call.playhead = at + buffer.duration;
     call.sources.push(node);
     node.onended = () => { if (call) call.sources = call.sources.filter((s) => s !== node); };
-    heardOut((call.playhead - call.speaker.currentTime) * 1000 + 300);
+    heardOut(queued() * 1000 + 300);
   };
   // The card's lighting still to come, dropped: never to be heard.
   const unfollow = () => {
     call.follows.forEach(clearTimeout);
     call.follows = [];
+  };
+  // Talked over: how much of her voice has played, as the server counts it
+  // (all it sent, less what is still queued here), so her turn is cut
+  // there. Her voice comes faster than it plays: only the page knows. What
+  // has not played goes when the server says it was cut (``interrupted``).
+  const heardTo = () => {
+    const ahead = queued();
+    if (!ahead) return;
+    const unplayed = 2 * Math.ceil(ahead * call.speaker.sampleRate);
+    call.ws.send(JSON.stringify({ type: 'played', bytes: Math.max(0, call.received - unplayed) }));
   };
   // Spoken over: what was not yet heard is dropped.
   const interrupted = () => {
@@ -652,6 +666,7 @@
       happen({ type: 'speech', on: true }); // your first transcribed words: you
       happen({ type: 'words' });
     } else if (event.type === 'onset' || event.type === 'turn_end') {
+      if (event.type === 'onset') heardTo();
       if (event.type === 'turn_end') call.drawn = call.slot = null; // a new question: no card yet
       happen({ type: event.type });
     } else if (event.type === 'heard') {
@@ -671,7 +686,7 @@
     } else if (event.type === 'saying') {
       // Lit as it is heard, not as it is written: her words come with the
       // audio made for them, which plays once what is queued ahead has.
-      const ahead = call.speaker ? Math.max(0, call.playhead - call.speaker.currentTime) : 0;
+      const ahead = queued();
       const said = event.text;
       call.follows.push(setTimeout(() => {
         const card = drawnCard();
@@ -775,7 +790,7 @@
     url.searchParams.set('page', chatPage()); // as a typed turn says it
     const ws = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
-    call = { ws, stream, sources: [], follows: [], playhead: 0, state: callState.start(voice().idle * 1000) };
+    call = { ws, stream, sources: [], follows: [], playhead: 0, received: 0, state: callState.start(voice().idle * 1000) };
     call.ring = ringback();
     engaged(button);
     ws.addEventListener('message', ({ data }) => (typeof data === 'string' ? relayed(JSON.parse(data)) : voiceChunk(data)));

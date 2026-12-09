@@ -273,6 +273,9 @@ async def _carry(
                 )
                 looks.add(looking)
                 looking.add_done_callback(looks.discard)
+            elif said.get("type") == "played":  # talked over: heard this far
+                if await realtime_calls.cut_where_heard(session, said.get("bytes")):
+                    await _send(ws, {"type": "interrupted"})
             elif cue := _cue(said):
                 await say(session, cue, as_app=as_app)
 

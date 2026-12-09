@@ -8189,35 +8189,27 @@ call and a tool to end it.</p>
 <hr />
 <h2 id="pronunciation">Pronunciation</h2>
 <p>One list says how every voice says a term: answers read aloud, the meeting
-bot, previews, and live calls. It starts with the stack's own names
-(Traefik as "traffic", Redis as "red-iss", PostgreSQL, SQLite, htmx,
-Pydantic, Ollama, uvicorn, Aegis, MCP, OTel), kept in code in
-<code>app/services/ai/domains/voice/spoken.py</code>, so a stack without a database
-still has it.</p>
+bot, previews, and live calls. The list is its rows (<code>voice_pronunciation</code>):
+a new table starts with the stack's own names (Traefik as "traffic", Redis
+as "red-iss", PostgreSQL, SQLite, htmx, Pydantic, Ollama, uvicorn, Aegis,
+MCP, OTel; <code>SEEDED</code> in <code>app/services/ai/domains/voice/spoken.py</code>, which is
+also what a stack without a database says), and from then on the rows are
+the only home of it.</p>
 <ul>
 <li><strong>Read aloud</strong>, the speech service swaps each term as a whole word, in
   any case, before the text is sent (<code>Traefiker</code> is left alone).</li>
 <li><strong>On a live call</strong> the model speaks for itself, so it is told the list
   as a "Say X as Y" section with the engine's call manners, which reach
   whichever model speaks (GPT-Live's voice model takes them as its own).</li>
-<li><strong>An app's own terms</strong> join it with one call, at import:</li>
+<li><strong>Edits</strong> are made in the chat's voice dialog (Pronunciation) or over the
+  API, and take effect on the next thing said, with no restart. Any row can
+  go, a seeded one too: its term is then said as written.</li>
 </ul>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">app.services.ai.service</span><span class="w"> </span><span class="kn">import</span> <span class="n">register_pronunciation</span>
-</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>
-</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a><span class="n">register_pronunciation</span><span class="p">(</span><span class="s2">&quot;Steward&quot;</span><span class="p">,</span> <span class="s2">&quot;stew-ard&quot;</span><span class="p">)</span>
-</span></code></pre></div>
-<ul>
-<li><strong>Edits</strong> are rows (<code>voice_pronunciation</code>), made in the chat's voice
-  dialog (Pronunciation) or over the API. A row wins over a default or an
-  app's own term and takes effect on the next thing said, with no restart;
-  removing it brings the default back. An entry may also keep an IPA
-  spelling, for a provider's own dictionary; none reads it yet.</li>
-</ul>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>curl<span class="w"> </span>http://localhost:8000/api/v1/voice/pronunciation<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq
-</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="c1"># An admin&#39;s: save one, or drop the saved row for a term</span>
-</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/api/v1/voice/pronunciation<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-19-4"><a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">&quot;Content-Type: application/json&quot;</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;term&quot;: &quot;Illiana&quot;, &quot;say&quot;: &quot;ill-ee-ah-na&quot;}&#39;</span>
-</span><span id="__span-19-5"><a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a>curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span>http://localhost:8000/api/v1/voice/pronunciation/Illiana
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>curl<span class="w"> </span>http://localhost:8000/api/v1/voice/pronunciation<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq
+</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="c1"># An admin&#39;s: save one, or drop a term&#39;s row</span>
+</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/api/v1/voice/pronunciation<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-18-4"><a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">&quot;Content-Type: application/json&quot;</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;term&quot;: &quot;Illiana&quot;, &quot;say&quot;: &quot;ill-ee-ah-na&quot;}&#39;</span>
+</span><span id="__span-18-5"><a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a>curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span>http://localhost:8000/api/v1/voice/pronunciation/Illiana
 </span></code></pre></div>
 <hr />
 <h2 id="in-overseer">In Overseer</h2>
@@ -8249,8 +8241,18 @@ from the one in use. Edit opens the profile in three steps:</p>
    Gemini takes the same words as the line's style), Listen to hear them
    unsaved, and Save.</li>
 </ol>
-<p>The profile keeps the choices, so the editor opens on them again. The
-chat's voice dialog keeps a profile's name, hearing model, reply and
+<p>The profile keeps the choices, so the editor opens on them again. What
+each choice says is a row: a table per dial (<code>voice_pace</code>, <code>voice_energy</code>,
+<code>voice_emotion</code>, <code>voice_accent</code>, <code>voice_writes</code>) and <code>voice_style</code>, seeded
+once from <code>delivery.py</code> and edited after; the profile holds keys into them
+(a profile with no dial picked speaks its text written by hand, <code>extra</code>).
+The instructions are put together for the model that says them: the
+accent line only where that model steers one, and a live engine's row says
+what its voice steers (<code>live_engine.steers</code>; Gemini Live also takes the
+accent's locale, <code>voice_accent.locale</code>). What the app tells a voice model
+in so many words (a call's greeting, check-in, goodbye and wrap-up, how a
+speech model reads a line, the pronunciation list's wording) is
+<code>voice_line</code> rows the same way. The chat's voice dialog keeps a profile's name, hearing model, reply and
 check-in, and opens the editor for the voice itself.</p>
 <p><strong>Models</strong> is one tight table: what the active profile uses, every speech,
 hearing and live model (with its price where the model catalog has one)

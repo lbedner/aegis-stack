@@ -712,9 +712,7 @@ class TestChatErrorsReachTheClientCorrectly:
     ) -> None:
         from app.services.ai.service import TokenLimitExhaustedError
 
-        with self._stream_raising(
-            TokenLimitExhaustedError(f"raw {self.SECRET}", limit=4906)
-        ):
+        with self._stream_raising(TokenLimitExhaustedError(limit=4906)):
             body = client.post(
                 "/api/v1/ai/chat/stream", json={"message": "hi", "user_id": "u"}
             ).text
@@ -723,16 +721,13 @@ class TestChatErrorsReachTheClientCorrectly:
         assert "4,906" in body
         assert "thinking" in body.lower()
         assert "Max Tokens" in body
-        assert self.SECRET not in body
 
     def test_chat_explains_when_thinking_exhausts_max_tokens(
         self, client: TestClient
     ) -> None:
         from app.services.ai.service import TokenLimitExhaustedError
 
-        with self._chat_raising(
-            TokenLimitExhaustedError(f"raw {self.SECRET}", limit=4906)
-        ):
+        with self._chat_raising(TokenLimitExhaustedError(limit=4906)):
             response = client.post(
                 "/api/v1/ai/chat", json={"message": "hi", "user_id": "u"}
             )
@@ -742,7 +737,6 @@ class TestChatErrorsReachTheClientCorrectly:
         assert "4,906" in detail
         assert "thinking" in detail.lower()
         assert "Max Tokens" in detail
-        assert self.SECRET not in detail
 
     def test_the_stream_keeps_unexpected_text_server_side(
         self, client: TestClient

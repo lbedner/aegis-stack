@@ -85,6 +85,10 @@ dev = [
     "pip-audit>=2.6.0",
     "sqlalchemy>=2.0.0",  # For migrate-fix integration tests
     "alembic>=1.13.0",    # For migrate-fix integration tests
+    "taskiq>=0.11.11,<0.13",    # tests/core: run the template's worker retry
+    "taskiq-redis>=1.0.2,<2",   # tests without a generated project; the same
+    # pins the taskiq worker template ships, so the dev env exercises the
+    # template's own range (a bare CLI env still skips those cases).
     "opencc-python-reimplemented>=0.1.7",  # Simplified → Traditional Chinese conversion
     "aegis-plugin-test",  # In-repo fake plugin (tests/fixtures); see [tool.uv.sources]
     "aegis-stack-conformance",  # In-repo plugin declaring every mechanism

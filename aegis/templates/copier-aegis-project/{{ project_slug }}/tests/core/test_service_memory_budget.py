@@ -13,60 +13,48 @@ change that adds the weight, on purpose, and lower it when a change makes
 the service lighter.
 """
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
-import subprocess
-import sys
 
 import pytest
 
 import app.services
+from app.services.system import load_cost
 from tests._conformance import CONFORMANCE
 
-pytestmark = CONFORMANCE
+# One worker measures every service once (``_costs`` is cached per process).
+pytestmark = [CONFORMANCE, pytest.mark.xdist_group("memory_budget")]
 
 # Megabytes each service this project ships adds when all of its modules
 # are loaded.
 BUDGET_MB = {
-    "ai": 140,
-    "auth": 50,
-    "backend": 10,
+    "ai": 135,
+    "auth": 55,
     "blog": 40,
     "change_queue": 50,
     "comms": 25,
-    "documents": 100,
-    "finance": 85,
-    "insights": 40,
-    "load_test": 25,
-    "meetings": 70,
-    "ops": 10,
+    "documents": 50,
+    "finance": 135,
+    "insights": 45,
+    "load_test": 20,
+    "mail": 45,
+    "meetings": 110,
+    "ops": 15,
     "payment": 55,
-    "rag": 75,
-    "research": 50,
-    "scheduler": 35,
+    "rag": 65,
+    "research": 55,
+    "scheduler": 30,
     "shared": 50,
-    "system": 45,
+    # ponytail: fastmcp counts here where the MCP component is installed
+    # (78 MB on mcp_finance, 58 without); a per-stack budget if it matters.
+    "system": 80,
 }
 # Allowed over budget before it fails: the larger of these. Memory varies a
 # few megabytes by platform and Python version.
 TOLERANCE_MB = 15
 TOLERANCE_SHARE = 0.25
-
-_MEASURE = """
-import importlib, pkgutil, resource, sys
-
-def rss():
-    used = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return used / 1024 / 1024 if sys.platform == "darwin" else used / 1024
-
-import app.core.config, app.core.log
-base = rss()
-package = importlib.import_module("app.services." + sys.argv[1])
-for found in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
-    importlib.import_module(found.name)
-print(rss() - base)
-"""
 
 
 def _installed() -> list[str]:
@@ -81,14 +69,15 @@ def _installed() -> list[str]:
 
 
 def _measure(service: str) -> float:
-    done = subprocess.run(
-        [sys.executable, "-c", _MEASURE, service],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert done.returncode == 0, f"{service} does not import: {done.stderr[-2000:]}"
-    return float(done.stdout.strip().splitlines()[-1])
+    """What ``service`` adds, in MB, loaded alone in a fresh Python on top
+    of the app's core, by Overseer's load-cost probe (``load_cost._load``).
+    Alone, not after the parts it uses (Overseer's reading): that bills a
+    shared library to whichever part loads first, which varies by stack."""
+    try:
+        read = asyncio.run(load_cost._load(f"app.services.{service}", []))
+    except load_cost.LoadError as exc:
+        pytest.fail(f"{service} does not import: {exc}")
+    return (read.after - read.before) / 2**20
 
 
 @cache
@@ -97,6 +86,12 @@ def _costs() -> dict[str, float]:
     services = _installed()
     with ThreadPoolExecutor(max_workers=8) as pool:
         return dict(zip(services, pool.map(_measure, services), strict=True))
+
+
+def test_the_measure_sees_what_a_service_adds() -> None:
+    """All zeros means the measure is broken; one service can be ~free
+    (``change_queue`` in the base stack)."""
+    assert max(_costs().values()) > 0
 
 
 @pytest.mark.parametrize("service", _installed())

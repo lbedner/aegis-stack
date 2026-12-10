@@ -7,8 +7,9 @@ or lines. The server checks it once, when it is drawn (``prepare``,
 by its map name, the options chosen for it, whether the selection brought
 it (the database under auth, the embeddings server under RAG), and the
 command. What every stack is built on (the Server, the frontend) is on
-every card. A selection ``aegis init`` refuses draws nothing: its rules
-come back as the tool's error."""
+every card. A selection ``aegis init`` refuses is drawn too, as she asked
+for it, with each rule it breaks in the rule's own sentence and what would
+satisfy it, and no command: the card shows where the build stands."""
 
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from app.core.stack_menu.component_utils import (
     extract_base_component_name,
     parse_component_name,
 )
-from app.core.stack_menu.selection import merged, split_services
+from app.core.stack_menu.selection import blueprints, merged, split_services
 from app.services.system import stack_menu
 from app.services.system.stack_menu import Blocked
 
@@ -45,19 +46,29 @@ class StackPart(BaseModel):
 
 
 class StackCard(BaseModel):
-    """What is kept: the parts the selection builds, and its command."""
+    """What is kept: the parts the selection builds, and its command; a
+    refused one's parts as asked, its rules and what is missing instead."""
 
     title: str
     command: str
     parts: list[StackPart]
+    rules: list[str] = []
+    missing: list[str] = []
+
+
+def _named(ask: StackAsk) -> list[str]:
+    """Each part she named, as spelled, by flag or by the blueprint that
+    stands for them (one the menu does not list stands for none)."""
+    blueprint = ask.blueprint if ask.blueprint in blueprints() else None
+    flags = flags_given(ask.components, ask.services, blueprint)
+    return [one for flag in flags for one in split_services(flag or "")]
 
 
 def _asked(ask: StackAsk) -> set[str]:
-    """The parts the selection did not bring: those she named, by flag or
-    by the blueprint that stands for them, and what every stack has."""
-    flags = flags_given(ask.components, ask.services, ask.blueprint)
-    named = (one for flag in flags for one in split_services(flag or ""))
-    return {extract_base_component_name(one) for one in named} | set(CORE_COMPONENTS)
+    """The parts the selection did not bring: those she named, and what
+    every stack has."""
+    named = {extract_base_component_name(one) for one in _named(ask)}
+    return named | set(CORE_COMPONENTS)
 
 
 def _part(spelled: str, asked: set[str]) -> StackPart:
@@ -71,19 +82,24 @@ def _part(spelled: str, asked: set[str]) -> StackPart:
 
 
 async def prepare(ask: StackAsk) -> StackCard:
-    """``ask`` checked and staged as the parts it builds; ValueError with
-    what to fix when there is no selection, or one ``aegis init`` would
-    refuse."""
+    """``ask`` checked and staged as the parts it builds, or as asked with
+    the rules it breaks; ValueError when there is no selection."""
     found = stack_menu.check_given(**ask.model_dump(exclude={"title"}))
     if found is None:
         raise ValueError(
             "no selection to draw: pass components, services or a blueprint, "
             "as you gave them to stack_menu"
         )
-    if isinstance(found, Blocked):
-        missing = f" Missing: {', '.join(found.missing)}." if found.missing else ""
-        raise ValueError(" ".join(found.rules) + missing)
     asked = _asked(ask)
+    if isinstance(found, Blocked):
+        components = merged(_named(ask), list(CORE_COMPONENTS))
+        return StackCard(
+            title=ask.title,
+            command="",
+            parts=[_part(one, asked) for one in components],
+            rules=found.rules,
+            missing=found.missing,
+        )
     components = merged(list(found.components), list(CORE_COMPONENTS))
     return StackCard(
         title=ask.title,

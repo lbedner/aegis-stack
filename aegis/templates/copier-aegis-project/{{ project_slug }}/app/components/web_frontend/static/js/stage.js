@@ -6,6 +6,8 @@
 (() => {
   let drawn = 0;
   const stage = () => document.getElementById('chat-stage');
+  // A panel's tab in the strip.
+  const tabOf = (panel) => document.querySelector(`#chat-stage-strip [data-tab="${panel.dataset.tabPanel}"]`);
   // A change, animated where the browser can (her figure stepping aside,
   // the card coming on).
   const animated = (change) => (document.startViewTransition ? document.startViewTransition(change) : change());
@@ -29,11 +31,20 @@
       });
       return slot;
     },
-    // A card loaded into its panel: its tab named by the card's title.
+    // A card loaded into its panel: its tab named by the card's title. On a
+    // call opened to build a stack (``data-opening``), a stack is the one
+    // being built: drawn again, it takes the last one's place, so the strip
+    // holds where the build stands, not every check.
     loaded(slot) {
-      const tab = document.querySelector(`#chat-stage-strip [data-tab="${slot.dataset.tabPanel}"]`);
+      const tab = tabOf(slot);
       const title = slot.querySelector('[data-card] > :first-child > :first-child');
       if (tab) tab.textContent = title?.textContent.trim() ?? '';
+      if (!stage().dataset.opening || !slot.querySelector('[data-card="stack"]')) return;
+      for (const old of document.querySelectorAll('#chat-stage-front > [data-tab-panel]')) {
+        if (old === slot || !old.querySelector('[data-card="stack"]')) continue;
+        tabOf(old)?.remove();
+        old.remove();
+      }
     },
     // The sentence she is on, under her name.
     saying(sentence) {

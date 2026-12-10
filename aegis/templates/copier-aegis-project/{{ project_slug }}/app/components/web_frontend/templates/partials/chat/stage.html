@@ -5,7 +5,8 @@
    speaker tile, her name and the line she is saying, and the card takes
    the stage, one at a time: each card is a tab (stage.js), the strip below
    naming every one she drew, the one up underlined. The call saves into the conversation the
-   chat had open: the thread stays the record.
+   chat had open: the thread stays the record. Opened to build a stack
+   (``data-opening``), the call opens on that (voice.js).
    Needs: ``chat_surface.stage_context``. #}
 {% extends "base.html" %}
 {% from "components/macros/form.html" import button_classes %}
@@ -15,7 +16,7 @@
 {% block title %}{{ assistant }}{% endblock %}
 {% block navbar %}{% endblock %}
 {% block page_body %}
-<main id="chat-stage" data-tabs="stage" class="group/stage h-screen flex flex-col px-4 md:px-6 py-4 gap-4">
+<main id="chat-stage" data-tabs="stage" {% if opening %}data-opening="{{ opening }}" {% endif %}class="group/stage h-screen flex flex-col px-4 md:px-6 py-4 gap-4">
   {{ conversation_field(conversation_id) }}
   <div class="flex items-center justify-between gap-3">
     <button type="button" onclick="history.back()" class="{{ button_classes('default') }}">Back to the chat</button>

@@ -1,9 +1,15 @@
 {# The stack a selection builds (``stack_card``), on Overseer's own map
    (``chat_stack_card.drawn``): in the thread a still thumbnail; opened
-   larger, the map whole and the command that builds it. #}
+   larger, the map whole and the command that builds it, or the rules a
+   refused one breaks and what would fix it. #}
 {% from "partials/chat/cards/_frame.html" import card_frame, card_map %}
 {% from "components/macros/layout.html" import command %}
-{% call card_frame("stack", card["title"], card["parts"]|length ~ " parts", card_url, large) %}
+{% call card_frame("stack", card["title"], "refused" if card["rules"] else card["parts"]|length ~ " parts", card_url, large) %}
   {{ card_map(stack_map, large) }}
-  {% if large %}<p data-command class="border-t border-aegis-border px-4 py-3 text-xs break-words">{{ command(card["command"]) }}</p>{% endif %}
+  {% if large and card["rules"] %}
+  <div data-refused class="border-t border-aegis-border px-4 py-3 text-sm text-aegis-amber space-y-1">
+    {% for rule in card["rules"] %}<p>{{ rule }}</p>{% endfor %}
+    {% if card["missing"] %}<p class="text-aegis-muted">Add: {{ card["missing"]|join(", ") }}</p>{% endif %}
+  </div>
+  {% elif large %}<p data-command class="border-t border-aegis-border px-4 py-3 text-xs break-words">{{ command(card["command"]) }}</p>{% endif %}
 {% endcall %}

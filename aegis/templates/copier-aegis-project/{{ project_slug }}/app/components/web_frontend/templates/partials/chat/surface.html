@@ -108,6 +108,12 @@
        onclick="this.search = conversationId() ? '?conversation_id=' + encodeURIComponent(conversationId()) : ''">
       {{ icon("zoom-in", "w-4 h-4") }}
     </a>
+    {% if operator %}
+    {# A new stack, built on the stage with her (BM-05): a new call. #}
+    <a href="{{ chat_path }}/stage?opening=build" data-build-stack class="{{ button_classes('default') }}" title="Build a stack" aria-label="Build a stack">
+      {{ icon("overview", "w-4 h-4") }}
+    </a>
+    {% endif %}
     {% endif %}
     <button type="button" id="chat-stop" hidden class="{{ button_classes('default') }}" aria-label="Stop">Stop</button>
     <button type="submit" id="chat-send" class="{{ button_classes('primary') }}" aria-label="Send" :disabled="!text.trim() && !staged">Send</button>

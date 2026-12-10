@@ -5,11 +5,16 @@ parts, and the card keeps them, so it redraws without checking again."""
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.web_frontend import chat_stack_card
 from app.core.ownership import HOST, by_cli
-from app.services.ai.domains.chat import stack_card
+from app.core.tools import result_data
+from app.services.ai.domains.chat import cards, stack_card
+from app.services.ai.domains.chat.cards import card_stage, draw_card
 from app.services.ai.domains.chat.stack_card import StackAsk
+from app.services.ai.domains.chat.user_memory import memory_user
+from tests._session import opens
 from tests.web.cards import CARDS, opened, stored
 from tests.web.dom import none, one, select, text
 from tests.web.overseer import AI, sign_in, status_with
@@ -93,6 +98,20 @@ async def test_opened_larger_a_refused_one_says_its_rule_not_a_command(
     large = opened(client, await stored("stack", await stack_card.prepare(REFUSED)))
     none(large, "[data-command]")
     assert "database" in text(one(large, "[data-refused]"))
+
+
+async def test_drawn_it_answers_what_the_check_found(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One call, not a ``stack_menu`` check and then the draw: the draw
+    hands back the card it kept, its command or the rules it breaks."""
+    monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
+    with memory_user("0", conversation_id="conv-1"), card_stage():
+        built = result_data(await draw_card("stack", ASK.model_dump()))
+        refused = result_data(await draw_card("stack", REFUSED.model_dump()))
+    assert built["card"]["command"].startswith("uvx aegis-stack init ")
+    assert refused["card"]["missing"] == ["database"]
+    assert not refused["card"]["command"]
 
 
 @pytest.mark.parametrize("ask", [{}, {"components": ""}])

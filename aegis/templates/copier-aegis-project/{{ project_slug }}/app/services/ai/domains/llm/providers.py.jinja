@@ -7,8 +7,10 @@ Uses PydanticAI agents with support for multiple providers.
 Uses LangChain chat models with support for multiple providers.
 {% endif %}
 """
+{%- if ai_framework != "pydantic-ai" %}
 
 from typing import Any
+{%- endif %}
 
 # providers stays the address every caller imports; what moved is
 # re-exported so none of them had to change.
@@ -37,11 +39,6 @@ from app.services.ai.models import PROVIDERS, AIProvider
 from app.services.ai.models.provider_names import LOCAL_PROVIDERS, local_base_url
 {%- endif %}
 {% if ai_framework == "pydantic-ai" %}
-{#- The ``openai`` package + pydantic-ai's OpenAI model ship only with the
-    openai extra, which is installed only for OpenAI-compatible providers.
-    Skip these module-level imports otherwise (e.g. an anthropic-only build),
-    or the module fails to import a package that was never installed. #}
-{%- set _has_openai = "openai" in ai_providers or "public" in ai_providers or "pollinations" in ai_providers or "openrouter" in ai_providers or "ollama" in ai_providers or "llamacpp" in ai_providers or "splash" in ai_providers or "mistral" in ai_providers or "cohere" in ai_providers %}
 
 import json
 import importlib
@@ -49,14 +46,7 @@ import os
 from collections.abc import Sequence
 
 import httpx
-{%- if _has_openai %}
-from openai import AsyncOpenAI
-{%- endif %}
 from pydantic_ai import Agent
-{%- if _has_openai %}
-from pydantic_ai.models.openai import OpenAIChatModel
-from pydantic_ai.providers.openai import OpenAIProvider
-{%- endif %}
 from pydantic_ai.settings import ModelSettings
 {% endif %}
 
@@ -78,23 +68,7 @@ from pydantic_ai.settings import ModelSettings
 __all__ = [
     "Agent",
     "ModelSettings",
-    "AsyncOpenAI",
-    "OpenAIChatModel",
-    "OpenAIProvider",
 ]
-
-{%- if not _has_openai %}
-
-# The ``openai`` package + pydantic-ai's OpenAI model ship only with the
-# openai extra, which no configured provider pulled in here (e.g. an
-# anthropic-only build). Bind the names to ``None`` so the module still
-# imports and tests can patch them; the OpenAI-backed paths (public, ollama)
-# are unreachable without one of those providers, and calling one raises a
-# clear ProviderError via the builders' own try/except.
-AsyncOpenAI: Any = None
-OpenAIChatModel: Any = None
-OpenAIProvider: Any = None
-{%- endif %}
 
 
 # Lazy loading of provider model classes to avoid import errors

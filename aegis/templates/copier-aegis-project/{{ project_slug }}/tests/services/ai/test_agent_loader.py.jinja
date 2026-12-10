@@ -689,13 +689,25 @@ class TestCodeModeLimits:
 
         running = 0
         most = 0
+        entered = 0
+        # The first script in waits (a second, at most) for another to
+        # arrive: a fixed short call could end before a loaded runner
+        # starts the second. A later one has nobody left to wait for.
+        arrived = asyncio.Event()
 
         async def probe() -> int:
             """Counts how many scripts are inside it at once."""
-            nonlocal running, most
+            nonlocal running, most, entered
             running += 1
+            entered += 1
             most = max(most, running)
-            await asyncio.sleep(0.05)
+            if running > 1:
+                arrived.set()
+            if entered == 1:
+                try:
+                    await asyncio.wait_for(arrived.wait(), 1)
+                except TimeoutError:
+                    pass
             running -= 1
             return most
 

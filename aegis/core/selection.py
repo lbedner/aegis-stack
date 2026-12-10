@@ -49,6 +49,7 @@ from .service_resolver import ServiceResolver
 from .stack_rules import (
     backend_database,
     embedder_rule,
+    idle_inference_rule,
     inference_answers,
     inference_engine,
     local_engine_rule,
@@ -190,6 +191,8 @@ def check_components(value: str) -> list[str]:
             except ValueError as e:
                 errors.append(str(e))
     if not errors and (rule := _scheduler_rule(parsed)):
+        errors.append(rule)
+    if not errors and (rule := idle_inference_rule(inference_answers(selected, []))):
         errors.append(rule)
     if errors:
         raise SelectionError(errors)

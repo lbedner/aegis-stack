@@ -6,6 +6,7 @@ MESSAGES: dict[str, str] = {
         "项目名称不合法，仅支持英文字母、数字、连字符和下划线。"
     ),
     "validation.reserved_name": "「{name}」是系统保留名称，请换一个。",
+    "validation.inference_runs_nothing": "inference[no_chat] runs no chat model server, and with no other server it runs nothing: add one (embeddings, kokoro_fastapi or speaches), or leave the inference component out.",
     "validation.rag_no_embedder": "RAG is set to embed through a server (embed_server), and this stack would have nothing to embed with: no embeddings server, no Ollama and no OpenAI provider. Add inference[embeddings], or keep the model in the app (embed_in_process).",
     "validation.local_provider_engine": "AI 提供方 {providers} 需要同名的 inference 组件引擎;此处的引擎是 '{engine}'。",
     "validation.name_too_long": "项目名称过长，最多 50 个字符。",

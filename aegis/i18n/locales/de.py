@@ -7,6 +7,7 @@ MESSAGES: dict[str, str] = {
         "und Unterstriche erlaubt."
     ),
     "validation.reserved_name": "'{name}' ist ein reservierter Name.",
+    "validation.inference_runs_nothing": "inference[no_chat] runs no chat model server, and with no other server it runs nothing: add one (embeddings, kokoro_fastapi or speaches), or leave the inference component out.",
     "validation.rag_no_embedder": "RAG is set to embed through a server (embed_server), and this stack would have nothing to embed with: no embeddings server, no Ollama and no OpenAI provider. Add inference[embeddings], or keep the model in the app (embed_in_process).",
     "validation.local_provider_engine": "Der KI-Anbieter {providers} braucht die gleichnamige Engine der Inference-Komponente; die Engine hier ist '{engine}'.",
     "validation.name_too_long": ("Projektname zu lang. Maximal 50 Zeichen erlaubt."),

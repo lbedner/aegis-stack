@@ -599,7 +599,22 @@ MENU: dict[str, Any] = {
             "(ollama, llamacpp, splash) runs that provider's engine: "
             "one local provider, not no_chat, not the other engine. "
             "Leave inference out and the provider brings it.",
-            "example": {"components": "inference[no_chat]", "services": "ai[ollama]"},
+            "example": {"components": "inference[llamacpp]", "services": "ai[ollama]"},
+        },
+        {
+            "name": "inference-runs-something",
+            "kind": "refuses",
+            "reads": [
+                "inference.engine",
+                "inference.speech",
+                "inference.hearing",
+                "inference.embeddings",
+            ],
+            "says": "An inference component with no chat model server "
+            "(no_chat) runs another: embeddings, a speech server "
+            "(kokoro_fastapi) or a hearing server (speaches). With "
+            "none it runs nothing, so add one or leave inference out.",
+            "example": {"components": "inference[no_chat]"},
         },
         {
             "name": "rag-embedder",
@@ -615,7 +630,7 @@ MENU: dict[str, Any] = {
             "one in the stack: the inference component's embeddings "
             "server, Ollama, or OpenAI among the providers.",
             "example": {
-                "components": "inference[no_chat]",
+                "components": "inference[no_chat,kokoro_fastapi]",
                 "services": "ai[anthropic,rag,embed_server]",
             },
         },

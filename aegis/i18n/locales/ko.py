@@ -7,6 +7,7 @@ MESSAGES: dict[str, str] = {
         "밑줄만 사용할 수 있습니다."
     ),
     "validation.reserved_name": "'{name}'은(는) 예약된 이름입니다.",
+    "validation.inference_runs_nothing": "inference[no_chat] runs no chat model server, and with no other server it runs nothing: add one (embeddings, kokoro_fastapi or speaches), or leave the inference component out.",
     "validation.rag_no_embedder": "RAG is set to embed through a server (embed_server), and this stack would have nothing to embed with: no embeddings server, no Ollama and no OpenAI provider. Add inference[embeddings], or keep the model in the app (embed_in_process).",
     "validation.local_provider_engine": "AI 제공자 {providers}에는 같은 이름의 inference 컴포넌트 엔진이 필요합니다. 여기의 엔진은 '{engine}'입니다.",
     "validation.name_too_long": (

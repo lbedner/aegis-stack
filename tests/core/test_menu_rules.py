@@ -30,6 +30,7 @@ ENFORCED = {
         stack_rules.local_engine_rule,
         selection._local_provider_rule,
     ],
+    "inference-runs-something": [stack_rules.idle_inference_rule],
     "rag-embedder": [stack_rules.embedder_rule, selection._embedder_rule],
     "rag-embed-place": [stack_rules.embed_place_rule],
     "insights-per-user": [service_resolver.per_user_rule],

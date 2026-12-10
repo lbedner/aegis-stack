@@ -12,6 +12,11 @@ MESSAGES = {
     "validation.evals_needs_pydantic_ai": "ai[evals] needs Pydantic AI: its "
     "harness scores Pydantic AI tool calls, "
     "which {framework} does not record",
+    "validation.inference_runs_nothing": "inference[no_chat] runs no chat model "
+    "server, and with no other server it "
+    "runs nothing: add one (embeddings, "
+    "kokoro_fastapi or speaches), or leave "
+    "the inference component out.",
     "validation.invalid_name": "Invalid project name. Only letters, numbers, "
     "hyphens, and underscores are allowed.",
     "validation.invalid_python": "Invalid Python version '{version}'. Must be one "

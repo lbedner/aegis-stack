@@ -671,6 +671,25 @@ def test_the_component_runs_with_no_chat_server() -> None:
     assert not [v for v in found["volumes"] if v.startswith("no_chat")]
 
 
+@pytest.mark.parametrize(
+    "component", ["inference[no_chat]", "inference[no_chat,docker]"]
+)
+def test_a_component_that_runs_no_server_is_refused(component: str) -> None:
+    from aegis.core.selection import SelectionError, check_components
+
+    with pytest.raises(SelectionError, match="no_chat"):
+        check_components(component)
+
+
+@pytest.mark.parametrize("server", ["embeddings", "kokoro_fastapi", "speaches"])
+def test_no_chat_beside_another_server_builds(server: str) -> None:
+    from aegis.core.selection import check_components
+
+    assert f"inference[no_chat,{server}]" in check_components(
+        f"inference[no_chat,{server}]"
+    )
+
+
 def test_a_local_provider_has_nothing_to_chat_with_without_a_chat_server() -> None:
     from aegis.core.selection import SelectionError, stack_components
     from aegis.core.stack_rules import local_engine_rule

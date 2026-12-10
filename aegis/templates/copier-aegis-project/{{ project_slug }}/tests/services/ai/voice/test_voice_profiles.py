@@ -1,10 +1,10 @@
 """The voice and the call setup live in the database.
 
 How the assistant sounds is a row the app changes (the voice profile), and
-so is what a call runs on (the call setup), the way the active model is:
-switching or editing either changes the next thing said, with no .env edit
-and no restart. .env only seeds them. Picking a model changes the setup,
-never the voice.
+so is what a call hears and runs on (the call setup), the way the active
+model is: switching or editing either changes the next thing said, with no
+.env edit and no restart. .env only seeds them. A voice is the whole of how
+she sounds: the engine and model that say her are its own.
 """
 
 from types import SimpleNamespace
@@ -24,7 +24,6 @@ def _settings(**overrides: Any) -> SimpleNamespace:
         "TTS_PROVIDER": "openai",
         "TTS_MODEL": "gpt-4o-mini-tts-2025-03-20",
         "TTS_VOICE": "marin",
-        "TTS_VOICES": {},
         "TTS_SPEED": 1.2,
         "TTS_INSTRUCTIONS": "Voice Affect: Warm.",
         "TTS_DELIVERY": None,
@@ -48,17 +47,27 @@ class TestSeeding:
         setup = await profiles.call_setup(async_db_session)
 
         assert seeded is not None and seeded.is_active
-        assert seeded.voices == {"openai": "marin"}
+        assert seeded.voice == "marin"
+        assert (seeded.tts_provider, seeded.tts_model) == (
+            "openai",
+            "gpt-4o-mini-tts-2025-03-20",
+        )
         assert (seeded.tts_speed, seeded.extra) == (
             1.2,
             "Voice Affect: Warm.",
         )
         assert setup is not None
-        assert (setup.tts_model, setup.stt_model, setup.live_engine) == (
-            "gpt-4o-mini-tts-2025-03-20",
-            "gpt-transcribe",
-            "gpt-live",
+        assert (setup.stt_model, setup.live_engine) == ("gpt-transcribe", "gpt-live")
+
+    async def test_a_first_voice_with_none_in_env_names_its_engines_default(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        """A profile always names its voice: what speaks is what is shown."""
+        seeded = await profiles.seed_from_settings(
+            async_db_session, _settings(TTS_VOICE=None)
         )
+
+        assert seeded is not None and seeded.voice == "alloy"
 
     # Seeds twice on purpose (that is the behaviour under test), then reads
     # the setup back: three reads of it; four would be an N+1.
@@ -72,11 +81,11 @@ class TestSeeding:
         )
 
         assert again is None
-        assert [p.voices for p in await profiles.list_profiles(async_db_session)] == [
-            {"openai": "marin"}
-        ]
-        setup = await profiles.call_setup(async_db_session)
-        assert setup is not None and setup.tts_model == "gpt-4o-mini-tts-2025-03-20"
+        assert [
+            (p.voice, p.tts_model)
+            for p in await profiles.list_profiles(async_db_session)
+        ] == [("marin", "gpt-4o-mini-tts-2025-03-20")]
+        assert await profiles.call_setup(async_db_session) is not None
 
 
 class TestActivating:
@@ -91,7 +100,7 @@ class TestActivating:
         second = await profiles.create(
             async_db_session,
             name="Nova, plain",
-            voices={"openai": "nova"},
+            voice="nova",
         )
 
         await profiles.activate(async_db_session, second.id)
@@ -114,7 +123,7 @@ class TestActivating:
         made = await profiles.create(async_db_session, name="Faster", tts_speed=1.4)
 
         assert made.tts_speed == 1.4
-        assert made.voices == {"openai": "marin"}
+        assert made.voice == "marin"
         assert (made.style, made.pace) == ("calm", "slow")
         assert not made.is_active
 
@@ -129,50 +138,84 @@ class TestActivating:
 
 
 class TestPickingAModel:
-    """What a call runs on is the setup's: no pick changes how she sounds."""
+    """What a call hears and runs on is the setup's; what speaks her is the
+    voice's own."""
 
-    # Seeds, then makes three picks on purpose, each reading the setup once:
-    # four reads of it; five would be an N+1.
+    # Seeds, then makes three picks on purpose, each reading the setup or
+    # the voice once: four reads of each; five would be an N+1.
     @pytest.mark.queryspy(threshold=5)
-    async def test_speaking_hearing_and_calling_leave_the_voice_alone(
+    async def test_speaking_is_the_voices_hearing_and_calling_the_setups(
         self, async_db_session: AsyncSession
     ) -> None:
         settings = _settings()
         seeded = await profiles.seed_from_settings(async_db_session, settings)
         assert seeded is not None
-        before = seeded.model_dump()
 
-        await profiles.speak_with(async_db_session, settings, "kokoro")
+        spoken = await profiles.speak_with(
+            async_db_session, settings, "gpt-4o-mini-tts-2025-12-15"
+        )
         await profiles.hear_with(async_db_session, settings, "whisper-1")
         setup = await profiles.set_up(async_db_session, settings, live_engine="x")
 
-        voice = await profiles.active_profile(async_db_session)
-        assert voice is not None and voice.model_dump() == before
-        assert (setup.tts_model, setup.stt_model, setup.live_engine) == (
-            "kokoro",
-            "whisper-1",
-            "x",
+        assert (spoken.id, spoken.tts_provider, spoken.tts_model) == (
+            seeded.id,
+            "openai",
+            "gpt-4o-mini-tts-2025-12-15",
         )
+        assert (setup.stt_model, setup.live_engine) == ("whisper-1", "x")
 
-    # Seeds, then reads the setup back on purpose: two reads of it; three
-    # would be an N+1.
-    @pytest.mark.queryspy(threshold=3)
-    async def test_a_voice_on_one_provider_keeps_the_others(
+    @pytest.mark.parametrize("model", ["kokoro", "tts-1"])
+    async def test_a_speaking_model_that_cannot_say_her_is_refused(
+        self, async_db_session: AsyncSession, model: str
+    ) -> None:
+        """Another voice would speak, not her: another engine, or a model
+        of hers that does not say her voice. Her there is another profile."""
+        settings = _settings()
+        await profiles.seed_from_settings(async_db_session, settings)
+
+        with pytest.raises(profiles.VoiceProfileError, match="another profile"):
+            await profiles.speak_with(async_db_session, settings, model)
+
+    async def test_a_voice_given_is_spoken_on_its_engine(
         self, async_db_session: AsyncSession
     ) -> None:
+        """A Kokoro voice given to a voice on OpenAI moves her to Kokoro, on
+        a model that says it: picking a voice is hearing it."""
         seeded = await profiles.seed_from_settings(async_db_session, _settings())
-        assert seeded is not None and seeded.id is not None
+        assert seeded is not None
 
-        setup = await profiles.call_setup(async_db_session)
-        assert setup is not None
-        spoken, _ = await profiles.give_voice(
-            async_db_session, setup, seeded, "local_server:af_heart"
+        spoken = await profiles.give_voice(
+            async_db_session, seeded, "local_server:bf_lily", "tts-1"
         )
 
-        assert spoken.voices == {
-            "openai": "marin",
-            "local_server": "local_server:af_heart",
-        }
+        assert (spoken.tts_provider, spoken.tts_model, spoken.voice) == (
+            "local_server",
+            "kokoro",
+            "local_server:bf_lily",
+        )
+
+    async def test_switching_voices_switches_what_speaks(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        settings = _settings()
+        await profiles.seed_from_settings(async_db_session, settings)
+        lily = await profiles.create(
+            async_db_session,
+            name="Lily",
+            tts_provider="local_server",
+            tts_model="kokoro",
+            voice="local_server:bf_lily",
+        )
+        service = SimpleNamespace(_stt_service=None, _tts_service=None)
+
+        rows = await profiles.activate(async_db_session, lily.id)  # type: ignore[arg-type]
+        profiles.apply(next(p for p in rows if p.is_active), settings, service)
+
+        assert (settings.TTS_PROVIDER, settings.TTS_MODEL, settings.TTS_VOICE) == (
+            "local_server",
+            "kokoro",
+            "local_server:bf_lily",
+        )
 
 
 class TestApplying:
@@ -180,45 +223,31 @@ class TestApplying:
     services, which read their config once, are dropped so the next call
     rebuilds."""
 
-    def test_the_voice_on_the_setups_provider_is_the_one_spoken(self) -> None:
+    def test_the_voice_is_the_one_spoken(self) -> None:
         settings = _settings()
         service = SimpleNamespace(_stt_service=object(), _tts_service=object())
         voice = VoiceProfile(
             name="Nova",
-            voices={"openai": "nova", "kokoro": "af_heart"},
+            tts_provider="local_server",
+            tts_model="kokoro",
+            voice="local_server:af_heart",
             tts_speed=1.0,
         )
-        setup = CallSetup(
-            tts_provider="kokoro",
-            tts_model="kokoro",
-            reply="answer",
-            working_sound="none",
-        )
+        setup = CallSetup(reply="answer", working_sound="none")
 
         profiles.apply(voice, settings, service, setup)
 
         assert (settings.TTS_VOICE, settings.TTS_MODEL, settings.TTS_SPEED) == (
-            "af_heart",
+            "local_server:af_heart",
             "kokoro",
             1.0,
         )
-        assert settings.TTS_VOICES == {"openai": "nova", "kokoro": "af_heart"}
         assert settings.TTS_INSTRUCTIONS is None
         assert (settings.VOICE_REPLY, settings.VOICE_WORKING_SOUND) == (
             "answer",
             "none",
         )
         assert service._stt_service is None and service._tts_service is None
-
-    def test_a_voice_with_none_on_the_provider_speaks_its_default(self) -> None:
-        settings = _settings(TTS_PROVIDER="gemini")
-        service = SimpleNamespace(_stt_service=None, _tts_service=None)
-
-        profiles.apply(
-            VoiceProfile(name="Hers", voices={"openai": "marin"}), settings, service
-        )
-
-        assert settings.TTS_VOICE is None
 
 
 class TestAtStartup:
@@ -240,9 +269,7 @@ class TestAtStartup:
         self, async_db_session: AsyncSession
     ) -> None:
         await profiles.seed_from_settings(async_db_session, _settings())
-        nova = await profiles.create(
-            async_db_session, name="Nova", voices={"openai": "nova"}
-        )
+        nova = await profiles.create(async_db_session, name="Nova", voice="nova")
         await profiles.activate(async_db_session, nova.id)
         await profiles.set_up(async_db_session, _settings(), reply="answer")
         settings = _settings()  # .env still says marin, live
@@ -267,7 +294,10 @@ async def test_anything_headless_speaks_in_the_active_voice(
     assert await profiles.active_settings(async_db_session, settings) is settings
     async_db_session.add(
         VoiceProfile(
-            name="Hers", is_active=True, voices={settings.TTS_PROVIDER: "nova"}
+            name="Hers",
+            is_active=True,
+            tts_provider=settings.TTS_PROVIDER,
+            voice="nova",
         )
     )
     await async_db_session.commit()
@@ -312,27 +342,14 @@ def test_a_profile_speaks_on_a_model_that_speaks_its_voice(
     from app.services.ai.domains.voice import get_voice
     from app.services.ai.domains.voice.tts.config import get_tts_config
 
-    profile = VoiceProfile(name="Her", voices={"openai": voice})
-    used = settings.model_copy(update={"TTS_PROVIDER": "openai", "TTS_MODEL": "tts-1"})
+    profile = VoiceProfile(
+        name="Her", tts_provider="openai", tts_model="tts-1", voice=voice
+    )
 
-    spoken = get_tts_config(profiles.settings_for(profile, used)).get_model()
+    spoken = get_tts_config(profiles.settings_for(profile, settings)).get_model()
 
     assert spoken in get_voice(voice).model_ids  # type: ignore[union-attr]
     assert (spoken == "tts-1") is kept
-
-
-def test_applying_a_profile_leaves_the_setups_model_be() -> None:
-    """The model is the call setup's: a profile whose voice another model
-    speaks is said on that one without the setup's model being moved (it
-    drifted from the row, and the next profile inherited it)."""
-    from app.core.config import settings
-
-    on = settings.model_copy(update={"TTS_PROVIDER": "openai", "TTS_MODEL": "tts-1"})
-    profiles.apply(
-        VoiceProfile(name="Her", voices={"openai": "marin"}), on, SimpleNamespace()
-    )
-
-    assert on.TTS_MODEL == "tts-1"
 
 
 def test_a_profile_brings_how_she_words_things_onto_the_settings() -> None:
@@ -341,7 +358,7 @@ def test_a_profile_brings_how_she_words_things_onto_the_settings() -> None:
     from app.services.ai.domains.voice.delivery import Delivery
 
     picked = Delivery(writes="british")
-    her = VoiceProfile(name="Her", voices={}, **picked.model_dump())
+    her = VoiceProfile(name="Her", **picked.model_dump())
 
     on = profiles.settings_for(her, settings)
     assert on.TTS_DELIVERY == picked.model_dump()
@@ -353,7 +370,7 @@ def test_a_voice_written_by_hand_speaks_its_own_words() -> None:
     put together from the choices."""
     from app.core.config import settings
 
-    her = VoiceProfile(name="Her", voices={}, extra="Speak like a lighthouse.")
+    her = VoiceProfile(name="Her", voice="alloy", extra="Speak like a lighthouse.")
 
     on = profiles.settings_for(her, settings)
     assert (on.TTS_INSTRUCTIONS, on.TTS_DELIVERY) == ("Speak like a lighthouse.", None)

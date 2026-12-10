@@ -39,13 +39,9 @@ class VoiceSettings(SpeechServerSettings):
     TTS_MODEL: str | None = (
         None  # Model: tts-1 (fast), tts-1-hd (quality). None = default
     )
-    TTS_VOICE: str | None = (
-        None  # Voice: alloy, echo, fable, onyx, nova, shimmer. None = alloy
-    )
-    # The voice on each speaking provider (a TTS provider id -> its voice
-    # id): the active profile's. TTS_VOICE is the one for TTS_PROVIDER, and a
-    # live call speaks the one for its vendor (``live_engines.call_voice``).
-    TTS_VOICES: dict[str, str] = Field(default_factory=dict)
+    # Her voice, one of TTS_PROVIDER's (None: its default); a live call on
+    # that provider's vendor speaks it too (``live_engines.call_voice``).
+    TTS_VOICE: str | None = None
     # Sent to the model as ``speed`` (it used to be read and never sent).
     TTS_SPEED: float = Field(default=1.0, ge=TTS_SPEED_MIN, le=TTS_SPEED_MAX)
     # How it is said, as a voice's text written by hand: sent as is when no

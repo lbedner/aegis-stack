@@ -48,13 +48,19 @@ async def no_voices(session: AsyncSession) -> None:
 
 
 async def only_profile(session: AsyncSession) -> Any:
-    """One active voice profile, every other removed: alloy on OpenAI, the
-    call setup speaking on tts-1."""
+    """One active voice profile, every other removed: alloy on OpenAI,
+    spoken on tts-1."""
     from app.services.ai.models.voice import CallSetup, VoiceProfile
 
     await no_voices(session)
-    session.add(CallSetup(tts_provider="openai", tts_model="tts-1"))
-    profile = VoiceProfile(name="Hers", is_active=True, voices={"openai": "alloy"})
+    session.add(CallSetup())
+    profile = VoiceProfile(
+        name="Hers",
+        is_active=True,
+        tts_provider="openai",
+        tts_model="tts-1",
+        voice="alloy",
+    )
     session.add(profile)
     await session.commit()
     return profile

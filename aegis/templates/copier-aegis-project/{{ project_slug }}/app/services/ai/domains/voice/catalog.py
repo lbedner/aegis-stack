@@ -312,6 +312,11 @@ def get_tts_providers() -> list[ProviderInfo]:
     return _TTS_PROVIDERS.copy()
 
 
+def get_tts_provider(provider_id: str) -> ProviderInfo | None:
+    """A speech provider by id; None for one the catalog does not know."""
+    return next((p for p in _TTS_PROVIDERS if p.id == provider_id), None)
+
+
 def get_tts_models(provider_id: str | None = None) -> list[ModelInfo]:
     """Get TTS models, optionally filtered by provider."""
     if provider_id is None:
@@ -391,6 +396,12 @@ def speaking_model(voice_id: str, model: str | None) -> str | None:
         return model
     default = DEFAULT_TTS_MODELS.get(TTSProvider(voice.provider_id))
     return default if default in voice.model_ids else voice.model_ids[0]
+
+
+def says(voice_id: str, model_id: str) -> bool:
+    """Whether speech model ``model_id`` says ``voice_id`` (else another
+    voice would speak in its place: ``speaking_model``)."""
+    return speaking_model(voice_id, model_id) == model_id
 
 
 def get_stt_providers() -> list[ProviderInfo]:

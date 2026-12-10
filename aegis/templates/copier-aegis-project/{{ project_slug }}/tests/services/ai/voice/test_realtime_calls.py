@@ -48,15 +48,17 @@ USER = "7"
 
 
 def _voice(
-    voices: dict[str, str] | None = None,
+    voice: str | None = None,
+    provider: str = "openai",
     speed: float = 1.0,
     style: str | None = None,
     writes: str | None = None,
 ) -> SimpleNamespace:
-    """Settings sounding as a voice: hers on each provider, her speed, her
+    """Settings sounding as a voice: hers (on ``provider``), her speed, her
     delivery, and how she words things (``writes``)."""
     return SimpleNamespace(
-        TTS_VOICES=voices or {},
+        TTS_PROVIDER=provider,
+        TTS_VOICE=voice,
         TTS_SPEED=speed,
         TTS_INSTRUCTIONS=style,
         TTS_DELIVERY={"writes": writes} if writes else None,
@@ -394,14 +396,21 @@ class TestACallKnowsWhoSheIs:
         assert 'Say "Traefik" as "traffic".' in told
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("model", ["openai:gpt-live-1", "google:gemini-3.8-live"])
+    @pytest.mark.parametrize(
+        ("model", "hers", "provider"),
+        [
+            ("openai:gpt-live-1", "marin", "openai"),
+            ("google:gemini-3.8-live", "Kore", "gemini"),
+        ],
+    )
     async def test_the_model_that_speaks_takes_her_delivery(
-        self, monkeypatch: pytest.MonkeyPatch, model: str
+        self, monkeypatch: pytest.MonkeyPatch, model: str, hers: str, provider: str
     ) -> None:
         """Her style is hers on every engine: a model that speaks for
         itself is told it with the call manners (GPT-Live's voice as its
-        own, every other engine ahead of her prompt), in her voice there."""
-        voice = _voice({"openai": "marin", "gemini": "Kore"}, style="Warm, dry.")
+        own, every other engine ahead of her prompt), in her voice on her
+        vendor."""
+        voice = _voice(hers, provider, style="Warm, dry.")
         _, realtime = await _built(
             monkeypatch, model=model, instructions="Keep it short.", voice=voice
         )
@@ -413,7 +422,7 @@ class TestACallKnowsWhoSheIs:
         assert "Warm, dry." in told
         settings = realtime["model_settings"]
         spoken = settings.get("openai_voice") or settings.get("google_voice")
-        assert spoken == ("marin" if model.startswith("openai") else "Kore")
+        assert spoken == hers
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -437,7 +446,7 @@ class TestACallKnowsWhoSheIs:
             model=model,
             chained=chained,
             instructions="Keep it short.",
-            voice=_voice({"openai": "marin"}, writes="british"),
+            voice=_voice("marin", writes="british"),
         )
 
         assert DIALS["writes"]["british"] in realtime["manners"]
@@ -1030,7 +1039,7 @@ class TestTheSettings:
             session_settings,
         )
 
-        voice = _voice({"openai": "cedar"}, speed=1.2)
+        voice = _voice("cedar", speed=1.2)
         assert session_settings(
             "openai:gpt-realtime-2.1", voice, 1200, steering=OPENAI_STEERS
         ) == {
@@ -1077,7 +1086,7 @@ class TestTheSettings:
         OpenAI's settings would name a voice it does not have."""
         from app.services.ai.domains.voice.session_settings import session_settings
 
-        voice = _voice({"openai": "cedar"})
+        voice = _voice("cedar")
         assert session_settings("google:gemini-3.8-live", voice, 1200) == {
             "max_tokens": 1200,
             "google_vad": {
@@ -1087,20 +1096,18 @@ class TestTheSettings:
             },
         }
 
-    def test_a_call_speaks_her_voice_for_its_vendor(self) -> None:
-        """One voice, a voice per engine: Gemini Live speaks her Gemini
-        voice, OpenAI her OpenAI one, from the same profile."""
+    def test_a_call_speaks_her_voice_on_its_vendor_only(self) -> None:
+        """One voice: a call on her engine's vendor speaks it; another
+        vendor's speaks its own (her there is another profile)."""
         from app.services.ai.domains.voice.session_settings import session_settings
 
-        voice = _voice({"gemini": "Kore", "openai": "marin", "kokoro": "af_heart"})
+        voice = _voice("Kore", "gemini")
         assert (
             session_settings("google:gemini-3.8-live", voice, None)["google_voice"]
             == "Kore"
         )
-        assert (
-            session_settings("openai:gpt-realtime-2.1", voice, None)["openai_voice"]
-            == "marin"
-        )
+        for other in ("openai:gpt-realtime-2.1", "openai:gpt-live-1"):
+            assert "openai_voice" not in session_settings(other, voice, None)
 
     @pytest.mark.parametrize(
         ("accent", "locale"),
@@ -1114,7 +1121,7 @@ class TestTheSettings:
         from app.services.ai.domains.voice.live_engines import GEMINI_LIVE
         from app.services.ai.domains.voice.session_settings import session_settings
 
-        voice = _voice({"gemini": "Kore"})
+        voice = _voice("Kore", "gemini")
         voice.TTS_DELIVERY = {"accent": accent}
         found = session_settings(
             "google:gemini-3.8-live", voice, None, steering=GEMINI_LIVE
@@ -1127,7 +1134,7 @@ class TestTheSettings:
         steers): an older Gemini Live picks its language itself."""
         from app.services.ai.domains.voice.session_settings import session_settings
 
-        voice = _voice({"gemini": "Kore"})
+        voice = _voice("Kore", "gemini")
         voice.TTS_DELIVERY = {"accent": "british"}
         found = session_settings("google:gemini-2.5-live", voice, None, steering=[])
 
@@ -1149,25 +1156,13 @@ class TestTheSettings:
             .values(locale="en-IE")
         )
         await profiles.active_settings(async_db_session, settings)
-        voice = _voice({"gemini": "Kore"})
+        voice = _voice("Kore", "gemini")
         voice.TTS_DELIVERY = {"accent": "british"}
 
         found = session_settings(
             "google:gemini-3.8-live", voice, None, steering=["locale"]
         )
         assert found["google_language_code"] == "en-IE"
-
-    def test_a_voice_with_none_for_the_vendor_leaves_the_model_its_own(self) -> None:
-        """No voice made up for her: a profile with nothing on OpenAI lets
-        the model speak its default, and the voice dialog says she has none
-        there (``chat_calls``)."""
-        from app.services.ai.domains.voice.session_settings import session_settings
-
-        voice = _voice({"kokoro": "af_heart"})
-        assert "openai_voice" not in session_settings("openai:gpt-live-1", voice, None)
-        assert "openai_voice" not in session_settings(
-            "openai:gpt-realtime-2.1", voice, None
-        )
 
     def test_gemini_waits_out_a_breath_mid_thought(self) -> None:
         """Quick to end a turn, but not on a pause mid-sentence: Google's
@@ -1186,7 +1181,7 @@ class TestTheSettings:
 
         assert session_settings(
             "openai:gpt-live-1",
-            _voice({"openai": "cedar"}, speed=1.2),
+            _voice("cedar", speed=1.2),
             1200,
             instructions="Keep it short.",
         ) == {"openai_voice": "cedar", "openai_live_instructions": "Keep it short."}
@@ -1480,7 +1475,5 @@ def test_a_call_speaks_only_a_prebuilt_gemini_voice(
     )
     monkeypatch.setattr(library, "KEPT", {amelia.id: amelia})
 
-    assert call_voice("google:gemini-3.8-live", {"gemini": "Kore"}) == "Kore"
-    assert (
-        call_voice("google:gemini-3.8-live", {"gemini": "voice_en_gb_amelia"}) is None
-    )
+    assert call_voice("google:gemini-3.8-live", "gemini", "Kore") == "Kore"
+    assert call_voice("google:gemini-3.8-live", "gemini", "voice_en_gb_amelia") is None

@@ -7,132 +7,81 @@
    the pronunciation list.
    Previews play through voice.js's Listen handler ([data-speak]). #}
 {% from "components/macros/icons.html" import icon %}
-{% from "components/macros/chat.html" import call_part, model_row, model_search, voice_chip, speak_button, speaking_line %}
-{% from "components/macros/form.html" import action, field, text_input, number_input, select, primary_button %}
+{% from "components/macros/chat.html" import call_part, model_row, model_search, voice_chip, speaking_line, speaker_row %}
+{% from "components/macros/form.html" import action, button_classes, field, text_input, number_input, select, primary_button %}
 {% from "components/macros/feedback.html" import error_banner, empty_state %}
-{% from "components/macros/layout.html" import chip, dialog_title, dropdown, menu_item %}
+{% from "components/macros/layout.html" import chip, dialog_back, dialog_title, lazy %}
 {% from "components/macros/table.html" import data_table %}
-
-{# Her voice on each engine that speaks, each heard there; where she has
-   none, the designer picks one. #}
-{% macro engine_rows(engines, preview, voice) %}
-<ul class="divide-y divide-aegis-border/60 text-sm" data-voice-engines>
-  {% for engine in engines %}
-  <li class="flex items-center justify-between gap-2 py-1.5" data-engine="{{ engine.provider }}">
-    <span class="text-aegis-text">{{ engine.name }}{% if engine.local %} <span class="text-aegis-muted">local</span>{% endif %}</span>
-    {% if engine.voice %}<span class="flex items-center gap-2 text-aegis-text">{{ engine.voice }}{{ speak_button(preview ~ "?engine=" ~ engine.provider) }}</span>
-    {% else %}<span class="flex items-center gap-2"><span class="text-aegis-amber">Not set</span>
-      <a data-engine-pick href="/overseer/services/ai/voice?profile={{ voice.id }}&filtered=1&provider={{ engine.provider }}" class="text-xs text-aegis-teal hover:underline">Pick</a></span>{% endif %}
-  </li>
-  {% endfor %}
-</ul>
-{% endmacro %}
 
 {% if view == "chip" %}
 {{ voice_chip(active, path, calling) }}
 
 {% elif view == "list" %}
 {% if chip_oob %}{{ voice_chip(active, path, calling, oob=True) }}{% endif %}
-{# Two panels: the call (its setup, and who it speaks as) and the voice in
-   use (her style, her voice on each engine, the shared pronunciation),
-   side by side in the widest dialog (``data-wider``), the call's three
-   stage cards taking three fifths. Every voice, and making one, is behind
-   Manage. #}
-<div id="voice-profiles" class="space-y-4" data-wider>
+{# The call (its setup: one model, or what hears and thinks) and who it
+   speaks as: the voice in use, with Change listing every voice and
+   whether it can be heard now, each with a preview; the line under sums
+   the call up. Every voice, and making one, is behind Voices. #}
+<div id="voice-profiles" class="space-y-4">
   {{ dialog_title("Calls and voice" if setup is not none else "Voice", "A pick takes effect on the next call, or the next thing said.") }}
-  <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-5 items-start">
-  <section class="space-y-4 rounded-lg border border-aegis-border p-4 lg:col-span-3">
-    {% if setup is not none %}
-    <div class="space-y-2" data-calls data-call-mode="{{ setup.mode }}">
-      <h3 class="micro-label text-aegis-muted">Setup</h3>
-      <nav class="flex flex-wrap gap-2" aria-label="How a call runs">
-        {% for m in setup.modes %}{{ chip(m.label, m.active, m.url, hx_dialog(m.url)) }}{% endfor %}
-      </nav>
-      <div class="grid gap-2 {% if setup.mode == 'chain' %}grid-cols-3{% endif %}">
-        {% for part in setup.parts %}{{ call_part(part) }}{% endfor %}
-      </div>
-      {% if setup.summary %}
-      <p data-call-summary class="text-xs text-aegis-muted">
-        <span class="{{ 'text-aegis-teal' if setup.summary.local else 'text-aegis-amber' }}">{{ setup.summary.where }}</span> · {{ setup.summary.cost }} · {{ setup.summary.wait }}</p>
-      {% endif %}
-      {% if setup.listing %}
-      {{ model_search(path, "call-list", setup.query, setup.search) }}
-      <div id="call-list" data-call-list>
-      {% if setup.rows %}
-      <ul class="max-h-56 overflow-y-auto">
-        {% for row in setup.rows %}
-        {{ model_row(row, row.model_id == setup.current, setup.mark, hx_dialog_post(setup.post)) }}
-        {% endfor %}
-      </ul>
-      {% else %}
-      <p class="text-xs text-aegis-muted">{{ setup.empty }}</p>
-      {% endif %}
-      </div>
-      {% endif %}
+  {% if setup is not none %}
+  <div class="space-y-2" data-calls data-call-mode="{{ setup.mode }}">
+    <nav class="flex flex-wrap gap-2" aria-label="How a call runs">
+      {% for m in setup.modes %}{{ chip(m.label, m.active, m.url, hx_dialog(m.url)) }}{% endfor %}
+    </nav>
+    <div class="grid gap-2 {% if setup.mode == 'chain' %}sm:grid-cols-2{% endif %}">
+      {% for part in setup.parts %}{{ call_part(part) }}{% endfor %}
+    </div>
+    {% if setup.listing %}
+    {{ model_search(path, "call-list", setup.query, setup.search) }}
+    <div id="call-list" data-call-list>
+    {% if setup.rows %}
+    <ul class="max-h-56 overflow-y-auto">
+      {% for row in setup.rows %}
+      {{ model_row(row, row.model_id == setup.current, setup.mark, hx_dialog_post(setup.post)) }}
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-xs text-aegis-muted">{{ setup.empty }}</p>
+    {% endif %}
     </div>
     {% endif %}
-    {% if active %}
-    <div class="space-y-2" data-speaks-as>
-      <h3 class="micro-label text-aegis-muted">Speaks as</h3>
-      <div class="flex items-center gap-3 rounded-lg border border-aegis-border px-3 py-2">
-        <div class="min-w-0 flex-1">
-          {% set name %}<span data-name>{{ active.name }}</span>{% endset %}
-          {% call dropdown(name, align="left") %}
-            {% for voice in voices if not voice.is_active %}
-            {{ menu_item(voice.name, "data-voice-pick " ~ hx_dialog_post(path ~ "/" ~ voice.id ~ "/active")) }}
-            {% else %}
-            <li class="px-3 py-1.5 text-xs text-aegis-muted">No other voices yet.</li>
-            {% endfor %}
-          {% endcall %}
-          {% set said = setup.speaking if setup is not none else none %}
-          {% if said %}
-          {{ speaking_line(said, "truncate") }}
-          {% endif %}
-        </div>
-        {{ speak_button(path ~ "/" ~ active.id ~ "/preview") }}
-      </div>
-    </div>
-    {% endif %}
-    <p class="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-      {{ action("Manage voices and pronunciation ›", hx_dialog(path ~ "/manage", "data-manage-voices")) }}
-      {% if setup is not none %}{{ action("Call settings ›", hx_dialog(path ~ "/setup", "data-call-settings")) }}{% endif %}
-    </p>
-  </section>
-  {% if active %}
-  <section class="space-y-3 rounded-lg border border-aegis-border p-4 lg:col-span-2" data-voice-card>
-    <div>
-      <p class="flex items-center justify-between gap-2"><span class="text-base text-aegis-text" data-name>{{ active.name }}</span><span class="text-xs text-aegis-teal">In use</span></p>
-      <p data-style class="text-xs text-aegis-muted line-clamp-2" title="{{ style_said or '' }}">{% if style_said %}Style: {{ style_said }} · {% endif %}Speed {{ active.tts_speed }}×</p>
-    </div>
-    <h3 class="micro-label text-aegis-muted">Her voice on each engine</h3>
-    {{ engine_rows(engines, path ~ "/" ~ active.id ~ "/preview", active) }}
-    <h3 class="micro-label text-aegis-muted">Pronunciation</h3>
-    <p>{{ action("Shared by every voice · " ~ terms ~ " terms ›", hx_dialog(path ~ "/pronunciation", "data-pronunciations")) }}</p>
-  </section>
-  {% endif %}
   </div>
+  {% endif %}
+  {% if me %}
+  <div class="space-y-2" x-data="{ changing: false }">
+    <h3 class="micro-label text-aegis-muted">Speaks as</h3>
+    <div data-speaks-as class="space-y-1">
+      {% call speaker_row(me, path, tag="div", classes="border border-aegis-teal/40") %}
+        <button type="button" data-change @click="changing = !changing" :aria-expanded="changing" class="{{ button_classes('default') }}">Change</button>
+      {% endcall %}
+      {% if setup is not none and setup.speaking %}{{ speaking_line(setup.speaking, "truncate") }}{% endif %}
+    </div>
+    {% if setup is not none and setup.summary %}
+    <p data-call-summary class="text-xs text-aegis-muted">
+      <span class="{{ 'text-aegis-teal' if setup.summary.local else 'text-aegis-amber' }}">{{ setup.summary.where }}</span> · {{ setup.summary.cost }} · {{ setup.summary.wait }}</p>
+    {% endif %}
+    <div x-show="changing" x-cloak>{{ lazy(path ~ "/speakers", "data-voice-list-loads", '<p class="text-xs text-aegis-muted">Asking each engine…</p>'|safe) }}</div>
+  </div>
+  {% endif %}
+  <p class="flex flex-wrap gap-2">
+    {{ action("Voices and pronunciation", hx_dialog(path ~ "/manage", "data-manage-voices")) }}
+    {% if setup is not none %}{{ action("Call settings", hx_dialog(path ~ "/setup", "data-call-settings")) }}{% endif %}
+  </p>
 </div>
+
+{% elif view == "speakers" %}
+<ul data-voice-list class="divide-y divide-aegis-border/60 rounded-lg border border-aegis-border px-3">
+  {% for s in speakers %}{{ speaker_row(s, path) }}{% endfor %}
+</ul>
 
 {% elif view == "manage" %}
 <div id="voice-manage" class="space-y-4">
   {{ dialog_title("Voices", "Every voice, each with a preview. A new one starts as a copy of the one in use.") }}
   {% if voices %}
   <ul class="divide-y divide-aegis-border/60">
-    {% for voice in voices %}
-    <li class="flex items-center gap-3 py-2 aria-[current=true]:bg-aegis-teal/10 rounded px-2"
-        data-voice-profile="{{ voice.id }}" {% if voice.is_active %}aria-current="true"{% endif %}>
-      {{ speak_button(path ~ "/" ~ voice.id ~ "/preview") }}
-      <span class="min-w-0 flex-1">
-        <span class="block text-sm text-aegis-text truncate" data-name>{{ voice.name }}</span>
-        <span class="block text-xs text-aegis-muted truncate">{{ voice.tts_speed }}×{% if voice.styled %} · styled{% endif %}</span>
-      </span>
-      {% if voice.is_active %}
-      {{ icon("check", "w-4 h-4 text-aegis-teal shrink-0", 2, '', label="In use") }}
-      {% else %}
-      {{ action("Use", hx_dialog_post(path ~ "/" ~ voice.id ~ "/active")) }}
-      {% endif %}
-      {{ action("Edit", hx_dialog(path ~ "/" ~ voice.id ~ "/edit")) }}
-    </li>
+    {% for s in speakers %}
+    {% call speaker_row(s, path) %}{{ action("Edit", hx_dialog(path ~ "/" ~ s.id ~ "/edit")) }}{% endcall %}
     {% endfor %}
   </ul>
   {% else %}
@@ -147,7 +96,7 @@
     </label>
     {{ primary_button("Make", type="submit") }}
   </form>
-  {{ action("Back", hx_dialog(path)) }}
+  {{ dialog_back(path) }}
 </div>
 
 {% elif view == "form" %}
@@ -155,15 +104,12 @@
   {{ dialog_title(voice.name, "In use - saving changes how it sounds now." if voice.is_active else "Not in use - preview it, then Use it from the list.") }}
   {{ error_banner(errors) }}
   {% call field("Name") %}{{ text_input("name", values.name, required=True) }}{% endcall %}
-  {{ engine_rows(engines, path ~ "/" ~ voice.id ~ "/preview", voice) }}
+  {{ speaker_row(me, path, tag="div", pickable=False) }}
   <p class="text-xs text-aegis-muted">{{ voice.tts_speed }}×{% if voice.styled %} · styled{% endif %}.
     <a data-voice-design href="/overseer/services/ai/voice?profile={{ voice.id }}" class="text-aegis-teal hover:underline">Design the voice</a></p>
   <div class="flex items-center justify-between gap-2">
-    {{ action("Back", hx_dialog(path)) }}
-    <span class="flex items-center gap-2">
-      {{ speak_button(path ~ "/" ~ voice.id ~ "/preview") }}
-      {{ primary_button("Save", type="submit") }}
-    </span>
+    {{ dialog_back(path) }}
+    {{ primary_button("Save", type="submit") }}
   </div>
 </form>
 
@@ -178,7 +124,7 @@
     {% call field("While it works") %}{{ select("working_sound", choices.working_sound, values.working_sound, blank=None, block=True) }}{% endcall %}
   </div>
   <div class="flex items-center justify-between gap-2">
-    {{ action("Back", hx_dialog(path)) }}
+    {{ dialog_back(path) }}
     {{ primary_button("Save", type="submit") }}
   </div>
 </form>
@@ -199,7 +145,7 @@
       {% call field("Said as") %}{{ text_input("say", values.say, placeholder="e.g. traffic", required=True) }}{% endcall %}
     </div>
     <div class="flex items-center justify-between gap-2">
-      {{ action("Back", hx_dialog(path)) }}
+      {{ dialog_back(path) }}
       {{ primary_button("Save", type="submit") }}
     </div>
   </form>

@@ -161,7 +161,7 @@ async def test_with_no_voice_given_she_speaks_the_active_one(
 
     await no_voices(async_db_session)
     async_db_session.add(
-        VoiceProfile(name="Hers", is_active=True, voices={"openai": "cedar"})
+        VoiceProfile(name="Hers", is_active=True, tts_provider="openai", voice="cedar")
     )
     await async_db_session.commit()
     built: dict[str, Any] = {}
@@ -170,7 +170,7 @@ async def test_with_no_voice_given_she_speaks_the_active_one(
     ):
         pass
 
-    assert built["voice"].TTS_VOICES == {"openai": "cedar"}
+    assert built["voice"].TTS_VOICE == "cedar"
 
 
 async def test_how_she_talks_is_the_callers_else_the_engines(

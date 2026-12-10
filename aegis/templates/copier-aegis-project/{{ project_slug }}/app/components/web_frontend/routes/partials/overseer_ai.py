@@ -304,8 +304,12 @@ async def make_profile(
 async def switch_voice(
     profile_id: Annotated[int, Form()], db: Db = Depends(overseer_db)
 ) -> Response:
-    """Another voice profile made the active one."""
-    name = await overseer_ai_voice.switch(db, profile_id)
+    """Another voice profile made the active one; one that cannot be heard
+    now says why (``switch_voice``'s ValueError)."""
+    try:
+        name = await overseer_ai_voice.switch(db, profile_id)
+    except ValueError as exc:
+        return toast_response(str(exc), "error")
     return go_to(
         section_url("voice"), f"Now speaking as {name}.", target="#overseer-main"
     )

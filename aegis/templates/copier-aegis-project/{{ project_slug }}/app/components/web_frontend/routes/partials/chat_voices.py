@@ -2,23 +2,22 @@
 
 A voice chip sits in the composer beside the model chip, naming what a
 live call runs on where the mount takes calls (else the voice). It opens
-the one dialog, in two panels: the call (what it runs on, as the parts a
-call is made of - ``chat_calls``: one model, or hear, think, speak - and
-who it speaks as, switched there) and the voice in use (her style, her
-voice on each engine, each heard there). Behind them: how a call behaves
-(the call setup's form), every voice (Manage: each with a preview, a new
-one from the active, a rename), and the one list of how terms are said
-(``spoken``), for every voice.
+the one dialog: the call (what it runs on, as the parts a call is made of
+- ``chat_calls``: one model, or hear, think, speak) and who it speaks as:
+the voice in use, and every voice beside it with whether it can be heard
+now (``call_setup.speakers``), switched there. A voice is the whole of
+how she sounds, the engine and model that say her included. Behind them:
+how a call behaves (the call setup's form), every voice (Manage: each
+with a preview, a new one from the active, a rename), and the one list of
+how terms are said (``spoken``), for every voice.
 The setup and the active voice are applied onto the running settings
 (``profiles.apply``), so the next thing said uses them - no ``.env`` edit,
-no restart. Picking what a call runs on changes the setup, never the
-voice.
+no restart.
 
 ``add_voice_routes(router, mount)`` adds them to a mount's router; the
 chat router does, where voice and a database are both installed.
 """
 
-from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -36,11 +35,12 @@ from app.core.db import get_async_db
 from app.services.ai.service import (
     TTSService,
     VoiceProfile,
+    call_setup,
     design,
-    get_tts_config,
     profiles,
     pronunciation_list,
     pronunciations,
+    switch_voice,
 )
 
 TEMPLATE = "partials/chat/voices.html"
@@ -69,8 +69,8 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
         q: str = "",
         view: str = "list",
     ) -> Response:
-        """The dialog's two panels (or, ``view`` "manage", every voice),
-        ``on`` what calls run on where the caller has read it already;
+        """The dialog (or, ``view`` "manage", every voice), ``on`` what
+        calls run on where the caller has read it already;
         ``mode`` and ``slot`` what the call setup shows, ``q`` its search
         (``chat_calls.view``)."""
         if rows is None:
@@ -85,14 +85,14 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
             voices=rows,
             path=voices_path,
             active=active,
-            # What the voice in use is told, on the model that says it.
-            style_said=(
-                get_tts_config(profiles.settings_for(active, settings)).instructions
-                if active
-                else None
-            ),
-            engines=design.voice_engines(active) if active else [],
-            terms=len(pronunciation_list()),
+            # The card; the list and whether each can be heard come when
+            # Change opens it (``speakers_list``): asking every engine
+            # waits on each.
+            me=call_setup.speaker(active, settings) if active else None,
+            # Manage's rows: what each is, not whether its engine answers.
+            speakers=[call_setup.speaker(v, settings) for v in rows]
+            if view == "manage"
+            else [],
             setup=await chat_calls.view(
                 db,
                 voices_path,
@@ -126,7 +126,7 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
             voice=profile,
             values=values or profile.model_dump(),
             errors=errors or [],
-            engines=design.voice_engines(profile),
+            me=call_setup.speaker(profile, settings),
             path=voices_path,
         )
 
@@ -162,6 +162,22 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
         db: AsyncSession = Depends(get_async_db),
     ) -> Response:
         return await listing_response(request, db, mode=mode, slot=slot, q=q)
+
+    @router.get("/voices/speakers", response_class=HTMLResponse)
+    async def speakers_list(
+        request: Request, db: AsyncSession = Depends(get_async_db)
+    ) -> Response:
+        """Every voice, and whether each can be heard now: Change's list."""
+        rows = await profiles.list_profiles(db)
+        return templates.TemplateResponse(
+            request=request,
+            name=TEMPLATE,
+            context={
+                "view": "speakers",
+                "speakers": await call_setup.speakers(rows, settings),
+                "path": voices_path,
+            },
+        )
 
     @router.get("/voices/manage", response_class=HTMLResponse)
     async def manage_voices(
@@ -234,48 +250,28 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
             f"Calls now run on {chosen.title if chosen else model_id}.",
         )
 
-    async def voice_part(
-        request: Request,
-        db: AsyncSession,
-        part: str,
-        pick: Callable[..., Awaitable[Any]],
-        model_id: str,
-    ) -> Response:
-        """What hears the caller, or speaks to them, on a chained call
-        (``part``): the call setup's model, so spoken replies use it too.
-        The voice stays as it is."""
-        if not calls:
-            raise HTTPException(status_code=404)
-        try:
-            setup = await pick(db, settings, model_id)
-        except profiles.VoiceProfileError as error:
-            return with_toast(
-                await listing_response(request, db), str(error), tone="error"
-            )
-        profiles.apply(None, settings, ai_service, setup)
-        return with_toast(
-            await listing_response(request, db, mode=chat_calls.CHAIN, slot=part),
-            f"Calls now {chat_calls.VERBS[part]} with {model_id}.",
-        )
-
     @router.post("/voices/hears", response_class=HTMLResponse)
     async def hear_with(
         request: Request,
         model_id: Annotated[str, Form()],
         db: AsyncSession = Depends(get_async_db),
     ) -> Response:
-        return await voice_part(
-            request, db, chat_calls.HEARS, profiles.hear_with, model_id
-        )
-
-    @router.post("/voices/speaks", response_class=HTMLResponse)
-    async def speak_with(
-        request: Request,
-        model_id: Annotated[str, Form()],
-        db: AsyncSession = Depends(get_async_db),
-    ) -> Response:
-        return await voice_part(
-            request, db, chat_calls.SPEAKS, profiles.speak_with, model_id
+        """What hears the caller on a chained call: the call setup's model,
+        so a mic turn uses it too. The voice stays as it is."""
+        if not calls:
+            raise HTTPException(status_code=404)
+        try:
+            setup = await profiles.hear_with(db, settings, model_id)
+        except profiles.VoiceProfileError as error:
+            return with_toast(
+                await listing_response(request, db), str(error), tone="error"
+            )
+        profiles.apply(None, settings, ai_service, setup)
+        return with_toast(
+            await listing_response(
+                request, db, mode=chat_calls.CHAIN, slot=chat_calls.HEARS
+            ),
+            f"Calls now hear with {model_id}.",
         )
 
     # Before the per-voice routes: "setup" is no voice id.
@@ -321,12 +317,16 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
     async def use_voice(
         request: Request, profile_id: int, db: AsyncSession = Depends(get_async_db)
     ) -> Response:
+        """Another voice in use; one that cannot be heard now says why and
+        changes nothing (``switch_voice``)."""
+        await owned(db, profile_id)
         try:
-            rows = await profiles.activate(db, profile_id)
-        except profiles.VoiceProfileError:
-            raise HTTPException(status_code=404) from None
+            rows = await switch_voice(db, profile_id, ai_service)
+        except profiles.VoiceProfileError as error:
+            return with_toast(
+                await listing_response(request, db), str(error), tone="error"
+            )
         chosen = next(p for p in rows if p.is_active)
-        profiles.apply(chosen, settings, ai_service)
         return with_toast(
             await listing_response(request, db, chip=True, rows=rows),
             f"Now speaking as {chosen.name}.",
@@ -375,10 +375,10 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
         )
 
     @router.get("/voices/{profile_id}/preview")
-    async def preview_voice(profile_id: int, engine: str | None = None) -> Response:
+    async def preview_voice(profile_id: int) -> Response:
         """The preview passage in THIS profile's voice, whichever one is
-        active: on ``engine``, her voice there."""
-        voice_settings = await profiles.profile_voice(profile_id, settings, engine)
+        active."""
+        voice_settings = await profiles.profile_voice(profile_id, settings)
         if voice_settings is None:
             raise HTTPException(status_code=404)
         tts = TTSService(voice_settings)

@@ -67,10 +67,11 @@ const toasts = [];
 window.dispatchEvent = (e) => toasts.push(e.detail && e.detail.text);
 htmx.ajax = () => Promise.resolve();
 const { outsideClick, dismiss } = require(APP_JS);
-function panel(dirty) {
+function panel(dirty, deep) {
   let closed = false;
   return { open: true, dataset: { param: 'post', ...(dirty ? { dirty: '1' } : {}) },
            contains: (t) => t.inside === true, close: () => { closed = true; },
+           querySelector: (sel) => (deep && sel === '[data-dialog-back]' ? {} : null),
            get closed() { return closed; } };
 }
 const at = (spot) => ({ inside: spot === 'inside',
@@ -87,6 +88,8 @@ const results = {
 };
 dismiss(dirty); results.dirty_closed = dirty.closed; results.toasts = toasts.length;
 dismiss(clean); results.clean_closed = clean.closed;
+const deep = panel(false, true);
+dismiss(deep); results.deep_closed = deep.closed; results.deep_toast = toasts.at(-1);
 console.log(JSON.stringify(results));
 """
 )
@@ -95,7 +98,8 @@ console.log(JSON.stringify(results));
 def test_clicking_off_closes_unless_something_is_unsaved() -> None:
     """Light dismiss: a click outside (or Escape) closes a panel, a row
     click switches to that item, and typed-but-unsaved work holds it open
-    with a toast; the X still closes on purpose."""
+    with a toast, as does a step deep (its Back): a click off would lose
+    the way back. The X still closes on purpose."""
     out = run(DISMISS_HARNESS, APP_JS=APP_JS)
     assert out == {
         "clean_outside": "close",
@@ -107,6 +111,8 @@ def test_clicking_off_closes_unless_something_is_unsaved() -> None:
         "dirty_closed": False,
         "toasts": 1,
         "clean_closed": True,
+        "deep_closed": False,
+        "deep_toast": "Use Back, or × to close",
     }
 
 

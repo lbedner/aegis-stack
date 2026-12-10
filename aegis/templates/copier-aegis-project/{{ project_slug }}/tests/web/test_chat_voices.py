@@ -25,10 +25,17 @@ from app.core import speech_server
 from app.core.config import settings
 from app.services.ai.domains.voice import (
     call_setup,
+    live_engines,
+    overview,
     profiles,
     pronunciations,
     queries,
     spoken,
+)
+from app.services.ai.domains.voice.catalog import (
+    get_tts_model,
+    get_tts_provider,
+    voice_name,
 )
 from app.services.ai.domains.voice.tts.config import get_tts_config
 from app.services.ai.models.voice import CallSetup, VoiceProfile
@@ -153,36 +160,44 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def icons(listed: list[dict[str, Any]]) -> dict[str, str]:
         return {}
 
+    # What each one's engine row steers, as seeded.
+    steers = {
+        "gpt-realtime-2.1": live_engines.OPENAI_STEERS,
+        LIVE: live_engines.GEMINI_LIVE,
+    }
+
+    async def steers_of(db: Any, model_id: str) -> list[str]:
+        return list(steers.get(model_id, []))
+
     monkeypatch.setattr(models, "catalog", catalog)
+    monkeypatch.setattr(live_engines, "steers_of", steers_of)
     monkeypatch.setattr(models, "calling_model", calling)
     monkeypatch.setattr(models, "use_for_calls", use_for_calls)
     monkeypatch.setattr(models, "vendor_icons", icons)
     return picked
 
 
-# What the call setup is in these tests: OpenAI hears and speaks.
-SETUP = {
-    "stt_provider": "openai_whisper",
-    "stt_model": "gpt-transcribe",
-    "tts_provider": "openai",
-    "tts_model": "gpt-4o-mini-tts-2025-03-20",
-}
+# What the call setup is in these tests: OpenAI hears.
+SETUP = {"stt_provider": "openai_whisper", "stt_model": "gpt-transcribe"}
+# What says every voice in these tests: OpenAI.
+SPOKEN = {"tts_provider": "openai", "tts_model": "gpt-4o-mini-tts-2025-03-20"}
 
 
 @pytest.fixture
 async def voices(async_db_session: AsyncSession) -> dict[str, VoiceProfile]:
-    """Marin (in use, styled) and Nova, on a call setup that speaks on
-    OpenAI, applied to the running settings as the app's startup does."""
+    """Marin (in use, styled) and Nova, both spoken on OpenAI, applied to
+    the running settings as the app's startup does."""
     await no_voices(async_db_session)
     setup = CallSetup(**SETUP)
     marin = VoiceProfile(
         name="Marin",
         is_active=True,
-        voices={"openai": "marin"},
+        voice="marin",
         tts_speed=1.2,
         extra="Voice Affect: Warm.",
+        **SPOKEN,
     )
-    nova = VoiceProfile(name="Nova, plain", voices={"openai": "nova"})
+    nova = VoiceProfile(name="Nova, plain", voice="nova", **SPOKEN)
     async_db_session.add_all([setup, marin, nova])
     await async_db_session.commit()
     await async_db_session.refresh(marin)
@@ -197,6 +212,11 @@ async def _setup(session: AsyncSession) -> CallSetup:
     assert setup is not None
     await session.refresh(setup)
     return setup
+
+
+async def _unset(*keys: str) -> dict[str, str | None]:
+    """``overview.read_keys`` with no key set anywhere."""
+    return dict.fromkeys(keys)
 
 
 class TestTheChip:
@@ -268,9 +288,9 @@ class TestCalls:
         [
             # OpenAI's realtime model takes her voice, style and speed.
             ("gpt-realtime-2.1", "On GPT Realtime 2.1: Marin · her style · 1.2×"),
-            # Gemini takes her style; she has no Gemini voice, and it has
-            # no speed to set.
-            (LIVE, "On Gemini Live: Marin has no Gemini voice yet · her style"),
+            # Gemini takes her style; Marin is an OpenAI voice, so Gemini
+            # speaks its own, and it has no speed to set.
+            (LIVE, "On Gemini Live: its own voice, not Marin's · her style"),
         ],
     )
     def test_speaks_as_says_what_of_her_the_call_takes(
@@ -290,27 +310,33 @@ class TestCalls:
             f"{VOICES}/{voices['marin'].id}/preview"
         )
 
-    def test_speaks_as_switches_to_another_voice(
-        self, hx: TestClient, voices: dict[str, VoiceProfile], calls: list[str]
+    def test_speed_is_said_only_where_the_engine_row_steers_it(
+        self,
+        hx: TestClient,
+        voices: dict[str, VoiceProfile],
+        calls: list[str],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """The line follows the engine's row, as its session does: an
+        OpenAI engine whose row no longer steers speed shows none."""
+
+        async def unsteered(db: Any, model_id: str) -> list[str]:
+            return [s for s in live_engines.OPENAI_STEERS if s != "speed"]
+
+        monkeypatch.setattr(live_engines, "steers_of", unsteered)
         calls.append("gpt-realtime-2.1")
         speaks = one(hx.get(VOICES).text, "[data-speaks-as]")
 
-        picks = [
-            (text(b), b.get("hx-post")) for b in select(speaks, "[data-voice-pick]")
-        ]
-        assert picks == [("Nova, plain", f"{VOICES}/{voices['nova'].id}/active")]
-        # The shared dropdown, so app.js places it (above when there is no
-        # room below, inside a phone's screen) as it does every other menu.
-        assert one(speaks, "details[data-dropdown]") is not None
+        assert "×" not in text(one(speaks, "[data-speaking]"))
 
-    def test_a_chain_shows_what_hears_thinks_and_speaks(
+    def test_a_chain_shows_what_hears_and_thinks(
         self, hx: TestClient, voices: dict[str, VoiceProfile], calls: list[str]
     ) -> None:
         """A chat model that calls tools, local or cloud, runs between the
-        active voice's STT and TTS: each part named, the models' list below,
-        the summary adding them up. A model that does not say it calls
-        tools and one that does not chat are not offered."""
+        setup's STT and the voice's own TTS: each part the setup picks
+        named, the models' list below, the summary adding them up. A model
+        that does not say it calls tools and one that does not chat are not
+        offered. What speaks is the voice's: no part of the setup."""
         calls.append(LOCAL)
         html = hx.get(
             chat_calls.address(VOICES, chat_calls.CHAIN, chat_calls.THINKS)
@@ -324,7 +350,6 @@ class TestCalls:
         assert parts == {
             chat_calls.HEARS: "gpt-transcribe",
             chat_calls.THINKS: "Qwen 3.8 27B",
-            chat_calls.SPEAKS: "gpt-4o-mini-tts-2025-03-20 · Marin",
         }
         opened = one(html, "[data-call-part][aria-current=true]")
         assert opened.get("data-call-part") == chat_calls.THINKS
@@ -337,8 +362,7 @@ class TestCalls:
             one(html, f'[data-call-model="{CLOUD}"]')
         )
         assert "in the cloud" in text(one(html, "[data-call-summary]"))
-        speaking = text(one(html, "[data-speaks-as] [data-speaking]"))
-        assert speaking == "On OpenAI: Marin · her style · 1.2×"
+        none(html, "[data-speaks-as] [data-speaking]")
 
     @pytest.mark.parametrize(
         ("query", "listed"), [("claude", [CLOUD]), ("nothing like it", [])]
@@ -380,40 +404,10 @@ class TestCalls:
         assert not select(html, "[data-call-summary]")
         assert not select(html, "[data-call-model][aria-current=true]")
 
-    def test_speaks_lists_the_speaking_models(
-        self,
-        hx: TestClient,
-        voices: dict[str, VoiceProfile],
-        calls: list[str],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Kokoro was running and nowhere to pick: Speaks listed the saved
-        voices alone (2026-11-21)."""
-
-        async def answering(url: str) -> bool:
-            return True
-
-        monkeypatch.setattr(settings, "SPEECH_BASE_URL", "http://server:5092/v1")
-        # The current model is OpenAI's, listed only with its key.
-        monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
-        monkeypatch.setattr(speech_server, "answers", answering)
-        calls.append(LOCAL)
-        url = chat_calls.address(VOICES, chat_calls.CHAIN, chat_calls.SPEAKS)
-        html = hx.get(url).text
-
-        kokoro = one(html, '[data-speak-model="kokoro"]')
-        assert chat_calls.LOCAL["label"] in text(kokoro)
-        current = one(html, "[data-speak-model][aria-current=true]")
-        assert current.get("data-speak-model") == "gpt-4o-mini-tts-2025-03-20"
-        assert not select(html, "[data-call-model]")
-
     @pytest.mark.parametrize("answers", [True, False])
     @pytest.mark.parametrize(
         ("part", "setting", "mark", "served"),
         [
-            # Kokoro-FastAPI was picked while it was not running, and the
-            # call ended on its first line (2026-11-21).
-            (chat_calls.SPEAKS, "SPEECH_BASE_URL", "data-speak-model", "kokoro"),
             (
                 chat_calls.HEARS,
                 "HEARING_BASE_URL",
@@ -448,53 +442,6 @@ class TestCalls:
         rows = [r.get(mark) for r in select(html, f"[{mark}]")]
         assert (served in rows) is answers
         assert asked  # asked only for the list on show
-
-    def test_a_speaking_model_says_what_runs_it(
-        self,
-        hx: TestClient,
-        voices: dict[str, VoiceProfile],
-        calls: list[str],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Kokoro-FastAPI's model is "Kokoro", as the in-app one is: a row
-        named only that read as the in-app one (2026-11-25)."""
-
-        async def answering(url: str) -> bool:
-            return True
-
-        monkeypatch.setattr(settings, "SPEECH_BASE_URL", "http://server:5092/v1")
-        monkeypatch.setattr(speech_server, "answers", answering)
-        calls.append(LOCAL)
-        url = chat_calls.address(VOICES, chat_calls.CHAIN, chat_calls.SPEAKS)
-
-        (row,) = select(hx.get(url).text, '[data-speak-model="kokoro"]')
-        assert "Kokoro-FastAPI" in row.text_content()
-
-    # Each step reads the call setup once (as each request does); the
-    # test takes 2 on purpose, so 3 would be one read too many.
-    @pytest.mark.queryspy(threshold=3)
-    async def test_speaks_picks_the_setups_speaking_model_not_the_voice(
-        self,
-        hx: TestClient,
-        voices: dict[str, VoiceProfile],
-        calls: list[str],
-        async_db_session: AsyncSession,
-    ) -> None:
-        """By its own provider; the voice stays hers. Marin has no Kokoro
-        voice, so Kokoro speaks its own and the part says she has none
-        there."""
-        calls.append(LOCAL)
-        response = hx.post(f"{VOICES}/speaks", data={"model_id": "kokoro"})
-
-        setup = await _setup(async_db_session)
-        assert (setup.tts_model, setup.tts_provider) == ("kokoro", "local_server")
-        await async_db_session.refresh(voices["marin"])
-        assert voices["marin"].voices == {"openai": "marin"}
-        assert (settings.TTS_MODEL, settings.TTS_VOICE) == ("kokoro", None)
-        speaks = one(response.text, f'[data-call-part="{chat_calls.SPEAKS}"]')
-        assert text(one(speaks, "[data-name]")).startswith("Kokoro")
-        assert chat_calls.LOCAL["label"] in text(speaks)
-        assert call_setup.unvoiced(voices["marin"], "local_server") in text(speaks)
 
     def test_hears_lists_the_hearing_models_the_voices_marked(
         self,
@@ -601,26 +548,6 @@ class TestCalls:
         assert "$4 / $16" in openai and "2 versions" in openai
         assert not select(html, '[data-call-model="gpt-realtime-2.1-2026-08-28"]')
 
-    def test_a_voice_with_none_for_the_models_vendor_says_so(
-        self,
-        hx: TestClient,
-        voices: dict[str, VoiceProfile],
-        calls: list[str],
-    ) -> None:
-        """Marin has no Gemini voice: the call would speak Gemini's own, and
-        the dialog says so rather than naming a voice that is not hers."""
-        calls.append(LIVE)
-        html = hx.get(VOICES).text
-
-        assert "Marin has no Gemini voice yet" in text(one(html, "[data-speaks-as]"))
-        gemini = one(html, '[data-voice-card] [data-engine="gemini"]')
-        assert "Not set" in text(gemini)
-        # It opens her editor on Gemini's voices.
-        assert one(gemini, "a[data-engine-pick]").get("href") == (
-            f"/overseer/services/ai/voice?profile={voices['marin'].id}"
-            "&filtered=1&provider=gemini"
-        )
-
     def test_a_refused_pick_says_why(
         self, hx: TestClient, voices: dict[str, VoiceProfile], calls: list[str]
     ) -> None:
@@ -630,13 +557,6 @@ class TestCalls:
 
 
 class TestTheDialog:
-    def test_its_two_panels_ask_for_the_widest_dialog(
-        self, hx: TestClient, voices: dict[str, VoiceProfile]
-    ) -> None:
-        """The call (three stage cards side by side) beside the voice in
-        use: any narrower and the stage cards cut their picks off."""
-        assert one(hx.get(VOICES).text, "#voice-profiles").get("data-wider") is not None
-
     # Two requests (the dialog, then what it opens), each reading once:
     # the test takes 2 on purpose, so 3 would be one read too many.
     @pytest.mark.queryspy(threshold=3)
@@ -654,6 +574,19 @@ class TestTheDialog:
         ]
         active = one(html, "[data-voice-profile][aria-current=true]")
         assert active.get("data-voice-profile") == str(voices["marin"].id)
+
+    # Two requests (the dialog, then what it opens), each reading once:
+    # the test takes 2 on purpose, so 3 would be one read too many.
+    @pytest.mark.queryspy(threshold=3)
+    def test_a_step_deep_goes_back_only_by_back(
+        self, hx: TestClient, voices: dict[str, VoiceProfile]
+    ) -> None:
+        """A click off or Escape holds a screen with its Back (app.js
+        ``held``), so a list or form open there is not lost by mistake;
+        the dialog's own first screen still closes either way."""
+        none(hx.get(VOICES).text, "[data-dialog-back]")
+        back = one(hx.get(f"{VOICES}/manage").text, "[data-dialog-back]")
+        assert back.get("hx-get") == VOICES
 
     # Two requests (the dialog, then what it opens), each reading once:
     # the test takes 2 on purpose, so 3 would be one read too many.
@@ -686,30 +619,134 @@ class TestTheDialog:
         ]
 
 
-class TestTheVoiceCard:
-    """The voice in use, beside the call: her style and speed, her voice
-    on each engine (each heard on its own), and the terms every voice
-    says its way."""
+class TestSpeaksAs:
+    """The voice in use is the whole of how she sounds: her voice, the
+    model that says it and where it runs, on one card; Change lists every
+    voice and whether it can be heard now. A liked voice took three
+    changes in two places, and a voice with none on the engine in use was
+    spoken by that engine's default (2026-12-08)."""
 
-    def test_it_shows_her_and_her_voice_on_each_engine(
+    def test_the_card_names_her_voice_the_model_and_where_it_runs(
         self, hx: TestClient, voices: dict[str, VoiceProfile]
     ) -> None:
-        card = one(hx.get(VOICES).text, "[data-voice-card]")
-        marin = voices["marin"].id
+        card = one(hx.get(VOICES).text, "[data-speaks-as]")
+        model = get_tts_model(SPOKEN["tts_model"])
 
         assert text(one(card, "[data-name]")) == "Marin"
-        assert (
-            text(one(card, "[data-style]")) == "Style: Voice Affect: Warm. · Speed 1.2×"
+        assert model is not None
+        # Her model is on its way out: the card says so too.
+        assert text(one(card, "[data-speaks-line]")) == (
+            f"{voice_name('marin')} · {model.name} · {_engine('openai')}"
+            f" · retires {model.retires}"
         )
-        openai = one(card, '[data-engine="openai"]')
-        assert "Marin" in text(openai)
-        assert one(openai, "button[data-speak]").get("data-speak") == (
-            f"{VOICES}/{marin}/preview?engine=openai"
+        assert one(card, "button[data-speak]").get("data-speak") == (
+            f"{VOICES}/{voices['marin'].id}/preview"
         )
-        assert "Not set" in text(one(card, '[data-engine="gemini"]'))
-        said = one(card, "[data-pronunciations]")
-        assert said.get("hx-get") == f"{VOICES}/pronunciation"
-        assert "Shared by every voice" in text(said)
+
+    async def test_change_lists_every_voice_and_whether_it_can_be_heard(
+        self,
+        hx: TestClient,
+        voices: dict[str, VoiceProfile],
+        async_db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A model on its way out says so, and a server not answering is
+        down: neither is offered, as nothing would be heard."""
+
+        async def silent(url: str) -> bool:
+            return False
+
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
+        monkeypatch.setattr(settings, "SPEECH_BASE_URL", "http://server:5092/v1")
+        monkeypatch.setattr(speech_server, "answers", silent)
+        heart = VoiceProfile(
+            name="Heart",
+            tts_provider="local_server",
+            tts_model="kokoro",
+            voice="local_server:af_heart",
+        )
+        async_db_session.add(heart)
+        await async_db_session.commit()
+
+        listed = one(hx.get(f"{VOICES}/speakers").text, "[data-voice-list]")
+        states = {
+            text(one(row, "[data-name]")): row.cssselect("[data-voice-state]")[0].get(
+                "data-voice-state"
+            )
+            for row in select(listed, "[data-voice-profile]")
+        }
+        picks = [
+            text(one(b, "[data-name]")) for b in select(listed, "[data-voice-pick]")
+        ]
+
+        assert states == {
+            "Marin": call_setup.IN_USE,
+            "Nova, plain": call_setup.RETIRING,
+            "Heart": overview.DOWN,
+        }
+        assert picks == ["Nova, plain"]
+
+    def test_a_voice_whose_key_is_missing_says_which(
+        self,
+        hx: TestClient,
+        voices: dict[str, VoiceProfile],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(overview, "read_keys", _unset)
+        listed = one(hx.get(f"{VOICES}/speakers").text, "[data-voice-list]")
+        nova = one(listed, f'[data-voice-profile="{voices["nova"].id}"]')
+
+        assert nova.cssselect("[data-voice-state]")[0].get("data-voice-state") == (
+            overview.NEEDS_KEY
+        )
+        assert "OPENAI_API_KEY missing" in text(nova)
+        none(nova, "[data-voice-pick]")
+
+    async def test_one_that_cannot_be_heard_is_refused_with_why(
+        self,
+        hx: TestClient,
+        voices: dict[str, VoiceProfile],
+        async_db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Wherever the pick comes from (Manage's Use, the Overseer, the
+        API): a call on it would be silent."""
+        monkeypatch.setattr(overview, "read_keys", _unset)
+        response = hx.post(f"{VOICES}/{voices['nova'].id}/active")
+
+        assert triggers(response)["toast"]["text"] == "OPENAI_API_KEY missing"
+        active = await profiles.active_profile(async_db_session)
+        assert active is not None and active.name == "Marin"
+
+    def test_the_dialog_asks_no_engine_until_change_opens_the_list(
+        self,
+        hx: TestClient,
+        voices: dict[str, VoiceProfile],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Asking every engine waits on each (up to 2 s for one that is
+        asleep): the card needs none of it, and every search and pick in
+        the dialog renders it again."""
+        asked: list[str] = []
+
+        async def keys(*names: str) -> dict[str, str | None]:
+            asked.extend(names)
+            return dict.fromkeys(names, "set")
+
+        monkeypatch.setattr(overview, "read_keys", keys)
+        html = hx.get(VOICES).text
+
+        assert asked == []
+        none(html, "[data-voice-list]")
+        loads = one(html, "[data-voice-list-loads]")
+        assert loads.get("hx-get") == f"{VOICES}/speakers"
+
+
+def _engine(provider: str) -> str:
+    """A speech provider by name, as the catalog names it."""
+    found = get_tts_provider(provider)
+    assert found is not None
+    return found.name
 
 
 class TestSwitching:
@@ -718,7 +755,10 @@ class TestSwitching:
         hx: TestClient,
         voices: dict[str, VoiceProfile],
         async_db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        # Its engine can be heard (``switch_voice`` refuses one that cannot).
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
         response = hx.post(f"{VOICES}/{voices['nova'].id}/active")
 
         assert response.status_code == 200
@@ -733,7 +773,7 @@ class TestSwitching:
         named = [
             text(e)
             for root in primary
-            for e in root.cssselect("[data-voice-card] [data-name]")
+            for e in root.cssselect("[data-speaks-as] [data-name]")
         ]
         assert named == ["Nova, plain"]
 
@@ -758,8 +798,8 @@ class TestMaking:
             for p in await profiles.list_profiles(async_db_session)
             if p.name == "Marin, faster"
         )
-        assert (made.voices, made.tts_speed, made.is_active) == (
-            {"openai": "marin"},
+        assert (made.voice, made.tts_speed, made.is_active) == (
+            "marin",
             1.2,
             False,
         )
@@ -778,10 +818,10 @@ class TestMaking:
 
 
 class TestEditing:
-    def test_the_form_names_her_voice_on_each_engine_and_opens_the_designer(
+    def test_the_form_names_her_voice_and_opens_the_designer(
         self, hx: TestClient, voices: dict[str, VoiceProfile]
     ) -> None:
-        """How she sounds (which voice on each engine, speed, delivery) is
+        """How she sounds (her one voice, what says it, speed, delivery) is
         put together in the voice designer, one place; the form names it
         and opens the designer on this profile. How a call behaves is the
         call setup's, not here."""
@@ -790,13 +830,29 @@ class TestEditing:
         )
         for column in ("stt_model", "reply", "working_sound", "live_engine"):
             assert not form.cssselect(f"[name={column}]"), column
-        engines = {e.get("data-engine"): text(e) for e in select(form, "[data-engine]")}
-        assert "Marin" in engines["openai"] and "Not set" in engines["gemini"]
+        said = text(one(form, "[data-speaks-line]"))
+        assert said.startswith(f"{voice_name('marin')} · ")
+        none(form, "[data-engine]")
         design = one(form, "a[data-voice-design]")
         assert (
             design.get("href")
             == f"/overseer/services/ai/voice?profile={voices['marin'].id}"
         )
+
+    def test_the_form_never_picks_and_claims_no_state_it_did_not_ask(
+        self, hx: TestClient, voices: dict[str, VoiceProfile]
+    ) -> None:
+        """A pick inside the form would drop its unsaved edits; and Ready
+        is only said once its engine was asked (Change's list), as Manage's
+        rows are not."""
+        nova = voices["nova"].id
+        form = one(hx.get(f"{VOICES}/{nova}/edit").text, "form[data-voice-form]")
+        manage = one(hx.get(f"{VOICES}/manage").text, f'[data-voice-profile="{nova}"]')
+
+        ready = f'[data-voice-state="{call_setup.READY}"]'
+        none(form, "[data-voice-pick]")
+        none(form, ready)
+        none(manage, ready)
 
     async def test_renaming_keeps_how_she_sounds(
         self,
@@ -809,7 +865,7 @@ class TestEditing:
 
         assert response.status_code == 200
         await async_db_session.refresh(marin)
-        assert (marin.name, marin.voices) == ("Marin, warm", {"openai": "marin"})
+        assert (marin.name, marin.voice) == ("Marin, warm", "marin")
 
     def test_a_voice_needs_a_name(
         self, hx: TestClient, voices: dict[str, VoiceProfile]
@@ -942,41 +998,6 @@ class TestPreviewing:
         assert request.text == chat_voices.design.PREVIEW_TEXT
         assert settings.TTS_VOICE == active  # previewing does not switch
 
-    async def test_a_preview_on_an_engine_is_her_voice_there(
-        self,
-        client: TestClient,
-        voices: dict[str, VoiceProfile],
-        monkeypatch: pytest.MonkeyPatch,
-        async_db_session: AsyncSession,
-    ) -> None:
-        """Her Kokoro voice is heard on Kokoro, whatever the call setup
-        speaks on."""
-        heard: list[Any] = []
-
-        class _TTS:
-            def __init__(self, voice_settings: Any) -> None:
-                heard.append(voice_settings)
-
-            async def synthesize(self, request: Any) -> Any:
-                return SimpleNamespace(audio=b"ID3", media_type="audio/mpeg")
-
-        monkeypatch.setattr(chat_voices, "TTSService", _TTS)
-        marin = voices["marin"]
-        marin.voices = {**marin.voices, "local_server": "local_server:af_heart"}
-        async_db_session.add(marin)
-        await async_db_session.commit()
-
-        url = f"{VOICES}/{marin.id}/preview?engine=local_server"
-        assert client.get(url).status_code == 200
-        (used,) = heard
-        on = get_tts_config(used)
-        assert (on.provider.value, on.get_voice(), on.get_model()) == (
-            "local_server",
-            "local_server:af_heart",
-            "kokoro",
-        )
-        assert settings.TTS_PROVIDER == "openai"  # the setup untouched
-
 
 def _setup_form(**changes: str) -> dict[str, str]:
     values = {
@@ -1005,7 +1026,7 @@ class TestPronunciation:
     def test_the_dialog_opens_on_the_list(
         self, hx: TestClient, voices: dict[str, VoiceProfile]
     ) -> None:
-        opener = one(hx.get(VOICES).text, "[data-pronunciations]")
+        opener = one(hx.get(f"{VOICES}/manage").text, "[data-pronunciations]")
         assert opener.get("hx-get") == self.SAID
         assert self._said(hx.get(self.SAID).text)["Traefik"] == "traffic"
 

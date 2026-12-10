@@ -178,7 +178,7 @@ async def _editor(db: "AsyncSession", query: Mapping[str, str]) -> dict[str, Any
 
 async def _on_calls(db: "AsyncSession", view: Any) -> dict[str, Any] | None:
     """What a call speaks the profile in, as edited: the call page's
-    Speaks-as line, its engine's vendor voice."""
+    Speaks-as line: hers on her vendor, else its own."""
     from .chat_calls import on_calls
     from .chat_models import calling_engine
 
@@ -253,7 +253,8 @@ async def switch(db: "AsyncSession", profile_id: int) -> str:
     from app.components.backend.api.ai.service import ai_service
     from app.services.ai.service import switch_voice
 
-    return await switch_voice(db, profile_id, ai_service)
+    rows = await switch_voice(db, profile_id, ai_service)
+    return next(p.name for p in rows if p.is_active)
 
 
 async def transcribe(audio: UploadFile) -> Any:

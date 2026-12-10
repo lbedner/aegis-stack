@@ -2,13 +2,14 @@
 
 Like the active model (``llm_active_selection``), a voice is table data:
 switching or editing it takes effect on the next thing said, with no
-``.env`` edit and no restart. ``.env`` only seeds the first profile. What a
-call runs on is not the voice's: that is the call setup (``CallSetup``).
+``.env`` edit and no restart. ``.env`` only seeds the first profile. A
+profile is the whole of how she sounds: the speech engine and model that say
+her as well as her voice, so picking one picks all of it. How a call hears
+and thinks is the call setup's (``CallSetup``).
 """
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
 
 from app.core.time import utcnow
@@ -24,10 +25,16 @@ class VoiceProfile(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(unique=True, index=True)
     is_active: bool = Field(default=False, index=True)
-    # Her voice on each engine that speaks: a TTS provider's id
-    # (``TTSProvider``) -> a voice id of that provider's. The call setup's
-    # speaking provider, or a live engine's vendor, picks the one heard.
-    voices: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
+    # What says her: a TTS provider's id (``TTSProvider``) and its model
+    # (None: the provider's default, else one that speaks her voice).
+    tts_provider: str = Field(default=setting_default("TTS_PROVIDER"))
+    tts_model: str | None = None
+    # Her voice, one of ``tts_provider``'s, always named (a .env with none
+    # seeds that provider's default). One voice: her on another engine is
+    # another profile. A realtime call on that provider's vendor speaks it.
+    # The empty default is only what a migration gives rows that predate
+    # the column, until its carry-over names each one.
+    voice: str = ""
     tts_speed: float = Field(
         default=setting_default("TTS_SPEED"), ge=TTS_SPEED_MIN, le=TTS_SPEED_MAX
     )

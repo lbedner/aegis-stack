@@ -198,6 +198,8 @@ EXAMPLES: dict[str, dict[str, str]] = {
             </span>""",
         "dialog_title": """
             {{ dialog_title("Remove user", "They lose access at once. Their history stays.") }}""",
+        "dialog_back": """
+            {{ dialog_back("/overseer/patterns") }}""",
         "confirm": """
             {{ confirm("Remove user?", "They lose access at once.", "/api/v1/users/42") }}""",
         "page_header": """

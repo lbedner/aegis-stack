@@ -152,9 +152,9 @@ async def test_each_voice_plays_on_a_model_that_speaks_it(
 async def test_use_puts_a_voice_on_the_active_profile(
     client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
 ) -> None:
-    """An OpenAI voice is hers on OpenAI, which the call setup speaks: it
-    moves to a model that speaks it (tts-1 does not speak marin), saved and
-    in use at once."""
+    """An OpenAI voice is hers on OpenAI, where she speaks: she moves to a
+    model that speaks it (tts-1 does not speak marin), saved and in use at
+    once."""
     response = client.post(
         f"{PARTIALS}/voice/use",
         data={"tts_voice": "marin"},
@@ -163,9 +163,8 @@ async def test_use_puts_a_voice_on_the_active_profile(
 
     assert response.status_code == 200, response.text
     await async_db_session.refresh(hers)
-    assert hers.voices == {"openai": "marin"}
-    setup = await profiles.call_setup(async_db_session)
-    assert setup is not None and setup.tts_model == "gpt-realtime-2.1-mini"
+    assert hers.voice == "marin"
+    assert hers.tts_model == "gpt-realtime-2.1-mini"
     assert settings.TTS_VOICE == "marin"
     assert "marin" in text(_rows(_voice(client), "use")[0])
 
@@ -173,8 +172,8 @@ async def test_use_puts_a_voice_on_the_active_profile(
 async def test_a_voice_for_another_engine_is_hers_there(
     client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
 ) -> None:
-    """A Gemini voice is hers on Gemini: the setup, speaking OpenAI, stays
-    as it is, and so does what is heard on it."""
+    """A Gemini voice is hers on Gemini, and she is spoken there: what is
+    used is what is heard. One voice: her OpenAI one goes."""
     client.post(
         f"{PARTIALS}/voice/use",
         data={"tts_voice": "Kore"},
@@ -182,8 +181,8 @@ async def test_a_voice_for_another_engine_is_hers_there(
     )
 
     await async_db_session.refresh(hers)
-    assert hers.voices == {"openai": "alloy", "gemini": "Kore"}
-    assert settings.TTS_VOICE == "alloy"
+    assert hers.voice == "Kore"
+    assert (settings.TTS_PROVIDER, settings.TTS_VOICE) == ("gemini", "Kore")
 
 
 async def test_a_choice_not_in_the_catalog_is_the_toast(
@@ -191,7 +190,7 @@ async def test_a_choice_not_in_the_catalog_is_the_toast(
 ) -> None:
     """A row's ``use`` naming nothing the catalog has says so, and the
     profile is left as it was (a 500 before)."""
-    before = dict(hers.voices)
+    before = hers.voice
     response = client.post(
         f"{PARTIALS}/voice/use",
         data={"tts_voice": "no-such-voice"},
@@ -202,19 +201,44 @@ async def test_a_choice_not_in_the_catalog_is_the_toast(
     toast = triggers(response)["toast"]
     assert toast["tone"] == "error" and "voice catalog" in toast["text"]
     await async_db_session.refresh(hers)
-    assert hers.voices == before
+    assert hers.voice == before
 
 
 async def test_another_profile_is_made_the_one_in_use(
-    client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
+    client: TestClient,
+    hers: VoiceProfile,
+    async_db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    plain = VoiceProfile(name="Plain", voices={"openai": "nova"})
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
+    plain = VoiceProfile(name="Plain", tts_provider="openai", voice="nova")
     async_db_session.add(plain)
     await async_db_session.commit()
 
     client.post(f"{PARTIALS}/voice/profile", data={"profile_id": plain.id})
 
     assert settings.TTS_VOICE == "nova"
+
+
+async def test_one_that_cannot_be_heard_is_refused_with_why(
+    client: TestClient,
+    hers: VoiceProfile,
+    async_db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its engine's key missing: a call on it would be silent."""
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", None)
+    plain = VoiceProfile(name="Plain", tts_provider="openai", voice="nova")
+    async_db_session.add(plain)
+    await async_db_session.commit()
+
+    response = client.post(
+        f"{PARTIALS}/voice/profile",
+        data={"profile_id": plain.id},
+        headers={"HX-Request": "true"},
+    )
+
+    assert "OPENAI_API_KEY missing" in triggers(response)["toast"]["text"]
 
 
 async def test_every_profile_is_listed_to_hear_edit_or_use(
@@ -236,7 +260,7 @@ async def test_a_new_profile_starts_from_the_one_in_use(
     [made] = [
         p for p in await profiles.list_profiles(async_db_session) if p.name == "Calls"
     ]
-    assert made.voices == {"openai": "alloy"}
+    assert made.voice == "alloy"
 
 
 def _editor(client: TestClient, profile: VoiceProfile, **query: str) -> str:
@@ -419,9 +443,8 @@ async def test_save_puts_the_design_on_the_profile(
 
     assert response.status_code == 200, response.text
     await async_db_session.refresh(hers)
-    assert hers.voices == {"openai": "marin"}
-    setup = await profiles.call_setup(async_db_session)
-    assert setup is not None and setup.tts_model == "gpt-realtime-2.1-mini"
+    assert hers.voice == "marin"
+    assert hers.tts_model == "gpt-realtime-2.1-mini"
     assert (hers.accent, hers.extra) == ("british", "Say Aegis as EE-jis.")
     from tests._voice_catalog import told
 
@@ -480,6 +503,20 @@ async def test_a_line_is_said_in_a_voice_picked_by_provider(
     assert one(said, "[data-speak-form]").get("data-speak").endswith("/preview")
     fields = [i.get("name") for i in said.cssselect("input[name]")]
     assert sorted(fields) == ["text", "voice_id"]
+
+
+async def test_only_a_speech_model_that_says_her_voice_is_offered(
+    client: TestClient, hers: VoiceProfile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hers is alloy: tts-1-hd says it, Gemini's models do not. A Use
+    there would be refused (her on Gemini is another profile), so none is
+    offered."""
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
+    monkeypatch.setattr(settings, "GOOGLE_API_KEY", "set")
+    html = _voice(client)
+
+    one(_row(html, "tts", "tts-1-hd"), "[data-voice-use]")
+    none(_row(html, "tts", "gemini-3.8-flash-tts"), "[data-voice-use]")
 
 
 async def test_a_provider_without_its_key_says_so_instead_of_playing(
@@ -622,9 +659,9 @@ async def test_editing_opens_fine_tune_on_what_was_tuned(
 
 async def _speaks_marin(session: AsyncSession, hers: VoiceProfile) -> None:
     """Hers is marin, on a model that speaks her."""
-    hers.voices = {"openai": "marin"}
+    hers.voice, hers.tts_model = "marin", "gpt-realtime-2.1-mini"
     session.add(hers)
-    await profiles.set_up(session, settings, tts_model="gpt-realtime-2.1-mini")
+    await session.commit()
 
 
 def _cards(html: str) -> list[str]:

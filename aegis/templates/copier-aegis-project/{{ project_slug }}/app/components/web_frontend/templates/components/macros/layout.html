@@ -165,8 +165,7 @@
    so a stale body never flashes on the next open. A chat card opened
    larger sits on the page's own black, as it does in the thread; a tool
    run (its script and output, read line by line) gets room, and so does a
-   form with much to pick from (``data-wide``), and two panels of picks
-   side by side more (``data-wider``); a table, a picture or a
+   form with much to pick from (``data-wide``); a table, a picture or a
    video (``data-snug``) is as wide as itself. Mounted
    once by the app shell, outside ``#app-content``. #}
 {% macro dialog() %}
@@ -178,7 +177,6 @@
                has-[[data-fit-whole]]:max-w-[min(90rem,calc(100vw-2rem))]
                has-[[data-run]]:max-w-4xl
                has-[[data-wide]]:max-w-3xl
-               has-[[data-wider]]:max-w-6xl
                has-[[data-snug]]:w-fit has-[[data-snug]]:max-w-[calc(100vw-2rem)]
                backdrop:bg-aegis-scrim/60 backdrop:backdrop-blur-sm">
   <div class="flex justify-end px-3 pt-3">
@@ -516,6 +514,17 @@
 {%- endif %}
 {% endmacro %}
 
+{# The way back from a step deep in the modal to ``url``, the screen it
+   came from. While it shows, a click off or Escape holds the modal
+   (app.js ``held``): only Back or the X leave, so nothing open is lost. #}
+{% macro dialog_back(url) %}{{ action("Back", hx_dialog(url, "data-dialog-back")) }}{% endmacro %}
+
+{# A confirmation as dialog body: what will happen, one destructive
+   action (``method`` is the htmx verb for ``url``: delete, post, patch;
+   ``attrs`` rides on its button; ``tone`` is the ``action`` tone, danger
+   unless the action is not destructive), and a way out. The action's
+   response closes the dialog and navigates or swaps as it sees fit;
+   nothing swaps here (hx-swap="none"). #}
 {% macro confirm(title, body, url, label="Remove", method="delete", attrs="", tone="danger") %}
 {{ dialog_title(title, body) }}
 <div class="flex items-center justify-end gap-3">

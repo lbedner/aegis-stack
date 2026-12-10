@@ -27,6 +27,7 @@ from .catalog import (
     get_tts_providers,
     get_tts_voices,
     get_voice,
+    says,
     speaking_model,
 )
 from .models import server_url, unserved
@@ -116,16 +117,36 @@ def blocked(provider: Any, found: dict[str, str | None]) -> str | None:
     )
 
 
-async def can_run_now(providers: list[Any]) -> set[str]:
-    """The ids of ``providers`` a call can use now: nothing they lack
-    (``blocked``), and a server of yours answering (each asked once,
+# Why a speech or hearing provider cannot run now (``cannot_run``).
+MAC_ONLY, NEEDS_KEY, DOWN = "Mac only", "Needs key", "Engine down"
+
+
+async def cannot_run(providers: list[Any]) -> dict[str, tuple[str, str]]:
+    """Each of ``providers`` that cannot run now, by id, as why (a state)
+    and its reason: no address for its server here (it runs on the Mac),
+    its key missing, or its server not answering (each asked once,
     together): Kokoro-FastAPI picked while it was down ended the call on
     its first line (2026-11-21)."""
     found = await read_keys(*(provider_key(p) for p in providers))
-    ready = [p.id for p in providers if not blocked(p, found)]
-    urls = {p: url for p in ready if (url := server_url(p, settings))}
+    why: dict[str, tuple[str, str]] = {}
+    urls: dict[str, str] = {}
+    for p in providers:
+        url = server_url(p.id, settings)
+        if reason := blocked(p, found):
+            why[p.id] = (MAC_ONLY if unserved(p.id, url) else NEEDS_KEY, reason)
+        elif url:
+            urls[p.id] = url
     up = await asyncio.gather(*(speech_server.answers(url) for url in urls.values()))
-    return set(ready) - {p for p, said in zip(urls, up, strict=True) if not said}
+    names = {p.id: p.name for p in providers}
+    for p, said in zip(urls, up, strict=True):
+        if not said:
+            why[p] = (DOWN, f"{names[p]} isn't running")
+    return why
+
+
+async def can_run_now(providers: list[Any]) -> set[str]:
+    """The ids of ``providers`` a call can use now (``cannot_run``)."""
+    return {p.id for p in providers} - set(await cannot_run(providers))
 
 
 def _vendor_key(slug: str) -> str | None:
@@ -242,9 +263,9 @@ def _in_use(
         detail=detail(
             (used.TTS_VOICE or "its own voice")
             # A chain speaks in the voice's own speech; a realtime model in
-            # its vendor's voice of hers.
+            # hers on her vendor, else its own.
             if live.chained(engine)
-            else speaks_as(live.realtime_model(engine), active),
+            else speaks_as(live.realtime_model(engine), active, engine.steers),
             f"mic reply {used.VOICE_REPLY}",
             f"check in {used.VOICE_LIVE_IDLE_SECONDS}s",
         ),
@@ -259,7 +280,8 @@ def _models(
     tts, voice = config["tts_model"], config["tts_voice"]
     for m in get_tts_models():
         spoken = get_tts_voices(model_id=m.id)
-        sample = voice if speaking_model(voice, m.id) == m.id else spoken[0].id
+        hers = says(voice, m.id)
+        sample = voice if hers else spoken[0].id
         rows.add(
             "tts",
             m.provider_id,
@@ -269,7 +291,8 @@ def _models(
             price=_price(rows.prices.get(m.id)),
             models=[m.id],
             sample=(sample, m.id),
-            use={"tts_model": m.id},
+            # Only one that says her voice: her on another is another profile.
+            use={"tts_model": m.id} if hers else None,
             used=m.id == tts,
         )
     for m in get_stt_models():
@@ -357,12 +380,9 @@ async def voice_overview(db: "AsyncSession | None") -> VoiceOverview:
 
 def _setup_change(choice: dict[str, str]) -> dict[str, Any]:
     """A row's choice of what a call runs on, as the call setup's columns:
-    a speech or hearing model brings its provider. The voice is not the
-    setup's: the active voice speaks on whatever it picks."""
+    a hearing model brings its provider."""
     profiles = optional(PROFILES)
-    changes = profiles.speaking(choice.get("tts_model", "")) or profiles.hearing(
-        choice.get("stt_model", "")
-    )
+    changes = profiles.hearing(choice.get("stt_model", ""))
     if not changes and (engine := choice.get("live_engine")):
         changes = {"live_engine": engine}
     if not changes:
@@ -372,25 +392,42 @@ def _setup_change(choice: dict[str, str]) -> dict[str, Any]:
 
 async def use_voice(db: "AsyncSession", choice: dict[str, str], service: Any) -> str:
     """``choice`` (a row's ``use``) saved and applied at once (``service``
-    drops the speech services built from the old values): a voice is the
-    active voice's on its provider (seeded from ``.env`` when there is none
-    yet), a model the call setup's. What it uses now."""
+    drops the speech services built from the old values): a voice, or a
+    speaking model, is the active voice's (seeded from ``.env`` when there
+    is none yet), a hearing model or engine the call setup's. What it uses
+    now."""
     profiles = optional(PROFILES)
     if voice := get_voice(choice.get("tts_voice", "")):
-        setup = await profiles.seeded_setup(db, settings)
         profile = await profiles.seeded_active(db, settings)
-        profile, setup = await profiles.give_voice(db, setup, profile, voice.id)
-        profiles.apply(profile, settings, service, setup)
+        profile = await profiles.give_voice(db, profile, voice.id)
+        profiles.apply(profile, settings, service)
         return voice.id
+    if model := choice.get("tts_model"):
+        profiles.apply(
+            await profiles.speak_with(db, settings, model), settings, service
+        )
+        return model
     changes = _setup_change(choice)
     setup = await profiles.set_up(db, settings, **changes)
     profiles.apply(None, settings, service, setup)
     return ", ".join(str(v) for v in changes.values())
 
 
-async def switch_voice(db: "AsyncSession", profile_id: int, service: Any) -> str:
-    """The profile ``profile_id`` made the active one, applied at once."""
+async def switch_voice(
+    db: "AsyncSession", profile_id: int, service: Any
+) -> list[Any]:
+    """The profile ``profile_id`` made the active one, applied at once;
+    every profile, so a caller showing them reads none again. One that
+    cannot be heard now (its engine: ``speakers``) is refused with why (``VoiceProfileError``): a call on it is silent."""
+    from .call_setup import speakers
+
     profiles = optional(PROFILES)
-    chosen = next(p for p in await profiles.activate(db, profile_id) if p.is_active)
+    chosen = await db.get(profiles.VoiceProfile, profile_id)
+    if chosen is None:
+        raise profiles.VoiceProfileError(profiles.GONE)
+    [heard] = await speakers([chosen], settings)
+    if not heard.usable:
+        raise profiles.VoiceProfileError(heard.note)
+    rows = await profiles.activate(db, profile_id)
     profiles.apply(chosen, settings, service)
-    return chosen.name
+    return rows

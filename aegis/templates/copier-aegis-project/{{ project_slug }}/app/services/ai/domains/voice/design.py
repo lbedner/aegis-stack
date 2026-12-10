@@ -26,7 +26,6 @@ from app.services.ai.domains.voice.catalog import (
     speaking_model,
     speeds,
     steers,
-    voice_name,
 )
 from app.services.ai.domains.voice.delivery import (
     DIAL_NAMES,
@@ -62,8 +61,7 @@ from app.services.ai.domains.voice.overview import (
     read_keys,
 )
 from app.services.ai.domains.voice.traits import family_of, language_of
-from app.services.ai.domains.voice.tts.config import get_tts_config
-from app.services.ai.models.voice import CallSetup, VoiceProfile
+from app.services.ai.models.voice import VoiceProfile
 
 SPEED_RANGE = (TTS_SPEED_MIN, TTS_SPEED_MAX)
 # A profile's editor, in three steps: who it is, how it talks, a last look.
@@ -187,32 +185,6 @@ class DesignView(Frozen):
     form: dict[str, str]
 
 
-def _voice_of(profile: VoiceProfile, setup: CallSetup | None = None) -> str:
-    """The voice a profile speaks in: its own on the call setup's speaking
-    provider, else its first, else that provider's default (one seeded
-    from a .env that names no voice)."""
-    spoken = profiles.settings_for(profile, app_settings, setup)
-    if spoken.TTS_VOICE is None and (
-        first := next(iter(profile.voices.values()), None)
-    ):
-        return first
-    return get_tts_config(spoken).get_voice()
-
-
-def voice_engines(profile: VoiceProfile) -> list[dict[str, Any]]:
-    """Her voice on each speaking provider (``VoiceProfile.voices``), None
-    where she has none yet: the designer picks one."""
-    return [
-        {
-            "provider": p.id,
-            "name": p.name,
-            "local": p.is_local,
-            "voice": voice_name(v) if (v := profile.voices.get(p.id)) else None,
-        }
-        for p in get_tts_providers()
-    ]
-
-
 async def _voices(
     chosen: str, own: VoiceInfo | None
 ) -> tuple[list[VoiceChoice], list[LockedProvider]]:
@@ -304,15 +276,13 @@ async def design_view(
     where given, else on what the profile has; the Voice step's search the
     one ``query`` asks for (``finder``)."""
     profile = await _profile(db, profile_id)
-    setup = await profiles.call_setup(db)
-    on = setup.tts_model if setup else app_settings.TTS_MODEL
     shown = picked or Design(
-        voice=_voice_of(profile, setup),
-        model=on,
+        voice=profile.voice,
+        model=profile.tts_model,
         delivery=opened(profile),
         speed=profile.tts_speed,
     )
-    model = speaking_model(shown.voice, shown.model or on) or ""
+    model = speaking_model(shown.voice, shown.model or profile.tts_model) or ""
     spoken, accent = get_voice(shown.voice), "accent" in steers(model)
     voices, locked = await _voices(shown.voice, spoken)
     chosen = next((v for v in voices if v.id == shown.voice), None)
@@ -322,7 +292,9 @@ async def design_view(
             id=profile.id,
             name=profile.name,
             is_active=profile.is_active,
-            voices=profiles.voices_with(profile.voices, spoken),
+            voice=shown.voice,
+            tts_provider=spoken.provider_id if spoken else profile.tts_provider,
+            tts_model=model or None,
             **_columns(shown, model),
         ),
         steps=STEPS,
@@ -433,20 +405,14 @@ async def save_design(
 ) -> VoiceProfile:
     """``picked`` on the profile, in use at once when it is the active one
     (``service`` drops the speech services built from the old values): the
-    voice hers on its provider, heard on the model it was designed on where
-    the call setup speaks that provider (``profiles.give_voice``)."""
+    voice hers, spoken on the model it was designed on
+    (``profiles.give_voice``)."""
     profile = await _profile(db, profile_id)
-    setup = await profiles.seeded_setup(db, app_settings)
-    saved, setup = await profiles.give_voice(
-        db,
-        setup,
-        profile,
-        picked.voice,
-        picked.model,
-        **_columns(picked, setup.tts_model),
+    saved = await profiles.give_voice(
+        db, profile, picked.voice, picked.model, **_columns(picked, profile.tts_model)
     )
     if saved.is_active:
-        profiles.apply(saved, app_settings, service, setup)
+        profiles.apply(saved, app_settings, service)
     return saved
 
 
@@ -459,7 +425,6 @@ def design_settings(picked: Design, settings: Any) -> Any:
         update={
             "TTS_SPEED": _columns(picked, settings.TTS_MODEL)["tts_speed"],
             **voiced(picked.delivery, None),
-            "TTS_VOICES": {**settings.TTS_VOICES, provider: picked.voice},
             "TTS_VOICE": picked.voice,
             "TTS_PROVIDER": provider,
             "TTS_MODEL": picked.model or settings.TTS_MODEL,
@@ -472,16 +437,11 @@ async def profile_summaries(db: AsyncSession) -> list[ProfileSummary]:
     from ``.env`` when there is none yet)."""
     await profiles.seeded_active(db, app_settings)
     every = await profiles.list_profiles(db)
-    setup = await profiles.call_setup(db)
     return [
         ProfileSummary(
             id=p.id,  # type: ignore[arg-type]
             name=p.name,
-            voice=(
-                found.name
-                if (found := get_voice(spoken := _voice_of(p, setup)))
-                else spoken
-            ),
+            voice=(found.name if (found := get_voice(p.voice)) else p.voice),
             style=STYLES[p.style].label if p.style in STYLES else PLAIN.label,
             speed=p.tts_speed,
             active=p.is_active,

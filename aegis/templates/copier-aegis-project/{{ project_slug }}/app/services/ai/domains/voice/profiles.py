@@ -2,13 +2,13 @@
 both to work.
 
 Two rows meet on the running settings, the way the active model does: the
-call setup (``CallSetup``: what a call runs on, how it behaves) and the
-active voice (``VoiceProfile``: how she sounds, with a voice per speaking
-provider). Everything that already reads ``settings.TTS_*`` / ``STT_*`` /
-``VOICE_*`` follows them unchanged; ``TTS_VOICE`` is the voice's for the
-setup's speaking provider. Picking a model changes the setup, never the
-voice. The speech services read their config once when built, so applying
-either also drops them for the next call to rebuild.
+call setup (``CallSetup``: what a call hears and runs on, how it behaves)
+and the active voice (``VoiceProfile``: how she sounds, the engine and
+model that say her included). Everything that already reads
+``settings.TTS_*`` / ``STT_*`` / ``VOICE_*`` follows them unchanged;
+``TTS_VOICE`` is the voice's for its own speaking provider. The speech
+services read their config once when built, so applying either also drops
+them for the next call to rebuild.
 """
 
 from typing import Any, get_args
@@ -29,6 +29,7 @@ from app.services.ai.domains.voice.catalog import (
     get_tts_model,
     get_tts_voices,
     get_voice,
+    says,
     speaking_model,
 )
 from app.services.ai.models.voice import CallSetup, VoiceProfile
@@ -41,16 +42,19 @@ SEEDED_NAME = "Default"
 SETUP = {
     "stt_provider": "STT_PROVIDER",
     "stt_model": "STT_MODEL",
-    "tts_provider": "TTS_PROVIDER",
-    "tts_model": "TTS_MODEL",
     "reply": "VOICE_REPLY",
     "working_sound": "VOICE_WORKING_SOUND",
     "live_idle_seconds": "VOICE_LIVE_IDLE_SECONDS",
     "live_engine": "VOICE_LIVE_ENGINE",
 }
-# How it sounds, as settings; with its delivery choices, what a new voice
-# copies from the active one.
-VOICE = {"voices": "TTS_VOICES", "tts_speed": "TTS_SPEED"}
+# How it sounds, as settings, what says it included; with its delivery
+# choices, what a new voice copies from the active one.
+VOICE = {
+    "tts_provider": "TTS_PROVIDER",
+    "tts_model": "TTS_MODEL",
+    "voice": "TTS_VOICE",
+    "tts_speed": "TTS_SPEED",
+}
 COPIED = (*VOICE, *delivery.Delivery.model_fields)
 
 
@@ -67,17 +71,8 @@ def setting_values(
     return values
 
 
-def _speaking(settings: Any) -> Any:
-    """``settings`` with ``TTS_VOICE`` the voice's for its provider, else
-    None (the provider's own default). The model stays the setup's: one
-    that cannot say the voice is passed over where it is read
-    (``TTSConfig.get_model``)."""
-    settings.TTS_VOICE = settings.TTS_VOICES.get(settings.TTS_PROVIDER)
-    return settings
-
-
 # What the call setup's form may say (what a call runs on is picked from
-# the voice dialog's lists: ``chat_models.use_for_calls``, Hears, Speaks).
+# the voice dialog's lists: ``chat_models.use_for_calls``, Hears).
 IDLE_RANGE = (0, LIVE_IDLE_MAX_SECONDS)
 
 
@@ -136,14 +131,10 @@ def hearing(model_id: str) -> dict[str, str]:
     return {"stt_model": model_id, "stt_provider": heard.provider_id} if heard else {}
 
 
-def speaking(model_id: str) -> dict[str, str]:
-    """The columns a speaking model sets: it and its own provider; none for
-    a model the catalog does not know or one with no voices. The voice it
-    speaks in stays the voice's."""
-    found = get_tts_model(model_id)
-    if not (found and get_tts_voices(model_id=model_id)):
-        return {}
-    return {"tts_model": model_id, "tts_provider": found.provider_id}
+def speaking(model_id: str) -> bool:
+    """Whether ``model_id`` is a speaking model: one the catalog knows,
+    with voices."""
+    return bool(get_tts_model(model_id) and get_tts_voices(model_id=model_id))
 
 
 async def hear_with(session: AsyncSession, settings: Any, model_id: str) -> CallSetup:
@@ -154,40 +145,40 @@ async def hear_with(session: AsyncSession, settings: Any, model_id: str) -> Call
     return await set_up(session, settings, **columns)
 
 
-async def speak_with(session: AsyncSession, settings: Any, model_id: str) -> CallSetup:
-    """The call setup speaking with ``model_id`` (its Speaks)."""
-    columns = speaking(model_id)
-    if not columns:
+async def speak_with(
+    session: AsyncSession, settings: Any, model_id: str
+) -> VoiceProfile:
+    """The active voice spoken by ``model_id`` (seeded from ``settings``
+    when there is none yet); refused where it cannot say her voice
+    (``says``), as another would speak instead: her on that model is
+    another profile."""
+    if not speaking(model_id):
         raise VoiceProfileError(f"{model_id} is not a speaking model.")
-    return await set_up(session, settings, **columns)
+    active = await seeded_active(session, settings)
+    if not says(active.voice, model_id):
+        raise VoiceProfileError(
+            f"{model_id} cannot say {active.name}: a voice it says is another profile."
+        )
+    return await give_voice(session, active, active.voice, model_id)
 
 
 def settings_for(
-    profile: VoiceProfile,
-    settings: Any,
-    setup: CallSetup | None = None,
-    engine: str | None = None,
+    profile: VoiceProfile, settings: Any, setup: CallSetup | None = None
 ) -> Any:
     """A copy of ``settings`` sounding as ``profile`` (on ``setup`` where
-    given; on ``engine``, her voice there, where she has one) - for a
-    preview, which must not change the voice in use."""
-    update = setting_values(profile, setup)
-    if engine and engine in profile.voices:
-        update["TTS_PROVIDER"] = engine
-    return _speaking(settings.model_copy(update=update))
+    given) - for a preview, which must not change the voice in use."""
+    return settings.model_copy(update=setting_values(profile, setup))
 
 
-async def profile_voice(
-    profile_id: int, settings: Any, engine: str | None = None
-) -> Any:
-    """``settings`` in a saved profile's voice, whichever is in use (on
-    ``engine``, hers there); None for a profile there is not. Read on a
-    session that takes no write lock: a preview is said next, and the
-    speech's usage row, written on a connection of its own, waited out the
-    busy timeout behind a lock held over it (every preview)."""
+async def profile_voice(profile_id: int, settings: Any) -> Any:
+    """``settings`` in a saved profile's voice, whichever is in use; None
+    for a profile there is not. Read on a session that takes no write lock:
+    a preview is said next, and the speech's usage row, written on a
+    connection of its own, waited out the busy timeout behind a lock held
+    over it (every preview)."""
     async with get_async_session(read_only=True) as db:
         profile = await db.get(VoiceProfile, profile_id)
-    return settings_for(profile, settings, engine=engine) if profile else None
+    return settings_for(profile, settings) if profile else None
 
 
 class VoiceProfileError(ValueError):
@@ -209,12 +200,14 @@ call_setup = queries.call_setup
 
 
 def _from_settings(settings: Any) -> dict[str, Any]:
-    """A first voice's columns, from .env: its voice on its provider."""
-    voice = settings.TTS_VOICE
+    """A first voice's columns, from .env: its voice on its provider (that
+    provider's default where .env names none: a profile always names one)."""
+    from .tts.config import get_tts_config  # it imports the catalog
+
     picked = delivery.riding(settings)
     return (
         {column: getattr(settings, key) for column, key in VOICE.items()}
-        | {"voices": {settings.TTS_PROVIDER: voice} if voice else {}}
+        | {"voice": get_tts_config(settings).get_voice()}
         # Choices where .env names them, else its text as written by hand.
         | (picked.model_dump() if picked else {"extra": settings.TTS_INSTRUCTIONS})
     )
@@ -302,40 +295,30 @@ async def update(
     return profile
 
 
-def voices_with(voices: dict[str, str], voice: Any | None) -> dict[str, str]:
-    """A profile's ``voices`` with catalog ``voice`` its provider's own."""
-    return {**voices, voice.provider_id: voice.id} if voice else voices
-
-
 async def give_voice(
     session: AsyncSession,
-    setup: CallSetup,
     profile: VoiceProfile,
     voice_id: str,
     model: str | None = None,
     **columns: Any,
-) -> tuple[VoiceProfile, CallSetup]:
-    """``voice_id`` made ``profile``'s on its provider, the others kept,
-    with ``columns`` (a design's speed and delivery), in one write. Where
-    the call setup speaks that provider it moves to a model that speaks the
-    voice (``model`` where it does, else its own where it does, else one
-    that does): a voice picked for the engine in use is heard. A voice for
-    another engine leaves the setup be."""
+) -> VoiceProfile:
+    """``voice_id`` made ``profile``'s, spoken on its provider by a model
+    that says it (``model`` where it does, else the profile's own where
+    that does, else one that does), with ``columns`` (a design's speed
+    and delivery), in one write: a voice picked is the one heard."""
     voice = get_voice(voice_id)
     if voice is None:
         raise VoiceProfileError(f"{voice_id} is not in the voice catalog.")
     for column, value in columns.items():
         setattr(profile, column, value)
-    profile.voices = voices_with(profile.voices, voice)
+    own = profile.tts_model if profile.tts_provider == voice.provider_id else None
+    profile.voice = voice.id
+    profile.tts_provider = voice.provider_id
+    profile.tts_model = speaking_model(voice.id, model or own)
     profile.updated_at = utcnow()
     session.add(profile)
-    if voice.provider_id == setup.tts_provider:
-        on = speaking_model(voice.id, model or setup.tts_model)
-        if on and on != setup.tts_model:
-            setup.tts_model, setup.updated_at = on, utcnow()
-            session.add(setup)
     await session.commit()
-    return profile, setup
+    return profile
 
 
 async def activate(session: AsyncSession, profile_id: int) -> list[VoiceProfile]:
@@ -365,7 +348,6 @@ def apply(
     old values."""
     for key, value in setting_values(profile, setup).items():
         setattr(settings, key, value)
-    _speaking(settings)
     service._stt_service = None
     service._tts_service = None
 

@@ -63,13 +63,15 @@ async def use(choice: dict[str, str], db: Any = Depends(_session)) -> VoiceOverv
     "/profiles/{profile_id}/active", response_model=VoiceOverview, dependencies=CHANGE
 )
 async def activate(profile_id: int, db: Any = Depends(_session)) -> VoiceOverview:
-    """Another voice profile made the active one."""
+    """Another voice profile made the active one; one that cannot be heard
+    now is refused with why."""
     if db is None:
         raise HTTPException(409, "This stack keeps no voice profiles")
     try:
         await switch_voice(db, profile_id, ai_service)
-    except StopIteration:
-        raise HTTPException(404, f"No voice profile {profile_id}") from None
+    except ValueError as exc:  # gone, or cannot be heard now
+        gone = str(exc) == ai.profiles.GONE
+        raise HTTPException(404 if gone else 409, str(exc)) from None
     return await voice_overview(db)
 
 

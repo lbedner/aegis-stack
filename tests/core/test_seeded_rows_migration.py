@@ -158,11 +158,15 @@ def _voice_tables(conn: sa.Connection) -> None:
     """The tables the voice revision's data reads, as a fresh database has
     them."""
     conn.exec_driver_sql(
-        "CREATE TABLE voice_profile (id INTEGER PRIMARY KEY, style VARCHAR, "
+        "CREATE TABLE voice_profile (id INTEGER PRIMARY KEY, "
+        "name VARCHAR NOT NULL DEFAULT 'Her', is_active BOOLEAN NOT NULL DEFAULT 0, "
+        "tts_provider VARCHAR NOT NULL DEFAULT 'openai', tts_model VARCHAR, "
+        "voice VARCHAR NOT NULL DEFAULT '', style VARCHAR, "
         "pace VARCHAR, energy VARCHAR, emotion VARCHAR, accent VARCHAR, "
         "writes VARCHAR, extra VARCHAR)"
     )
     conn.exec_driver_sql("CREATE TABLE voice_pronunciation (id INTEGER PRIMARY KEY)")
+    conn.exec_driver_sql("CREATE TABLE call_setup (id INTEGER PRIMARY KEY)")
     conn.exec_driver_sql("CREATE TABLE llm_org (id INTEGER PRIMARY KEY, slug VARCHAR)")
     conn.exec_driver_sql(
         "CREATE TABLE large_language_model (id INTEGER PRIMARY KEY, "
@@ -387,3 +391,115 @@ class TestLiveEngineSteers:
         run_data_after(conn, VOICE_MIGRATION.data_after)
 
         assert self._steers(conn) == {1: ["tone"], 2: [], 3: []}
+
+
+class TestOneVoice:
+    """A profile held a voice per engine and the call setup chose what spoke
+    them all; what speaks her is now the profile's, with one voice, and her
+    on another engine is another profile."""
+
+    @pytest.fixture
+    def held(self, conn: sa.Connection, register: Register) -> None:
+        """A database from before: voices per engine on each profile, the
+        engine and model on the call setup, and the profile's new columns
+        as the generated revision adds them (its model defaults)."""
+        _voice_tables(conn)
+        conn.exec_driver_sql("ALTER TABLE voice_profile ADD COLUMN voices JSON")
+        conn.exec_driver_sql("ALTER TABLE call_setup ADD COLUMN tts_provider VARCHAR")
+        conn.exec_driver_sql("ALTER TABLE call_setup ADD COLUMN tts_model VARCHAR")
+        conn.exec_driver_sql(
+            "INSERT INTO call_setup (id, tts_provider, tts_model) "
+            "VALUES (1, 'local_server', 'kokoro')"
+        )
+        conn.execute(
+            sa.text(
+                "INSERT INTO voice_profile (id, name, is_active, voices, style) "
+                "VALUES (1, 'Her', 1, :her, 'warm'), (2, 'Plain', 0, :plain, NULL), "
+                "(3, 'Bare', 0, '{}', NULL)"
+            ),
+            {
+                "her": json.dumps(
+                    {"local_server": "local_server:bf_lily", "openai": "marin"}
+                ),
+                "plain": json.dumps({"gemini": "Puck"}),
+            },
+        )
+
+    def _profiles(self, conn: sa.Connection) -> list[tuple[object, ...]]:
+        rows = conn.exec_driver_sql(
+            "SELECT name, is_active, tts_provider, tts_model, voice, style "
+            "FROM voice_profile ORDER BY id"
+        )
+        return [tuple(row) for row in rows.all()]
+
+    def test_each_profile_speaks_one_voice_and_the_rest_are_profiles(
+        self, conn: sa.Connection, held: None
+    ) -> None:
+        run_data_after(conn, VOICE_MIGRATION.data_after)
+
+        assert self._profiles(conn) == [
+            ("Her", 1, "local_server", "kokoro", "local_server:bf_lily", "warm"),
+            ("Plain", 0, "gemini", None, "Puck", None),
+            ("Bare", 0, "local_server", "kokoro", "local_server:af_heart", None),
+            ("Her (OpenAI)", 0, "openai", None, "marin", "warm"),
+        ]
+        profile = {c["name"] for c in sa.inspect(conn).get_columns("voice_profile")}
+        setup = {c["name"] for c in sa.inspect(conn).get_columns("call_setup")}
+        assert "voices" not in profile
+        assert not {"tts_provider", "tts_model"} & setup
+
+    def test_a_later_revision_leaves_the_profiles_alone(
+        self, conn: sa.Connection, held: None
+    ) -> None:
+        run_data_after(conn, VOICE_MIGRATION.data_after)
+        moved = self._profiles(conn)
+
+        run_data_after(conn, VOICE_MIGRATION.data_after)
+
+        assert self._profiles(conn) == moved
+
+    def test_an_older_profile_keeps_its_engine_and_names_its_voice(
+        self, conn: sa.Connection, register: Register
+    ) -> None:
+        """From before the call setup: each profile ran its own engine and
+        model with one ``tts_voice`` (or none); it keeps them, the run half
+        moves to the setup, and a voice it never had is its engine's."""
+        _voice_tables(conn)
+        for column in (
+            "tts_voice VARCHAR",
+            "stt_provider VARCHAR",
+            "stt_model VARCHAR",
+            "reply VARCHAR",
+            "working_sound VARCHAR",
+            "live_idle_seconds INTEGER",
+            "live_engine VARCHAR",
+            "updated_at DATETIME",
+        ):
+            conn.exec_driver_sql(f"ALTER TABLE voice_profile ADD COLUMN {column}")
+        for column in (
+            "stt_provider VARCHAR",
+            "stt_model VARCHAR",
+            "reply VARCHAR",
+            "working_sound VARCHAR",
+            "live_idle_seconds INTEGER",
+            "live_engine VARCHAR",
+            "updated_at DATETIME",
+        ):
+            conn.exec_driver_sql(f"ALTER TABLE call_setup ADD COLUMN {column}")
+        conn.exec_driver_sql("ALTER TABLE voice_pronunciation ADD COLUMN ipa VARCHAR")
+        conn.exec_driver_sql(
+            "INSERT INTO voice_profile (id, name, is_active, tts_provider, "
+            "tts_model, tts_voice, reply) VALUES "
+            "(1, 'Her', 1, 'local_server', 'kokoro', 'local_server:bf_lily', 'ask'), "
+            "(2, 'Plain', 0, 'gemini', NULL, NULL, 'ask')"
+        )
+
+        run_data_after(conn, VOICE_MIGRATION.data_after)
+
+        assert self._profiles(conn) == [
+            ("Her", 1, "local_server", "kokoro", "local_server:bf_lily", None),
+            ("Plain", 0, "gemini", None, "Kore", None),
+        ]
+        assert conn.exec_driver_sql("SELECT reply FROM call_setup").all() == [("ask",)]
+        profile = {c["name"] for c in sa.inspect(conn).get_columns("voice_profile")}
+        assert not {"tts_voice", "reply"} & profile

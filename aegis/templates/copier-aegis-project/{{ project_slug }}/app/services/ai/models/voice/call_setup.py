@@ -1,9 +1,9 @@
 """How a call runs, as a row the app changes.
 
-What a call is made of - the live engine, or the chain's hearing and
-speaking models - and how it behaves: how a reply is heard, what plays while
-it works, when it checks in. One row: picking a model changes it and never
-the voice (``VoiceProfile``, how she sounds). ``.env`` only seeds it.
+What a call is made of - the live engine, or the chain's hearing model -
+and how it behaves: how a reply is heard, what plays while it works, when
+it checks in. One row. What speaks her is the voice's (``VoiceProfile``:
+its engine, model and voice). ``.env`` only seeds it.
 """
 
 from datetime import datetime
@@ -25,10 +25,6 @@ class CallSetup(SQLModel, table=True):
     # Hearing.
     stt_provider: str = Field(default=setting_default("STT_PROVIDER"))
     stt_model: str | None = None
-    # Speaking, on the chain and for spoken replies: the voice it speaks in
-    # is the active profile's for this provider (``VoiceProfile.voices``).
-    tts_provider: str = Field(default=setting_default("TTS_PROVIDER"))
-    tts_model: str | None = None
     # How a mic turn's answer comes back (``voice_settings.Reply``), and
     # what plays while it works.
     reply: str = Field(default=setting_default("VOICE_REPLY"))

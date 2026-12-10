@@ -579,22 +579,29 @@ function syncDrawer(root) {
 }
 document.body.addEventListener('htmx:load', (event) => syncDrawer(event.detail.elt));
 
-// Light dismiss for the drawer and the modal. A click outside or Escape
-// closes the panel; a click on a row that opens another item switches to
-// it; typed-but-unsaved work holds the panel open with a toast. The X and
-// Cancel still close on purpose. A form inside a panel is dirty once
-// typed in, and clean again when it saves or the panel reloads.
+// Light dismiss for the drawer and the modal. A click outside (the modal's
+// backdrop) or Escape closes it; a click on a row that opens another item
+// switches the drawer to it; typed-but-unsaved work holds either open with
+// a toast, and so does a step deep in the modal (its Back,
+// ``data-dialog-back``): a click off would lose the way back. An X or a Cancel (``data-dialog-close``, the drawer's
+// ``data-drawer-close``) still closes on purpose. A form inside is dirty
+// once typed in, and clean again when it saves or the panel reloads.
 function outsideClick(panel, target) {
   if (!panel.open || panel.contains(target)) return 'ignore';
   if (target.closest('dialog[open]')) return 'ignore'; // the modal, over the drawer
-  if (panel.dataset.dirty) return 'hold';
+  if (held(panel)) return 'hold';
   const param = panel.dataset.param;
   const opensItem = `[href*="${param}="], [hx-get*="${param}="]`; // a row, "New post"
   return param && target.closest(opensItem) ? 'ignore' : 'close';
 }
+function held(panel) {
+  if (panel.dataset.dirty) return 'Unsaved changes: save or close';
+  return panel.querySelector('[data-dialog-back]') ? 'Use Back, or × to close' : '';
+}
 function dismiss(panel) {
-  if (panel.dataset.dirty) {
-    toast('Unsaved changes: save or close', 'warn');
+  const why = held(panel);
+  if (why) {
+    toast(why, 'warn');
     return false;
   }
   panel.close();
@@ -630,9 +637,9 @@ document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || (modal && modal.open)) return; // its cancel, below
   if (drawer && drawer.open) dismiss(drawer);
 });
-// A modal's Escape arrives as ``cancel``; unsaved work cancels the cancel.
+// A modal's Escape arrives as ``cancel``; what holds it cancels the cancel.
 document.addEventListener('cancel', (event) => {
-  if (event.target.id !== 'dialog' || !event.target.dataset.dirty) return;
+  if (event.target.id !== 'dialog' || !held(event.target)) return;
   event.preventDefault();
   dismiss(event.target);
 }, true);

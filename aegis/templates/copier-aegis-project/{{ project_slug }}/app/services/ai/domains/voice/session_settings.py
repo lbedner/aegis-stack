@@ -4,7 +4,7 @@ the voice it speaks, its speed, how it hears turns, and its reply cap."""
 from typing import Any
 
 from app.services.ai.domains.voice import delivery
-from app.services.ai.domains.voice.live_engines import call_voice, is_gpt_live
+from app.services.ai.domains.voice.live_engines import call_voice, is_gpt_live, paces
 
 # What OpenAI transcribes the caller's side with: a saved turn needs both
 # sides, and only OpenAI's realtime models need asking.
@@ -22,14 +22,14 @@ def session_settings(
     steering: list[str] | None = None,
 ) -> dict[str, Any]:
     """The session's settings for its provider (a chain's: its reply cap). Each
-    speaks the voice's own for its vendor (``voice``: settings sounding as the
-    active voice), else its own; at the voice's speed where the engine's row
+    speaks hers where its vendor is her engine (``voice``: settings sounding as
+    the active voice), else its own; at the voice's speed where the engine's row
     says it steers one (``steering``), and OpenAI's transcribing the caller
     only when asked (Gemini does by default)."""
     if chained:  # it hears and speaks in the voice's own models
         return {"max_tokens": max_output_tokens} if max_output_tokens else {}
     settings: dict[str, Any] = {}
-    speaks = call_voice(model, voice.TTS_VOICES)
+    speaks = call_voice(model, voice.TTS_PROVIDER, voice.TTS_VOICE)
     if model.startswith("openai:"):
         if speaks:
             settings["openai_voice"] = speaks
@@ -41,7 +41,7 @@ def session_settings(
                 settings["openai_live_instructions"] = instructions
             return settings
         settings["input_transcription_model"] = INPUT_TRANSCRIPTION
-        if "speed" in (steering or []):  # its row says it takes her speed
+        if paces(model, steering):  # its row says it takes her speed
             low, high = OPENAI_SPEEDS
             settings["openai_output_speed"] = min(max(voice.TTS_SPEED, low), high)
         # Sounds took its turn: a laptop's keys and room set off the default

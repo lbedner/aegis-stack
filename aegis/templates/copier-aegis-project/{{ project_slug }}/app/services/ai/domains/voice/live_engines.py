@@ -197,16 +197,33 @@ def voiced_by(model: str) -> TTSProvider | None:
     return VOICED_BY.get(model.partition(":")[0])
 
 
-def call_voice(model: str, voices: dict[str, str]) -> str | None:
-    """The voice a call on realtime ``model`` speaks: the voice's own for
-    the vendor's provider (``voices``, ``VoiceProfile.voices``), else None:
+def call_voice(model: str, provider: str, voice: str | None) -> str | None:
+    """The voice a call on realtime ``model`` speaks: hers (``voice``, one
+    of ``provider``'s) where the model's vendor is that provider, else None:
     the model's own default. Gemini Live speaks only its 30 prebuilt
     voices, not its library's others."""
     by = voiced_by(model)
-    voice = voices.get(by.value) if by else None
+    voice = voice if by and by.value == provider else None
     if by == TTSProvider.GEMINI and voice not in GEMINI_PREBUILT:
         return None
     return voice
+
+
+def paces(model: str, steers: list[str] | None) -> bool:
+    """Whether a realtime call on ``model`` speaks at her speed: an OpenAI
+    model whose engine row steers it (``steers``); GPT-Live takes none."""
+    return (
+        model.startswith("openai:")
+        and not is_gpt_live(model)
+        and "speed" in (steers or [])
+    )
+
+
+async def steers_of(session: AsyncSession, model_id: str) -> list[str]:
+    """What the engine on catalog model ``model_id`` steers; none without
+    one."""
+    engine = await queries.engine_for_model(session, model_id)
+    return list(engine.steers) if engine else []
 
 
 def is_gpt_live(model: str) -> bool:

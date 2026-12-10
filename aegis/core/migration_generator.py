@@ -326,21 +326,20 @@ AUTH_TOKENS_MIGRATION = ServiceMigrationSpec(
 
 # A voice profile held both how a call runs and how she sounds; the run half
 # moved to ``call_setup`` (one row, made from the active profile, else the
-# first), the voice to a voice per speaking provider (``voices``): her own
-# on hers, and OpenAI's ``marin`` where hers was elsewhere, the one a call
-# there spoke all along. ``voice_pronunciation.ipa`` goes: nothing read it.
-# A database without the old columns (a fresh one) is left alone.
+# first). What speaks her (``tts_provider``, ``tts_model``) stays hers, and
+# her voice is her one ``voice``. ``voice_pronunciation.ipa`` goes: nothing
+# read it. A database without the old columns (a fresh one) is left alone.
 _VOICE_SETUP_COLUMNS = (
-    "stt_provider, stt_model, tts_provider, tts_model, reply, working_sound, "
-    "live_idle_seconds, live_engine"
+    "stt_provider, stt_model, reply, working_sound, live_idle_seconds, live_engine"
 )
 _VOICE_SETUP_CARRY_OVER = f"""\
-    import json
-
     bind = op.get_bind()
     inspector = sa.inspect(bind)
     held = {{c["name"] for c in inspector.get_columns("voice_profile")}}
-    if "tts_voice" in held:
+    # An older profile's voice may be none: its engine's default, named
+    # once the one-voice carry-over has its defaults.
+    unnamed = "tts_voice" in held
+    if unnamed:
         cols = "{_VOICE_SETUP_COLUMNS}"
         op.execute(
             f"INSERT INTO call_setup ({{cols}}, updated_at) "
@@ -348,23 +347,14 @@ _VOICE_SETUP_CARRY_OVER = f"""\
             "WHERE NOT EXISTS (SELECT 1 FROM call_setup) "
             "ORDER BY is_active DESC, id LIMIT 1"
         )
-        rows = bind.execute(
-            sa.text("SELECT id, tts_provider, tts_voice FROM voice_profile")
-        ).all()
-        for row in rows:
-            voices = {{row.tts_provider: row.tts_voice}} if row.tts_voice else {{}}
-            voices.setdefault("openai", "marin")
-            bind.execute(
-                sa.text("UPDATE voice_profile SET voices = :voices WHERE id = :id"),
-                {{"voices": json.dumps(voices), "id": row.id}},
-            )
+        op.execute(
+            "UPDATE voice_profile SET voice = tts_voice WHERE tts_voice IS NOT NULL"
+        )
         # By name: a project's tests read the drops as written
         # (test_models_write_what_migrations_require).
         with op.batch_alter_table("voice_profile") as batch:
             batch.drop_column("stt_provider")
             batch.drop_column("stt_model")
-            batch.drop_column("tts_provider")
-            batch.drop_column("tts_model")
             batch.drop_column("reply")
             batch.drop_column("working_sound")
             batch.drop_column("live_idle_seconds")
@@ -478,6 +468,107 @@ _LIVE_ENGINE_STEERS = """
             ],
         )"""
 
+# A profile held a voice per engine (``voices``) and the call setup chose the
+# engine and model that spoke every profile, so a profile with none on the
+# engine in use was spoken by that engine's default. What speaks her is now
+# the profile's (``tts_provider``, ``tts_model``), with one ``voice``: each
+# keeps the setup's engine and model where she had a voice there, else her
+# first engine; every other engine she had a voice on becomes a profile of
+# its own, named after the engine ("Her (OpenAI)"), with the same delivery
+# and speed. A voice none was held for (here, or an older database's
+# ``tts_voice``) is its engine's default, the one it spoke. Frozen here as
+# of this change: engine names and defaults.
+_ONE_VOICE_CARRY_OVER = """
+    inspector = sa.inspect(bind)
+    profile_cols = {c["name"] for c in inspector.get_columns("voice_profile")}
+    setup_cols = {c["name"] for c in inspector.get_columns("call_setup")}
+    engines = {"openai": "OpenAI", "gemini": "Gemini", "local_server": "Kokoro"}
+    defaults = {
+        "openai": "alloy",
+        "gemini": "Kore",
+        "local_server": "local_server:af_heart",
+    }
+    if "voices" in profile_cols:
+        import json
+
+        setup = (
+            bind.execute(
+                sa.text("SELECT tts_provider, tts_model FROM call_setup LIMIT 1")
+            ).first()
+            if "tts_provider" in setup_cols
+            else None
+        )
+        own = {"id", "name", "is_active", "voices", "voice", "tts_provider", "tts_model"}
+        rows = bind.execute(sa.text("SELECT * FROM voice_profile")).all()
+        taken = {row.name for row in rows}
+        moved, splits = [], []
+        for row in rows:
+            raw = row.voices
+            voices = (json.loads(raw) if isinstance(raw, str) else raw) or {}
+            spoke = setup.tts_provider if setup is not None else row.tts_provider
+            # The engine that spoke her where she had a voice there (or
+            # none anywhere), on the setup's model; else her first.
+            provider = spoke if spoke in voices or not voices else next(iter(voices))
+            model = setup.tts_model if setup and provider == spoke else None
+            moved.append(
+                {
+                    "provider": provider,
+                    "model": model,
+                    "voice": voices.get(provider) or defaults.get(provider, ""),
+                    "id": row.id,
+                }
+            )
+            kept = {k: v for k, v in row._mapping.items() if k not in own}
+            for other, voice in voices.items():
+                if other == provider:
+                    continue
+                base, n = f"{row.name} ({engines.get(other, other)})", 2
+                name = base
+                while name in taken:
+                    name, n = f"{base} {n}", n + 1
+                taken.add(name)
+                splits.append(
+                    kept
+                    | {
+                        "name": name,
+                        "is_active": False,
+                        "voice": voice,
+                        "tts_provider": other,
+                        "tts_model": None,
+                    }
+                )
+        if moved:
+            bind.execute(
+                sa.text(
+                    "UPDATE voice_profile SET tts_provider = :provider, "
+                    "tts_model = :model, voice = :voice WHERE id = :id"
+                ),
+                moved,
+            )
+        # Gone before the splits land, so none is written into it.
+        with op.batch_alter_table("voice_profile") as batch:
+            batch.drop_column("voices")
+        if splits:
+            bind.execute(
+                sa.text(
+                    f"INSERT INTO voice_profile ({', '.join(splits[0])}) "
+                    f"VALUES ({', '.join(f':{k}' for k in splits[0])})"
+                ),
+                splits,
+            )
+    if "tts_provider" in setup_cols:
+        with op.batch_alter_table("call_setup") as batch:
+            batch.drop_column("tts_provider")
+            batch.drop_column("tts_model")
+    if unnamed:
+        bind.execute(
+            sa.text(
+                "UPDATE voice_profile SET voice = :voice "
+                "WHERE voice = '' AND tts_provider = :provider"
+            ),
+            [{"provider": p, "voice": v} for p, v in defaults.items()],
+        )"""
+
 VOICE_MIGRATION = ServiceMigrationSpec(
     service_name="ai_voice",
     description="AI voice tables (voice profiles, the call setup and live-call engines)",
@@ -485,7 +576,8 @@ VOICE_MIGRATION = ServiceMigrationSpec(
     + _GPT_LIVE_VOICE_BACKFILL
     + _SEEDED_TABLES
     + _DELIVERY_CARRY_OVER
-    + _LIVE_ENGINE_STEERS,
+    + _LIVE_ENGINE_STEERS
+    + _ONE_VOICE_CARRY_OVER,
 )
 
 EVALS_MIGRATION = ServiceMigrationSpec(

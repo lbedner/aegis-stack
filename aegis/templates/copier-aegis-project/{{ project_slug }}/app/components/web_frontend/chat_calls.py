@@ -4,14 +4,13 @@ voice dialog (``chat_voices``).
 Two ways a call can run, picked first: one model that hears and speaks by
 itself (a realtime model), or a chain, hear then think then speak (any
 chat model that calls tools, local or cloud, between the call setup's
-STT and TTS: ``cascade``). A chain
-shows its three parts, each opening its own list below: Hears is the
-setup's hearing model, Thinks the model calls run on, Speaks its speaking
-model, in the active voice. Picking any of them changes the setup, never
-the voice.
+STT and the active voice's own TTS: ``cascade``). A chain shows the parts
+the setup picks, each opening its own list below: Hears is its hearing
+model, Thinks the model calls run on. What speaks is the voice's, picked
+by picking her (Speaks as, ``call_setup.speakers``).
 Each part is a card: its list opens from it (``slot``), and a pick closes
-it again onto the card. Under them, what speaks her (``speaking``): on what
-engine, in which of her voices, with what of her style and speed.
+it again onto the card. On one model, what of her it speaks
+(``speaking``): in which of her voices, with what of her style and speed.
 A line under them says where the call runs, what it costs and how long a
 caller waits (``call_setup``). Every list is searched in one box: the
 Thinks list holds every tool-calling model of every vendor with a key. The mode is the model's, not stored: picking
@@ -33,11 +32,11 @@ from app.core.model_picker import (
 
 ONE, CHAIN = "one", "chain"
 MODES = {ONE: "One model", CHAIN: "Hear → think → speak"}
-HEARS, THINKS, SPEAKS = "hears", "thinks", "speaks"
-SLOTS = {HEARS: "Hears", THINKS: "Thinks", SPEAKS: "Speaks"}
+HEARS, THINKS = "hears", "thinks"
+SLOTS = {HEARS: "Hears", THINKS: "Thinks"}
 # What a pick of each part does: its list's rows carry ``data-<verb>-model``
 # and post to ``<verb>s`` (Thinks picks the model calls run on).
-VERBS = {HEARS: "hear", THINKS: "call", SPEAKS: "speak"}
+VERBS = {HEARS: "hear", THINKS: "call"}
 # What a row or a part shows of where it runs.
 LOCAL = {"label": "Local", "tone": "ok"}
 CLOUD = {"label": "Cloud", "tone": "warn"}
@@ -83,8 +82,6 @@ async def view(
         call_setup,
         get_stt_models,
         get_stt_providers,
-        get_tts_models,
-        get_tts_providers,
         live_engines,
     )
 
@@ -112,7 +109,6 @@ async def view(
             "label": "Hears, thinks and speaks",
             "name": shown["title"] if shown else PICK,
             "badges": [CLOUD] if shown else [],
-            "note": "",
         }
         return {
             "mode": mode,
@@ -123,6 +119,7 @@ async def view(
                 voice,
                 shown["title"],
                 f"{shown['vendor']}:{shown['model_id']}",
+                await live_engines.steers_of(db, shown["model_id"]),
             )
             if voice and shown
             else None,
@@ -140,18 +137,11 @@ async def view(
     listing = slot in SLOTS or not shown or bool(query)
     slot = slot if slot in SLOTS else THINKS
     heard = call_setup.hears(settings)
-    spoken = call_setup.speaks(voice, settings)
     parts = {
-        HEARS: {"name": heard.name, "badges": [where(heard.local)], "note": ""},
+        HEARS: {"name": heard.name, "badges": [where(heard.local)]},
         THINKS: {
             "name": shown["title"] if shown else PICK,
             "badges": [where(is_local_model(shown))] if shown else [],
-            "note": "",
-        },
-        SPEAKS: {
-            "name": spoken.name,
-            "badges": [where(spoken.local)],
-            "note": spoken.note,
         },
     }
     # The open part's list alone, and only while open: a server of its is
@@ -160,14 +150,8 @@ async def view(
         listed = await _call_rows(listed) if listing else []
         current, empty = shown["model_id"] if shown else None, NO_THINKER
     else:
-        catalog = (
-            (get_stt_models, get_stt_providers)
-            if slot == HEARS
-            else (get_tts_models, get_tts_providers)
-        )
-        listed = await _rows(*catalog) if listing else []
-        current = (heard if slot == HEARS else spoken).model
-        empty = NO_RUNNABLE
+        listed = await _rows(get_stt_models, get_stt_providers) if listing else []
+        current, empty = heard.model, NO_RUNNABLE
     verb = VERBS[slot]
     return {
         "mode": mode,
@@ -181,7 +165,6 @@ async def view(
             for key, label in SLOTS.items()
         ],
         "listing": listing,
-        "speaking": speaking_line(voice, _speaker(settings)) if voice else None,
         "summary": await call_setup.chain_summary(
             voice, settings, thinks_local=is_local_model(shown), wait_ms=wait
         )
@@ -220,14 +203,6 @@ def _opens(path: str, mode: str, key: str, open_: bool) -> dict[str, Any]:
     }
 
 
-def _speaker(settings: Any) -> str:
-    """The setup's speaking provider, by name."""
-    from app.services.ai.service import get_tts_providers
-
-    provider = settings.TTS_PROVIDER
-    return next((p.name for p in get_tts_providers() if p.id == provider), provider)
-
-
 def on_calls(voice: Any, engine: Any | None) -> dict[str, Any] | None:
     """What a call on ``engine`` speaks ``voice`` in (``speaking_line``);
     None with no engine, or on a chain: it speaks as she reads aloud."""
@@ -236,16 +211,17 @@ def on_calls(voice: Any, engine: Any | None) -> dict[str, Any] | None:
     if engine is None or live_engines.chained(engine):
         return None
     model = live_engines.realtime_model(engine)
-    return speaking_line(voice, engine.llm.title, model)
+    return speaking_line(voice, engine.llm.title, model, engine.steers)
 
 
-def speaking_line(voice: Any, engine: str, model: str | None = None) -> dict[str, Any]:
-    """The Speaks-as line (the ``speaking_line`` macro): ``engine`` named,
-    then what of her it takes (``call_setup.speaking``)."""
-    from app.core.config import settings
+def speaking_line(
+    voice: Any, engine: str, model: str, steers: list[str] | None = None
+) -> dict[str, Any]:
+    """What a realtime call speaks her in (the ``speaking_line`` macro):
+    ``engine`` named, then what of her it takes (``call_setup.speaking``)."""
     from app.services.ai.service import call_setup
 
-    return {"engine": engine, **call_setup.speaking(voice, settings, model)}
+    return {"engine": engine, **call_setup.speaking(voice, model, steers)}
 
 
 def _listed(rows: list[dict[str, Any]], query: str, empty: str) -> dict[str, Any]:

@@ -1,7 +1,8 @@
 """What a live call is made of, as the voice dialog shows it
-(``call_setup``): what hears the caller and what speaks the answer (the
-call setup's models, in the active voice), where each runs, and what the
-call costs a minute, every part added up."""
+(``call_setup``): what hears the caller (the call setup's model) and who
+speaks the answer (a voice, on its own engine and model), where each runs,
+whether a voice can be heard now, and what the call costs a minute, every
+part added up."""
 
 from typing import Any
 
@@ -10,7 +11,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.config import settings as app_settings
 from app.services.ai.domains.spend import recording as usage_recording
-from app.services.ai.domains.voice import call_setup
+from app.services.ai.domains.voice import call_setup, overview
+from app.services.ai.domains.voice.catalog import get_tts_model, voice_name
 from app.services.ai.models.voice import VoiceProfile
 from tests._session import opens
 from tests._speech_server import PARAKEET
@@ -40,35 +42,63 @@ def _local() -> Any:
     )
 
 
-MARIN = VoiceProfile(
-    name="Marin",
-    voices={"openai": "marin", "local_server": "local_server:af_heart"},
-    tts_speed=1.2,
+def _voice(name: str, provider: str, model: str, voice: str) -> Any:
+    return VoiceProfile(
+        name=name, tts_provider=provider, tts_model=model, voice=voice, tts_speed=1.2
+    )
+
+
+MARIN = _voice("Marin", "openai", "gpt-4o-mini-tts-2025-03-20", "marin")
+HEART = _voice("Heart", "local_server", "kokoro", "local_server:af_heart")
+
+
+@pytest.mark.parametrize(
+    ("model", "paced"),
+    [("openai:gpt-realtime-2.1", True), ("openai:gpt-live-1", False)],
 )
+def test_speed_is_said_only_where_the_call_sends_it(model: str, paced: bool) -> None:
+    """Both rows steer speed; GPT-Live's session takes none, so its line
+    says none (``live_engines.paces``, as the session reads it)."""
+    takes = call_setup.speaking(MARIN, model, ["speed"])["takes"]
+
+    assert ("1.2×" in takes) is paced
 
 
-def test_it_names_what_hears_and_what_speaks_and_where_each_runs() -> None:
-    cloud, local = _setup(), _local()
-
-    assert call_setup.hears(cloud) == call_setup.Part(
+def test_it_names_what_hears_and_where() -> None:
+    assert call_setup.hears(_setup()) == call_setup.Part(
         "gpt-transcribe", local=False, model="gpt-transcribe"
     )
-    assert call_setup.speaks(MARIN, cloud) == call_setup.Part(
-        "gpt-4o-mini-tts-2025-03-20 · Marin",
-        local=False,
-        note="1.2×",
-        model="gpt-4o-mini-tts-2025-03-20",
+    assert call_setup.hears(_local()).local
+
+
+def test_a_voice_says_its_voice_its_model_and_where_it_runs() -> None:
+    marin, heart = (call_setup.speaker(v, app_settings) for v in (MARIN, HEART))
+    model = get_tts_model("gpt-4o-mini-tts-2025-03-20")
+
+    assert model is not None
+    assert (marin.line, marin.where) == (
+        f"{voice_name('marin')} · {model.name}",
+        "OpenAI",
     )
-    assert call_setup.hears(local).local
-    assert call_setup.speaks(MARIN, local).name == "Kokoro · Marin"
+    assert heart.where == "this Mac"
+    # Its model is on its way out: it says so, and can still be picked.
+    assert (marin.state, marin.note, marin.usable) == (
+        call_setup.RETIRING,
+        f"retires {model.retires}",
+        True,
+    )
 
 
-def test_a_voice_with_none_on_the_speaking_provider_says_so() -> None:
-    """Picking a speaking model never changes the voice: one she has no
-    voice on speaks its default, and the part says it is not her."""
-    said = call_setup.speaks(MARIN, _setup(TTS_PROVIDER="gemini", TTS_MODEL="x"))
+def test_an_engine_that_cannot_run_is_why_and_not_picked() -> None:
+    why = {"local_server": (overview.DOWN, "Kokoro-FastAPI isn't running")}
 
-    assert said.note == "Marin has no Gemini voice yet"
+    said = call_setup.speaker(HEART, app_settings, why)
+
+    assert (said.state, said.note, said.usable) == (
+        overview.DOWN,
+        "Kokoro-FastAPI isn't running",
+        False,
+    )
 
 
 @pytest.fixture
@@ -83,7 +113,7 @@ async def priced(
 class TestTheSummary:
     async def test_all_on_this_machine_is_free(self) -> None:
         said = await call_setup.chain_summary(
-            MARIN, _local(), thinks_local=True, wait_ms=1400
+            HEART, _local(), thinks_local=True, wait_ms=1400
         )
 
         assert said == call_setup.Summary(
@@ -93,9 +123,9 @@ class TestTheSummary:
     async def test_cloud_speech_is_added_up_by_the_minute(self) -> None:
         """Up to a minute heard and a minute said in each minute of call,
         at the catalog's rates: the local model is free, the call is not."""
-        nova = VoiceProfile(name="Nova", voices={"openai": "nova"})  # tts-1 says it
+        nova = _voice("Nova", "openai", "tts-1", "nova")  # tts-1 says it
         said = await call_setup.chain_summary(
-            nova, _setup(TTS_MODEL="tts-1"), thinks_local=True, wait_ms=None
+            nova, _setup(), thinks_local=True, wait_ms=None
         )
 
         assert said.where == "Hears and speaks in the cloud"

@@ -419,6 +419,7 @@ class TestWebFrontendScaffolding:
                 "drawer",
                 "drawer_sync",
                 "dialog_title",
+                "dialog_back",
                 "dropdown",
                 "facts",
                 "figures",

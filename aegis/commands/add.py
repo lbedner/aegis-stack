@@ -45,7 +45,7 @@ from ..core.plugins.naming import dist_name
 from ..core.plugins.spec import PluginSpec
 from ..core.project_map import render_project_map
 from ..core.services import SERVICES
-from ..core.stack_rules import component_option_answers
+from ..core.stack_rules import component_option_answers, idle_inference_rule
 from ..core.version_compatibility import validate_version_compatibility
 from ..i18n import lazy_t, t
 
@@ -541,6 +541,17 @@ def add_command(
 
     if already_enabled:
         typer.echo(t("add.already_enabled", components=", ".join(already_enabled)))
+
+    # The inference component as it would stand: a variant change's delta
+    # over the project's answers, or a new one's full answers.
+    inference = option_answers.get(ComponentNames.INFERENCE)
+    if (
+        inference is not None
+        and ComponentNames.INFERENCE not in already_enabled
+        and (rule := idle_inference_rule({**existing_answers, **inference}))
+    ):
+        brand.error(rule, err=True)
+        raise typer.Exit(1)
 
     # Filter out already enabled and core components
     components_to_add = [

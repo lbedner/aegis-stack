@@ -230,6 +230,10 @@
 
 ### Fixed
 
+- `inference[no_chat]` with no speech, hearing or embeddings server is
+  refused: it ran nothing, and `init`, `aegis add` and the stack menu all
+  built it. The menu lists the rule (`inference-runs-something`) with an
+  example (#2257).
 - The service memory ratchet measures on Linux. It read `ru_maxrss`, which
   Linux carries across exec, so under pytest every service read 0 MB and CI
   checked no budget. It now takes the reading Overseer's load costs take

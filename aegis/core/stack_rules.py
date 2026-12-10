@@ -18,6 +18,8 @@ from ..constants import (
     ComponentNames,
     InferenceEmbeddings,
     InferenceEngines,
+    InferenceHearing,
+    InferenceSpeech,
     StorageBackends,
 )
 from ..i18n import t
@@ -154,6 +156,21 @@ def inference_engine(component: str, providers: list[str]) -> str:
         if engine.strip() in InferenceEngines.CHOICES:
             return engine.strip()
     return (_own_engine(providers) or [InferenceEngines.DEFAULT])[0]
+
+
+def idle_inference_rule(answers: Mapping[str, Any]) -> str | None:
+    """Why an inference component runs nothing, or None: no chat server
+    (``no_chat``) and no speech, hearing or embeddings server beside it."""
+    if answers.get(AnswerKeys.INFERENCE_ENGINE) != InferenceEngines.NONE:
+        return None
+    others = {
+        AnswerKeys.INFERENCE_SPEECH: InferenceSpeech.NONE,
+        AnswerKeys.INFERENCE_HEARING: InferenceHearing.NONE,
+        AnswerKeys.INFERENCE_EMBEDDINGS: InferenceEmbeddings.NONE,
+    }
+    if any(answers.get(key, none) != none for key, none in others.items()):
+        return None
+    return t("validation.inference_runs_nothing")
 
 
 def local_engine_rule(providers: list[str], engine: str) -> str | None:

@@ -140,6 +140,21 @@ class TestAddCommand:
         assert 'INFERENCE_ENGINE: str = "llamacpp"' in settings
         assert "LLAMACPP_BASE_URL" in settings
 
+    def test_add_refuses_an_inference_that_runs_nothing(
+        self, project_factory: ProjectFactory
+    ) -> None:
+        """``inference[no_chat]`` with no speech, hearing or embeddings
+        server is refused as at init, and writes nothing."""
+        project_path = project_factory("base")
+
+        result = run_aegis_command(
+            "add", "inference[no_chat]", "--project-path", str(project_path), "--yes"
+        )
+
+        assert not result.success
+        assert "no_chat" in result.stderr
+        assert not load_copier_answers(project_path).get("include_inference")
+
     def test_add_inference_with_a_speech_server_in_docker(
         self, project_factory: ProjectFactory
     ) -> None:

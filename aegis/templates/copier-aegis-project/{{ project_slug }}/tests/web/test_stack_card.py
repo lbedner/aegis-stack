@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.components.web_frontend import chat_stack_card
-from app.core.ownership import HOST
+from app.core.ownership import HOST, by_cli
 from app.services.ai.domains.chat import stack_card
 from app.services.ai.domains.chat.stack_card import StackAsk
 from tests.web.cards import CARDS, opened, stored
@@ -63,11 +63,36 @@ async def test_every_stack_has_its_server_and_frontend(components: str) -> None:
     assert {part.key for part in card.parts} <= drawn
 
 
-async def test_a_refused_selection_draws_nothing_and_says_the_rule() -> None:
-    with pytest.raises(ValueError, match="database"):
-        await stack_card.prepare(
-            StackAsk(title="No", components="redis", services="auth")
-        )
+REFUSED = StackAsk(title="No", components="redis", services="auth")
+
+
+async def test_a_refused_selection_is_drawn_with_its_rule_and_its_fix() -> None:
+    """What she asked for, the rule it breaks in its own sentence, and what
+    would satisfy it: no command, as ``init`` would build nothing."""
+    card = await stack_card.prepare(REFUSED)
+    assert not card.command
+    assert any("database" in rule for rule in card.rules)
+    assert card.missing == ["database"]
+    assert {by_cli("redis"), "auth"} <= {part.key for part in card.parts}
+
+
+async def test_a_refused_blueprint_is_drawn_as_the_parts_it_stands_for() -> None:
+    card = await stack_card.prepare(
+        StackAsk(title="Old", blueprint="finance", python_version="2.7")
+    )
+    assert card.rules and not card.command
+    assert "finance" in {part.key for part in card.parts}
+    # One the menu does not list stands for nothing but its rule.
+    unknown = await stack_card.prepare(StackAsk(title="?", blueprint="nope"))
+    assert unknown.rules and {p.key for p in unknown.parts} == set(CORE)
+
+
+async def test_opened_larger_a_refused_one_says_its_rule_not_a_command(
+    client: TestClient,
+) -> None:
+    large = opened(client, await stored("stack", await stack_card.prepare(REFUSED)))
+    none(large, "[data-command]")
+    assert "database" in text(one(large, "[data-refused]"))
 
 
 @pytest.mark.parametrize("ask", [{}, {"components": ""}])

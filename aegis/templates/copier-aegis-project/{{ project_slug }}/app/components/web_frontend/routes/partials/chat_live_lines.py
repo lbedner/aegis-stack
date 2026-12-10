@@ -22,20 +22,35 @@ TIME_UP = "The call reached its time limit. You can carry on by typing."
 Cue = tuple[str, dict[str, str]]
 
 
-def opening(conversation: Any) -> Cue:
+# What a page may open a new call on (the stage's ``?opening=``), as the
+# line it opens with: only these, so the page never picks her words.
+OPENINGS = {"build": "building"}
+
+
+def opening(conversation: Any, asked: str | None = None) -> Cue:
     """How the call opens: picking up a dropped one, carrying on a
-    conversation, or a first greeting."""
-    if conversation is None:
-        return "greeting", {}
-    if asked := realtime_calls.resumed(conversation):
-        return "resuming", {"asked": asked}
-    return ("continuing" if conversation.messages else "greeting"), {}
+    conversation, or a first call, on what the page ``asked`` it to open
+    on (``OPENINGS``), else a greeting."""
+    if conversation is not None:
+        if picked := realtime_calls.resumed(conversation):
+            return "resuming", {"asked": picked}
+        if conversation.messages:
+            return "continuing", {}
+    return OPENINGS.get(asked or "", "greeting"), {}
 
 
 # The cues that are the app's words alone. One quoting what the caller
 # asked or what a picture said (``resuming``, ``saw``) carries words from
 # outside, and is never sent with the app's authority.
-OWN_WORDS = ("greeting", "continuing", "check_in", "goodbye", "not_seen", "wrap_up")
+OWN_WORDS = (
+    "greeting",
+    "building",
+    "continuing",
+    "check_in",
+    "goodbye",
+    "not_seen",
+    "wrap_up",
+)
 
 
 async def say(session: Any, key: str, *, as_app: bool, **fields: str) -> None:

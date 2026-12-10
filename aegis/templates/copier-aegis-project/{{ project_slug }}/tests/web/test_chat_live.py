@@ -322,6 +322,18 @@ class TestTheStage:
         page = client.get(STAGE).text
         one(page, "#chat-stage #chat-stage-line")
 
+    def test_overseer_builds_a_stack_on_the_stage(self, client: TestClient) -> None:
+        link = one(client.get(f"{OVERSEER.path}/drawer").text, "a[data-build-stack]")
+        assert link.get("href") == f"{STAGE}?opening=build"
+
+    def test_opened_to_build_a_stack_it_says_so(self, client: TestClient) -> None:
+        """Overseer's way to build a stack (BM-05): the stage the call opens
+        on it from; an opening the server has no line for is dropped."""
+        page = client.get(STAGE, params={"opening": "build"}).text
+        assert one(page, "#chat-stage").get("data-opening") == "build"
+        page = client.get(STAGE, params={"opening": "anything"}).text
+        assert one(page, "#chat-stage").get("data-opening") is None
+
     def test_it_carries_on_the_conversation_the_chat_had_open(
         self, client: TestClient
     ) -> None:
@@ -351,6 +363,24 @@ class TestTheStage:
 
 
 class TestTheCall:
+    def test_a_call_to_build_a_stack_opens_on_it(
+        self,
+        client: TestClient,
+        gemini: FakeRealtime,
+        ended: threading.Event,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(chat_live, "HEARD_AFTER_ANSWER_SECONDS", 0.0)
+        with client.websocket_connect(f"{SOCKET}?opening=build") as ws:
+            ws.receive_json()  # ready
+            ws.receive_bytes()  # she has started speaking
+            ws.send_json({"type": "answered"})
+            ws.send_bytes(b"\x10\x20")  # you answer her; she says goodbye
+            _hear(ws, "saved")
+            ws.close()
+            assert ended.wait(5)
+        assert gemini.live.sent[0] == line("building")
+
     def test_it_carries_the_audio_both_ways(
         self,
         client: TestClient,
@@ -828,6 +858,16 @@ def test_a_call_into_a_conversation_does_not_meet_them_again() -> None:
     assert chat_live_lines.opening(under_way) == ("continuing", {})
     assert chat_live_lines.opening(None) == ("greeting", {})
     assert chat_live_lines.opening(SimpleNamespace(messages=[])) == ("greeting", {})
+
+
+def test_a_call_opened_to_build_a_stack_opens_on_it() -> None:
+    """A new call the stage opened to build a stack (``?opening=build``)
+    starts on it; one under way carries on; a name with no line is no cue,
+    so the page never picks her words."""
+    assert chat_live_lines.opening(None, "build") == ("building", {})
+    under_way = SimpleNamespace(messages=[SimpleNamespace(role="user", metadata={})])
+    assert chat_live_lines.opening(under_way, "build") == ("continuing", {})
+    assert chat_live_lines.opening(None, "anything") == ("greeting", {})
 
 
 @pytest.mark.skipif(

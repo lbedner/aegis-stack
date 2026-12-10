@@ -26,11 +26,16 @@ from dataclasses import dataclass
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ValidationError, computed_field, model_validator
+from pydantic import (
+    BaseModel,
+    ValidationError,
+    computed_field,
+    model_validator,
+)
 
 from app.core.chat_transcript import DRAWN_CARD, card_markers
 from app.core.db import get_async_session
-from app.core.figures import FIGURES, misfit, shape_of
+from app.core.figures import FIGURES, absent, misfit, shape_of
 from app.core.tools import Refused, current_conversation_id, register_tool
 from app.services.ai.domains.chat import path_card, stack_card
 from app.services.ai.models.chat_card import ChatCard
@@ -311,12 +316,13 @@ def attach_cards(entry: dict[str, Any], drawn: list[dict[str, Any]]) -> None:
 
 
 class Drawn(BaseModel):
-    """A card drawn under the answer."""
+    """A card drawn under the answer; a stack's kept card too, as checked."""
 
     model_config = FIGURES
 
     kind: str
     id: str
+    card: stack_card.StackCard | None = absent()
 
 
 async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
@@ -346,8 +352,9 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
           ways in, wiring, facade, domains, data and what it reaches
         a new Aegis stack someone is putting together -> stack: the
           selection as stack_menu takes it (components, services or a
-          blueprint), drawn as the parts it builds; draw it once
-          stack_menu has checked the selection, beside its command
+          blueprint), drawn as the parts it builds and its command, or
+          a refused one's rule. Drawing it checks it: draw it in place of
+          a stack_menu check (in code mode, print what it answers)
         call these a flow, a replay, a code path or its wiring, never a
           "path card"; a diagram of parts is this card, never arrows
           typed in your answer. Name its parts as the map titles them
@@ -372,7 +379,8 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
     ("[diagram]", "the card shows its connections"). One card per answer:
     drawing again replaces the one before, so fix a card by redrawing it.
 
-    Answers its 'kind' and 'id', or an 'error' saying what to fix. An error drew
+    Answers its 'kind' and 'id' (a stack its 'card': the command, or the
+    rules it breaks and what is missing), or an 'error' saying what to fix. An error drew
     nothing: fix what it says and call again before you answer, never
     answer as if the card were there.
 
@@ -414,7 +422,8 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
     async with get_async_session() as session:
         session.add(card)
     staged.append({"kind": MARKER, "id": card.id})
-    return Drawn(kind=declared.name, id=card.id)
+    told = data if isinstance(data, stack_card.StackCard) else None
+    return Drawn(kind=declared.name, id=card.id, card=told)
 
 
 # The model reads the docstring as the tool's description; appended at

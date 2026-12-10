@@ -789,6 +789,8 @@
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     if (conversationId()) url.searchParams.set('conversation_id', conversationId());
     url.searchParams.set('page', chatPage()); // as a typed turn says it
+    const opening = document.getElementById('chat-stage')?.dataset.opening;
+    if (opening) url.searchParams.set('opening', opening); // the stage's errand
     const ws = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
     call = { ws, stream, sources: [], follows: [], playhead: 0, received: 0, state: callState.start(voice().idle * 1000) };

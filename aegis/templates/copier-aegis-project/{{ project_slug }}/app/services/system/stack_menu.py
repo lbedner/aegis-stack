@@ -109,9 +109,11 @@ GUIDE = (
     "default follows the stack's database. A rule here says why a "
     "selection is refused or what a choice adds: explain from it, not from "
     "memory. Check the selection after each change, show what it now "
-    "builds, and end on the command the check returned. Where you can "
-    "draw cards, draw each checked selection as a stack card, so they "
-    "see it come together. When a check "
+    "builds, and end on the command the check returned. You write the "
+    "selection: never ask them to spell bracket syntax. Where you can "
+    "draw cards, check by drawing the selection as a stack card, so they "
+    "see it come together, a refused one too, with the rule and what "
+    "would fix it. When a check "
     "names missing components, offer both fixes: add them, or leave "
     "components out so the services bring their own. Do not offer a part "
     "that would run nothing (inference[no_chat] with no speech, hearing "
@@ -238,8 +240,8 @@ async def stack_menu(
     part it makes (``components`` includes what the choices brought), or
     as the ``rules`` it breaks and the components ``missing``. Leave
     ``components`` out and the services bring what they need. The command
-    is only ever this tool's: check the selection and give that back,
-    never write one."""
+    is only ever a check's (this tool's, or a drawn stack card's): give
+    that back, never write one."""
     found = check_given(
         components=components,
         services=services,

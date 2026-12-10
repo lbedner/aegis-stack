@@ -28,7 +28,7 @@ import functools
 import json
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, WebSocket
+from fastapi import APIRouter, Depends, Query, WebSocket
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     PartDeltaEvent,
@@ -222,6 +222,7 @@ async def _carry(
     see: Callable[[ChatAttachment], Awaitable[str]] | None = None,
     *,
     as_app: bool,
+    opens: str | None = None,
 ) -> None:
     """The audio, both ways, until the page hangs up or the server ends
     the call (``stopped``); ``clock`` runs beside it (the longest call),
@@ -287,7 +288,7 @@ async def _carry(
     if clock:
         tasks.append(asyncio.create_task(clock(session)))
     try:
-        key, fields = opening(conversation)
+        key, fields = opening(conversation, opens)
         await say(session, key, as_app=as_app, **fields)
         hearing = asyncio.create_task(listen())
         tasks += [hearing, asyncio.create_task(stopped.wait())]
@@ -354,6 +355,7 @@ def live_router(
         owner_user_id: Annotated[int | None, Depends(get_optional_owner_user_id)],
         conversation_id: str | None = None,
         page: str | None = None,
+        opens: Annotated[str | None, Query(alias="opening")] = None,  # ``OPENINGS``
     ) -> None:
         """A call, for as long as the page holds the socket, on the page
         it names (``ChatSurface.pages``)."""
@@ -468,6 +470,7 @@ def live_router(
                                 else None,
                                 see,
                                 as_app=as_app,
+                                opens=opens,
                             ),
                             on_event=lambda event: _tell(ws, event),
                             on_saved=saved,

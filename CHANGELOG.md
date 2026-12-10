@@ -9,6 +9,13 @@
 
 ### Added
 
+- **Build a stack on the stage.** Overseer's chat has a **Build a stack**
+  button that opens a call on the stage starting on it: the assistant asks
+  what the stack is for, proposes parts, and draws each selection as a
+  stack card, one tab redrawn at each change. The draw checks it in the
+  same call, answering with the command or the rules it breaks.
+  A refused selection is drawn with its rule and what would fix it
+  (#2258).
 - **Splash is a third local engine.** `inference[splash]` (and the
   `ai[splash]` provider that brings it) serves one model on Apple
   silicon through [Splash](https://github.com/incoai/splash): `make

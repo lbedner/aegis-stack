@@ -102,12 +102,20 @@ def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:
 
     @router.get("/stage", response_class=HTMLResponse)
     async def stage(
-        request: Request, bound: Mount, conversation_id: str | None = None
+        request: Request,
+        bound: Mount,
+        conversation_id: str | None = None,
+        opening: str | None = None,
     ) -> Response:
-        """A call, full screen, where the mount takes calls."""
+        """A call, full screen, where the mount takes calls; a new one
+        opened on what ``opening`` names (``OPENINGS``: build a stack)."""
         if not chat.offers_calls(bound):
             raise HTTPException(status_code=404)
+        # Shipped with calls alone (ai[voice] and a database), as is this page.
+        from .chat_live_lines import OPENINGS
+
         context = await chat.stage_context(bound, conversation_id)
+        context["opening"] = opening if opening in OPENINGS else None
         return _fragment(request, "partials/chat/stage.html", **context)
 
     @router.get("/conversations", response_class=HTMLResponse)

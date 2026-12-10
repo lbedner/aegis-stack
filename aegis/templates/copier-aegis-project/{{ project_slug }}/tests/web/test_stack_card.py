@@ -5,11 +5,16 @@ parts, and the card keeps them, so it redraws without checking again."""
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.web_frontend import chat_stack_card
-from app.core.ownership import HOST
-from app.services.ai.domains.chat import stack_card
+from app.core.ownership import HOST, by_cli
+from app.core.tools import result_data
+from app.services.ai.domains.chat import cards, stack_card
+from app.services.ai.domains.chat.cards import card_stage, draw_card
 from app.services.ai.domains.chat.stack_card import StackAsk
+from app.services.ai.domains.chat.user_memory import memory_user
+from tests._session import opens
 from tests.web.cards import CARDS, opened, stored
 from tests.web.dom import none, one, select, text
 from tests.web.overseer import AI, sign_in, status_with
@@ -63,11 +68,50 @@ async def test_every_stack_has_its_server_and_frontend(components: str) -> None:
     assert {part.key for part in card.parts} <= drawn
 
 
-async def test_a_refused_selection_draws_nothing_and_says_the_rule() -> None:
-    with pytest.raises(ValueError, match="database"):
-        await stack_card.prepare(
-            StackAsk(title="No", components="redis", services="auth")
-        )
+REFUSED = StackAsk(title="No", components="redis", services="auth")
+
+
+async def test_a_refused_selection_is_drawn_with_its_rule_and_its_fix() -> None:
+    """What she asked for, the rule it breaks in its own sentence, and what
+    would satisfy it: no command, as ``init`` would build nothing."""
+    card = await stack_card.prepare(REFUSED)
+    assert not card.command
+    assert any("database" in rule for rule in card.rules)
+    assert card.missing == ["database"]
+    assert {by_cli("redis"), "auth"} <= {part.key for part in card.parts}
+
+
+async def test_a_refused_blueprint_is_drawn_as_the_parts_it_stands_for() -> None:
+    card = await stack_card.prepare(
+        StackAsk(title="Old", blueprint="finance", python_version="2.7")
+    )
+    assert card.rules and not card.command
+    assert "finance" in {part.key for part in card.parts}
+    # One the menu does not list stands for nothing but its rule.
+    unknown = await stack_card.prepare(StackAsk(title="?", blueprint="nope"))
+    assert unknown.rules and {p.key for p in unknown.parts} == set(CORE)
+
+
+async def test_opened_larger_a_refused_one_says_its_rule_not_a_command(
+    client: TestClient,
+) -> None:
+    large = opened(client, await stored("stack", await stack_card.prepare(REFUSED)))
+    none(large, "[data-command]")
+    assert "database" in text(one(large, "[data-refused]"))
+
+
+async def test_drawn_it_answers_what_the_check_found(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One call, not a ``stack_menu`` check and then the draw: the draw
+    hands back the card it kept, its command or the rules it breaks."""
+    monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
+    with memory_user("0", conversation_id="conv-1"), card_stage():
+        built = result_data(await draw_card("stack", ASK.model_dump()))
+        refused = result_data(await draw_card("stack", REFUSED.model_dump()))
+    assert built["card"]["command"].startswith("uvx aegis-stack init ")
+    assert refused["card"]["missing"] == ["database"]
+    assert not refused["card"]["command"]
 
 
 @pytest.mark.parametrize("ask", [{}, {"components": ""}])

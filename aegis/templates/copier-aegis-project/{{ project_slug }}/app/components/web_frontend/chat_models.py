@@ -110,14 +110,19 @@ async def call_models() -> list[dict[str, Any]]:
     ]
 
 
-async def calling_model(db: "AsyncSession") -> Any | None:
-    """The catalog model a live call runs on now (the call setup's
-    engine: its ``model_id`` and ``title``), or None; read on the request's
-    session (``db``)."""
+async def calling_engine(db: "AsyncSession") -> Any | None:
+    """The engine a live call runs on now (the call setup's), or None; read
+    on ``db``."""
     from app.core.config import settings
     from app.services.ai.service import live_engines
 
-    engine = await live_engines.resolve(db, settings.VOICE_LIVE_ENGINE)
+    return await live_engines.resolve(db, settings.VOICE_LIVE_ENGINE)
+
+
+async def calling_model(db: "AsyncSession") -> Any | None:
+    """The catalog model a live call runs on now (its engine's: its
+    ``model_id`` and ``title``), or None."""
+    engine = await calling_engine(db)
     return engine.llm if engine else None
 
 

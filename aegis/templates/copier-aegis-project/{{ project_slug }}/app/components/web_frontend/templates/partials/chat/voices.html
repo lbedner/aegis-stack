@@ -7,7 +7,7 @@
    the pronunciation list.
    Previews play through voice.js's Listen handler ([data-speak]). #}
 {% from "components/macros/icons.html" import icon %}
-{% from "components/macros/chat.html" import call_part, model_row, model_search, voice_chip, speak_button %}
+{% from "components/macros/chat.html" import call_part, model_row, model_search, voice_chip, speak_button, speaking_line %}
 {% from "components/macros/form.html" import action, field, text_input, number_input, select, primary_button %}
 {% from "components/macros/feedback.html" import error_banner, empty_state %}
 {% from "components/macros/layout.html" import chip, dialog_title, dropdown, menu_item %}
@@ -86,7 +86,7 @@
           {% endcall %}
           {% set said = setup.speaking if setup is not none else none %}
           {% if said %}
-          <p data-speaking class="text-xs text-aegis-muted truncate">On {{ said.engine }}: <span class="{{ '' if said.voiced else 'text-aegis-amber' }}">{{ said.said }}</span>{% for t in said.takes %} · {{ t }}{% endfor %}</p>
+          {{ speaking_line(said, "truncate") }}
           {% endif %}
         </div>
         {{ speak_button(path ~ "/" ~ active.id ~ "/preview") }}

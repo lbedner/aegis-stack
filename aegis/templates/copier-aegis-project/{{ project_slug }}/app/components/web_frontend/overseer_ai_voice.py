@@ -153,6 +153,7 @@ async def _editor(db: "AsyncSession", query: Mapping[str, str]) -> dict[str, Any
         "view": view,
         "step": step,
         "chosen_listen": _speak(view.voice, view.model),
+        "on_calls": await _on_calls(db, view) if step == "review" else None,
         # Each provider's logo, served by the AI page's icon route; one
         # a server of yours runs has no catalog org, so its mark ships here.
         "marks": _shipped_marks()
@@ -173,6 +174,15 @@ async def _editor(db: "AsyncSession", query: Mapping[str, str]) -> dict[str, Any
             if key
         },
     }
+
+
+async def _on_calls(db: "AsyncSession", view: Any) -> dict[str, Any] | None:
+    """What a call speaks the profile in, as edited: the call page's
+    Speaks-as line, its engine's vendor voice."""
+    from .chat_calls import on_calls
+    from .chat_models import calling_engine
+
+    return on_calls(view.profile, await calling_engine(db))
 
 
 async def _models(db: "AsyncSession") -> dict[str, Any]:

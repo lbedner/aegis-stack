@@ -56,7 +56,6 @@ from app.services.ai.domains.voice.models import (
 )
 from app.services.ai.domains.voice.overview import (
     Frozen,
-    ProfileRef,
     blocked,
     detail,
     provider_key,
@@ -151,12 +150,12 @@ class Logo(Frozen):
 
 
 class DesignView(Frozen):
-    """An editor as it is drawn: the profile; the chosen voice and the Voice
-    step's search, providers locked out; the styles and dials the model
-    takes; what is picked, what it makes, and the form the server reads."""
+    """An editor as it is drawn: the profile as picked, unsaved (what a call
+    speaks it in); the chosen voice and the Voice step's search, providers
+    locked out; the styles and dials the model takes; what it makes, and the
+    form the server reads."""
 
-    profile: ProfileRef
-    active: bool
+    profile: VoiceProfile
     steps: dict[str, str]
     # The chosen voice, pinned above the search (``find``).
     chosen: VoiceChoice | None
@@ -319,8 +318,13 @@ async def design_view(
     chosen = next((v for v in voices if v.id == shown.voice), None)
     speed = _fit(shown.speed, model)
     return DesignView(
-        profile=ProfileRef(id=profile.id, name=profile.name),  # type: ignore[arg-type]
-        active=profile.is_active,
+        profile=VoiceProfile(
+            id=profile.id,
+            name=profile.name,
+            is_active=profile.is_active,
+            voices=profiles.voices_with(profile.voices, spoken),
+            **_columns(shown, model),
+        ),
         steps=STEPS,
         chosen=chosen,
         find=find(voices, chosen, query),

@@ -44,7 +44,6 @@ from pydantic_ai.messages import (
 
 from app.components.backend.api.ai.service import ai_service
 from app.components.web_frontend import chat_surface as chat
-from app.components.web_frontend.chat_models import calling_engine
 from app.components.web_frontend.chat_surface import ChatSurface
 from app.core.chat_transcript import trace_label
 from app.core.concurrency import background
@@ -90,7 +89,7 @@ async def _engine_now() -> tuple[LiveEngine | None, dict[str, Any] | None]:
     it: its name, and its rate a second where it bills by time (the bar
     ticks it). Its own short session: a call writes in others."""
     async with get_async_session() as db:
-        engine = await calling_engine(db)
+        engine = await live_engines.calling(db)
         info = engine and {
             "label": engine.llm.title,
             "per_second": await live_engines.per_second(db, engine),

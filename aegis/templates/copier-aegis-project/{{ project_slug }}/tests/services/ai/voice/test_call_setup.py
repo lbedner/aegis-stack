@@ -4,6 +4,7 @@ speaks the answer (a voice, on its own engine and model), where each runs,
 whether a voice can be heard now, and what the call costs a minute, every
 part added up."""
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from app.services.ai.domains.spend import recording as usage_recording
 from app.services.ai.domains.voice import call_setup, overview
 from app.services.ai.domains.voice.catalog import get_tts_model, voice_name
 from app.services.ai.models.voice import VoiceProfile
+from tests._realtime import ENGINE
 from tests._session import opens
 from tests._speech_server import PARAKEET
 from tests._voice_catalog import seed_voice_catalog
@@ -92,13 +94,32 @@ def test_a_voice_says_its_voice_its_model_and_where_it_runs() -> None:
 def test_an_engine_that_cannot_run_is_why_and_not_picked() -> None:
     why = {"local_server": (overview.DOWN, "Kokoro-FastAPI isn't running")}
 
-    said = call_setup.speaker(HEART, app_settings, why)
+    said = call_setup.speaker(HEART, app_settings, why=why)
 
     assert (said.state, said.note, said.usable) == (
         overview.DOWN,
         "Kokoro-FastAPI isn't running",
         False,
     )
+
+
+def test_a_voice_a_realtime_call_cannot_speak_is_why_and_not_picked() -> None:
+    """A call on Gemini Live speaks Gemini's voices: Marin, an OpenAI
+    voice, cannot be heard on it (her there is another profile)."""
+    said = call_setup.speaker(MARIN, app_settings, why={}, live=ENGINE)
+
+    assert (said.state, said.note, said.usable) == (
+        call_setup.NOT_ON_CALLS,
+        f"{ENGINE.llm.title} speaks Gemini voices",
+        False,
+    )
+
+
+def test_a_chain_call_speaks_any_voice() -> None:
+    """A chain reads her aloud on her own engine, whatever it thinks on."""
+    chain = SimpleNamespace(llm=SimpleNamespace(mode="chat"))
+
+    assert call_setup.speaker(MARIN, app_settings, why={}, live=chain).usable
 
 
 @pytest.fixture

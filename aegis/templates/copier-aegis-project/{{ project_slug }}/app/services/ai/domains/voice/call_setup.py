@@ -101,6 +101,24 @@ def speaks_as(model: str, voice: VoiceProfile | None, steers: list[str]) -> str:
     return f"speaks as {line['said']}" if line["voiced"] else line["said"]
 
 
+def misfit(voice: VoiceProfile, live: Any | None) -> str:
+    """Why a call on engine ``live`` cannot speak ``voice``: a realtime
+    model speaks only its vendor's voices (``speaking``); "" where it can,
+    or where it has no realtime model (``realtime_of``)."""
+    from app.services.ai.domains.voice import live_engines
+
+    model = live_engines.realtime_of(live)
+    if not model or speaking(voice, model)["voiced"]:
+        return ""
+    by = live_engines.voiced_by(model)
+    assert live is not None and by is not None  # unvoiced: a vendor's model
+    title = live.llm.title
+    if by.value == voice.tts_provider:  # Gemini Live: its prebuilt ones
+        return f"{title} speaks only its prebuilt voices"
+    vendor = get_tts_provider(by.value)
+    return f"{title} speaks {vendor.name if vendor else by.value} voices"
+
+
 def _local(providers: list[Any], provider_id: str) -> bool:
     return any(p.id == provider_id and p.is_local for p in providers)
 
@@ -144,27 +162,38 @@ class Speaker:
 
 
 IN_USE, READY, RETIRING = "In use", "Ready", "Retiring"
+# One a realtime call cannot speak (``misfit``).
+NOT_ON_CALLS = "Not on calls"
 # Each state's tone (a ``badge``).
 TONES = {
     IN_USE: "ok",
     RETIRING: "warn",
+    NOT_ON_CALLS: "warn",
     NEEDS_KEY: "warn",
     DOWN: "error",
 }
 
 
 def speaker(
-    voice: VoiceProfile, settings: Any, why: dict[str, tuple[str, str]] | None = None
+    voice: VoiceProfile,
+    settings: Any,
+    *,
+    why: dict[str, tuple[str, str]] | None = None,
+    live: Any | None = None,
 ) -> Speaker:
     """``voice`` as Speaks as shows it; whether its engine can run is
     ``why`` (``cannot_run``), not asked here: without it, one not in use is
-    not called Ready (only Retiring, which needs no asking)."""
+    not called Ready (only Retiring, which needs no asking). One the engine
+    calls run on (``live``) cannot speak (``misfit``) is not picked either."""
     used = _models(_in(voice, settings))
     provider, model_id = used["tts_provider"], used["tts_model"]
     engine = get_tts_provider(provider)
     model = get_tts_model(model_id)
     retires = model.retires if model else None
-    if blocked := (why or {}).get(provider):
+    blocked = (why or {}).get(provider)
+    if not blocked and (off := misfit(voice, live)):
+        blocked = (NOT_ON_CALLS, off)
+    if blocked:
         state, note = blocked
     else:
         ready = READY if why is not None else ""
@@ -193,12 +222,15 @@ def speaker(
     )
 
 
-async def speakers(voices: list[VoiceProfile], settings: Any) -> list[Speaker]:
+async def speakers(
+    voices: list[VoiceProfile], settings: Any, live: Any | None
+) -> list[Speaker]:
     """``voices`` as Speaks as lists them, each engine asked once whether
-    it can run (``cannot_run``)."""
+    it can run (``cannot_run``), and each against the engine calls run on
+    (``live``)."""
     used = {v.tts_provider for v in voices}
     why = await cannot_run([p for p in get_tts_providers() if p.id in used])
-    return [speaker(voice, settings, why) for voice in voices]
+    return [speaker(voice, settings, why=why, live=live) for voice in voices]
 
 
 def waited(wait_ms: int | None) -> str:

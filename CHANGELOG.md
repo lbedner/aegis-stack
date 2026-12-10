@@ -230,6 +230,10 @@
 
 ### Fixed
 
+- The service memory ratchet measures on Linux. It read `ru_maxrss`, which
+  Linux carries across exec, so under pytest every service read 0 MB and CI
+  checked no budget. It now takes the reading Overseer's load costs take
+  (`load_cost`), and the budgets are re-recorded; `mail` has one (#2319).
 - TaskIQ workers retry failed tasks using `WORKER_MAX_TRIES`, preserving
   meeting/eval opt-outs and recording only the terminal outcome. Overlapping
   retry attempts keep separate stream claims, and stream acknowledgements

@@ -308,11 +308,7 @@ class TestOllamaMaxTokensWireFormat:
 
     def test_local_model_routes_the_cap_to_the_legacy_field(self) -> None:
         pytest.importorskip("openai")
-        import app.services.ai.domains.llm.providers as providers_module
         from app.services.ai.domains.llm.model_factory import _local_model
-
-        if providers_module.AsyncOpenAI is None:
-            pytest.skip("openai-backed providers not in this render")
 
         mock_settings = MagicMock()
         mock_settings.ollama_base_url_effective = "http://localhost:11434"

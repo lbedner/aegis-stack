@@ -447,6 +447,8 @@ def cleanup_components(project_path: Path, context: dict[str, Any]) -> None:
         remove_file(project_path, "app/services/ai/domains/llm/model_factory.py")
         remove_file(project_path, "app/services/ai/domains/llm/agents.py")
         remove_file(project_path, "app/services/ai/domains/llm/writer.py")
+        # Probes the pydantic-ai-only modules removed above.
+        remove_file(project_path, "tests/services/ai/test_lazy_openai_imports.py")
         # A conversation's running summary rides the pydantic-ai history
         # builder and is written by ``writer``.
         remove_file(project_path, "app/services/ai/domains/chat/summary.py")

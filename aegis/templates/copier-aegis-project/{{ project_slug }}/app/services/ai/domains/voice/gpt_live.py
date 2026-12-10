@@ -1,9 +1,8 @@
 """GPT-Live as a call runs it: Pydantic AI's model, and the one session
 option of OpenAI's it has no setting for."""
 
+import functools
 from typing import Any
-
-from pydantic_ai.realtime.openai_live import OpenAILiveModel
 
 from app.services.ai.domains.voice.live_engines import is_gpt_live, split_model
 
@@ -17,17 +16,26 @@ from app.services.ai.domains.voice.live_engines import is_gpt_live, split_model
 ACKNOWLEDGE_AFTER_MS = 800
 
 
-class PatientLive(OpenAILiveModel):
-    """GPT-Live, slow to fill a wait (``ACKNOWLEDGE_AFTER_MS``).
+@functools.cache
+def _patient_live() -> type:
+    """``PatientLive``, built on first use: Pydantic AI's GPT-Live model
+    imports openai, which a process that never places a GPT-Live call
+    must not pay for (#1208)."""
+    from pydantic_ai.realtime.openai_live import OpenAILiveModel
 
-    ``_session_config`` is Pydantic AI's own (2.66 to 2.77 have no setting
-    for the delay): when it has one, set it in ``session_settings`` and
-    delete this class."""
+    class PatientLive(OpenAILiveModel):
+        """GPT-Live, slow to fill a wait (``ACKNOWLEDGE_AFTER_MS``).
 
-    def _session_config(self, **kwargs: Any) -> dict[str, Any]:
-        config = super()._session_config(**kwargs)
-        config["delegation"]["acknowledgement_delay_ms"] = ACKNOWLEDGE_AFTER_MS
-        return config
+        ``_session_config`` is Pydantic AI's own (2.66 to 2.77 have no setting
+        for the delay): when it has one, set it in ``session_settings`` and
+        delete this class."""
+
+        def _session_config(self, **kwargs: Any) -> dict[str, Any]:
+            config = super()._session_config(**kwargs)
+            config["delegation"]["acknowledgement_delay_ms"] = ACKNOWLEDGE_AFTER_MS
+            return config
+
+    return PatientLive
 
 
 def for_call(model: str) -> Any:
@@ -36,4 +44,4 @@ def for_call(model: str) -> Any:
     if not is_gpt_live(model):
         return model
     provider, name = split_model(model)
-    return PatientLive(name, provider=provider)
+    return _patient_live()(name, provider=provider)

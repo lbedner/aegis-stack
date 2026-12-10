@@ -4,18 +4,15 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 import functools
 import importlib
-from typing import Any
+import sys
+from typing import TYPE_CHECKING, Any
 
 import httpx
-from openai import AsyncOpenAI
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models import ModelRequestParameters, StreamedResponse
-from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.wrapper import WrapperModel
-from pydantic_ai.profiles.openai import openai_model_profile
 from pydantic_ai.providers import infer_provider_class
-from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import RunContext
 
@@ -28,6 +25,27 @@ from app.services.ai.domains.llm.config import AIServiceConfig
 from app.services.ai.domains.llm.waiting import PrefillTee
 from app.services.ai.models import PROVIDERS, AIProvider
 from app.services.ai.models.provider_names import LOCAL_PROVIDERS, local_base_url
+from app.services.shared import facade
+
+
+# The openai-side names load on first use, not at import time (#1208): the
+# openai package is the heaviest tenant this process can pull in, and
+# importing the domain must not pay for it. ``facade.lazy`` serves the names
+# this block imports (a test that patches a name here wins); in-module calls
+# go through ``_openai_symbol``, which reads the same module attribute so a
+# patch wins over the import.
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI as AsyncOpenAI
+    from pydantic_ai.models.openai import OpenAIChatModel as OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider as OpenAIProvider
+
+__getattr__, _ = facade.lazy(__name__, __file__)
+
+
+def _openai_symbol(name: str) -> Any:
+    """A lazily-loaded openai-side class, read off this module: a test that
+    patched the module wins, else ``__getattr__`` imports the real thing."""
+    return getattr(sys.modules[__name__], name)
 
 
 def _get_model_class(provider: AIProvider):
@@ -70,6 +88,8 @@ def _supports_custom_temperature(model: str | None) -> bool:
     """
     if not model:
         return True
+    from pydantic_ai.profiles.openai import openai_model_profile
+
     profile = openai_model_profile(_bare_name(model))
     if not profile.get("openai_supports_reasoning", False):
         return True
@@ -240,7 +260,7 @@ def _local_model(config: AIServiceConfig, settings: Any) -> Any:
     ``AsyncOpenAI``, ``OpenAIChatModel`` and ``OpenAIProvider`` are read off
     this module (not imported locally) so tests can patch them here.
     """
-    openai_client = AsyncOpenAI(
+    openai_client = _openai_symbol("AsyncOpenAI")(
         api_key="local",  # none needs auth; the client demands something
         base_url=local_base_url(config.provider, settings),
         # A retry would queue behind the abandoned request, still reading
@@ -259,9 +279,9 @@ def _local_model(config: AIServiceConfig, settings: Any) -> Any:
     # On the model, not an agent's settings: every caller's requests carry
     # them (a call's turns, its warm-up, evals), under whatever it sends.
     extras = _server_extras(config.provider)
-    return OpenAIChatModel(
+    return _openai_symbol("OpenAIChatModel")(
         model_name=config.model,
-        provider=OpenAIProvider(openai_client=openai_client),
+        provider=_openai_symbol("OpenAIProvider")(openai_client=openai_client),
         profile=OpenAIModelProfile(openai_chat_supports_max_completion_tokens=False),
         settings=ModelSettings(extra_body=extras) if extras else None,
     )
@@ -277,14 +297,13 @@ def _openai_compatible(
     and an aggregator's keeps them apart - stamping the environment would
     let whichever was built last answer for both.
     """
-    from pydantic_ai.models.openai import OpenAIChatModel
-    from pydantic_ai.providers.openai import OpenAIProvider
-
-    client = AsyncOpenAI(api_key=api_key or "none", base_url=base_url)
-    kwargs: dict[str, Any] = {"provider": OpenAIProvider(openai_client=client)}
+    client = _openai_symbol("AsyncOpenAI")(api_key=api_key or "none", base_url=base_url)
+    kwargs: dict[str, Any] = {
+        "provider": _openai_symbol("OpenAIProvider")(openai_client=client)
+    }
     if profile is not None:
         kwargs["profile"] = profile
-    return OpenAIChatModel(model_name, **kwargs)
+    return _openai_symbol("OpenAIChatModel")(model_name, **kwargs)
 
 
 def _grant_kwargs(

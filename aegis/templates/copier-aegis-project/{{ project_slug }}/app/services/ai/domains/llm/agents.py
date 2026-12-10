@@ -6,10 +6,7 @@ import json
 from typing import Any
 
 import httpx
-from openai import AsyncOpenAI
 from pydantic_ai import Agent
-from pydantic_ai.models.openai import OpenAIChatModel
-from pydantic_ai.providers.openai import OpenAIProvider
 
 from app.core.config import settings as app_settings
 from app.core.log import logger
@@ -181,6 +178,9 @@ async def _create_public_agent(
         system_prompt_override: Optional custom system prompt (for RAG mode)
     """
     # Lazy imports - only needed for PUBLIC provider
+    from openai import AsyncOpenAI
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
 
     try:
         # Create a custom HTTP client that fixes LLM7.io response format
@@ -306,6 +306,9 @@ async def _create_pollinations_agent(
         system_prompt_override: Optional custom system prompt (for RAG mode)
     """
     # Lazy imports - only needed for POLLINATIONS provider
+    from openai import AsyncOpenAI
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
 
     from .pollinations_provider import (
         POLLINATIONS_BASE_URL,

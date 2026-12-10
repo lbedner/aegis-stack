@@ -219,13 +219,6 @@ def paces(model: str, steers: list[str] | None) -> bool:
     )
 
 
-async def steers_of(session: AsyncSession, model_id: str) -> list[str]:
-    """What the engine on catalog model ``model_id`` steers; none without
-    one."""
-    engine = await queries.engine_for_model(session, model_id)
-    return list(engine.steers) if engine else []
-
-
 def is_gpt_live(model: str) -> bool:
     """GPT-Live, by its id bare ("gpt-live-1") or as Pydantic AI names it
     ("openai:gpt-live-1"): its own session settings."""
@@ -242,6 +235,20 @@ async def resolve(session: AsyncSession, key: str | None) -> LiveEngine | None:
     """The enabled engine ``key`` names, or the default when it is gone or
     off."""
     return pick(await enabled(session), key)
+
+
+def realtime_of(engine: LiveEngine | None) -> str | None:
+    """The realtime model a call on ``engine`` speaks with
+    (``realtime_model``); None with no engine, or on a chain, which speaks
+    as she reads aloud (her own engine)."""
+    return realtime_model(engine) if engine and not chained(engine) else None
+
+
+async def calling(session: AsyncSession) -> LiveEngine | None:
+    """The engine a live call runs on now: the running call setup's."""
+    from app.core.config import settings
+
+    return await resolve(session, settings.VOICE_LIVE_ENGINE)
 
 
 def realtime_model(engine: LiveEngine) -> str:

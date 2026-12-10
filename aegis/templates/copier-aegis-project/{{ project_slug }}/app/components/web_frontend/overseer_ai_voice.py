@@ -179,10 +179,11 @@ async def _editor(db: "AsyncSession", query: Mapping[str, str]) -> dict[str, Any
 async def _on_calls(db: "AsyncSession", view: Any) -> dict[str, Any] | None:
     """What a call speaks the profile in, as edited: the call page's
     Speaks-as line: hers on her vendor, else its own."""
-    from .chat_calls import on_calls
-    from .chat_models import calling_engine
+    from app.services.ai.service import live_engines
 
-    return on_calls(view.profile, await calling_engine(db))
+    from .chat_calls import on_calls
+
+    return on_calls(view.profile, await live_engines.calling(db))
 
 
 async def _models(db: "AsyncSession") -> dict[str, Any]:

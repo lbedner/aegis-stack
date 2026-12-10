@@ -251,11 +251,11 @@
    Re-rendered out of band by a pick. #}
 {% macro model_chip(chip, path, oob=False) %}{{ composer_chip("chat-model", chip.label, path, "Switch the active model", "data-model", chip.model, oob) }}{% endmacro %}
 
-{# The composer's voice chip: what a live call runs on (``calling``), else
+{# The composer's voice chip: the engine a live call runs on (``calling``), else
    the active voice profile's name, opening the dialog that picks both.
    Same place and weight as the model chip; it loads itself, and a pick
    sends it back out of band. #}
-{% macro voice_chip(active, path, calling=None, oob=False) %}{{ composer_chip("chat-voice", "Calls: " ~ calling.title if calling else "Voice: " ~ (active.name if active else "default"), path, "Change what calls run on and the voice", "data-voice-name", oob=oob) }}{% endmacro %}
+{% macro voice_chip(active, path, calling=None, oob=False) %}{{ composer_chip("chat-voice", "Calls: " ~ calling.llm.title if calling else "Voice: " ~ (active.name if active else "default"), path, "Change what calls run on and the voice", "data-voice-name", oob=oob) }}{% endmacro %}
 
 {# The composer's agent chip: who answers here, opening the agent's editor
    in the side drawer, where what it runs on is changed. #}

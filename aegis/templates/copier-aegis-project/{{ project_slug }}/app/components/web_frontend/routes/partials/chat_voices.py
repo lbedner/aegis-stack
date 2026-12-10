@@ -37,6 +37,7 @@ from app.services.ai.service import (
     VoiceProfile,
     call_setup,
     design,
+    live_engines,
     profiles,
     pronunciation_list,
     pronunciations,
@@ -52,8 +53,8 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
     calls = chat.offers_calls(mount)
 
     async def calling(db: AsyncSession) -> Any | None:
-        """What a live call runs on, where this mount takes calls."""
-        return await models.calling_model(db) if calls else None
+        """The engine a live call runs on, where this mount takes calls."""
+        return await live_engines.calling(db) if calls else None
 
     async def listing_response(
         request: Request,
@@ -63,19 +64,19 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
         errors: list[str] | None = None,
         new_name: str = "",
         rows: list[VoiceProfile] | None = None,
-        on: Any | None = None,
+        engine: Any | None = None,
         mode: str | None = None,
         slot: str | None = None,
         q: str = "",
         view: str = "list",
     ) -> Response:
-        """The dialog (or, ``view`` "manage", every voice), ``on`` what
+        """The dialog (or, ``view`` "manage", every voice), ``engine`` what
         calls run on where the caller has read it already;
         ``mode`` and ``slot`` what the call setup shows, ``q`` its search
         (``chat_calls.view``)."""
         if rows is None:
             rows = await profiles.list_profiles(db)
-        on = on or await calling(db)
+        engine = engine or await calling(db)
         active = next((p for p in rows if p.is_active), None)
         return dialog(
             request,
@@ -88,30 +89,31 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
             # The card; the list and whether each can be heard come when
             # Change opens it (``speakers_list``): asking every engine
             # waits on each.
-            me=call_setup.speaker(active, settings) if active else None,
+            me=call_setup.speaker(active, settings, live=engine) if active else None,
             # Manage's rows: what each is, not whether its engine answers.
-            speakers=[call_setup.speaker(v, settings) for v in rows]
+            speakers=[call_setup.speaker(v, settings, live=engine) for v in rows]
             if view == "manage"
             else [],
             setup=await chat_calls.view(
                 db,
                 voices_path,
                 voice=active,
-                calling=on,
+                engine=engine,
                 mode=mode,
                 slot=slot,
                 query=q,
             )
             if calls and view == "list"
             else None,
-            calling=on,
+            calling=engine,
             chip_oob=chip,
             errors=errors or [],
             new_name=new_name,
         )
 
-    def form_response(
+    async def form_response(
         request: Request,
+        db: AsyncSession,
         profile: VoiceProfile,
         *,
         values: dict[str, Any] | None = None,
@@ -126,7 +128,7 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
             voice=profile,
             values=values or profile.model_dump(),
             errors=errors or [],
-            me=call_setup.speaker(profile, settings),
+            me=call_setup.speaker(profile, settings, live=await calling(db)),
             path=voices_path,
         )
 
@@ -174,7 +176,9 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
             name=TEMPLATE,
             context={
                 "view": "speakers",
-                "speakers": await call_setup.speakers(rows, settings),
+                "speakers": await call_setup.speakers(
+                    rows, settings, await calling(db)
+                ),
                 "path": voices_path,
             },
         )
@@ -246,8 +250,8 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
             )
         chosen = await calling(db)
         return with_toast(
-            await listing_response(request, db, chip=True, on=chosen),
-            f"Calls now run on {chosen.title if chosen else model_id}.",
+            await listing_response(request, db, chip=True, engine=chosen),
+            f"Calls now run on {chosen.llm.title if chosen else model_id}.",
         )
 
     @router.post("/voices/hears", response_class=HTMLResponse)
@@ -344,13 +348,13 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
             return await listing_response(
                 request, db, errors=[str(error)], new_name=name, view="manage"
             )
-        return form_response(request, made)
+        return await form_response(request, db, made)
 
     @router.get("/voices/{profile_id}/edit", response_class=HTMLResponse)
     async def edit_voice(
         request: Request, profile_id: int, db: AsyncSession = Depends(get_async_db)
     ) -> Response:
-        return form_response(request, await owned(db, profile_id))
+        return await form_response(request, db, await owned(db, profile_id))
 
     @router.post("/voices/{profile_id}", response_class=HTMLResponse)
     async def save_voice(
@@ -364,8 +368,8 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
             except profiles.VoiceProfileError as error:
                 errors = [str(error)]
         if errors:
-            return form_response(
-                request, profile, values=values, errors=errors, status_code=422
+            return await form_response(
+                request, db, profile, values=values, errors=errors, status_code=422
             )
         if profile.is_active:
             profiles.apply(profile, settings, ai_service)

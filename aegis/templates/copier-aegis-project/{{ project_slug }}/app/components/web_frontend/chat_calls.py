@@ -67,7 +67,7 @@ async def view(
     path: str,
     *,
     voice: Any | None,
-    calling: Any | None,
+    engine: Any | None,
     mode: str | None = None,
     slot: str | None = None,
     query: str = "",
@@ -75,7 +75,7 @@ async def view(
     """The dialog's call setup: the mode shown (``mode``, else the kind of
     model calls run on), its parts with the open one's list (``slot``;
     narrowed to ``query``), what speaks her, and the line that sums them
-    up. ``calling`` is the model calls run on, ``voice`` the active
+    up. ``engine`` is the one calls run on, ``voice`` the active
     profile. A list opens unasked only where nothing is picked yet."""
     from app.core.config import settings
     from app.services.ai.service import (
@@ -89,9 +89,11 @@ async def view(
     # A dated snapshot and the id that follows the newest are one model.
     live = one_per_base(
         newest_first(await models.call_models()),
-        keep=calling.model_id if calling else None,
+        keep=engine.llm.model_id if engine else None,
     )
-    on = next((m for m in live if calling and m["model_id"] == calling.model_id), None)
+    on = next(
+        (m for m in live if engine and m["model_id"] == engine.llm.model_id), None
+    )
     mode = mode if mode in MODES else (CHAIN if on and on["kind"] == "cascade" else ONE)
     kind = "realtime" if mode == ONE else "cascade"
     shown = on if on and on["kind"] == kind else None
@@ -115,14 +117,7 @@ async def view(
             "modes": modes,
             "parts": [{**one, **_opens(path, ONE, ONE, listing)}],
             "listing": listing,
-            "speaking": speaking_line(
-                voice,
-                shown["title"],
-                f"{shown['vendor']}:{shown['model_id']}",
-                await live_engines.steers_of(db, shown["model_id"]),
-            )
-            if voice and shown
-            else None,
+            "speaking": on_calls(voice, engine) if voice and shown else None,
             "summary": await call_setup.one_summary(
                 shown["model_id"], shown["vendor"], wait_ms=wait
             )
@@ -205,12 +200,11 @@ def _opens(path: str, mode: str, key: str, open_: bool) -> dict[str, Any]:
 
 def on_calls(voice: Any, engine: Any | None) -> dict[str, Any] | None:
     """What a call on ``engine`` speaks ``voice`` in (``speaking_line``);
-    None with no engine, or on a chain: it speaks as she reads aloud."""
+    None where it has no realtime model (``realtime_of``)."""
     from app.services.ai.service import live_engines
 
-    if engine is None or live_engines.chained(engine):
+    if not (model := live_engines.realtime_of(engine)):
         return None
-    model = live_engines.realtime_model(engine)
     return speaking_line(voice, engine.llm.title, model, engine.steers)
 
 

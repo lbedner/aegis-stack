@@ -87,10 +87,17 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     from app.components.web_frontend import chat_models as models
 
     picked: list[str] = []
-    titles = {
-        LIVE: "Gemini Live",
-        "gpt-realtime-2.1": "GPT Realtime 2.1",
-        LOCAL: "Qwen 3.8 27B",
+    # Each one's engine: its catalog model's title, vendor and mode, and
+    # what its row steers, as seeded.
+    engines = {
+        LIVE: ("Gemini Live", "google", "realtime", live_engines.GEMINI_LIVE),
+        "gpt-realtime-2.1": (
+            "GPT Realtime 2.1",
+            "openai",
+            "realtime",
+            live_engines.OPENAI_STEERS,
+        ),
+        LOCAL: ("Qwen 3.8 27B", "llamacpp", "chat", []),
     }
 
     async def catalog(mode: str | None = "chat") -> list[dict[str, Any]]:
@@ -145,14 +152,20 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return [m for m in every if mode in (None, m["mode"])]
 
     async def calling(db: Any) -> Any:
-        return (
-            SimpleNamespace(model_id=picked[-1], title=titles[picked[-1]])
-            if picked
-            else None
+        if not picked:
+            return None
+        model_id = picked[-1]
+        title, vendor, mode, steers = engines[model_id]
+        llm = SimpleNamespace(
+            model_id=model_id,
+            title=title,
+            mode=mode,
+            served_by=SimpleNamespace(slug=vendor),
         )
+        return SimpleNamespace(llm=llm, steers=list(steers))
 
     async def use_for_calls(model_id: str) -> str | None:
-        if model_id not in titles:
+        if model_id not in engines:
             return f"A live call cannot run on {model_id}."
         picked.append(model_id)
         return None
@@ -160,18 +173,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def icons(listed: list[dict[str, Any]]) -> dict[str, str]:
         return {}
 
-    # What each one's engine row steers, as seeded.
-    steers = {
-        "gpt-realtime-2.1": live_engines.OPENAI_STEERS,
-        LIVE: live_engines.GEMINI_LIVE,
-    }
-
-    async def steers_of(db: Any, model_id: str) -> list[str]:
-        return list(steers.get(model_id, []))
-
     monkeypatch.setattr(models, "catalog", catalog)
-    monkeypatch.setattr(live_engines, "steers_of", steers_of)
-    monkeypatch.setattr(models, "calling_model", calling)
+    monkeypatch.setattr(live_engines, "calling", calling)
     monkeypatch.setattr(models, "use_for_calls", use_for_calls)
     monkeypatch.setattr(models, "vendor_icons", icons)
     return picked
@@ -310,6 +313,24 @@ class TestCalls:
             f"{VOICES}/{voices['marin'].id}/preview"
         )
 
+    @pytest.mark.parametrize(
+        ("model", "opened"), [(LIVE, True), ("gpt-realtime-2.1", False)]
+    )
+    def test_change_opens_unasked_where_the_call_cannot_speak_her(
+        self,
+        hx: TestClient,
+        voices: dict[str, VoiceProfile],
+        calls: list[str],
+        model: str,
+        opened: bool,
+    ) -> None:
+        """Marin is an OpenAI voice: on Gemini Live the card offers the
+        voices it can speak."""
+        calls.append(model)
+        html = hx.get(VOICES).text
+
+        assert bool(select(html, "[x-data='{ changing: true }']")) is opened
+
     def test_speed_is_said_only_where_the_engine_row_steers_it(
         self,
         hx: TestClient,
@@ -320,10 +341,15 @@ class TestCalls:
         """The line follows the engine's row, as its session does: an
         OpenAI engine whose row no longer steers speed shows none."""
 
-        async def unsteered(db: Any, model_id: str) -> list[str]:
-            return [s for s in live_engines.OPENAI_STEERS if s != "speed"]
+        steered = live_engines.calling
 
-        monkeypatch.setattr(live_engines, "steers_of", unsteered)
+        async def unsteered(db: Any) -> Any:
+            engine = await steered(db)
+            return SimpleNamespace(
+                llm=engine.llm, steers=[s for s in engine.steers if s != "speed"]
+            )
+
+        monkeypatch.setattr(live_engines, "calling", unsteered)
         calls.append("gpt-realtime-2.1")
         speaks = one(hx.get(VOICES).text, "[data-speaks-as]")
 
@@ -701,6 +727,41 @@ class TestSpeaksAs:
         )
         assert "OPENAI_API_KEY missing" in text(nova)
         none(nova, "[data-voice-pick]")
+
+    def test_a_realtime_call_marks_a_voice_on_another_vendor(
+        self,
+        hx: TestClient,
+        voices: dict[str, VoiceProfile],
+        calls: list[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Calls run on Gemini Live: Nova, an OpenAI voice, cannot be heard
+        on one, so Change says why and does not pick her."""
+        calls.append(LIVE)
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
+        listed = one(hx.get(f"{VOICES}/speakers").text, "[data-voice-list]")
+        nova = one(listed, f'[data-voice-profile="{voices["nova"].id}"]')
+
+        assert one(nova, "[data-voice-state]").get("data-voice-state") == (
+            call_setup.NOT_ON_CALLS
+        )
+        none(nova, "[data-voice-pick]")
+
+    async def test_a_realtime_call_refuses_a_voice_on_another_vendor(
+        self,
+        hx: TestClient,
+        voices: dict[str, VoiceProfile],
+        calls: list[str],
+        async_db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        calls.append(LIVE)
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
+        response = hx.post(f"{VOICES}/{voices['nova'].id}/active")
+
+        assert triggers(response)["toast"]["text"] == "Gemini Live speaks Gemini voices"
+        active = await profiles.active_profile(async_db_session)
+        assert active is not None and active.name == "Marin"
 
     async def test_one_that_cannot_be_heard_is_refused_with_why(
         self,

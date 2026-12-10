@@ -261,11 +261,11 @@ def _in_use(
         engine.key,
         provider_name=engine.llm.served_by.name,
         detail=detail(
-            (used.TTS_VOICE or "its own voice")
-            # A chain speaks in the voice's own speech; a realtime model in
-            # hers on her vendor, else its own.
-            if live.chained(engine)
-            else speaks_as(live.realtime_model(engine), active, engine.steers),
+            # A realtime model speaks hers on her vendor, else its own; a
+            # chain, the voice's own speech.
+            speaks_as(model, active, engine.steers)
+            if (model := live.realtime_of(engine))
+            else (used.TTS_VOICE or "its own voice"),
             f"mic reply {used.VOICE_REPLY}",
             f"check in {used.VOICE_LIVE_IDLE_SECONDS}s",
         ),
@@ -418,14 +418,15 @@ async def switch_voice(
 ) -> list[Any]:
     """The profile ``profile_id`` made the active one, applied at once;
     every profile, so a caller showing them reads none again. One that
-    cannot be heard now (its engine: ``speakers``) is refused with why (``VoiceProfileError``): a call on it is silent."""
+    cannot be heard now (its engine, or the engine calls run on: ``speakers``) is refused with why (``VoiceProfileError``): a call on it is silent."""
     from .call_setup import speakers
+    from .live_engines import calling
 
     profiles = optional(PROFILES)
     chosen = await db.get(profiles.VoiceProfile, profile_id)
     if chosen is None:
         raise profiles.VoiceProfileError(profiles.GONE)
-    [heard] = await speakers([chosen], settings)
+    [heard] = await speakers([chosen], settings, await calling(db))
     if not heard.usable:
         raise profiles.VoiceProfileError(heard.note)
     rows = await profiles.activate(db, profile_id)

@@ -14,7 +14,10 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.ai.domains.voice import profiles
+from app.services.ai.domains.voice.models import DEFAULT_TTS_MODELS, TTSProvider
+from app.services.ai.domains.voice.tts.server import QWEN_BASE, QWEN_CUSTOM
 from app.services.ai.models.voice import CallSetup, VoiceProfile
+from tests._voice_settings import CLONED
 
 
 def _settings(**overrides: Any) -> SimpleNamespace:
@@ -170,8 +173,9 @@ class TestPickingAModel:
     async def test_a_speaking_model_that_cannot_say_her_is_refused(
         self, async_db_session: AsyncSession, model: str
     ) -> None:
-        """Another voice would speak, not her: another engine, or a model
-        of hers that does not say her voice. Her there is another profile."""
+        """Another voice would speak, not her (2026-12-08: Serena spoke for
+        a voice with none on mlx-audio): another engine, or a model of hers
+        that does not say marin. Her there is another profile."""
         settings = _settings()
         await profiles.seed_from_settings(async_db_session, settings)
 
@@ -181,19 +185,21 @@ class TestPickingAModel:
     async def test_a_voice_given_is_spoken_on_its_engine(
         self, async_db_session: AsyncSession
     ) -> None:
-        """A Kokoro voice given to a voice on OpenAI moves her to Kokoro, on
-        a model that says it: picking a voice is hearing it."""
+        """A clone given to a voice on OpenAI moves her to mlx-audio, on the
+        one model that says a clone: picking a voice is hearing it
+        (2026-12-08: a liked clone took a switch, a model change and
+        knowing Base is the cloning model)."""
         seeded = await profiles.seed_from_settings(async_db_session, _settings())
         assert seeded is not None
 
         spoken = await profiles.give_voice(
-            async_db_session, seeded, "local_server:bf_lily", "tts-1"
+            async_db_session, seeded, CLONED, QWEN_CUSTOM
         )
 
         assert (spoken.tts_provider, spoken.tts_model, spoken.voice) == (
-            "local_server",
-            "kokoro",
-            "local_server:bf_lily",
+            "mlx_audio",
+            QWEN_BASE,
+            CLONED,
         )
 
     async def test_switching_voices_switches_what_speaks(
@@ -204,9 +210,9 @@ class TestPickingAModel:
         lily = await profiles.create(
             async_db_session,
             name="Lily",
-            tts_provider="local_server",
-            tts_model="kokoro",
-            voice="local_server:bf_lily",
+            tts_provider="mlx_audio",
+            tts_model=QWEN_BASE,
+            voice=CLONED,
         )
         service = SimpleNamespace(_stt_service=None, _tts_service=None)
 
@@ -214,9 +220,9 @@ class TestPickingAModel:
         profiles.apply(next(p for p in rows if p.is_active), settings, service)
 
         assert (settings.TTS_PROVIDER, settings.TTS_MODEL, settings.TTS_VOICE) == (
-            "local_server",
-            "kokoro",
-            "local_server:bf_lily",
+            "mlx_audio",
+            QWEN_BASE,
+            CLONED,
         )
 
 
@@ -329,29 +335,37 @@ async def test_a_model_the_hearing_server_listed_can_be_picked_on_the_form(
 
 
 @pytest.mark.parametrize(
-    ("voice", "kept"),
+    ("voice", "model", "spoken"),
     [
-        ("marin", False),  # tts-1 speaks none of OpenAI's newest voices
-        ("alloy", True),
+        # A clone is spoken only on Base, whatever model the setup is on.
+        (CLONED, QWEN_CUSTOM, QWEN_BASE),
+        # A speaker, which Base cannot say: the provider's own model.
+        ("mlx_audio:serena", QWEN_BASE, DEFAULT_TTS_MODELS[TTSProvider.MLX_AUDIO]),
+        (
+            "mlx_audio:serena",
+            QWEN_CUSTOM,
+            QWEN_CUSTOM,
+        ),  # kept where it speaks the voice
     ],
 )
 def test_a_profile_speaks_on_a_model_that_speaks_its_voice(
-    voice: str, kept: bool
+    voice: str, model: str, spoken: str
 ) -> None:
-    """The model in use is kept where it speaks the voice; else one that
-    does: a provider's models need not share their voices."""
+    """The model in use is kept where it speaks the voice; else the voice's
+    own: a provider's models need not share their voices."""
     from app.core.config import settings
-    from app.services.ai.domains.voice import get_voice
     from app.services.ai.domains.voice.tts.config import get_tts_config
 
     profile = VoiceProfile(
-        name="Her", tts_provider="openai", tts_model="tts-1", voice=voice
+        name="Her",
+        tts_provider="mlx_audio",
+        tts_model=model,
+        voice=voice,
     )
 
-    spoken = get_tts_config(profiles.settings_for(profile, settings)).get_model()
-
-    assert spoken in get_voice(voice).model_ids  # type: ignore[union-attr]
-    assert (spoken == "tts-1") is kept
+    assert (
+        get_tts_config(profiles.settings_for(profile, settings)).get_model() == spoken
+    )
 
 
 def test_a_profile_brings_how_she_words_things_onto_the_settings() -> None:

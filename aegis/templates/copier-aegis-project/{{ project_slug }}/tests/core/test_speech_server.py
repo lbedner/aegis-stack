@@ -208,3 +208,18 @@ def test_the_app_in_docker_reaches_it_by_its_own_name() -> None:
     named = "http://kokoro-fastapi:8880/v1"
 
     assert speech_server.reach(Shell(is_docker=True, SPEECH_BASE_URL=named)) == named
+
+
+async def test_a_server_says_which_models_it_holds_on_disk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What ``scripts/mlx_audio_host.py`` reports; None from a server
+    without the route, or none at all."""
+    route = "/v1/models/cached"
+    serving(monkeypatch, {route: {"data": [{"id": "qwen", "size": 3 * 2**30}]}})
+
+    assert await speech_server.cached(URL, route) == {"qwen": 3 * 2**30}
+    for refused in ({}, {route: 403}, {route: b"<html>"}):
+        monkeypatch.undo()
+        serving(monkeypatch, refused)
+        assert await speech_server.cached(URL, route) is None

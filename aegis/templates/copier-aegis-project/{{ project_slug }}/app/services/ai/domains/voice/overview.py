@@ -31,6 +31,7 @@ from .catalog import (
     speaking_model,
 )
 from .models import server_url, unserved
+from .tts.cloning import kept
 
 if TYPE_CHECKING:
     # Only a stack with a database has it; a voice-only one does not.
@@ -398,8 +399,10 @@ async def use_voice(db: "AsyncSession", choice: dict[str, str], service: Any) ->
     now."""
     profiles = optional(PROFILES)
     if voice := get_voice(choice.get("tts_voice", "")):
+        # A clone's clip kept first, as Save does (``design.save_design``).
+        voice_id = await kept(voice.id)
         profile = await profiles.seeded_active(db, settings)
-        profile = await profiles.give_voice(db, profile, voice.id)
+        profile = await profiles.give_voice(db, profile, voice_id)
         profiles.apply(profile, settings, service)
         return voice.id
     if model := choice.get("tts_model"):
@@ -413,9 +416,7 @@ async def use_voice(db: "AsyncSession", choice: dict[str, str], service: Any) ->
     return ", ".join(str(v) for v in changes.values())
 
 
-async def switch_voice(
-    db: "AsyncSession", profile_id: int, service: Any
-) -> list[Any]:
+async def switch_voice(db: "AsyncSession", profile_id: int, service: Any) -> list[Any]:
     """The profile ``profile_id`` made the active one, applied at once;
     every profile, so a caller showing them reads none again. One that
     cannot be heard now (its engine, or the engine calls run on: ``speakers``) is refused with why (``VoiceProfileError``): a call on it is silent."""

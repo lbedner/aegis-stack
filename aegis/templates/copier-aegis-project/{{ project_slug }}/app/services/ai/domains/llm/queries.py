@@ -89,9 +89,6 @@ PRICE_CACHE_PREFIX = "llm_rates:"
 # A backstop, not the mechanism: the sync invalidates on every change, and
 # a day matches its cadence if an invalidation is ever lost.
 PRICE_CACHE_TTL = 24 * 60 * 60
-# ``CacheService.get`` returns None for a miss, so an uncatalogued model is
-# stored as this instead - a miss must not cost a query on every turn either.
-_NOT_CATALOGUED = ()
 
 
 async def invalidate_price_cache() -> None:
@@ -116,16 +113,16 @@ async def price_for_model(session: AsyncSession, model_name: str) -> Rates | Non
     """
     from app.core.cache import get_cache
 
-    async def rates() -> Rates | tuple[()]:
+    async def rates() -> Rates | None:
         row = await latest_price_for_model(session, model_name)
         if row is None:
-            return _NOT_CATALOGUED
+            return None
         return {name: getattr(row, name) for name in RATE_FIELDS}
 
-    kept = await get_cache().read_through(
-        f"{PRICE_CACHE_PREFIX}{model_name}", rates, PRICE_CACHE_TTL
+    # An uncatalogued model kept too: a miss must not cost a query every turn.
+    return await get_cache().read_through(
+        f"{PRICE_CACHE_PREFIX}{model_name}", rates, PRICE_CACHE_TTL, keep_none=True
     )
-    return None if kept == _NOT_CATALOGUED else kept
 
 
 async def latest_price_for_model(

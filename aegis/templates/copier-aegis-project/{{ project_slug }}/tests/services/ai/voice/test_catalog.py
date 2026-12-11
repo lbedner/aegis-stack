@@ -414,13 +414,16 @@ class TestEveryVoiceSpeaks:
 
 class TestEveryVoiceIsDescribed:
     """The voice designer filters by gender and tone: a voice without
-    either could never be picked. Kokoro names no tone, so its voices are
-    found by gender and accent alone."""
+    either could never be picked. Kokoro names no tone, so its voices (and
+    their clones) are found by gender and accent alone."""
 
     def test_every_voice_has_a_gender_and_a_tone(self) -> None:
+        from app.services.ai.domains.voice.tts.server import cloned_from, served_as
+
         for voice in get_tts_voices():
+            source = cloned_from(served_as(voice.id))[0] or voice.id
             assert voice.gender in ("female", "male", "neutral"), voice.id
-            assert voice.tone or voice.provider_id == TTSProvider.LOCAL_SERVER, voice.id
+            assert voice.tone or source.startswith(TTSProvider.LOCAL_SERVER), voice.id
 
 
 class TestWhatEachModelSteers:

@@ -6,22 +6,23 @@ description says, and the language an accent is spoken in.
 import re
 
 # The handful of tone families the designer narrows by, each the words
-# providers use for it (OpenAI's and Gemini's tones, and the words Gemini's
-# library descriptions say most).
+# providers use for it (OpenAI's and Gemini's tones, the words Gemini's
+# library descriptions say most, and Qwen3-TTS's card's).
 TONE_FAMILIES: dict[str, tuple[str, frozenset[str]]] = {
     "warm": (
         "Warm and soft",
         frozenset(
             {"Warm", "Soft", "Gentle", "Breathy", "Smooth", "Easy-going", "Friendly",
              "Casual", "Breezy", "Relaxed", "Laid-back", "Approachable", "Engaging",
-             "Comforting", "Intimate", "Light"}
+             "Comforting", "Intimate", "Light", "Mellow"}
         ),
     ),
     "bright": (
         "Bright and upbeat",
         frozenset(
             {"Bright", "Upbeat", "Lively", "Excitable", "Youthful", "Forward",
-             "Enthusiastic", "Energetic", "Fast-paced", "Cheerful"}
+             "Enthusiastic", "Energetic", "Fast-paced", "Cheerful", "Sunny",
+             "Playful", "Dynamic"}
         ),
     ),
     "calm": (

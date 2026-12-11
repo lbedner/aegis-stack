@@ -174,6 +174,32 @@ the models it serves as speech models under that name, as it lists the
 inference engine's chat models; the OpenAI names it answers to are left to
 OpenAI.
 
+### Qwen3-TTS on mlx-audio (Apple silicon)
+
+A second speech server beside Kokoro: [mlx-audio](https://github.com/Blaizzy/mlx-audio)
+serving Qwen3-TTS on a Mac's GPU, on the host alone (Metal: no container).
+With the inference component, `make mlx-audio` starts it on port 8881
+through `scripts/mlx_audio_host.py` (by `uvx`, on mlx-audio's own Python);
+it downloads a model at the first line asked of it.
+
+```bash
+make mlx-audio
+
+# .env
+MLX_AUDIO_BASE_URL=http://host.docker.internal:8881/v1
+TTS_PROVIDER=mlx_audio   # its voice defaults to mlx_audio:serena
+```
+
+Until the address is set, the provider is locked as Mac only. Its voices
+are Qwen3-TTS CustomVoice's nine speakers, on the fast 0.6B (follows no
+delivery) or the 1.7B (follows tone, emotion and pace); the 1.7B
+VoiceDesign speaks one "Designed" voice, whatever the delivery describes;
+and "Clone with Qwen" on any Kokoro voice or blend makes a voice the 1.7B
+Base says every line in, from a clip of the source saying a fixed passage.
+Saved, the clip heard is kept in object storage and its key goes in the
+voice's id. The profile editor's Model step says which of its models are
+on disk, and which download first.
+
 ---
 
 ## A Hearing Server

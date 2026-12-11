@@ -23,7 +23,7 @@ from app.components.frontend.controls.tabs import PulseTabs
 from app.components.frontend.dashboard.modals.modal_sections.chart_primitives import (
     chart_dot,
 )
-from app.components.frontend.dashboard.modals.voice_settings.designer import (
+from app.components.frontend.dashboard.modals.voice_settings.controls import (
     API,
     api,
     play,

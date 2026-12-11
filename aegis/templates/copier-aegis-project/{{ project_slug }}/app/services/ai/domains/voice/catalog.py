@@ -227,7 +227,7 @@ _TTS_VOICES += [
     )
     for name, (gender, tone) in _GEMINI_VOICES.items()
 ]
-_TTS_PROVIDERS += [server.PROVIDER]
+_TTS_PROVIDERS += server.PROVIDERS
 _TTS_MODELS += server.MODELS
 _TTS_VOICES += server.VOICES
 
@@ -382,6 +382,17 @@ def fit(speed: float, model_id: str) -> float:
     """``speed`` within what ``model_id`` takes (as it would be spoken)."""
     span = speeds(model_id)
     return min(max(speed, span[0]), span[1]) if span else speed
+
+
+# A speech model with no speed (it says every line at its own pace).
+FIXED = "fixed speed"
+
+
+def speed_span(model_id: str) -> str:
+    """The speeds a speech model takes, as one reads them ("0.25–4×"), or
+    that it has none (``FIXED``)."""
+    span = speeds(model_id)
+    return f"{span[0]:g}–{span[1]:g}×" if span else FIXED
 
 
 def streams(model_id: str) -> bool:

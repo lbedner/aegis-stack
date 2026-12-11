@@ -30,6 +30,8 @@ class TTSProvider(str, Enum):
     OPENAI = "openai"  # OpenAI TTS API
     GEMINI = "gemini"  # Gemini's speech models, the voices Gemini Live speaks
     LOCAL_SERVER = "local_server"  # a speech server you run (tts/server.py)
+    # Qwen3-TTS on mlx-audio, a second server beside it (Apple silicon).
+    MLX_AUDIO = "mlx_audio"
 
 
 class OpenAIVoice(str, Enum):
@@ -67,12 +69,14 @@ DEFAULT_TTS_MODELS: dict[TTSProvider, str] = {
     TTSProvider.GEMINI: "gemini-3.8-flash-tts",
     # Kokoro-FastAPI's (the one server SPEECH_SERVER names so far).
     TTSProvider.LOCAL_SERVER: "kokoro",
+    TTSProvider.MLX_AUDIO: "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit",
 }
 DEFAULT_TTS_VOICES: dict[TTSProvider, str] = {
     TTSProvider.OPENAI: DEFAULT_TTS_VOICE,
     TTSProvider.GEMINI: "Kore",
     # tts/server.py's id for Kokoro's af_heart: its ids name their provider.
     TTSProvider.LOCAL_SERVER: f"{TTSProvider.LOCAL_SERVER.value}:af_heart",
+    TTSProvider.MLX_AUDIO: f"{TTSProvider.MLX_AUDIO.value}:serena",
 }
 DEFAULT_STT_MODEL = "whisper-1"
 # Each provider's model when none is named.
@@ -91,6 +95,7 @@ TTS_KEYS: dict[TTSProvider, str] = {
 TTS_ORGS: dict[TTSProvider, str] = {
     TTSProvider.OPENAI: "openai",
     TTSProvider.GEMINI: "google",
+    TTSProvider.MLX_AUDIO: "Qwen",  # its voices are Qwen3-TTS's
 }
 STT_KEYS: dict[STTProvider, str] = {
     STTProvider.OPENAI_WHISPER: "OPENAI_API_KEY",
@@ -102,6 +107,7 @@ STT_KEYS: dict[STTProvider, str] = {
 # the one home of which server a provider is reached at.
 SERVED: dict[str, str] = {
     TTSProvider.LOCAL_SERVER: "SPEECH_BASE_URL",
+    TTSProvider.MLX_AUDIO: "MLX_AUDIO_BASE_URL",
     STTProvider.HEARING_SERVER: "HEARING_BASE_URL",
 }
 
@@ -163,6 +169,7 @@ TTS_FORMATS: dict[TTSProvider, AudioFormat] = {
     # Asked of every speech server: each one known speaks it, so none needs
     # a transcode.
     TTSProvider.LOCAL_SERVER: AudioFormat.WAV,
+    TTSProvider.MLX_AUDIO: AudioFormat.WAV,
 }
 
 

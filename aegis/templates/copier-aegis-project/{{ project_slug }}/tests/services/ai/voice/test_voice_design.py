@@ -6,12 +6,21 @@ from types import SimpleNamespace
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core import speech_server
+from app.core.cache import CacheService
 from app.core.config import settings
-from app.services.ai.domains.voice import call_setup, delivery, design
-from app.services.ai.domains.voice.catalog import get_tts_model, get_tts_models
+from app.core.formatting import format_bytes
+from app.services.ai.domains.voice import call_setup, delivery, design, fitting
+from app.services.ai.domains.voice.catalog import (
+    FIXED,
+    get_tts_model,
+    get_tts_models,
+)
 from app.services.ai.domains.voice.delivery import compose, of, styled
+from app.services.ai.domains.voice.tts import server
 from app.services.ai.models.voice import VoiceProfile
 from tests._voice_catalog import keep_voice_settings, only_profile, told
+from tests._voice_settings import CLONED
 
 
 @pytest.fixture
@@ -162,8 +171,8 @@ async def test_a_voice_a_server_of_yours_says_its_kind_and_costs_nothing(
     hers: VoiceProfile,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A Kokoro blend, and a Kokoro voice styled on a model that takes no
-    delivery; every engine answers."""
+    """A Kokoro blend, a Qwen speaker following her delivery, and a clone
+    whose model takes none; every engine answers."""
 
     async def runs(providers: list[object]) -> dict[str, tuple[str, str]]:
         return {}
@@ -177,9 +186,17 @@ async def test_a_voice_a_server_of_yours_says_its_kind_and_costs_nothing(
                 voice="local_server:af_heart+bf_emma",
             ),
             VoiceProfile(
-                name="Heart",
-                tts_provider="local_server",
-                voice="local_server:af_heart",
+                name="Ryan",
+                tts_provider="mlx_audio",
+                tts_model=server.QWEN_CUSTOM,
+                voice="mlx_audio:ryan",
+                extra="Slowly.",
+            ),
+            VoiceProfile(
+                name="Lily",
+                tts_provider="mlx_audio",
+                tts_model=server.QWEN_BASE,
+                voice=CLONED,
                 extra="Slowly.",
             ),
         ]
@@ -194,7 +211,15 @@ async def test_a_voice_a_server_of_yours_says_its_kind_and_costs_nothing(
         if name != "Hers"
     } == {
         "Mix": ("blend", True, "Plain", "1×", "free", call_setup.READY),
-        "Heart": ("Kokoro", True, delivery.IGNORED, "1×", "free", call_setup.READY),
+        "Ryan": ("Qwen speaker", True, "Follows", FIXED, "free", call_setup.READY),
+        "Lily": (
+            "clone",
+            True,
+            delivery.IGNORED,
+            FIXED,
+            "free",
+            call_setup.READY,
+        ),
     }
 
 
@@ -369,3 +394,191 @@ def test_a_voice_is_added_to_the_blend_or_dropped_from_it() -> None:
     assert added is not None
     assert added.voice == "local_server:bf_emma(2)+af_heart+jf_alpha"
     assert dropped is not None and dropped.voice == "local_server:af_heart"
+
+
+def test_clone_makes_the_picked_kokoro_voice_a_qwen_clone() -> None:
+    picked, _ = design.parse_design({"voice": "local_server:bf_lily", "clone": "1"})
+    kept, _ = design.parse_design({"voice": "alloy", "clone": "1"})
+
+    assert picked is not None and picked.voice == CLONED
+    assert kept is not None and kept.voice == "alloy"  # OpenAI's are not cloned
+
+
+# Each step reads the profile once (as each request does); the
+# test takes 2 on purpose, so 3 would be one read too many.
+@pytest.mark.queryspy(threshold=3)
+async def test_saving_a_clone_keeps_the_clip_it_was_heard_with(
+    async_db_session: AsyncSession,
+    hers: VoiceProfile,
+    monkeypatch: pytest.MonkeyPatch,
+    renders: list[str],
+) -> None:
+    from app.core.storage import get_storage
+    from app.services.ai.domains.voice.delivery import Delivery
+    from app.services.ai.domains.voice.tts import cloning
+
+    held: list[bool] = []
+    rendered = cloning.render
+
+    async def render(source: str) -> bytes:
+        # A render is a network call: made before the save takes the lock.
+        held.append(async_db_session.in_transaction())
+        return await rendered(source)
+
+    monkeypatch.setattr(cloning, "render", render)
+    picked = design.Design(voice=CLONED, delivery=Delivery())
+
+    await design.save_design(
+        async_db_session,
+        hers.id,
+        picked,
+        SimpleNamespace(_stt_service=None, _tts_service=None),
+    )
+    await async_db_session.refresh(hers)
+
+    saved, _, key = (hers.voice or "").partition("@")
+    assert saved == CLONED
+    assert await get_storage().get(key) == f"RIFF-{renders[0]}".encode()
+    assert held == [False]
+
+
+async def test_a_clone_used_from_the_voices_table_keeps_its_clip_too(
+    async_db_session: AsyncSession, hers: VoiceProfile, renders: list[str]
+) -> None:
+    """Use on a clone's row saves it as Save does: a later process hears
+    the clip it was heard with, not a new render."""
+    from app.core.storage import get_storage
+    from app.services.ai.domains.voice import overview
+
+    await overview.use_voice(
+        async_db_session,
+        {"tts_voice": CLONED},
+        SimpleNamespace(_stt_service=None, _tts_service=None),
+    )
+    await async_db_session.refresh(hers)
+
+    saved, _, key = (hers.voice or "").partition("@")
+    assert saved == CLONED
+    assert key and await get_storage().get(key) == f"RIFF-{renders[0]}".encode()
+
+
+@pytest.fixture
+def mlx(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """An mlx-audio server holding the 1.7B on disk, not the 0.6B (``held``),
+    each time it is asked kept (``asked``)."""
+    monkeypatch.setattr(settings, "MLX_AUDIO_BASE_URL", "http://mlx:8881/v1")
+    cache = CacheService()
+    monkeypatch.setattr(fitting, "get_cache", lambda: cache)
+    it = SimpleNamespace(held={server.QWEN_CUSTOM: 3 * 2**30}, asked=[])
+
+    async def on_disk(url: str, route: str) -> dict[str, int]:
+        it.asked.append(url)
+        return it.held
+
+    monkeypatch.setattr(speech_server, "cached", on_disk)
+    return it
+
+
+@pytest.fixture
+def ryan(hers: VoiceProfile, mlx: SimpleNamespace) -> VoiceProfile:
+    """Hers as Ryan, a Qwen speaker, on the fast 0.6B (which ignores her
+    delivery)."""
+    hers.tts_provider, hers.tts_model = "mlx_audio", server.QWEN_FAST
+    hers.voice, hers.extra = "mlx_audio:ryan", "Slowly."
+    return hers
+
+
+async def test_the_model_step_offers_only_models_that_say_the_voice_with_their_facts(
+    async_db_session: AsyncSession, ryan: VoiceProfile, mlx: SimpleNamespace
+) -> None:
+    async_db_session.add(ryan)
+    await async_db_session.commit()
+
+    view = await design.design_view(async_db_session, ryan.id, None)
+
+    again = await design.design_view(async_db_session, ryan.id, None)
+
+    facts = {m.id: m.facts.split(" · ") for m in view.models}
+    assert set(facts) == {server.QWEN_FAST, server.QWEN_CUSTOM}
+    assert facts[server.QWEN_CUSTOM] == [
+        delivery.TAKES,
+        FIXED,
+        call_setup.FREE,
+        f"{format_bytes(3 * 2**30)}, downloaded",
+    ]
+    assert facts[server.QWEN_FAST][0] == delivery.IGNORES
+    assert facts[server.QWEN_FAST][-1] == "downloads on first use"
+    assert "model" in view.steps and again.models == view.models
+    assert len(mlx.asked) == 1  # the server asked once, not on every redraw
+
+
+async def test_a_server_holding_nothing_says_each_model_downloads_first(
+    async_db_session: AsyncSession, ryan: VoiceProfile, mlx: SimpleNamespace
+) -> None:
+    mlx.held = {}
+    async_db_session.add(ryan)
+    await async_db_session.commit()
+
+    view = await design.design_view(async_db_session, ryan.id, None)
+
+    assert all(m.facts.endswith("downloads on first use") for m in view.models)
+
+
+def test_with_no_model_to_choose_the_model_step_lands_on_delivery() -> None:
+    fit = fitting.fit_steps([])
+
+    assert ("model" in fit["steps"], fit["spoken_on"]) == (False, "")
+    assert fit["lands"] == {
+        "voice": "voice",
+        "model": "delivery",
+        "delivery": "delivery",
+        "review": "review",
+    }
+    assert fit["around"]["voice"] == (None, "delivery")  # Next skips it
+
+
+async def test_a_model_that_ignores_delivery_names_the_ones_that_follow_it(
+    async_db_session: AsyncSession, ryan: VoiceProfile
+) -> None:
+    async_db_session.add(ryan)
+    await async_db_session.commit()
+
+    view = await design.design_view(async_db_session, ryan.id, None)
+    on_custom = await design.design_view(
+        async_db_session,
+        ryan.id,
+        design.Design(
+            voice=ryan.voice,
+            model=server.QWEN_CUSTOM,
+            delivery=delivery.Delivery(extra="Slowly."),
+            speed=1.0,
+        ),
+    )
+
+    fast, custom = (get_tts_model(m) for m in (server.QWEN_FAST, server.QWEN_CUSTOM))
+    assert fast is not None and custom is not None
+    assert view.ignores == (
+        f"{fast.name} ignores delivery: pick {custom.name} to use these"
+    )
+    assert on_custom.ignores == ""
+
+
+async def test_a_voice_only_one_model_says_is_spoken_on_it_unasked(
+    async_db_session: AsyncSession, hers: VoiceProfile
+) -> None:
+    hers.tts_provider, hers.tts_model, hers.voice = (
+        "mlx_audio",
+        server.QWEN_BASE,
+        CLONED,
+    )
+    async_db_session.add(hers)
+    await async_db_session.commit()
+
+    view = await design.design_view(async_db_session, hers.id, None)
+
+    [only] = view.models
+    assert only.id == server.QWEN_BASE
+    assert "model" not in view.steps  # spoken on it unasked
+    assert view.spoken_on == f"Spoken on {only.name} · {only.facts}"
+    assert view.ignores.endswith("and no model that says this voice follows it")
+    assert view.writes  # how she words things holds on any model

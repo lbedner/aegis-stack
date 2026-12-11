@@ -133,6 +133,11 @@ kokoro: ## Serve Kokoro-FastAPI here, from SPEECH_SERVER_DIR (Ctrl-C stops it)
 
 {% endif -%}
 {% if include_inference -%}
+{% if ai_voice -%}
+mlx-audio: ## Serve mlx-audio here, which speaks Qwen3-TTS on Apple silicon (Ctrl-C stops it)
+	@uv run {{ project_slug }} inference mlx-audio
+
+{% endif -%}
 splash: ## Serve Splash here, on SPLASH_MODEL (downloads it at the first start; Ctrl-C stops it)
 	@uv run {{ project_slug }} inference splash
 
@@ -320,7 +325,7 @@ help: ## Show this help message
 	@echo
 	@echo "TIP: Use 'make refresh' when everything is broken!"
 
-.PHONY: build{% if include_htmx %} build-static lint-frontend format-frontend{% endif %}{% if include_inference and inference_placement != "docker" %} llama llama-unload kokoro{% endif %}{% if include_inference %} splash{% endif %} serve serve-bg serve-prod stop-prod stop clean rebuild refresh restart logs logs-web logs-worker logs-redis{% if include_scheduler %} logs-scheduler{% endif %} shell shell-worker ps redis-cli redis-stats redis-keys redis-reset health health-detailed health-json health-probe footprint test test-verbose lint fix format typecheck check install deps-update clean-cache docs-serve docs-build{% if include_database %} migrate migrate-check migrate-history migrate-reset{% if database_engine == "postgres" %} db-clean db-fresh{% endif %}{% endif %}{% if include_worker and worker_backend == "arq" %} worker-test{% endif %} status help
+.PHONY: build{% if include_htmx %} build-static lint-frontend format-frontend{% endif %}{% if include_inference and inference_placement != "docker" %} llama llama-unload kokoro{% endif %}{% if include_inference %} splash{% if ai_voice %} mlx-audio{% endif %}{% endif %} serve serve-bg serve-prod stop-prod stop clean rebuild refresh restart logs logs-web logs-worker logs-redis{% if include_scheduler %} logs-scheduler{% endif %} shell shell-worker ps redis-cli redis-stats redis-keys redis-reset health health-detailed health-json health-probe footprint test test-verbose lint fix format typecheck check install deps-update clean-cache docs-serve docs-build{% if include_database %} migrate migrate-check migrate-history migrate-reset{% if database_engine == "postgres" %} db-clean db-fresh{% endif %}{% endif %}{% if include_worker and worker_backend == "arq" %} worker-test{% endif %} status help
 
 # Default target - show help
 .DEFAULT_GOAL := help

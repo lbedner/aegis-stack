@@ -16,6 +16,8 @@ from app.services.ai.domains.voice import (
     speaking_model,
 )
 from app.services.ai.domains.voice.models import (
+    DEFAULT_TTS_MODELS,
+    DEFAULT_TTS_VOICES,
     AudioFormat,
     SpeechRequest,
     TTSProvider,
@@ -34,15 +36,13 @@ URL = "http://127.0.0.1:8880/v1"
 
 
 def test_the_provider_is_named_for_the_server_it_talks_to() -> None:
-    assert server.PROVIDER.name == speech_server.NAME
+    assert server.SERVER.info.name == speech_server.NAME
 
 
 def _wav() -> httpx.Response:
     """A second of WAV as Kokoro-FastAPI sends it, whole or not: its
     header's sizes are the placeholder a stream's carries (0xFFFFFFFF)."""
-    wav = realtime.wav(b"\0\0" * 24_000)
-    unsized = wav[:4] + b"\xff" * 4 + wav[8:40] + b"\xff" * 4 + wav[44:]
-    return httpx.Response(200, content=unsized)
+    return httpx.Response(200, content=realtime.wav(b"\0\0" * 24_000, streamed=True))
 
 
 async def test_a_line_is_said_as_a_wav_in_the_servers_own_voice_name(
@@ -98,14 +98,26 @@ async def test_each_call_is_charted_for_the_speech_page(
     assert charted == ["file", "stream"]
 
 
+# Each speech server you run: its provider, the setting with its address,
+# and the port it is on.
+SERVED = pytest.mark.parametrize(
+    ("provider", "setting", "port"),
+    [
+        (TTSProvider.LOCAL_SERVER, "SPEECH_BASE_URL", 8880),
+        (TTSProvider.MLX_AUDIO, "MLX_AUDIO_BASE_URL", 8881),
+    ],
+)
+
+
+@SERVED
 def test_a_shell_on_the_host_reaches_a_server_named_for_docker(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, provider: TTSProvider, setting: str, port: int
 ) -> None:
     monkeypatch.setattr(Settings, "is_docker", property(lambda self: False))
     named = settings.model_copy(
         update={
-            "TTS_PROVIDER": TTSProvider.LOCAL_SERVER.value,
-            "SPEECH_BASE_URL": "http://host.docker.internal:8880/v1",
+            "TTS_PROVIDER": provider.value,
+            setting: f"http://host.docker.internal:{port}/v1",
             # The provider's defaults, not a developer's ``.env`` choice.
             "TTS_MODEL": None,
             "TTS_VOICE": None,
@@ -114,10 +126,10 @@ def test_a_shell_on_the_host_reaches_a_server_named_for_docker(
 
     config = TTSConfig.from_settings(named)
 
-    assert config.server_url == URL
+    assert config.server_url == f"http://127.0.0.1:{port}/v1"
     assert (config.get_model(), config.get_voice()) == (
-        "kokoro",
-        "local_server:af_heart",
+        DEFAULT_TTS_MODELS[provider],
+        DEFAULT_TTS_VOICES[provider],
     )
 
 
@@ -138,11 +150,14 @@ def test_a_service_told_its_provider_still_reaches_the_server(
     assert service._config.server_url == URL
 
 
-async def test_the_server_is_refused_until_its_address_is_set() -> None:
-    unset = TTSConfig(provider=TTSProvider.LOCAL_SERVER)
-    named = TTSConfig(provider=TTSProvider.LOCAL_SERVER, server_url=URL)
+@SERVED
+async def test_the_server_is_refused_until_its_address_is_set(
+    provider: TTSProvider, setting: str, port: int
+) -> None:
+    unset = TTSConfig(provider=provider)
+    named = TTSConfig(provider=provider, server_url=f"http://127.0.0.1:{port}/v1")
 
-    assert await unset.validation_errors(settings) == ["SPEECH_BASE_URL missing"]
+    assert await unset.validation_errors(settings) == [f"{setting} missing"]
     assert await named.validation_errors(settings) == []
 
 
@@ -170,7 +185,7 @@ async def test_a_listing_asks_the_server_for_its_voices_under_ids_of_their_own(
     ids = await _listed()
 
     assert "local_server:jf_alpha" in ids
-    assert len(ids) == len(server.VOICES) + 1  # the known ones once
+    assert len(ids) == len(server.SERVER.voices) + 1  # the known ones once
 
 
 async def test_a_server_not_running_yet_is_asked_again(

@@ -78,15 +78,21 @@ def pcm16(samples: Any) -> bytes:
     return (samples.clip(-1, 1) * 32767).astype("<i2").tobytes()
 
 
-def wav(pcm: bytes, rate: int = RATE) -> bytes:
-    """Mono 16-bit PCM at ``rate`` (the Realtime API's), as a WAV."""
+def wav(pcm: bytes, rate: int = RATE, *, streamed: bool = False) -> bytes:
+    """Mono 16-bit PCM at ``rate`` (the Realtime API's), as a WAV; one
+    ``streamed`` has its sizes the placeholder a stream's header carries
+    (0xFFFFFFFF, as Kokoro-FastAPI sends them), for PCM still to come."""
     out = io.BytesIO()
     with wave.open(out, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(rate)
         w.writeframes(pcm)
-    return out.getvalue()
+    whole = out.getvalue()
+    if not streamed:
+        return whole
+    unsized = b"\xff" * 4
+    return whole[:4] + unsized + whole[8:40] + unsized + whole[44:]
 
 
 async def say(

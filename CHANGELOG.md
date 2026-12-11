@@ -9,6 +9,17 @@
 
 ### Added
 
+- **Qwen3-TTS speaks beside Kokoro.** `ai[voice]` lists mlx-audio as a
+  second speech server you run (`mlx_audio`, at `MLX_AUDIO_BASE_URL`, None
+  until set), Apple silicon only: Qwen3-TTS's nine CustomVoice speakers on
+  the fast 0.6B (no delivery) or the 1.7B (follows tone, emotion and
+  pace), a VoiceDesign voice made from the delivery's description, and
+  "Clone with Qwen" on any Kokoro voice or blend (Base says every line
+  from a clip of it, kept in object storage on save). The profile
+  editor's Model step says which of a server's models are on disk. With
+  the inference component, `make mlx-audio` starts it through
+  `scripts/mlx_audio_host.py`, which takes a clone's clip inline
+  (#2306).
 - **Build a stack on the stage.** Overseer's chat has a **Build a stack**
   button that opens a call on the stage starting on it: the assistant asks
   what the stack is for, proposes parts, and draws each selection as a

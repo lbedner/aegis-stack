@@ -280,6 +280,20 @@ async def test_a_read_through_the_cache_computes_once() -> None:
     assert asked == ["asked"]
 
 
+async def test_a_none_is_kept_only_where_asked() -> None:
+    cache = CacheService()
+    asked: list[str] = []
+
+    async def compute() -> None:
+        asked.append("asked")
+
+    for _ in range(2):
+        assert await cache.read_through("a", compute, 60, keep_none=True) is None
+        assert await cache.read_through("b", compute, 60) is None
+
+    assert asked == ["asked"] * 3  # "a" once, "b" every time
+
+
 async def test_a_cache_that_does_not_answer_costs_the_compute_never_the_read() -> None:
     class Down(CacheService):
         async def get(self, key: str) -> None:

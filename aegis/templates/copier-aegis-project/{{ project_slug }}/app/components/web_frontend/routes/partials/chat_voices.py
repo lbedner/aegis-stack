@@ -31,7 +31,7 @@ from app.components.web_frontend import chat_surface as chat
 from app.components.web_frontend.chat_surface import ChatSurface
 from app.components.web_frontend.rendering import dialog, templates, with_toast
 from app.core.config import settings
-from app.core.db import get_async_db
+from app.core.db import get_async_db, get_async_session
 from app.services.ai.service import (
     TTSService,
     VoiceProfile,
@@ -384,7 +384,8 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
     async def preview_voice(profile_id: int) -> Response:
         """The preview passage in THIS profile's voice, whichever one is
         active."""
-        voice_settings = await profiles.profile_voice(profile_id, settings)
+        async with get_async_session(read_only=True) as db:
+            voice_settings = await profiles.profile_voice(db, profile_id, settings)
         if voice_settings is None:
             raise HTTPException(status_code=404)
         tts = TTSService(voice_settings)

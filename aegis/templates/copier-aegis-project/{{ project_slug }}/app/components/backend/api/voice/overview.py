@@ -89,6 +89,7 @@ if KEEPS_PROFILES:
 
     from app.components.backend.api.ai.speech import said
     from app.core.config import settings
+    from app.core.db import get_async_session
     from app.services.ai.service import (
         SpeechRequest,
         TTSService,
@@ -145,8 +146,10 @@ if KEEPS_PROFILES:
     @router.get("/design/profiles/{profile_id}/preview")
     async def profile_preview(profile_id: int) -> Response:
         """A saved profile's voice, whichever one is in use."""
+        async with get_async_session(read_only=True) as db:
+            voice = await profiles.profile_voice(db, profile_id, settings)
         return await _heard(
-            await profiles.profile_voice(profile_id, settings),
+            voice,
             missing=f"No voice profile {profile_id}",
         )
 

@@ -294,7 +294,18 @@ async def make_profile(
     name: Annotated[str, Form()] = "", db: Db = Depends(overseer_db)
 ) -> Response:
     """A new voice profile, opened in its editor."""
-    said, made = await overseer_ai_voice.make(db, name)
+    return _opened(await overseer_ai_voice.make(db, name))
+
+
+@with_voice.post("/voice/profiles/{profile_id}/duplicate")
+async def duplicate_profile(profile_id: int, db: Db = Depends(overseer_db)) -> Response:
+    """A copy of a voice profile, opened in its editor."""
+    return _opened(await overseer_ai_voice.duplicate(db, profile_id))
+
+
+def _opened(result: tuple[str, int | None]) -> Response:
+    """A profile just made, opened in its editor; or why not."""
+    said, made = result
     if made is None:
         return toast_response(said, "error")
     return go_to(section_url("voice", profile=str(made)), said, target="#overseer-main")

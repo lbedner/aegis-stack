@@ -1,6 +1,6 @@
 """The voice tab's Profiles view, as the htmx Overseer's Voice > Profiles:
-every voice profile at a glance (``/api/v1/voice/design/profiles``), each
-to hear, edit or put in use, and a new one made from the active one; Edit
+every voice profile as Speaks as shows it (``/api/v1/voice/design/profiles``),
+each to hear, edit, copy or put in use, and a new one made blank; Edit
 opens the profile's editor (``designer``)."""
 
 from typing import Any
@@ -18,10 +18,13 @@ from app.components.frontend.theme import AegisTheme as Theme
 from .designer import API, VoiceEditor, api, play
 
 COLUMNS = [
-    DataTableColumn("Profile", width=180, style="primary"),
-    DataTableColumn("Voice", width=140),
-    DataTableColumn("Style", width=200, style="secondary"),
-    DataTableColumn("Speed", width=80, style="secondary"),
+    DataTableColumn("Profile", width=160, style="primary"),
+    DataTableColumn("Voice", width=180),
+    DataTableColumn("Model", width=160, style="secondary"),
+    DataTableColumn("Engine", width=160, style="secondary"),
+    DataTableColumn("Delivery", width=160, style="secondary"),
+    DataTableColumn("Speed", width=70, style="secondary"),
+    DataTableColumn("Cost", width=120, style="secondary"),
     DataTableColumn("", sortable=False),
 ]
 
@@ -48,7 +51,7 @@ class VoiceProfiles(ft.Column):
                 [
                     self._name,
                     PulseButton(on_click_callable=self._make, text="New profile"),
-                    SecondaryText("starts from the one in use"),
+                    SecondaryText("starts blank, at its voice; Duplicate copies one"),
                 ],
                 spacing=Theme.Spacing.MD,
             ),
@@ -57,16 +60,27 @@ class VoiceProfiles(ft.Column):
             self.update()
 
     def _cells(self, p: dict[str, Any]) -> list[Any]:
-        """A profile's row: its name, voice, style and speed, then whether
-        it is in use (else Use this one), Listen and Edit."""
+        """A profile's row: its name, voice and kind, model, engine (an icon
+        for where it runs), delivery, speed and cost; then whether it can
+        be heard now (Use this one where it can and is not in use, else
+        its state and why), Listen, Edit and Duplicate."""
+        engine = ft.Row(
+            [
+                ft.Icon(ft.Icons.COMPUTER if p["local"] else ft.Icons.CLOUD, size=14),
+                SecondaryText(p["engine"]),
+            ],
+            spacing=4,
+        )
         actions = ft.Row(
             [
                 SecondaryText(
-                    "In use", color=Theme.Colors.SUCCESS, visible=p["active"]
+                    " · ".join(s for s in (p["state"], p["note"]) if s),
+                    color=Theme.Colors.SUCCESS if p["active"] else None,
+                    visible=not p["picks"],
                 ),
                 ft.TextButton(
                     "Use this one",
-                    visible=not p["active"],
+                    visible=p["picks"],
                     on_click=lambda _: self.page.run_task(self._activate, p["id"]),
                 ),
                 ft.IconButton(
@@ -80,10 +94,25 @@ class VoiceProfiles(ft.Column):
                     ),
                 ),
                 ft.TextButton("Edit", on_click=lambda _: self._edit(p["id"])),
+                ft.TextButton(
+                    "Duplicate",
+                    on_click=lambda _: self.page.run_task(
+                        self._open, f"{API}/design/profiles/{p['id']}/duplicate"
+                    ),
+                ),
             ],
             spacing=0,
         )
-        return [p["name"], p["voice"], p["style"], str(p["speed"]), actions]
+        return [
+            p["name"],
+            f"{p['voice']} ({p['kind']})",
+            p["model"],
+            engine,
+            p["delivery"],
+            p["speed"],
+            p["cost"],
+            actions,
+        ]
 
     def _edit(self, profile_id: int) -> None:
         editor = VoiceEditor(profile_id, back=lambda: self.page.run_task(self._list))
@@ -96,8 +125,12 @@ class VoiceProfiles(ft.Column):
         await self._list()
 
     async def _make(self) -> None:
-        made = await api(self.page).post(
+        await self._open(
             f"{API}/design/profiles", json={"name": self._name.value or ""}
         )
+
+    async def _open(self, path: str, **sent: Any) -> None:
+        """Make a profile at ``path`` and open its editor."""
+        made = await api(self.page).post(path, **sent)
         if isinstance(made, dict):
             self._edit(made["id"])

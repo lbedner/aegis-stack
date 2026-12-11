@@ -11,7 +11,7 @@ the speech API's ``transcribe_audio``. Offered wherever ``ai[...,voice]``
 installed the voice domain.
 """
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
@@ -120,15 +120,20 @@ async def voice_context(db: "AsyncSession", query: Mapping[str, str]) -> dict[st
 
 
 async def _profiles(db: "AsyncSession") -> dict[str, Any]:
-    """Every profile at a glance, each to hear, edit or put in use."""
+    """Every profile as Speaks as shows it, each to hear, edit, copy or put
+    in use."""
+    from .chat_calls import where
+
     summaries = await _designs().profile_summaries(db)
     return {
         "editing": False,
         "summaries": [
             s.model_dump()
             | {
+                "runs": where(s.local),
                 "edit": section_url("voice", profile=str(s.id)),
                 "listen": f"{API}/design/profiles/{s.id}/preview",
+                "duplicate": f"{PARTIALS}/voice/profiles/{s.id}/duplicate",
             }
             for s in summaries
         ],
@@ -231,12 +236,21 @@ async def save(db: "AsyncSession", form: Mapping[str, str]) -> tuple[str, int | 
 
 
 async def make(db: "AsyncSession", name: str) -> tuple[str, int | None]:
-    """A new profile from the active one: what was said, and the profile
-    (None when the name was refused, and why)."""
-    profiles = _ai().profiles
+    """A new profile, blank (``_made``)."""
+    return await _made(_designs().make_profile(db, name))
+
+
+async def duplicate(db: "AsyncSession", profile_id: int) -> tuple[str, int | None]:
+    """A copy of profile ``profile_id`` (``_made``)."""
+    return await _made(_designs().duplicate_profile(db, profile_id))
+
+
+async def _made(job: Awaitable[Any]) -> tuple[str, int | None]:
+    """What was said of a profile being made, and the profile (None when
+    it was refused, and why)."""
     try:
-        made = await _designs().make_profile(db, name)
-    except profiles.VoiceProfileError as exc:
+        made = await job
+    except _ai().profiles.VoiceProfileError as exc:
         return str(exc), None
     return f"Made {made.name}.", made.id
 

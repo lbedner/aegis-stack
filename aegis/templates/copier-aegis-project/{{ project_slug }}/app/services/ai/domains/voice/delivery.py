@@ -76,6 +76,9 @@ SEEDED_LOCALES: dict[str, str] = {
 TUNING_NOTE = (
     "the voice dials are loose hints, accents most of all; Writes is for her words"
 )
+# How a model takes her delivery, where it is not a style's
+# (``call_setup.speaker``).
+FOLLOWS, IGNORED = "Follows", "Ignored by this model"
 IGNORED_NOTE = (
     "ignores delivery instructions: a style and the voice dials change "
     "nothing (Writes still holds). Pick a model that follows them on the "

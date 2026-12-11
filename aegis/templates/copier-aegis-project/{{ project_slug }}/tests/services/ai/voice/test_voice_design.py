@@ -7,8 +7,8 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.config import settings
-from app.services.ai.domains.voice import design
-from app.services.ai.domains.voice.catalog import get_tts_models
+from app.services.ai.domains.voice import call_setup, delivery, design
+from app.services.ai.domains.voice.catalog import get_tts_model, get_tts_models
 from app.services.ai.domains.voice.delivery import compose, of, styled
 from app.services.ai.models.voice import VoiceProfile
 from tests._voice_catalog import keep_voice_settings, only_profile, told
@@ -114,34 +114,112 @@ async def test_a_provider_without_its_key_is_one_line_not_its_voices(
     )
 
 
-# Each step reads the profile once (as each request does); the
-# test takes 2 on purpose, so 3 would be one read too many.
-@pytest.mark.queryspy(threshold=3)
-async def test_each_profile_is_summed_up(
-    async_db_session: AsyncSession, hers: VoiceProfile
+async def test_each_profile_is_summed_up_as_speaks_as_shows_it(
+    async_db_session: AsyncSession,
+    hers: VoiceProfile,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "set")
     await design.save_design(
         async_db_session,
         hers.id,
         design.Design(voice="marin", delivery=styled("calm"), speed=1.1),
         SimpleNamespace(_stt_service=None, _tts_service=None),
     )
+    await async_db_session.refresh(hers)
+    model = get_tts_model(hers.tts_model or "")
 
     [summary] = await design.profile_summaries(async_db_session)
 
+    assert model is not None
     assert (
         summary.name,
         summary.voice,
-        summary.style,
+        summary.kind,
+        summary.model,
+        summary.engine,
+        summary.local,
+        summary.delivery,
         summary.speed,
+        summary.state,
         summary.active,
     ) == (
         "Hers",
         "Marin",
+        "OpenAI",
+        model.name,
+        "OpenAI",
+        False,
         "Calm and warm",
-        1.1,
+        "1.1×",
+        call_setup.IN_USE,
         True,
     )
+
+
+async def test_a_voice_a_server_of_yours_says_its_kind_and_costs_nothing(
+    async_db_session: AsyncSession,
+    hers: VoiceProfile,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Kokoro blend, and a Kokoro voice styled on a model that takes no
+    delivery; every engine answers."""
+
+    async def runs(providers: list[object]) -> dict[str, tuple[str, str]]:
+        return {}
+
+    monkeypatch.setattr(call_setup, "cannot_run", runs)
+    async_db_session.add_all(
+        [
+            VoiceProfile(
+                name="Mix",
+                tts_provider="local_server",
+                voice="local_server:af_heart+bf_emma",
+            ),
+            VoiceProfile(
+                name="Heart",
+                tts_provider="local_server",
+                voice="local_server:af_heart",
+                extra="Slowly.",
+            ),
+        ]
+    )
+    await async_db_session.commit()
+
+    found = {s.name: s for s in await design.profile_summaries(async_db_session)}
+
+    assert {
+        name: (s.kind, s.local, s.delivery, s.speed, s.cost, s.state)
+        for name, s in found.items()
+        if name != "Hers"
+    } == {
+        "Mix": ("blend", True, "Plain", "1×", "free", call_setup.READY),
+        "Heart": ("Kokoro", True, delivery.IGNORED, "1×", "free", call_setup.READY),
+    }
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # three makes in turn, each reads names
+async def test_a_new_profile_starts_blank_and_a_duplicate_copies_its_row(
+    async_db_session: AsyncSession, hers: VoiceProfile
+) -> None:
+    """New starts at step 1 with nothing of the one in use; Duplicate is
+    how a profile is copied."""
+    hers.extra = "Slowly."
+    async_db_session.add(hers)
+    await async_db_session.commit()
+
+    made = await design.make_profile(async_db_session, "Fresh")
+    copied = await design.duplicate_profile(async_db_session, hers.id)
+    again = await design.duplicate_profile(async_db_session, hers.id)
+
+    assert (made.extra, made.is_active) == (None, False)
+    assert (copied.name, copied.voice, copied.extra, copied.is_active) == (
+        "Hers copy",
+        hers.voice,
+        "Slowly.",
+        False,
+    )
+    assert again.name == "Hers copy 2"
 
 
 async def test_the_voices_models_are_offered_each_saying_if_it_takes_instructions(

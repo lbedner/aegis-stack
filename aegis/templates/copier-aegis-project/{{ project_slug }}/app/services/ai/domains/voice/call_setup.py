@@ -10,27 +10,36 @@ rather than leaving it in fine print.
 from dataclasses import dataclass
 from typing import Any
 
+from pydantic import computed_field
+
 from app.core.model_picker import format_per_minute
 from app.services.ai.domains.spend import calls
 from app.services.ai.domains.spend.recording import speech_cost
 from app.services.ai.domains.voice.catalog import (
+    fit,
     get_current_voice_config,
     get_stt_model,
     get_stt_providers,
     get_tts_model,
     get_tts_provider,
     get_tts_providers,
+    speeds,
+    steers,
     voice_name,
 )
+from app.services.ai.domains.voice.delivery import FOLLOWS, IGNORED, STYLES
+from app.services.ai.domains.voice.tts import server
 from app.services.ai.models import AIProvider
 from app.services.ai.models.provider_names import provider_label
 from app.services.ai.models.voice import VoiceProfile
 
-from .overview import DOWN, NEEDS_KEY, cannot_run
+from .overview import DOWN, NEEDS_KEY, Frozen, cannot_run
 
 # ponytail: about 150 spoken words a minute; a voice priced by the
 # character is costed at it. Measure it from calls if that drifts.
 CHARS_PER_MINUTE = 900
+# What a minute costs where nothing is paid, or the catalog has no price.
+FREE, UNPRICED = "free", "price unknown"
 
 
 @dataclass(frozen=True)
@@ -142,23 +151,47 @@ def _in(voice: VoiceProfile | None, settings: Any) -> Any:
     return settings_for(voice, settings) if voice else settings
 
 
-@dataclass(frozen=True)
-class Speaker:
-    """A voice as Speaks as shows it: her voice and the model that says it
-    (``line``), where it runs, how she words things, and whether she can
-    be heard now (``state``: In use, Ready, Retiring, or why not, with its
-    ``note``; only a ``usable`` one is picked)."""
+class Speaker(Frozen):
+    """A voice as Speaks as shows it: her voice and its ``kind``, the model
+    that says it (``line``), the engine and whether it runs here
+    (``where``), how the model takes her delivery and speed ("fixed" where
+    it has none), how she words things, what a minute of her costs (once
+    ``priced``), and whether she can be heard now (``state``: In use, Ready,
+    Retiring, or why not, with its ``note``); one that can and is not in use
+    ``picks``."""
 
-    id: int
+    id: int | None  # None for one not saved yet
     name: str
-    line: str
-    where: str
+    voice: str
+    kind: str
+    model: str
+    model_id: str
+    engine: str
+    local: bool
+    delivery: str
+    speed: str
     writes: str
+    cost: str = ""
     state: str
     tone: str
     note: str
     active: bool
     usable: bool
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def line(self) -> str:
+        return f"{self.voice} · {self.model}"
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def where(self) -> str:
+        return "this Mac" if self.local else self.engine
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def picks(self) -> bool:
+        return self.usable and not self.active
 
 
 IN_USE, READY, RETIRING = "In use", "Ready", "Retiring"
@@ -172,6 +205,18 @@ TONES = {
     NEEDS_KEY: "warn",
     DOWN: "error",
 }
+
+
+def _delivery(voice: VoiceProfile, model_id: str) -> str:
+    """How ``model_id`` takes ``voice``'s delivery: its style's name, else
+    Follows; Ignored where the model takes none; Plain with none to take."""
+    from .design import PLAIN  # it reads this module
+
+    if not voice.styled:
+        return PLAIN.label
+    if not steers(model_id):
+        return IGNORED
+    return STYLES[voice.style].label if voice.style in STYLES else FOLLOWS
 
 
 def speaker(
@@ -200,17 +245,16 @@ def speaker(
         state = IN_USE if voice.is_active else RETIRING if retires else ready
         note = f"retires {retires}" if retires else ""
     return Speaker(
-        id=voice.id,  # type: ignore[arg-type]
+        id=voice.id,
         name=voice.name,
-        line=" · ".join(
-            (
-                voice_name(voice.voice),
-                model.name if model else model_id,
-            )
-        ),
-        where="this Mac"
-        if engine and engine.is_local
-        else (engine.name if engine else provider),
+        voice=voice_name(voice.voice),
+        kind=server.kind_of(voice.voice) or (engine.name if engine else provider),
+        model=model.name if model else model_id,
+        model_id=model_id,
+        engine=engine.name if engine else provider,
+        local=bool(engine and engine.is_local),
+        delivery=_delivery(voice, model_id),
+        speed=f"{fit(voice.tts_speed, model_id):g}×" if speeds(model_id) else "fixed",
         writes=f"writes in {voice.writes.title()} English"
         if voice.writes not in (None, "either")
         else "",
@@ -231,6 +275,26 @@ async def speakers(
     used = {v.tts_provider for v in voices}
     why = await cannot_run([p for p in get_tts_providers() if p.id in used])
     return [speaker(voice, settings, why=why, live=live) for voice in voices]
+
+
+async def per_minute(model_id: str) -> float:
+    """What a minute of speech costs on cloud model ``model_id``, a voice
+    priced by the character costed at ``CHARS_PER_MINUTE``; 0 where the
+    catalog does not price it."""
+    return await speech_cost(model_id, output_seconds=60, characters=CHARS_PER_MINUTE)
+
+
+async def priced(heard: list[Speaker]) -> list[Speaker]:
+    """``heard`` with what a minute of each costs, each cloud model's price
+    read once."""
+    rates = {m: await per_minute(m) for m in {s.model_id for s in heard if not s.local}}
+
+    def cost(s: Speaker) -> str:
+        if s.local:
+            return FREE
+        return format_per_minute(rate) if (rate := rates[s.model_id]) else UNPRICED
+
+    return [s.model_copy(update={"cost": cost(s)}) for s in heard]
 
 
 def waited(wait_ms: int | None) -> str:
@@ -266,18 +330,14 @@ async def chain_summary(
         await speech_cost(used["stt_model"], input_seconds=60)
         if not heard.local
         else 0,
-        await speech_cost(
-            used["tts_model"], output_seconds=60, characters=CHARS_PER_MINUTE
-        )
-        if not said.local
-        else 0,
+        await per_minute(used["tts_model"]) if not said.local else 0,
     ]
     if local:
-        cost = "free"
+        cost = FREE
     elif not thinks_local or any(
         c == 0 for c, part in zip(costs, (heard, said), strict=True) if not part.local
     ):
-        cost = "price unknown"
+        cost = UNPRICED
     else:
         cost = f"up to {format_per_minute(sum(costs))}"
     where = (

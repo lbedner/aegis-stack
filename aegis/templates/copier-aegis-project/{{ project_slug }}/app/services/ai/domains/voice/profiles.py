@@ -21,6 +21,7 @@ from app.core.voice_settings import (
     LIVE_IDLE_MAX_SECONDS,
     Reply,
     WorkingSound,
+    setting_default,
 )
 from app.services.ai.domains.voice import delivery, lines, pronunciations, queries
 from app.services.ai.domains.voice.catalog import (
@@ -32,6 +33,7 @@ from app.services.ai.domains.voice.catalog import (
     says,
     speaking_model,
 )
+from app.services.ai.domains.voice.models import DEFAULT_TTS_VOICES, TTSProvider
 from app.services.ai.models.voice import CallSetup, VoiceProfile
 
 # The first profile, seeded from ``.env``.
@@ -263,14 +265,24 @@ async def _change(
     return setup
 
 
-async def create(session: AsyncSession, *, name: str, **changes: Any) -> VoiceProfile:
-    """A new, inactive profile: how the active one sounds, with ``changes``."""
+async def create(
+    session: AsyncSession,
+    *,
+    name: str,
+    like: VoiceProfile | None = None,
+    **changes: Any,
+) -> VoiceProfile:
+    """A new, inactive profile: how ``like`` sounds, else blank (her
+    default engine's default voice, nothing else set), with ``changes``."""
     name = name.strip()
     if not name:
         raise VoiceProfileError(NEEDS_NAME)
     await _refuse_taken(session, name)
-    base = await active_profile(session)
-    values = {column: getattr(base, column) for column in COPIED} if base else {}
+    if like is not None:
+        values = {column: getattr(like, column) for column in COPIED}
+    else:
+        provider = changes.get("tts_provider", setting_default("TTS_PROVIDER"))
+        values = {"voice": DEFAULT_TTS_VOICES[TTSProvider(provider)]}
     values.update(changes)
     made = VoiceProfile(name=name, is_active=False, **values)
     session.add(made)

@@ -75,17 +75,23 @@
    a pick would drop its unsaved edits). A ``call`` block ends the row
    (Change, Edit). #}
 {% macro speaker_row(s, path, tag="li", attrs="", classes="", pickable=True) %}
-{% set picks = pickable and s.usable and not s.active %}
+{% set picks = pickable and s.picks %}
 <{{ tag }} class="flex items-center gap-3 py-2 px-2 rounded-lg aria-[current=true]:bg-aegis-teal/10 {{ classes }}" data-voice-profile="{{ s.id }}" {% if s.active %}aria-current="true"{% endif %} {{ attrs|safe }}>
   {{ speak_button(path ~ "/" ~ s.id ~ "/preview") }}
   <{{ "button" if picks else "span" }} {% if picks %}type="button" data-voice-pick {{ hx_dialog_post(path ~ "/" ~ s.id ~ "/active") }}{% endif %} class="min-w-0 flex-1 text-left {{ '' if s.usable else 'opacity-60' }}">
     <span class="block text-sm text-aegis-text truncate" data-name>{{ s.name }}</span>
     <span class="block text-xs text-aegis-muted truncate" data-speaks-line>{{ [s.line, s.where, s.writes, s.note]|select|join(" · ") }}</span>
   </{{ "button" if picks else "span" }}>
-  {% if s.state %}<span data-voice-state="{{ s.state }}">{{ badge(s.state, s.tone or None) }}</span>{% endif %}
+  {{ voice_state(s) }}
   {% if caller %}{{ caller() }}{% endif %}
 </{{ tag }}>
 {% endmacro %}
+
+{# Whether a voice (``call_setup.Speaker``) can be heard now, as a badge:
+   in a Speaks-as row and the Overseer's Profiles table. #}
+{% macro voice_state(s) -%}
+{% if s.state %}<span data-voice-state="{{ s.state }}">{{ badge(s.state, s.tone) }}</span>{% endif %}
+{%- endmacro %}
 
 {% macro speak_button(url, extra="", form=False, labelled=False, tone="text-aegis-muted hover:text-aegis-text") %}
 <button type="button" data-speak="{{ url }}" data-state="idle" {% if form %}data-speak-form{% endif %} aria-label="Listen" title="Listen" aria-pressed="false" class="group relative {% if labelled %}inline-flex items-center gap-1 text-sm {% endif %}{{ tone }} {{ extra }} aria-pressed:text-aegis-text data-[state=speaking]:text-aegis-teal">

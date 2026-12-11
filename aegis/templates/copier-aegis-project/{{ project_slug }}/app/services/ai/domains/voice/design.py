@@ -19,6 +19,7 @@ from app.core.voice_settings import TTS_SPEED_MAX, TTS_SPEED_MIN
 from app.services.ai.domains.llm.queries import org_icons
 from app.services.ai.domains.voice import library, profiles
 from app.services.ai.domains.voice.catalog import (
+    fit,
     get_tts_models,
     get_tts_providers,
     get_tts_voices,
@@ -128,17 +129,6 @@ class StyleChoice(Frozen):
 PLAIN = StyleChoice(label="Plain", sounds="No style; just the dials")
 
 
-class ProfileSummary(Frozen):
-    """A profile at a glance: its voice, its style, its speed, in use."""
-
-    id: int
-    name: str
-    voice: str
-    style: str
-    speed: float
-    active: bool
-
-
 class Logo(Frozen):
     """A speech provider's logo: the catalog org that holds it (whose icon
     route serves it) and the image itself, base64."""
@@ -243,12 +233,6 @@ async def _logos(db: AsyncSession) -> dict[str, Logo]:
     }
 
 
-def _fit(speed: float, model: str) -> float:
-    """``speed`` within what ``model`` takes (as it would be spoken)."""
-    span = speeds(model)
-    return min(max(speed, span[0]), span[1]) if span else speed
-
-
 def _form(shown: Design, model: str, speed: float) -> dict[str, str]:
     """The design as the form fields ``parse_design`` reads back; the style
     it is drawn with also as ``was_style``, so a style just picked moves the
@@ -286,7 +270,7 @@ async def design_view(
     spoken, accent = get_voice(shown.voice), "accent" in steers(model)
     voices, locked = await _voices(shown.voice, spoken)
     chosen = next((v for v in voices if v.id == shown.voice), None)
-    speed = _fit(shown.speed, model)
+    speed = fit(shown.speed, model)
     return DesignView(
         profile=VoiceProfile(
             id=profile.id,
@@ -387,7 +371,7 @@ def _columns(picked: Design, model: str | None) -> dict[str, Any]:
     on, and the choices."""
     spoken_on = _spoken_on(picked, model)
     return {
-        "tts_speed": _fit(picked.speed, spoken_on),
+        "tts_speed": fit(picked.speed, spoken_on),
         **picked.delivery.model_dump(),
     }
 
@@ -432,25 +416,41 @@ def design_settings(picked: Design, settings: Any) -> Any:
     )
 
 
-async def profile_summaries(db: AsyncSession) -> list[ProfileSummary]:
-    """Every profile at a glance, the active one first (the first seeded
-    from ``.env`` when there is none yet)."""
+async def profile_summaries(db: AsyncSession) -> list[Any]:
+    """Every profile as Speaks as shows it (``call_setup.Speaker``), the
+    active one first (the first seeded from ``.env`` when there is none
+    yet)."""
     await profiles.seeded_active(db, app_settings)
     every = await profiles.list_profiles(db)
-    return [
-        ProfileSummary(
-            id=p.id,  # type: ignore[arg-type]
-            name=p.name,
-            voice=(found.name if (found := get_voice(p.voice)) else p.voice),
-            style=STYLES[p.style].label if p.style in STYLES else PLAIN.label,
-            speed=p.tts_speed,
-            active=p.is_active,
-        )
-        for p in sorted(every, key=lambda p: not p.is_active)
-    ]
+    return await summarise(db, sorted(every, key=lambda p: not p.is_active))
+
+
+async def summarise(db: AsyncSession, voices: list[VoiceProfile]) -> list[Any]:
+    """``voices`` as the Profiles tab lists them: as Speaks as shows them,
+    each engine asked once whether it can run, with what a minute costs."""
+    from app.services.ai.domains.voice import call_setup, live_engines
+
+    heard = await call_setup.speakers(
+        voices, app_settings, await live_engines.calling(db)
+    )
+    return await call_setup.priced(heard)
 
 
 async def make_profile(db: AsyncSession, name: str) -> VoiceProfile:
-    """A new profile, from the active one (``VoiceProfileError`` for a
-    name taken or missing)."""
+    """A new profile, blank: it is made from the Voice step up
+    (``VoiceProfileError`` for a name taken or missing)."""
     return await profiles.create(db, name=name)
+
+
+async def duplicate_profile(db: AsyncSession, profile_id: int) -> VoiceProfile:
+    """A copy of profile ``profile_id``, named after it ("Hers copy",
+    numbered where taken)."""
+    every = await profiles.list_profiles(db)
+    like = next((p for p in every if p.id == profile_id), None)
+    if like is None:
+        raise profiles.VoiceProfileError(profiles.GONE)
+    taken = {p.name for p in every}
+    name, n = f"{like.name} copy", 2
+    while name in taken:
+        name, n = f"{like.name} copy {n}", n + 1
+    return await profiles.create(db, name=name, like=like)

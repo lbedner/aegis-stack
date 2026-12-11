@@ -343,7 +343,9 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
         """A new voice from the active one, opened straight into its form."""
         name = str((await request.form()).get("name") or "")
         try:
-            made = await profiles.create(db, name=name)
+            made = await profiles.create(
+                db, name=name, like=await profiles.active_profile(db)
+            )
         except profiles.VoiceProfileError as error:
             return await listing_response(
                 request, db, errors=[str(error)], new_name=name, view="manage"

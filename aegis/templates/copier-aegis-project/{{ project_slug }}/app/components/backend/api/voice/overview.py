@@ -89,7 +89,13 @@ if KEEPS_PROFILES:
 
     from app.components.backend.api.ai.speech import said
     from app.core.config import settings
-    from app.services.ai.service import SpeechRequest, TTSService, design, profiles
+    from app.services.ai.service import (
+        SpeechRequest,
+        TTSService,
+        call_setup,
+        design,
+        profiles,
+    )
 
     async def _heard(voice_settings: Any, missing: str = "") -> Response:
         """The preview passage said with ``voice_settings`` (404 ``missing``
@@ -144,24 +150,40 @@ if KEEPS_PROFILES:
             missing=f"No voice profile {profile_id}",
         )
 
-    @router.get("/design/profiles", response_model=list[design.ProfileSummary])
+    @router.get("/design/profiles", response_model=list[call_setup.Speaker])
     async def design_profiles(db: Any = Depends(_session)) -> Any:
         """Every voice profile at a glance, the active one first."""
         return await design.profile_summaries(db)
 
     @router.post(
         "/design/profiles",
-        response_model=design.ProfileSummary,
+        response_model=call_setup.Speaker,
         dependencies=CHANGE,
         status_code=201,
     )
     async def design_make(made: dict[str, str], db: Any = Depends(_session)) -> Any:
-        """A new voice profile (``{"name": ...}``), from the active one."""
+        """A new voice profile (``{"name": ...}``), blank."""
         try:
             profile = await design.make_profile(db, made.get("name", ""))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
-        return next(s for s in await design.profile_summaries(db) if s.id == profile.id)
+        [made] = await design.summarise(db, [profile])
+        return made
+
+    @router.post(
+        "/design/profiles/{profile_id}/duplicate",
+        response_model=call_setup.Speaker,
+        dependencies=CHANGE,
+        status_code=201,
+    )
+    async def design_duplicate(profile_id: int, db: Any = Depends(_session)) -> Any:
+        """A copy of voice profile ``profile_id``, named after it."""
+        try:
+            profile = await design.duplicate_profile(db, profile_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from None
+        [made] = await design.summarise(db, [profile])
+        return made
 
     from app.services.ai.service import pronunciations
 

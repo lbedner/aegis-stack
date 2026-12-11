@@ -179,19 +179,38 @@ def test_the_editor_walks_the_steps_it_is_sent() -> None:
     assert shown == ["delivery", "review"]
 
 
-def test_a_profile_row_says_its_voice_style_speed_and_whether_in_use() -> None:
-    cells = profiles.VoiceProfiles()._cells(
-        {
-            "id": 3,
-            "name": "Hers",
-            "voice": "Marin",
-            "style": "Plain",
-            "speed": 1.1,
-            "active": True,
-        }
-    )
+def test_a_profile_row_is_the_htmx_tabs_and_says_why_it_cannot_be_picked() -> None:
+    row = {
+        "id": 3,
+        "name": "Heart",
+        "voice": "Heart",
+        "kind": "Kokoro",
+        "model": "Kokoro",
+        "engine": "Kokoro-FastAPI",
+        "local": True,
+        "delivery": "Plain",
+        "speed": "1×",
+        "cost": "free",
+        "state": "Mac only",
+        "tone": "",
+        "note": "SPEECH_BASE_URL missing",
+        "active": False,
+        "usable": False,
+        "picks": False,
+    }
+    cells = profiles.VoiceProfiles()._cells(row)
 
-    assert cells[:4] == ["Hers", "Marin", "Plain", "1.1"]
+    assert [c for c in cells if isinstance(c, str)] == [
+        "Heart",
+        "Heart (Kokoro)",
+        "Kokoro",
+        "Plain",
+        "1×",
+        "free",
+    ]
+    said, use, *_ = cells[-1].controls
+    assert said.value == "Mac only · SPEECH_BASE_URL missing" and said.visible
+    assert not use.visible
 
 
 def test_the_voice_step_pins_the_chosen_and_draws_the_search() -> None:

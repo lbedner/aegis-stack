@@ -64,6 +64,9 @@ class Server:
     voices: tuple[str, ...]
     # Whether it mixes its voices by weight (``parts``).
     blends: bool = False
+    # What its named voices are, as a list of profiles calls them
+    # (``kind_of``).
+    named: str = ""
 
 
 SERVERS = {
@@ -72,6 +75,7 @@ SERVERS = {
         whole={"stream": False},  # it streams unless told not to
         voices=KOKORO_VOICES,
         blends=True,
+        named="Kokoro",
     ),
 }
 # The one SPEECH_SERVER names so far, so the catalog's from the start.
@@ -130,6 +134,17 @@ def blended(mix: list[tuple[str, float]], joined: str = "+") -> str:
 def weight(value: float) -> str:
     """A part's weight as the server spells it (``2``, ``1.5``)."""
     return f"{value:g}"
+
+
+def kind_of(voice_id: str) -> str | None:
+    """What kind of voice ``voice_id`` is: a blend, else one its server
+    names (``Server.named``); None for a voice of no server of yours (its
+    provider says what it is)."""
+    if not voice_id.startswith(PREFIX):
+        return None
+    if SERVER.blends and len(parts(served_as(voice_id))) > 1:
+        return "blend"
+    return SERVER.named
 
 
 def blends(voice_id: str) -> bool:

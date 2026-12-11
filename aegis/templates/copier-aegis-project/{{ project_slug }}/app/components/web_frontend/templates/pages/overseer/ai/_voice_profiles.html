@@ -1,30 +1,47 @@
-{# Voice > Profiles (overseer_ai_voice): every voice profile at a glance,
-   each to hear, edit or put in use, and a new one made from the active
-   one; or, opened, one profile's editor (``_voice_editor.html``). #}
+{# Voice > Profiles (overseer_ai_voice): every voice profile as Speaks as
+   shows it, each to hear, edit, copy or put in use, and a new one made
+   blank; or, opened, one profile's editor (``_voice_editor.html``). #}
 {% if editing %}{% include "pages/overseer/ai/_voice_editor.html" %}{% else %}
-{% from "components/macros/chat.html" import speak_button %}
+{% from "components/macros/chat.html" import speak_button, voice_state %}
 {% from "components/macros/form.html" import primary_button, text_input %}
 {% from "components/macros/table.html" import data_table %}
-{% macro in_use(p) -%}
-{% if p.active %}<span class="text-xs text-aegis-teal">In use</span>{% else %}<button type="button" data-write hx-post="{{ profile_url }}" hx-vals='{{ {"profile_id": p.id}|tojson }}' class="text-xs text-aegis-muted hover:text-aegis-teal">Use this one</button>{% endif %}
+{% from "components/macros/layout.html" import badge %}
+{# Whether it can be heard now (``call_setup.speakers``): in use, put in
+   use, or why not. #}
+{% macro state(p) -%}
+{% if p.picks %}<button type="button" data-write data-use-profile hx-post="{{ profile_url }}" hx-vals='{{ {"profile_id": p.id}|tojson }}' class="text-xs text-aegis-muted hover:text-aegis-teal">Use this one</button>{% else %}{{ voice_state(p) }}{% endif %}
+{% if p.note %}<span class="block text-xs text-aegis-muted">{{ p.note }}</span>{% endif %}
 {%- endmacro %}
-{% macro hear_or_edit(p) -%}
-{{ speak_button(p.listen, "align-middle") }}
-<a data-voice-edit href="{{ p.edit }}" {{ hx_replace(p.edit, "#overseer-main") }} class="ml-3 text-xs text-aegis-teal hover:underline">Edit</a>
+{% macro voice(p) -%}
+{{ p.voice }}<span class="block text-xs text-aegis-muted" data-kind>{{ p.kind }}</span>
+{% if p.writes %}<span class="block text-xs text-aegis-muted">{{ p.writes }}</span>{% endif %}
 {%- endmacro %}
+{% macro engine(p) -%}
+{{ p.engine }}<span class="block text-xs">{{ badge(p.runs.label, p.runs.tone) }}</span>
+{%- endmacro %}
+{% macro actions(p) -%}
+<span class="inline-flex items-center gap-3 whitespace-nowrap">{{ speak_button(p.listen) }}
+<a data-voice-edit href="{{ p.edit }}" {{ hx_replace(p.edit, "#overseer-main") }} class="text-xs text-aegis-teal hover:underline">Edit</a>
+<button type="button" data-write data-voice-duplicate hx-post="{{ p.duplicate }}" class="text-xs text-aegis-muted hover:text-aegis-teal">Duplicate</button></span>
+{%- endmacro %}
+{# Narrower, the minor columns go first; long ones wrap rather than push
+   the state and actions out of view. #}
 {% set columns = [
-  {"key": "name", "label": "Profile"},
-  {"key": "voice", "label": "Voice"},
-  {"key": "style", "label": "Style"},
-  {"key": "speed", "label": "Speed", "align": "right"},
-  {"key": "active", "label": "", "render": in_use, "row": True},
+  {"key": "name", "label": "Profile", "wrap": True},
+  {"key": "voice", "label": "Voice", "render": voice, "row": True, "wrap": True},
+  {"key": "model", "label": "Model", "wrap": True, "hide_below": "lg"},
+  {"key": "engine", "label": "Engine", "render": engine, "row": True, "wrap": True, "hide_below": "md"},
+  {"key": "delivery", "label": "Delivery", "wrap": True, "hide_below": "xl"},
+  {"key": "speed", "label": "Speed", "align": "right", "hide_below": "lg"},
+  {"key": "cost", "label": "Cost", "wrap": True, "hide_below": "xl"},
+  {"key": "state", "label": "", "render": state, "row": True, "wrap": True},
 ] %}
-<div id="ai-voice-profiles" class="space-y-4 max-w-4xl">
-  {{ data_table(columns, summaries, empty="No voice profiles yet", row_id="voice-profile", actions=hear_or_edit, flush=False) }}
-  <form data-write hx-post="{{ new_url }}" class="flex items-center gap-2">
+<div id="ai-voice-profiles" class="space-y-4">
+  {{ data_table(columns, summaries, empty="No voice profiles yet", row_id="voice-profile", actions=actions, flush=False) }}
+  <form data-write hx-post="{{ new_url }}" class="flex flex-wrap items-center gap-2">
     {{ text_input("name", placeholder="New profile's name", required=True, attrs='aria-label="New profile\'s name"', block=False) }}
     {{ primary_button("New profile", "submit") }}
-    <span class="text-xs text-aegis-muted">starts from the one in use</span>
+    <span class="text-xs text-aegis-muted">starts blank, at its voice; Duplicate copies one</span>
   </form>
 </div>
 {% endif %}

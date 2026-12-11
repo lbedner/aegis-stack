@@ -120,7 +120,9 @@ class TestActivating:
         assert seeded is not None and seeded.id is not None
         await profiles.update(async_db_session, seeded.id, style="calm", pace="slow")
 
-        made = await profiles.create(async_db_session, name="Faster", tts_speed=1.4)
+        made = await profiles.create(
+            async_db_session, name="Faster", like=seeded, tts_speed=1.4
+        )
 
         assert made.tts_speed == 1.4
         assert made.voice == "marin"

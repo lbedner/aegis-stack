@@ -24,7 +24,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession  # noqa: E402
 
 from app.components.web_frontend import overseer_ai_voice  # noqa: E402
 from app.core.config import settings  # noqa: E402
-from app.services.ai.domains.voice import profiles  # noqa: E402
+from app.services.ai.domains.voice import overview, profiles  # noqa: E402
 from app.services.ai.domains.voice.delivery import IGNORED_NOTE  # noqa: E402
 from app.services.ai.models.voice import VoiceProfile  # noqa: E402
 from tests._voice_catalog import keep_voice_settings, only_profile  # noqa: E402
@@ -241,26 +241,72 @@ async def test_one_that_cannot_be_heard_is_refused_with_why(
     assert "OPENAI_API_KEY missing" in triggers(response)["toast"]["text"]
 
 
-async def test_every_profile_is_listed_to_hear_edit_or_use(
-    client: TestClient, hers: VoiceProfile
+async def test_every_profile_is_shown_as_speaks_as_shows_it(
+    client: TestClient,
+    hers: VoiceProfile,
+    async_db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    row = one(_voice(client, "profiles"), f"#voice-profile-{hers.id}")
+    """Hers in use; Nova can be heard, so it is put in use from its row;
+    Kokoro's server has no address here, so its row says why instead."""
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
+    monkeypatch.setattr(settings, "SPEECH_BASE_URL", None)
+    nova = VoiceProfile(name="Nova", tts_provider="openai", voice="nova")
+    heart = VoiceProfile(
+        name="Heart", tts_provider="local_server", voice="local_server:af_heart"
+    )
+    async_db_session.add_all([nova, heart])
+    await async_db_session.commit()
+    html = _voice(client, "profiles")
 
-    assert "Alloy" in text(row) and "In use" in text(row)
-    assert one(row, "[data-voice-edit]").get("href").endswith(f"?profile={hers.id}")
-    one(row, "[data-speak]")
+    mine = one(html, f"#voice-profile-{hers.id}")
+    assert text(one(mine, "[data-kind]")) == "OpenAI"
+    assert one(mine, "[data-voice-state]").get("data-voice-state") == "In use"
+    assert one(mine, "[data-voice-edit]").get("href").endswith(f"?profile={hers.id}")
+    one(mine, "[data-speak]")
+    assert one(mine, "[data-voice-duplicate]").get("hx-post") == (
+        f"{PARTIALS}/voice/profiles/{hers.id}/duplicate"
+    )
+    one(one(html, f"#voice-profile-{nova.id}"), "[data-use-profile]")
+    kokoro = one(html, f"#voice-profile-{heart.id}")
+    none(kokoro, "[data-use-profile]")
+    assert text(one(kokoro, "[data-kind]")) == "Kokoro"
+    assert one(kokoro, "[data-voice-state]").get("data-voice-state") == (
+        overview.MAC_ONLY
+    )
 
 
-async def test_a_new_profile_starts_from_the_one_in_use(
+async def test_a_new_profile_starts_blank_at_its_voice(
     client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
 ) -> None:
+    hers.extra = "Slowly."
+    async_db_session.add(hers)
+    await async_db_session.commit()
     response = client.post(f"{PARTIALS}/voice/profiles", data={"name": "Calls"})
 
     assert response.status_code == 200, response.text
     [made] = [
         p for p in await profiles.list_profiles(async_db_session) if p.name == "Calls"
     ]
-    assert made.voice == "alloy"
+    assert made.extra is None
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # the request, then the test reads back
+async def test_duplicate_copies_a_profile_and_opens_it(
+    client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
+) -> None:
+    response = client.post(
+        f"{PARTIALS}/voice/profiles/{hers.id}/duplicate",
+        headers={"HX-Request": "true"},
+    )
+
+    assert response.status_code == 200, response.text
+    [copied] = [
+        p
+        for p in await profiles.list_profiles(async_db_session)
+        if p.name == "Hers copy"
+    ]
+    assert copied.voice == hers.voice and not copied.is_active
 
 
 def _editor(client: TestClient, profile: VoiceProfile, **query: str) -> str:

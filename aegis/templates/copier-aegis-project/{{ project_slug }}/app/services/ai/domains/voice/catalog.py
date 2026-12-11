@@ -378,6 +378,12 @@ def speeds(model_id: str) -> tuple[float, float] | None:
     return found.speeds if found else ModelInfo.model_fields["speeds"].default
 
 
+def fit(speed: float, model_id: str) -> float:
+    """``speed`` within what ``model_id`` takes (as it would be spoken)."""
+    span = speeds(model_id)
+    return min(max(speed, span[0]), span[1]) if span else speed
+
+
 def streams(model_id: str) -> bool:
     """Whether a speech model's audio can be passed on as it is made; one
     the catalog does not know is taken to be the speech endpoint's."""

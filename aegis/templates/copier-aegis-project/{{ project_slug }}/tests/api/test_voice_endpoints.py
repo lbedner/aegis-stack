@@ -13,6 +13,7 @@ from app.services.ai.domains.voice import (
     STTProvider,
     TTSProvider,
 )
+from tests._audit import as_admin
 from tests._voice_errors import AnsweredError
 
 
@@ -806,9 +807,35 @@ def test_every_profile_is_listed_at_a_glance(client: TestClient) -> None:
     response = client.get("/api/v1/voice/design/profiles")
 
     assert response.status_code == 200
-    assert {"id", "name", "voice", "style", "speed", "active"} <= set(
-        response.json()[0]
-    )
+    assert {
+        "id",
+        "name",
+        "voice",
+        "kind",
+        "model",
+        "engine",
+        "local",
+        "delivery",
+        "speed",
+        "cost",
+        "state",
+        "active",
+        "usable",
+    } <= set(response.json()[0])
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # three requests in turn
+def test_a_profile_is_duplicated_under_its_own_name(client: TestClient) -> None:
+    pytest.importorskip("app.services.ai.domains.voice.design")
+    as_admin(client)
+    [first, *_] = client.get("/api/v1/voice/design/profiles").json()
+
+    response = client.post(f"/api/v1/voice/design/profiles/{first['id']}/duplicate")
+    missing = client.post("/api/v1/voice/design/profiles/999999/duplicate")
+
+    assert response.status_code == 201
+    assert response.json()["name"] == f"{first['name']} copy"
+    assert missing.status_code == 404
 
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # two previews, one after the other

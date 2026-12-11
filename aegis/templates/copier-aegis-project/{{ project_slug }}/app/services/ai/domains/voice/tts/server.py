@@ -1,23 +1,25 @@
-"""A speech server you run (``local_server``), Kokoro-FastAPI first: the
-OpenAI client at SPEECH_BASE_URL, sent only what its profile (``SERVERS``)
-says it takes.
+"""A speech server you run: Kokoro-FastAPI (``local_server``, at
+SPEECH_BASE_URL), and Qwen3-TTS on mlx-audio beside it (``mlx_audio``, at
+MLX_AUDIO_BASE_URL). Each is the OpenAI client at its address, sent only
+what its profile (``Server``) says it takes.
 
-Its voices go by ids of their own (``local_server:af_heart``), since a
-voice's id says its provider; the
+Its voices go by ids of their own (``local_server:af_heart``,
+``mlx_audio:serena``), since a voice's id says its provider; the
 server is sent the name it knows (``served_as``). Any such id is one of its
 voices (``voice_of``), so a profile on one opens before the server has been
 asked; a listing has those it is known to have, and the rest once it has
 been asked for them (``ask_for_voices``).
 """
 
-from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable, Mapping
+from dataclasses import dataclass, field
 import logging
 import time
 from typing import Any
 
 from app.core import speech_server
 from app.core.voice_settings import setting_default
+from scripts.mlx_audio_host import CACHED
 
 from .. import library
 from ..models import (
@@ -30,13 +32,10 @@ from ..models import (
     VoiceInfo,
     server_url,
 )
+from . import realtime
 from .providers import OpenAITTSProvider
 
 logger = logging.getLogger(__name__)
-
-PROVIDER_ID = TTSProvider.LOCAL_SERVER.value
-PREFIX = f"{PROVIDER_ID}:"
-
 
 # Kokoro v1.0's English voices, as Kokoro-FastAPI ships them. The
 # prefix is the language or accent and the gender (``speech_server.traits``);
@@ -51,58 +50,72 @@ KOKORO_VOICES = tuple(
         "bm_daniel bm_fable bm_george bm_lewis"
     ).split()
 )
+# Qwen3-TTS CustomVoice's speakers, as its model card describes them: its
+# gender, the tone the card leads with, and its native language (the card's
+# advice: the best results), named as accents are (``traits.language_of``).
+# They are its model's own: mlx-audio lists none of them.
+QWEN_VOICES = {
+    "vivian": ("female", "Bright", "Bright young female voice.", "Chinese"),
+    "serena": ("female", "Warm", "Warm, gentle young female voice.", "Chinese"),
+    "uncle_fu": ("male", "Mellow", "Seasoned male voice, mellow timbre.", "Chinese"),
+    "dylan": ("male", "Youthful", "Youthful Beijing male voice.", "Beijing Chinese"),
+    "eric": ("male", "Lively", "Lively Chengdu male voice.", "Sichuan Chinese"),
+    "ryan": ("male", "Dynamic", "Dynamic male voice with rhythm.", "English"),
+    "aiden": ("male", "Sunny", "Sunny American male voice.", "English"),
+    "ono_anna": ("female", "Playful", "Playful Japanese female voice.", "Japanese"),
+    "sohee": ("female", "Warm", "Warm Korean female voice.", "Korean"),
+}  # fmt: skip
 
 
-@dataclass(frozen=True)
-class Server:
-    """What one speech server takes beyond OpenAI's speech endpoint."""
-
-    name: str
-    # Sent for a whole file, past OpenAI's own fields.
-    whole: Mapping[str, Any]
-    # The voices it is known to have before it is asked.
-    voices: tuple[str, ...]
-    # Whether it mixes its voices by weight (``parts``).
-    blends: bool = False
-    # What its named voices are, as a list of profiles calls them
-    # (``kind_of``).
-    named: str = ""
+# The voice a VoiceDesign model speaks: the one its delivery describes.
+DESIGNED = "designed"
+# A voice the Base model speaks from a clip of another (``cloning``):
+# ``cloned:<source voice id>``, and ``@<the kept clip's key>`` once saved.
+CLONED = "cloned:"
+_QWEN = "mlx-community/Qwen3-TTS-12Hz-{}-bf16"
+QWEN_FAST = DEFAULT_TTS_MODELS[TTSProvider.MLX_AUDIO]
+QWEN_CUSTOM = _QWEN.format("1.7B-CustomVoice")
+QWEN_DESIGN = _QWEN.format("1.7B-VoiceDesign")
+QWEN_BASE = _QWEN.format("1.7B-Base")
 
 
-SERVERS = {
-    "kokoro_fastapi": Server(
-        name=speech_server.NAME,
-        whole={"stream": False},  # it streams unless told not to
-        voices=KOKORO_VOICES,
-        blends=True,
-        named="Kokoro",
-    ),
-}
-# The one SPEECH_SERVER names so far, so the catalog's from the start.
-SERVER = SERVERS[setting_default("SPEECH_SERVER")]
-
-PROVIDER = ProviderInfo(
-    id=PROVIDER_ID,
-    name=SERVER.name,
-    type="tts",
-    requires_api_key=False,
-    is_local=True,
-    description=f"A speech server you run ({SERVER.name}), at SPEECH_BASE_URL",
-)
-MODELS = [
-    ModelInfo(
-        id=DEFAULT_TTS_MODELS[TTSProvider.LOCAL_SERVER],
-        name="Kokoro",
-        provider_id=PROVIDER_ID,
-        description=f"Kokoro-82M on {SERVER.name}; streams as it speaks",
+def _qwen_model(id: str, about: str, steers: tuple[str, ...] = ()) -> ModelInfo:
+    return ModelInfo(
+        id=id,
+        # Its size and kind, as its id says them (``1.7B-Base-bf16``).
+        name=" ".join(["Qwen3-TTS", *id.split("12Hz-")[-1].split("-")[:2]]),
+        provider_id=TTSProvider.MLX_AUDIO.value,
+        description=f"{about} on mlx-audio; streams as it speaks",
         supports_streaming=True,
+        steers=list(steers),
+        speeds=None,  # it says every line at its own pace
     )
-]
 
 
-def served_as(voice: str) -> str:
-    """A voice as its server names it: the catalog's id less its prefix."""
-    return voice.removeprefix(PREFIX)
+# Qwen's model table (github.com/QwenLM/Qwen3-TTS): instruction control is
+# the 1.7B models'; VoiceDesign speaks the voice its instruction describes.
+# The 1.7B at full precision: 0.2 s to first audio here, the 0.6B's 0.1 s.
+QWEN_MODELS = (
+    _qwen_model(
+        QWEN_FAST,
+        "Its nine speakers, fast; follows no delivery",
+    ),
+    _qwen_model(
+        QWEN_CUSTOM,
+        "Its nine speakers, following the delivery",
+        ("tone", "emotion", "pace"),
+    ),
+    _qwen_model(
+        QWEN_BASE,
+        "A voice cloned from another's clip, a Kokoro voice or blend; it "
+        "takes no delivery",
+    ),
+    _qwen_model(
+        QWEN_DESIGN,
+        "A voice made from the delivery's description",
+        ("voice", "accent", "tone", "emotion", "pace"),
+    ),
+)
 
 
 # Kokoro-FastAPI mixes its voices by weight (``bf_emma(2)+af_heart``); the
@@ -136,85 +149,322 @@ def weight(value: float) -> str:
     return f"{value:g}"
 
 
-def kind_of(voice_id: str) -> str | None:
-    """What kind of voice ``voice_id`` is: a blend, else one its server
-    names (``Server.named``); None for a voice of no server of yours (its
-    provider says what it is)."""
-    if not voice_id.startswith(PREFIX):
-        return None
-    if SERVER.blends and len(parts(served_as(voice_id))) > 1:
-        return "blend"
-    return SERVER.named
-
-
-def blends(voice_id: str) -> bool:
-    """Whether a voice is the server's, where the server mixes its voices."""
-    return SERVER.blends and voice_id.startswith(PREFIX)
-
-
-def _voice(name: str) -> VoiceInfo:
-    """One of its voices as the catalog lists it, its accent and gender read
-    off its name (``bf_``: British, female), a mix's off its heaviest
-    part's; a name past that (a mix the server saved) as it is."""
+def _kokoro(name: str) -> dict[str, Any]:
+    """A Kokoro voice, its accent and gender read off its name (``bf_``:
+    British, female), a mix's off its heaviest part's; a name past that (a
+    mix the server saved) as it is."""
     mix = parts(name)
     heaviest = max(mix, key=lambda p: p[1])[0]
     accent, gender = speech_server.traits(heaviest) or (None, None)
     kind = "Kokoro blend" if len(mix) > 1 else "Kokoro"
-    return VoiceInfo(
-        id=PREFIX + name,
-        name=blended(mix, " + "),
-        provider_id=PROVIDER_ID,
-        model_ids=[m.id for m in MODELS],
-        description=f"{kind}, {accent} {gender}" if accent else kind,
-        gender=gender,
-        accent=accent,
+    return {
+        "name": blended(mix, " + "),
+        "description": f"{kind}, {accent} {gender}" if accent else kind,
+        "gender": gender,
+        "accent": accent,
+    }
+
+
+def _qwen(name: str) -> dict[str, Any]:
+    """A Qwen speaker as its card describes it; one it does not, by name;
+    the designed voice as whatever its delivery says; a clone as the voice
+    it was cloned from."""
+    if (source := cloned_from(name)[0]) and (of := voice_of(source)):
+        return {
+            "name": f"{of.name}, cloned",
+            "description": f"Qwen3-TTS, cloned from {of.name}",
+            "gender": of.gender,
+            "accent": of.accent,
+        }
+    if name == DESIGNED:
+        return {
+            "name": "Designed",
+            "description": "The voice the delivery describes: who, accent, tone",
+            "gender": "neutral",
+            "tone": "Expressive",
+        }
+    gender, tone, description, language = QWEN_VOICES.get(name, (None,) * 4)
+    return {
+        "name": name.replace("_", " ").title(),
+        "description": description or "Qwen3-TTS",
+        "gender": gender,
+        "tone": tone,
+        "accent": language,
+    }
+
+
+@dataclass(frozen=True)
+class Server:
+    """A speech server you run, as the catalog lists it, and what it takes
+    beyond OpenAI's speech endpoint."""
+
+    provider: TTSProvider
+    name: str
+    about: str
+    # The models it speaks, the first its default (``DEFAULT_TTS_MODELS``).
+    models: tuple[ModelInfo, ...]
+    # The voices it is known to have before it is asked, and each one's
+    # catalog fields by name.
+    voices: tuple[str, ...]
+    described: Callable[[str], dict[str, Any]]
+    # Sent past OpenAI's own fields: for a whole file, and for a stream.
+    whole: Mapping[str, Any] = field(default_factory=dict)
+    streamed: Mapping[str, Any] = field(default_factory=dict)
+    # The models that speak no named voice but a kind of their own, by
+    # model: the one their delivery describes (``DESIGNED``), a clone
+    # (``CLONED``); they speak that kind alone.
+    kinds: Mapping[str, str] = field(default_factory=dict)
+    # Whether it mixes its voices by weight (``parts``), and whether its
+    # voices are cloned (``clone_of``).
+    blends: bool = False
+    clonable: bool = False
+    # What its named voices are, as a list of profiles calls them
+    # (``kind_of``).
+    named: str = ""
+    # The field a delivery goes in; None for a server that takes none.
+    delivery: str | None = None
+    # The rate of the raw PCM it streams (``streamed`` asks for it), for a
+    # server whose streamed WAV is a file per piece (a player stops at the
+    # first one's end); None for one that streams one WAV.
+    pcm_rate: int | None = None
+    # Where it says which models it holds on disk (``speech_server.cached``);
+    # None for a server that does not.
+    cached_at: str | None = None
+
+    @property
+    def prefix(self) -> str:
+        return f"{self.provider.value}:"
+
+    @property
+    def info(self) -> ProviderInfo:
+        return ProviderInfo(
+            id=self.provider.value,
+            name=self.name,
+            type="tts",
+            requires_api_key=False,
+            is_local=True,
+            description=self.about,
+        )
+
+    @property
+    def listed(self) -> tuple[str, ...]:
+        """Its voices before it is asked: the described one among them where
+        a model speaks it, and a clone of the first voice that can be cloned
+        where a model clones (one to hear it by; any of them can be)."""
+        kinds = self.kinds.values()
+        designed = (DESIGNED,) if DESIGNED in kinds else ()
+        first = next(
+            (s.prefix + s.voices[0] for s in SPOKEN.values() if s.clonable), ""
+        )
+        clone = clone_of(first) if CLONED in kinds else None
+        return self.voices + designed + ((served_as(clone),) if clone else ())
+
+    def voice(self, name: str) -> VoiceInfo:
+        """One of its voices as the catalog lists it, by the name the server
+        knows it by, on the models that speak its kind."""
+        kind = CLONED if cloned_from(name)[0] else name
+        kind = kind if kind in self.kinds.values() else ""
+        return VoiceInfo(
+            id=self.prefix + name,
+            provider_id=self.provider.value,
+            model_ids=[m.id for m in self.models if self.kinds.get(m.id, "") == kind],
+            **self.described(name),
+        )
+
+
+SERVERS = {
+    "kokoro_fastapi": Server(
+        provider=TTSProvider.LOCAL_SERVER,
+        name=speech_server.NAME,
+        about=f"A speech server you run ({speech_server.NAME}), at SPEECH_BASE_URL",
+        models=(
+            ModelInfo(
+                id=DEFAULT_TTS_MODELS[TTSProvider.LOCAL_SERVER],
+                name="Kokoro",
+                provider_id=TTSProvider.LOCAL_SERVER.value,
+                description=f"Kokoro-82M on {speech_server.NAME}; streams as it speaks",
+                supports_streaming=True,
+            ),
+        ),
+        voices=KOKORO_VOICES,
+        described=_kokoro,
+        whole={"stream": False},  # it streams unless told not to
+        blends=True,
+        clonable=True,
+        named="Kokoro",
+    ),
+}
+# The one SPEECH_SERVER names so far, so the catalog's from the start.
+SERVER = SERVERS[setting_default("SPEECH_SERVER")]
+# Every speech server the catalog lists, by the provider it speaks for.
+SPOKEN = {
+    s.provider: s
+    for s in (
+        SERVER,
+        Server(
+            provider=TTSProvider.MLX_AUDIO,
+            name="mlx-audio",
+            about="Qwen3-TTS on mlx-audio, a speech server you run on a Mac, at "
+            "MLX_AUDIO_BASE_URL (make mlx-audio)",
+            models=QWEN_MODELS,
+            voices=tuple(QWEN_VOICES),
+            described=_qwen,
+            kinds={QWEN_DESIGN: DESIGNED, QWEN_BASE: CLONED},
+            named="Qwen speaker",
+            # A piece each half second: its own default (2 s) held the first audio
+            # back as long.
+            streamed={
+                "stream": True,
+                "streaming_interval": 0.5,
+                "response_format": "pcm",
+            },
+            delivery="instruct",
+            pcm_rate=24_000,
+            cached_at=CACHED,  # through our wrapper
+        ),
     )
+}
+
+
+def server_for(provider: TTSProvider, named: str) -> Server:
+    """The server ``provider`` speaks through: SPEECH_SERVER names (``named``)
+    the one at SPEECH_BASE_URL."""
+    return SERVERS[named] if provider == TTSProvider.LOCAL_SERVER else SPOKEN[provider]
+
+
+def served_as(voice: str) -> str:
+    """A voice as its server names it: the catalog's id less its prefix."""
+    return voice.split(":", 1)[-1]
+
+
+def cloned_from(name: str) -> tuple[str, str]:
+    """A clone's source voice and its kept clip's key (empty while it is
+    unsaved); empty for a name that is no clone."""
+    if not name.startswith(CLONED):
+        return "", ""
+    source, _, key = name.removeprefix(CLONED).partition("@")
+    return source, key
+
+
+# The server whose model clones a voice from a clip of it.
+CLONER = next(s for s in SPOKEN.values() if CLONED in s.kinds.values())
+
+
+def server_of(voice_id: str) -> Server | None:
+    """The speech server a voice is on, by its id's prefix; None for a
+    voice of none (a cloud one)."""
+    try:
+        return SPOKEN.get(TTSProvider(voice_id.partition(":")[0]))
+    except ValueError:
+        return None
+
+
+def clone_of(voice_id: str) -> str | None:
+    """``voice_id`` cloned, on the server whose model clones; None where
+    its own server's voices are not cloned."""
+    on = server_of(voice_id)
+    return CLONER.prefix + CLONED + voice_id if on and on.clonable else None
+
+
+def kind_of(voice_id: str) -> str | None:
+    """What kind of voice ``voice_id`` is: a clone, the one its delivery
+    describes, a blend, else one its server names (``Server.named``); None
+    for a voice of no server of yours (its provider says what it is)."""
+    on = server_of(voice_id)
+    if on is None:
+        return None
+    name = served_as(voice_id)
+    if cloned_from(name)[0]:
+        return "clone"
+    if name == DESIGNED:
+        return "designed"
+    if on.blends and len(parts(name)) > 1:
+        return "blend"
+    return on.named
+
+
+def blender(voice_id: str) -> Server | None:
+    """The server a voice is on, where that server mixes voices."""
+    return on if (on := server_of(voice_id)) and on.blends else None
 
 
 def voice_of(voice_id: str) -> VoiceInfo | None:
-    """The server's voice by its catalog id, listed or not; one it does not
-    have is refused when it is asked to say a line."""
-    return _voice(served_as(voice_id)) if voice_id.startswith(PREFIX) else None
+    """A server's voice by its catalog id, listed or not (one it does not
+    have is refused when it is asked to say a line); None for a clone of a
+    voice that is not cloned."""
+    if (spoken := server_of(voice_id)) is None:
+        return None
+    name = served_as(voice_id)
+    if (source := cloned_from(name)[0]) and clone_of(source) is None:
+        return None
+    return spoken.voice(name)
 
 
-VOICES = [_voice(name) for name in SERVER.voices]
+PROVIDERS = [s.info for s in SPOKEN.values()]
+MODELS = [m for s in SPOKEN.values() for m in s.models]
+VOICES = [s.voice(name) for s in SPOKEN.values() for name in s.listed]
 # Those it lists past the known ones, by id, as they come in.
 LISTED: dict[str, VoiceInfo] = {}
 
 
 class ServerTTSProvider(OpenAITTSProvider):
     """A speech server over OpenAI's speech endpoint: the voice as it names
-    it, the whole file asked for as its profile says."""
+    it, and the rest as its profile (``Server``) says."""
 
-    provider_type = TTSProvider.LOCAL_SERVER
-
-    def __init__(self, base_url: str, server: str, model: str, voice: str) -> None:
+    def __init__(self, base_url: str, server: Server, model: str, voice: str) -> None:
         super().__init__(
             api_key=speech_server.NO_KEY, model=model, voice=voice, base_url=base_url
         )
-        self.whole = SERVERS[server].whole
+        self.server = server
+        self.provider_type = server.provider
+
+    def _named(self, request: SpeechRequest) -> str:
+        """The request's voice as the server names it."""
+        return served_as(request.voice or self.default_voice)
 
     def _speech_kwargs(self, request: SpeechRequest) -> dict[str, Any]:
-        voice = served_as(request.voice or self.default_voice)
-        return super()._speech_kwargs(request) | {"voice": voice}
+        return super()._speech_kwargs(request) | {"voice": self._named(request)}
+
+    async def _extra_body(
+        self, request: SpeechRequest, streamed: bool
+    ) -> dict[str, Any]:
+        server = self.server
+        extra = dict(server.streamed if streamed else server.whole)
+        name = self._named(request)
+        if cloned_from(name)[0]:  # said from its clip; Base takes no delivery
+            from . import cloning
+
+            return extra | await cloning.reference(name)
+        if server.delivery and request.instructions:
+            extra[server.delivery] = request.instructions
+        return extra
+
+    async def _charted(self, kind: str, seconds: float) -> None:
+        """A call charted on its Inference page: Kokoro-FastAPI's, the one
+        the inference component tracks."""
+        if self.server is SERVER:
+            await speech_server.charted(kind, seconds)
 
     async def synthesize(self, request: SpeechRequest) -> SpeechResult:
-        """The whole file, charted with how long it took (its Inference page)."""
+        """The whole file, charted with how long it took."""
         started = time.perf_counter()
         said = await super().synthesize(request)
-        await speech_server.charted("file", time.perf_counter() - started)
+        await self._charted("file", time.perf_counter() - started)
         return said
 
     async def synthesize_stream(self, request: SpeechRequest) -> AsyncIterator[bytes]:
-        """The stream, charted with how long its first audio took, once it
-        ends: the chart's write never holds back the audio."""
+        """The stream (raw PCM under one WAV header, where it streams that),
+        charted with how long its first audio took, once it ends: the
+        chart's write never holds back the audio."""
         started, first = time.perf_counter(), None
+        if rate := self.server.pcm_rate:
+            yield realtime.wav(b"", rate, streamed=True)
         async for chunk in super().synthesize_stream(request):
             if first is None:
                 first = time.perf_counter() - started
             yield chunk
         if first is not None:
-            await speech_server.charted("stream", first)
+            await self._charted("stream", first)
 
 
 async def fill(url: str) -> None:
@@ -224,9 +474,9 @@ async def fill(url: str) -> None:
     try:
         for name in await speech_server.voices(url):
             if name not in SERVER.voices:
-                LISTED[PREFIX + name] = _voice(name)
+                LISTED[SERVER.prefix + name] = SERVER.voice(name)
     except Exception as e:  # the server's own (down, refusing) or its answer
-        library.TRIED.discard(PREFIX + url)
+        library.TRIED.discard(SERVER.prefix + url)
         logger.warning(f"The speech server at {url} could not list its voices: {e!r}")
 
 
@@ -236,4 +486,4 @@ def ask_for_voices() -> None:
     from app.core.config import settings
 
     if url := server_url(TTSProvider.LOCAL_SERVER, settings):
-        library.load_once(PREFIX + url, lambda: fill(url))
+        library.load_once(SERVER.prefix + url, lambda: fill(url))

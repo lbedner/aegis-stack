@@ -66,6 +66,10 @@ FRONTS = ComponentName.CACHE
 INSPECT_LIMIT = 10_000
 
 
+# A None kept (``read_through(keep_none=True)``): ``get`` reads None as a miss.
+_NONE = ()
+
+
 class CacheEntry(NamedTuple):
     key: str
     size: int  # bytes as stored (pickled)
@@ -214,21 +218,25 @@ class CacheService:
         ttl: int | None = None,
         *,
         fresh: bool = False,
+        keep_none: bool = False,
     ) -> Any:
         """``key``'s value: what is kept, or computed and kept ``ttl``
         seconds (``set``'s default without one) when nothing is; ``fresh``
-        computes it again whatever is kept. A cache that does not answer
-        costs the compute, never the read."""
+        computes it again whatever is kept, and ``keep_none`` keeps a None
+        too (else a None is computed again on every read). A cache that
+        does not answer costs the compute, never the read."""
         try:
             kept = None if fresh else await self.get(key)
         except CACHE_ERRORS as exc:
             logger.warning("Read uncached", key=key, error=str(exc))
             return await compute()
         if kept is not None:
-            return kept
+            return None if keep_none and kept == _NONE else kept
         value = await compute()
         try:
-            await self.set(key, value, ttl=ttl)
+            await self.set(
+                key, _NONE if keep_none and value is None else value, ttl=ttl
+            )
         except CACHE_ERRORS as exc:
             logger.warning("Read not kept", key=key, error=str(exc))
         return value

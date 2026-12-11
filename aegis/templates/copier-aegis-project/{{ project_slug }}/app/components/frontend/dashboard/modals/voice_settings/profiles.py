@@ -15,7 +15,8 @@ from app.components.frontend.controls import (
 from app.components.frontend.controls.buttons import PulseButton
 from app.components.frontend.theme import AegisTheme as Theme
 
-from .designer import API, VoiceEditor, api, play
+from .controls import API, api, play
+from .designer import VoiceEditor
 
 COLUMNS = [
     DataTableColumn("Profile", width=160, style="primary"),

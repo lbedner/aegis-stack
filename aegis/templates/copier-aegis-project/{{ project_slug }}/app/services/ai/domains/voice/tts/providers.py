@@ -7,7 +7,7 @@ Provides a unified interface for Text-to-Speech synthesis.
 from abc import ABC, abstractmethod
 import asyncio
 import base64
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator
 import logging
 from typing import Any
 
@@ -20,6 +20,7 @@ from ..models import (
     DEFAULT_TTS_VOICES,
     INSTRUCTED_TTS_MODELS,
     REALTIME_TTS_MODELS,
+    SERVED,
     TTS_FORMATS,
     AudioFormat,
     CannotRunError,
@@ -88,8 +89,6 @@ class OpenAITTSProvider(BaseTTSProvider):
     """
 
     provider_type = TTSProvider.OPENAI
-    # Sent past OpenAI's own fields for a whole file (``tts/server.py``).
-    whole: Mapping[str, Any] = {}
 
     def __init__(
         self,
@@ -131,6 +130,12 @@ class OpenAITTSProvider(BaseTTSProvider):
             self._client = AsyncOpenAI(**kwargs)
 
         return self._client
+
+    async def _extra_body(
+        self, request: SpeechRequest, streamed: bool
+    ) -> dict[str, Any]:
+        """Sent past OpenAI's own fields (a speech server's: ``tts/server.py``)."""
+        return {}
 
     def _format(self, request: SpeechRequest) -> AudioFormat:
         return request.format or TTS_FORMATS[self.provider_type]
@@ -183,7 +188,8 @@ class OpenAITTSProvider(BaseTTSProvider):
 
         try:
             response = await client.audio.speech.create(
-                **self._speech_kwargs(request), extra_body=self.whole or None
+                **self._speech_kwargs(request),
+                extra_body=await self._extra_body(request, streamed=False),
             )
 
             audio = response.content
@@ -209,7 +215,8 @@ class OpenAITTSProvider(BaseTTSProvider):
         # first byte left.
         try:
             async with client.audio.speech.with_streaming_response.create(
-                **self._speech_kwargs(request)
+                **self._speech_kwargs(request),
+                extra_body=await self._extra_body(request, streamed=True),
             ) as response:
                 async for chunk in response.iter_bytes(4096):
                     yield chunk
@@ -348,12 +355,12 @@ def get_tts_provider(
             model=model or DEFAULT_TTS_MODELS[provider],
             voice=voice or DEFAULT_TTS_VOICES[provider],
         )
-    elif provider == TTSProvider.LOCAL_SERVER and server_url:
-        from .server import ServerTTSProvider  # it imports this module
+    elif provider in SERVED and server_url:
+        from .server import ServerTTSProvider, server_for  # it imports this module
 
         return ServerTTSProvider(
             base_url=server_url,
-            server=server,
+            server=server_for(provider, server),
             model=model or DEFAULT_TTS_MODELS[provider],
             voice=voice or DEFAULT_TTS_VOICES[provider],
         )

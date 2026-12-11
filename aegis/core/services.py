@@ -734,6 +734,9 @@ SERVICES: dict[str, ServiceSpec] = {
                     "app/components/backend/startup/live_engine.py",
                     "app/components/web_frontend/templates/partials/chat/voices.html",
                     "app/components/web_frontend/static/marks/kokoro.png",
+                    # mlx-audio's host, which Qwen3-TTS clones are said through.
+                    "scripts/mlx_audio_host.py",
+                    "tests/test_mlx_audio_host.py",
                     "tests/web/test_chat_voices.py",
                     "tests/web/test_voice_dialog_reads_never_wait.py",
                     "tests/web/test_chat_live.py",
@@ -815,6 +818,7 @@ SERVICES: dict[str, ServiceSpec] = {
                     "tests/services/ai/voice/test_lines.py",
                     "app/services/ai/domains/voice/pronunciations.py",
                     "app/services/ai/domains/voice/design.py",
+                    "app/services/ai/domains/voice/fitting.py",
                     "app/services/ai/domains/voice/queries.py",
                     "app/services/ai/domains/voice/live_engines.py",
                     "app/services/ai/domains/voice/realtime_calls.py",

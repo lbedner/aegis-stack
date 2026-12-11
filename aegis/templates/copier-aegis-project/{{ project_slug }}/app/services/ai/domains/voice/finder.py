@@ -46,6 +46,11 @@ class VoiceChoice(Frozen):
     detail: str
     description: str = ""
 
+    @property
+    def clonable(self) -> bool:
+        """Whether it can be cloned on Qwen (``server.clone_of``)."""
+        return server.clone_of(self.id) is not None
+
 
 class FilterOption(Frozen):
     """One option of a filter's checklist (an accent indented under its
@@ -184,18 +189,19 @@ class Blend(Frozen):
         return len(self.parts) < server.BLEND_SLOTS
 
     def addable(self, voice_id: str) -> bool:
-        """Whether ``voice_id`` can join: it fits, its server mixes, and it
-        is not a part already."""
+        """Whether ``voice_id`` can join: it fits, its server is the blend's,
+        and it is not a part already."""
+        on = server.blender(self.of)
         return (
             self.room
-            and server.blends(voice_id)
+            and server.blender(voice_id) is on
             and server.served_as(voice_id) not in dict(self.parts)
         )
 
 
 def blend_for(voice_id: str) -> Blend | None:
     """The blend rows for ``voice_id``; None where its server mixes none."""
-    if not server.blends(voice_id):
+    if server.blender(voice_id) is None:
         return None
     mix = server.parts(server.served_as(voice_id))
     return Blend(of=voice_id, parts=[(v, server.weight(w)) for v, w in mix])
@@ -207,7 +213,8 @@ def mixed(form: Any) -> str | None:
     part dropped (``blend_drop``) leaves; a voice added (``blend_add``)
     joins, by 1."""
     voice = str(form.get("voice") or "")
-    if not server.blends(voice) or voice != form.get("blend_of"):
+    spoken = server.blender(voice)
+    if spoken is None or voice != form.get("blend_of"):
         return None
     drop = str(form.get("blend_drop") or "")
     mix = []
@@ -216,13 +223,14 @@ def mixed(form: Any) -> str | None:
             # Read as the server's own spelling is: a bad weight is 1.
             mix += server.parts(f"{name}({form.get(f'weight{slot}') or 1})")
     added = str(form.get("blend_add") or "")
-    if server.blends(added):
+    if server.blender(added) is spoken:
         mix += server.parts(server.served_as(added))
     mix = mix[: server.BLEND_SLOTS]
-    return server.PREFIX + server.blended(mix) if mix else None
+    return spoken.prefix + server.blended(mix) if mix else None
 
 
 def voice_from(form: Any) -> str:
     """The voice a form picks: its blend rows' mix (``mixed``), else the
-    voice it holds."""
-    return mixed(form) or str(form.get("voice") or "")
+    voice it holds; cloned on Qwen where its Clone was pressed."""
+    voice = mixed(form) or str(form.get("voice") or "")
+    return (form.get("clone") and server.clone_of(voice)) or voice

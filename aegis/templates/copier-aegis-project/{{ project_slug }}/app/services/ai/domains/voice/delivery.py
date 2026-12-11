@@ -79,11 +79,8 @@ TUNING_NOTE = (
 # How a model takes her delivery, where it is not a style's
 # (``call_setup.speaker``).
 FOLLOWS, IGNORED = "Follows", "Ignored by this model"
-IGNORED_NOTE = (
-    "ignores delivery instructions: a style and the voice dials change "
-    "nothing (Writes still holds). Pick a model that follows them on the "
-    "Voice step."
-)
+# Whether a model takes her delivery, as its facts say (``design``).
+TAKES, IGNORES = "follows delivery", "ignores delivery"
 
 
 class Style(BaseModel):
@@ -210,6 +207,13 @@ def tuned(delivery: Delivery) -> bool:
     return off or bool((delivery.extra or "").strip())
 
 
+def spoken_dials(accent: bool) -> tuple[str, ...]:
+    """The dials the speech model is told, in the order told: every one but
+    Writes (told to the model that writes her words, ``wording``), and the
+    accent only where the model steers it (``accent``)."""
+    return tuple(d for d in DIAL_NAMES if d != "writes" and (d != "accent" or accent))
+
+
 def compose(delivery: Delivery, accent: bool = True) -> str:
     """The choices as delivery instructions: the style's affect and tone,
     each dial, the accent where one is picked (and the model steers it:
@@ -222,7 +226,7 @@ def compose(delivery: Delivery, accent: bool = True) -> str:
         ]
     told += [
         line(f"delivery_{dial}", text=text)
-        for dial in ("pace", "energy", "emotion", *(("accent",) if accent else ()))
+        for dial in spoken_dials(accent)
         if (text := DIALS[dial].get(getattr(delivery, dial)))
     ]
     said = "\n".join(told)

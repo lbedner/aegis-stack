@@ -38,10 +38,12 @@ from app.services.ai.domains.voice.catalog import (
     voice_name,
 )
 from app.services.ai.domains.voice.tts.config import get_tts_config
+from app.services.ai.domains.voice.tts.server import QWEN_BASE
 from app.services.ai.models.voice import CallSetup, VoiceProfile
 from tests._session import opens
 from tests._speech_server import PARAKEET
 from tests._voice_catalog import keep_voice_settings, no_voices
+from tests._voice_settings import CLONED
 from tests.web.dom import none, one, oob, select, text, triggers
 from tests.web.overseer import AI, on_session, sign_in, status_with
 
@@ -675,8 +677,9 @@ class TestSpeaksAs:
         async_db_session: AsyncSession,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A model on its way out says so, and a server not answering is
-        down: neither is offered, as nothing would be heard."""
+        """A model on its way out says so; a server with no address here
+        runs on the Mac only, and one not answering is down: neither is
+        offered, as nothing would be heard."""
 
         async def silent(url: str) -> bool:
             return False
@@ -690,7 +693,13 @@ class TestSpeaksAs:
             tts_model="kokoro",
             voice="local_server:af_heart",
         )
-        async_db_session.add(heart)
+        lily = VoiceProfile(
+            name="Lily",
+            tts_provider="mlx_audio",
+            tts_model=QWEN_BASE,
+            voice=CLONED,
+        )
+        async_db_session.add_all([heart, lily])
         await async_db_session.commit()
 
         listed = one(hx.get(f"{VOICES}/speakers").text, "[data-voice-list]")
@@ -708,6 +717,7 @@ class TestSpeaksAs:
             "Marin": call_setup.IN_USE,
             "Nova, plain": call_setup.RETIRING,
             "Heart": overview.DOWN,
+            "Lily": overview.MAC_ONLY,
         }
         assert picks == ["Nova, plain"]
 

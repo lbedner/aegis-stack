@@ -1,13 +1,43 @@
 """The pieces the voice panels are built from: a collapsing section,
-a level meter, and a preview player."""
+a level meter, and a preview player; and the voice API they ask, and how
+a preview is heard (one at a time)."""
 
 import asyncio
 import random
+from typing import Any
+from urllib.parse import urlencode
 
 import flet as ft
 
 from app.components.frontend.controls.expand_arrow import ExpandArrow
 from app.components.frontend.theme import AegisTheme as Theme
+from app.core.config import settings
+
+API = "/api/v1/voice"
+
+
+def preview(voice: str, model: str | None = None) -> str:
+    """Where ``voice`` is heard (on ``model`` where given): the voice API's
+    preview."""
+    return f"{API}/preview/{voice}" + (
+        f"?{urlencode({'model': model})}" if model else ""
+    )
+
+
+def api(page: ft.Page) -> Any:
+    from app.components.frontend.state.session_state import get_session_state
+
+    return get_session_state(page).api_client
+
+
+def play(page: ft.Page, held: list[ft.Audio], path: str) -> None:
+    """``path`` heard, one at a time: a new one stops the last."""
+    for audio in held:
+        if audio in page.overlay:
+            page.overlay.remove(audio)
+    held[:] = [ft.Audio(src=f"http://localhost:{settings.PORT}{path}", autoplay=True)]
+    page.overlay.append(held[0])
+    page.update()
 
 
 class CollapsibleSection(ft.Container):

@@ -176,6 +176,8 @@ git clone https://github.com/remsky/Kokoro-FastAPI ~/Kokoro-FastAPI
 make kokoro
 ```
 
+On a Mac with the AI service's voice, `make mlx-audio` (`my-app inference mlx-audio`) runs a second speech server, Qwen3-TTS on mlx-audio: see [Qwen3-TTS on mlx-audio](../services/ai/voice.md#qwen3-tts-on-mlx-audio-apple-silicon).
+
 | Flag | Opens |
 |---|---|
 | `ALLOW_DEV_UNLOAD` | Its model's state (loaded, device, requests, idle), and Unload and Reload |

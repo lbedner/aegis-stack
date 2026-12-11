@@ -9,6 +9,7 @@ draw it as it comes, the voices already narrowed and the design already
 the form fields the server reads back (``parse_design``). Needs a database.
 """
 
+import asyncio
 from typing import Any, Self
 
 from pydantic import ValidationError, model_validator
@@ -17,26 +18,26 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.config import settings as app_settings
 from app.core.voice_settings import TTS_SPEED_MAX, TTS_SPEED_MIN
 from app.services.ai.domains.llm.queries import org_icons
-from app.services.ai.domains.voice import library, profiles
+from app.services.ai.domains.voice import call_setup, fitting, library, profiles
 from app.services.ai.domains.voice.catalog import (
     fit,
-    get_tts_models,
     get_tts_providers,
     get_tts_voices,
     get_voice,
     speaking_model,
+    speed_span,
     speeds,
     steers,
 )
 from app.services.ai.domains.voice.delivery import (
     DIAL_NAMES,
     DIALS,
-    IGNORED_NOTE,
     STYLES,
     TUNING_NOTE,
     Delivery,
     compose,
     opened,
+    spoken_dials,
     tuned,
     voiced,
 )
@@ -62,11 +63,10 @@ from app.services.ai.domains.voice.overview import (
     read_keys,
 )
 from app.services.ai.domains.voice.traits import family_of, language_of
+from app.services.ai.domains.voice.tts.cloning import kept
 from app.services.ai.models.voice import VoiceProfile
 
 SPEED_RANGE = (TTS_SPEED_MIN, TTS_SPEED_MAX)
-# A profile's editor, in three steps: who it is, how it talks, a last look.
-STEPS = {"voice": "Voice", "delivery": "Delivery", "review": "Review"}
 # One passage for every preview, so voices are compared on the same words:
 # a figure, some bad news, and a question.
 PREVIEW_TEXT = (
@@ -95,15 +95,6 @@ class Design(Frozen):
         if not low <= self.speed <= high:
             raise ValueError(f"Speed is a number from {low} to {high}.")
         return self
-
-
-class ModelChoice(Frozen):
-    """A model the chosen voice is spoken on, and whether it follows
-    delivery instructions (the style and fine-tuning do nothing without)."""
-
-    id: str
-    note: str
-    instructions: bool
 
 
 class LockedProvider(Frozen):
@@ -144,7 +135,12 @@ class DesignView(Frozen):
     form the server reads."""
 
     profile: VoiceProfile
+    # The steps, where each asked for lands, each one's back and next, and
+    # the one model where there is no choice (``fitting.fit_steps``).
     steps: dict[str, str]
+    lands: dict[str, str]
+    around: dict[str, tuple[str | None, str | None]]
+    spoken_on: str
     # The chosen voice, pinned above the search (``find``).
     chosen: VoiceChoice | None
     find: Finding
@@ -154,23 +150,28 @@ class DesignView(Frozen):
     logos: dict[str, Logo]
     locked: list[LockedProvider]
     styles: dict[str, StyleChoice]
-    # Each dial's choices, by value and as labeled; accent only where the
-    # model steers it (else it comes with the voice: ``steers_accent``).
+    # Each spoken dial's choices (``delivery.spoken_dials``), by value and as
+    # labeled; accent only where the model steers it (else it comes with
+    # the voice: ``steers_accent``).
     dials: dict[str, dict[str, str]]
+    # Writes' choices: on any model (``delivery.wording``).
+    writes: dict[str, str]
     steers_accent: bool
     voice: str
     model: str
-    models: list[ModelChoice]
-    # Whether the model follows delivery instructions at all.
-    follows: bool
+    models: list[fitting.ModelChoice]
+    # Why the model takes none of her delivery, naming the models that say
+    # the voice that would; "" where it takes it (``fitting.ignores``).
+    ignores: str
     delivery: Delivery
     speed: float
-    # The speeds the model takes; None when it has no speed (Gemini).
+    # The speeds the model takes; None when it has no speed (Gemini); as
+    # read ("0.25–4×").
     speed_range: tuple[float, float] | None
+    speed_span: str
     # Whether Fine-tune holds a pick, so the editor opens it; its notes.
     tuned: bool
     tuning_note: str = TUNING_NOTE
-    ignored_note: str = IGNORED_NOTE
     instructions: str
     form: dict[str, str]
 
@@ -268,9 +269,15 @@ async def design_view(
     )
     model = speaking_model(shown.voice, shown.model or profile.tts_model) or ""
     spoken, accent = get_voice(shown.voice), "accent" in steers(model)
-    voices, locked = await _voices(shown.voice, spoken)
+    (voices, locked), models = await asyncio.gather(
+        _voices(shown.voice, spoken), fitting.models(spoken)
+    )
     chosen = next((v for v in voices if v.id == shown.voice), None)
     speed = fit(shown.speed, model)
+    labeled = {
+        dial: {choice: choice.title() for choice in choices}
+        for dial, choices in DIALS.items()
+    }
     return DesignView(
         profile=VoiceProfile(
             id=profile.id,
@@ -281,7 +288,7 @@ async def design_view(
             tts_model=model or None,
             **_columns(shown, model),
         ),
-        steps=STEPS,
+        **fitting.fit_steps(models),
         chosen=chosen,
         find=find(voices, chosen, query),
         blend=blend_for(shown.voice),
@@ -294,23 +301,17 @@ async def design_view(
             )
             for key, s in STYLES.items()
         },
-        dials={
-            dial: {choice: choice.title() for choice in choices}
-            for dial, choices in DIALS.items()
-            if dial != "accent" or accent
-        },
+        dials={d: labeled[d] for d in spoken_dials(accent)},
+        writes=labeled["writes"],
         steers_accent=accent,
         voice=shown.voice,
         model=model,
-        models=[
-            ModelChoice(id=m.id, note=m.note, instructions=bool(m.steers))
-            for m in get_tts_models()
-            if spoken and m.id in spoken.model_ids
-        ],
-        follows=bool(steers(model)),
+        models=models,
+        ignores=fitting.ignores(model, models),
         delivery=shown.delivery,
         speed=speed,
         speed_range=speeds(model),
+        speed_span=speed_span(model),
         tuned=tuned(shown.delivery),
         instructions=compose(shown.delivery, accent=accent),
         form=_form(shown, model, speed),
@@ -359,7 +360,7 @@ def _said(exc: ValidationError) -> list[str]:
     return [e["msg"].removeprefix("Value error, ") for e in exc.errors()]
 
 
-def _spoken_on(picked: Design, model: str | None) -> str:
+def _heard_on(picked: Design, model: str | None) -> str:
     """The model a design is heard on: its own, else ``model`` where that
     speaks the voice, else one that does."""
     return speaking_model(picked.voice, picked.model or model) or ""
@@ -369,7 +370,7 @@ def _columns(picked: Design, model: str | None) -> dict[str, Any]:
     """The profile's columns a design sets besides the voice itself
     (``profiles.give_voice``): the speed it takes on the model it is heard
     on, and the choices."""
-    spoken_on = _spoken_on(picked, model)
+    spoken_on = _heard_on(picked, model)
     return {
         "tts_speed": fit(picked.speed, spoken_on),
         **picked.delivery.model_dump(),
@@ -390,10 +391,13 @@ async def save_design(
     """``picked`` on the profile, in use at once when it is the active one
     (``service`` drops the speech services built from the old values): the
     voice hers, spoken on the model it was designed on
-    (``profiles.give_voice``)."""
+    (``profiles.give_voice``). A
+    clone's clip is kept first: rendering it is a network call, which a
+    write lock taken by the reads below would hold every writer behind."""
+    voice = await kept(picked.voice)
     profile = await _profile(db, profile_id)
     saved = await profiles.give_voice(
-        db, profile, picked.voice, picked.model, **_columns(picked, profile.tts_model)
+        db, profile, voice, picked.model, **_columns(picked, profile.tts_model)
     )
     if saved.is_active:
         profiles.apply(saved, app_settings, service)
@@ -428,7 +432,7 @@ async def profile_summaries(db: AsyncSession) -> list[Any]:
 async def summarise(db: AsyncSession, voices: list[VoiceProfile]) -> list[Any]:
     """``voices`` as the Profiles tab lists them: as Speaks as shows them,
     each engine asked once whether it can run, with what a minute costs."""
-    from app.services.ai.domains.voice import call_setup, live_engines
+    from app.services.ai.domains.voice import live_engines
 
     heard = await call_setup.speakers(
         voices, app_settings, await live_engines.calling(db)

@@ -1,5 +1,6 @@
-{# One voice profile's editor, in three steps (``v.steps``): Voice, who
-   it is; Delivery, how it talks; Review, a last look, heard and saved.
+{# One voice profile's editor, a step at a time (``v.steps``): Voice, who
+   it is; Model, which of those that say it (``fitting.fit_steps``);
+   Delivery, how it talks; Review, a last look, heard and saved.
    Drawn from the designer's view as it comes. The whole design rides the
    one form from step to step (``v.form``: what a step does not show it
    carries hidden), and the form is drawn again as it changes. #}
@@ -10,7 +11,8 @@
 {% set d = v.delivery %}
 {% macro carry(shown) %}{% for name, value in v.form.items() if name not in shown %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}{% endmacro %}
 {# The chosen voice, pinned: above the Voice step's search (as its picked
-   radio), and atop Delivery (with the model it is spoken on). #}
+   radio), and atop Delivery (with the model it is spoken on); its play
+   says the line with everything chosen so far. #}
 {% macro chosen_bar(pick=False) %}
 {% if v.chosen %}
 <div data-voice-chosen class="flex items-center gap-3 rounded border border-aegis-border px-3 py-2">
@@ -18,10 +20,14 @@
   {{ avatar(v.chosen.provider_name, marks.get(v.chosen.provider)) }}
   <span class="text-sm text-aegis-text">{{ v.chosen.name }}</span>
   <span class="flex-1 text-xs text-aegis-muted">{{ v.chosen.detail }}{% if not pick %} · on <span class="font-mono">{{ v.model }}</span>{% endif %}</span>
-  {{ speak_button(chosen_listen) }}
+  {% if pick and v.chosen.clonable %}{{ action("Clone with Qwen", 'name="clone" value="1" title="Qwen3-TTS Base says every line in this voice, from a clip of it"', type="submit") }}{% endif %}
+  {{ speak_button(listen_url, form=True) }}
 </div>
 {% endif %}
 {% endmacro %}
+{# Why the model takes none of her delivery (``fitting.ignores``). #}
+{% macro ignores_note() %}{% if v.ignores %}<p data-voice-ignores class="font-sans text-xs text-warning">{{ v.ignores }}</p>{% endif %}{% endmacro %}
+
 {% macro chips(label, choices, value, name) %}
 <div class="flex flex-wrap items-center gap-3"><span class="w-16 text-xs text-aegis-muted">{{ label }}</span>{{ range_chips(choices, value, field=name, aria=label) }}</div>
 {% endmacro %}
@@ -41,7 +47,7 @@
 
   {% if step == "voice" %}
   {% set f = v.find %}
-  {{ carry(["model"] + (["voice"] if v.chosen else [])) }}
+  {{ carry(["voice"] if v.chosen else []) }}
   <input type="hidden" name="filtered" value="1">
   <div role="radiogroup" aria-label="Voice" class="space-y-3">
     {{ chosen_bar(pick=True) }}
@@ -84,21 +90,29 @@
     </div>
     {% if f.matched > f.cards|length %}<p data-voice-more class="text-xxs text-aegis-muted px-1">The first {{ f.cards|length }} of {{ "{:,}".format(f.matched) }}; search or narrow to see the rest.</p>{% endif %}
   </div>
+  {% if v.spoken_on %}<p data-voice-spoken-on class="text-xs text-aegis-muted">{{ v.spoken_on }}</p>{% endif %}
+
+  {% elif step == "model" %}
+  {{ carry(["model"]) }}
+  {{ chosen_bar() }}
   <div class="space-y-1" role="radiogroup" aria-label="Model">
-    <p class="text-xs text-aegis-muted">{{ v.chosen.name if v.chosen else v.voice }} is spoken on</p>
+    <p class="text-xs text-aegis-muted">Only the models that say {{ v.chosen.name if v.chosen else v.voice }}</p>
     {% for m in v.models %}
     <label data-voice-model="{{ m.id }}" class="flex items-center gap-3 px-2 py-1 cursor-pointer hover:bg-aegis-border/20">
       <input type="radio" name="model" value="{{ m.id }}" class="{{ control("radio") }}" {% if m.id == v.model %}checked{% endif %}>
-      <span class="w-64 font-mono text-xs text-aegis-text">{{ m.id }}</span>
-      <span class="flex-1 text-xs text-aegis-muted">{{ m.note }}</span>
+      <span class="w-56 text-sm text-aegis-text">{{ m.name }}</span>
+      <span class="flex-1 text-xs text-aegis-muted">{{ m.facts }}</span>
     </label>
     {% endfor %}
   </div>
 
   {% elif step == "delivery" %}
-  {{ carry(["style", "extra"] + v.dials.keys()|list + (["speed"] if v.speed_range else [])) }}
+  {# A model that ignores delivery: its controls shown, off, and carried
+     as they were (a disabled field is not sent). #}
+  {{ carry(["writes"] + (["speed"] if v.speed_range else []) + ([] if v.ignores else ["style", "extra"] + v.dials.keys()|list)) }}
   {{ chosen_bar() }}
-  {% if not v.follows %}<p data-voice-ignores class="text-xs text-warning">{{ v.model }} {{ v.ignored_note }}</p>{% endif %}
+  {{ ignores_note() }}
+  <fieldset data-voice-delivery class="space-y-5 disabled:opacity-50" {% if v.ignores %}disabled{% endif %}>
   <div class="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Style">
     {% for key, s in v.styles.items() %}
     <label data-voice-style="{{ key }}" class="cursor-pointer">
@@ -110,25 +124,29 @@
     </label>
     {% endfor %}
   </div>
-  {% if v.speed_range %}
-  <div class="flex flex-wrap items-center gap-3"><span class="w-16 text-xs text-aegis-muted">Speed</span>
-    {{ slider("speed", v.speed, v.speed_range[0], v.speed_range[1], 0.05, "Speed") }}
-  </div>
-  {% endif %}
   <details data-fold="voice-fine-tune" class="space-y-3"{% if v.tuned %} open{% endif %}>
     <summary class="cursor-pointer text-sm text-aegis-muted hover:text-aegis-text">Fine-tune <span class="text-xs">({{ v.tuning_note }})</span></summary>
     <div class="space-y-3 pt-3">
       {% for name, choices in v.dials.items() %}{{ chips(name|title, choices.items()|list, d[name], name) }}{% endfor %}
       {% if not v.steers_accent %}<p data-voice-accent-note class="text-xs text-aegis-muted">On {{ v.model }} the accent comes with the voice{% if v.chosen and v.chosen.accent %} ({{ v.chosen.name }}: {{ v.chosen.accent }}){% endif %}: pick a voice by accent on the Voice step.</p>{% endif %}
-      {% call field("Anything else (pronunciation, words to avoid, how to open)") %}{{ textarea("extra", d.extra or "", rows=3) }}{% endcall %}
+      {% if not v.ignores %}{% call field("Anything else (pronunciation, words to avoid, how to open)") %}{{ textarea("extra", d.extra or "", rows=3) }}{% endcall %}{% endif %}
     </div>
   </details>
+  </fieldset>
+  {# On any model (``delivery.wording``). #}
+  <div data-voice-writes>{{ chips("Writes", v.writes.items()|list, d.writes, "writes") }}</div>
+  {% if v.speed_range %}
+  <div class="flex flex-wrap items-center gap-3"><span class="w-16 text-xs text-aegis-muted">Speed</span>
+    {{ slider("speed", v.speed, v.speed_range[0], v.speed_range[1], 0.05, "Speed") }}
+    <span data-voice-speed-span class="text-xs text-aegis-muted">{{ v.speed_span }}</span>
+  </div>
+  {% endif %}
 
   {% else %}
   {{ carry([]) }}
   <dl class="grid grid-cols-[8rem_1fr] gap-y-1 text-sm">
     <dt class="text-aegis-muted">Voice</dt><dd class="text-aegis-text">{{ v.chosen.name if v.chosen else v.voice }}{% if v.chosen %} <span class="text-xs text-aegis-muted">{{ v.chosen.detail }}</span>{% endif %}</dd>
-    <dt class="text-aegis-muted">Model</dt><dd class="text-aegis-text font-mono text-xs">{{ v.model }}{% if not v.follows %} <span class="font-sans text-warning">(ignores delivery instructions)</span>{% endif %}</dd>
+    <dt class="text-aegis-muted">Model</dt><dd class="text-aegis-text font-mono text-xs">{{ v.model }}{{ ignores_note() }}</dd>
     <dt class="text-aegis-muted">Style</dt><dd class="text-aegis-text">{{ v.styles[d.style or ""].label }}</dd>
     {% if v.speed_range %}<dt class="text-aegis-muted">Speed</dt><dd class="text-aegis-text font-mono">{{ v.speed }}</dd>{% endif %}
     {% if on_calls %}<dt class="text-aegis-muted">On calls</dt><dd data-voice-on-calls>{{ speaking_line(on_calls) }}</dd>{% endif %}
@@ -144,8 +162,8 @@
   {% endif %}
 
   <div class="flex items-center justify-between border-t border-aegis-border pt-3">
-    {% set keys = v.steps.keys()|list %}{% set at = keys.index(step) %}
-    {% if at > 0 %}<button type="submit" name="go" value="{{ keys[at - 1] }}" class="text-sm text-aegis-muted hover:text-aegis-text">← {{ v.steps[keys[at - 1]] }}</button>{% endif %}
-    {% if at < keys|length - 1 %}<button type="submit" name="go" value="{{ keys[at + 1] }}" class="btn btn-sm ml-auto">{{ v.steps[keys[at + 1]] }} →</button>{% endif %}
+    {% set back, ahead = v.around[step] %}
+    {% if back %}<button type="submit" name="go" value="{{ back }}" class="text-sm text-aegis-muted hover:text-aegis-text">← {{ v.steps[back] }}</button>{% endif %}
+    {% if ahead %}<button type="submit" name="go" value="{{ ahead }}" class="btn btn-sm ml-auto">{{ v.steps[ahead] }} →</button>{% endif %}
   </div>
 </form>

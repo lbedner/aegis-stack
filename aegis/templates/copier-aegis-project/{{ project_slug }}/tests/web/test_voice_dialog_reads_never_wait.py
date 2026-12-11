@@ -50,6 +50,18 @@ async def test_a_profiles_preview_read_does_not_wait() -> None:
     the speech kept that row (and every other writer) waiting the busy
     timeout, every preview (2026-12-08)."""
     from app.core.config import settings
+    from app.core.db import get_async_session
     from app.services.ai.domains.voice import profiles
 
-    assert await profiles.profile_voice(999_999, settings) is None
+    async with get_async_session(read_only=True) as db:
+        assert await profiles.profile_voice(db, 999_999, settings) is None
+
+
+async def test_a_profiles_preview_read_needs_no_holder() -> None:
+    """Exercise the same read on stacks without SQLite's write-lock fixture."""
+    from app.core.config import settings
+    from app.core.db import get_async_session
+    from app.services.ai.domains.voice import profiles
+
+    async with get_async_session(read_only=True) as db:
+        assert await profiles.profile_voice(db, 999_999, settings) is None

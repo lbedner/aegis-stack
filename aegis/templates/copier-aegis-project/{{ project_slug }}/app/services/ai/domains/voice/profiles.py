@@ -15,7 +15,6 @@ from typing import Any, get_args
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.db import get_async_session
 from app.core.time import utcnow
 from app.core.voice_settings import (
     LIVE_IDLE_MAX_SECONDS,
@@ -172,14 +171,11 @@ def settings_for(
     return settings.model_copy(update=setting_values(profile, setup))
 
 
-async def profile_voice(profile_id: int, settings: Any) -> Any:
-    """``settings`` in a saved profile's voice, whichever is in use; None
-    for a profile there is not. Read on a session that takes no write lock:
-    a preview is said next, and the speech's usage row, written on a
-    connection of its own, waited out the busy timeout behind a lock held
-    over it (every preview)."""
-    async with get_async_session(read_only=True) as db:
-        profile = await db.get(VoiceProfile, profile_id)
+async def profile_voice(db: AsyncSession, profile_id: int, settings: Any) -> Any:
+    """``settings`` in a saved profile's voice, or None if it is missing.
+    The caller opens the session read-only so speech can record usage on a
+    separate connection without waiting on the preview's write lock."""
+    profile = await db.get(VoiceProfile, profile_id)
     return settings_for(profile, settings) if profile else None
 
 

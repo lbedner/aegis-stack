@@ -59,10 +59,9 @@ def client(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_db_session: AsyncSession
 ) -> TestClient:
     """Signed in to the Overseer, on the test's own session: the routes and
-    the assertions read one database (a profile's preview reads it on a
-    session of its own)."""
+    the assertions read one database."""
     on_session(app, async_db_session)
-    monkeypatch.setattr(profiles, "get_async_session", opens(async_db_session))
+    monkeypatch.setattr(chat_voices, "get_async_session", opens(async_db_session))
     sign_in(app, monkeypatch, status_with(services=[AI]))
     return TestClient(app)
 

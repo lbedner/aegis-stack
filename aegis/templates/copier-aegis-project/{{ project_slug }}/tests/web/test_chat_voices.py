@@ -21,6 +21,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.components.backend.api.ai import speech
 from app.components.web_frontend import chat_calls
 from app.components.web_frontend.overseer_ai_chat import OVERSEER
+from app.components.web_frontend.overseer_ai_common import section_url
 from app.components.web_frontend.routes.partials import chat_voices
 from app.core import speech_server
 from app.core.config import settings
@@ -30,7 +31,6 @@ from app.services.ai.domains.voice import (
     overview,
     profiles,
     pronunciations,
-    queries,
     spoken,
 )
 from app.services.ai.domains.voice.catalog import (
@@ -596,23 +596,18 @@ class TestCalls:
 
 
 class TestTheDialog:
-    # Two requests (the dialog, then what it opens), each reading once:
-    # the test takes 2 on purpose, so 3 would be one read too many.
-    @pytest.mark.queryspy(threshold=3)
-    def test_lists_every_voice_and_marks_the_active_one(
+    def test_every_voice_and_how_terms_are_said_are_the_overseers(
         self, hx: TestClient, voices: dict[str, VoiceProfile]
     ) -> None:
-        manage = one(hx.get(VOICES).text, "[data-manage-voices]")
-        assert manage.get("hx-get") == f"{VOICES}/manage"
-        html = hx.get(f"{VOICES}/manage").text
-        none(html, "html")
-        rows = select(html, "[data-voice-profile]")
-        assert [text(r.cssselect("[data-name]")[0]) for r in rows] == [
-            "Marin",
-            "Nova, plain",
-        ]
-        active = one(html, "[data-voice-profile][aria-current=true]")
-        assert active.get("data-voice-profile") == str(voices["marin"].id)
+        """Making, renaming and deleting a voice, and pronunciation, have
+        one home, the Voice page: the dialog links there, picking stays."""
+        html = hx.get(VOICES).text
+        voices_link = one(html, "a[data-manage-voices]")
+        said_link = one(html, "a[data-pronunciations]")
+        assert voices_link.get("href") == section_url("voice")
+        assert said_link.get("href") == section_url("voice", tab="pronunciation")
+        for gone in ("/manage", "/pronunciation", f"/{voices['marin'].id}/edit"):
+            assert hx.get(f"{VOICES}{gone}").status_code in (404, 405), gone
 
     # Two requests (the dialog, then what it opens), each reading once:
     # the test takes 2 on purpose, so 3 would be one read too many.
@@ -624,7 +619,7 @@ class TestTheDialog:
         ``held``), so a list or form open there is not lost by mistake;
         the dialog's own first screen still closes either way."""
         none(hx.get(VOICES).text, "[data-dialog-back]")
-        back = one(hx.get(f"{VOICES}/manage").text, "[data-dialog-back]")
+        back = one(hx.get(f"{VOICES}/setup").text, "[data-dialog-back]")
         assert back.get("hx-get") == VOICES
 
     # Two requests (the dialog, then what it opens), each reading once:
@@ -635,11 +630,7 @@ class TestTheDialog:
     ) -> None:
         """The same state visuals as the mic (one macro): loading, then an
         equalizer while it plays. A speaker never records."""
-        for html in (
-            hx.get(VOICES).text,
-            hx.get(f"{VOICES}/manage").text,
-            hx.get(f"{VOICES}/{voices['marin'].id}/edit").text,
-        ):
+        for html in (hx.get(VOICES).text, hx.get(f"{VOICES}/speakers").text):
             for button in select(html, "button[data-speak]"):
                 assert button.get("data-state") == "idle"
                 drawn = {
@@ -651,7 +642,7 @@ class TestTheDialog:
     def test_every_voice_can_be_previewed(
         self, hx: TestClient, voices: dict[str, VoiceProfile]
     ) -> None:
-        html = hx.get(f"{VOICES}/manage").text
+        html = hx.get(f"{VOICES}/speakers").text
         previews = [b.get("data-speak") for b in select(html, "button[data-speak]")]
         assert previews == [
             f"{VOICES}/{v.id}/preview" for v in (voices["marin"], voices["nova"])
@@ -865,98 +856,6 @@ class TestSwitching:
         assert hx.post(f"{VOICES}/999999/active").status_code == 404
 
 
-class TestMaking:
-    async def test_a_new_voice_starts_from_the_active_one(
-        self,
-        hx: TestClient,
-        voices: dict[str, VoiceProfile],
-        async_db_session: AsyncSession,
-    ) -> None:
-        response = hx.post(VOICES, data={"name": "Marin, faster"})
-
-        assert response.status_code == 200
-        made = next(
-            p
-            for p in await profiles.list_profiles(async_db_session)
-            if p.name == "Marin, faster"
-        )
-        assert (made.voice, made.tts_speed, made.is_active) == (
-            "marin",
-            1.2,
-            False,
-        )
-        # It opens straight into its own edit form.
-        assert (
-            one(response.text, "form[data-voice-form]").get("hx-post")
-            == f"{VOICES}/{made.id}"
-        )
-
-    def test_a_taken_name_is_a_422_with_the_reason(
-        self, hx: TestClient, voices: dict[str, VoiceProfile]
-    ) -> None:
-        response = hx.post(VOICES, data={"name": "Marin"})
-        assert response.status_code == 422
-        one(response.text, "[role=alert]")
-
-
-class TestEditing:
-    def test_the_form_names_her_voice_and_opens_the_designer(
-        self, hx: TestClient, voices: dict[str, VoiceProfile]
-    ) -> None:
-        """How she sounds (her one voice, what says it, speed, delivery) is
-        put together in the voice designer, one place; the form names it
-        and opens the designer on this profile. How a call behaves is the
-        call setup's, not here."""
-        form = one(
-            hx.get(f"{VOICES}/{voices['marin'].id}/edit").text, "form[data-voice-form]"
-        )
-        for column in ("stt_model", "reply", "working_sound", "live_engine"):
-            assert not form.cssselect(f"[name={column}]"), column
-        said = text(one(form, "[data-speaks-line]"))
-        assert said.startswith(f"{voice_name('marin')} · ")
-        none(form, "[data-engine]")
-        design = one(form, "a[data-voice-design]")
-        assert (
-            design.get("href")
-            == f"/overseer/services/ai/voice?profile={voices['marin'].id}"
-        )
-
-    def test_the_form_never_picks_and_claims_no_state_it_did_not_ask(
-        self, hx: TestClient, voices: dict[str, VoiceProfile]
-    ) -> None:
-        """A pick inside the form would drop its unsaved edits; and Ready
-        is only said once its engine was asked (Change's list), as Manage's
-        rows are not."""
-        nova = voices["nova"].id
-        form = one(hx.get(f"{VOICES}/{nova}/edit").text, "form[data-voice-form]")
-        manage = one(hx.get(f"{VOICES}/manage").text, f'[data-voice-profile="{nova}"]')
-
-        ready = f'[data-voice-state="{call_setup.READY}"]'
-        none(form, "[data-voice-pick]")
-        none(form, ready)
-        none(manage, ready)
-
-    async def test_renaming_keeps_how_she_sounds(
-        self,
-        hx: TestClient,
-        voices: dict[str, VoiceProfile],
-        async_db_session: AsyncSession,
-    ) -> None:
-        marin = voices["marin"]
-        response = hx.post(f"{VOICES}/{marin.id}", data={"name": "Marin, warm"})
-
-        assert response.status_code == 200
-        await async_db_session.refresh(marin)
-        assert (marin.name, marin.voice) == ("Marin, warm", "marin")
-
-    def test_a_voice_needs_a_name(
-        self, hx: TestClient, voices: dict[str, VoiceProfile]
-    ) -> None:
-        response = hx.post(f"{VOICES}/{voices['marin'].id}", data={"name": " "})
-        assert response.status_code == 422
-        one(response.text, "form[data-voice-form] [role=alert]")
-
-
 class TestCallSettings:
     """How every call behaves, whichever voice speaks: the call setup's
     form, opened from the dialog."""
@@ -1092,87 +991,9 @@ def _setup_form(**changes: str) -> dict[str, str]:
     return values
 
 
-# Each test saves, then reads the list back as the next turn does, so the
-# same reads repeat by construction.
-@pytest.mark.queryspy(allow_n_plus_one=True)
-class TestPronunciation:
-    """How terms are said, edited beside the voices: a row saved here is
-    said its way on the next turn, by every voice, with no restart."""
-
-    SAID = f"{VOICES}/pronunciation"
-
-    def _said(self, html: str) -> dict[str, str]:
-        rows = select(html, "#voice-pronunciation tbody tr")
-        return {text(row[0]): text(row[1]) for row in rows}
-
-    def test_the_dialog_opens_on_the_list(
-        self, hx: TestClient, voices: dict[str, VoiceProfile]
-    ) -> None:
-        opener = one(hx.get(f"{VOICES}/manage").text, "[data-pronunciations]")
-        assert opener.get("hx-get") == self.SAID
-        assert self._said(hx.get(self.SAID).text)["Traefik"] == "traffic"
-
-    async def test_a_saved_term_is_said_its_way_from_the_next_turn(
-        self, hx: TestClient, async_db_session: AsyncSession
-    ) -> None:
-        response = hx.post(self.SAID, data={"term": "Illiana", "say": "ill-ee-ah-na"})
-
-        assert response.status_code == 200
-        assert self._said(response.text)["Illiana"] == "ill-ee-ah-na"
-        assert spoken.pronounced("Hi Illiana") == "Hi ill-ee-ah-na"
-        rows = await queries.pronunciations(async_db_session)
-        assert ("Illiana", "ill-ee-ah-na") in [(r.term, r.say) for r in rows]
-
-    async def test_saving_a_listed_term_again_changes_how_it_is_said(
-        self, hx: TestClient, async_db_session: AsyncSession
-    ) -> None:
-        hx.post(self.SAID, data={"term": "redis", "say": "ree-dis"})
-        hx.post(self.SAID, data={"term": "Redis", "say": "red-dis"})
-
-        assert spoken.pronounced("Redis") == "red-dis"
-        rows = await queries.pronunciations(async_db_session)
-        assert [r.say for r in rows if r.key == "redis"] == ["red-dis"]
-
-    async def test_any_term_can_go_and_is_then_said_as_written(
-        self, hx: TestClient, async_db_session: AsyncSession
-    ) -> None:
-        """A seeded term is a row like any other: removing it leaves the
-        word as written, with nothing in code to put it back."""
-        listed = hx.get(self.SAID).text
-        rows = select(listed, "#voice-pronunciation tbody tr")
-        assert len(select(listed, "#voice-pronunciation tbody button[hx-post]")) == len(
-            rows
-        )
-
-        response = hx.post(f"{self.SAID}/delete", data={"term": "Traefik"})
-
-        assert "Traefik" not in self._said(response.text)
-        keys = [r.key for r in await queries.pronunciations(async_db_session)]
-        assert "traefik" not in keys
-        assert spoken.pronounced("Traefik") == "Traefik"
-
-    async def test_a_new_table_starts_with_the_seeds(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        rows = await queries.pronunciations(async_db_session)
-
-        assert {(r.term, r.say) for r in rows} == {
-            (s.term, s.say) for s in spoken.SEEDED
-        }
-
-    async def test_loading_says_the_rows_as_edited(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        await pronunciations.remove(async_db_session, "Traefik")
-        await pronunciations.save(async_db_session, "Redis", "ree-dis")
-
-        assert spoken.pronounced("Traefik and Redis") == "Traefik and ree-dis"
-
-    def test_a_term_needs_how_it_is_said(self, hx: TestClient) -> None:
-        response = hx.post(self.SAID, data={"term": "Illiana", "say": " "})
-
-        assert response.status_code == 422
-        assert "Illiana" not in self._said(response.text)
+class TestThePronunciationList:
+    """The saved list (the Voice page's Pronunciation tab) is what every
+    voice says, wherever it speaks."""
 
     async def test_the_app_starts_with_the_saved_list(
         self, async_db_session: AsyncSession

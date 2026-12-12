@@ -1,17 +1,15 @@
 {# The assistant's voice, in the one modal: what a live call runs on (where
    the mount takes calls: ``setup``, from ``chat_calls.view``, and
-   ``calling``) and how it behaves (the call setup's form), the voice
-   profiles, each with a preview; switch, make one from the active, or
-   rename one; and how terms are said. ``view`` picks the piece: the
-   composer's chip, the list, one voice's form, the call setup's form, or
-   the pronunciation list.
+   ``calling``) and how it behaves (the call setup's form), and who it
+   speaks as, each voice with a preview, switched here. Making, renaming
+   and deleting a voice, and how terms are said, are the Overseer's Voice
+   page's: links. ``view`` picks the piece: the composer's chip, the list,
+   every voice (Change's), or the call setup's form.
    Previews play through voice.js's Listen handler ([data-speak]). #}
-{% from "components/macros/icons.html" import icon %}
 {% from "components/macros/chat.html" import call_part, model_row, model_search, voice_chip, voice_unloaded, speaking_line, speaker_row %}
-{% from "components/macros/form.html" import action, button_classes, field, text_input, number_input, select, primary_button %}
-{% from "components/macros/feedback.html" import error_banner, empty_state %}
+{% from "components/macros/form.html" import action, button_classes, field, number_input, select, primary_button %}
+{% from "components/macros/feedback.html" import error_banner %}
 {% from "components/macros/layout.html" import chip, dialog_back, dialog_title, lazy %}
-{% from "components/macros/table.html" import data_table %}
 
 {% if view == "chip" %}
 {{ voice_chip(active, path, calling) }}
@@ -67,7 +65,8 @@
   </div>
   {% endif %}
   <p class="flex flex-wrap gap-2">
-    {{ action("Voices and pronunciation", hx_dialog(path ~ "/manage", "data-manage-voices")) }}
+    {{ action("Voices", "data-manage-voices", href=voices_url) }}
+    {{ action("Pronunciation", "data-pronunciations", href=said_url) }}
     {% if setup is not none %}{{ action("Call settings", hx_dialog(path ~ "/setup", "data-call-settings")) }}{% endif %}
   </p>
 </div>
@@ -76,44 +75,6 @@
 <ul data-voice-list class="divide-y divide-aegis-border/60 rounded-lg border border-aegis-border px-3">
   {% for s in speakers %}{{ speaker_row(s, path) }}{% endfor %}
 </ul>
-
-{% elif view == "manage" %}
-<div id="voice-manage" class="space-y-4">
-  {{ dialog_title("Voices", "Every voice, each with a preview. A new one starts as a copy of the one in use.") }}
-  {% if voices %}
-  <ul class="divide-y divide-aegis-border/60">
-    {% for s in speakers %}
-    {% call speaker_row(s, path) %}{{ action("Edit", hx_dialog(path ~ "/" ~ s.id ~ "/edit")) }}{% endcall %}
-    {% endfor %}
-  </ul>
-  {% else %}
-  {{ empty_state("No voices yet", "The first one is made from .env when the app starts.") }}
-  {% endif %}
-  <p class="flex items-center justify-between gap-2 text-xs text-aegis-muted">How every voice says terms like Traefik.
-    {{ action("Pronunciation", hx_dialog(path ~ "/pronunciation", "data-pronunciations")) }}</p>
-  <form {{ hx_dialog_post(path) }} class="flex items-end gap-2">
-    {{ error_banner(errors) }}
-    <label class="flex-1 block text-aegis-muted micro-label">New voice from {{ active.name if active else "the current one" }}
-      {{ text_input("name", new_name, placeholder="e.g. Marin, faster", required=True) }}
-    </label>
-    {{ primary_button("Make", type="submit") }}
-  </form>
-  {{ dialog_back(path) }}
-</div>
-
-{% elif view == "form" %}
-<form {{ hx_dialog_post(path ~ "/" ~ voice.id) }} data-voice-form class="space-y-3">
-  {{ dialog_title(voice.name, "In use - saving changes how it sounds now." if voice.is_active else "Not in use - preview it, then Use it from the list.") }}
-  {{ error_banner(errors) }}
-  {% call field("Name") %}{{ text_input("name", values.name, required=True) }}{% endcall %}
-  {{ speaker_row(me, path, tag="div", pickable=False) }}
-  <p class="text-xs text-aegis-muted">{{ voice.tts_speed }}×{% if voice.styled %} · styled{% endif %}.
-    <a data-voice-design href="/overseer/services/ai/voice?profile={{ voice.id }}" class="text-aegis-teal hover:underline">Design the voice</a></p>
-  <div class="flex items-center justify-between gap-2">
-    {{ dialog_back(path) }}
-    {{ primary_button("Save", type="submit") }}
-  </div>
-</form>
 
 {% elif view == "setup" %}
 <form {{ hx_dialog_post(path ~ "/setup") }} data-setup-form class="space-y-3">
@@ -131,25 +92,4 @@
   </div>
 </form>
 
-{% elif view == "said" %}
-<div id="voice-pronunciation" class="space-y-4">
-  {{ dialog_title("Pronunciation", "How every voice says these terms, read aloud and on a live call. A change takes effect on the next thing said.") }}
-  <div class="max-h-72 overflow-y-auto">
-    {% call(row) data_table([{"key": "term", "label": "Term"}, {"key": "say", "label": "Said as"}], said, flush=False) %}
-    {{ action("Remove", hx_dialog_post(path ~ "/pronunciation/delete"), tone="danger", vals={"term": row.term}) }}
-    {% endcall %}
-  </div>
-  {# Saving a listed term changes how it is said; a new one joins the list. #}
-  <form {{ hx_dialog_post(path ~ "/pronunciation") }} class="space-y-2">
-    {{ error_banner(errors) }}
-    <div class="grid grid-cols-2 gap-2">
-      {% call field("Term") %}{{ text_input("term", values.term, placeholder="e.g. Traefik", required=True) }}{% endcall %}
-      {% call field("Said as") %}{{ text_input("say", values.say, placeholder="e.g. traffic", required=True) }}{% endcall %}
-    </div>
-    <div class="flex items-center justify-between gap-2">
-      {{ dialog_back(path) }}
-      {{ primary_button("Save", type="submit") }}
-    </div>
-  </form>
-</div>
 {% endif %}

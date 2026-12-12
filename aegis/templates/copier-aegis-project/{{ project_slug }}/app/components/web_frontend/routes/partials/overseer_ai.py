@@ -29,6 +29,7 @@ from app.components.web_frontend.rendering import (
     go_to,
     image_response,
     toast_response,
+    with_toast,
 )
 from app.components.web_frontend.routes.partials import overseer_ai_rag
 from app.core.log import logger
@@ -278,7 +279,7 @@ async def use_voice(request: Request, db: Db = Depends(overseer_db)) -> Response
         said = await overseer_ai_voice.use(db, await form_fields(request))
     except ValueError as exc:
         return toast_response(str(exc), "error")
-    return go_to(section_url("voice"), f"Now using {said}.", target="#overseer-main")
+    return _voice_said(f"Now using {said}.")
 
 
 @with_voice.post("/voice/design")
@@ -287,7 +288,7 @@ async def save_design(request: Request, db: Db = Depends(overseer_db)) -> Respon
     said, saved = await overseer_ai_voice.save(db, await form_fields(request))
     if saved is None:
         return toast_response(said, "error")
-    return go_to(section_url("voice"), said, target="#overseer-main")
+    return _voice_said(said)
 
 
 @with_voice.post("/voice/profiles")
@@ -304,12 +305,59 @@ async def duplicate_profile(profile_id: int, db: Db = Depends(overseer_db)) -> R
     return _opened(await overseer_ai_voice.duplicate(db, profile_id))
 
 
+@with_voice.post("/voice/profiles/{profile_id}/rename")
+async def rename_profile(
+    profile_id: int, name: Annotated[str, Form()] = "", db: Db = Depends(overseer_db)
+) -> Response:
+    """A profile renamed, back on its editor; or why not."""
+    return _opened(await overseer_ai_voice.rename(db, profile_id, name))
+
+
+@with_voice.delete("/voice/profiles/{profile_id}")
+async def delete_profile(profile_id: int, db: Db = Depends(overseer_db)) -> Response:
+    """A profile deleted, back to the list; the one in use is refused."""
+    try:
+        name = await overseer_ai_voice.delete_profile(db, profile_id)
+    except ValueError as exc:
+        return toast_response(str(exc), "error")
+    return _voice_said(f"Deleted {name}.")
+
+
+SAID = "pages/overseer/ai/_voice_pronunciation.html"
+
+
+@with_voice.post("/voice/pronunciation", response_class=HTMLResponse)
+async def save_pronunciation(
+    request: Request,
+    term: Annotated[str, Form()] = "",
+    say: Annotated[str, Form()] = "",
+    db: Db = Depends(overseer_db),
+) -> Response:
+    """How a term is said, saved: the list back with it (pattern 1), or
+    the form with why not."""
+    said, errors = await overseer_ai_voice.say_as(db, term, say)
+    if errors:
+        values = {"term": term, "say": say}
+        context = overseer_ai_voice.said_context(values, errors)
+        return dialog(request, SAID, status_code=422, **context)
+    return with_toast(dialog(request, SAID, **overseer_ai_voice.said_context()), said)
+
+
+@with_voice.post("/voice/pronunciation/delete", response_class=HTMLResponse)
+async def remove_pronunciation(
+    request: Request, term: Annotated[str, Form()] = "", db: Db = Depends(overseer_db)
+) -> Response:
+    """A term said as written again: the list back without it."""
+    await overseer_ai_voice.unsay(db, term)
+    return dialog(request, SAID, **overseer_ai_voice.said_context())
+
+
 def _opened(result: tuple[str, int | None]) -> Response:
     """A profile just made, opened in its editor; or why not."""
     said, made = result
     if made is None:
         return toast_response(said, "error")
-    return go_to(section_url("voice", profile=str(made)), said, target="#overseer-main")
+    return _voice_said(said, profile=str(made))
 
 
 @with_voice.post("/voice/profile")
@@ -322,9 +370,7 @@ async def switch_voice(
         name = await overseer_ai_voice.switch(db, profile_id)
     except ValueError as exc:
         return toast_response(str(exc), "error")
-    return go_to(
-        section_url("voice"), f"Now speaking as {name}.", target="#overseer-main"
-    )
+    return _voice_said(f"Now speaking as {name}.")
 
 
 @with_voice.post("/voice/transcribe", response_class=HTMLResponse)
@@ -340,13 +386,17 @@ async def transcribe(
     return dialog(request, "pages/overseer/ai/_voice_transcript.html", result=result)
 
 
+def _voice_said(said: str, **query: str) -> Response:
+    """The Voice section again (where ``query`` says: a tab, a profile's
+    editor, a clip's drawer), saying what was done."""
+    return go_to(section_url("voice", **query), said, target="#overseer-main")
+
+
 def _clips_said(said: str, clip_id: int | None = None) -> Response:
     """The Clips tab again, ``clip_id`` open in the drawer, saying what was
     done."""
     opened = {overseer_ai_voice.CLIP_PARAM: str(clip_id)} if clip_id else {}
-    return go_to(
-        section_url("voice", tab="clips", **opened), said, target="#overseer-main"
-    )
+    return _voice_said(said, tab="clips", **opened)
 
 
 @with_voice.post("/voice/clips")

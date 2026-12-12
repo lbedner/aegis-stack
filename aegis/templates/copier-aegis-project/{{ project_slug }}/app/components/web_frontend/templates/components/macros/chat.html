@@ -70,13 +70,11 @@
 {% macro speaking_line(said, extra="") %}<p data-speaking class="text-xs text-aegis-muted {{ extra }}">On {{ said.engine }}: <span class="{{ '' if said.voiced else 'text-aegis-amber' }}">{{ said.said }}</span>{% for t in said.takes %} · {{ t }}{% endfor %}</p>{% endmacro %}
 
 {# One voice (``call_setup.Speaker``), wherever voices are shown (the
-   Speaks-as card, Change's list, Manage): a preview, her voice, the model
-   that says it and where, and whether she can be heard now; one that can
-   is picked by its name (never where ``pickable`` is off: inside a form,
-   a pick would drop its unsaved edits). A ``call`` block ends the row
-   (Change, Edit). #}
-{% macro speaker_row(s, path, tag="li", attrs="", classes="", pickable=True) %}
-{% set picks = pickable and s.picks %}
+   Speaks-as card, Change's list): a preview, her voice, the model that
+   says it and where, and whether she can be heard now; one that can is
+   picked by its name. A ``call`` block ends the row (Change). #}
+{% macro speaker_row(s, path, tag="li", attrs="", classes="") %}
+{% set picks = s.picks %}
 <{{ tag }} class="flex items-center gap-3 py-2 px-2 rounded-lg aria-[current=true]:bg-aegis-teal/10 {{ classes }}" data-voice-profile="{{ s.id }}" {% if s.active %}aria-current="true"{% endif %} {{ attrs|safe }}>
   {{ speak_button(path ~ "/" ~ s.id ~ "/preview") }}
   <{{ "button" if picks else "span" }} {% if picks %}type="button" data-voice-pick {{ hx_dialog_post(path ~ "/" ~ s.id ~ "/active") }}{% endif %} class="min-w-0 flex-1 text-left {{ '' if s.usable else 'opacity-60' }}">

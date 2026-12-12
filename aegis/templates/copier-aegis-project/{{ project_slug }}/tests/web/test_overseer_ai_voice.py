@@ -23,8 +23,15 @@ pytest.importorskip(
 from sqlmodel.ext.asyncio.session import AsyncSession  # noqa: E402
 
 from app.components.web_frontend import overseer_ai_voice  # noqa: E402
+from app.components.web_frontend.overseer_ai_common import section_url  # noqa: E402
 from app.core.config import settings  # noqa: E402
-from app.services.ai.domains.voice import overview, profiles  # noqa: E402
+from app.services.ai.domains.voice import (  # noqa: E402
+    overview,
+    profiles,
+    pronunciations,
+    queries,
+    spoken,
+)
 from app.services.ai.domains.voice.catalog import get_tts_model  # noqa: E402
 from app.services.ai.domains.voice.tts import server  # noqa: E402
 from app.services.ai.models.voice import VoiceProfile  # noqa: E402
@@ -339,6 +346,146 @@ async def test_duplicate_copies_a_profile_and_opens_it(
 
 def _editor(client: TestClient, profile: VoiceProfile, **query: str) -> str:
     return _voice(client, "profiles", profile=str(profile.id), **query)
+
+
+# Each test posts, then reads back what it changed: the reads repeat.
+@pytest.mark.queryspy(allow_n_plus_one=True)
+class TestRenamingAndDeleting:
+    """A profile is renamed and deleted where it is designed, its editor;
+    the one in use is never deleted: something must always speak."""
+
+    async def test_renaming_keeps_how_she_sounds(
+        self, client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
+    ) -> None:
+        form = one(_editor(client, hers), "form[data-voice-rename]")
+        assert form.get("hx-post") == f"{PARTIALS}/voice/profiles/{hers.id}/rename"
+
+        response = client.post(form.get("hx-post"), data={"name": "Hers, warm"})
+
+        assert location(response) == section_url("voice", profile=str(hers.id))
+        await async_db_session.refresh(hers)
+        assert (hers.name, hers.voice) == ("Hers, warm", "alloy")
+
+    async def test_a_name_left_blank_is_refused(
+        self, client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
+    ) -> None:
+        url = f"{PARTIALS}/voice/profiles/{hers.id}/rename"
+        toast = triggers(client.post(url, data={"name": " "}))["toast"]
+
+        assert (toast["tone"], toast["text"]) == ("error", profiles.NEEDS_NAME)
+        await async_db_session.refresh(hers)
+        assert hers.name == "Hers"
+
+    async def test_one_not_in_use_is_deleted_back_to_the_list(
+        self, client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
+    ) -> None:
+        nova = await profiles.create(async_db_session, name="Nova", like=hers)
+        button = one(_editor(client, nova), "[data-voice-delete]")
+        assert button.get("hx-confirm")
+
+        assert button.get("hx-delete") == f"{PARTIALS}/voice/profiles/{nova.id}"
+
+        response = client.delete(button.get("hx-delete"))
+
+        assert location(response) == section_url("voice")
+        names = [p.name for p in await profiles.list_profiles(async_db_session)]
+        assert names == ["Hers"]
+
+    async def test_a_quote_in_its_name_keeps_the_delete_whole(
+        self, client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
+    ) -> None:
+        quoted = await profiles.create(async_db_session, name='Hers "warm"', like=hers)
+        button = one(_editor(client, quoted), "[data-voice-delete]")
+
+        assert button.get("hx-delete") == f"{PARTIALS}/voice/profiles/{quoted.id}"
+        assert button.get("hx-confirm").startswith('Delete Hers "warm"?')
+
+    async def test_the_one_in_use_offers_no_delete_and_refuses_one(
+        self, client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
+    ) -> None:
+        none(_editor(client, hers), "[data-voice-delete]")
+
+        url = f"{PARTIALS}/voice/profiles/{hers.id}"
+        toast = triggers(client.delete(url))["toast"]
+
+        assert toast["tone"] == "error" and "in use" in toast["text"]
+        assert await profiles.active_profile(async_db_session) is not None
+
+
+# Each test saves, then reads the list back as the next turn does, so the
+# same reads repeat by construction.
+@pytest.mark.queryspy(allow_n_plus_one=True)
+class TestPronunciation:
+    """How terms are said, a tab of the Voice page: a row saved here is
+    said its way on the next turn, by every voice, with no restart."""
+
+    SAID = f"{PARTIALS}/voice/pronunciation"
+
+    def _said(self, html: str) -> dict[str, str]:
+        rows = select(html, "#voice-pronunciation tbody tr")
+        return {text(row[0]): text(row[1]) for row in rows}
+
+    async def test_the_tab_lists_every_term(
+        self, client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
+    ) -> None:
+        await pronunciations.save(async_db_session, "Traefik", "traffic")
+
+        html = _voice(client, "pronunciation")
+
+        assert self._said(html)["Traefik"] == "traffic"
+        form = one(html, "#voice-pronunciation form")
+        assert form.get("hx-post") == self.SAID
+        assert form.get("hx-target") == "#voice-pronunciation"
+
+    async def test_a_saved_term_is_said_its_way_from_the_next_turn(
+        self, client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
+    ) -> None:
+        response = client.post(
+            self.SAID, data={"term": "Illiana", "say": "ill-ee-ah-na"}
+        )
+
+        assert response.status_code == 200
+        assert self._said(response.text)["Illiana"] == "ill-ee-ah-na"
+        assert spoken.pronounced("Hi Illiana") == "Hi ill-ee-ah-na"
+        rows = await queries.pronunciations(async_db_session)
+        assert ("Illiana", "ill-ee-ah-na") in [(r.term, r.say) for r in rows]
+
+    async def test_saving_a_listed_term_again_changes_how_it_is_said(
+        self, client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
+    ) -> None:
+        client.post(self.SAID, data={"term": "redis", "say": "ree-dis"})
+        client.post(self.SAID, data={"term": "Redis", "say": "red-dis"})
+
+        assert spoken.pronounced("Redis") == "red-dis"
+        rows = await queries.pronunciations(async_db_session)
+        assert [r.say for r in rows if r.key == "redis"] == ["red-dis"]
+
+    async def test_any_term_can_go_and_is_then_said_as_written(
+        self, client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
+    ) -> None:
+        await pronunciations.save(async_db_session, "Traefik", "traffic")
+        listed = _voice(client, "pronunciation")
+        [remove] = [
+            row.cssselect("button[hx-post]")[0]
+            for row in select(listed, "#voice-pronunciation tbody tr")
+            if text(row[0]) == "Traefik"
+        ]
+
+        response = client.post(remove.get("hx-post"), data={"term": "Traefik"})
+
+        assert "Traefik" not in self._said(response.text)
+        keys = [r.key for r in await queries.pronunciations(async_db_session)]
+        assert "traefik" not in keys
+        assert spoken.pronounced("Traefik") == "Traefik"
+
+    def test_a_term_needs_how_it_is_said(
+        self, client: TestClient, hers: VoiceProfile
+    ) -> None:
+        response = client.post(self.SAID, data={"term": "Illiana", "say": " "})
+
+        assert response.status_code == 422
+        one(response.text, "#voice-pronunciation [role=alert]")
+        assert "Illiana" not in self._said(response.text)
 
 
 async def test_the_voice_step_opens_on_the_profiles_voice(

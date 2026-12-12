@@ -5,7 +5,7 @@ module's editor and preview, correcting or forgetting a saved fact, and
 the RAG index's own (``overseer_ai_rag``); and an audio file
 transcribed. Mounted by ``routes/pages.py``."""
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response
@@ -24,6 +24,7 @@ from app.components.web_frontend.overseer_ai_common import (
     section_url,
 )
 from app.components.web_frontend.rendering import (
+    close_dialog,
     dialog,
     form_fields,
     go_to,
@@ -313,13 +314,25 @@ async def rename_profile(
     return _opened(await overseer_ai_voice.rename(db, profile_id, name))
 
 
+@with_voice.get("/voice/{kind}/{item_id}/confirm-delete", response_class=HTMLResponse)
+async def confirm_delete(
+    request: Request,
+    kind: Literal["profiles", "clips"],
+    item_id: int,
+    db: Db = Depends(overseer_db),
+) -> Response:
+    """A profile's or a clip's Delete, asked first in the one modal."""
+    asked = await overseer_ai_voice.delete_question(db, kind, item_id)
+    return dialog(request, "pages/overseer/_confirm.html", **asked)
+
+
 @with_voice.delete("/voice/profiles/{profile_id}")
 async def delete_profile(profile_id: int, db: Db = Depends(overseer_db)) -> Response:
     """A profile deleted, back to the list; the one in use is refused."""
     try:
         name = await overseer_ai_voice.delete_profile(db, profile_id)
     except ValueError as exc:
-        return toast_response(str(exc), "error")
+        return close_dialog(toast_response(str(exc), "error"))
     return _voice_said(f"Deleted {name}.")
 
 
@@ -416,13 +429,11 @@ async def upload_clip(
     return _clips_said(f"Made {clip.name}.", clip.id)
 
 
-@with_voice.get("/voice/clips/new", response_class=HTMLResponse)
-async def new_clip(request: Request) -> Response:
-    return dialog(
-        request,
-        "pages/overseer/ai/_voice_clip_new.html",
-        upload_url=overseer_ai_voice.CLIPS_URL,
-    )
+@with_voice.get("/voice/{kind}/new", response_class=HTMLResponse)
+async def new_one(request: Request, kind: Literal["profiles", "clips"]) -> Response:
+    """A new profile or clip, asked for in the one modal."""
+    template, url = overseer_ai_voice.NEW[kind]
+    return dialog(request, template, url=url)
 
 
 @with_voice.get("/voice/clips/{clip_id}/drawer", response_class=HTMLResponse)
@@ -469,7 +480,7 @@ async def delete_clip(clip_id: int, db: Db = Depends(overseer_db)) -> Response:
     try:
         name = await overseer_ai_voice.remove_clip(db, clip_id)
     except ValueError as exc:
-        return toast_response(str(exc), "error")
+        return close_dialog(toast_response(str(exc), "error"))
     return _clips_said(f"Deleted {name}.")
 
 

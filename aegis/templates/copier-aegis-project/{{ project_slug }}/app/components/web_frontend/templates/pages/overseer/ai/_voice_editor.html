@@ -41,7 +41,7 @@
     {{ action("Rename", "", type="submit") }}
   </form>
   {% if v.profile.is_active %}<span class="text-xs text-aegis-teal">In use</span>
-  {% else %}{{ delete_action(delete_url, v.profile.name, "It cannot be undone.", "data-voice-delete") }}{% endif %}
+  {% else %}{{ delete_action(delete_url, "data-voice-delete") }}{% endif %}
 </div>
 <form id="ai-voice-editor" data-voice-design hx-get="{{ back_url }}" hx-trigger="submit, change, keyup changed delay:600ms from:textarea, keyup changed delay:300ms from:input[name=q], search" {{ hx_replace(back_url, "#overseer-main") }} class="space-y-5 max-w-3xl">
   <input type="hidden" name="profile" value="{{ v.profile.id }}">

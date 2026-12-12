@@ -1,11 +1,12 @@
 {# Voice > Profiles (overseer_ai_voice): every voice profile as Speaks as
-   shows it, each to hear, edit, copy or put in use, and a new one made
-   blank; or, opened, one profile's editor (``_voice_editor.html``). #}
+   shows it, each to hear, edit, copy, delete or put in use; New profile
+   opens a dialog (``_voice_profile_new.html``); or, opened, one
+   profile's editor (``_voice_editor.html``). #}
 {% if editing %}{% include "pages/overseer/ai/_voice_editor.html" %}{% else %}
 {% from "components/macros/chat.html" import speak_button, voice_state %}
-{% from "components/macros/form.html" import primary_button, text_input %}
+{% from "pages/overseer/ai/_voice_macros.html" import new_opener %}
 {% from "components/macros/table.html" import data_table %}
-{% from "components/macros/layout.html" import badge %}
+{% from "components/macros/layout.html" import badge, dropdown, menu_item %}
 {# Whether it can be heard now (``call_setup.speakers``): in use, put in
    use, or why not. #}
 {% macro state(p) -%}
@@ -19,10 +20,14 @@
 {% macro engine(p) -%}
 {{ p.engine }}<span class="block text-xs">{{ badge(p.runs.label, p.runs.tone) }}</span>
 {%- endmacro %}
+{# Heard from the row; the rest behind its options. #}
 {% macro actions(p) -%}
-<span class="inline-flex items-center gap-3 whitespace-nowrap">{{ speak_button(p.listen) }}
-<a data-voice-edit href="{{ p.edit }}" {{ hx_replace(p.edit, "#overseer-main") }} class="text-xs text-aegis-teal hover:underline">Edit</a>
-<button type="button" data-write data-voice-duplicate hx-post="{{ p.duplicate }}" class="text-xs text-aegis-muted hover:text-aegis-teal">Duplicate</button></span>
+<span class="inline-flex items-center gap-1 whitespace-nowrap">{{ speak_button(p.listen) }}
+{% call dropdown(options=True) %}
+  {{ menu_item("Edit", 'data-voice-edit ' ~ hx_replace(p.edit, "#overseer-main"), url=p.edit) }}
+  {{ menu_item("Duplicate", 'data-write data-voice-duplicate hx-post="' ~ p.duplicate ~ '"') }}
+  {% if not p.active %}{{ menu_item("Delete", hx_dialog(p.delete, "data-write data-voice-delete"), danger=True) }}{% endif %}
+{% endcall %}</span>
 {%- endmacro %}
 {# Narrower, the minor columns go first; long ones wrap rather than push
    the state and actions out of view. #}
@@ -37,11 +42,7 @@
   {"key": "state", "label": "", "render": state, "row": True, "wrap": True},
 ] %}
 <div id="ai-voice-profiles" class="space-y-4">
+  {{ new_opener("profile", new_url, "data-profile-new") }}
   {{ data_table(columns, summaries, empty="No voice profiles yet", row_id="voice-profile", actions=actions, flush=False) }}
-  <form data-write hx-post="{{ new_url }}" class="flex flex-wrap items-center gap-2">
-    {{ text_input("name", placeholder="New profile's name", required=True, attrs='aria-label="New profile\'s name"', block=False) }}
-    {{ primary_button("New profile", "submit") }}
-    <span class="text-xs text-aegis-muted">starts blank, at its voice; Duplicate copies one</span>
-  </form>
 </div>
 {% endif %}

@@ -21,7 +21,7 @@ from app.core import discovery
 
 from .assets import static_url
 from .overseer_ai_common import PARTIALS, icon_url, section_url, tab_links
-from .rendering import drawer_state
+from .rendering import drawer_state, or_404
 
 if TYPE_CHECKING:
     # Only a stack with a database has it; a voice-only one does not.
@@ -91,6 +91,16 @@ TABS = {
 }
 CLIP_PARAM = "clip"
 CLIPS_URL = f"{PARTIALS}/voice/clips"
+PROFILES_URL = f"{PARTIALS}/voice/profiles"
+# A profile's or clip's own URL plus this asks before it is deleted
+# (``delete_question``).
+CONFIRM = "/confirm-delete"
+# New, by the route segment of what it makes: the dialog asking for it,
+# and where its form posts.
+NEW = {
+    "profiles": ("pages/overseer/ai/_voice_profile_new.html", PROFILES_URL),
+    "clips": ("pages/overseer/ai/_voice_clip_new.html", CLIPS_URL),
+}
 SAID_URL = f"{PARTIALS}/voice/pronunciation"
 
 
@@ -158,11 +168,12 @@ async def _profiles(db: "AsyncSession") -> dict[str, Any]:
                 "runs": where(s.local),
                 "edit": section_url("voice", profile=str(s.id)),
                 "listen": f"{API}/design/profiles/{s.id}/preview",
-                "duplicate": f"{PARTIALS}/voice/profiles/{s.id}/duplicate",
+                "delete": f"{PROFILES_URL}/{s.id}{CONFIRM}",
+                "duplicate": f"{PROFILES_URL}/{s.id}/duplicate",
             }
             for s in summaries
         ],
-        "new_url": f"{PARTIALS}/voice/profiles",
+        "new_url": f"{PROFILES_URL}/new",
         "profile_url": f"{PARTIALS}/voice/profile",
     }
 
@@ -188,6 +199,7 @@ async def _clip_rows(db: "AsyncSession") -> list[dict[str, Any]]:
             "audio": f"{API}/design/clips/{c.id}/audio",
             "listen": PREVIEW + clips.clip_voice(c.id),
             "url": f"{CLIPS_URL}/{c.id}",
+            "delete": f"{CLIPS_URL}/{c.id}{CONFIRM}",
         }
         for c in await clips.known(db)
     ]
@@ -239,8 +251,8 @@ async def _editor(db: "AsyncSession", query: Mapping[str, str]) -> dict[str, Any
         "sample_url": PREVIEW,
         "back_url": section_url("voice"),
         "save_url": f"{PARTIALS}/voice/design",
-        "rename_url": f"{PARTIALS}/voice/profiles/{view.profile.id}/rename",
-        "delete_url": f"{PARTIALS}/voice/profiles/{view.profile.id}",
+        "rename_url": f"{PROFILES_URL}/{view.profile.id}/rename",
+        "delete_url": f"{PROFILES_URL}/{view.profile.id}{CONFIRM}",
         "clone_url": f"{CLIPS_URL}/clone",
         "listen_url": f"{API}/design/preview",
         # Each style as it would be picked: its dials, the rest kept.
@@ -335,6 +347,32 @@ async def rename(
     from app.services.ai.service import rename_voice
 
     return await _made(rename_voice(db, profile_id, name, ai_service), "Renamed to")
+
+
+# What a Delete asks first, by the route segment of what it deletes:
+# where it lives, and what its going costs.
+DELETES = {
+    "profiles": (PROFILES_URL, "It cannot be undone."),
+    "clips": (CLIPS_URL, "Profiles can no longer pick it."),
+}
+
+
+async def delete_question(
+    db: "AsyncSession", kind: str, item_id: int
+) -> dict[str, Any]:
+    """A profile's or a clip's Delete, asked in the one modal
+    (``_confirm.html``); its button sends the DELETE."""
+    ai = _ai()
+    url, after = DELETES[kind]
+    table = ai.VoiceProfile if kind == "profiles" else ai.VoiceClip
+    row = or_404(await db.get(table, item_id))
+    return {
+        "title": f"Delete {row.name}?",
+        "body": after,
+        "url": f"{url}/{item_id}",
+        "label": "Delete",
+        "method": "delete",
+    }
 
 
 async def delete_profile(db: "AsyncSession", profile_id: int) -> str:

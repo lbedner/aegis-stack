@@ -21,6 +21,7 @@ from app.core import discovery
 
 from .assets import static_url
 from .overseer_ai_common import PARTIALS, icon_url, section_url, tab_links
+from .rendering import drawer_state
 
 if TYPE_CHECKING:
     # Only a stack with a database has it; a voice-only one does not.
@@ -81,8 +82,14 @@ def _options(name: str, labels: dict[str, str]) -> list[dict[str, Any]]:
     return [{"name": name, "value": v, "label": label} for v, label in labels.items()]
 
 
-# The section's tabs: Profiles (its own address), then Models.
-TABS = {"profiles": "Profiles", "models": "Models"}
+# The section's tabs: Profiles (its own address), Clips, then Models.
+TABS = {"profiles": "Profiles", "clips": "Clips", "models": "Models"}
+CLIP_PARAM = "clip"
+CLIPS_URL = f"{PARTIALS}/voice/clips"
+
+
+def clip_drawer_url(clip_id: int | str) -> str:
+    return f"{CLIPS_URL}/{clip_id}/drawer"
 
 
 def _ai() -> Any:
@@ -99,7 +106,7 @@ def _designs() -> Any:
 async def voice_context(db: "AsyncSession", query: Mapping[str, str]) -> dict[str, Any]:
     """The tab asked for (Models where nothing can be designed: no
     profiles kept), under the tab row; Profiles is the list, or one
-    profile's editor when one is asked for."""
+    profile's editor when one is asked for; Clips, every clip."""
     tab = query.get("tab") if query.get("tab") in TABS else "profiles"
     if _designs() is None:
         tab = "models"
@@ -114,6 +121,8 @@ async def voice_context(db: "AsyncSession", query: Mapping[str, str]) -> dict[st
     }
     if tab == "models":
         return frame | await _models(db)
+    if tab == "clips":
+        return frame | await _clips(db, query)
     if query.get("profile", "").isdigit():
         return frame | await _editor(db, query)
     return frame | await _profiles(db)
@@ -140,6 +149,50 @@ async def _profiles(db: "AsyncSession") -> dict[str, Any]:
         "new_url": f"{PARTIALS}/voice/profiles",
         "profile_url": f"{PARTIALS}/voice/profile",
     }
+
+
+async def _clip_rows(db: "AsyncSession") -> list[dict[str, Any]]:
+    """Every clip: where it came from, who speaks it, its audio and its
+    clone's, and the URL it is changed at."""
+    from app.services.ai.service import clips
+
+    speaking = await clips.users(db)
+    return [
+        {
+            "id": c.id,
+            "name": c.name,
+            "open": {
+                "label": c.name,
+                "url": section_url("voice", tab="clips", **{CLIP_PARAM: str(c.id)}),
+            },
+            "words": c.words,
+            "uploaded": not c.source,
+            "origin": clips.origin(c),
+            "spoken": ", ".join(speaking.get(clips.clip_voice(c.id), [])) or "Nobody",
+            "audio": f"{API}/design/clips/{c.id}/audio",
+            "listen": PREVIEW + clips.clip_voice(c.id),
+            "url": f"{CLIPS_URL}/{c.id}",
+        }
+        for c in await clips.known(db)
+    ]
+
+
+async def _clips(db: "AsyncSession", query: Mapping[str, str]) -> dict[str, Any]:
+    """Every clip, a row each, the one asked for open in the drawer; and
+    the dialog a new one is made in."""
+    wanted = query.get(CLIP_PARAM) or ""
+    url = clip_drawer_url(wanted) if wanted.isdigit() else None
+    return drawer_state(CLIP_PARAM, url) | {
+        "clips": await _clip_rows(db),
+        "new_url": f"{CLIPS_URL}/new",
+    }
+
+
+async def clip_context(db: "AsyncSession", clip_id: int) -> dict[str, Any] | None:
+    """One clip for the drawer: heard, renamed, reworded where it was
+    uploaded, deleted; None for no such clip."""
+    found = next((c for c in await _clip_rows(db) if c["id"] == clip_id), None)
+    return {"clip": found} if found else None
 
 
 async def _editor(db: "AsyncSession", query: Mapping[str, str]) -> dict[str, Any]:
@@ -170,6 +223,7 @@ async def _editor(db: "AsyncSession", query: Mapping[str, str]) -> dict[str, Any
         "sample_url": PREVIEW,
         "back_url": section_url("voice"),
         "save_url": f"{PARTIALS}/voice/design",
+        "clone_url": f"{CLIPS_URL}/clone",
         "listen_url": f"{API}/design/preview",
         # Each style as it would be picked: its dials, the rest kept.
         "style_listen": {
@@ -278,3 +332,52 @@ async def transcribe(audio: UploadFile) -> Any:
     from app.components.backend.api.ai.speech import transcribe_audio
 
     return await transcribe_audio(audio=audio, language=None)
+
+
+async def upload_clip(db: "AsyncSession", name: str, audio: UploadFile) -> Any:
+    """A clip of the file uploaded, its words transcribed (checked in its
+    drawer). A clip with no name is refused before the transcription is
+    paid for."""
+    from app.services.ai.service import clips
+
+    if not name.strip():
+        raise clips.ClipError("A clip needs a name")
+    data = await audio.read()
+    await audio.seek(0)
+    return await clips.made(db, name, data, (await transcribe(audio)).text)
+
+
+# The editor's fields a clip just made of its voice does not keep: the
+# voice's own (its model, its blend rows) and the step button pressed.
+_NOT_KEPT = ("voice", "model", "go", "blend_", "mix", "weight")
+
+
+async def clone(db: "AsyncSession", form: Mapping[str, str]) -> tuple[str, str]:
+    """A clip of the voice the editor's form picks, said as it would say
+    it (a designed voice frozen so): what was said, and the editor on the
+    clip, the rest of its choices kept."""
+    from app.core.config import settings
+    from app.services.ai.service import clips
+
+    design = _designs()
+    picked, errors = design.parse_design(form)
+    if picked is None:
+        raise clips.ClipError(" ".join(errors))
+    made = await clips.cloned(db, design.design_settings(picked, settings))
+    kept = {k: v for k, v in form.items() if not k.startswith(_NOT_KEPT)}
+    editor = section_url("voice", **kept, voice=clips.clip_voice(made.id))
+    return f"Made the clip {made.name}.", editor
+
+
+async def edit_clip(db: "AsyncSession", clip_id: int, name: str, words: str) -> Any:
+    """Clip ``clip_id`` renamed, reworded where it was uploaded."""
+    from app.services.ai.service import clips
+
+    return await clips.edit(db, clip_id, name, words)
+
+
+async def remove_clip(db: "AsyncSession", clip_id: int) -> str:
+    """Clip ``clip_id`` deleted; its name."""
+    from app.services.ai.service import clips
+
+    return await clips.remove(db, clip_id)

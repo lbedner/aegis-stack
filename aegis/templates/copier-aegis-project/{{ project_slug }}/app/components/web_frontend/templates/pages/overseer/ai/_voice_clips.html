@@ -1,0 +1,18 @@
+{# Voice > Clips (overseer_ai_voice): every clip a clone is spoken from, a
+   row each: where it came from, who speaks it, heard as it is and as the
+   clone says it; its name opens it in the drawer
+   (``_voice_clip_drawer.html``). New clip opens a dialog
+   (``_voice_clip_new.html``). #}
+{% from "components/macros/form.html" import action %}
+{% from "components/macros/layout.html" import drawer_sync %}
+{% from "components/macros/table.html" import data_table %}
+{% from "pages/overseer/ai/_voice_macros.html" import clip_plays %}
+<div id="ai-voice-clips" class="space-y-4">
+  <div class="flex justify-end">{{ action("+ New clip", hx_dialog(new_url) ~ " data-clip-new", "primary") }}</div>
+  {{ data_table([
+    {"key": "open", "label": "Clip", "kind": "link", "target": "#overseer-main", "wrap": True},
+    {"key": "origin", "label": "From", "wrap": True, "hide_below": "md"},
+    {"key": "spoken", "label": "Spoken by", "wrap": True},
+  ], clips, empty="No clips yet", row_id="voice-clip", actions=clip_plays, flush=False) }}
+</div>
+{{ drawer_sync(open_drawer, drawer_param) }}

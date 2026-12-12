@@ -18,7 +18,13 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.config import settings as app_settings
 from app.core.voice_settings import TTS_SPEED_MAX, TTS_SPEED_MIN
 from app.services.ai.domains.llm.queries import org_icons
-from app.services.ai.domains.voice import call_setup, fitting, library, profiles
+from app.services.ai.domains.voice import (
+    call_setup,
+    clips,
+    fitting,
+    library,
+    profiles,
+)
 from app.services.ai.domains.voice.catalog import (
     fit,
     get_tts_providers,
@@ -63,7 +69,6 @@ from app.services.ai.domains.voice.overview import (
     read_keys,
 )
 from app.services.ai.domains.voice.traits import family_of, language_of
-from app.services.ai.domains.voice.tts.cloning import kept
 from app.services.ai.models.voice import VoiceProfile
 
 SPEED_RANGE = (TTS_SPEED_MIN, TTS_SPEED_MAX)
@@ -261,6 +266,7 @@ async def design_view(
     where given, else on what the profile has; the Voice step's search the
     one ``query`` asks for (``finder``)."""
     profile = await _profile(db, profile_id)
+    await clips.known(db)  # the clips, named, among the voices
     shown = picked or Design(
         voice=profile.voice,
         model=profile.tts_model,
@@ -391,13 +397,10 @@ async def save_design(
     """``picked`` on the profile, in use at once when it is the active one
     (``service`` drops the speech services built from the old values): the
     voice hers, spoken on the model it was designed on
-    (``profiles.give_voice``). A
-    clone's clip is kept first: rendering it is a network call, which a
-    write lock taken by the reads below would hold every writer behind."""
-    voice = await kept(picked.voice)
+    (``profiles.give_voice``)."""
     profile = await _profile(db, profile_id)
     saved = await profiles.give_voice(
-        db, profile, voice, picked.model, **_columns(picked, profile.tts_model)
+        db, profile, picked.voice, picked.model, **_columns(picked, profile.tts_model)
     )
     if saved.is_active:
         profiles.apply(saved, app_settings, service)

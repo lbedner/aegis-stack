@@ -180,6 +180,7 @@ if TYPE_CHECKING:
 {%- if ai_voice and ai_backend != "memory" %}
     from app.services.ai.domains.voice import (
         call_setup,
+        clips,
         design,
         live_engines,
         profiles,

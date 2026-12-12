@@ -12,6 +12,7 @@ from app.services.ai.models.voice import (
     CallSetup,
     LiveEngine,
     VoiceAccent,
+    VoiceClip,
     VoiceLine,
     VoiceProfile,
     VoicePronunciation,
@@ -203,3 +204,39 @@ async def voice_styles(session: AsyncSession) -> list[VoiceStyle]:
     """The styles, in order."""
     found = await session.exec(select(VoiceStyle).order_by(col(VoiceStyle.sort_order)))
     return list(found.all())
+
+
+async def clips(session: AsyncSession) -> list[VoiceClip]:
+    """Every clip, by name."""
+    return list(
+        (await session.exec(select(VoiceClip).order_by(col(VoiceClip.name)))).all()
+    )
+
+
+async def profiles_on(session: AsyncSession, voice: str) -> list[str]:
+    """The names of the profiles speaking ``voice``, by name."""
+    return list(
+        (
+            await session.exec(
+                select(VoiceProfile.name)
+                .where(VoiceProfile.voice == voice)
+                .order_by(col(VoiceProfile.name))
+            )
+        ).all()
+    )
+
+
+async def profiles_speaking(
+    session: AsyncSession, prefix: str
+) -> list[tuple[str, str]]:
+    """Each profile whose voice starts ``prefix``: its voice and its name,
+    by name."""
+    return list(
+        (
+            await session.exec(
+                select(VoiceProfile.voice, VoiceProfile.name)
+                .where(col(VoiceProfile.voice).startswith(prefix))
+                .order_by(col(VoiceProfile.name))
+            )
+        ).all()
+    )

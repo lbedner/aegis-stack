@@ -146,21 +146,3 @@ def mock_ai_service(mock_tts_service: AsyncMock) -> MagicMock:
     service = MagicMock()
     service.tts = mock_tts_service
     return service
-
-
-@pytest.fixture
-def renders(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Each source a clone's clip was rendered from, in order: a render
-    says ``RIFF-<source>`` (no speech server is asked), and no clip is held
-    over from an earlier test."""
-    from app.services.ai.domains.voice.tts import cloning
-
-    rendered: list[str] = []
-
-    async def render(source: str) -> bytes:
-        rendered.append(source)
-        return f"RIFF-{source}".encode()
-
-    monkeypatch.setattr(cloning, "render", render)
-    monkeypatch.setattr(cloning, "CLIPS", {})
-    return rendered

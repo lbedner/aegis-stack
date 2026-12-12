@@ -165,6 +165,11 @@ def _voice_tables(conn: sa.Connection) -> None:
         "pace VARCHAR, energy VARCHAR, emotion VARCHAR, accent VARCHAR, "
         "writes VARCHAR, extra VARCHAR)"
     )
+    conn.exec_driver_sql(
+        "CREATE TABLE voice_clip (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, "
+        "key VARCHAR NOT NULL, words VARCHAR NOT NULL, source VARCHAR NOT NULL, "
+        "created_at DATETIME NOT NULL)"
+    )
     conn.exec_driver_sql("CREATE TABLE voice_pronunciation (id INTEGER PRIMARY KEY)")
     conn.exec_driver_sql("CREATE TABLE call_setup (id INTEGER PRIMARY KEY)")
     conn.exec_driver_sql("CREATE TABLE llm_org (id INTEGER PRIMARY KEY, slug VARCHAR)")
@@ -503,3 +508,42 @@ class TestOneVoice:
         assert conn.exec_driver_sql("SELECT reply FROM call_setup").all() == [("ask",)]
         profile = {c["name"] for c in sa.inspect(conn).get_columns("voice_profile")}
         assert not {"tts_voice", "reply"} & profile
+
+
+class TestClonesToClips:
+    """A saved clone's clip lived in its voice id; each is now a row, and a
+    profile on one speaks the clip of the same audio."""
+
+    @pytest.fixture
+    def held(self, conn: sa.Connection, register: Register) -> None:
+        _voice_tables(conn)
+        conn.exec_driver_sql(
+            "INSERT INTO voice_profile (id, name, tts_provider, voice) VALUES "
+            "(1, 'Her', 'mlx_audio', 'mlx_audio:cloned:local_server:bf_lily@k1'), "
+            "(2, 'Twin', 'mlx_audio', 'mlx_audio:cloned:local_server:bf_lily@k1'), "
+            "(3, 'Plain', 'openai', 'marin')"
+        )
+
+    def _state(self, conn: sa.Connection) -> tuple[list[tuple[object, ...]], ...]:
+        profiles = conn.exec_driver_sql("SELECT voice FROM voice_profile ORDER BY id")
+        clips = conn.exec_driver_sql("SELECT id, name, key, source FROM voice_clip")
+        return [tuple(r) for r in profiles.all()], [tuple(r) for r in clips.all()]
+
+    def test_profiles_on_one_audio_share_one_clip(
+        self, conn: sa.Connection, held: None
+    ) -> None:
+        run_data_after(conn, VOICE_MIGRATION.data_after)
+
+        profiles, clips = self._state(conn)
+        assert clips == [(1, "bf_lily", "k1", "local_server:bf_lily")]
+        assert profiles == [("mlx_audio:clip:1",), ("mlx_audio:clip:1",), ("marin",)]
+
+    def test_a_later_revision_leaves_the_clips_alone(
+        self, conn: sa.Connection, held: None
+    ) -> None:
+        run_data_after(conn, VOICE_MIGRATION.data_after)
+        moved = self._state(conn)
+
+        run_data_after(conn, VOICE_MIGRATION.data_after)
+
+        assert self._state(conn) == moved

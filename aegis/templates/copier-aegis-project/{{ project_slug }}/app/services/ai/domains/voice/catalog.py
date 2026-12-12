@@ -327,12 +327,18 @@ def get_tts_models(provider_id: str | None = None) -> list[ModelInfo]:
 def get_tts_voices(
     provider_id: str | None = None, model_id: str | None = None
 ) -> list[VoiceInfo]:
-    """Get TTS voices (with any of Gemini's library, and a speech server's,
-    listed so far), optionally filtered by provider and/or model."""
+    """Get TTS voices (with any of Gemini's library, a speech server's,
+    and the clips, listed so far), optionally filtered by provider and/or
+    model."""
     from .library import KEPT
 
     server.ask_for_voices()
-    voices = [*_TTS_VOICES, *KEPT.values(), *server.LISTED.values()]
+    voices = [
+        *_TTS_VOICES,
+        *KEPT.values(),
+        *server.LISTED.values(),
+        *server.clip_voices(),
+    ]
 
     if provider_id is not None:
         voices = [v for v in voices if v.provider_id == provider_id]

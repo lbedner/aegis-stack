@@ -1,0 +1,7 @@
+{# The Voice section's own pieces, shared by its tabs and drawers. #}
+{% from "components/macros/chat.html" import speak_button %}
+{# A clip heard as it is and as the clone says it (the Clips list and a
+   clip's drawer). #}
+{% macro clip_plays(c) -%}
+<span class="inline-flex items-center gap-3 whitespace-nowrap" data-clip>{{ speak_button(c.audio, labelled=True, label="The clip") }}{{ speak_button(c.listen, labelled=True, label="Its clone") }}</span>
+{%- endmacro %}

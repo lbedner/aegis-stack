@@ -288,6 +288,16 @@ def _no_background_sampling(monkeypatch: pytest.MonkeyPatch) -> None:
 
 {% if include_ai and ai_voice -%}
 @pytest.fixture(autouse=True)
+def _no_clip_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clips' names as last read (``server.CLIP_NAMES``) are the
+    process's: each test starts with none, so one test's clips are not
+    another's voices."""
+    from app.services.ai.domains.voice.tts import server
+
+    monkeypatch.setattr(server, "CLIP_NAMES", {})
+
+
+@pytest.fixture(autouse=True)
 def _fresh_said() -> None:
     """Each test starts from the seeded pronunciations, delivery and lines, as
     a process with no table read: a test that loads or edits the rows
@@ -759,6 +769,36 @@ async def holder(
 def holder() -> None:
     """SQLite's one writer: Postgres has no lock to hold here."""
     pytest.skip("a read waiting on its caller's lock is SQLite's")
+{%- endif %}
+
+
+{%- if include_ai and ai_voice and ai_backend != "memory" %}
+
+
+@pytest.fixture
+def clip_speech(
+    monkeypatch: pytest.MonkeyPatch, async_db_session: AsyncSession
+) -> list[tuple[str, str, bool]]:
+    """What each clip made of a voice was said as (``clips.cloned``), no
+    engine asked: the voice, the line, and whether the test's session held
+    a transaction (its write lock) meanwhile. Said as silence."""
+    from types import SimpleNamespace
+
+    from app.services.ai.domains.voice import clips
+    from app.services.ai.domains.voice.tts.realtime import wav
+
+    said: list[tuple[str, str, bool]] = []
+
+    class Said:
+        def __init__(self, voice_settings: Any) -> None:
+            self.voice = voice_settings.TTS_VOICE
+
+        async def synthesize(self, request: Any) -> Any:
+            said.append((self.voice, request.text, async_db_session.in_transaction()))
+            return SimpleNamespace(audio=wav(b"\0\0" * 2_400))
+
+    monkeypatch.setattr(clips, "TTSService", Said)
+    return said
 {%- endif %}
 
 

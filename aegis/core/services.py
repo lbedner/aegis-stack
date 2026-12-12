@@ -818,6 +818,10 @@ SERVICES: dict[str, ServiceSpec] = {
                     "tests/services/ai/voice/test_lines.py",
                     "app/services/ai/domains/voice/pronunciations.py",
                     "app/services/ai/domains/voice/design.py",
+                    # Clips: rows a clone on Qwen3-TTS Base is spoken from.
+                    "app/services/ai/domains/voice/clips.py",
+                    "app/services/ai/domains/voice/tts/cloning.py",
+                    "tests/services/ai/voice/test_voice_clips.py",
                     "app/services/ai/domains/voice/fitting.py",
                     "app/services/ai/domains/voice/queries.py",
                     "app/services/ai/domains/voice/live_engines.py",

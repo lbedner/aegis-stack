@@ -31,6 +31,7 @@ from app.components.web_frontend.rendering import (
     toast_response,
 )
 from app.components.web_frontend.routes.partials import overseer_ai_rag
+from app.core.log import logger
 
 router = APIRouter(prefix=PARTIALS)
 # What the stack has decides what is mounted (at the end): a database for
@@ -337,6 +338,89 @@ async def transcribe(
     except HTTPException as exc:  # its format and provider errors
         return toast_response(str(exc.detail), "error")
     return dialog(request, "pages/overseer/ai/_voice_transcript.html", result=result)
+
+
+def _clips_said(said: str, clip_id: int | None = None) -> Response:
+    """The Clips tab again, ``clip_id`` open in the drawer, saying what was
+    done."""
+    opened = {overseer_ai_voice.CLIP_PARAM: str(clip_id)} if clip_id else {}
+    return go_to(
+        section_url("voice", tab="clips", **opened), said, target="#overseer-main"
+    )
+
+
+@with_voice.post("/voice/clips")
+async def upload_clip(
+    audio: UploadFile,
+    name: Annotated[str, Form()] = "",
+    db: Db = Depends(overseer_db),
+) -> Response:
+    """A clip of the file uploaded, open to check its words; or why not
+    (no name, no audio, its words not heard)."""
+    try:
+        clip = await overseer_ai_voice.upload_clip(db, name, audio)
+    except ValueError as exc:
+        return toast_response(str(exc), "error")
+    except HTTPException as exc:  # the transcription's own
+        return toast_response(str(exc.detail), "error")
+    return _clips_said(f"Made {clip.name}.", clip.id)
+
+
+@with_voice.get("/voice/clips/new", response_class=HTMLResponse)
+async def new_clip(request: Request) -> Response:
+    return dialog(
+        request,
+        "pages/overseer/ai/_voice_clip_new.html",
+        upload_url=overseer_ai_voice.CLIPS_URL,
+    )
+
+
+@with_voice.get("/voice/clips/{clip_id}/drawer", response_class=HTMLResponse)
+async def clip_drawer(
+    request: Request, clip_id: int, db: Db = Depends(overseer_db)
+) -> Response:
+    context = await overseer_ai_voice.clip_context(db, clip_id)
+    if context is None:
+        raise HTTPException(status_code=404, detail="That clip is gone.")
+    return dialog(request, "pages/overseer/ai/_voice_clip_drawer.html", **context)
+
+
+@with_voice.post("/voice/clips/clone")
+async def clone_voice(request: Request, db: Db = Depends(overseer_db)) -> Response:
+    """A clip of the editor's voice, the editor opened on it; or why not."""
+    try:
+        said, editor = await overseer_ai_voice.clone(db, await form_fields(request))
+    except ValueError as exc:
+        return toast_response(str(exc), "error")
+    except Exception:  # the voice's provider: a key, the network, a format
+        logger.exception("A clip could not be made")
+        return toast_response("The voice could not be recorded", "error")
+    return go_to(editor, said, target="#overseer-main")
+
+
+@with_voice.post("/voice/clips/{clip_id}")
+async def edit_clip(
+    clip_id: int,
+    name: Annotated[str, Form()] = "",
+    words: Annotated[str, Form()] = "",
+    db: Db = Depends(overseer_db),
+) -> Response:
+    """A clip renamed, its words changed where it was uploaded."""
+    try:
+        clip = await overseer_ai_voice.edit_clip(db, clip_id, name, words)
+    except ValueError as exc:
+        return toast_response(str(exc), "error")
+    return _clips_said(f"Saved {clip.name}.", clip.id)
+
+
+@with_voice.delete("/voice/clips/{clip_id}")
+async def delete_clip(clip_id: int, db: Db = Depends(overseer_db)) -> Response:
+    """A clip deleted; refused while a profile speaks it."""
+    try:
+        name = await overseer_ai_voice.remove_clip(db, clip_id)
+    except ValueError as exc:
+        return toast_response(str(exc), "error")
+    return _clips_said(f"Deleted {name}.")
 
 
 for part, present in (

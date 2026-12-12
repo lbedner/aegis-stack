@@ -297,12 +297,18 @@ async def test_every_profile_is_shown_as_speaks_as_shows_it(
     mine = one(html, f"#voice-profile-{hers.id}")
     assert text(one(mine, "[data-kind]")) == "OpenAI"
     assert one(mine, "[data-voice-state]").get("data-voice-state") == "In use"
-    assert one(mine, "[data-voice-edit]").get("href").endswith(f"?profile={hers.id}")
+    menu = one(mine, "[data-dropdown]")
+    assert one(menu, "[data-voice-edit]").get("href").endswith(f"?profile={hers.id}")
     one(mine, "[data-speak]")
-    assert one(mine, "[data-voice-duplicate]").get("hx-post") == (
+    assert one(menu, "[data-voice-duplicate]").get("hx-post") == (
         f"{PARTIALS}/voice/profiles/{hers.id}/duplicate"
     )
-    one(one(html, f"#voice-profile-{nova.id}"), "[data-use-profile]")
+    none(mine, "[data-voice-delete]")
+    novas = one(html, f"#voice-profile-{nova.id}")
+    one(novas, "[data-use-profile]")
+    assert one(novas, "[data-dropdown] [data-voice-delete]").get("hx-get") == (
+        f"{PARTIALS}/voice/profiles/{nova.id}/confirm-delete"
+    )
     kokoro = one(html, f"#voice-profile-{heart.id}")
     none(kokoro, "[data-use-profile]")
     assert text(one(kokoro, "[data-kind]")) == "Kokoro"
@@ -311,13 +317,20 @@ async def test_every_profile_is_shown_as_speaks_as_shows_it(
     )
 
 
+@pytest.mark.queryspy(allow_n_plus_one=True)  # the page, then its dialog posts
 async def test_a_new_profile_starts_blank_at_its_voice(
     client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
 ) -> None:
     hers.extra = "Slowly."
     async_db_session.add(hers)
     await async_db_session.commit()
-    response = client.post(f"{PARTIALS}/voice/profiles", data={"name": "Calls"})
+    page = _voice(client, "profiles")
+    none(page, "#ai-voice-profiles form")  # made in a dialog, not a form left open
+    opener = one(page, "#ai-voice-profiles [data-profile-new]")
+    form = one(client.get(opener.get("hx-get")).text, "form[data-profile-new-form]")
+    one(form, "input[name=name][required]")
+
+    response = client.post(form.get("hx-post"), data={"name": "Calls"})
 
     assert response.status_code == 200, response.text
     [made] = [
@@ -346,6 +359,13 @@ async def test_duplicate_copies_a_profile_and_opens_it(
 
 def _editor(client: TestClient, profile: VoiceProfile, **query: str) -> str:
     return _voice(client, "profiles", profile=str(profile.id), **query)
+
+
+def _asked(client: TestClient, opener: Any) -> tuple[str, str]:
+    """What a Delete ``opener`` asks in the one modal, and where its
+    button sends the DELETE."""
+    asked = client.get(opener.get("hx-get")).text
+    return text(one(asked, "h2")), one(asked, "[hx-delete]").get("hx-delete")
 
 
 # Each test posts, then reads back what it changed: the reads repeat.
@@ -379,26 +399,17 @@ class TestRenamingAndDeleting:
     async def test_one_not_in_use_is_deleted_back_to_the_list(
         self, client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
     ) -> None:
-        nova = await profiles.create(async_db_session, name="Nova", like=hers)
-        button = one(_editor(client, nova), "[data-voice-delete]")
-        assert button.get("hx-confirm")
+        nova = await profiles.create(async_db_session, name='Nova "warm"', like=hers)
+        title, url = _asked(client, one(_editor(client, nova), "[data-voice-delete]"))
+        assert title == 'Delete Nova "warm"?'
+        assert url == f"{PARTIALS}/voice/profiles/{nova.id}"
 
-        assert button.get("hx-delete") == f"{PARTIALS}/voice/profiles/{nova.id}"
-
-        response = client.delete(button.get("hx-delete"))
+        response = client.delete(url)
 
         assert location(response) == section_url("voice")
+        assert "dialog:close" in triggers(response)
         names = [p.name for p in await profiles.list_profiles(async_db_session)]
         assert names == ["Hers"]
-
-    async def test_a_quote_in_its_name_keeps_the_delete_whole(
-        self, client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
-    ) -> None:
-        quoted = await profiles.create(async_db_session, name='Hers "warm"', like=hers)
-        button = one(_editor(client, quoted), "[data-voice-delete]")
-
-        assert button.get("hx-delete") == f"{PARTIALS}/voice/profiles/{quoted.id}"
-        assert button.get("hx-confirm").startswith('Delete Hers "warm"?')
 
     async def test_the_one_in_use_offers_no_delete_and_refuses_one(
         self, client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
@@ -1286,7 +1297,8 @@ async def test_the_drawer_renames_a_clip_and_rewords_one_uploaded(
     assert one(form, "input[name=name]").get("value") == "Lily"
     assert one(form, "textarea[name=words]").get("readonly") is not None
     assert one(uploaded, "textarea[name=words]").get("readonly") is None
-    assert one(html, "[data-clip-delete]").get("hx-delete") == form.get("hx-post")
+    asked = _asked(client, one(html, "[data-clip-delete]"))
+    assert asked == ("Delete Lily?", form.get("hx-post"))
     assert len(select(html, "[data-speak]")) == 2
     assert client.get(overseer_ai_voice.clip_drawer_url(0)).status_code == 404
 

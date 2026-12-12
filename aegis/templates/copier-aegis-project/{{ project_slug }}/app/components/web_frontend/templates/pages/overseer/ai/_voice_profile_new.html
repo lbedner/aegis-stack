@@ -1,0 +1,9 @@
+{# A new profile (``overseer_ai_voice``): its name; it starts blank, at
+   its voice, and opens in its editor. #}
+{% from "components/macros/layout.html" import dialog_title %}
+{% from "components/macros/form.html" import field, form_footer, text_input %}
+{{ dialog_title("New profile", subtitle="Starts blank, at its voice, and opens in its editor. Duplicate copies one instead.") }}
+<form data-write data-profile-new-form hx-post="{{ url }}" hx-swap="none" class="space-y-4">
+  {% call field("Name") %}{{ text_input("name", required=True, autofocus=True) }}{% endcall %}
+  {{ form_footer("Create") }}
+</form>

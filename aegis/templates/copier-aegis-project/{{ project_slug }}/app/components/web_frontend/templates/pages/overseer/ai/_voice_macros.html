@@ -1,12 +1,16 @@
 {# The Voice section's own pieces, shared by its tabs and drawers. #}
 {% from "components/macros/chat.html" import speak_button %}
 {% from "components/macros/form.html" import action %}
-{# Delete, asked first: ``url`` takes the DELETE, ``name`` is what goes,
-   ``after`` what that costs, ``mark`` the button's own data- attribute
-   (a profile's editor, a clip's drawer). A quote in the name is escaped
-   by hand: ``|e`` is Markup, and ``~`` would escape the rest with it. #}
-{% macro delete_action(url, name, after, mark) -%}
-{{ action("Delete", 'data-write ' ~ mark ~ ' hx-delete="' ~ url ~ '" hx-swap="none" hx-confirm="Delete ' ~ name|replace('"', '&quot;') ~ '? ' ~ after ~ '"', tone="danger") }}
+{# A tab's New, above its list: ``url`` opens the dialog asking for it
+   (``NEW``), ``mark`` the button's own data- attribute. #}
+{% macro new_opener(label, url, mark) -%}
+<div class="flex justify-end">{{ action("+ New " ~ label, hx_dialog(url) ~ " " ~ mark, "primary") }}</div>
+{%- endmacro %}
+{# Delete as a button (a profile's editor, a clip's drawer): ``asks`` is
+   its question's URL (``CONFIRM``), opened in the one modal; ``mark``
+   the button's own data- attribute. #}
+{% macro delete_action(asks, mark) -%}
+{{ action("Delete", hx_dialog(asks, "data-write " ~ mark), tone="danger") }}
 {%- endmacro %}
 {# A clip heard as it is and as the clone says it (the Clips list and a
    clip's drawer). #}

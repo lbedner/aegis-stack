@@ -315,7 +315,7 @@ class LLMSyncService(UpsertMixin):
         return result
 
     async def _sync_engine(
-        self, client: BaseInferenceEngine, result: SyncResult, dry_run: bool
+        self, client: "BaseInferenceEngine", result: SyncResult, dry_run: bool
     ) -> list[str] | None:
         """One engine's models synced under its name; their ids, None when
         it does not answer."""

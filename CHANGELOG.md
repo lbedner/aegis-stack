@@ -9,6 +9,12 @@
 
 ### Added
 
+- **A voice profile's options on its row.** Each Profiles row keeps its
+  preview and puts Edit, Duplicate and Delete (asked first, never on the
+  one in use) behind one options menu, leaving the table more room. A
+  profile's or a clip's Delete asks in the app's own dialog, not the
+  browser's. New profile is a button above the list, asking for its name
+  in a dialog like New clip.
 - **One home for each voice job.** The Overseer's Voice page owns the
   profiles and how terms are said: its editor renames a profile and
   deletes one (never the one in use), and Pronunciation is a tab of its

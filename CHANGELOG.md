@@ -9,6 +9,16 @@
 
 ### Added
 
+- **Clips are voices.** A Qwen3-TTS Base clone is spoken from a clip, a
+  row of its own (`voice_clip`: a name, its audio in object storage, the
+  words said in it, the voice it came from) and a voice any profile can
+  pick (`mlx_audio:clip:<id>`). Clone in the profile editor records the
+  chosen voice saying the passage once and opens the editor on the clip.
+  Overseer > AI > Voice > Clips lists every clip, played as it is and as
+  its clone; a row opens it in the drawer to rename, reword an uploaded
+  one, or delete once no profile speaks it, and **+ New clip** uploads a
+  file, its words transcribed. Profiles on saved clones move to clips on
+  upgrade. Needs a database; adds PyAV (`av`) with `ai[voice]` (#2340).
 - **Qwen3-TTS speaks beside Kokoro.** `ai[voice]` lists mlx-audio as a
   second speech server you run (`mlx_audio`, at `MLX_AUDIO_BASE_URL`, None
   until set), Apple silicon only: Qwen3-TTS's nine CustomVoice speakers on

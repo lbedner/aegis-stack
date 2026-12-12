@@ -20,7 +20,7 @@
   {{ avatar(v.chosen.provider_name, marks.get(v.chosen.provider)) }}
   <span class="text-sm text-aegis-text">{{ v.chosen.name }}</span>
   <span class="flex-1 text-xs text-aegis-muted">{{ v.chosen.detail }}{% if not pick %} · on <span class="font-mono">{{ v.model }}</span>{% endif %}</span>
-  {% if pick and v.chosen.clonable %}{{ action("Clone with Qwen", 'name="clone" value="1" title="Qwen3-TTS Base says every line in this voice, from a clip of it"', type="submit") }}{% endif %}
+  {% if pick and v.chosen.clonable %}{{ action("Clone with Qwen", 'data-write data-voice-clone hx-post="' ~ clone_url ~ '" hx-include="closest form" title="Records this voice saying a passage once, as a clip; Qwen3-TTS Base then says every line from it"') }}{% endif %}
   {{ speak_button(listen_url, form=True) }}
 </div>
 {% endif %}

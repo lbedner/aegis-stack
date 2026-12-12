@@ -69,9 +69,11 @@ QWEN_VOICES = {
 
 # The voice a VoiceDesign model speaks: the one its delivery describes.
 DESIGNED = "designed"
-# A voice the Base model speaks from a clip of another (``cloning``):
-# ``cloned:<source voice id>``, and ``@<the kept clip's key>`` once saved.
-CLONED = "cloned:"
+# A voice the Base model speaks from a clip (``cloning``): ``clip:<its
+# row's id>``. Each clip's name and source voice by id, as last read
+# (``clips.known``), for naming it where nothing reads the table.
+CLIP = "clip:"
+CLIP_NAMES: dict[int, tuple[str, str]] = {}
 _QWEN = "mlx-community/Qwen3-TTS-12Hz-{}-bf16"
 QWEN_FAST = DEFAULT_TTS_MODELS[TTSProvider.MLX_AUDIO]
 QWEN_CUSTOM = _QWEN.format("1.7B-CustomVoice")
@@ -107,8 +109,7 @@ QWEN_MODELS = (
     ),
     _qwen_model(
         QWEN_BASE,
-        "A voice cloned from another's clip, a Kokoro voice or blend; it "
-        "takes no delivery",
+        "A voice spoken from a clip; it takes no delivery",
     ),
     _qwen_model(
         QWEN_DESIGN,
@@ -167,14 +168,18 @@ def _kokoro(name: str) -> dict[str, Any]:
 
 def _qwen(name: str) -> dict[str, Any]:
     """A Qwen speaker as its card describes it; one it does not, by name;
-    the designed voice as whatever its delivery says; a clone as the voice
-    it was cloned from."""
-    if (source := cloned_from(name)[0]) and (of := voice_of(source)):
+    the designed voice as whatever its delivery says; a clip by its name,
+    sounding as the voice it was made from."""
+    if (clip := clip_of(name)) is not None:
+        named, source = CLIP_NAMES.get(clip, (f"Clip {clip}", ""))
+        of = voice_of(source) if source else None
         return {
-            "name": f"{of.name}, cloned",
-            "description": f"Qwen3-TTS, cloned from {of.name}",
-            "gender": of.gender,
-            "accent": of.accent,
+            "name": named,
+            "description": f"Qwen3-TTS, from a clip of {of.name}"
+            if of
+            else "Qwen3-TTS, from a clip",
+            "gender": of.gender if of else "neutral",
+            "accent": of.accent if of else None,
         }
     if name == DESIGNED:
         return {
@@ -211,13 +216,11 @@ class Server:
     whole: Mapping[str, Any] = field(default_factory=dict)
     streamed: Mapping[str, Any] = field(default_factory=dict)
     # The models that speak no named voice but a kind of their own, by
-    # model: the one their delivery describes (``DESIGNED``), a clone
-    # (``CLONED``); they speak that kind alone.
+    # model: the one their delivery describes (``DESIGNED``), a clip
+    # (``CLIP``); they speak that kind alone.
     kinds: Mapping[str, str] = field(default_factory=dict)
-    # Whether it mixes its voices by weight (``parts``), and whether its
-    # voices are cloned (``clone_of``).
+    # Whether it mixes its voices by weight (``parts``).
     blends: bool = False
-    clonable: bool = False
     # What its named voices are, as a list of profiles calls them
     # (``kind_of``).
     named: str = ""
@@ -249,20 +252,14 @@ class Server:
     @property
     def listed(self) -> tuple[str, ...]:
         """Its voices before it is asked: the described one among them where
-        a model speaks it, and a clone of the first voice that can be cloned
-        where a model clones (one to hear it by; any of them can be)."""
-        kinds = self.kinds.values()
-        designed = (DESIGNED,) if DESIGNED in kinds else ()
-        first = next(
-            (s.prefix + s.voices[0] for s in SPOKEN.values() if s.clonable), ""
-        )
-        clone = clone_of(first) if CLONED in kinds else None
-        return self.voices + designed + ((served_as(clone),) if clone else ())
+        a model speaks it (its clips are rows: ``clip_voices``)."""
+        designed = (DESIGNED,) if DESIGNED in self.kinds.values() else ()
+        return self.voices + designed
 
     def voice(self, name: str) -> VoiceInfo:
         """One of its voices as the catalog lists it, by the name the server
         knows it by, on the models that speak its kind."""
-        kind = CLONED if cloned_from(name)[0] else name
+        kind = CLIP if clip_of(name) is not None else name
         kind = kind if kind in self.kinds.values() else ""
         return VoiceInfo(
             id=self.prefix + name,
@@ -290,7 +287,6 @@ SERVERS = {
         described=_kokoro,
         whole={"stream": False},  # it streams unless told not to
         blends=True,
-        clonable=True,
         named="Kokoro",
     ),
 }
@@ -309,7 +305,7 @@ SPOKEN = {
             models=QWEN_MODELS,
             voices=tuple(QWEN_VOICES),
             described=_qwen,
-            kinds={QWEN_DESIGN: DESIGNED, QWEN_BASE: CLONED},
+            kinds={QWEN_DESIGN: DESIGNED, QWEN_BASE: CLIP},
             named="Qwen speaker",
             # A piece each half second: its own default (2 s) held the first audio
             # back as long.
@@ -337,17 +333,29 @@ def served_as(voice: str) -> str:
     return voice.split(":", 1)[-1]
 
 
-def cloned_from(name: str) -> tuple[str, str]:
-    """A clone's source voice and its kept clip's key (empty while it is
-    unsaved); empty for a name that is no clone."""
-    if not name.startswith(CLONED):
-        return "", ""
-    source, _, key = name.removeprefix(CLONED).partition("@")
-    return source, key
+def clip_of(name: str) -> int | None:
+    """The clip a voice's name says (``clip:3``); None for one that is no
+    clip."""
+    found = name.removeprefix(CLIP)
+    return int(found) if name.startswith(CLIP) and found.isdigit() else None
 
 
-# The server whose model clones a voice from a clip of it.
-CLONER = next(s for s in SPOKEN.values() if CLONED in s.kinds.values())
+# The server whose model speaks a voice from a clip of it.
+CLONER = next(s for s in SPOKEN.values() if CLIP in s.kinds.values())
+
+
+# Every clip's voice id begins so.
+CLIP_PREFIX = CLONER.prefix + CLIP
+
+
+def clip_voice(clip_id: int) -> str:
+    """Clip ``clip_id`` as a voice's id."""
+    return f"{CLIP_PREFIX}{clip_id}"
+
+
+def clip_voices() -> list[VoiceInfo]:
+    """Every clip as a voice, as last read (``CLIP_NAMES``)."""
+    return [CLONER.voice(f"{CLIP}{c}") for c in CLIP_NAMES]
 
 
 def server_of(voice_id: str) -> Server | None:
@@ -359,13 +367,6 @@ def server_of(voice_id: str) -> Server | None:
         return None
 
 
-def clone_of(voice_id: str) -> str | None:
-    """``voice_id`` cloned, on the server whose model clones; None where
-    its own server's voices are not cloned."""
-    on = server_of(voice_id)
-    return CLONER.prefix + CLONED + voice_id if on and on.clonable else None
-
-
 def kind_of(voice_id: str) -> str | None:
     """What kind of voice ``voice_id`` is: a clone, the one its delivery
     describes, a blend, else one its server names (``Server.named``); None
@@ -374,7 +375,7 @@ def kind_of(voice_id: str) -> str | None:
     if on is None:
         return None
     name = served_as(voice_id)
-    if cloned_from(name)[0]:
+    if clip_of(name) is not None:
         return "clone"
     if name == DESIGNED:
         return "designed"
@@ -390,12 +391,12 @@ def blender(voice_id: str) -> Server | None:
 
 def voice_of(voice_id: str) -> VoiceInfo | None:
     """A server's voice by its catalog id, listed or not (one it does not
-    have is refused when it is asked to say a line); None for a clone of a
-    voice that is not cloned."""
+    have is refused when it is asked to say a line); None for a clip on a
+    server that speaks none."""
     if (spoken := server_of(voice_id)) is None:
         return None
     name = served_as(voice_id)
-    if (source := cloned_from(name)[0]) and clone_of(source) is None:
+    if clip_of(name) is not None and spoken is not CLONER:
         return None
     return spoken.voice(name)
 
@@ -431,7 +432,7 @@ class ServerTTSProvider(OpenAITTSProvider):
         server = self.server
         extra = dict(server.streamed if streamed else server.whole)
         name = self._named(request)
-        if cloned_from(name)[0]:  # said from its clip; Base takes no delivery
+        if clip_of(name) is not None:  # said from its clip; Base takes no delivery
             from . import cloning
 
             return extra | await cloning.reference(name)

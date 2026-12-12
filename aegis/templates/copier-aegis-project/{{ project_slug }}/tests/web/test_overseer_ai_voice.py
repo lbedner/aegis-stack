@@ -29,8 +29,16 @@ from app.services.ai.domains.voice.catalog import get_tts_model  # noqa: E402
 from app.services.ai.domains.voice.tts import server  # noqa: E402
 from app.services.ai.models.voice import VoiceProfile  # noqa: E402
 from tests._voice_catalog import keep_voice_settings, only_profile  # noqa: E402
-from tests._voice_settings import CLONED  # noqa: E402
-from tests.web.dom import none, one, row_text, select, text, triggers  # noqa: E402
+from tests._voice_settings import A_CLIP  # noqa: E402
+from tests.web.dom import (  # noqa: E402
+    location,
+    none,
+    one,
+    row_text,
+    select,
+    text,
+    triggers,
+)
 from tests.web.overseer import AI, on_session, sign_in, status_with  # noqa: E402
 
 PAGE = "/overseer/services/ai"
@@ -628,6 +636,7 @@ async def test_delivery_on_a_model_that_ignores_it_is_off_and_names_one_that_fol
     one(html, "input[type=hidden][name=model][value=tts-1]")  # carried
 
 
+@pytest.mark.queryspy(allow_n_plus_one=True)  # two pages in turn
 async def test_each_step_plays_the_design_as_chosen_so_far(
     client: TestClient, hers: VoiceProfile, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -638,10 +647,11 @@ async def test_each_step_plays_the_design_as_chosen_so_far(
         one(html, "[data-voice-chosen] [data-speak][data-speak-form]")
 
 
+@pytest.mark.queryspy(allow_n_plus_one=True)  # two pages in turn
 async def test_a_voice_only_one_model_says_is_spoken_on_it_without_a_choice(
     client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
 ) -> None:
-    hers.tts_provider, hers.voice = "mlx_audio", CLONED
+    hers.tts_provider, hers.voice = "mlx_audio", A_CLIP
     hers.tts_model = server.QWEN_BASE
     async_db_session.add(hers)
     await async_db_session.commit()
@@ -1001,11 +1011,184 @@ async def test_a_kokoro_voice_offers_blend_rows_and_others_do_not(
 
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # two editors, one after the other
-async def test_a_kokoro_voice_can_be_cloned_on_qwen(
+async def test_any_voice_but_a_clip_can_be_made_a_clip(
     client: TestClient, hers: VoiceProfile
 ) -> None:
-    html = _editor(client, hers, voice="local_server:bf_lily")
-    qwen = _editor(client, hers, voice="mlx_audio:serena")
+    html = _editor(client, hers, voice="mlx_audio:serena")
+    clip = _editor(client, hers, voice=A_CLIP)
 
-    assert one(html, "[data-voice-chosen] button[name=clone]").get("value") == "1"
-    assert not select(qwen, "button[name=clone]")
+    clone = one(html, "[data-voice-chosen] [data-voice-clone]")
+    assert clone.get("hx-post") == f"{PARTIALS}/voice/clips/clone"
+    none(clip, "[data-voice-clone]")
+
+
+def _wav() -> bytes:
+    """A tenth of a second of silence."""
+    from app.services.ai.domains.voice.tts.realtime import wav
+
+    return wav(b"\0\0" * 2_400)
+
+
+async def test_clone_makes_a_clip_and_opens_the_editor_on_it(
+    client: TestClient,
+    hers: VoiceProfile,
+    clip_speech: list[Any],
+    async_db_session: AsyncSession,
+) -> None:
+    """The rest of the editor's choices ride along; the voice's own (its
+    model) do not, so Base, the one model that says a clip, is picked."""
+    from app.services.ai.domains.voice import clips
+
+    response = client.post(
+        f"{PARTIALS}/voice/clips/clone",
+        data={
+            "profile": str(hers.id),
+            "voice": "local_server:bf_lily",
+            "model": "kokoro",
+            "extra": "Slowly.",
+            "go": "model",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    [made] = await clips.known(async_db_session)
+    query = dict(parse_qsl(location(response).partition("?")[2]))
+    assert [voice for voice, _, _ in clip_speech] == ["local_server:bf_lily"]
+    assert query == {
+        "profile": str(hers.id),
+        "extra": "Slowly.",
+        "voice": server.clip_voice(made.id),
+    }
+
+
+async def _clip(db: AsyncSession, name: str, source: str = "") -> Any:
+    from app.services.ai.domains.voice import clips
+
+    return await clips.made(db, name, _wav(), "Hello there.", source)
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # two pages in turn
+async def test_the_clips_tab_lists_each_clip_to_hear_and_open(
+    client: TestClient,
+    hx: TestClient,
+    hers: VoiceProfile,
+    async_db_session: AsyncSession,
+) -> None:
+    """A row a clip: where it came from, who speaks it, heard as it is and
+    as its clone says it; its name opens it in the drawer."""
+    await _clip(async_db_session, "Gran")
+    lily = await _clip(async_db_session, "Lily", "local_server:bf_lily")
+    hers.voice = server.clip_voice(lily.id)
+    async_db_session.add(hers)
+    await async_db_session.commit()
+
+    html = _voice(client, "clips")
+    fragment = hx.get(f"{PAGE}/voice", params={"tab": "clips"}).text
+
+    one(html, "#ai-voice-clips")
+    none(fragment, "html")
+    assert len(select(html, "[data-clip]")) == 2
+    row = one(html, f"#voice-clip-{lily.id}")
+    assert hers.name in text(row)
+    opened = one(row, "a")
+    assert text(opened) == "Lily"
+    assert dict(parse_qsl(opened.get("href").split("?")[1])) == {
+        "tab": "clips",
+        "clip": str(lily.id),
+    }
+    plays = [b.get("data-speak") for b in select(row, "[data-speak]")]
+    assert plays == [
+        f"/api/v1/voice/design/clips/{lily.id}/audio",
+        f"/api/v1/voice/preview/{server.clip_voice(lily.id)}",
+    ]
+    none(html, "textarea[name=words]")
+    none(html, "form")  # a new one is made in a dialog, not a form left open
+    opener = one(html, "#ai-voice-clips [data-clip-new]")
+    assert opener.get("hx-get") == f"{overseer_ai_voice.CLIPS_URL}/new"
+    sync = one(_voice(client, "clips", clip=str(lily.id)), "[data-drawer-sync]")
+    assert sync.get("data-drawer-url") == overseer_ai_voice.clip_drawer_url(lily.id)
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # two drawers in turn
+async def test_the_drawer_renames_a_clip_and_rewords_one_uploaded(
+    client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
+) -> None:
+    gran = await _clip(async_db_session, "Gran")
+    lily = await _clip(async_db_session, "Lily", "local_server:bf_lily")
+
+    html = client.get(overseer_ai_voice.clip_drawer_url(lily.id)).text
+    uploaded = client.get(overseer_ai_voice.clip_drawer_url(gran.id)).text
+
+    form = one(html, "form[data-clip-edit]")
+    assert form.get("hx-post") == f"{PARTIALS}/voice/clips/{lily.id}"
+    assert one(form, "input[name=name]").get("value") == "Lily"
+    assert one(form, "textarea[name=words]").get("readonly") is not None
+    assert one(uploaded, "textarea[name=words]").get("readonly") is None
+    assert one(html, "[data-clip-delete]").get("hx-delete") == form.get("hx-post")
+    assert len(select(html, "[data-speak]")) == 2
+    assert client.get(overseer_ai_voice.clip_drawer_url(0)).status_code == 404
+
+    saved = client.post(
+        f"{PARTIALS}/voice/clips/{lily.id}", data={"name": "Lily B", "words": ""}
+    )
+    assert location(saved).endswith(f"clip={lily.id}")
+
+
+async def test_no_clips_is_the_empty_state(
+    client: TestClient, hers: VoiceProfile
+) -> None:
+    html = _voice(client, "clips")
+
+    none(html, "[data-clip]")
+    one(html, "#ai-voice-clips [data-empty]")
+
+
+def test_the_new_clip_dialog_uploads_a_file(client: TestClient) -> None:
+    form = one(
+        client.get(f"{overseer_ai_voice.CLIPS_URL}/new").text, "form[data-clip-upload]"
+    )
+
+    assert form.get("hx-post") == overseer_ai_voice.CLIPS_URL
+    assert form.get("hx-encoding") == "multipart/form-data"
+    one(form, "input[name=name]")
+    one(form, "input[type=file][name=audio]")
+
+
+async def test_a_file_uploaded_is_a_clip_its_words_transcribed(
+    client: TestClient,
+    hers: VoiceProfile,
+    async_db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.ai.domains.voice import clips
+
+    async def transcribe(audio: Any) -> Any:
+        return SimpleNamespace(text="Hello from the file.")
+
+    monkeypatch.setattr(overseer_ai_voice, "transcribe", transcribe)
+    response = client.post(
+        f"{PARTIALS}/voice/clips",
+        data={"name": "Gran"},
+        files={"audio": ("gran.wav", _wav(), "audio/wav")},
+    )
+
+    assert response.status_code == 200, response.text
+    [made] = await clips.known(async_db_session)
+    assert (made.name, made.words) == ("Gran", "Hello from the file.")
+    # The dialog shut, the clip open in the drawer, its words to check.
+    assert location(response).endswith(f"clip={made.id}")
+    assert "dialog:close" in triggers(response)
+
+
+async def test_a_clip_a_profile_speaks_is_not_deleted(
+    client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
+) -> None:
+    lily = await _clip(async_db_session, "Lily", "local_server:bf_lily")
+    hers.voice = server.clip_voice(lily.id)
+    async_db_session.add(hers)
+    await async_db_session.commit()
+
+    response = client.delete(f"{PARTIALS}/voice/clips/{lily.id}")
+
+    toast = triggers(response)["toast"]
+    assert toast["tone"] == "error" and hers.name in toast["text"]

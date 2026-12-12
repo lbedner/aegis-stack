@@ -17,7 +17,7 @@ from app.services.ai.domains.voice import profiles
 from app.services.ai.domains.voice.models import DEFAULT_TTS_MODELS, TTSProvider
 from app.services.ai.domains.voice.tts.server import QWEN_BASE, QWEN_CUSTOM
 from app.services.ai.models.voice import CallSetup, VoiceProfile
-from tests._voice_settings import CLONED
+from tests._voice_settings import A_CLIP
 
 
 def _settings(**overrides: Any) -> SimpleNamespace:
@@ -193,13 +193,13 @@ class TestPickingAModel:
         assert seeded is not None
 
         spoken = await profiles.give_voice(
-            async_db_session, seeded, CLONED, QWEN_CUSTOM
+            async_db_session, seeded, A_CLIP, QWEN_CUSTOM
         )
 
         assert (spoken.tts_provider, spoken.tts_model, spoken.voice) == (
             "mlx_audio",
             QWEN_BASE,
-            CLONED,
+            A_CLIP,
         )
 
     async def test_switching_voices_switches_what_speaks(
@@ -212,7 +212,7 @@ class TestPickingAModel:
             name="Lily",
             tts_provider="mlx_audio",
             tts_model=QWEN_BASE,
-            voice=CLONED,
+            voice=A_CLIP,
         )
         service = SimpleNamespace(_stt_service=None, _tts_service=None)
 
@@ -222,7 +222,7 @@ class TestPickingAModel:
         assert (settings.TTS_PROVIDER, settings.TTS_MODEL, settings.TTS_VOICE) == (
             "mlx_audio",
             QWEN_BASE,
-            CLONED,
+            A_CLIP,
         )
 
 
@@ -338,7 +338,7 @@ async def test_a_model_the_hearing_server_listed_can_be_picked_on_the_form(
     ("voice", "model", "spoken"),
     [
         # A clone is spoken only on Base, whatever model the setup is on.
-        (CLONED, QWEN_CUSTOM, QWEN_BASE),
+        (A_CLIP, QWEN_CUSTOM, QWEN_BASE),
         # A speaker, which Base cannot say: the provider's own model.
         ("mlx_audio:serena", QWEN_BASE, DEFAULT_TTS_MODELS[TTSProvider.MLX_AUDIO]),
         (

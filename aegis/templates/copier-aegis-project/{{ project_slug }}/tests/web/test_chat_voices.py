@@ -43,7 +43,7 @@ from app.services.ai.models.voice import CallSetup, VoiceProfile
 from tests._session import opens
 from tests._speech_server import PARAKEET
 from tests._voice_catalog import keep_voice_settings, no_voices
-from tests._voice_settings import CLONED
+from tests._voice_settings import A_CLIP
 from tests.web.dom import none, one, oob, select, text, triggers
 from tests.web.overseer import AI, on_session, sign_in, status_with
 
@@ -697,7 +697,7 @@ class TestSpeaksAs:
             name="Lily",
             tts_provider="mlx_audio",
             tts_model=QWEN_BASE,
-            voice=CLONED,
+            voice=A_CLIP,
         )
         async_db_session.add_all([heart, lily])
         await async_db_session.commit()

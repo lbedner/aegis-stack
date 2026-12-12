@@ -8,10 +8,10 @@ from typing import Any
 from unittest.mock import MagicMock
 
 from app.core.voice_settings import VoiceSettings, setting_default
-from app.services.ai.domains.voice.tts.server import clone_of
+from app.services.ai.domains.voice.tts.server import clip_voice
 
-# bf_lily, cloned: a voice only Qwen3-TTS Base speaks.
-CLONED = clone_of("local_server:bf_lily") or ""
+# A clip: a voice only Qwen3-TTS Base speaks.
+A_CLIP = clip_voice(1)
 
 
 def voice_settings(**given: Any) -> MagicMock:

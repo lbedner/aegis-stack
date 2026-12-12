@@ -569,6 +569,45 @@ _ONE_VOICE_CARRY_OVER = """
             [{"provider": p, "voice": v} for p, v in defaults.items()],
         )"""
 
+# A Qwen3-TTS Base clone's clip lived only in its voice id
+# (``mlx_audio:cloned:<source>@<key>``); each clip is now a row
+# (``voice_clip``) and a clone is spoken from one (``mlx_audio:clip:<id>``).
+# Every profile on a saved clone moves to a clip of the same audio, one clip
+# per stored audio, named after its source voice and saying the passage
+# every clip so far was made of (``cloning.PASSAGE`` as of this change).
+_CLONES_TO_CLIPS = """
+    passage = (
+        "Good morning. I've had a look through everything that came in "
+        "overnight, and honestly, it's a fairly quiet day. Nothing that needs "
+        "you before lunch."
+    )
+    cloned, clip = "mlx_audio:cloned:", "mlx_audio:clip:"
+    for profile, voice in bind.execute(
+        sa.text("SELECT id, voice FROM voice_profile WHERE voice LIKE :cloned"),
+        {"cloned": f"{cloned}%@%"},
+    ).all():
+        source, _, key = voice.removeprefix(cloned).partition("@")
+        held = sa.text("SELECT id FROM voice_clip WHERE key = :key")
+        made = bind.execute(held, {"key": key}).scalar()
+        if made is None:
+            bind.execute(
+                sa.text(
+                    "INSERT INTO voice_clip (name, key, words, source, created_at) "
+                    "VALUES (:name, :key, :words, :source, CURRENT_TIMESTAMP)"
+                ),
+                {
+                    "name": source.split(":", 1)[-1],
+                    "key": key,
+                    "words": passage,
+                    "source": source,
+                },
+            )
+            made = bind.execute(held, {"key": key}).scalar_one()
+        bind.execute(
+            sa.text("UPDATE voice_profile SET voice = :voice WHERE id = :id"),
+            {"voice": f"{clip}{made}", "id": profile},
+        )"""
+
 VOICE_MIGRATION = ServiceMigrationSpec(
     service_name="ai_voice",
     description="AI voice tables (voice profiles, the call setup and live-call engines)",
@@ -577,7 +616,8 @@ VOICE_MIGRATION = ServiceMigrationSpec(
     + _SEEDED_TABLES
     + _DELIVERY_CARRY_OVER
     + _LIVE_ENGINE_STEERS
-    + _ONE_VOICE_CARRY_OVER,
+    + _ONE_VOICE_CARRY_OVER
+    + _CLONES_TO_CLIPS,
 )
 
 EVALS_MIGRATION = ServiceMigrationSpec(

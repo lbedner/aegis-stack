@@ -1,0 +1,10 @@
+{# A new clip (``overseer_ai_voice``), from a file: its name and its audio,
+   the words said in it transcribed and checked in its drawer after. #}
+{% from "components/macros/layout.html" import dialog_title %}
+{% from "components/macros/form.html" import field, file_button, form_footer, text_input %}
+{{ dialog_title("New clip", subtitle="About ten seconds of one voice speaking. Or clone any voice from a profile's editor.") }}
+<form data-write data-clip-upload hx-post="{{ upload_url }}" hx-encoding="multipart/form-data" hx-swap="none" class="space-y-4">
+  {% call field("Name") %}{{ text_input("name", required=True, autofocus=True) }}{% endcall %}
+  {% call field("Audio", hint="Its words are transcribed; check them once it opens.") %}{{ file_button("ai-voice-clip-audio", "Choose audio", "audio/*", name="audio", submit=False) }}{% endcall %}
+  {{ form_footer("Upload") }}
+</form>

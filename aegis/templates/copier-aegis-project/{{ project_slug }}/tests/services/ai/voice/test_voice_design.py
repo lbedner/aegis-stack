@@ -20,7 +20,7 @@ from app.services.ai.domains.voice.delivery import compose, of, styled
 from app.services.ai.domains.voice.tts import server
 from app.services.ai.models.voice import VoiceProfile
 from tests._voice_catalog import keep_voice_settings, only_profile, told
-from tests._voice_settings import CLONED
+from tests._voice_settings import A_CLIP
 
 
 @pytest.fixture
@@ -196,7 +196,7 @@ async def test_a_voice_a_server_of_yours_says_its_kind_and_costs_nothing(
                 name="Lily",
                 tts_provider="mlx_audio",
                 tts_model=server.QWEN_BASE,
-                voice=CLONED,
+                voice=A_CLIP,
                 extra="Slowly.",
             ),
         ]
@@ -396,72 +396,6 @@ def test_a_voice_is_added_to_the_blend_or_dropped_from_it() -> None:
     assert dropped is not None and dropped.voice == "local_server:af_heart"
 
 
-def test_clone_makes_the_picked_kokoro_voice_a_qwen_clone() -> None:
-    picked, _ = design.parse_design({"voice": "local_server:bf_lily", "clone": "1"})
-    kept, _ = design.parse_design({"voice": "alloy", "clone": "1"})
-
-    assert picked is not None and picked.voice == CLONED
-    assert kept is not None and kept.voice == "alloy"  # OpenAI's are not cloned
-
-
-# Each step reads the profile once (as each request does); the
-# test takes 2 on purpose, so 3 would be one read too many.
-@pytest.mark.queryspy(threshold=3)
-async def test_saving_a_clone_keeps_the_clip_it_was_heard_with(
-    async_db_session: AsyncSession,
-    hers: VoiceProfile,
-    monkeypatch: pytest.MonkeyPatch,
-    renders: list[str],
-) -> None:
-    from app.core.storage import get_storage
-    from app.services.ai.domains.voice.delivery import Delivery
-    from app.services.ai.domains.voice.tts import cloning
-
-    held: list[bool] = []
-    rendered = cloning.render
-
-    async def render(source: str) -> bytes:
-        # A render is a network call: made before the save takes the lock.
-        held.append(async_db_session.in_transaction())
-        return await rendered(source)
-
-    monkeypatch.setattr(cloning, "render", render)
-    picked = design.Design(voice=CLONED, delivery=Delivery())
-
-    await design.save_design(
-        async_db_session,
-        hers.id,
-        picked,
-        SimpleNamespace(_stt_service=None, _tts_service=None),
-    )
-    await async_db_session.refresh(hers)
-
-    saved, _, key = (hers.voice or "").partition("@")
-    assert saved == CLONED
-    assert await get_storage().get(key) == f"RIFF-{renders[0]}".encode()
-    assert held == [False]
-
-
-async def test_a_clone_used_from_the_voices_table_keeps_its_clip_too(
-    async_db_session: AsyncSession, hers: VoiceProfile, renders: list[str]
-) -> None:
-    """Use on a clone's row saves it as Save does: a later process hears
-    the clip it was heard with, not a new render."""
-    from app.core.storage import get_storage
-    from app.services.ai.domains.voice import overview
-
-    await overview.use_voice(
-        async_db_session,
-        {"tts_voice": CLONED},
-        SimpleNamespace(_stt_service=None, _tts_service=None),
-    )
-    await async_db_session.refresh(hers)
-
-    saved, _, key = (hers.voice or "").partition("@")
-    assert saved == CLONED
-    assert key and await get_storage().get(key) == f"RIFF-{renders[0]}".encode()
-
-
 @pytest.fixture
 def mlx(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """An mlx-audio server holding the 1.7B on disk, not the 0.6B (``held``),
@@ -488,6 +422,7 @@ def ryan(hers: VoiceProfile, mlx: SimpleNamespace) -> VoiceProfile:
     return hers
 
 
+@pytest.mark.queryspy(allow_n_plus_one=True)  # two views in turn
 async def test_the_model_step_offers_only_models_that_say_the_voice_with_their_facts(
     async_db_session: AsyncSession, ryan: VoiceProfile, mlx: SimpleNamespace
 ) -> None:
@@ -537,6 +472,7 @@ def test_with_no_model_to_choose_the_model_step_lands_on_delivery() -> None:
     assert fit["around"]["voice"] == (None, "delivery")  # Next skips it
 
 
+@pytest.mark.queryspy(allow_n_plus_one=True)  # two views in turn
 async def test_a_model_that_ignores_delivery_names_the_ones_that_follow_it(
     async_db_session: AsyncSession, ryan: VoiceProfile
 ) -> None:
@@ -569,7 +505,7 @@ async def test_a_voice_only_one_model_says_is_spoken_on_it_unasked(
     hers.tts_provider, hers.tts_model, hers.voice = (
         "mlx_audio",
         server.QWEN_BASE,
-        CLONED,
+        A_CLIP,
     )
     async_db_session.add(hers)
     await async_db_session.commit()

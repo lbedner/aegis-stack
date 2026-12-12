@@ -31,7 +31,6 @@ from .catalog import (
     speaking_model,
 )
 from .models import server_url, unserved
-from .tts.cloning import kept
 
 if TYPE_CHECKING:
     # Only a stack with a database has it; a voice-only one does not.
@@ -282,7 +281,8 @@ def _models(
     for m in get_tts_models():
         spoken = get_tts_voices(model_id=m.id)
         hers = says(voice, m.id)
-        sample = voice if hers else spoken[0].id
+        # One that speaks no voice yet (Base, before a clip) is not heard.
+        sample = voice if hers else (spoken[0].id if spoken else None)
         rows.add(
             "tts",
             m.provider_id,
@@ -291,7 +291,7 @@ def _models(
             detail=detail(f"{len(spoken)} voices", m.quality),
             price=_price(rows.prices.get(m.id)),
             models=[m.id],
-            sample=(sample, m.id),
+            sample=(sample, m.id) if sample else None,
             # Only one that says her voice: her on another is another profile.
             use={"tts_model": m.id} if hers else None,
             used=m.id == tts,
@@ -399,10 +399,8 @@ async def use_voice(db: "AsyncSession", choice: dict[str, str], service: Any) ->
     now."""
     profiles = optional(PROFILES)
     if voice := get_voice(choice.get("tts_voice", "")):
-        # A clone's clip kept first, as Save does (``design.save_design``).
-        voice_id = await kept(voice.id)
         profile = await profiles.seeded_active(db, settings)
-        profile = await profiles.give_voice(db, profile, voice_id)
+        profile = await profiles.give_voice(db, profile, voice.id)
         profiles.apply(profile, settings, service)
         return voice.id
     if model := choice.get("tts_model"):

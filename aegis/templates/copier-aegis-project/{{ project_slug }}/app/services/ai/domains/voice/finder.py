@@ -48,8 +48,9 @@ class VoiceChoice(Frozen):
 
     @property
     def clonable(self) -> bool:
-        """Whether it can be cloned on Qwen (``server.clone_of``)."""
-        return server.clone_of(self.id) is not None
+        """Whether a clip can be made of it (``clips.cloned``): any voice
+        but a clip."""
+        return server.kind_of(self.id) != "clone"
 
 
 class FilterOption(Frozen):
@@ -231,6 +232,5 @@ def mixed(form: Any) -> str | None:
 
 def voice_from(form: Any) -> str:
     """The voice a form picks: its blend rows' mix (``mixed``), else the
-    voice it holds; cloned on Qwen where its Clone was pressed."""
-    voice = mixed(form) or str(form.get("voice") or "")
-    return (form.get("clone") and server.clone_of(voice)) or voice
+    voice it holds."""
+    return mixed(form) or str(form.get("voice") or "")

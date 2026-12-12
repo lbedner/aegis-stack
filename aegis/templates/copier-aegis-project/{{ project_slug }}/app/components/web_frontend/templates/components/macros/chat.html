@@ -93,9 +93,9 @@
 {% if s.state %}<span data-voice-state="{{ s.state }}">{{ badge(s.state, s.tone) }}</span>{% endif %}
 {%- endmacro %}
 
-{% macro speak_button(url, extra="", form=False, labelled=False, tone="text-aegis-muted hover:text-aegis-text") %}
-<button type="button" data-speak="{{ url }}" data-state="idle" {% if form %}data-speak-form{% endif %} aria-label="Listen" title="Listen" aria-pressed="false" class="group relative {% if labelled %}inline-flex items-center gap-1 text-sm {% endif %}{{ tone }} {{ extra }} aria-pressed:text-aegis-text data-[state=speaking]:text-aegis-teal">
-  {% call voice_states("w-3.5 h-3.5") %}{{ icon("speaker", "w-3.5 h-3.5") }}{% endcall %}{% if labelled %}Listen{% endif %}
+{% macro speak_button(url, extra="", form=False, labelled=False, tone="text-aegis-muted hover:text-aegis-text", label="Listen") %}
+<button type="button" data-speak="{{ url }}" data-state="idle" {% if form %}data-speak-form{% endif %} aria-label="{{ label }}" title="{{ label }}" aria-pressed="false" class="group relative {% if labelled %}inline-flex items-center gap-1 text-sm {% endif %}{{ tone }} {{ extra }} aria-pressed:text-aegis-text data-[state=speaking]:text-aegis-teal">
+  {% call voice_states("w-3.5 h-3.5") %}{{ icon("speaker", "w-3.5 h-3.5") }}{% endcall %}{% if labelled %}{{ label }}{% endif %}
 </button>
 {% endmacro %}
 

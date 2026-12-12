@@ -33,6 +33,7 @@ from app.services.ai.domains.voice.catalog import (
     speaking_model,
 )
 from app.services.ai.domains.voice.models import DEFAULT_TTS_VOICES, TTSProvider
+from app.services.ai.domains.voice.tts import server
 from app.services.ai.models.voice import CallSetup, VoiceProfile
 
 # The first profile, seeded from ``.env``.
@@ -134,8 +135,11 @@ def hearing(model_id: str) -> dict[str, str]:
 
 def speaking(model_id: str) -> bool:
     """Whether ``model_id`` is a speaking model: one the catalog knows,
-    with voices."""
-    return bool(get_tts_model(model_id) and get_tts_voices(model_id=model_id))
+    with voices (Base's are clips, which a process may not have read)."""
+    return bool(
+        get_tts_model(model_id)
+        and (get_tts_voices(model_id=model_id) or model_id in server.CLONER.kinds)
+    )
 
 
 async def hear_with(session: AsyncSession, settings: Any, model_id: str) -> CallSetup:
@@ -192,7 +196,15 @@ async def _refuse_taken(session: AsyncSession, name: str) -> None:
         raise VoiceProfileError(f'There is already a voice called "{name}".')
 
 
-list_profiles = queries.all_profiles
+async def list_profiles(session: AsyncSession) -> list[VoiceProfile]:
+    """Every voice profile, by name, with the clips' names read for the
+    catalog (``clips.known``): every surface listing profiles comes here."""
+    from . import clips
+
+    await clips.known(session)
+    return await queries.all_profiles(session)
+
+
 active_profile = queries.active_profile
 call_setup = queries.call_setup
 

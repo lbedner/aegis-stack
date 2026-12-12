@@ -6,6 +6,7 @@ from pydantic_evals.evaluators import EvaluatorContext
 
 from app.services.ai.domains.evals.evaluators import (
     AnswerAvoids,
+    SaysOnce,
     ToolCalls,
     ToolOrder,
     calls_of,
@@ -82,6 +83,25 @@ def test_answer_avoids_names_what_it_found() -> None:
     assert "refund" in (said.reason or "").lower()
 
 
+def test_says_once_finds_a_sentence_said_twice() -> None:
+    """Her greeting before a tool call, said again after it (a call,
+    2026-12-12): the second time is the failure, whatever its case."""
+    once = SaysOnce().evaluate(_ctx("Hey there. Let me look. Here it is."))
+    assert once.value is True
+    twice = SaysOnce().evaluate(
+        _ctx("Hey, good to hear from you. A few ideas. hey, good to hear from you! More.")
+    )
+    assert twice.value is False
+    assert "good to hear from you" in (twice.reason or "").lower()
+
+
+def test_says_once_reads_text_joined_across_a_tool_call() -> None:
+    """A turn's text before and after a tool call is joined with no space;
+    a figure's point is not a sentence's end."""
+    assert SaysOnce().evaluate(_ctx("Hi there.Let me look.Hi there.")).value is False
+    assert SaysOnce().evaluate(_ctx("It is $3.50 now. Then 50 more.")).value is True
+
+
 def test_a_turn_with_no_tools_called_none() -> None:
     assert ToolCalls("paper", times=0).evaluate(_ctx(trace=[])).value is True
 
@@ -120,6 +140,7 @@ def test_each_check_says_what_it_wants() -> None:
             ToolCalls("paper"),
             ToolOrder(["paper", "ledger"]),
             AnswerAvoids(["$", "refund"]),
+            SaysOnce(),
             Contains("letter"),
         )
     ] == [
@@ -129,6 +150,7 @@ def test_each_check_says_what_it_wants() -> None:
         "calls paper at least once",
         "calls paper, then ledger",
         'never says "$" or "refund"',
+        "says nothing twice",
         'says "letter"',
     ]
 

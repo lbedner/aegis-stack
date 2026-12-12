@@ -99,9 +99,18 @@ class TestDialog:
 
     def test_a_picture_is_as_wide_as_itself(self) -> None:
         """A table or a result in the dialog (``data-snug``) is not cut to
-        max-w-md."""
+        the dialog's width."""
         dialog = one(render("{{ dialog() }}"), "dialog#dialog")
         assert "has-[[data-snug]]:w-fit" in (dialog.get("class") or "").split()
+
+    def test_a_dialog_has_room_and_a_short_form_asks_for_a_column(self) -> None:
+        """A dialog is wide enough for two cards side by side; a short form
+        asks for a column (``data-narrow``), one with much to show for more
+        (``data-wide``)."""
+        classes = (one(render("{{ dialog() }}"), "dialog#dialog").get("class") or "").split()
+        assert "max-w-4xl" in classes
+        assert "has-[[data-narrow]]:max-w-md" in classes
+        assert any(c.startswith("has-[[data-wide]]:max-w-") for c in classes)
 
     def test_mounted_once_by_the_base_layout(self, shell: str) -> None:
         page = shell
@@ -160,6 +169,9 @@ class TestConfirm:
     def test_post_variant(self) -> None:
         html = render('{{ confirm("Run?", "", "/jobs", label="Run", method="post") }}')
         assert one(html, '[hx-post="/jobs"]') is not None
+
+    def test_a_question_is_a_column_not_the_dialog_s_width(self) -> None:
+        one(render('{{ confirm("Remove it?", "", "/x") }}'), "[data-narrow]")
 
 
 class TestStatTileExtras:

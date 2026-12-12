@@ -10,7 +10,7 @@ on to the end of it; an approval made then was answered under it.
 import asyncio
 from collections.abc import Awaitable, Callable
 import time
-from typing import Any
+from typing import Any, TypeVar
 
 from pydantic_ai.realtime.codec import AudioDelta, OutputTranscript
 
@@ -29,6 +29,31 @@ Say = Callable[[str], Awaitable[bytes]]
 # transcript, never in another voice and never ending the call.
 notices = Hook("call notice")
 
+T = TypeVar("T")
+
+
+class Outage:
+    """One engine of a call (its voice, its hearing) failing: the caller is
+    told ``told`` once, until it works again, and the call goes on."""
+
+    def __init__(self, told: str, failing: str) -> None:
+        self._told, self._failing = told, failing
+        self.down = False  # told, and it has not worked since
+
+    async def guard(self, work: Awaitable[T]) -> T | None:
+        """``work``'s result; None where it failed, told once an outage
+        (not each sentence or turn)."""
+        try:
+            done = await work
+        except Exception:
+            if not self.down:
+                logger.exception(self._failing)
+                notices.tell(self._told)
+            self.down = True
+            return None
+        self.down = False
+        return done
+
 
 class Voice:
     """What one call says: ``say`` makes each sentence's audio, ``tell``
@@ -36,8 +61,10 @@ class Voice:
     it cannot be said."""
 
     def __init__(self, say: Say, tell: Callable[[Any], None], down: str = "") -> None:
-        self._say, self._tell, self._down = say, tell, down
-        self._mute = False  # told it cannot speak, and it has not since
+        self._say, self._tell = say, tell
+        self._mute = Outage(
+            down or "Her voice cannot speak", "A call's sentence could not be said"
+        )
         self.spoke = False  # the answer in flight has said something
         # ponytail: when it has all played is reckoned here, as the page
         # queues it (voice.js ``playhead``); have the player report it if
@@ -48,15 +75,7 @@ class Voice:
         """``sentence`` said, after those ``said`` before it."""
         text = sentence.strip()
         self.spoke = True
-        try:
-            audio = await self._say(text)
-        except Exception:
-            if not self._mute:  # once an outage, not each sentence
-                logger.exception("A call's sentence could not be said")
-                notices.tell(self._down or "Her voice cannot speak")
-            self._mute = True
-        else:
-            self._mute = False
+        if (audio := await self._mute.guard(self._say(text))) is not None:
             seconds = len(audio) / 2 / OUTPUT_RATE  # PCM16
             self._until = max(time.monotonic(), self._until) + seconds
             self._tell(AudioDelta(audio))

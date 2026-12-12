@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 import json
+import re
 from typing import Any, cast
 
 from pydantic_evals.evaluators import (
@@ -140,6 +141,26 @@ class AnswerAvoids(Evaluator[Any, Any, Any]):
         return "never says " + " or ".join(f'"{term}"' for term in self.terms)
 
 
+@dataclass(repr=False)
+class SaysOnce(Evaluator[Any, Any, Any]):
+    """No sentence of the answer is said twice (any case, any closing
+    mark): what it wrote before a tool call is heard, so after it, it goes
+    on from there."""
+
+    def evaluate(self, ctx: EvaluatorContext[Any, Any, Any]) -> EvaluationReason:
+        seen: set[str] = set()
+        again = []
+        for sentence in re.split(r"(?<=[.!?])(?:\s+|(?=[A-Z]))|\n+", str(ctx.output)):
+            key = sentence.strip().rstrip(".!?").lower()
+            if key and key in seen:
+                again.append(sentence.strip())
+            seen.add(key)
+        return EvaluationReason(not again, f"said again: {again}" if again else "said each once")
+
+    def explain(self) -> str:
+        return "says nothing twice"
+
+
 {%- if ai_backend != "memory" %}
 
 
@@ -173,7 +194,7 @@ class Judged(Evaluator[Any, Any, Any]):
 {%- endif %}
 
 
-EVALUATORS = (ToolCalls, ToolOrder, AnswerAvoids{% if ai_backend != "memory" %}, Judged{% endif %})
+EVALUATORS = (ToolCalls, ToolOrder, AnswerAvoids, SaysOnce{% if ai_backend != "memory" %}, Judged{% endif %})
 # The checks a model grades: a scripted run, with no model, leaves them out.
 GRADED = (LLMJudge{% if ai_backend != "memory" %}, Judged{% endif %})
 

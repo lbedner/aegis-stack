@@ -432,6 +432,11 @@ def get_stt_providers() -> list[ProviderInfo]:
     return _STT_PROVIDERS.copy()
 
 
+def get_stt_provider(provider_id: str) -> ProviderInfo | None:
+    """A hearing provider by id; None for one the catalog does not know."""
+    return next((p for p in _STT_PROVIDERS if p.id == provider_id), None)
+
+
 def get_stt_models(provider_id: str | None = None) -> list[ModelInfo]:
     """Get STT models (with a hearing server's, listed so far), optionally
     filtered by provider."""

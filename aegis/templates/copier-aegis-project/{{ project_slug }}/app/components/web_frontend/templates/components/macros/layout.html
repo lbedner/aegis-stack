@@ -163,20 +163,19 @@
    free. Content is loaded by htmx into ``#dialog-body`` (pattern 4);
    app.js opens the dialog when a swap lands there, and closing clears it
    so a stale body never flashes on the next open. A chat card opened
-   larger sits on the page's own black, as it does in the thread; a tool
-   run (its script and output, read line by line) gets room, and so does a
-   form with much to pick from (``data-wide``); a table, a picture or a
-   video (``data-snug``) is as wide as itself. Mounted
-   once by the app shell, outside ``#app-content``. #}
+   larger sits on the page's own black, as it does in the thread; content
+   with much to show (``data-wide``) gets the page, a form
+   (``data-narrow``, which ``hx_dialog_post`` sets) a column, and a table, a picture or a video
+   (``data-snug``) is as wide as itself. Mounted once by the app shell,
+   outside ``#app-content``. #}
 {% macro dialog() %}
 <dialog id="dialog"
         x-data="{}"
         @close="if (!$el.open) $el.querySelector('#dialog-body').innerHTML = ''"
-        class="bg-aegis-card text-aegis-text border border-aegis-border rounded-lg shadow-2xl p-0 w-full max-w-md
+        class="bg-aegis-card text-aegis-text border border-aegis-border rounded-lg shadow-2xl p-0 w-full max-w-4xl
                has-[[data-card]]:bg-aegis-bg
                has-[[data-fit-whole]]:max-w-[min(90rem,calc(100vw-2rem))]
-               has-[[data-run]]:max-w-4xl
-               has-[[data-wide]]:max-w-3xl
+               has-[[data-wide]]:max-w-[92rem] has-[[data-narrow]]:max-w-md
                has-[[data-snug]]:w-fit has-[[data-snug]]:max-w-[calc(100vw-2rem)]
                backdrop:bg-aegis-scrim/60 backdrop:backdrop-blur-sm">
   <div class="flex justify-end px-3 pt-3">
@@ -520,11 +519,16 @@
    response closes the dialog and navigates or swaps as it sees fit;
    nothing swaps here (hx-swap="none"). #}
 {% macro confirm(title, body, url, label="Remove", method="delete", attrs="", tone="danger") %}
+{#- ``data-narrow`` because a confirmation is always a question and two
+    buttons: the dialog sizes itself from its body, and a short question
+    drawn across its full width is a line the eye has to travel. -#}
+<div data-narrow>
 {{ dialog_title(title, body) }}
 <div class="flex items-center justify-end gap-3">
   {% set verb %}hx-{{ method }}="{{ url }}" hx-swap="none" {{ attrs|safe }}{% endset %}
   {{ cancel_button() }}
   {{ action(label, verb, tone) }}
+</div>
 </div>
 {% endmacro %}
 

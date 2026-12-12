@@ -280,6 +280,21 @@
 
 ### Fixed
 
+- A call's working sound waits for her to pick up: a local model's read
+  of the call before its opening is a step, and the typing played over
+  the ring (`callState.typing`).
+- Dialogs have room: the one modal defaults to `max-w-4xl` (Calls and
+  voice cut its names short at `max-w-md`), every dialog form and
+  confirmation stays a column (`data-narrow`, set by `hx_dialog_post`),
+  and `data-wide` is page-wide.
+- A call whose hearing server fails no longer ends: the caller is told
+  once, by name ("speaches stopped: your words cannot be heard"), and the
+  call stays on, as when her voice stops. It rings until she speaks (up to
+  a minute), so a cold local model's opening is the ring, not dead air.
+- What she says beside a tool call is not said again after its result:
+  the call manners, the meeting manners and the chat prompt say so, and
+  the evals' new `SaysOnce` check fails a reply that repeats a sentence
+  (a case in the system dataset).
 - `inference[no_chat]` with no speech, hearing or embeddings server is
   refused: it ran nothing, and `init`, `aegis add` and the stack menu all
   built it. The menu lists the rule (`inference-runs-something`) with an

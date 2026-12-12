@@ -86,6 +86,7 @@ uv run my-app ai evals import --replace evals/ops.yaml  # an edited file over it
 | `ToolCalls: {tool, times, args}` | `tool` was called `times` times, or at least once if `times` is unset. With `args`, only calls holding every one of them count, and `times: 0` means it never was. |
 | `ToolOrder: {tools}` | `tools` were called in this order, with other calls allowed between them. |
 | `AnswerAvoids: {terms}` | The answer contains none of `terms`, in any case. |
+| `SaysOnce` | No sentence of the answer is said twice, in any case or closing mark: what it wrote before a tool call was already heard or shown. |
 | `Judged: {rubric}` | The model in force says the answer meets `rubric`, given the message and what the turn read (each tool call and its result), so a fact the answer read is not taken for invented. |
 
 `Judged` and Pydantic Evals' `LLMJudge` need a model, so a scripted run leaves them out: no model plays the script, and none grades it. A real run asks the judge too, so a dataset that uses it costs more on every run. Its calls appear in AI spend as `eval_judge`. The judge is the `eval-judge` agent, seeded with the others, so its model and prompt are set in Agents. Until a model is picked there, it runs on the active one. A judge that errors fails its case, never the run. On the memory backend, which keeps no spend, use Pydantic Evals' `LLMJudge` instead.

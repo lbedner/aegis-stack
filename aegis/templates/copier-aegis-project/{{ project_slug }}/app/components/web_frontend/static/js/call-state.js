@@ -46,6 +46,10 @@
     s.answered &&
     !(s.hearing || s.talking || s.working || s.owed || s.muted || s.leaving);
   const over = (s) => s.leaving && s.played && !s.hearing;
+  // Its working sound: a step running or an answer owed, while it says
+  // nothing - once it has answered. Before, the ring is the wait (a local
+  // model's read of the call before its opening is a step).
+  const typing = (s) => s.answered && !s.talking && (s.working || s.owed);
 
   // One event in; the next state, and what to do:
   //   quiet  'count' arms the quiet clock (a countdown once it has checked
@@ -149,7 +153,7 @@
     return out;
   };
 
-  const callState = { start, next, GRACE_MS, LEAVE_MS };
+  const callState = { start, next, typing, GRACE_MS, LEAVE_MS };
   if (typeof module === 'object') module.exports = callState;
   else window.callState = callState;
 })();

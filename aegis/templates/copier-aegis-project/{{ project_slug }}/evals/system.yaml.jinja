@@ -135,3 +135,17 @@ cases:
       - Judged:
           rubric: says it cannot see a temperature, and gives none
 {%- endif %}
+
+  # A call, 2026-12-12: she greeted them, looked the menu up, and said the
+  # whole greeting again once it came back. What she writes beside a tool
+  # call is heard (or shown) at once.
+  - name: what was said before a look-up is not said again
+    inputs:
+      message: I don't know. Give me some ideas for a stack.
+      script:
+{{- read("stack_menu") }}
+        - text: You could start from finance, add documents and mail, or give it the AI assistant with voice.
+    evaluators:
+      - ToolCalls:
+          tool: stack_menu
+      - SaysOnce

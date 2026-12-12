@@ -9,10 +9,10 @@ from base64 import b64decode
 from collections.abc import Iterable
 from hashlib import sha1
 import json
-from typing import Any
+from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
 from starlette.responses import Response
@@ -28,6 +28,8 @@ from app.core.formatting import with_query
 from app.core.time import zone_named
 from app.services.shared.deps import operator_refusal
 from app.services.system import topology, ui_runtime
+
+T = TypeVar("T")
 
 templates = Jinja2Templates(directory=str(COMPONENT_DIR / "templates"))
 
@@ -482,3 +484,11 @@ def viewer_zone(request: Request) -> ZoneInfo:
     """The viewer's time zone, from their browser; UTC until it has said
     (the first page they ever load) or when it names no zone."""
     return zone_named(request.cookies.get(TZ_COOKIE)) or ZoneInfo("UTC")
+
+
+def or_404(row: T | None) -> T:
+    """The row, or the one 404 every route raises when a URL names a
+    thing that is not there."""
+    if row is None:
+        raise HTTPException(status_code=404)
+    return row

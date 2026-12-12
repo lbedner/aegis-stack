@@ -87,27 +87,15 @@ if KEEPS_PROFILES:
     from fastapi import Request
     from fastapi.responses import Response
 
-    from app.components.backend.api.ai.speech import said
+    from app.components.backend.api.ai.speech import heard
     from app.core.config import settings
     from app.core.db import get_async_session
     from app.services.ai.service import (
-        SpeechRequest,
-        TTSService,
         call_setup,
         clips,
         design,
         profiles,
     )
-
-    async def _heard(voice_settings: Any, missing: str = "") -> Response:
-        """The preview passage said with ``voice_settings`` (404 ``missing``
-        where there are none)."""
-        if voice_settings is None:
-            raise HTTPException(404, missing)
-        heard = await said(
-            SpeechRequest(text=design.PREVIEW_TEXT), TTSService(voice_settings)
-        )
-        return Response(content=heard.audio, media_type=heard.media_type)
 
     def _picked(query: Any) -> Any:
         picked, errors = design.parse_design(query)
@@ -140,8 +128,9 @@ if KEEPS_PROFILES:
     @router.get("/design/preview")
     async def design_preview(request: Request) -> Response:
         """The choices in the query heard unsaved, as they would be said."""
-        return await _heard(
-            design.design_settings(_picked(request.query_params), settings)
+        return await heard(
+            design.design_settings(_picked(request.query_params), settings),
+            design.PREVIEW_TEXT,
         )
 
     @router.get("/design/profiles/{profile_id}/preview")
@@ -149,19 +138,18 @@ if KEEPS_PROFILES:
         """A saved profile's voice, whichever one is in use."""
         async with get_async_session(read_only=True) as db:
             voice = await profiles.profile_voice(db, profile_id, settings)
-        return await _heard(
-            voice,
-            missing=f"No voice profile {profile_id}",
+        return await heard(
+            voice, design.PREVIEW_TEXT, missing=f"No voice profile {profile_id}"
         )
 
     @router.get("/design/clips/{clip_id}/audio")
     async def clip_audio(clip_id: int, db: Any = Depends(_session)) -> Response:
         """A clip's own audio, the voice its clone is spoken from."""
         try:
-            heard = await clips.heard(db, clip_id)
+            audio = await clips.heard(db, clip_id)
         except (clips.ClipError, LookupError) as exc:
             raise HTTPException(404, str(exc)) from None
-        return Response(content=heard, media_type="audio/wav")
+        return Response(content=audio, media_type="audio/wav")
 
     @router.get("/design/profiles", response_model=list[call_setup.Speaker])
     async def design_profiles(db: Any = Depends(_session)) -> Any:

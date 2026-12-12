@@ -14,6 +14,9 @@ from typing import Any
 
 from pydantic_ai.realtime.codec import AudioDelta, OutputTranscript
 
+from app.core.hooks import Hook
+from app.core.log import logger
+
 from ..tts import realtime
 
 # What the call says out (Kokoro's).
@@ -21,14 +24,20 @@ OUTPUT_RATE = realtime.RATE
 
 # A sentence into PCM16 at ``OUTPUT_RATE``.
 Say = Callable[[str], Awaitable[bytes]]
+# Her voice stopping on a call, to whoever watches it (the relay: a notice
+# on the page), once until it speaks again: its words go on in the
+# transcript, never in another voice and never ending the call.
+notices = Hook("call notice")
 
 
 class Voice:
     """What one call says: ``say`` makes each sentence's audio, ``tell``
-    hands the call what was said."""
+    hands the call what was said; ``down`` is what the caller is told when
+    it cannot be said."""
 
-    def __init__(self, say: Say, tell: Callable[[Any], None]) -> None:
-        self._say, self._tell = say, tell
+    def __init__(self, say: Say, tell: Callable[[Any], None], down: str = "") -> None:
+        self._say, self._tell, self._down = say, tell, down
+        self._mute = False  # told it cannot speak, and it has not since
         self.spoke = False  # the answer in flight has said something
         # ponytail: when it has all played is reckoned here, as the page
         # queues it (voice.js ``playhead``); have the player report it if
@@ -39,10 +48,18 @@ class Voice:
         """``sentence`` said, after those ``said`` before it."""
         text = sentence.strip()
         self.spoke = True
-        audio = await self._say(text)
-        seconds = len(audio) / 2 / OUTPUT_RATE  # PCM16
-        self._until = max(time.monotonic(), self._until) + seconds
-        self._tell(AudioDelta(audio))
+        try:
+            audio = await self._say(text)
+        except Exception:
+            if not self._mute:  # once an outage, not each sentence
+                logger.exception("A call's sentence could not be said")
+                notices.tell(self._down or "Her voice cannot speak")
+            self._mute = True
+        else:
+            self._mute = False
+            seconds = len(audio) / 2 / OUTPUT_RATE  # PCM16
+            self._until = max(time.monotonic(), self._until) + seconds
+            self._tell(AudioDelta(audio))
         self._tell(OutputTranscript((" " if said else "") + text))
         said.append(text)
 

@@ -7,7 +7,7 @@
    the pronunciation list.
    Previews play through voice.js's Listen handler ([data-speak]). #}
 {% from "components/macros/icons.html" import icon %}
-{% from "components/macros/chat.html" import call_part, model_row, model_search, voice_chip, speaking_line, speaker_row %}
+{% from "components/macros/chat.html" import call_part, model_row, model_search, voice_chip, voice_unloaded, speaking_line, speaker_row %}
 {% from "components/macros/form.html" import action, button_classes, field, text_input, number_input, select, primary_button %}
 {% from "components/macros/feedback.html" import error_banner, empty_state %}
 {% from "components/macros/layout.html" import chip, dialog_back, dialog_title, lazy %}
@@ -23,6 +23,7 @@
    whether it can be heard now, each with a preview; the line under sums
    the call up. Every voice, and making one, is behind Voices. #}
 <div id="voice-profiles" class="space-y-4">
+  {{ voice_unloaded(unloaded) }}
   {{ dialog_title("Calls and voice" if setup is not none else "Voice", "A pick takes effect on the next call, or the next thing said.") }}
   {% if setup is not none %}
   <div class="space-y-2" data-calls data-call-mode="{{ setup.mode }}">

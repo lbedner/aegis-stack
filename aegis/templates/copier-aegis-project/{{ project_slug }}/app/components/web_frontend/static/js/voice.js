@@ -680,6 +680,8 @@
       // composer, which carries on the same conversation in text.
       hangUp();
       say(null, event.reason);
+    } else if (event.type === 'notice') {
+      toast(event.text, 'error'); // her voice stopped; the call goes on
     } else if (event.type === 'working') {
       stepping(event.label);
     } else if (event.type === 'done') {

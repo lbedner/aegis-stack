@@ -288,13 +288,15 @@ def _no_background_sampling(monkeypatch: pytest.MonkeyPatch) -> None:
 
 {% if include_ai and ai_voice -%}
 @pytest.fixture(autouse=True)
-def _no_clip_names(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The clips' names as last read (``server.CLIP_NAMES``) are the
-    process's: each test starts with none, so one test's clips are not
-    another's voices."""
-    from app.services.ai.domains.voice.tts import server
+def _no_voice_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clips' names as last read (``server.CLIP_NAMES``) and the
+    previews said (``service.KEPT``) are the process's: each test starts
+    with none, so one test's clips are not another's voices, nor its
+    previews another's audio."""
+    from app.services.ai.domains.voice.tts import server, service
 
     monkeypatch.setattr(server, "CLIP_NAMES", {})
+    monkeypatch.setattr(service, "KEPT", type(service.KEPT)())
 
 
 @pytest.fixture(autouse=True)
@@ -793,7 +795,7 @@ def clip_speech(
         def __init__(self, voice_settings: Any) -> None:
             self.voice = voice_settings.TTS_VOICE
 
-        async def synthesize(self, request: Any) -> Any:
+        async def synthesize(self, request: Any, **_: Any) -> Any:
             said.append((self.voice, request.text, async_db_session.in_transaction()))
             return SimpleNamespace(audio=wav(b"\0\0" * 2_400))
 

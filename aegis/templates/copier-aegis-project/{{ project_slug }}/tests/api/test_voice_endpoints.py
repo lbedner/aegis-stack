@@ -652,7 +652,7 @@ class TestFailuresKeepTheirTextInTheLog:
         """What the provider's answer means reaches the page; its text does not."""
 
         class _Speaker:
-            async def synthesize(self, request: object) -> None:
+            async def synthesize(self, request: object, **_: object) -> None:
                 raise RuntimeError(SECRET) from AnsweredError(503, SECRET)
 
         with patch(
@@ -663,6 +663,36 @@ class TestFailuresKeepTheirTextInTheLog:
         assert response.status_code == 503
         assert "busy" in response.json()["detail"]
         assert SECRET not in response.text
+
+
+class TestAPreviewHeardOncePlaysAtOnce:
+    """A preview is said once a process for what decides its sound: a
+    second play is instant (a cold local model takes ~18 s)."""
+
+    def test_a_second_play_is_not_said_again(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.services.ai.domains.voice.tts.service import TTSService
+
+        said: list[object] = []
+
+        async def _said(self: object, request: object, user_id: object) -> object:
+            said.append(request)
+            return SpeechResult(
+                audio=b"heard", format=AudioFormat.MP3, provider=TTSProvider.OPENAI
+            )
+
+        monkeypatch.setattr(TTSService, "_said", _said)
+        url = f"/api/v1/voice/preview/{OpenAIVoice.ALLOY.value}"
+
+        plays = [
+            client.get(url),
+            client.get(url),
+            client.get(url, params={"speed": 1.3}),
+        ]
+
+        assert [r.content for r in plays] == [b"heard"] * 3
+        assert len(said) == 2  # the slower one is another sound
 
 
 class TestVoiceChatCarriesTheTurn:
@@ -764,12 +794,12 @@ class TestDesign:
             def __init__(self, voice_settings: object) -> None:
                 heard.append(voice_settings)
 
-            async def synthesize(self, request: object) -> SpeechResult:
+            async def synthesize(self, request: object, **_: object) -> SpeechResult:
                 return SpeechResult(
                     audio=b"RIFF", format=AudioFormat.WAV, provider=TTSProvider.GEMINI
                 )
 
-        with patch("app.components.backend.api.voice.overview.TTSService", _TTS):
+        with patch("app.components.backend.api.ai.speech.TTSService", _TTS):
             response = client.get(
                 "/api/v1/voice/design/preview",
                 params={"voice": "Kore", "style": "newsreader"},
@@ -848,13 +878,13 @@ def test_a_saved_profile_is_heard_in_its_own_voice(client: TestClient) -> None:
         def __init__(self, voice_settings: object) -> None:
             heard.append(voice_settings)
 
-        async def synthesize(self, request: object) -> SpeechResult:
+        async def synthesize(self, request: object, **_: object) -> SpeechResult:
             return SpeechResult(
                 audio=b"RIFF", format=AudioFormat.WAV, provider=TTSProvider.OPENAI
             )
 
     summary = client.get("/api/v1/voice/design/profiles").json()[0]
-    with patch("app.components.backend.api.voice.overview.TTSService", _TTS):
+    with patch("app.components.backend.api.ai.speech.TTSService", _TTS):
         response = client.get(f"/api/v1/voice/design/profiles/{summary['id']}/preview")
         missing = client.get("/api/v1/voice/design/profiles/999999/preview")
 

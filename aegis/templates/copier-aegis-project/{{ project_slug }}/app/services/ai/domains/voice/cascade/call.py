@@ -44,6 +44,7 @@ class CascadeRealtimeModel(RealtimeModel):
         hear: Hear,
         say: Say,
         ear: Callable[[], turns.Listener] = turns.Listener,
+        down: str = "",
     ) -> None:
         super().__init__(
             profile=RealtimeModelProfile(
@@ -53,6 +54,7 @@ class CascadeRealtimeModel(RealtimeModel):
             )
         )
         self.brain, self._hear, self._say, self._ear = brain, hear, say, ear
+        self.down = down  # what the caller is told when ``say`` cannot
 
     @property
     def model_name(self) -> str:
@@ -106,7 +108,17 @@ async def for_call(ai: Any, model: str, *, user_id: str | None) -> CascadeRealti
         line = SpeechRequest(text=sentence, format=AudioFormat.WAV)
         return pcm_at(OUTPUT_RATE, (await ai.tts.synthesize(line, user_id)).audio)
 
-    return CascadeRealtimeModel(brain, hear=hear, say=say)
+    return CascadeRealtimeModel(brain, hear=hear, say=say, down=_down(settings))
+
+
+def _down(settings: Any) -> str:
+    """What the caller is told when the voice's engine stops: "mlx-audio
+    stopped: Illiana Qwen cannot speak"."""
+    from ..catalog import get_tts_provider
+
+    engine = get_tts_provider(settings.TTS_PROVIDER)
+    who = settings.VOICE_PROFILE or "her voice"
+    return f"{engine.name if engine else settings.TTS_PROVIDER} stopped: {who} cannot speak"
 
 
 def pcm_at(rate: int, audio: bytes) -> bytes:

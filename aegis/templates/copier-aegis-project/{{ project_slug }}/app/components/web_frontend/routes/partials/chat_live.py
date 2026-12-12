@@ -22,31 +22,17 @@ means leaving the call.
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable
 import contextlib
 import functools
 import json
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, WebSocket
-from pydantic_ai.messages import (
-    FunctionToolCallEvent,
-    PartDeltaEvent,
-    PartEndEvent,
-    PartStartEvent,
-    RealtimeInputSpeechEndEvent,
-    RealtimeInputSpeechStartEvent,
-    RealtimeResponseInterruptedEvent,
-    RealtimeTurnCompleteEvent,
-    SpeechPart,
-    SpeechPartDelta,
-)
 
 from app.components.backend.api.ai.service import ai_service
 from app.components.web_frontend import chat_surface as chat
 from app.components.web_frontend.chat_surface import ChatSurface
-from app.core.chat_transcript import trace_label
-from app.core.concurrency import background
 from app.core.config import settings
 from app.core.db import get_async_session
 from app.core.log import logger
@@ -54,16 +40,15 @@ from app.core.pages import page_stage
 from app.services.ai.service import (
     ChatAttachment,
     LiveEngine,
-    call_stages,
     line,
     live_engines,
     realtime_calls,
     to_spoken,
 )
-from app.services.ai.service.trace import record_tool_call
 from app.services.shared.deps import get_optional_owner_user_id
 
 from .chat_live_lines import CUES, SEEN_CHARS, TIME_UP, opening, say
+from .chat_live_relay import send, staging, tell
 
 # A mount's longest call (``ChatSurface.longest_call``): this long before
 # it, the assistant is cued to wrap up; at it, the call ends and the page
@@ -95,76 +80,6 @@ async def _engine_now() -> tuple[LiveEngine | None, dict[str, Any] | None]:
             "per_second": await live_engines.per_second(db, engine),
         }
     return engine, info
-
-
-async def _send(ws: WebSocket, message: dict[str, Any]) -> None:
-    try:
-        await ws.send_json(message)
-    except Exception:  # the page hung up first
-        return
-
-
-def _working(step: str | None) -> dict[str, Any]:
-    """A step of her turn for the page (its status line and trail), or
-    None: her turn is done."""
-    return {"type": "done"} if step is None else {"type": "working", "label": step}
-
-
-async def _tell(ws: WebSocket, event: Any) -> None:
-    """What the page shows of an event, if anything."""
-    said: dict[str, Any] | None = None
-    if isinstance(event, RealtimeResponseInterruptedEvent):
-        said = {"type": "interrupted"}  # drop what has not been played
-    elif isinstance(event, RealtimeInputSpeechStartEvent):
-        # OpenAI and xAI hear you start before any word is transcribed (a
-        # transcript comes once you stop): you talking is never quiet.
-        said = {"type": "onset"}
-    elif isinstance(event, RealtimeInputSpeechEndEvent):
-        said = {"type": "turn_end"}  # its answer is owed
-    elif isinstance(event, FunctionToolCallEvent):
-        if event.part.tool_name == realtime_calls.END_CALL:
-            said = {"type": "hang_up"}  # after the goodbye has played
-        else:
-            step: list[dict[str, Any]] = []
-            record_tool_call(step, event)
-            said = _working(trace_label(step[0]))
-    elif isinstance(event, RealtimeTurnCompleteEvent):
-        said = _working(None)
-    elif (
-        isinstance(event, PartStartEvent)
-        and isinstance(event.part, SpeechPart)
-        and event.part.speaker == "user"
-    ):
-        # Gemini reports no onset of speech: your first transcribed words
-        # are it, and "heard" is the end. No quiet counts in between.
-        said = {"type": "hearing"}
-    elif (
-        isinstance(event, PartDeltaEvent)
-        and isinstance(event.delta, SpeechPartDelta)
-        and event.delta.speaker == "assistant"
-        and event.delta.transcript
-    ):
-        # Her words so far, as she says them: a card on screen follows
-        # the part she names (mentions.js).
-        said = {"type": "saying", "text": event.delta.transcript}
-    elif isinstance(event, PartEndEvent) and isinstance(event.part, SpeechPart):
-        side = "heard" if event.part.speaker == "user" else "said"
-        said = {"type": side, "text": event.part.transcript or ""}
-    if said:
-        await _send(ws, said)
-
-
-@contextlib.contextmanager
-def _staging(ws: WebSocket) -> Iterator[None]:
-    """Each stage of a local call (``call_stages``: hearing, the model
-    reading the call) to the page as a step, its status line and trail;
-    None ends a turn's steps with no answer to come."""
-
-    def told(stage: str | None) -> None:
-        background(_send(ws, _working(stage)))
-
-    with call_stages.watching(told):
-        yield
 
 
 def _said(text: str) -> dict[str, Any]:
@@ -199,7 +114,7 @@ async def _shown(
         if not picture.media_type.startswith("image/"):
             raise ValueError("only a picture can be shown on a call")
     except ValueError:
-        await _send(ws, {"type": "looked"})
+        await send(ws, {"type": "looked"})
         return
     try:
         seen = await see(picture)
@@ -208,7 +123,7 @@ async def _shown(
         await say(session, "not_seen", as_app=as_app)
     else:
         await say(session, "saw", as_app=as_app, seen=seen)
-    await _send(ws, {"type": "looked"})
+    await send(ws, {"type": "looked"})
 
 
 async def _carry(
@@ -279,7 +194,7 @@ async def _carry(
                 deaf_until = min(deaf_until, now + HEARD_AFTER_ANSWER_SECONDS)
             elif said.get("type") == "played":  # talked over: heard this far
                 if await realtime_calls.cut_where_heard(session, said.get("bytes")):
-                    await _send(ws, {"type": "interrupted"})
+                    await send(ws, {"type": "interrupted"})
             elif cue := _cue(said):
                 await say(session, cue, as_app=as_app)
 
@@ -344,7 +259,7 @@ def live_router(
     async def show_cards(ws: WebSocket, card_ids: list[str]) -> None:
         """A card drawn mid-call, up while it is talked about."""
         for card_id in card_ids:
-            await _send(ws, {"type": "card", "url": f"{mount.path}/cards/{card_id}"})
+            await send(ws, {"type": "card", "url": f"{mount.path}/cards/{card_id}"})
 
     @router.websocket("/live/ws")
     async def live_call(
@@ -365,7 +280,7 @@ def live_router(
         # The page the call is on (the socket says which): her actions
         # on it go out as they are taken (``page_action``).
         on_page = bound.page_at(page)
-        with page_stage(on_page, lambda act: _send(ws, {"type": "page", **act})):
+        with page_stage(on_page, lambda act: send(ws, {"type": "page", **act})):
             how: CallEnded = "refused"
             try:
                 if not chat.offers_calls(bound):  # no phone on their page
@@ -402,7 +317,7 @@ def live_router(
                         return
                     server_end = by
                     logger.info("Live call ended by the server", by=by, reason=reason)
-                    await _send(ws, {"type": "ended", "reason": reason})
+                    await send(ws, {"type": "ended", "reason": reason})
                     stopped.set()
 
                 async def clock(session: Any, longest: float) -> None:
@@ -441,7 +356,7 @@ def live_router(
                     (its voice, and its thinking); the mount's check may
                     end the call there."""
                     spent = {"cost": cost, "thinking": thinking}
-                    await _send(ws, {"type": "saved"} | (spent if operator else {}))
+                    await send(ws, {"type": "saved"} | (spent if operator else {}))
                     if server_end or not bound.call_check:
                         return
                     if reason := await bound.call_check(bound):
@@ -453,7 +368,7 @@ def live_router(
                 # The call's ledger row is kept on its own session, each
                 # write committed as it lands (``drive``).
                 async with get_async_session() as ledger:
-                    with _staging(ws):
+                    with staging(ws):
                         how = await realtime_calls.drive(
                             ai_service,
                             realtime,
@@ -471,7 +386,7 @@ def live_router(
                                 as_app=as_app,
                                 opens=opens,
                             ),
-                            on_event=lambda event: _tell(ws, event),
+                            on_event=lambda event: tell(ws, event),
                             on_saved=saved,
                             on_drawn=lambda card_ids: show_cards(ws, card_ids),
                             conversation_id=conversation.id,

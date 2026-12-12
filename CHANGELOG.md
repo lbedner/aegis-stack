@@ -9,6 +9,17 @@
 
 ### Added
 
+- **No silent fallback.** A chain call whose voice engine stops no longer
+  ends: the caller is told once, by name ("mlx-audio stopped: Illiana Qwen
+  cannot speak"), and her words go on in the transcript. Profiles that
+  fail to load at startup are a banner on every voice screen, not only a
+  log line (#2344).
+- **A preview heard once plays at once.** Each voice preview (a voice, an
+  unsaved design, a saved profile, the chat Voices dialog) is kept in the
+  process by what decides its sound: the engine and its server, the model,
+  the voice, and the line as sent with its delivery and speed. A second
+  play is instant; a changed choice is said again, and a clip forgets its
+  previews when saved or deleted. Replies are never kept (#2342).
 - **Clips are voices.** A Qwen3-TTS Base clone is spoken from a clip, a
   row of its own (`voice_clip`: a name, its audio in object storage, the
   words said in it, the voice it came from) and a voice any profile can

@@ -20,6 +20,7 @@ from app.core.storage import get_storage  # noqa: E402
 from app.services.ai.domains.voice import clips, profiles  # noqa: E402
 from app.services.ai.domains.voice.catalog import get_voice  # noqa: E402
 from app.services.ai.domains.voice.tts import cloning, server  # noqa: E402
+from app.services.ai.domains.voice.tts import service as tts  # noqa: E402
 from app.services.ai.domains.voice.tts.realtime import wav  # noqa: E402
 
 LILY = "local_server:bf_lily"
@@ -80,9 +81,12 @@ async def test_a_clip_needs_a_name_its_words_and_audio(
 async def test_only_an_uploaded_clips_words_change(
     async_db_session: AsyncSession, clip_speech: list[Any]
 ) -> None:
-    """One made from a voice says the passage, whatever it is told."""
+    """One made from a voice says the passage, whatever it is told; its
+    clone's previews are said again after."""
     lily = await _lily(async_db_session)
     gran = await clips.made(async_db_session, "Gran", _wav(), "Hello.")
+    heard = tts.Sound("mlx_audio", "", server.QWEN_BASE, server.clip_voice(gran.id), "")
+    tts.KEPT[heard] = SimpleNamespace()  # type: ignore[assignment]
 
     lily = await clips.edit(async_db_session, lily.id, "Lily", "Something else.")
     gran = await clips.edit(async_db_session, gran.id, "", "Hello, love.")
@@ -90,6 +94,7 @@ async def test_only_an_uploaded_clips_words_change(
     assert (lily.name, lily.words) == ("Lily", cloning.PASSAGE)
     assert (gran.name, gran.words) == ("Gran", "Hello, love.")
     assert server.CLIP_NAMES[lily.id] == ("Lily", LILY)
+    assert heard not in tts.KEPT
 
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # two clips made in turn

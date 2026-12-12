@@ -62,9 +62,9 @@
 
 {# Form-level errors (pattern 1's 422 re-render). Renders nothing for an
    empty list, so a form template can call it unconditionally. #}
-{% macro error_banner(errors) %}
+{% macro error_banner(errors, attrs="") %}
 {% if errors %}
-<div role="alert" class="text-xs text-error bg-aegis-error/5 border border-aegis-error/40 rounded px-3 py-2">
+<div role="alert" {{ attrs }} class="text-xs text-error bg-aegis-error/5 border border-aegis-error/40 rounded px-3 py-2">
   <ul class="{{ 'list-disc pl-4 space-y-0.5' if errors|length > 1 else '' }}">
     {% for error in errors %}<li>{{ error }}</li>{% endfor %}
   </ul>

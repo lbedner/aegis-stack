@@ -288,6 +288,22 @@ class TestAtStartup:
         assert (settings.TTS_VOICE, settings.VOICE_REPLY) == ("nova", "answer")
         assert service._tts_service is None
 
+    async def test_profiles_that_fail_to_load_are_said_not_only_logged(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """.env's voice speaks instead: the voice screens say so."""
+        from app.components.backend.startup import voice_profile
+
+        async def broken(*_: Any) -> None:
+            raise RuntimeError("no such table: voice_profile")
+
+        monkeypatch.setattr(profiles, "unloaded", [])
+        monkeypatch.setattr(profiles, "load_active", broken)
+
+        await voice_profile.startup_hook()
+
+        assert profiles.unloaded == [profiles.UNLOADED]
+
 
 # Reads the active voice twice on purpose (before and after one is made),
 # so each read of the rows it loads runs exactly twice.

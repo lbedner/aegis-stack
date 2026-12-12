@@ -21,7 +21,7 @@ from .catalog import get_tts_providers, get_voice
 from .models import SpeechRequest
 from .tts import cloning, server
 from .tts.server import clip_voice
-from .tts.service import TTSService
+from .tts.service import TTSService, forget
 
 # The rate a clip is kept at: Base's own.
 RATE = 24_000
@@ -91,9 +91,13 @@ def _tidy(words: str) -> str:
 
 
 async def _saved(db: AsyncSession, clip: VoiceClip) -> VoiceClip:
+    """``clip`` written, named, and its clone's previews said again (its
+    words or, under an id used before, its audio may differ)."""
     db.add(clip)
     await db.commit()
     _named(clip)
+    if clip.id is not None:
+        forget(clip_voice(clip.id))
     return clip
 
 
@@ -150,6 +154,7 @@ async def remove(db: AsyncSession, clip_id: int) -> str:
     await db.delete(clip)
     await db.commit()
     server.CLIP_NAMES.pop(clip_id, None)
+    forget(clip_voice(clip_id))
     return clip.name
 
 

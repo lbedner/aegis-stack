@@ -79,6 +79,21 @@ def _voice(client: TestClient, tab: str = "models", **query: str) -> str:
     return response.text
 
 
+# The tab twice in turn, the banner on and then off: its reads repeat.
+@pytest.mark.queryspy(allow_n_plus_one=True)
+@pytest.mark.parametrize("tab", ["profiles", "clips", "models"])
+async def test_profiles_that_failed_to_load_are_a_banner_on_every_tab(
+    client: TestClient,
+    hers: VoiceProfile,
+    monkeypatch: pytest.MonkeyPatch,
+    tab: str,
+) -> None:
+    monkeypatch.setattr(profiles, "unloaded", [profiles.UNLOADED])
+    assert text(one(_voice(client, tab), "[data-voice-unloaded]")) == profiles.UNLOADED
+    monkeypatch.setattr(profiles, "unloaded", [])
+    none(_voice(client, tab), "[data-voice-unloaded]")
+
+
 def _rows(html: str, kind: str) -> list[Any]:
     return select(html, f'{ROWS}[data-facet-kind="{kind}"]')
 

@@ -4,7 +4,9 @@
    Models fills the window below the header (``.overseer-fill``): its rows
    scroll, the line to say and the file to transcribe stay in sight. #}
 {% from "components/macros/layout.html" import section_tabs %}
+{% from "components/macros/chat.html" import voice_unloaded %}
 <div class="{{ 'overseer-fill flex flex-col' if tab == 'models' }}">
+{{ voice_unloaded(unloaded) }}
 {% if tabs|length > 1 %}
 {{ section_tabs(tabs, "Voice views", "ai-voice-tabs") }}
 {% endif %}

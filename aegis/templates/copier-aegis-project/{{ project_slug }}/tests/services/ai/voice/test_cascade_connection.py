@@ -203,6 +203,65 @@ async def test_a_failed_hearing_ends_the_call_with_its_error() -> None:
                     pass
 
 
+async def test_a_voice_that_stops_is_told_once_and_the_call_goes_on() -> None:
+    """Her engine went down mid-answer (mlx-audio quit): the caller is told
+    which voice cannot speak, once, and her words still reach the
+    transcript; the call is not ended, nor said in another voice."""
+    lines = iter((b"Your checking has 42 dollars.",))
+
+    async def stops(sentence: str) -> bytes:
+        if (line := next(lines, None)) is None:
+            raise ConnectionError("mlx-audio refused the connection")
+        return line
+
+    model = CascadeRealtimeModel(
+        FunctionModel(stream_function=_brain),
+        hear=_hear,
+        say=stops,
+        ear=ear,
+        down="mlx-audio stopped: Illiana Qwen cannot speak",
+    )
+    told: list[str] = []
+    agent = Agent()
+
+    @agent.tool_plain
+    def balance() -> str:
+        """The checking balance."""
+        return "$42"
+
+    with voice.notices.watching(told.append):
+        async with agent.realtime(model).session() as session:
+            await _ask(session)
+            async with asyncio.timeout(5):
+                async for event in session:
+                    if isinstance(event, RealtimeTurnCompleteEvent):
+                        break
+            history = session.all_messages()
+
+    assert told == ["mlx-audio stopped: Illiana Qwen cannot speak"]
+    spoken = [
+        part.transcript
+        for message in history
+        for part in message.parts
+        if isinstance(part, SpeechPart)
+    ]
+    assert spoken[-1] == ANSWER
+
+
+async def test_a_call_names_the_engine_and_the_voice_it_speaks_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "TTS_PROVIDER", "mlx_audio")
+    monkeypatch.setattr(settings, "VOICE_PROFILE", "Illiana Qwen")
+    ai = SimpleNamespace(stt=SimpleNamespace(), tts=SimpleNamespace())
+
+    model = await call.for_call(ai, "ollama:qwen3.8:27b", user_id="u1")
+
+    assert model.down == "mlx-audio stopped: Illiana Qwen cannot speak"
+
+
 async def test_a_failed_answer_ends_the_call_with_its_error() -> None:
     """The local model refused the opening (past its window, a 500)."""
 

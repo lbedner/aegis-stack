@@ -11,6 +11,7 @@
 {% from "components/macros/form.html" import button_classes, control %}
 {% from "components/macros/icons.html" import icon %}
 {% from "components/macros/layout.html" import avatar, badge, copy_icon %}
+{% from "components/macros/feedback.html" import error_banner %}
 {% import "components/macros/layout.html" as layout %}
 
 {# What a voice control is doing, drawn from its data-state (voice.js only
@@ -256,6 +257,10 @@
 {# The composer's model chip: the active model's id, opening the picker.
    Re-rendered out of band by a pick. #}
 {% macro model_chip(chip, path, oob=False) %}{{ composer_chip("chat-model", chip.label, path, "Switch the active model", "data-model", chip.model, oob) }}{% endmacro %}
+
+{# Why the voice profiles did not load at startup (``profiles.unloaded``),
+   on every voice screen: .env's voice speaks meanwhile. #}
+{% macro voice_unloaded(unloaded) %}{{ error_banner(unloaded, "data-voice-unloaded") }}{% endmacro %}
 
 {# The composer's voice chip: the engine a live call runs on (``calling``), else
    the active voice profile's name, opening the dialog that picks both.

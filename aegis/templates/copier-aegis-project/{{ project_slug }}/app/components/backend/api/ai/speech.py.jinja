@@ -9,6 +9,7 @@ from app.services.ai.service import (
     ProviderError,
     SpeechRequest,
     SpeechResult,
+    TTSService,
     unsaid,
 )
 from fastapi import (
@@ -336,16 +337,27 @@ async def synthesize_speech(
     )
 
 
-async def said(request: SpeechRequest, tts: Any = None) -> SpeechResult:
+async def said(
+    request: SpeechRequest, tts: Any = None, *, keep: bool = False
+) -> SpeechResult:
     """``request`` said aloud by ``tts`` (the configured voice when None),
     or a 503 with why not (``unsaid``): every route that speaks comes here,
     so a provider's own text, which can carry a key or a URL, stays in the
-    log."""
+    log. ``keep``: a preview, said once for what decides its sound."""
     try:
-        return await (tts or ai_service.tts).synthesize(request)
+        return await (tts or ai_service.tts).synthesize(request, keep=keep)
     except Exception as exc:
         logger.exception("Speech synthesis failed")
         raise HTTPException(status_code=503, detail=unsaid(exc)) from None
+
+
+async def heard(voice_settings: Any, text: str, missing: str = "") -> Response:
+    """``text`` said in ``voice_settings``' voice, kept (a preview played
+    again plays at once); 404 ``missing`` where there are none."""
+    if voice_settings is None:
+        raise HTTPException(status_code=404, detail=missing or "No such voice")
+    result = await said(SpeechRequest(text=text), TTSService(voice_settings), keep=True)
+    return Response(content=result.audio, media_type=result.media_type)
 
 
 @router.post("/synthesize/stream")

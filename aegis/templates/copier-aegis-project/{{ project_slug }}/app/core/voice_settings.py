@@ -42,6 +42,9 @@ class VoiceSettings(SpeechServerSettings):
     # Her voice, one of TTS_PROVIDER's (None: its default); a live call on
     # that provider's vendor speaks it too (``live_engines.call_voice``).
     TTS_VOICE: str | None = None
+    # The profile those are, by name, where one is applied (None: .env's
+    # voice speaks): what a call says cannot speak when its engine stops.
+    VOICE_PROFILE: str | None = None
     # Sent to the model as ``speed`` (it used to be read and never sent).
     TTS_SPEED: float = Field(default=1.0, ge=TTS_SPEED_MIN, le=TTS_SPEED_MAX)
     # How it is said, as a voice's text written by hand: sent as is when no

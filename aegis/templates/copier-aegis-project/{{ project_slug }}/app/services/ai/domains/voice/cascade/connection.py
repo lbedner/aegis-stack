@@ -119,7 +119,7 @@ class CascadeConnection(RealtimeConnection):
         self._opening: asyncio.Task[None] | None = None  # its answer
         # Words heard and not yet sent to the model (``_replied``).
         self._unasked: list[str] = []
-        self._voice = Voice(model._say, self._tell)
+        self._voice = Voice(model._say, self._tell, model.down)
         self._speaking = False  # the caller, between a turn's start and end
         # An answer is due: real words heard, or tool results back. It waits
         # while the caller speaks, so the next words join the question.

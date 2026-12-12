@@ -4,7 +4,8 @@ to work at startup.
 The voice is table data, like the active model (``llm_active_model``): the
 first boot seeds a profile from ``.env``, and from then on the active row is
 applied onto the running settings. A missing table (migrations not yet run)
-must not stop the app from booting: ``.env`` is already the right default.
+must not stop the app from booting: ``.env`` speaks, and the voice screens
+say so (``profiles.unloaded``).
 """
 
 from typing import Any
@@ -23,6 +24,7 @@ async def startup_hook() -> Any:
             active = await profiles.load_active(session, settings, ai_service)
     except Exception:
         logger.exception("Could not load the active voice profile")
+        profiles.unloaded = [profiles.UNLOADED]  # the voice screens say so
         return None
     if active is not None:
         logger.info(

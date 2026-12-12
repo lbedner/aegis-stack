@@ -34,7 +34,11 @@ from starlette.websockets import WebSocketDisconnect
 from app.components.web_frontend import chat_surface, overseer_access
 from app.components.web_frontend.chat_surface import ChatSurface
 from app.components.web_frontend.overseer_ai_chat import OVERSEER
-from app.components.web_frontend.routes.partials import chat_live, chat_live_lines
+from app.components.web_frontend.routes.partials import (
+    chat_live,
+    chat_live_lines,
+    chat_live_relay,
+)
 from app.core.tools import current_owner_user_id, current_subject
 from app.services.ai.domains.chat.page_actions import page_action
 from app.services.ai.domains.voice import realtime_calls
@@ -689,7 +693,7 @@ class TestABoundCall:
         async def bound() -> ChatSurface:
             return replace(OVERSEER, user="7", subject="42", voice_agent_slug="voice")
 
-        monkeypatch.setattr(chat_live, "_tell", tell)
+        monkeypatch.setattr(chat_live, "tell", tell)
         with _calls(replace(OVERSEER, bind=bound)).websocket_connect(SOCKET) as ws:
             ws.receive_json()
             ws.send_bytes(b"\x10\x20")  # the fake plays once it hears you
@@ -901,16 +905,14 @@ async def test_your_speech_is_relayed_from_its_first_sound() -> None:
         RealtimeInputSpeechStartEvent,
     )
 
-    from app.components.web_frontend.routes.partials import chat_live
-
     told: list[dict[str, object]] = []
 
     class Page:
         async def send_json(self, message: dict[str, object]) -> None:
             told.append(message)
 
-    await chat_live._tell(Page(), RealtimeInputSpeechStartEvent())  # type: ignore[arg-type]
-    await chat_live._tell(Page(), RealtimeInputSpeechEndEvent())  # type: ignore[arg-type]
+    await chat_live_relay.tell(Page(), RealtimeInputSpeechStartEvent())  # type: ignore[arg-type]
+    await chat_live_relay.tell(Page(), RealtimeInputSpeechEndEvent())  # type: ignore[arg-type]
     assert told == [{"type": "onset"}, {"type": "turn_end"}]
 
 
@@ -918,8 +920,6 @@ async def test_her_words_reach_the_page_as_she_says_them() -> None:
     """Her transcript so far, each time it grows, so a card on screen can
     follow what she names; your words are not hers to follow."""
     from pydantic_ai.messages import PartDeltaEvent, SpeechPartDelta
-
-    from app.components.web_frontend.routes.partials import chat_live
 
     told: list[dict[str, object]] = []
 
@@ -937,7 +937,7 @@ async def test_her_words_reach_the_page_as_she_says_them() -> None:
         delta("assistant", None),  # audio only
         delta("user", "and you"),
     ):
-        await chat_live._tell(Page(), event)  # type: ignore[arg-type]
+        await chat_live_relay.tell(Page(), event)  # type: ignore[arg-type]
     assert told == [
         {"type": "saying", "text": "First the"},
         {"type": "saying", "text": "First the Server"},
@@ -948,7 +948,6 @@ async def test_each_stage_of_a_local_call_reaches_the_page_as_a_step() -> None:
     """The status line and trail name what a local call is doing (hearing,
     the model reading the call), and a turn heard as nothing ends them:
     it sat on "working" for minutes with no word of why (2026-11-21)."""
-    from app.components.web_frontend.routes.partials import chat_live
     from app.services.ai.service import call_stages
 
     told: list[dict[str, object]] = []
@@ -957,11 +956,28 @@ async def test_each_stage_of_a_local_call_reaches_the_page_as_a_step() -> None:
         async def send_json(self, message: dict[str, object]) -> None:
             told.append(message)
 
-    with chat_live._staging(Page()):  # type: ignore[arg-type]
+    with chat_live_relay.staging(Page()):  # type: ignore[arg-type]
         call_stages.tell("Hearing you")
         call_stages.tell(None)
         await asyncio.sleep(0)
     assert told == [{"type": "working", "label": "Hearing you"}, {"type": "done"}]
+
+
+async def test_a_voice_that_stops_on_a_call_is_told_to_the_page() -> None:
+    from app.services.ai.service import call_notices
+
+    told: list[dict[str, object]] = []
+
+    class Page:
+        async def send_json(self, message: dict[str, object]) -> None:
+            told.append(message)
+
+    with chat_live_relay.staging(Page()):  # type: ignore[arg-type]
+        call_notices.tell("mlx-audio stopped: Illiana Qwen cannot speak")
+        await asyncio.sleep(0)
+    assert told == [
+        {"type": "notice", "text": "mlx-audio stopped: Illiana Qwen cannot speak"}
+    ]
 
 
 class TestCues:

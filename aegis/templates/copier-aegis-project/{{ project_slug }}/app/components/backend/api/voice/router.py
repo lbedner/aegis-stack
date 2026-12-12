@@ -332,6 +332,7 @@ async def _generate_preview(
     result = await said(
         SpeechRequest(text=preview_text, voice=voice_id, speed=speed or 1.0),
         TTSService(spoken),
+        keep=True,
     )
     return Response(
         content=result.audio,

@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.components.backend.api.ai import speech
 from app.components.web_frontend import chat_calls
 from app.components.web_frontend.overseer_ai_chat import OVERSEER
 from app.components.web_frontend.routes.partials import chat_voices
@@ -221,6 +222,17 @@ async def _setup(session: AsyncSession) -> CallSetup:
 async def _unset(*keys: str) -> dict[str, str | None]:
     """``overview.read_keys`` with no key set anywhere."""
     return dict.fromkeys(keys)
+
+
+def test_profiles_that_failed_to_load_are_a_banner_in_the_dialog(
+    hx: TestClient,
+    voices: dict[str, VoiceProfile],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.ai.service import profiles
+
+    monkeypatch.setattr(profiles, "unloaded", [profiles.UNLOADED])
+    assert text(one(hx.get(VOICES).text, "[data-voice-unloaded]")) == profiles.UNLOADED
 
 
 class TestTheChip:
@@ -1030,10 +1042,10 @@ class TestPreviewing:
             def __init__(self, voice_settings: Any) -> None:
                 pass
 
-            async def synthesize(self, request: Any) -> Any:
+            async def synthesize(self, request: Any, **_: Any) -> Any:
                 raise RuntimeError("the provider refused")
 
-        monkeypatch.setattr(chat_voices, "TTSService", _Unreachable)
+        monkeypatch.setattr(speech, "TTSService", _Unreachable)
         response = client.get(f"{VOICES}/{voices['marin'].id}/preview")
         assert response.status_code == 503
 
@@ -1049,11 +1061,11 @@ class TestPreviewing:
             def __init__(self, voice_settings: Any) -> None:
                 heard.append(voice_settings)
 
-            async def synthesize(self, request: Any) -> Any:
+            async def synthesize(self, request: Any, **_: Any) -> Any:
                 heard.append(request)
                 return SimpleNamespace(audio=b"ID3", media_type="audio/mpeg")
 
-        monkeypatch.setattr(chat_voices, "TTSService", _TTS)
+        monkeypatch.setattr(speech, "TTSService", _TTS)
         active = settings.TTS_VOICE
         response = client.get(f"{VOICES}/{voices['nova'].id}/preview")
 

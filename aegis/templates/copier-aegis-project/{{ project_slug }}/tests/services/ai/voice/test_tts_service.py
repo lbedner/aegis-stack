@@ -364,3 +364,89 @@ class TestUnsaid:
         looped.__cause__ = looped
 
         assert "log" in unsaid(looped)
+
+
+class TestAPreviewHeardOncePlaysAtOnce:
+    """A preview kept (``keep=True``) is said once a process for what
+    decides its sound: the voice, model, engine, delivery, speed and line.
+    Change any of them and it is said again; a reply is never kept."""
+
+    def _service(self, monkeypatch, said: list, **settings):  # noqa: ANN001, ANN003, ANN202
+        from app.services.ai.domains.voice.models import (
+            AudioFormat,
+            SpeechResult,
+        )
+
+        async def _synthesize(request):  # noqa: ANN001, ANN202
+            said.append(request)
+            return SpeechResult(
+                audio=f"audio {len(said)}".encode(),
+                format=AudioFormat.MP3,
+                provider=TTSProvider.OPENAI,
+            )
+
+        provider = MagicMock()
+        provider.synthesize = _synthesize
+        service = TTSService(voice_settings(OPENAI_API_KEY="k", **settings))
+        monkeypatch.setattr(service, "_get_provider", AsyncMock(return_value=provider))
+        monkeypatch.setattr(service, "_record_usage", AsyncMock())
+        return service
+
+    async def test_a_second_play_is_not_said_again(self, monkeypatch) -> None:  # noqa: ANN001
+        from app.services.ai.domains.voice.models import SpeechRequest
+
+        said: list = []
+        service = self._service(monkeypatch, said, TTS_INSTRUCTIONS="Warm.")
+        line = SpeechRequest(text="Hi", voice="nova")
+
+        first = await service.synthesize(line, keep=True)
+        again = await service.synthesize(line, keep=True)
+
+        assert len(said) == 1 and again.audio == first.audio
+
+    async def test_what_decides_its_sound_is_said_apart(self, monkeypatch) -> None:  # noqa: ANN001
+        from app.services.ai.domains.voice.models import SpeechRequest
+
+        said: list = []
+        warm = self._service(monkeypatch, said, TTS_INSTRUCTIONS="Warm.")
+        brisk = self._service(monkeypatch, said, TTS_INSTRUCTIONS="Brisk.")
+        for request in (
+            SpeechRequest(text="Hi", voice="nova"),
+            SpeechRequest(text="Hi", voice="alloy"),
+            SpeechRequest(text="Hello", voice="nova"),
+            SpeechRequest(text="Hi", voice="nova", speed=1.3),
+        ):
+            await warm.synthesize(request, keep=True)
+        await brisk.synthesize(SpeechRequest(text="Hi", voice="nova"), keep=True)
+
+        assert len(said) == 5
+
+    async def test_a_reply_is_never_kept(self, monkeypatch) -> None:  # noqa: ANN001
+        from app.services.ai.domains.voice.models import SpeechRequest
+        from app.services.ai.domains.voice.tts import service as tts
+
+        said: list = []
+        service = self._service(monkeypatch, said)
+        line = SpeechRequest(text="Hi", voice="nova")
+
+        await service.synthesize(line)
+        await service.synthesize(line)
+
+        assert len(said) == 2 and not tts.KEPT
+
+    async def test_a_voice_forgotten_is_said_again(self, monkeypatch) -> None:  # noqa: ANN001
+        """A clip renamed or reworded speaks differently under the same id."""
+        from app.services.ai.domains.voice.models import SpeechRequest
+        from app.services.ai.domains.voice.tts import service as tts
+
+        said: list = []
+        service = self._service(monkeypatch, said)
+        nova, alloy = (SpeechRequest(text="Hi", voice=v) for v in ("nova", "alloy"))
+        await service.synthesize(nova, keep=True)
+        await service.synthesize(alloy, keep=True)
+
+        tts.forget("nova")
+        await service.synthesize(nova, keep=True)
+        await service.synthesize(alloy, keep=True)
+
+        assert [r.voice for r in said] == ["nova", "alloy", "nova"]

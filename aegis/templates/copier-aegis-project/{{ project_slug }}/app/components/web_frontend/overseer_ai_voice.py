@@ -103,6 +103,13 @@ def _designs() -> Any:
     return getattr(_ai(), "design", None)
 
 
+def _unloaded() -> list[str]:
+    """Why the voice profiles did not load at startup (``profiles.unloaded``);
+    none where the stack keeps none."""
+    profiles = getattr(_ai(), "profiles", None)
+    return profiles.unloaded if profiles else []
+
+
 async def voice_context(db: "AsyncSession", query: Mapping[str, str]) -> dict[str, Any]:
     """The tab asked for (Models where nothing can be designed: no
     profiles kept), under the tab row; Profiles is the list, or one
@@ -111,6 +118,7 @@ async def voice_context(db: "AsyncSession", query: Mapping[str, str]) -> dict[st
     if _designs() is None:
         tab = "models"
     frame = {
+        "unloaded": _unloaded(),
         "tab": tab,
         "tabs": tab_links(
             "voice",

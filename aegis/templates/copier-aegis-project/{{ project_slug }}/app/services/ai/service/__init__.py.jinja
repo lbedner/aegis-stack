@@ -190,6 +190,9 @@ if TYPE_CHECKING:
     from app.services.ai.domains.voice.cascade.connection import (
         stages as call_stages,
     )
+    from app.services.ai.domains.voice.cascade.voice import (
+        notices as call_notices,
+    )
     from app.services.ai.domains.voice.live_voice import live_voice
 {%- endif %}
 {%- if ai_voice %}

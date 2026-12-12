@@ -69,6 +69,7 @@ def setting_values(
         values |= {key: getattr(setup, column) for column, key in SETUP.items()}
     if profile is not None:
         values |= {key: getattr(profile, column) for column, key in VOICE.items()}
+        values["VOICE_PROFILE"] = profile.name
         values |= delivery.voiced(delivery.of(profile), profile.extra)
     return values
 
@@ -414,6 +415,12 @@ async def seeded_active(session: AsyncSession, settings: Any) -> VoiceProfile:
         return active
     await _seeded_profile(session, settings)
     return await active_profile(session)  # type: ignore[return-value]
+
+
+# Why the profiles did not load at startup, as the voice screens' banner
+# says it (empty: they did). .env's voice speaks meanwhile.
+UNLOADED = "The voice profiles could not be loaded: the .env voice is speaking. The log has why."
+unloaded: list[str] = []
 
 
 async def load_active(

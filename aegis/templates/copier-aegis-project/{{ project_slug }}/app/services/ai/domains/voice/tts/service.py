@@ -5,10 +5,11 @@ Provides a high-level interface for speech synthesis with provider abstraction,
 configuration management, and streaming support.
 """
 
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 import logging
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from ..models import (
     MEDIA_TYPES,
@@ -26,6 +27,36 @@ from .config import TTSConfig, get_tts_config
 from .providers import BaseTTSProvider, get_tts_provider
 
 logger = logging.getLogger(__name__)
+
+# Previews said this process (``synthesize(keep=True)``), by what decides
+# their sound (``TTSService._sound``): a second play is instant, a cold
+# local model is waited on once. A changed choice is a new key; a voice whose
+# sound changes under its id (a clip reworded) is ``forget``-ed.
+# ponytail: per process, the oldest of 128 dropped (~10 MB); Redis if
+# previews should outlive a restart or be shared between workers.
+# ponytail: a Gemini preview its lite fallback answered (quota, a timeout)
+# is kept as the main model's until the process restarts.
+
+
+class Sound(NamedTuple):
+    """What decides how a line sounds (``TTSService._sound``)."""
+
+    provider: str
+    server_url: str
+    model: str
+    voice: str
+    line: str  # the request as sent, its delivery and speed in it
+
+
+KEPT: OrderedDict[Sound, SpeechResult] = OrderedDict()
+KEPT_MAX = 128
+
+
+def forget(voice: str) -> None:
+    """Every preview kept of ``voice``: said again when next played."""
+    for key in [k for k in KEPT if k.voice == voice]:
+        del KEPT[key]
+
 
 # What a provider's answer means, by the HTTP status it answered with: said
 # on the page in place of its own text, which can carry a key or a URL.
@@ -198,16 +229,33 @@ class TTSService:
             }
         )
 
+    def _sound(self, request: SpeechRequest) -> Sound:
+        """What decides how ``request`` sounds: the engine (its server), the
+        model, the voice, and the line as sent (delivery and speed
+        included)."""
+        sent = self._configured(request)
+        return Sound(
+            self.provider_type.value,
+            str(self._config.server_url),
+            self.model,
+            sent.voice or self.voice,
+            sent.model_dump_json(exclude={"voice"}),
+        )
+
     async def synthesize(
         self,
         request: SpeechRequest,
         user_id: str | None = None,
+        *,
+        keep: bool = False,
     ) -> SpeechResult:
         """Synthesize speech from text.
 
         Args:
             request: SpeechRequest containing text and synthesis options.
             user_id: Optional user identifier for usage tracking.
+            keep: A preview: said once a process for what decides its
+                sound, and played from ``KEPT`` after.
 
         Returns:
             SpeechResult with synthesized audio data and metadata.
@@ -215,6 +263,18 @@ class TTSService:
         Raises:
             RuntimeError: If synthesis fails.
         """
+        if not keep:
+            return await self._said(request, user_id)
+        key = self._sound(request)
+        if (kept := KEPT.get(key)) is not None:
+            KEPT.move_to_end(key)
+            return kept
+        KEPT[key] = result = await self._said(request, user_id)
+        if len(KEPT) > KEPT_MAX:
+            KEPT.popitem(last=False)
+        return result
+
+    async def _said(self, request: SpeechRequest, user_id: str | None) -> SpeechResult:
         provider = await self._get_provider()
 
         logger.debug(

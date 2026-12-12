@@ -4,13 +4,13 @@
    profile speaks it. #}
 {% from "components/macros/layout.html" import dialog_title %}
 {% from "components/macros/form.html" import action, field, form_footer, text_input, textarea %}
-{% from "pages/overseer/ai/_voice_macros.html" import clip_plays %}
+{% from "pages/overseer/ai/_voice_macros.html" import clip_plays, delete_action %}
 <div class="space-y-4">
   {{ dialog_title(clip.name, subtitle=clip.origin ~ " · spoken by " ~ clip.spoken) }}
   <div>{{ clip_plays(clip) }}</div>
   <form data-clip-edit hx-post="{{ clip.url }}" hx-swap="none" class="space-y-4">
     {% call field("Name") %}{{ text_input("name", clip.name, required=True) }}{% endcall %}
     {% call field("The words said in it", hint=None if clip.uploaded else "Made from a voice: it says the passage.") %}{{ textarea("words", value=clip.words, rows=4, attrs=('aria-label="The words said in it"' ~ ('' if clip.uploaded else ' readonly'))) }}{% endcall %}
-    {% call form_footer("Save", attrs="data-write") %}{{ action("Delete", 'data-write data-clip-delete hx-delete="' ~ clip.url ~ '" hx-swap="none" hx-confirm="Delete ' ~ clip.name ~ '? Profiles can no longer pick it."', tone="danger") }}{% endcall %}
+    {% call form_footer("Save", attrs="data-write") %}{{ delete_action(clip.url, clip.name, "Profiles can no longer pick it.", "data-clip-delete") }}{% endcall %}
   </form>
 </div>

@@ -166,6 +166,17 @@ def hx_replace(url: str, target: str, oob: str | None = None) -> Markup:
     return Markup(" ".join(f'{k}="{escape(v)}"' for k, v in attrs.items()))
 
 
+def hx_swap(url: str, target: str, verb: str = "get") -> Markup:
+    """The attributes for "this block answers with itself" (pattern 2 on
+    a block): a verb on ``url`` whose response is the whole ``target``,
+    swapped in place. Sign-ins, policies, the budget's suggestions - a
+    block every verb re-renders. No pushed URL and no select: the
+    response IS the block."""
+    return Markup(
+        f'hx-{verb}="{escape(url)}" hx-target="{escape(target)}" hx-swap="outerHTML"'
+    )
+
+
 def image_response(
     request: Request, icon_b64: str, media_type: str = "image/png"
 ) -> Response:
@@ -301,6 +312,8 @@ templates.env.globals["hx_replace"] = hx_replace
 templates.env.globals["hx_dialog"] = hx_dialog
 templates.env.globals["hx_drawer"] = hx_drawer
 templates.env.globals["hx_dialog_post"] = hx_dialog_post
+templates.env.globals["hx_post"] = hx_post
+templates.env.globals["hx_swap"] = hx_swap
 templates.env.globals["hx_drawer_post"] = hx_drawer_post
 
 

@@ -1,0 +1,22 @@
+{# Voice > Pronunciation (overseer_ai_voice.said_context): how every voice
+   says these terms, read aloud and on a live call, from the next thing
+   said. The block answers with itself (``hx_swap``): a saved or removed
+   term, the list back; a 422, the form with why. #}
+{% from "components/macros/feedback.html" import error_banner %}
+{% from "components/macros/form.html" import action, field, primary_button, text_input %}
+{% from "components/macros/table.html" import data_table %}
+<div id="voice-pronunciation" class="space-y-4 max-w-2xl">
+  <p class="text-xs text-aegis-muted">How every voice says these terms, read aloud and on a live call. A change takes effect on the next thing said.</p>
+  {% call(row) data_table([{"key": "term", "label": "Term"}, {"key": "say", "label": "Said as"}], said, empty="No terms yet", flush=False) %}
+  {{ action("Remove", hx_swap(said_url ~ "/delete", "#voice-pronunciation", "post"), tone="danger", vals={"term": row.term}) }}
+  {% endcall %}
+  {# Saving a listed term changes how it is said; a new one joins the list. #}
+  <form {{ hx_swap(said_url, "#voice-pronunciation", "post") }} data-write class="space-y-2">
+    {{ error_banner(errors) }}
+    <div class="grid grid-cols-2 gap-2">
+      {% call field("Term") %}{{ text_input("term", values.term, placeholder="e.g. Traefik", required=True) }}{% endcall %}
+      {% call field("Said as") %}{{ text_input("say", values.say, placeholder="e.g. traffic", required=True) }}{% endcall %}
+    </div>
+    {{ primary_button("Save", type="submit") }}
+  </form>
+</div>

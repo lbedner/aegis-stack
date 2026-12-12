@@ -431,3 +431,16 @@ async def switch_voice(db: "AsyncSession", profile_id: int, service: Any) -> lis
     rows = await profiles.activate(db, profile_id)
     profiles.apply(chosen, settings, service)
     return rows
+
+
+async def rename_voice(
+    db: "AsyncSession", profile_id: int, name: str, service: Any
+) -> Any:
+    """Profile ``profile_id`` called ``name``, heard the same; the one in
+    use applied at once, so a call names it right (``VOICE_PROFILE``). A
+    name blank or taken is refused with why (``VoiceProfileError``)."""
+    profiles = optional(PROFILES)
+    renamed = await profiles.update(db, profile_id, name=name)
+    if renamed.is_active:
+        profiles.apply(renamed, settings, service)
+    return renamed

@@ -1,5 +1,13 @@
 {# The Voice section's own pieces, shared by its tabs and drawers. #}
 {% from "components/macros/chat.html" import speak_button %}
+{% from "components/macros/form.html" import action %}
+{# Delete, asked first: ``url`` takes the DELETE, ``name`` is what goes,
+   ``after`` what that costs, ``mark`` the button's own data- attribute
+   (a profile's editor, a clip's drawer). A quote in the name is escaped
+   by hand: ``|e`` is Markup, and ``~`` would escape the rest with it. #}
+{% macro delete_action(url, name, after, mark) -%}
+{{ action("Delete", 'data-write ' ~ mark ~ ' hx-delete="' ~ url ~ '" hx-swap="none" hx-confirm="Delete ' ~ name|replace('"', '&quot;') ~ '? ' ~ after ~ '"', tone="danger") }}
+{%- endmacro %}
 {# A clip heard as it is and as the clone says it (the Clips list and a
    clip's drawer). #}
 {% macro clip_plays(c) -%}

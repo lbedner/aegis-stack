@@ -83,9 +83,15 @@ def _options(name: str, labels: dict[str, str]) -> list[dict[str, Any]]:
 
 
 # The section's tabs: Profiles (its own address), Clips, then Models.
-TABS = {"profiles": "Profiles", "clips": "Clips", "models": "Models"}
+TABS = {
+    "profiles": "Profiles",
+    "clips": "Clips",
+    "pronunciation": "Pronunciation",
+    "models": "Models",
+}
 CLIP_PARAM = "clip"
 CLIPS_URL = f"{PARTIALS}/voice/clips"
+SAID_URL = f"{PARTIALS}/voice/pronunciation"
 
 
 def clip_drawer_url(clip_id: int | str) -> str:
@@ -131,6 +137,8 @@ async def voice_context(db: "AsyncSession", query: Mapping[str, str]) -> dict[st
         return frame | await _models(db)
     if tab == "clips":
         return frame | await _clips(db, query)
+    if tab == "pronunciation":
+        return frame | said_context()
     if query.get("profile", "").isdigit():
         return frame | await _editor(db, query)
     return frame | await _profiles(db)
@@ -231,6 +239,8 @@ async def _editor(db: "AsyncSession", query: Mapping[str, str]) -> dict[str, Any
         "sample_url": PREVIEW,
         "back_url": section_url("voice"),
         "save_url": f"{PARTIALS}/voice/design",
+        "rename_url": f"{PARTIALS}/voice/profiles/{view.profile.id}/rename",
+        "delete_url": f"{PARTIALS}/voice/profiles/{view.profile.id}",
         "clone_url": f"{CLIPS_URL}/clone",
         "listen_url": f"{API}/design/preview",
         # Each style as it would be picked: its dials, the rest kept.
@@ -307,14 +317,59 @@ async def duplicate(db: "AsyncSession", profile_id: int) -> tuple[str, int | Non
     return await _made(_designs().duplicate_profile(db, profile_id))
 
 
-async def _made(job: Awaitable[Any]) -> tuple[str, int | None]:
-    """What was said of a profile being made, and the profile (None when
-    it was refused, and why)."""
+async def _made(job: Awaitable[Any], done: str = "Made") -> tuple[str, int | None]:
+    """What was said of a profile being made (or ``done`` otherwise), and
+    the profile (None when it was refused, and why)."""
     try:
         made = await job
     except _ai().profiles.VoiceProfileError as exc:
         return str(exc), None
-    return f"Made {made.name}.", made.id
+    return f"{done} {made.name}.", made.id
+
+
+async def rename(
+    db: "AsyncSession", profile_id: int, name: str
+) -> tuple[str, int | None]:
+    """Profile ``profile_id`` renamed (``_made``)."""
+    from app.components.backend.api.ai.service import ai_service
+    from app.services.ai.service import rename_voice
+
+    return await _made(rename_voice(db, profile_id, name, ai_service), "Renamed to")
+
+
+async def delete_profile(db: "AsyncSession", profile_id: int) -> str:
+    """Profile ``profile_id`` deleted; its name. The one in use is refused
+    (``profiles.delete``)."""
+    return await _ai().profiles.delete(db, profile_id)
+
+
+def said_context(
+    values: dict[str, str] | None = None, errors: list[str] | None = None
+) -> dict[str, Any]:
+    """The Pronunciation tab: how every voice says each term, any row
+    removable, and the form a term is saved with (``values`` and
+    ``errors`` as it was sent back)."""
+    return {
+        "said": _ai().pronunciation_list(),
+        "said_url": SAID_URL,
+        "values": values or {},
+        "errors": errors or [],
+    }
+
+
+async def say_as(db: "AsyncSession", term: str, say: str) -> tuple[str, list[str]]:
+    """How ``term`` is said, saved; what was said, or why not."""
+    pronunciations = _ai().pronunciations
+    try:
+        await pronunciations.save(db, term=term, say=say)
+    except pronunciations.PronunciationError as exc:
+        return "", [str(exc)]
+    return f"Saved how {term.strip()} is said.", []
+
+
+async def unsay(db: "AsyncSession", term: str) -> None:
+    """``term`` said as written again."""
+    await _ai().pronunciations.remove(db, term)
 
 
 async def use(db: "AsyncSession", choice: dict[str, str]) -> str:

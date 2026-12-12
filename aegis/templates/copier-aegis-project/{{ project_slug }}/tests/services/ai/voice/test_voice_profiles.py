@@ -142,6 +142,36 @@ class TestActivating:
             await profiles.create(async_db_session, name="Faster")
 
 
+class TestDeleting:
+    async def test_a_voice_not_in_use_can_go(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        await profiles.seed_from_settings(async_db_session, _settings())
+        nova = await profiles.create(async_db_session, name="Nova", voice="nova")
+
+        assert await profiles.delete(async_db_session, nova.id) == "Nova"
+
+        names = [p.name for p in await profiles.list_profiles(async_db_session)]
+        assert names == [profiles.SEEDED_NAME]
+
+    async def test_the_voice_in_use_is_refused(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        seeded = await profiles.seed_from_settings(async_db_session, _settings())
+        assert seeded is not None and seeded.id is not None
+
+        with pytest.raises(profiles.VoiceProfileError, match="in use"):
+            await profiles.delete(async_db_session, seeded.id)
+
+        assert await profiles.active_profile(async_db_session) is not None
+
+    async def test_one_already_gone_says_so(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        with pytest.raises(profiles.VoiceProfileError, match=profiles.GONE):
+            await profiles.delete(async_db_session, 999_999)
+
+
 class TestPickingAModel:
     """What a call hears and runs on is the setup's; what speaks her is the
     voice's own."""

@@ -97,13 +97,6 @@ def form_choices() -> dict[str, list[dict[str, Any]]]:
     }
 
 
-def parse_name(form: Any) -> tuple[dict[str, Any], list[str]]:
-    """A voice's edit form (its name: how it sounds is put together in the
-    voice designer, ``design``), and what is wrong with it."""
-    name = str(form.get("name") or "").strip()
-    return {"name": name}, [] if name else [NEEDS_NAME]
-
-
 def parse_form(form: Any) -> tuple[dict[str, Any], list[str]]:
     """The call setup's form as column values, and what is wrong with it."""
     errors: list[str] = []
@@ -192,9 +185,15 @@ NEEDS_NAME = "A voice needs a name."
 GONE = "That voice no longer exists."
 
 
-async def _refuse_taken(session: AsyncSession, name: str) -> None:
-    if await queries.profile_named(session, name) is not None:
+async def _named(session: AsyncSession, name: str, was: str | None = None) -> str:
+    """``name`` as a voice is called (it was ``was``): stripped, given, and
+    no other voice's; else ``VoiceProfileError`` with why."""
+    name = name.strip()
+    if not name:
+        raise VoiceProfileError(NEEDS_NAME)
+    if name != was and await queries.profile_named(session, name) is not None:
         raise VoiceProfileError(f'There is already a voice called "{name}".')
+    return name
 
 
 async def list_profiles(session: AsyncSession) -> list[VoiceProfile]:
@@ -283,10 +282,7 @@ async def create(
 ) -> VoiceProfile:
     """A new, inactive profile: how ``like`` sounds, else blank (her
     default engine's default voice, nothing else set), with ``changes``."""
-    name = name.strip()
-    if not name:
-        raise VoiceProfileError(NEEDS_NAME)
-    await _refuse_taken(session, name)
+    name = await _named(session, name)
     if like is not None:
         values = {column: getattr(like, column) for column in COPIED}
     else:
@@ -305,15 +301,29 @@ async def update(
     profile = await session.get(VoiceProfile, profile_id)
     if profile is None:
         raise VoiceProfileError(GONE)
-    name = changes.get("name")
-    if name and name != profile.name:
-        await _refuse_taken(session, name)
+    if "name" in changes:
+        changes["name"] = await _named(session, changes["name"], profile.name)
     for column, value in changes.items():
         setattr(profile, column, value)
     profile.updated_at = utcnow()
     session.add(profile)
     await session.commit()
     return profile
+
+
+async def delete(session: AsyncSession, profile_id: int) -> str:
+    """Profile ``profile_id`` gone; its name. The one in use is refused:
+    something must always speak."""
+    profile = await session.get(VoiceProfile, profile_id)
+    if profile is None:
+        raise VoiceProfileError(GONE)
+    if profile.is_active:
+        raise VoiceProfileError(
+            f"{profile.name} is in use: put another in use, then delete it."
+        )
+    await session.delete(profile)
+    await session.commit()
+    return profile.name
 
 
 async def give_voice(

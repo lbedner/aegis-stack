@@ -9,6 +9,11 @@
 
 ### Added
 
+- **One home for each voice job.** The Overseer's Voice page owns the
+  profiles and how terms are said: its editor renames a profile and
+  deletes one (never the one in use), and Pronunciation is a tab of its
+  own. The chat Voices dialog keeps picking (who speaks, what hears and
+  thinks) and links to the page for the rest (#2345).
 - **No silent fallback.** A chain call whose voice engine stops no longer
   ends: the caller is told once, by name ("mlx-audio stopped: Illiana Qwen
   cannot speak"), and her words go on in the transcript. Profiles that

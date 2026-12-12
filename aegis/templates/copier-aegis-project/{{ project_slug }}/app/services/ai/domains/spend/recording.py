@@ -18,13 +18,15 @@ from app.core.tools import current_owner_user_id
 from app.services.ai.domains.llm import queries as llm_queries
 from app.services.ai.domains.llm.timing import tokens_per_second
 from app.services.ai.models.llm import LLMUsage
+from app.services.ai.models.providers import AIProvider
 
 
 def _bare_model_name(model_name: str) -> str:
-    """Strip a vendor prefix ("openai/gpt-4o" → "gpt-4o")."""
-    if "/" in model_name:
-        return model_name.split("/", 1)[1]
-    return model_name
+    """Strip a provider's prefix ("openai/gpt-4o" → "gpt-4o"), and only a
+    provider's: "mlx-community/Qwen4-35B-A3B-4bit" is the model's own id,
+    and cut to its repo it matched no catalog row."""
+    prefix, _, rest = model_name.partition("/")
+    return rest if rest and AIProvider.from_name(prefix) else model_name
 
 
 def _token_count(usage: Any, *names: str) -> int:

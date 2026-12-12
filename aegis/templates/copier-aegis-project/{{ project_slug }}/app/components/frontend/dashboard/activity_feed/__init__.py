@@ -12,7 +12,6 @@ from app.components.frontend.dashboard.activity_feed.grouping import (
 from app.components.frontend.dashboard.activity_feed.rows import (
     ExpandableActivityRow,
     GroupedActivityRow,
-    format_relative_time,
 )
 
 __all__ = [
@@ -20,6 +19,5 @@ __all__ = [
     "EventGroup",
     "ExpandableActivityRow",
     "GroupedActivityRow",
-    "format_relative_time",
     "group_consecutive_events",
 ]

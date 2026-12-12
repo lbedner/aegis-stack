@@ -233,3 +233,23 @@ async def test_the_spend_aggregate_is_one_of_the_apps_windows(
     assert (week.label, week.total_requests, week.total_cost) == ("7d", 1, 0.25)
     every = await aggregates.spend(async_db_session, None)
     assert (every.label, every.total_requests) == ("All", 2)
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # two catalog rows, each listed
+async def test_the_turns_one_engine_served(async_db_session: AsyncSession) -> None:
+    """An inference engine has no event feed; what it served is the
+    ledger's rows for the models its provider serves, newest first."""
+    from app.services.ai.domains.llm.queries import recent_usage
+
+    await listed(async_db_session, "mlx-community/Qwen4-35B-A3B-4bit", "splash")
+    await listed(async_db_session, "gpt-x", "openai")
+    for minute, model in [(1, "mlx-community/Qwen4-35B-A3B-4bit"), (2, "gpt-x")]:
+        call = _call(datetime(2026, 9, 3, 9, minute), "chat:assistant", 0.0)
+        call.model_id = model
+        async_db_session.add(call)
+    async_db_session.add(_call(datetime(2026, 9, 3, 9, 3), "chat:assistant", 0.0))
+    await async_db_session.commit()
+
+    rows = await recent_usage(async_db_session, limit=10, engine="splash")
+
+    assert [r.model_id for r in rows] == ["mlx-community/Qwen4-35B-A3B-4bit"]

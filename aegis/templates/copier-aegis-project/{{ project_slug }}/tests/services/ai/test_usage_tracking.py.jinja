@@ -570,6 +570,27 @@ class TestRecordUsage:
         assert usage_record is not None
         assert usage_record.model_id == llm.model_id
 
+    async def test_a_hugging_face_owner_is_kept_so_the_row_finds_its_model(
+        self, async_db_session: AsyncSession, mock_ai_settings: Any
+    ) -> None:
+        """Only a provider's prefix comes off. ``mlx-community/...`` is the
+        model's own id: cut to its repo, a local engine's turns matched no
+        catalog row, so they had no engine and no vendor (2026-12-12)."""
+        mock_ai_settings.AI_MODEL = "mlx-community/Qwen4-35B-A3B-4bit"
+        service = AIService(mock_ai_settings)
+
+        with _store_session(async_db_session):
+            await service._record_usage(
+                action="chat",
+                usage={"input_tokens": 10, "output_tokens": 5},
+                user_id="user-hf",
+            )
+
+        stmt = select(LLMUsage).where(LLMUsage.user_id == "user-hf")
+        row = (await async_db_session.exec(stmt)).first()
+        assert row is not None
+        assert row.model_id == "mlx-community/Qwen4-35B-A3B-4bit"
+
     async def test_record_usage_database_error_doesnt_fail(
         self,
         mock_ai_settings: Any,

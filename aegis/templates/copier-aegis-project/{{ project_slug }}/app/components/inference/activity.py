@@ -2,10 +2,11 @@
 Inference model activity tracker.
 
 Ephemeral, in-process record of models moving in and out of the inference
-server's memory, powering the dashboard's Activity tab. Deliberately memory-only
-(a bounded deque, same shape as the system activity feed): the tab
-answers "what just happened", not an audit question, so events reset
-with the process.
+server's memory: the moves on the Activity tab, beside the turns the
+engine served (those are the ledger's, and keep). Deliberately memory-only
+(a bounded deque, same shape as the system activity feed): a move answers
+"what just happened", not an audit question, so events reset with the
+process.
 
 Events arrive two ways:
 
@@ -24,6 +25,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
+from app.core.time import utcnow
+
 ActivityAction = Literal["loaded", "unloaded", "evicted"]
 
 
@@ -35,7 +38,7 @@ class ActivityEvent:
     model: str
     vram_gb: float | None  # VRAM the model held, when known
     detected: bool  # True when inferred from a poll diff, not an app call
-    timestamp: datetime = field(default_factory=datetime.now)
+    timestamp: datetime = field(default_factory=utcnow)  # the ledger's clock
 
 
 class ActivityTracker:
@@ -62,7 +65,7 @@ class ActivityTracker:
     def record_loaded(self, model: str) -> None:
         """Record a load this app performed."""
         self._push(ActivityEvent("loaded", model, None, detected=False))
-        self._recent[model] = ("loaded", datetime.now())
+        self._recent[model] = ("loaded", utcnow())
         if self._known is not None:
             # VRAM is unknown until the next poll; 0.0 marks it pending so
             # observe() treats the model as already known (no duplicate event).
@@ -72,7 +75,7 @@ class ActivityTracker:
         """Record an unload this app performed."""
         vram = self._known.pop(model, None) if self._known is not None else None
         self._push(ActivityEvent("unloaded", model, vram or None, detected=False))
-        self._recent[model] = ("unloaded", datetime.now())
+        self._recent[model] = ("unloaded", utcnow())
 
     def observe(self, running: dict[str, float]) -> None:
         """Diff the currently running models against the previous poll.
@@ -126,7 +129,7 @@ class ActivityTracker:
         last_action, when = recent
         if last_action != action:
             return False
-        return (datetime.now() - when).total_seconds() < self._stale_grace_seconds
+        return (utcnow() - when).total_seconds() < self._stale_grace_seconds
 
     def _backfill_vram(self, running: dict[str, float]) -> None:
         # An explicit load records before VRAM is measurable; fill it in
@@ -139,8 +142,8 @@ class ActivityTracker:
 
 
 # Module-level singleton: the dashboard frontend and the API run in the
-# same process, so both the inference sampler (writer) and the modal
-# (reader) see the same instance.
+# same process, so the inference sampler (writer) and the modal and the
+# Overseer Activity tab (readers) see the same instance.
 _tracker: ActivityTracker | None = None
 
 

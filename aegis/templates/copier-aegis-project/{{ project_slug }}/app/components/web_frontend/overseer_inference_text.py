@@ -1,7 +1,7 @@
 """The app's text engine's page under Overseer > Inference (Ollama, or
 llama.cpp): its Overview (what it holds in memory and how much, where the
 app reaches it), Models (every model it has, with load and unload) and
-Activity (models moving in and out of memory). Each render reads the
+Activity (``_activity_rows``). Each render reads the
 inference sampler's last reading (``app.core.series``), taken once a second
 for every viewer while one looks, rather than the last health poll.
 
@@ -11,7 +11,8 @@ row goes Idle, Loading..., Loaded, or says the load failed.
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
+from datetime import datetime
 from typing import Any
 
 from app.components.inference import (
@@ -23,9 +24,9 @@ from app.components.inference import overview as engines
 from app.components.inference.activity import get_inference_activity
 from app.components.inference.engine import InferenceServerStatus
 from app.components.inference.formatting import format_quantization
-from app.core import series
+from app.core import discovery, series
 from app.core.concurrency import background
-from app.core.formatting import format_relative_time
+from app.core.formatting import format_duration_ms, format_relative_time
 from app.core.log import logger
 from app.core.model_picker import format_context_window
 
@@ -39,6 +40,7 @@ PARTIALS = "/partials/overseer/inference"
 # generative model, so it separates nothing.
 CAPABILITIES = ("tools", "vision", "thinking", "embedding")
 EVENT_TONES = {"loaded": "ok", "unloaded": "warn", "evicted": "muted"}
+ACTIVITY_ROWS = 50  # rows on the Activity tab, turns and model moves together
 IN_FLIGHT = {"load": "Loading...", "unload": "Unloading..."}
 FAILED = {"load": "Load failed", "unload": "Unload failed"}
 
@@ -133,7 +135,8 @@ def model_rows(server: InferenceServerStatus) -> list[dict[str, Any]]:
             "model": m.name,
             "build": _build(m.details),
             "context": format_context_window(m.details.context_length) or "-",
-            "can": ", ".join(c for c in CAPABILITIES if c in (m.capabilities or ())) or "-",
+            "can": ", ".join(c for c in CAPABILITIES if c in (m.capabilities or ()))
+            or "-",
             "size": f"{m.size_gb:.1f} GB" if m.size else "-",
             "modified": format_relative_time(m.modified_at),
             "state": _state(m.name, warm),
@@ -174,17 +177,48 @@ def models_events(max_frames: int | None = None) -> AsyncIterator[str]:
     return fragment_events(MODELS_EVENT, render, MODELS_INTERVAL_SECONDS, max_frames)
 
 
-def _activity_rows() -> list[dict[str, Any]]:
-    return [
-        {
-            "model": e.model,
-            "event": status_cell(e.action.capitalize(), EVENT_TONES[e.action]),
-            "vram": f"{e.vram_gb:.1f} GB" if e.vram_gb else "-",
-            "by": "Server" if e.detected else "This app",
-            "when": format_relative_time(e.timestamp),
-        }
-        for e in get_inference_activity().events()
-    ]
+async def _turns(engine: str) -> Sequence[Any]:
+    """The newest turns ``engine`` served, as ``recent_usage`` rows from the
+    AI service's ledger; none without one (an AI service kept in memory).
+    No engine pushes events, so the app's own record is what it answered."""
+    if not discovery.present("app.services.ai.models.llm"):
+        return []
+    from app.core.db import get_async_session
+    from app.services.ai.service import recent_usage
+
+    async with get_async_session(read_only=True) as db:
+        return await recent_usage(db, limit=ACTIVITY_ROWS, engine=engine)
+
+
+def _turn(r: Any) -> tuple[datetime, dict[str, Any]]:
+    secs = f", {format_duration_ms(r.duration_ms)}" if r.duration_ms else ""
+    return r.timestamp, {
+        "model": r.model_id,
+        "event": status_cell("Turn", "accent")
+        if r.success
+        else status_cell("Failed", "error"),
+        "detail": f"{r.input_tokens:,} / {r.output_tokens:,} tokens{secs}",
+        "by": r.action,
+        "when": format_relative_time(r.timestamp),
+    }
+
+
+def _moved(e: Any) -> tuple[datetime, dict[str, Any]]:
+    return e.timestamp, {
+        "model": e.model,
+        "event": status_cell(e.action.capitalize(), EVENT_TONES[e.action]),
+        "detail": f"{e.vram_gb:.1f} GB" if e.vram_gb else "-",
+        "by": "Server" if e.detected else "This app",
+        "when": format_relative_time(e.timestamp),
+    }
+
+
+async def _activity_rows() -> list[dict[str, Any]]:
+    """What the engine served and what moved in its memory, newest first."""
+    rows = [_moved(e) for e in get_inference_activity().events()]
+    rows += [_turn(r) for r in await _turns(inference_engine_class().NAME)]
+    rows.sort(key=lambda row: row[0], reverse=True)
+    return [row for _, row in rows[:ACTIVITY_ROWS]]
 
 
 async def context(tab: str, req: SectionRequest) -> dict[str, Any]:
@@ -193,7 +227,7 @@ async def context(tab: str, req: SectionRequest) -> dict[str, Any]:
     if not inference_engine_class().SERVES:
         return {"unset": engines.text_unset()}
     if tab == "activity":
-        return {"events": _activity_rows()}
+        return {"events": await _activity_rows()}
     if tab == "models":
         return await models_view()
     server, base_url = await series.reading(sampler.SAMPLER)

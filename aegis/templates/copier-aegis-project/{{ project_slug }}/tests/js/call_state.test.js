@@ -3,7 +3,7 @@
 // in the suite).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { start, next } = require('../../app/components/web_frontend/static/js/call-state.js');
+const { start, next, typing } = require('../../app/components/web_frontend/static/js/call-state.js');
 
 // The events in turn, from the call as it comes up; what came back from each.
 const play = (...events) => {
@@ -47,6 +47,15 @@ test('the quiet is counted once it has answered', () => {
   assert.notEqual(play().last.quiet, 'count');
   assert.equal(play(audio(true)).state.answered, true);
   assert.equal(play(audio(true), audio(false)).last.quiet, 'count');
+});
+
+test('its working sound waits for it to pick up', () => {
+  // 2026-12-11: a local model reads the call before its opening, a step,
+  // and the typing played over the ring.
+  assert.equal(typing(play(step(true)).state), false);
+  assert.equal(typing(play(...GREETED, step(true)).state), true);
+  assert.equal(typing(play(...GREETED, ONSET, TURN_END).state), true);
+  assert.equal(typing(play(...GREETED, step(true), audio(true)).state), false);
 });
 
 test('your words answer a call whose opening never came', () => {

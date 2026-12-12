@@ -6,6 +6,7 @@ for (``turns`` has its own tests)."""
 
 import asyncio
 from collections.abc import AsyncIterator
+import contextlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -186,21 +187,33 @@ async def test_it_hears_and_speaks_in_the_voices_own_stt_and_tts() -> None:
     ]
 
 
-async def test_a_failed_hearing_ends_the_call_with_its_error() -> None:
-    """The hearing server did not answer: the turn's transcription failed in
-    a task no one read, and the call sat there working on nothing
-    (2026-11-21)."""
+async def test_a_failed_hearing_is_told_once_and_the_call_goes_on() -> None:
+    """The hearing server failed each turn (speaches could not load its
+    model, 2026-12-12): the call ended on the first. Now the caller is told
+    which server cannot hear them, once however many turns it fails, and
+    the call stays on."""
 
     async def deaf(pcm: bytes) -> str:
         raise RuntimeError("the hearing server (parakeet) did not answer")
 
-    model = _model(_brain, hear=deaf)
-    async with Agent().realtime(model).session() as session:
-        await _ask(session)
-        with pytest.raises(RuntimeError, match="parakeet"):
-            async with asyncio.timeout(5):
-                async for _ in session:
-                    pass
+    model = CascadeRealtimeModel(
+        FunctionModel(stream_function=_brain),
+        hear=deaf,
+        say=_say,
+        ear=ear,
+        deaf="speaches stopped: your words cannot be heard",
+    )
+    told: list[str] = []
+    with voice.notices.watching(told.append):
+        async with Agent().realtime(model).session() as session:
+            await _ask(session)
+            await _ask(session)
+            with contextlib.suppress(TimeoutError):  # still on, not ended
+                async with asyncio.timeout(1):
+                    async for _ in session:
+                        pass
+
+    assert told == ["speaches stopped: your words cannot be heard"]
 
 
 async def test_a_voice_that_stops_is_told_once_and_the_call_goes_on() -> None:
@@ -255,11 +268,13 @@ async def test_a_call_names_the_engine_and_the_voice_it_speaks_in(
 
     monkeypatch.setattr(settings, "TTS_PROVIDER", "mlx_audio")
     monkeypatch.setattr(settings, "VOICE_PROFILE", "Illiana Qwen")
+    monkeypatch.setattr(settings, "STT_PROVIDER", "hearing_server")
     ai = SimpleNamespace(stt=SimpleNamespace(), tts=SimpleNamespace())
 
     model = await call.for_call(ai, "ollama:qwen3.8:27b", user_id="u1")
 
     assert model.down == "mlx-audio stopped: Illiana Qwen cannot speak"
+    assert model.deaf == "Hearing server stopped: your words cannot be heard"
 
 
 async def test_a_failed_answer_ends_the_call_with_its_error() -> None:

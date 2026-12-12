@@ -508,15 +508,14 @@
     );
     if (changed || event.type === 'begin' || event.type === 'step' || (out.quiet && now.nudged)) draw();
   };
-  // The call as it stands: speaking, working (the typing under it while it
-  // says nothing: a step running, or your turn heard and its answer owed),
-  // or listening.
+  // The call as it stands: speaking, working (the typing under it, once it
+  // has answered: ``callState.typing``), or listening.
   const draw = () => {
-    const { talking, working, owed, answered } = call.state;
-    const busy = working || owed;
-    show(phone(), !answered ? 'thinking' : talking ? 'speaking' : busy ? 'working' : 'recording');
+    const { talking, answered } = call.state;
+    const typing = callState.typing(call.state);
+    show(phone(), !answered ? 'thinking' : talking ? 'speaking' : typing ? 'working' : 'recording');
     show(callBar(), answered ? 'live' : 'ringing');
-    if (busy && !talking) startTyping();
+    if (typing) startTyping();
     else stopTyping();
     sayState();
   };

@@ -57,9 +57,11 @@ WRAP_UP_SECONDS = 20.0
 # Until the page plays her opening, the caller goes on as silence: GPT-Live
 # answered an "um" heard before its greeting (2026-11-16), and the ring's
 # tail and her first words through the speakers, before echo cancelling
-# settles, took turns (2026-12-09). Heard past this however it went, so a
-# lost opening never leaves the call deaf; once she plays, a beat later.
-DEAF_UNTIL_OPENED_SECONDS = 15.0
+# settles, took turns (2026-12-09). It rings that long too, so a cold local
+# model reading the call and its voice warming up (past 15s, 2026-12-12)
+# is the ring, not dead air. Heard past this however it went, so a lost
+# opening never leaves the call deaf; once she plays, a beat later.
+DEAF_UNTIL_OPENED_SECONDS = 60.0
 HEARD_AFTER_ANSWER_SECONDS = 1.0
 
 # How a call the gate let through ended (``ChatSurface.on_call_end``): as

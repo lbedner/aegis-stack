@@ -62,7 +62,7 @@ from app.services.ai.domains.chat.chat_kit.run_code_guard import in_scripts
 from app.services.ai.domains.voice.call_turns import END_CALL
 
 from . import turns
-from .voice import Voice
+from .voice import Outage, Voice
 from .words import ENDS, filler, text_of
 
 if TYPE_CHECKING:
@@ -124,6 +124,7 @@ class CascadeConnection(RealtimeConnection):
         # An answer is due: real words heard, or tool results back. It waits
         # while the caller speaks, so the next words join the question.
         self._owed = False
+        self._deaf = Outage(model.deaf, "A call's words could not be heard")
         # Words not the caller's own are among the unasked (an approval
         # told beside the call, a cue): they wait for what she is saying,
         # ``_due`` the wait.
@@ -213,7 +214,7 @@ class CascadeConnection(RealtimeConnection):
 
     async def _transcribed(self, pcm: bytes, item: str) -> None:
         self._staged(HEARING)
-        words = (await self._model._hear(pcm)).strip()
+        words = (await self._deaf.guard(self._model._hear(pcm)) or "").strip()  # told
         self._tell(InputTranscript(words, is_final=True, item_id=item))
         if words:
             self._unasked.append(words)

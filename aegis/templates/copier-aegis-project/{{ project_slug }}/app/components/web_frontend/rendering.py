@@ -128,8 +128,9 @@ def hx_dialog_post(url: str) -> Markup:
     """The attributes for a dialog's own form: post to ``url`` and swap
     the answer back into the dialog, which is how a 422 re-renders the
     form with its errors (pattern 1 inside pattern 4). States its swap
-    for the same reason ``hx_dialog`` does."""
-    return hx_into(url, DIALOG_BODY, verb="post")
+    for the same reason ``hx_dialog`` does. A form is a column in the wide
+    modal (``data-narrow``, the ``dialog()`` macro)."""
+    return hx_into(url, DIALOG_BODY, "data-narrow", verb="post")
 
 
 def hx_drawer_post(url: str) -> Markup:

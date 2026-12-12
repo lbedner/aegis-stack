@@ -171,6 +171,8 @@ class TestDialogHelpers:
         form = one(f"<form {hx_dialog_post('/accounts/new')}></form>", "form")
         assert form.get("hx-post") == "/accounts/new"
         assert form.get("hx-target") == "#dialog-body"
+        # A dialog's form is a column in the wide modal, whichever form.
+        assert form.get("data-narrow") is not None
 
     def test_the_swap_is_stated_so_it_cannot_be_inherited(self) -> None:
         """htmx inherits ``hx-swap`` from ancestors. An opener inside a

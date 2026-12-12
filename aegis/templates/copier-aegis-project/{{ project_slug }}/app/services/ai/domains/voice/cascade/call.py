@@ -45,6 +45,7 @@ class CascadeRealtimeModel(RealtimeModel):
         say: Say,
         ear: Callable[[], turns.Listener] = turns.Listener,
         down: str = "",
+        deaf: str = "Your words cannot be heard",
     ) -> None:
         super().__init__(
             profile=RealtimeModelProfile(
@@ -55,6 +56,7 @@ class CascadeRealtimeModel(RealtimeModel):
         )
         self.brain, self._hear, self._say, self._ear = brain, hear, say, ear
         self.down = down  # what the caller is told when ``say`` cannot
+        self.deaf = deaf  # and when ``hear`` cannot
 
     @property
     def model_name(self) -> str:
@@ -108,7 +110,9 @@ async def for_call(ai: Any, model: str, *, user_id: str | None) -> CascadeRealti
         line = SpeechRequest(text=sentence, format=AudioFormat.WAV)
         return pcm_at(OUTPUT_RATE, (await ai.tts.synthesize(line, user_id)).audio)
 
-    return CascadeRealtimeModel(brain, hear=hear, say=say, down=_down(settings))
+    return CascadeRealtimeModel(
+        brain, hear=hear, say=say, down=_down(settings), deaf=_deaf(settings)
+    )
 
 
 def _down(settings: Any) -> str:
@@ -119,6 +123,16 @@ def _down(settings: Any) -> str:
     engine = get_tts_provider(settings.TTS_PROVIDER)
     who = settings.VOICE_PROFILE or "her voice"
     return f"{engine.name if engine else settings.TTS_PROVIDER} stopped: {who} cannot speak"
+
+
+def _deaf(settings: Any) -> str:
+    """What the caller is told when the hearing engine stops: "speaches
+    stopped: your words cannot be heard"."""
+    from ..catalog import get_stt_provider
+
+    engine = get_stt_provider(settings.STT_PROVIDER)
+    name = engine.name if engine else settings.STT_PROVIDER
+    return f"{name} stopped: your words cannot be heard"
 
 
 def pcm_at(rate: int, audio: bytes) -> bytes:

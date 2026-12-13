@@ -16,6 +16,7 @@ from tests._fake_ollama import (
     RUNNING,
     SPEECH_READY,
     hearing,
+    metered,
     serve,
     speaking,
 )
@@ -181,3 +182,62 @@ def test_without_a_hearing_server_it_says_how_to_set_one(admin: TestClient) -> N
 
     assert answer.status_code == 404
     assert "HEARING_BASE_URL" in answer.json()["detail"]
+
+
+def test_the_text_engines_own_metrics(
+    admin: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests import _fake_splash
+
+    metered(monkeypatch, "splash", _fake_splash.ROUTES)
+
+    answer = admin.get("/api/v1/inference/metrics")
+
+    assert answer.status_code == 200
+    assert answer.json()["requests_completed"] == 101
+    assert answer.json()["memory_pressure"] == "normal"
+
+
+def test_an_engine_without_metrics_is_a_404_saying_so(
+    admin: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests import _fake_ollama
+
+    metered(monkeypatch, "ollama", _fake_ollama.ROUTES)
+
+    answer = admin.get("/api/v1/inference/metrics")
+
+    assert answer.status_code == 404
+    assert "Ollama" in answer.json()["detail"]
+
+
+@pytest.mark.parametrize("action", ["load", "unload"])
+def test_the_text_engines_model_is_moved(
+    admin: TestClient, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """Warmed before a call needs it, or freed: as Overseer > Models does."""
+    from tests._fake_ollama import FakeClient
+
+    serve(monkeypatch)
+    monkeypatch.setattr(FakeClient, "calls", [])
+
+    moved = admin.post(f"/api/v1/inference/model/{action}/{RUNNING.name}")
+
+    assert moved.status_code == 204
+    assert FakeClient.calls == [(action, RUNNING.name)]
+
+
+def test_a_move_the_engine_refuses_is_a_502(
+    admin: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests._fake_ollama import FakeClient
+
+    serve(monkeypatch)
+    monkeypatch.setattr(FakeClient, "loaded", False)
+
+    assert (
+        admin.post(f"/api/v1/inference/model/unload/{RUNNING.name}").status_code == 502
+    )
+    assert (
+        admin.post(f"/api/v1/inference/model/delete/{RUNNING.name}").status_code == 404
+    )

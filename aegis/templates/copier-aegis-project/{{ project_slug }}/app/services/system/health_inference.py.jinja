@@ -67,8 +67,20 @@ async def _engine_health() -> ComponentStatus:
     from app.components.inference import get_inference_engine, inference_engine_class
 
     try:
+        from app.components.inference import sampler
+        from app.core import series
+
         engine = get_inference_engine()
-        return engine_status(await engine.get_server_status(), engine.base_url)
+        server, found = await asyncio.gather(
+            engine.get_server_status(), series.latest(sampler.METRICS)
+        )
+        status = engine_status(server, engine.base_url)
+        # Its own figures as the sampler last read them, where it gives any.
+        if found:
+            status.metadata["metrics"] = found.model_dump(
+                mode="json", exclude={"every"}
+            )
+        return status
     except Exception as e:
         logger.error(f"Inference health check failed: {e}")
         return ComponentStatus(

@@ -3,12 +3,15 @@
 {% from "components/macros/form.html" import action, range_form %}
 
 {# A page's live charts (``overseer_live.chart_panel``): the range chips,
-   which re-request ``target`` at ``url`` over the new window (its stream
-   follows), then the charts, two across; a ``call`` block adds a card of
-   its own after them, in the grid (Resources' load costs). #}
+   which re-request ``target`` at the page's ``url`` (``request.url``, its
+   query kept but the window: a tab asks for itself again) over the new
+   window (its stream follows), then the charts, two across; a ``call``
+   block adds a card of its own after them, in the grid (Resources' load
+   costs). #}
 {% macro live_charts(panel, target, url) %}
 {% if panel.charts %}
-{{ range_form(panel.windows, panel.window, url, target, field="window", aria="Chart window", class="mt-4 flex justify-end") }}
+{% set kept = url.remove_query_params("window") %}
+{{ range_form(panel.windows, panel.window, kept.path ~ ("?" ~ kept.query if kept.query else ""), target, field="window", aria="Chart window", class="mt-4 flex justify-end") }}
 <div class="grid gap-4 lg:grid-cols-2 mt-3">
   {% for chart in panel.charts %}
   {{ chart_panel(chart.id, chart.title, "line", chart.data, subtitle=chart.subtitle, live=True, empty=chart.empty) }}

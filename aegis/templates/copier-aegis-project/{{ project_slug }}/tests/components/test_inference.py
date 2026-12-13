@@ -347,6 +347,24 @@ class TestSpeechServer:
         assert status.metadata == status.sub_components[OllamaEngine.NAME].metadata
         assert status.metadata["version"]
 
+    async def test_the_check_carries_the_engines_own_figures(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Where the engine gives metrics, the sampler's last figures (not
+        every series), so whoever reads the check (Illiana's health tool)
+        sees what Overseer shows."""
+        from tests import _fake_splash
+        from tests._fake_ollama import metered
+
+        self._answers(monkeypatch, SPEECH_READY)
+        metered(monkeypatch, "splash", _fake_splash.ROUTES)
+        await series.sample(sampler.ENGINE_METRICS)
+
+        said = (await check_inference_health()).metadata["metrics"]
+
+        assert said["cache_hit_ratio"] == pytest.approx(0.947, abs=0.001)
+        assert "every" not in said
+
     async def test_an_engine_that_cannot_be_built_is_unhealthy_not_raised(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

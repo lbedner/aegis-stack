@@ -9,6 +9,22 @@
 
 ### Added
 
+- **Warm the text model before you need it.** Splash's model loads and
+  unloads like Ollama's: load brings released weights back (a one-token
+  completion, seconds from the SSD) so the next turn does not wait, and
+  unload frees them now rather than after its idle timeout. The text
+  engine's model moves from Overseer > Models, `inference model
+  load|unload MODEL`, and `POST /api/v1/inference/model/{action}/{model}`.
+- **The text engine's own metrics.** Where it serves Prometheus `/metrics`
+  (Splash, and llama.cpp started with `--metrics`), its page under
+  Overseer > Inference shows its speed, prompt cache hits and drafts kept
+  over the last 5 minutes (not its average since it started) and requests
+  waiting on its Overview, and gains a Performance tab: whether it is
+  healthy or what is wrong, four figures flagged where they fall short
+  (writing speed against its usual, first word, recent cache hits, memory
+  of its limit), and live charts. The same figures are on `inference metrics` (`--all` for
+  every series it wrote),
+  `GET /api/v1/inference/metrics`, and the inference health check.
 - **A voice profile's options on its row.** Each Profiles row keeps its
   preview and puts Edit, Duplicate and Delete (asked first, never on the
   one in use) behind one options menu, leaving the table more room. A

@@ -5,5 +5,5 @@
 {% from "pages/overseer/_macros.html" import live_charts %}
 <div id="container" hx-ext="sse" sse-connect="{{ container_charts.events }}">
   <div sse-swap="container" hx-target="this">{% include "pages/overseer/_container_cards.html" %}</div>
-  {{ live_charts(container_charts, "#container", request.url.path) }}
+  {{ live_charts(container_charts, "#container", request.url) }}
 </div>

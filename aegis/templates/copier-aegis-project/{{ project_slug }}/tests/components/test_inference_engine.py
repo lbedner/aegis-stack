@@ -3,7 +3,6 @@
 has, and whether it is there. A second engine is a fake server added to
 ``SERVERS``, not a second set of tests."""
 
-from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -18,6 +17,7 @@ from app.components.inference.engine import (
 )
 from tests import _fake_llamacpp, _fake_ollama, _fake_splash
 from tests._fake_ollama import down, serving
+from tests._fake_ollama import engine as _engine
 
 # Each engine's fake server: its name in ``ENGINES`` and the JSON it
 # answers per path.
@@ -37,12 +37,6 @@ SERVES = {
     id(_fake_llamacpp.ROUTER): (TWO, ["qwen2.5:7b"]),
     id(_fake_splash.ROUTES): ({_fake_splash.MODEL}, [_fake_splash.MODEL]),
 }
-
-
-def _engine(
-    name: str, answer: Callable[[httpx.Request], httpx.Response]
-) -> BaseInferenceEngine:
-    return ENGINES[name]("http://engine:1", transport=httpx.MockTransport(answer))
 
 
 @pytest.mark.parametrize(("name", "routes"), SERVERS)
@@ -82,7 +76,9 @@ class TestTheContract:
         serves, whatever the turn calls it."""
         engine = _engine(name, serving(routes))
         status = await engine.get_server_status()
-        cold = "loading" if status.can_load_unload else "thinking"
+        # A server of one model answers on it, whatever the turn calls it.
+        one = len(SERVES[id(routes)][0]) == 1
+        cold = "thinking" if one or not status.can_load_unload else "loading"
 
         assert await engine.waiting_reason("qwen2.5:7b") == "thinking"
         assert await engine.waiting_reason("llama3.1:8b") == cold
@@ -137,16 +133,11 @@ def test_an_engine_is_had_by_its_name() -> None:
     assert get_inference_engine("llamacpp").NAME == "llamacpp"
 
 
-@pytest.mark.parametrize(
-    ("name", "routes"),
-    [("llamacpp", _fake_llamacpp.ROUTES), ("splash", _fake_splash.ROUTES)],
-)
-async def test_a_single_model_server_cannot_move_its_model(
-    name: str, routes: dict[str, Any]
-) -> None:
-    """Its one model is the one it was started with: there is no load or
-    unload to offer, and asking for one does nothing."""
-    engine = _engine(name, serving(routes))
+async def test_a_single_model_server_cannot_move_its_model() -> None:
+    """A single-model llama-server's one model is the one it was started
+    with: there is no load or unload to offer, and asking for one does
+    nothing."""
+    engine = _engine("llamacpp", serving(_fake_llamacpp.ROUTES))
 
     assert not (await engine.get_server_status()).can_load_unload
     assert not await engine.move("unload", "qwen2.5:7b")
@@ -179,6 +170,41 @@ async def test_splash_with_its_weights_released_holds_nothing() -> None:
     assert status.available and status.running_models == []
     assert [m.name for m in status.installed_models] == [_fake_splash.MODEL]
     assert await engine.waiting_reason(_fake_splash.MODEL) == "loading"
+
+
+@pytest.mark.parametrize(
+    ("action", "path"),
+    [("load", "/v1/completions"), ("unload", "/v1/memory/release")],
+)
+async def test_splash_warms_its_model_or_frees_it(action: str, path: str) -> None:
+    """It has no load: a one-token completion brings its released weights
+    back (as the next chat turn would, without the wait); unload is its own
+    release, which frees them now rather than after ``--idle-release``."""
+    asked: list[tuple[str, bytes]] = []
+    answer = serving(_fake_splash.ROUTES)
+
+    def recorded(request: httpx.Request) -> httpx.Response:
+        asked.append((request.url.path, request.content))
+        return answer(request)
+
+    engine = _engine("splash", recorded)
+
+    assert (await engine.get_server_status()).can_load_unload
+    assert await engine.move(action, _fake_splash.MODEL)
+    [body] = [b for p, b in asked if p == path]
+    if action == "load":
+        assert b'"max_tokens":1' in body
+
+
+async def test_splash_busy_keeps_its_weights() -> None:
+    """It releases only while idle (409 otherwise): the move did not happen."""
+
+    def busy(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/memory/release":
+            return httpx.Response(409, json={"error": {"code": "engine_busy"}})
+        return serving(_fake_splash.ROUTES)(request)
+
+    assert not await _engine("splash", busy).move("unload", _fake_splash.MODEL)
 
 
 @pytest.mark.parametrize(("setting", "window"), [(131072, 131072), (0, 1048576)])

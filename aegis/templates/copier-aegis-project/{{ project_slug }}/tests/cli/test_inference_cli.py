@@ -16,6 +16,7 @@ from tests._fake_ollama import (
     RUNNING,
     SPEECH_READY,
     hearing,
+    metered,
     serve,
     speaking,
 )
@@ -490,3 +491,57 @@ def test_mlx_audio_serves_where_the_app_reaches_it(
             "--port",
             port,
         ]
+
+
+def test_metrics_says_the_engines_figures_as_overseer_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests import _fake_splash
+
+    metered(monkeypatch, "splash", _fake_splash.ROUTES)
+
+    said = invoke(["inference", "metrics"]).output
+    every = invoke(["inference", "metrics", "--all"]).output
+
+    assert "Writing: 131 tok/s" in said and "Cache hits: 94.7%" in said
+    assert "Prompt cache" in said and "Cancelled: 10" in said
+    assert "splash_requests_cancelled_total" not in said
+    assert "splash_requests_cancelled_total: 10" in every
+
+
+def test_metrics_where_the_engine_gives_none_says_which_do(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests import _fake_ollama
+
+    metered(monkeypatch, "ollama", _fake_ollama.ROUTES)
+
+    result = invoke(["inference", "metrics"])
+
+    assert result.exit_code != 0
+    assert "Ollama gave no metrics" in result.output
+
+
+@pytest.mark.parametrize("action", ["load", "unload"])
+def test_model_moves_the_text_engines_model(
+    monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    from tests._fake_ollama import FakeClient
+
+    serve(monkeypatch)
+    monkeypatch.setattr(FakeClient, "calls", [])
+
+    assert invoke(["inference", "model", action, RUNNING.name]).exit_code == 0
+    assert FakeClient.calls == [(action, RUNNING.name)]
+
+
+def test_model_says_when_the_engine_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests._fake_ollama import FakeClient
+
+    serve(monkeypatch)
+    monkeypatch.setattr(FakeClient, "loaded", False)
+
+    result = invoke(["inference", "model", "load", RUNNING.name])
+
+    assert result.exit_code != 0
+    assert "could not load" in result.output

@@ -27,6 +27,26 @@ async def models_events() -> StreamingResponse:
     return event_stream(text_page.models_events())
 
 
+@router.get("/overview/events", include_in_schema=False)
+async def overview_events() -> StreamingResponse:
+    """The text engine's Overview, while the page is open."""
+    return event_stream(text_page.overview_events())
+
+
+@router.get("/activity/events", include_in_schema=False)
+async def activity_events() -> StreamingResponse:
+    """The text engine's Activity, while the page is open."""
+    return event_stream(text_page.activity_events())
+
+
+@router.get("/metrics/events", include_in_schema=False)
+async def metrics_events(window: str | None = None) -> StreamingResponse:
+    """The text engine's own figures and charts over the window its range
+    chips chose, while its page is open."""
+    seconds = series.window_of(window, text_page.METRICS_WINDOWS)
+    return event_stream(text_page.metrics_events(seconds))
+
+
 @router.get("/speech/events", include_in_schema=False)
 async def speech_events(window: str | None = None) -> StreamingResponse:
     """The speech server's live part and charts over the window its range

@@ -697,6 +697,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
                 "app/components/frontend/dashboard/modals/inference_modal",
                 "tests/components/test_inference.py",
                 "tests/components/test_inference_engine.py",
+                "tests/components/test_inference_metrics.py",
                 "tests/components/test_inference_overview.py",
                 "tests/components/test_ollama_library.py",
                 "tests/api/test_inference_endpoints.py",

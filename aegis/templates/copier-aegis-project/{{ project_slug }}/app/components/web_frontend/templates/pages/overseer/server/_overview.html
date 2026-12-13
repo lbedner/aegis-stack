@@ -14,7 +14,7 @@
      and stream (overseer_container.overview_charts). #}
   {% if overview_charts %}
   <div id="server-charts" hx-ext="sse" sse-connect="{{ overview_charts.events }}">
-    {{ live_charts(overview_charts, "#server-charts", request.url.path) }}
+    {{ live_charts(overview_charts, "#server-charts", request.url) }}
   </div>
   {% endif %}
   {# The machine it runs on and its status, only without containers to read

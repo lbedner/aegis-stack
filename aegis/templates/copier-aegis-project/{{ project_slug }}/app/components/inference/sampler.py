@@ -10,11 +10,21 @@ the hearing server (``HEARING``) for its; the embeddings server
 (``EMBEDDINGS``) for the overview's row.
 """
 
+import asyncio
+
 import httpx
 
 from app.components.inference import get_inference_engine
 from app.components.inference.activity import get_inference_activity
 from app.components.inference.engine import InferenceServerStatus
+from app.components.inference.metrics import (
+    COUNTERS,
+    FAILURES,
+    RATES,
+    RECENT_SECONDS,
+    EngineMetrics,
+    over,
+)
 from app.core import embeddings_server, hearing_server, series, speech_server
 from app.core.log import logger
 from app.core.series import Sample, Sampler
@@ -172,6 +182,90 @@ HEARING_CHARTS = (
         style="events",
     ),
 )
+
+
+# The text engine's own figures (``EngineMetrics``), where it gives any
+# (Splash, llama.cpp): its gauges charted on the Text tab's Overview, the
+# reading whole beside them.
+METRICS = f"{series.INFERENCE}-metrics"
+CACHE = "cache_hit_percent"
+_ON = f"{METRICS}:"
+METRICS_CHARTS = (
+    Chart(
+        "speed",
+        "Tokens per second",
+        _ON,
+        "writing_tokens_per_second",
+        lines=(
+            ("writing_tokens_per_second", "writing"),
+            ("reading_tokens_per_second", "reading"),
+        ),
+    ),
+    Chart("cache", "Prompt cache hits", _ON, CACHE, "percent"),
+    Chart(
+        "requests", "Requests answered per second", _ON, "requests_completed", rate=True
+    ),
+    Chart(
+        "waiting",
+        "In flight and waiting",
+        _ON,
+        "processing",
+        lines=(("processing", "in flight"), ("queued", "waiting")),
+    ),
+    Chart("memory", "Memory", _ON, "memory_bytes", "bytes"),
+)
+# The ``EngineMetrics`` fields those charts draw (the cache's, as a percent).
+CHARTED = {c.metric for c in METRICS_CHARTS} | {
+    m for c in METRICS_CHARTS for m, _ in c.lines
+}
+CHARTED.discard(CACHE)
+
+
+async def _window_start(label: str) -> dict[str, float]:
+    """The counters as the sampler kept them ``RECENT_SECONDS`` ago (its
+    oldest point in that window): what ``lately`` is measured from."""
+    kept = await series.read(
+        f"{METRICS}:{label}:",
+        RECENT_SECONDS,
+        ending=tuple(f":{name}" for name in COUNTERS),
+    )
+    return {name: points[0][1] for name, points in kept.items() if points}
+
+
+def _lately(start: dict[str, float], now: EngineMetrics) -> dict[str, float | None]:
+    """Its rates since ``start`` (``over``) and its requests that failed."""
+    failed = sum(
+        max((getattr(now, f) or 0) - start[f], 0) for f in FAILURES if f in start
+    )
+    return over(start, now) | {"failed": failed}
+
+
+async def read_metrics() -> Sample:
+    """The text engine's own figures now, as ``<engine>:<figure>``: its
+    counters, its gauges, and its rates over what moved since the last
+    reading (none where nothing ran, rather than its average since it
+    started); the reading whole, with its rates over the last few minutes
+    (``lately``), worked out here once a tick for every viewer. Nothing
+    where it gives none."""
+    engine = get_inference_engine()
+    before, found, start = await asyncio.gather(
+        series.latest(METRICS), engine.metrics(), _window_start(engine.LABEL)
+    )
+    if found is None:
+        return Sample({}, None)
+    moved = over(before, found) if isinstance(before, EngineMetrics) else {}
+    values = {
+        name: moved.get(name) if name in RATES else getattr(found, name)
+        for name in (*CHARTED, *COUNTERS)
+    }
+    if (hits := moved.get("cache_hit_ratio")) is not None:
+        values[CACHE] = hits * 100
+    charted = {f"{engine.LABEL}:{k}": v for k, v in values.items() if v is not None}
+    return Sample(charted, found.model_copy(update={"lately": _lately(start, found)}))
+
+
+# Kept past the hour, so its charts offer a day and a week.
+ENGINE_METRICS = Sampler(METRICS, read_metrics, history=True)
 
 
 async def read_embeddings() -> Sample:

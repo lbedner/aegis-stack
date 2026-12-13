@@ -11,30 +11,43 @@ row goes Idle, Loading..., Loaded, or says the load failed.
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 from app.components.inference import (
     get_inference_engine,
     inference_engine_class,
+    metrics,
     sampler,
 )
 from app.components.inference import overview as engines
 from app.components.inference.activity import get_inference_activity
-from app.components.inference.engine import InferenceServerStatus
+from app.components.inference.engine import BaseInferenceEngine, InferenceServerStatus
 from app.components.inference.formatting import format_quantization
+from app.components.inference.metrics import EngineMetrics
 from app.core import discovery, series
 from app.core.concurrency import background
 from app.core.formatting import format_duration_ms, format_relative_time
 from app.core.log import logger
 from app.core.model_picker import format_context_window
 
-from .overseer_live import fragment_events
+from .overseer_live import ServerPage, view_events
 from .overseer_nav import SectionRequest
-from .rendering import fragment, status_cell
+from .rendering import status_cell
 
-TABS = {"overview": "Overview", "models": "Models", "activity": "Activity"}
+# The engine's own figures, where it gives any (``METRICS``): a tab of
+# their own, as the Server's Performance.
+PERFORMANCE = ("performance", "Performance")
+
+
+def tabs(engine: type[BaseInferenceEngine]) -> dict[str, str]:
+    """The text engine's tabs: Performance only where it gives metrics."""
+    found = {"overview": "Overview", "models": "Models", "activity": "Activity"}
+    return found | (dict([PERFORMANCE]) if engine.METRICS else {})
+
+
+TABS = tabs(inference_engine_class())
 PARTIALS = "/partials/overseer/inference"
 # Capabilities worth a word in the Models table; ``completion`` is on every
 # generative model, so it separates nothing.
@@ -47,8 +60,21 @@ FAILED = {"load": "Load failed", "unload": "Unload failed"}
 MODELS_EVENTS = f"{PARTIALS}/models/events"
 MODELS_EVENT = "inference-models"
 MODELS_TEMPLATE = "pages/overseer/inference/_models_table.html"
+ACTIVITY_EVENTS = f"{PARTIALS}/activity/events"
+ACTIVITY_EVENT = "inference-activity"
+ACTIVITY_BODY = "pages/overseer/inference/_text_activity_body.html"
+OVERVIEW_EVENTS = f"{PARTIALS}/overview/events"
+OVERVIEW_EVENT = "inference-overview"
+OVERVIEW_BODY = "pages/overseer/inference/_text_overview_body.html"
 # The inference sampler's tick: every viewer reads its one reading.
 MODELS_INTERVAL_SECONDS = series.TICK_SECONDS
+
+# The engine's own figures (``EngineMetrics``), where it gives any: the
+# Performance tab's live block, its charts the sampler's.
+METRICS_EVENTS = f"{PARTIALS}/metrics/events"
+METRICS_EVENT = "inference-metrics"
+METRICS_BODY = "pages/overseer/inference/_text_metrics.html"
+METRICS_WINDOWS = series.windows(sampler.METRICS)
 
 # ponytail: process-local, so a second web worker does not see another's
 # in-flight load; move to Redis if the web tier runs more than one process.
@@ -99,6 +125,26 @@ async def _overview(server: InferenceServerStatus, base_url: str) -> dict[str, A
         "loaded": [engines.loaded_said(m) for m in row.loaded],
         "server": where(base_url, server.available),
     }
+
+
+def metrics_view(m: EngineMetrics) -> dict[str, Any]:
+    """The Performance tab's live block (``METRICS_BODY``): whether it is
+    OK, then four figures flagged where they are not (``metrics.glance``),
+    over its charts; every counter is ``inference metrics``'."""
+    (tone, says), figures = metrics.glance(m)
+    return {"verdict": {"tone": tone, "says": says}, "glance": figures}
+
+
+METRICS_PAGE = ServerPage(
+    sampler.ENGINE_METRICS,
+    sampler.METRICS_CHARTS,
+    METRICS_EVENT,
+    METRICS_BODY,
+    METRICS_EVENTS,
+    METRICS_WINDOWS,
+    metrics_view,
+)
+metrics_events = METRICS_PAGE.stream
 
 
 def _state(name: str, warm: dict[str, float]) -> dict[str, str]:
@@ -168,15 +214,6 @@ async def models_view() -> dict[str, Any]:
     }
 
 
-def models_events(max_frames: int | None = None) -> AsyncIterator[str]:
-    """The Models table over SSE, sent again only when it changes."""
-
-    async def render() -> str:
-        return fragment(MODELS_TEMPLATE, **await models_view())
-
-    return fragment_events(MODELS_EVENT, render, MODELS_INTERVAL_SECONDS, max_frames)
-
-
 async def _turns(engine: str) -> Sequence[Any]:
     """The newest turns ``engine`` served, as ``recent_usage`` rows from the
     AI service's ledger; none without one (an AI service kept in memory).
@@ -221,14 +258,62 @@ async def _activity_rows() -> list[dict[str, Any]]:
     return [row for _, row in rows[:ACTIVITY_ROWS]]
 
 
+async def overview_view() -> dict[str, Any]:
+    """The Overview's body (``OVERVIEW_BODY``): the samplers' last readings
+    of what it holds and its own figures."""
+    metered = bool(inference_engine_class().METRICS)
+    (server, base_url), found = await asyncio.gather(
+        series.reading(sampler.SAMPLER),
+        # Kept by its own sampler; a view never reads the engine for it.
+        series.current(sampler.ENGINE_METRICS, fill=False)
+        if metered
+        else asyncio.sleep(0, None),
+    )
+    figures = metrics.headline(found) if found else []
+    overview = await _overview(server, base_url)
+    return _reach(server, base_url) | overview | {"metric_figures": figures}
+
+
+async def _performance(req: SectionRequest) -> dict[str, Any]:
+    """Its live figures and charts, or why there are none yet."""
+    found = await series.reading(sampler.ENGINE_METRICS)
+    if found is None:
+        return {"unmetered": metrics.NONE.format(engine=inference_engine_class().LABEL)}
+    return await METRICS_PAGE.overview(found, req.query.get("window"))
+
+
+async def activity_view() -> dict[str, Any]:
+    """The Activity body (``ACTIVITY_BODY``): turns it served and models
+    moving, newest first."""
+    return {"events": await _activity_rows()}
+
+
+models_events = view_events(
+    MODELS_EVENT, MODELS_TEMPLATE, models_view, MODELS_INTERVAL_SECONDS
+)
+overview_events = view_events(
+    OVERVIEW_EVENT, OVERVIEW_BODY, overview_view, MODELS_INTERVAL_SECONDS
+)
+activity_events = view_events(
+    ACTIVITY_EVENT, ACTIVITY_BODY, activity_view, MODELS_INTERVAL_SECONDS
+)
+
+
 async def context(tab: str, req: SectionRequest) -> dict[str, Any]:
     """What the named tab's template needs; with no chat model server,
     how to add one (``_engine.html``'s ``unset``)."""
     if not inference_engine_class().SERVES:
         return {"unset": engines.text_unset()}
     if tab == "activity":
-        return {"events": await _activity_rows()}
+        return await activity_view() | {
+            "activity_events": ACTIVITY_EVENTS,
+            "activity_event": ACTIVITY_EVENT,
+        }
     if tab == "models":
         return await models_view()
-    server, base_url = await series.reading(sampler.SAMPLER)
-    return _reach(server, base_url) | await _overview(server, base_url)
+    if tab == PERFORMANCE[0]:
+        return await _performance(req)
+    return await overview_view() | {
+        "overview_events": OVERVIEW_EVENTS,
+        "overview_event": OVERVIEW_EVENT,
+    }

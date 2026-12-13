@@ -310,6 +310,11 @@ class UpdateResult(BaseModel):
     error_message: str | None = Field(
         default=None, description="Error message if operation failed"
     )
+    held: str | None = Field(
+        default=None,
+        description="Done, its schema held for conflicts: what to resolve "
+        "and the command that finishes it (FINISH_ADD)",
+    )
 
 
 class ManualUpdater:
@@ -688,47 +693,71 @@ class ManualUpdater:
         if not result.success:
             return result
 
-        conflicts = self.hold_for_conflicts([service], None, installed)
-        if conflicts:
-            result.success = False
-            result.error_message = (
-                t("update.finish_blocked", count=len(conflicts), cmd=FINISH_ADD)
-                + "\n"
-                + conflict_lines(conflicts)
-            )
-            return result
-
         # run_migrations failure is non-fatal: the user can ``alembic
         # upgrade head`` later.
-        self.write_schema([service])
+        if held := self.write_schema_or_hold([service], installed=installed):
+            result.held = held
+            return result
 
         if run_post_gen:
             self.run_post_generation_tasks()
         return result
 
-    def hold_for_conflicts(
-        self, services: list[str], backup_tag: str | None, installed: frozenset[str]
-    ) -> list[dict[str, str]]:
-        """The conflicts an add of ``services`` left, recorded for
-        ``FINISH_ADD`` when there are any: writing the schema imports the
-        app, and a marker breaks that import."""
+    def write_schema_or_hold(
+        self,
+        services: list[str],
+        *,
+        plugins: list[Any] | None = None,
+        drops: list[str] | None = None,
+        backup_tag: str | None = None,
+        installed: frozenset[str] | None = None,
+    ) -> str | None:
+        """``write_schema``, unless the add or remove left conflicts: writing
+        it imports the app, and a marker breaks that import. Then it is held
+        for ``FINISH_ADD``, added to whatever is held already, and what to
+        resolve is returned. Every path that writes revisions comes here
+        (#2202). ``installed`` is the dependency set before the change."""
         conflicts = analyze_conflict_files(self.project_path)
-        if conflicts:
-            pending_path(self.project_path, PENDING_ADD).write_text(
-                json.dumps(
-                    {
-                        "services": services,
-                        "backup_tag": backup_tag,
-                        "installed": sorted(installed),
-                    }
-                )
+        if not conflicts:
+            if not self.write_schema(services, plugins=plugins, drops=drops):
+                brand.warn(t("add_service.migration_failed"))
+            return None
+        path = pending_path(self.project_path, PENDING_ADD)
+        held = json.loads(path.read_text()) if path.exists() else {}
+        if installed is None:
+            installed = project_deps.dependencies(self.project_path)
+        path.write_text(
+            json.dumps(
+                {
+                    "services": _union(held.get("services"), services),
+                    "plugins": _union(
+                        held.get("plugins"), [p.name for p in plugins or []]
+                    ),
+                    "drops": _union(held.get("drops"), drops),
+                    "backup_tag": held.get("backup_tag") or backup_tag,
+                    "installed": held.get("installed") or sorted(installed),
+                }
             )
-        return conflicts
+        )
+        return (
+            t("update.finish_blocked", count=len(conflicts), cmd=FINISH_ADD)
+            + "\n"
+            + conflict_lines(conflicts)
+        )
 
-    def write_schema(self, services: list[str]) -> bool:
-        """Write and apply the revisions the added ``services`` call for,
-        and seed an added AI service's registry. Imports the app, so only
-        once no conflict is left. Returns whether the migrations applied.
+    def write_schema(
+        self,
+        services: list[str],
+        *,
+        plugins: list[Any] | None = None,
+        drops: list[str] | None = None,
+    ) -> bool:
+        """Write and apply the revisions the answers call for: the added
+        ``services``' own, init's rule for what else owns tables (a
+        component), each given plugin spec's, and a drop revision for each of
+        ``drops`` removed; then seed an added AI service's registry.
+        Imports the app, so only once no conflict is left
+        (``write_schema_or_hold``). Returns whether the migrations applied.
 
         A built-in service is held to init's rule (AI on the memory backend
         keeps no tables, so no empty alembic/, aegis-stack#1424); a
@@ -739,8 +768,10 @@ class ManualUpdater:
         from .migration_generator import (
             MIGRATION_SPECS,
             bootstrap_alembic,
+            generate_drop_revision,
             generate_migration,
             generate_missing_migrations,
+            generate_plugin_migrations,
             get_services_needing_migrations,
             service_has_migration,
         )
@@ -753,7 +784,11 @@ class ManualUpdater:
             for s in services
             if s in MIGRATION_SPECS and (s not in SERVICES or s in needed)
         ]
-        if not migrating:
+        specs = plugins or []
+        # What else the answers call for: after a service with tables, or
+        # a component (nothing named). Not for a plugin or a drop alone.
+        others = bool(migrating) or not (services or plugins or drops)
+        if not ((others and needed) or migrating or specs or drops):
             return True
         if not (self.project_path / "alembic").exists():
             brand.accent(f"\n{t('add_service.bootstrap_alembic')}")
@@ -761,21 +796,27 @@ class ManualUpdater:
                 self.project_path, self.jinja_env, self.answers
             ):
                 typer.echo(f"   {t('add_service.created_file', file=created)}")
+        written: list[Path] = []
         for service in migrating:
             # Answers carry the database engine, which selects the
             # schema-qualified spec variant on Postgres.
-            if not service_has_migration(self.project_path, service):
-                written = generate_migration(self.project_path, service, self.answers)
-                if written:
-                    brand.success(
-                        f"   {t('add_service.generated_migration', name=written.name)}"
-                    )
+            if not service_has_migration(self.project_path, service) and (
+                one := generate_migration(self.project_path, service, self.answers)
+            ):
+                written.append(one)
         # Level-specific revisions the new answers call for (an auth
-        # upgrade to org needs auth_rbac and auth_org).
-        for written in generate_missing_migrations(self.project_path, self.answers):
-            brand.success(
-                f"   {t('add_service.generated_migration', name=written.name)}"
-            )
+        # upgrade to org needs auth_rbac and auth_org), and what an added
+        # component owns (a persistent scheduler, secrets).
+        if others:
+            written += generate_missing_migrations(self.project_path, self.answers)
+        for spec in specs:
+            written += generate_plugin_migrations(self.project_path, spec, self.answers)
+        for name in drops or []:
+            written += generate_drop_revision(self.project_path, f"remove_{name}")
+        for one in written:
+            brand.success(f"   {t('add_service.generated_migration', name=one.name)}")
+        if not (written or migrating or drops):
+            return True
 
         brand.accent(f"\n{t('add_service.applying_migrations')}")
         if not run_migrations(self.project_path, include_migrations=True):
@@ -785,6 +826,28 @@ class ManualUpdater:
         if AnswerKeys.SERVICE_AI in migrating:
             seed_ai_fixtures(self.project_path)
         return True
+
+    def _drop(self, name: str) -> str | None:
+        """The revision retiring removed ``name``'s tables, written and
+        applied unless a conflict holds it for ``FINISH_ADD`` (what to say,
+        then). A failed one leaves the removal standing: the revision can be
+        written once the app starts."""
+        from .migration_generator import MigrationGenerationError
+
+        try:
+            return self.write_schema_or_hold([], drops=[name])
+        except MigrationGenerationError as e:
+            brand.warn("   " + t("updater.drop_revision_failed", name=name, error=e))
+        return None
+
+    @staticmethod
+    def plugin_specs(names: list[str]) -> list[Any]:
+        """The installed plugins' specs named in ``names`` (a held record's)."""
+        if not names:
+            return []
+        from .plugins.discovery import discover_plugins
+
+        return [spec for spec in discover_plugins() if spec.name in names]
 
     def remove_component(self, component: str) -> UpdateResult:
         """
@@ -896,24 +959,11 @@ class ManualUpdater:
             # Its models are gone, its tables are still in every revision:
             # as plugin removal does, one more revision exports those tables
             # and drops them, so the revisions rebuild the models again.
-            from . import migration_generator, post_gen_tasks
+            from . import migration_generator
 
+            held = None
             if has_alembic and component in migration_generator.MIGRATION_SPECS:
-                try:
-                    migration_generator.generate_drop_revision(
-                        self.project_path, f"remove_{component}"
-                    )
-                except migration_generator.MigrationGenerationError as e:
-                    # Its files are already gone: the removal stands, and
-                    # the revision can be written once the app starts.
-                    brand.warn(
-                        "   "
-                        + t("updater.drop_revision_failed", name=component, error=e)
-                    )
-                else:
-                    post_gen_tasks.run_migrations(
-                        self.project_path, include_migrations=True
-                    )
+                held = self._drop(component)
 
             # Run post-generation tasks to clean up dependencies
             self.run_post_generation_tasks()
@@ -925,6 +975,7 @@ class ManualUpdater:
                 shared_files_backed_up=shared_files_backed_up,
                 shared_files_need_manual_merge=shared_files_need_manual_merge,
                 success=True,
+                held=held,
             )
 
         except Exception as e:
@@ -1632,7 +1683,6 @@ class ManualUpdater:
         Returns an :class:`UpdateResult`. ``success=False`` with a
         clear error message if the plugin isn't currently installed.
         """
-        from . import migration_generator, post_gen_tasks
         from .file_manifest import iter_cleanup_paths
         from .migration_generator import _pin_alembic
 
@@ -1693,14 +1743,10 @@ class ManualUpdater:
             # more revision exports its tables and drops them, and a re-add
             # restores from that export. The regen above drops alembic once
             # no answer needs it; these revisions still do.
+            held = None
             if (self.project_path / "alembic").is_dir():
                 _pin_alembic(self.project_path)
-                migration_generator.generate_drop_revision(
-                    self.project_path, f"remove_{spec.name}"
-                )
-                post_gen_tasks.run_migrations(
-                    self.project_path, include_migrations=True
-                )
+                held = self._drop(spec.name)
 
             self.run_post_generation_tasks()
 
@@ -1711,6 +1757,7 @@ class ManualUpdater:
                 shared_files_backed_up=shared_backed_up,
                 shared_files_need_manual_merge=shared_manual_merge,
                 success=True,
+                held=held,
             )
         except Exception as e:
             return UpdateResult(
@@ -1910,8 +1957,18 @@ class ManualUpdater:
             # services: a plugin that declares tables needs alembic
             # bootstrapped, its revisions written, and applied. Without
             # it the router mounts over tables nobody created.
+            # ``run_migrations`` failure is non-fatal, as in ``add_service``.
+            held = None
             if getattr(spec, "migrations", None):
-                self._run_plugin_migrations(spec)
+                held = self.write_schema_or_hold([], plugins=[spec])
+            if held:
+                return UpdateResult(
+                    component=spec.name,
+                    files_modified=files_modified,
+                    shared_files_need_manual_merge=shared_manual_merge,
+                    success=True,
+                    held=held,
+                )
 
             # Post-gen — uv sync picks up the plugin's pyproject deps,
             # make fix re-formats anything we touched. Skipped when the
@@ -1935,20 +1992,6 @@ class ManualUpdater:
                 success=False,
                 error_message=str(e),
             )
-
-    def _run_plugin_migrations(self, spec: Any) -> None:
-        """Bootstrap alembic if missing, write the plugin's migrations, run
-        them. ``run_migrations`` failure is non-fatal, as in ``add_service``:
-        the user can ``alembic upgrade head`` later."""
-        from .migration_generator import bootstrap_alembic, generate_plugin_migrations
-        from .post_gen_tasks import run_migrations
-
-        if not (self.project_path / "alembic").exists():
-            bootstrap_alembic(self.project_path, self.jinja_env, self.answers)
-        # Answers carry the database engine, which decides whether a
-        # spec's Postgres schema survives; SQLite has none.
-        generate_plugin_migrations(self.project_path, spec, self.answers)
-        run_migrations(self.project_path, include_migrations=True)
 
     def _is_variant_upgrade(
         self, component: str, additional_data: dict[str, Any] | None
@@ -2217,3 +2260,8 @@ def remove_component_manual(project_path: Path, component: str) -> None:
     """
     updater = ManualUpdater(project_path)
     updater.remove_component(component)
+
+
+def _union(held: list[str] | None, more: list[str] | None) -> list[str]:
+    """``held`` with ``more`` after it, each name once."""
+    return list(dict.fromkeys([*(held or []), *(more or [])]))

@@ -36,7 +36,7 @@ from ..core.copier_updater import (
     rollback_to_backup,
     validate_clean_git_tree,
 )
-from ..core.manual_updater import FINISH_ADD, ManualUpdater
+from ..core.manual_updater import ManualUpdater
 from ..core.migration_generator import (
     MIGRATION_SPECS,
 )
@@ -56,7 +56,6 @@ from ..core.stack_rules import component_option_answers, rag_embedder
 from ..core.version_compatibility import validate_version_compatibility
 from ..i18n import lazy_t, t
 from .add_service_finish import finish_add
-from .update import echo_conflicts
 
 
 def _translated_component_desc(name: str, fallback: str) -> str:
@@ -597,17 +596,12 @@ def add_service_command(
         # import. The files and the markers stay for the user to resolve;
         # ``--finish`` writes the schema after.
         base_services = [service_base_map[s] for s in services_to_add]
-        conflicts = updater.hold_for_conflicts(base_services, backup_tag, installed)
-        if conflicts:
-            brand.warn(
-                "\n" + t("update.finish_blocked", count=len(conflicts), cmd=FINISH_ADD)
-            )
-            echo_conflicts(conflicts)
+        if held := updater.write_schema_or_hold(
+            base_services, backup_tag=backup_tag, installed=installed
+        ):
+            brand.warn("\n" + held)
             succeeded = pending = True
             return
-
-        if not updater.write_schema(base_services):
-            brand.warn(t("add_service.migration_failed"))
 
         brand.success(f"\n{t('add_service.success')}")
 

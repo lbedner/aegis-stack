@@ -323,7 +323,7 @@ class LLMSyncService(UpsertMixin):
         if not status.available:
             logger.info(f"{client.LABEL} at {client.base_url} is not running")
             return None
-        models = status.installed_models
+        models = await client.describe(status.installed_models)
         windows = {} if dry_run else await client.fit_context([m.name for m in models])
         served = {m.name: m.context_length for m in status.running_models} | windows
 
@@ -333,9 +333,10 @@ class LLMSyncService(UpsertMixin):
 
         for model in models:
             try:
-                self._sync_local_model(
-                    model, vendor, served.get(model.name, 0), result, dry_run
-                )
+                # Where it serves at no window of its own, the one it
+                # reports holding (llama.cpp's, Splash's, Ollama's trained).
+                window = served.get(model.name) or model.details.context_length
+                self._sync_local_model(model, vendor, window, result, dry_run)
             except Exception as e:
                 error_msg = f"Failed to sync {client.LABEL} model {model.name}: {e}"
                 logger.warning(error_msg)

@@ -12,6 +12,7 @@ from app.components.inference.engine import (
     BaseInferenceEngine,
     InferenceModel,
     InferenceServerStatus,
+    ModelDetails,
     RunningModel,
 )
 from app.core.config import settings
@@ -27,6 +28,21 @@ def _windows(shown: dict[str, Any]) -> tuple[int, int]:
         0,
     )
     return int(float(own[1])) if own else 0, int(most)
+
+
+def _described(model: InferenceModel, shown: dict[str, Any]) -> InferenceModel:
+    """``model`` as ``/api/show`` describes it: its capabilities, the window
+    it was trained for, and the make ``/api/tags`` leaves out of an MLX
+    model; what the list said is kept where the show says nothing."""
+    listed = model.details.model_dump(exclude_defaults=True)
+    details = (shown.get("details") or {}) | listed
+    details.setdefault("context_length", _windows(shown)[1])
+    return model.model_copy(
+        update={
+            "details": ModelDetails.model_validate(details),
+            "capabilities": shown.get("capabilities") or model.capabilities,
+        }
+    )
 
 
 class _Tags(BaseModel):
@@ -80,6 +96,32 @@ class OllamaEngine(BaseInferenceEngine):
             60.0 if loading else 30.0,
         )
 
+    async def describe(self, models: list[InferenceModel]) -> list[InferenceModel]:
+        """Each of ``models`` as ``/api/show`` describes it (``_described``);
+        one Ollama will not describe as listed."""
+        async with self._client(60.0) as client:
+            shown = await self._shows(client, [m.name for m in models])
+        return [
+            _described(m, shown[m.name]) if m.name in shown else m for m in models
+        ]
+
+    async def _shows(
+        self, client: httpx.AsyncClient, names: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        """``/api/show`` for each of ``names`` at once; one Ollama will not
+        describe is warned of and left out."""
+        answers = await asyncio.gather(
+            *(self._ask(client, "/api/show", {"model": n}) for n in names),
+            return_exceptions=True,
+        )
+        shown = {}
+        for name, show in zip(names, answers, strict=True):
+            if isinstance(show, BaseException):
+                logger.warning(f"Ollama would not describe {name}: {show}")
+            else:
+                shown[name] = show
+        return shown
+
     async def fit_context(self, models: list[str]) -> dict[str, int]:
         """Each model's window, set on the model (``num_ctx``): a chat turn
         over the OpenAI-compatible API cannot send one, and a model loaded
@@ -92,14 +134,7 @@ class OllamaEngine(BaseInferenceEngine):
             return {}
         windows: dict[str, int] = {}
         async with self._client(60.0) as client:
-            shown = await asyncio.gather(
-                *(self._ask(client, "/api/show", {"model": m}) for m in models),
-                return_exceptions=True,
-            )
-            for name, show in zip(models, shown, strict=True):
-                if isinstance(show, BaseException):
-                    logger.warning(f"Ollama would not describe {name}: {show}")
-                    continue
+            for name, show in (await self._shows(client, models)).items():
                 own, most = _windows(show)
                 fit = min(want, most) if most else want
                 if fit > own:

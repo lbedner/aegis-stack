@@ -90,17 +90,17 @@ class TestResolverIntegration:
 
         def _add_component_side_effect(name: str, _data, **_kw) -> MagicMock:
             call_order.append(f"add_component:{name}")
-            return MagicMock(success=True, error_message=None)
+            return MagicMock(success=True, error_message=None, held=None)
 
         def _add_service_side_effect(name: str, _data, **_kw) -> MagicMock:
             call_order.append(f"add_service:{name}")
-            return MagicMock(success=True, error_message=None)
+            return MagicMock(success=True, error_message=None, held=None)
 
         def _add_plugin_side_effect(
             spec, plugin_module_name, plugin_options=None, **_kw
         ) -> MagicMock:
             call_order.append(f"add_plugin:{spec.name}")
-            return MagicMock(success=True, error_message=None)
+            return MagicMock(success=True, error_message=None, held=None)
 
         mock_updater = MagicMock()
         mock_updater.add_component.side_effect = _add_component_side_effect
@@ -164,12 +164,12 @@ class TestResolverIntegration:
 
         def _add_service_side_effect(name: str, data, **_kw) -> MagicMock:
             calls.append((name, data))
-            return MagicMock(success=True, error_message=None)
+            return MagicMock(success=True, error_message=None, held=None)
 
         mock_updater = MagicMock()
         mock_updater.add_service.side_effect = _add_service_side_effect
-        mock_updater.add_component.return_value = MagicMock(success=True)
-        mock_updater.add_plugin.return_value = MagicMock(success=True)
+        mock_updater.add_component.return_value = MagicMock(success=True, held=None)
+        mock_updater.add_plugin.return_value = MagicMock(success=True, held=None)
 
         with (
             patch(
@@ -240,13 +240,13 @@ class TestResolverIntegration:
 
         mock_updater = MagicMock()
         mock_updater.add_component.return_value = MagicMock(
-            success=True, error_message=None
+            success=True, error_message=None, held=None
         )
         mock_updater.add_service.return_value = MagicMock(
-            success=True, error_message=None
+            success=True, error_message=None, held=None
         )
         mock_updater.add_plugin.return_value = MagicMock(
-            success=True, error_message=None
+            success=True, error_message=None, held=None
         )
 
         with (
@@ -301,10 +301,10 @@ class TestResolverIntegration:
         spec = _fake_plugin_with_dep()
         mock_updater = MagicMock()
         mock_updater.add_component.return_value = MagicMock(
-            success=True, error_message=None
+            success=True, error_message=None, held=None
         )
         mock_updater.add_plugin.return_value = MagicMock(
-            success=True, error_message=None
+            success=True, error_message=None, held=None
         )
 
         with (

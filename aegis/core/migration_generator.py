@@ -1139,6 +1139,11 @@ def generate_revisions(
     cleared = sorted({t for name in services for t in _cleared_tables_for(name)})
     if cleared:
         extra_env["AEGIS_CLEARED_TABLES"] = ",".join(cleared)
+    # A required column a service's ``data_after`` fills goes in nullable,
+    # then is made required after the fill (#2329, ``_required_after``).
+    every = {**_get_migration_specs(), **(specs or {})}
+    if filled := sorted(s for s in services if s in every and every[s].data_after):
+        extra_env["AEGIS_FILLED_SERVICES"] = ",".join(filled)
     if restore_data:
         extra_env["AEGIS_RESTORE_DATA"] = "1"
     written = _run_in_project(
@@ -1240,6 +1245,23 @@ def _append_body(name: str, src: str, body: str) -> str:
     return f"{head.rstrip()}\n{body}\n{marker}{tail}"
 
 
+def _required_after(src: str) -> str:
+    """The columns the generator added nullable for ``data_after`` to fill
+    (its ``aegis_required_after_data``), made NOT NULL once filled."""
+    import ast
+
+    found = re.search(r"^aegis_required_after_data = (.+)$", src, re.M)
+    if not found:
+        return ""
+    lines = []
+    for table, schema, column in ast.literal_eval(found[1]):
+        lines += [
+            f"    with op.batch_alter_table({table!r}, schema={schema!r}) as batch_op:",
+            f"        batch_op.alter_column({column!r}, nullable=False)",
+        ]
+    return "\n".join(lines)
+
+
 def _call_at(text: str, start: int) -> str:
     """The call opening at ``text[start]`` (its name up to the matching
     close paren), or the rest of ``text`` when it never closes."""
@@ -1331,6 +1353,8 @@ def _place_data_statements(
             src = own[0].read_text()
             if spec.data_after:
                 src = _append_body(own[0].name, src, spec.data_after)
+                if required := _required_after(src):
+                    src = _append_body(own[0].name, src, required)
             # Prepended in reverse: clears end up first, then the data.
             if spec.data_sql or spec.data_body:
                 src = _prepend_body(own[0].name, src, _upgrade_body(spec))

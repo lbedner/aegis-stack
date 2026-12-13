@@ -19,9 +19,20 @@ from alembic.operations import ops
 # Tables the caller empties before this revision's DDL runs, so a required
 # column with nothing to backfill is still safe to add to them. Passed in by
 # ``aegis`` from the service spec that declares the clear; empty otherwise.
-CLEARED_TABLES: set[str] = {
-    name for name in os.environ.get("AEGIS_CLEARED_TABLES", "").split(",") if name
-}
+def _env_set(name: str) -> set[str]:
+    """The comma-separated names ``aegis`` passes in ``name``."""
+    return {each for each in os.environ.get(name, "").split(",") if each}
+
+
+CLEARED_TABLES: set[str] = _env_set("AEGIS_CLEARED_TABLES")
+# Services whose revision fills its rows itself (the spec's ``data_after``),
+# from ``aegis`` as above; ``migrate_gen`` sets ``FILLING`` while it writes
+# one of theirs. A required column with no default then goes in nullable,
+# is filled, and is made required after (``FILLED``, by table, schema,
+# column), rather than given a default the model needs only for this.
+FILLED_SERVICES: set[str] = _env_set("AEGIS_FILLED_SERVICES")
+FILLING = False
+FILLED: list[tuple[str, str | None, str]] = []
 
 
 def _literal_default(column: Any) -> TextClause | None:
@@ -88,6 +99,12 @@ def backfill_not_null(op: ops.AddColumnOp) -> None:
         # Emptied first, so there are no rows for the column to fail on.
         return
     default = model_default(op)
+    if default is None and FILLING:
+        # A copy: the model's own column stays required for what follows.
+        op.column = column._copy()
+        op.column.nullable = True
+        FILLED.append((op.table_name, op.schema, column.name))
+        return
     if default is None:
         raise SystemExit(
             f"{op.table_name}.{column.name} is NOT NULL with no default, and the "

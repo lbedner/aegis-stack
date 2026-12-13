@@ -24,7 +24,11 @@ def finish_add(target_path: Path) -> None:
         raise typer.Exit(1)
     refuse_while_conflicted(target_path, FINISH_ADD)
 
-    if not ManualUpdater(target_path).write_schema(pending["services"]):
+    if not ManualUpdater(target_path).write_schema(
+        pending["services"],
+        plugins=ManualUpdater.plugin_specs(pending.get("plugins") or []),
+        drops=pending.get("drops"),
+    ):
         brand.warn(t("add_service.migration_failed"))
         raise typer.Exit(1)
     pending_path(target_path, PENDING_ADD).unlink()

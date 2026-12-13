@@ -12,20 +12,29 @@
 work=${1:?workdir}; mkdir -p "$work"; cd "$work"; work=$(pwd)
 I=()
 [ "${INDEX:-testpypi}" = testpypi ] && I=(--index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ --index-strategy unsafe-best-match)
-# --refresh: a version published minutes ago is missing from a cached index.
-# And retried: TestPyPI's mirrors catch up at different times, so one call
-# can still miss a version another call just found. A template clone GitHub
-# cut off (RPC failed) is retried the same way.
-aeg() {
-  local out rc
-  for _ in 1 2 3 4 5 6; do
-    out=$(uvx --refresh "${I[@]}" "aegis-stack@$1" "${@:2}" 2>&1); rc=$?
-    grep -qE "No solution found|no version of|RPC failed|unable to access" <<<"$out" || break
-    sleep 30
+# The repo is cloned from GitHub once; copier's clones of the template (one
+# per init/update) read that mirror through a git URL rewrite scoped to this
+# run.
+rm -rf "$work/.template.git"
+git clone -q --mirror https://github.com/lbedner/aegis-stack.git "$work/.template.git" ||
+  { echo "template clone failed"; exit 1; }
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$work/.template.git.insteadOf" \
+  GIT_CONFIG_VALUE_0=https://github.com/lbedner/aegis-stack.git
+
+# Each CLI is installed once and every stack runs that install. Only TO, the
+# release being checked, comes from the index; FROM is built from its tag in
+# the mirror. TO is retried with --refresh: a version published minutes ago
+# is missing from a cached index for a while.
+install() {
+  local v=$1 src=$2
+  uv venv -q --allow-existing "$work/.cli/$v" || exit 1
+  for _ in $(seq 1 30); do
+    uv pip install -q --refresh --python "$work/.cli/$v/bin/python" "${@:3}" "$src" && return
+    sleep 20
   done
-  printf '%s\n' "$out"
-  return $rc
+  echo "install of aegis-stack $v failed"; exit 1
 }
+aeg() { "$work/.cli/$1/bin/aegis" "${@:2}"; }
 commit() { git add -A; git commit -qm "$1" --no-verify >/dev/null 2>&1; }
 
 # The tests that drive a live browser, when a browser container is up. Stacks
@@ -47,11 +56,8 @@ verdict() {
   echo "$1: markers=$markers rej=$rej stray=$stray check_exit=$rc $(grep -E '[0-9]+ (passed|failed)' "../$1.check.log" | tail -1)"
 }
 
-# A version published minutes ago may not resolve yet, even with --refresh.
-for _ in $(seq 1 30); do
-  aeg "$TO" --version 2>&1 | grep -qE "No solution found|no version of" || break
-  sleep 20
-done
+install "$FROM" "aegis-stack @ git+file://$work/.template.git@v$FROM"
+install "$TO" "aegis-stack==$TO" "${I[@]}"
 
 # name, components, services: init at FROM, update to TO, add what is new.
 run() {
@@ -85,7 +91,7 @@ reverse() {
 }
 
 # Project names use hyphens: aegis turns underscores into hyphens.
-# Two waves of five: ten template clones at once get connections reset.
+# Two waves of five, so ten never run at once.
 run base "" "" > base.result 2>&1 &
 run everything "database,scheduler,worker,redis,htmx" "auth[org],ai[sqlite],insights,payment,blog,comms,documents,finance" > everything.result 2>&1 &
 run htmx-auth "htmx,database" "auth" > htmx-auth.result 2>&1 &

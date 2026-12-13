@@ -135,11 +135,17 @@ taskiq and a dramatiq worker (backend variants are renamed at init, a
 separate path through update and add), and htmx with `auth[org]`. It updates
 each one, then reports conflict markers, `.rej` files, stray `_taskiq` /
 `_dramatiq` queue files and the `make check` result for each. Stacks run in
-two waves of five (ten template clones at once get connections reset). The
+two waves of five, so ten never run at once. The
 tests that drive a live browser run apart from `make check`, one stack at a
 time, so parallel stacks never share whatever browser container is up (an
-environment override would not do: tests build their own `Settings()`). The
-script first waits until TestPyPI resolves the new version:
+environment override would not do: tests build their own `Settings()`).
+
+A run fetches `aegis-stack` from the index once and the repo from GitHub
+once, so the check does not inflate PyPI downloads or clone traffic. It
+installs the new version from the index (retrying until a just-published
+version resolves), builds the previous one from its tag in a local mirror of
+the repo, and every init and update runs one of those two installs, with
+copier's template clones reading the mirror:
 
 ```bash
 # step 7: the rc on TestPyPI
@@ -165,8 +171,7 @@ Every line must read `markers=0 rej=0 stray=0 check_exit=0`. Run it on
 GitHub, not locally: `gh workflow run upgrade-check.yml -f from=<prev> -f
 to=<version> [-f index=pypi] [-f add=...] [-f add_services=...]`, then `gh
 run watch`; the job summary has the lines and the `upgrade-logs` artifact
-the logs. Locally, its parallel template clones from GitHub stall or reset
-(0.20.0rc1 and rc2 lost three runs to it). Run by hand, it takes about 20
+the logs. Run by hand, it takes about 20
 minutes in the background, outside the sandbox; delete `<scratch-dir>`
 afterwards. On macOS the everything stack's
 `test_service_memory_budget[meetings]` measures over budget; Linux CI passes

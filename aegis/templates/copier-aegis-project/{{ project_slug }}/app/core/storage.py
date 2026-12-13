@@ -44,7 +44,7 @@ DIGEST_ALGORITHM = "sha256"
 # trusted: a traversal in one must not reach a file it was never given.
 _KEY_PATTERN = re.compile(r"^sha256/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{64}$")
 # The same key, found inside a JSON document that names it.
-_KEY_IN_TEXT = re.compile(_KEY_PATTERN.pattern.strip("^$"))
+KEY_IN_TEXT = re.compile(_KEY_PATTERN.pattern.strip("^$"))
 
 
 def write_whole(path: Path, data: bytes) -> None:
@@ -262,7 +262,7 @@ async def missing_objects(session: AsyncSession) -> list[str]:
         keys.update((await session.execute(union(*named))).scalars())
     if inside:
         for doc in (await session.execute(union_all(*inside))).scalars():
-            keys.update(_KEY_IN_TEXT.findall(doc))
+            keys.update(KEY_IN_TEXT.findall(doc))
     found = sorted(keys)
     storage = get_storage()
     held = await asyncio.gather(*(storage.exists(key) for key in found))

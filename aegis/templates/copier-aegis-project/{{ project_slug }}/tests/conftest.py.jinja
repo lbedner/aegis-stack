@@ -79,17 +79,7 @@ from tests._files import forget  # noqa: E402
 
 # ``--shard K/N`` for CI's parallel test jobs; importing the hooks registers them.
 from tests._shard import pytest_addoption, pytest_collection_modifyitems  # noqa: E402, F401
-{%- if include_database %}
-
-# queryspy's baseline knows a repeated statement by its shape, so a new
-# column does not turn every known entry into a new one.
-from tests import _queryspy_shape  # noqa: E402
-
-
-def pytest_sessionstart(session: pytest.Session) -> None:
-    # After every plugin's pytest_configure, so queryspy has read the file.
-    _queryspy_shape.shape_loaded_baseline(session.config)
-{%- else %}
+{%- if not include_database %}
 
 
 def pytest_configure(config: pytest.Config) -> None:

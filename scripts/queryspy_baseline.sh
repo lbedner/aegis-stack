@@ -5,7 +5,7 @@
 # Entries key on (kind, label, file, function) with paths relative to the
 # generated project, so one file serves the whole matrix. The label of a
 # repeated_statement is the statement's shape, its SQL with the selected
-# columns collapsed (tests/_queryspy_shape.py in the template), so a column
+# columns collapsed (queryspy 0.8 keys it so itself), so a column
 # added to a model changes no entry and needs no sweep. A new WHERE, join,
 # DISTINCT or a call site in another function is a new entry, which is
 # what a sweep is for. (queryspy leaves line numbers out, so the same

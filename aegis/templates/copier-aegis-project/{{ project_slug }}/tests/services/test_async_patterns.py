@@ -75,3 +75,46 @@ def test_handed_to_a_thread_or_awaited_it_is_not(tmp_path: Path) -> None:
     )
     assert _broken(report) == []
     assert [i.label for i in report.instances] == ["maps/draw.py: draw"]
+
+
+def test_a_blocking_session_opened_on_the_loop_is_flagged(tmp_path: Path) -> None:
+    """Every write on a blocking session waits for SQLite's lock with the
+    loop stopped, so an async holder of the lock can never commit (#2303).
+    Startup runs before anything is served."""
+    write_tree(
+        tmp_path,
+        {
+            "maps/sync.py": textwrap.dedent(
+                """
+                from sqlmodel import Session
+                from app.core.db import SessionLocal, db_session, engine
+
+                async def catalog() -> None:
+                    with Session(engine) as session:
+                        session.commit()
+
+                async def health() -> None:
+                    with db_session() as session:
+                        session.commit()
+
+                async def seed() -> None:
+                    with SessionLocal() as session:
+                        session.commit()
+                """
+            ),
+            "components/backend/startup/boot.py": textwrap.dedent(
+                """
+                from app.core.db import db_session
+
+                async def boot() -> None:
+                    with db_session() as session:
+                        session.commit()
+                """
+            ),
+        },
+    )
+    assert _broken(patterns.report(ASYNC, tmp_path)) == [
+        "maps/sync.py: catalog",
+        "maps/sync.py: health",
+        "maps/sync.py: seed",
+    ]

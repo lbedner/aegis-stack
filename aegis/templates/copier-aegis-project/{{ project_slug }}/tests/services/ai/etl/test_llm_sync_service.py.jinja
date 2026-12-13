@@ -1106,6 +1106,47 @@ class TestLocalSync:
         )
         assert served == {"llamacpp", "splash"} and not result.errors
 
+    async def test_every_engine_is_asked_before_anything_is_written(
+        self, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A write pending across an engine's answer holds SQLite's lock for
+        as long as the engine takes, with every other writer waiting
+        (#2303): the engines are all read first, then the catalog written."""
+        import httpx
+        from sqlalchemy import event
+
+        from app.components.inference.splash import SplashEngine
+        from tests import _fake_llamacpp, _fake_splash
+        from tests._fake_ollama import serving
+
+        llama = self._served(monkeypatch, _fake_llamacpp.ROUTES)
+        splash = SplashEngine(
+            "http://splash:8095",
+            transport=httpx.MockTransport(serving(_fake_splash.ROUTES)),
+        )
+        _answering(monkeypatch, llama, splash)
+        flushed: list[bool] = [False]
+        event.listen(
+            sync_db_session, "after_flush", lambda *_: flushed.__setitem__(0, True)
+        )
+        event.listen(
+            sync_db_session, "after_commit", lambda *_: flushed.__setitem__(0, False)
+        )
+        holding: list[str] = []
+        for engine in (llama, splash):
+            asked = engine.get_server_status
+
+            async def status(asked: Any = asked, name: str = engine.NAME) -> Any:
+                if flushed[0] or sync_db_session.new or sync_db_session.dirty:
+                    holding.append(name)
+                return await asked()
+
+            monkeypatch.setattr(engine, "get_server_status", status)
+
+        await LLMSyncService(sync_db_session).sync(source="local")
+
+        assert holding == []
+
     async def test_a_router_marks_what_a_loaded_model_can_do_and_keeps_the_rest(
         self, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
     ) -> None:

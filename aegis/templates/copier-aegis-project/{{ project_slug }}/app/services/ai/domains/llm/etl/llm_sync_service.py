@@ -5,6 +5,8 @@ Fetches model data from OpenRouter and LiteLLM, merges them,
 and upserts to the database.
 """
 
+import asyncio
+
 from sqlmodel import Session
 
 from app.core.log import logger
@@ -192,9 +194,6 @@ class LLMSyncService(UpsertMixin):
 
         if not dry_run:
             self.session.commit()
-            # Prices are memoized in the shared cache for the recording
-            # path; a sync is the only thing that changes them.
-            await invalidate_price_cache()
 
         logger.info(
             f"Sync complete: {result.vendors_added} vendors added, "
@@ -292,16 +291,16 @@ class LLMSyncService(UpsertMixin):
                     self.session.commit()
             return result
 
+        # Every engine read before anything is written: a write pending
+        # across an engine's answer holds SQLite's lock that long (#2303).
+        readings = [
+            reading
+            for name in ENGINES
+            if (reading := await self._read_engine(get_inference_engine(name), dry_run))
+        ]
         self._load_caches()
         answered = [
-            ids
-            for name in ENGINES
-            if (
-                ids := await self._sync_engine(
-                    get_inference_engine(name), result, dry_run
-                )
-            )
-            is not None
+            self._sync_engine(*reading, result, dry_run) for reading in readings
         ]
         if not answered:
             result.errors.append("No local engine answered. Make sure one is running.")
@@ -310,15 +309,14 @@ class LLMSyncService(UpsertMixin):
 
         if not dry_run:
             self.session.commit()
-            await invalidate_price_cache()
             await attach_labs(self.session, synced)
         return result
 
-    async def _sync_engine(
-        self, client: "BaseInferenceEngine", result: SyncResult, dry_run: bool
-    ) -> list[str] | None:
-        """One engine's models synced under its name; their ids, None when
-        it does not answer."""
+    async def _read_engine(
+        self, client: "BaseInferenceEngine", dry_run: bool
+    ) -> "tuple[BaseInferenceEngine, list[InferenceModel], dict[str, int]] | None":
+        """What one engine serves: its models, as it describes them, and
+        the window each is served at; None when it does not answer."""
         status = await client.get_server_status()
         if not status.available:
             logger.info(f"{client.LABEL} at {client.base_url} is not running")
@@ -326,7 +324,18 @@ class LLMSyncService(UpsertMixin):
         models = await client.describe(status.installed_models)
         windows = {} if dry_run else await client.fit_context([m.name for m in models])
         served = {m.name: m.context_length for m in status.running_models} | windows
+        return client, models, served
 
+    def _sync_engine(
+        self,
+        client: "BaseInferenceEngine",
+        models: "list[InferenceModel]",
+        served: dict[str, int],
+        result: SyncResult,
+        dry_run: bool,
+    ) -> list[str]:
+        """One engine's models (``_read_engine``) synced under its name;
+        their ids."""
         vendor = self._upsert_vendor(client.NAME, result, dry_run)
         if not vendor:
             return []
@@ -369,90 +378,6 @@ class LLMSyncService(UpsertMixin):
                     self.session.add(model)
                 result.models_updated += 1
 
-    def _sync_local_model(
-        self,
-        local_model: InferenceModel,
-        vendor: LLMOrg,
-        context_window: int,
-        result: SyncResult,
-        dry_run: bool,
-    ) -> None:
-        """Sync one model the engine serves to the database.
-
-        Args:
-            local_model: The model, as the engine reports it.
-            vendor: The engine's vendor record.
-            context_window: The context it serves, 0 when not loaded.
-            result: SyncResult to update.
-            dry_run: If True, don't persist changes.
-        """
-        model_data = local_model
-
-        model_id = model_data.model_id  # e.g., "llama3.2" without tag
-        existing = self._model_cache.get(model_id)
-
-        # Generate title from model name
-        title = model_id.replace("-", " ").replace("_", " ").title()
-
-        # Build description from available metadata (nested in details)
-        desc_parts = []
-        if model_data.details.family:
-            desc_parts.append(f"Family: {model_data.details.family}")
-        if model_data.details.parameter_size:
-            desc_parts.append(f"Parameters: {model_data.details.parameter_size}")
-        if model_data.details.quantization_level:
-            desc_parts.append(f"Quantization: {model_data.details.quantization_level}")
-        desc_parts.append(f"Size: {model_data.size_gb:.1f} GB")
-        description = " | ".join(desc_parts)
-        # Unknown (None) where the engine cannot say: a router's unloaded
-        # model, whose known answer is kept.
-        caps = model_data.capabilities
-        tools = None if caps is None else "tools" in caps
-
-        if existing:
-            # Update existing model
-            changed = any(
-                [
-                    self._update_if_changed(existing, "title", title),
-                    self._update_if_changed(existing, "description", description),
-                    self._update_if_changed(existing, "served_by_org_id", vendor.id),
-                    self._update_if_changed(existing, "enabled", True),
-                    tools is not None
-                    and self._update_if_changed(existing, "supports_tools", tools),
-                    bool(context_window)
-                    and self._update_if_changed(
-                        existing, "context_window", context_window
-                    ),
-                ]
-            )
-
-            if changed:
-                if not dry_run:
-                    self.session.add(existing)
-                result.models_updated += 1
-        else:
-            # Create new model
-            model = LargeLanguageModel(
-                model_id=model_id,
-                title=title,
-                description=description,
-                context_window=context_window,
-                streamable=True,
-                enabled=True,
-                color=VENDOR_METADATA.get(vendor.name, {}).get("color", "#FFFFFF"),
-                family=model_data.details.family,
-                served_by_org_id=vendor.id,
-                supports_tools=tools,
-            )
-
-            if not dry_run:
-                self.session.add(model)
-                self.session.flush()
-
-            self._model_cache[model_id] = model
-            result.models_added += 1
-            logger.debug(f"Added local model: {model_id}")
-
 
 async def sync_llm_catalog(
     session: Session,
@@ -475,4 +400,31 @@ async def sync_llm_catalog(
         SyncResult with sync statistics.
     """
     service = LLMSyncService(session)
-    return await service.sync(mode_filter=mode, source=source, dry_run=dry_run)
+    result = await service.sync(mode_filter=mode, source=source, dry_run=dry_run)
+    if not dry_run:
+        # Prices are memoized in the shared cache for the recording path;
+        # a sync is the only thing that changes them.
+        await invalidate_price_cache()
+    return result
+
+
+async def sync_llm_catalog_in_thread(
+    mode: str | None = None, source: str = "cloud"
+) -> SyncResult:
+    """``sync_llm_catalog`` for a loop that serves others (the worker's):
+    on a thread of its own, its blocking session with it, so each write
+    waits for SQLite's lock there and an async session on this loop
+    holding the lock can still commit (#2303). The price cache is cleared
+    back here: its client belongs to this loop."""
+    result = await asyncio.to_thread(_sync_on_this_thread, mode, source)
+    await invalidate_price_cache()
+    return result
+
+
+def _sync_on_this_thread(mode: str | None, source: str) -> SyncResult:
+    """The sync, with a session and a loop of this thread's own."""
+    from app.core.db import engine
+
+    with Session(engine) as session:
+        sync = LLMSyncService(session).sync(mode_filter=mode, source=source)
+        return asyncio.run(sync)

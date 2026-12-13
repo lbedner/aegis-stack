@@ -9,7 +9,8 @@ it to a thread, or calls it on the loop. A blocking call is one made
 without ``await`` to a name its module imports from where the blocking
 function lives (``BLOCKING``), however it is spelled or aliased:
 ``replays.current()`` is a request's recording, not the model. The CLI's
-commands are exempt: their loop serves no one else."""
+commands are exempt: their loop serves no one else; so is startup, which
+runs before anything is served."""
 
 from dataclasses import dataclass
 from typing import Any
@@ -25,8 +26,12 @@ from app.services.system.patterns import (
 )
 
 APP = "app"
+# Loops that serve no one else: the CLI's, and startup's, before serving.
+EXEMPT = ("cli/", "components/backend/startup/")
 # What blocks, by where it lives: the system model's build (it parses the
-# source), a sleep, a subprocess or a URL waited on.
+# source), a sleep, a subprocess or a URL waited on, and a blocking database
+# session, whose every write waits for SQLite's lock with the loop stopped:
+# an async session holding that lock can then never commit (#2303).
 BLOCKING = frozenset(
     {
         *(
@@ -39,6 +44,10 @@ BLOCKING = frozenset(
         "subprocess.check_call",
         "subprocess.check_output",
         "urllib.request.urlopen",
+        "app.core.db.db_session",
+        "app.core.db.SessionLocal",
+        "sqlmodel.Session",
+        "sqlalchemy.orm.Session",
     }
 )
 
@@ -121,7 +130,7 @@ ASYNC = Pattern(
             "the source for seconds) stalls them all until it returns. Hand "
             "it to a thread: await asyncio.to_thread(f).",
             _off_the_loop,
-            exempt=lambda f: f.path.startswith("cli/"),
+            exempt=lambda f: f.path.startswith(EXEMPT),
             gate=True,
             action="await asyncio.to_thread(...) instead of calling it on the loop",
         ),

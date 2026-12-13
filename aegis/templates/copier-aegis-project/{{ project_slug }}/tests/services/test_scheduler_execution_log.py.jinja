@@ -115,4 +115,38 @@ def test_prune_keeps_most_recent(db_session: Session) -> None:
 
     assert removed == 3
     assert len(_rows(db_session)) == 2
+
+
+def test_the_listeners_writes_run_off_its_loop_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The scheduler's event listener runs on the loop its jobs share, so a
+    blocking session there stops every job while it waits for the database
+    (#2303). Its writes go to a thread of their own, in the order the
+    events came: a run is closed on the row its start opened."""
+    import threading
+
+    seen: list[tuple[str, object]] = []
+
+    def started(job_id: str, job_name: str, at: Any = None) -> int:
+        seen.append(("started", threading.current_thread()))
+        return 7
+
+    def finished(execution_id: int | None, job_id: str, **_: Any) -> None:
+        seen.append(("finished", execution_id))
+
+    def pruned(job_id: str) -> int:
+        seen.append(("pruned", job_id))
+        return 0
+
+    monkeypatch.setattr(execution_log, "record_job_started", started)
+    monkeypatch.setattr(execution_log, "record_job_finished", finished)
+    monkeypatch.setattr(execution_log, "prune_executions", pruned)
+
+    run = execution_log.job_started("job1", "Job One", None)
+    execution_log.job_finished(run, "job1", success=True)
+    execution_log.drain()
+
+    assert seen[0][1] is not threading.current_thread()
+    assert seen[1:] == [("finished", 7), ("pruned", "job1")]
 {% endif %}

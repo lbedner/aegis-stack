@@ -19,7 +19,7 @@ import asyncio
 from pathlib import Path
 import shlex
 import struct
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import urlencode
 
 import httpx
@@ -31,6 +31,7 @@ from app.components.inference.engine import (
     ModelDetails,
     RunningModel,
 )
+from app.components.inference.metrics import Series
 
 
 def _capabilities(props: dict[str, Any]) -> list[str]:
@@ -178,8 +179,22 @@ class LlamaCppEngine(BaseInferenceEngine):
     DEFAULT_URL = "http://localhost:8080"
     START = " ".join(router_command("<folder>", 8080, 32768))
     ADD_MODEL = "a .gguf in its --models-dir (make llama links Ollama's in)"
-    # ``/metrics`` counts tokens and requests, never memory.
+    # ``/metrics`` (``--metrics``) counts tokens and requests, never memory.
     REPORTS_MEMORY = False
+    METRICS: ClassVar[dict[str, Series]] = {
+        "writing_tokens_per_second": "llamacpp:predicted_tokens_seconds",
+        "reading_tokens_per_second": "llamacpp:prompt_tokens_seconds",
+        "decode_tokens": "llamacpp:tokens_predicted_total",
+        "decode_seconds": "llamacpp:tokens_predicted_seconds_total",
+        "prefill_tokens": "llamacpp:prompt_tokens_total",
+        "prefill_seconds": "llamacpp:prompt_seconds_total",
+        "cache_reused_tokens": "llamacpp:prompt_tokens_cached_total",
+        "cache_prompt_tokens": "llamacpp:prompt_tokens_total",
+        "drafted_tokens": "llamacpp:spec_decode_num_draft_tokens_total",
+        "accepted_draft_tokens": "llamacpp:spec_decode_num_accepted_tokens_total",
+        "processing": "llamacpp:requests_processing",
+        "queued": "llamacpp:requests_deferred",
+    }
 
     async def _read(
         self,

@@ -21,7 +21,7 @@ All sit behind one interface (`get_inference_engine()`), so the health check, th
 |---|---|---|
 | `ollama` (default) | Pulls, loads and frees many models on request. | Trying models; switching between several. |
 | `llamacpp` | `llama-server`: a router over a folder of GGUFs (`make llama`) loads and frees them on request; started on one model, it offers no load or unload. | Chat that runs long tool loops. Its prompt cache rereads a shared prefix fast: a follow-up on a 12k-token prefix takes 0.6 s, where Ollama takes 4.6 s (measured on an M4 Max, the same GGUF). |
-| `splash` | [Splash](https://github.com/incoai/splash): one model, on Apple silicon, started on it (`make splash`); no load or unload. | Chat that runs long tool loops, on a Mac. It keeps a cached state every 32 tokens, so a turn's start rereads little: on real multi-turn chats over a 37k-token prompt, a median turn took 11.4 s where Ollama's MLX runner took 22.8 s (Qwen4-35B-A3B on a 48 GB M4 Max, 48 turns each). |
+| `splash` | [Splash](https://github.com/incoai/splash): one model, on Apple silicon, started on it (`make splash`); load warms its model (a one-token completion), unload releases its weights. | Chat that runs long tool loops, on a Mac. It keeps a cached state every 32 tokens, so a turn's start rereads little: on real multi-turn chats over a 37k-token prompt, a median turn took 11.4 s where Ollama's MLX runner took 22.8 s (Qwen4-35B-A3B on a 48 GB M4 Max, 48 turns each). |
 
 ### Running Splash
 
@@ -36,6 +36,7 @@ make splash
 - **`SPLASH_THINKING_TOKENS`** (default 512, `-1` for no cap) is the most a reply may think before it answers, sent with every request. Uncapped, 7 of 48 turns of the chats above thought until the reply limit and answered nothing; capped at 512, none did.
 - **`make serve` starts it** where `INFERENCE_ENGINE` is `splash` and `splash` is installed, and `make stop` (or Ctrl-C on a foreground serve) stops it; its output goes to `.splash.log`. A Splash already serving on the port refuses a second one, so stop one started by hand first.
 - **`SPLASH_ARGS`** takes any further `splash serve` flags. It frees its weights after 10 idle minutes unless told otherwise (`--idle-release 30m`).
+- **Load warms it, unload frees it.** Splash has no load call: load sends a one-token completion, which brings released weights back (seconds, from the SSD) so the next turn does not wait for them. Unload is Splash's own release, now rather than at the idle timeout; it refuses while a request is running.
 
 ### Running llama-server
 
@@ -118,14 +119,15 @@ ollama pull llama3.1
 
 ## What you get
 
-- **`app/components/inference/`**: `engine.py`, the one interface; `ollama.py`, `llamacpp.py` and `splash.py`, async clients for each server's models, running models, and (Ollama) load and unload; `activity.py`, an in-memory record of models moving in and out of memory.
+- **`app/components/inference/`**: `engine.py`, the one interface; `ollama.py`, `llamacpp.py` and `splash.py`, async clients for each server's models, running models, and load and unload (Ollama, a llama-server router, Splash); `activity.py`, an in-memory record of models moving in and out of memory.
 - **Settings:** `INFERENCE_ENGINE`; `OLLAMA_BASE_URL`, `LLAMACPP_BASE_URL` (defaulted from the placement) or `SPLASH_BASE_URL`, `OLLAMA_BASE_URL_LOCAL` for CLI commands run on the host, `OLLAMA_HOST_PORT` / `LLAMACPP_HOST_PORT` for the port `make serve` publishes, `OLLAMA_API_KEY` for a server behind auth.
 - **A health check** on the system status, named `inference`, with each engine under it by name (`ollama`, `llamacpp` or `splash`, `kokoro_fastapi` where a speech server is set, `speaches` where a hearing server is, and `embeddings` where an embeddings server is): reachable, installed and running models, VRAM in use.
 - **Overseer > Inference** (with the htmx frontend):
     - **Overview:** a row per engine, with its job, whether it answers, what it holds, its memory and who runs on it (the agents whose model it serves, the voice that speaks or listens through it). One bar shows the memory the engines report together.
     - **Engines it lacks** are listed with the command or `.env` address that adds them, never an install button.
-    - **A page per engine**, grouped by job in the menu: the text engine's Overview, Models (load and unload) and Activity, the speech server's Overview and Voices, and the hearing server's Overview. Container and Logs follow where the engines run in docker.
-- **The same on the CLI and API:** `my-app inference status` and `GET /api/v1/inference` list every engine as the overview does.
+    - **A page per engine**, grouped by job in the menu: the text engine's Overview, Models (load and unload), Activity and (where it gives metrics) Performance, the speech server's Overview and Voices, and the hearing server's Overview. Container and Logs follow where the engines run in docker.
+- **The same on the CLI and API:** `my-app inference status` and `GET /api/v1/inference` list every engine as the overview does; `my-app inference model load|unload MODEL` and `POST /api/v1/inference/model/{load|unload}/{model}` warm or free the text engine's model as Models does.
+- **The text engine's own metrics**, where it serves `/metrics` (Splash, and llama.cpp started with `--metrics`); see below.
 - **A dashboard card and modal**: installed models with load and unload, and an activity tab of recent loads and evictions.
 - **The LLM catalog** lists the installed models when the AI service is present (`my-app llm sync --source local`).
 
@@ -137,6 +139,21 @@ Each engine reports memory its own way, and a row that reports none says why rat
 | llama.cpp | None (`/metrics` counts tokens and requests) |
 | Splash | The whole engine's: weights, draft model and caches |
 | Kokoro-FastAPI | Its whole process, with `ENABLE_DEBUG_ENDPOINTS` on |
+
+### Engine metrics
+
+Splash and llama-server write Prometheus figures at `/metrics`. The app reads them into one shape (`app/components/inference/metrics.py`, `EngineMetrics`), each engine naming the series it writes (`METRICS` on its class), and leaves out a figure an engine does not give:
+
+- **Overseer > Inference > the text engine:** its Overview adds six headline figures (writing and reading speed, time to the first word, prompt cache hits, drafts kept, requests waiting), the rates over the last 5 minutes from the counters the sampler keeps, "idle" where nothing ran; a Performance tab, only where the engine gives metrics, says first whether the engine is healthy or what is wrong (GPU failing, memory pressure, running hot, requests waiting or failing lately), then four figures flagged where they fall short: writing speed against its usual, time to the first word, cache hits over the last 5 minutes, and memory held of its limit; below them, live charts of speed, cache hits, requests, waiting and memory.
+- **`my-app inference metrics`** prints the same figures, its rates since the engine started (it reads the engine, not the sampler); `--all` adds every series.
+- **`GET /api/v1/inference/metrics`** returns them, every series under `every` (404 where the engine gives none).
+- **The health check** carries them under the engine's `metrics`, so the agent's health tool sees them.
+
+| Engine | Metrics |
+|---|---|
+| Splash | Speed, prompt cache, drafts, requests and queue, memory and pressure, disk cache, GPU health |
+| llama.cpp | Speed, cached prompt tokens, drafts, requests in flight and deferred |
+| Ollama | None |
 
 An engine that reports none but runs as a container in this stack (the embeddings server, speaches, llama.cpp in Docker) shows its container's memory instead, as Docker last measured it, and says so.
 

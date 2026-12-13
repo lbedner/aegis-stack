@@ -1,0 +1,9 @@
+{# The text engine's own figures, live (overseer_inference_text._performance):
+   whether it is OK, four figures and its charts; or why there are none
+   yet. #}
+{% from "components/macros/feedback.html" import empty_state %}
+{% if unmetered %}
+{{ empty_state("No metrics yet", unmetered) }}
+{% else %}
+{% include "pages/overseer/inference/_server_overview.html" %}
+{% endif %}

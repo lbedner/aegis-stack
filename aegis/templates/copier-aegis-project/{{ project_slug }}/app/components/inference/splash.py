@@ -13,7 +13,7 @@ which Splash it is, so it reports no version.
 
 import asyncio
 import shlex
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 
@@ -24,6 +24,7 @@ from app.components.inference.engine import (
     ModelDetails,
     RunningModel,
 )
+from app.components.inference.metrics import Series
 from app.core.config import settings
 from app.core.constants import CONTAINER_HOST
 
@@ -85,6 +86,10 @@ def _in_memory(status: dict[str, Any]) -> bool:
     return bool(status.get("ready")) and not released
 
 
+# How long its weights may take to come back from the SSD.
+WARM_SECONDS = 180.0
+
+
 class SplashEngine(BaseInferenceEngine):
     """A local Splash server: one model."""
 
@@ -93,6 +98,56 @@ class SplashEngine(BaseInferenceEngine):
     DEFAULT_URL = f"http://localhost:{PORT}"
     START = " ".join(serve_command("<owner/repo[:variant]>", PORT))
     ADD_MODEL = "its --model, downloaded at the first start (make splash)"
+    # What its ``/metrics`` gives (``EngineMetrics``), by series name.
+    METRICS: ClassVar[dict[str, Series]] = {
+        "writing_tokens_per_second": "splash_decode_tokens_per_second",
+        "reading_tokens_per_second": "splash_prefill_tokens_per_second",
+        "decode_tokens": "splash_decode_output_tokens_total",
+        "decode_seconds": ("splash_decode_wall_milliseconds_total", 0.001),
+        "prefill_tokens": "splash_prefill_input_tokens_total",
+        "prefill_seconds": ("splash_prefill_wall_milliseconds_total", 0.001),
+        "first_token_p50_ms": "splash_ttft_p50_milliseconds",
+        "first_token_p95_ms": "splash_ttft_p95_milliseconds",
+        "between_tokens_p50_ms": "splash_itl_p50_milliseconds",
+        "between_tokens_p95_ms": "splash_itl_p95_milliseconds",
+        "stall_p99_ms": "splash_decode_gap_p99_milliseconds",
+        "stall_max_ms": "splash_decode_gap_max_milliseconds",
+        "cache_hit_ratio": "splash_cache_token_hit_ratio",
+        "cache_hits": "splash_cache_hits_total",
+        "cache_misses": "splash_cache_cold_misses_total",
+        "cache_reused_tokens": "splash_cache_reused_tokens_total",
+        "cache_prompt_tokens": "splash_cache_prompt_tokens_total",
+        "cache_disk_tokens": "splash_cache_reused_disk_tokens_total",
+        "draft_acceptance_ratio": "splash_draft_acceptance_ratio",
+        "drafted_tokens": "splash_drafted_tokens_total",
+        "accepted_draft_tokens": "splash_accepted_draft_tokens_total",
+        "requests_submitted": "splash_requests_submitted_total",
+        "requests_completed": "splash_requests_completed_total",
+        "requests_cancelled": "splash_requests_cancelled_total",
+        "requests_timed_out": "splash_requests_timed_out_total",
+        "requests_failed": "splash_requests_failed_total",
+        "requests_refused": "splash_capacity_failures_total",
+        "processing": "splash_frontend_active",
+        "queued": "splash_scheduler_queued",
+        "oldest_wait_ms": "splash_admission_oldest_wait_milliseconds",
+        "memory_bytes": "splash_memory_current_bytes",
+        "memory_peak_bytes": "splash_memory_peak_bytes",
+        "memory_limit_bytes": "splash_memory_limit_bytes",
+        "kv_bytes": "splash_kv_allocated_bytes",
+        "saved_states": "splash_state_entries",
+        "denied_reservations": "splash_memory_denied_reservations_total",
+        "memory_pressure": "splash_memory_pressure",
+        "thermal_state": "splash_thermal_state",
+        "disk_used_bytes": "splash_disk_used_bytes",
+        "disk_limit_bytes": "splash_disk_limit_bytes",
+        "disk_written_day_bytes": "splash_disk_written_last_day_bytes",
+        "disk_written_hour_bytes": "splash_disk_written_last_hour_bytes",
+        "disk_read_bytes": "splash_disk_read_bytes_total",
+        "volume_free_bytes": "splash_disk_volume_available_bytes",
+        "gpu_healthy": "splash_metal_healthy",
+        "gpu_failures": "splash_metal_failures_total",
+        "slowest_tick_ms": "splash_loop_max_tick_milliseconds",
+    }
 
     async def _read(self) -> tuple[dict[str, Any], dict[str, Any]]:
         """``/v1/models`` and ``/status``, read together."""
@@ -106,8 +161,15 @@ class SplashEngine(BaseInferenceEngine):
         return _served(*await self._read())
 
     async def _move(self, action: str, model_name: str) -> None:
-        """It serves the model it was started with, and refuses."""
-        raise ValueError(f"{self.LABEL} serves the one model it was started with")
+        """Its one model warmed or freed. It has no load: a one-token
+        completion brings released weights back (as the next turn would,
+        without that turn's wait). Unload is its own release, now rather
+        than after ``--idle-release``; it refuses (409) while serving."""
+        if action == "unload":
+            await self._post("/v1/memory/release", {}, 30.0)
+            return
+        warm = {"model": model_name, "prompt": " ", "max_tokens": 1}
+        await self._post("/v1/completions", warm, WARM_SECONDS)
 
     async def _holds(self, client: httpx.AsyncClient, model: str) -> bool:
         """Whether its one model's weights are in memory (``_in_memory``)."""
@@ -140,5 +202,5 @@ class SplashEngine(BaseInferenceEngine):
             running_models=[RunningModel.of(m, context, held) for m in warm],
             installed_models=served,
             total_vram_gb=round(held / (1024**3), 2),
-            can_load_unload=False,
+            can_load_unload=True,
         )

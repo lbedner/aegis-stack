@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from app.components.inference.engine import (
+    BaseInferenceEngine,
     InferenceModel,
     InferenceServerStatus,
     ModelDetails,
@@ -189,6 +190,33 @@ def serve(
     monkeypatch.setitem(samplers.HOSTS, "inference", sampler.HOST)
 
 
+def engine(
+    name: str, answer: Callable[[httpx.Request], httpx.Response]
+) -> BaseInferenceEngine:
+    """The engine ``name`` in ``ENGINES``, its server answered by ``answer``."""
+    from app.components.inference import ENGINES
+
+    return ENGINES[name]("http://engine:1", transport=httpx.MockTransport(answer))
+
+
+def metered(monkeypatch: pytest.MonkeyPatch, name: str, routes: dict[str, Any]) -> None:
+    """The app's engine (``serve``) giving engine ``name``'s ``/metrics``
+    as ``routes`` answers it; its status still ``FakeClient``'s."""
+    from app.components.inference import ENGINES
+
+    like = ENGINES[name]
+
+    class Metered(FakeClient):
+        LABEL = like.LABEL
+        METRICS = like.METRICS
+
+        def __init__(self, base_url: str | None = None) -> None:
+            super().__init__(base_url)
+            self._transport = httpx.MockTransport(serving(routes))
+
+    serve(monkeypatch, Metered)
+
+
 def no_chat(monkeypatch: pytest.MonkeyPatch) -> None:
     """The app with no chat model server (``inference[no_chat]``)."""
     from app.components.inference.engine import NoEngine
@@ -215,7 +243,9 @@ def serving(routes: dict[str, Any]) -> Callable[[httpx.Request], httpx.Response]
     def answer(request: httpx.Request) -> httpx.Response:
         path, query = request.url.path, request.url.query.decode()
         key = f"{path}?{query}" if f"{path}?{query}" in routes else path
-        return httpx.Response(200, json=routes[key])
+        if isinstance(found := routes[key], str):  # ``/metrics`` is text
+            return httpx.Response(200, text=found)
+        return httpx.Response(200, json=found)
 
     return answer
 

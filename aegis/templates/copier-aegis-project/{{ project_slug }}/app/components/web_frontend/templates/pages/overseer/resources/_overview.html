@@ -6,7 +6,7 @@
 {% from "components/macros/layout.html" import chart_panel %}
 {% from "pages/overseer/_macros.html" import live_charts %}
 <div id="resources" hx-ext="sse" sse-connect="{{ resources_charts.events }}">
-  {% call live_charts(resources_charts, "#resources", request.url.path) %}
+  {% call live_charts(resources_charts, "#resources", request.url) %}
     {# Inside the webserver, which Docker sees as one container
        (ui_resources.load_costs): each part's own cost, on top of Python, the
        app's core and the parts it uses (a library counts with the first part

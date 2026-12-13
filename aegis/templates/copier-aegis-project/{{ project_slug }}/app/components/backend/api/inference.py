@@ -12,7 +12,8 @@ from types import ModuleType
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import Response
 
-from app.components.inference import overview
+from app.components.inference import get_inference_engine, overview
+from app.components.inference.metrics import NONE, EngineMetrics
 from app.components.inference.overview import InferenceOverview
 from app.core import hearing_server, speech_server
 from app.core.config import settings
@@ -47,6 +48,41 @@ async def engines() -> InferenceOverview:
     """Every engine: its job, whether it answers, what it holds, the memory
     it reports and who runs on it, and how to add one the app lacks."""
     return await overview.current_overview()
+
+
+@router.get(
+    "/metrics",
+    response_model=EngineMetrics,
+    response_model_exclude_none=True,
+    dependencies=[Depends(get_admin_reader)],
+)
+async def metrics() -> EngineMetrics:
+    """The text engine's own figures now (its ``/metrics``): how fast it
+    writes and reads, its prompt cache and drafts, its requests, memory and
+    disk, and every series it gave; 404 where it gives none."""
+    engine = get_inference_engine()
+    if (found := await engine.metrics()) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, NONE.format(engine=engine.LABEL))
+    return found
+
+
+@router.post(
+    "/model/{action}/{model:path}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(get_admin_actor)],
+)
+async def move_model(action: str, model: str) -> None:
+    """Load ``model`` into the text engine's memory (warm it before a call
+    needs it), or unload it; as Overseer > Models does."""
+    engine = get_inference_engine()
+    try:
+        moved = await engine.move(action, model)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+    if not moved:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, f"{engine.LABEL} could not {action} {model}"
+        )
 
 
 @router.get(

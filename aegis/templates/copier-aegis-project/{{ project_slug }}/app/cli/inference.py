@@ -3,6 +3,10 @@ Inference and the inference API:
 
 - ``inference status`` - every engine: what it holds, its memory, who runs
   on it, and how to add one the app lacks (``inference.overview``).
+- ``inference metrics [--all]`` - the text engine's own figures (its
+  ``/metrics``), by concern; with ``--all``, every series it gave.
+- ``inference model load|unload MODEL`` - the text engine's model warmed
+  into memory before a call needs it, or freed.
 - ``inference speech`` - what it reports, and its voices by accent and gender.
 - ``inference speak "a line" -v af_heart`` - the line said, into an MP3.
 - ``inference speech-model unload|reload`` - its model out of memory, or back.
@@ -35,7 +39,7 @@ from urllib.parse import urlsplit
 import typer
 
 from app.cli import theme
-from app.components.inference import overview
+from app.components.inference import get_inference_engine, metrics, overview
 from app.components.inference.llamacpp import (
     LlamaCppEngine,
     mtp_preset,
@@ -68,6 +72,46 @@ async def status() -> None:
     typer.echo(f"{overview.REPORTED}: {overview.total_said(found)}")
     for engine in found.to_add:
         typer.echo(f"Add {engine.name} ({engine.job}): {engine.how} {engine.command}")
+
+
+@app.command("metrics")
+async def engine_metrics(
+    every: Annotated[
+        bool, typer.Option("--all", help="Every series it gave, by name.")
+    ] = False,
+) -> None:
+    """The text engine's own figures: speed, prompt cache, requests, memory."""
+    engine = get_inference_engine()
+    found = await engine.metrics()
+    if found is None:
+        theme.fail(metrics.NONE.format(engine=engine.LABEL))
+    theme.good(f"{engine.LABEL} at {engine.base_url}")
+    for figure in metrics.headline(found):
+        typer.echo(f"  {figure['label']}: {figure['value']} ({figure['caption']})")
+    for title, rows in metrics.cards(found).items():
+        typer.echo(title)
+        for label, value in rows:
+            typer.echo(f"  {label}: {value}")
+    if every:
+        typer.echo(f"Every metric ({len(found.every)})")
+        for name, value in metrics.every(found):
+            typer.echo(f"  {name}: {value}")
+
+
+@app.command("model")
+async def text_model(
+    action: Annotated[str, typer.Argument(help="load or unload")],
+    model: Annotated[str, typer.Argument(help="One of the engine's models.")],
+) -> None:
+    """Warm the text engine's model into memory, or free it."""
+    engine = get_inference_engine()
+    try:
+        moved = await engine.move(action, model)
+    except ValueError as exc:
+        theme.fail(str(exc))
+    if not moved:
+        theme.fail(f"{engine.LABEL} could not {action} {model}")
+    theme.good(f"{engine.LABEL}: {model} {action}ed")
 
 
 def _url(server: ModuleType = speech_server) -> str:

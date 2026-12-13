@@ -3,5 +3,5 @@
 {% from "pages/overseer/_macros.html" import live_charts %}
 <div id="{{ server_event }}" class="space-y-4" hx-ext="sse" sse-connect="{{ server_charts.events }}">
   <div sse-swap="{{ server_event }}" hx-target="this">{% include server_body %}</div>
-  {{ live_charts(server_charts, "#" ~ server_event, request.url.path) }}
+  {{ live_charts(server_charts, "#" ~ server_event, request.url) }}
 </div>

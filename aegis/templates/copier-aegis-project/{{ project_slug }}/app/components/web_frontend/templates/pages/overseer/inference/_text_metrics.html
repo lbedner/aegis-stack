@@ -1,0 +1,8 @@
+{# The Performance tab's live block (overseer_inference_text.metrics_view):
+   whether the engine is OK, then whether it is fast lately, whether its
+   cache is working and whether it fits, each flagged where it is not. #}
+{% from "components/macros/layout.html" import badge, stats_strip %}
+<div class="space-y-3">
+  <p id="inference-verdict" class="text-sm font-medium">{{ badge(verdict.says, verdict.tone) }}</p>
+  {{ stats_strip(glance, id="inference-glance") }}
+</div>

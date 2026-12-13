@@ -57,6 +57,24 @@ def fragment_events(
     return fragments_events(one, interval, max_frames)
 
 
+def view_events(
+    event: str,
+    template: str,
+    view: Callable[[], Awaitable[dict[str, Any]]],
+    interval: float,
+) -> Callable[..., AsyncIterator[str]]:  # (max_frames=None)
+    """A live block over SSE (``event``): ``template`` over ``view()`` every
+    ``interval``, sent again only when it changes (``fragment_events``)."""
+
+    def events(max_frames: int | None = None) -> AsyncIterator[str]:
+        async def render() -> str:
+            return fragment(template, **await view())
+
+        return fragment_events(event, render, interval, max_frames)
+
+    return events
+
+
 async def fragments_events(
     render: Callable[[], Awaitable[dict[str, str]]],
     interval: float,

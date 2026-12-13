@@ -24,12 +24,14 @@ from app.components.web_frontend import overseer_inference_speech as speech_page
 from app.components.web_frontend import overseer_inference_text as text_page
 from app.core import hearing_server, speech_server
 from app.services.system.models import ComponentStatus, ComponentStatusType
+from tests import _fake_splash
 from tests._fake_ollama import (
     SERVING,
     SPEECH_DOWN,
     SPEECH_READY,
     SPEECH_URL,
     FakeClient,
+    metered,
     no_chat,
     serve,
     speaking,
@@ -99,7 +101,10 @@ def test_an_engine_page_has_the_tabs_it_has(signed_in: TestClient) -> None:
     def tabs(url: str) -> list[str]:
         return [text(a) for a in select(_get(signed_in, url), "[role=tablist] a")]
 
-    assert tabs(TEXT) == ["Overview", "Models", "Activity"]
+    # The stack's engine's (``text_page.tabs``: Performance where it gives
+    # metrics).
+    assert tabs(TEXT) == list(text_page.TABS.values())
+    assert tabs(TEXT)[:3] == ["Overview", "Models", "Activity"]
     assert tabs(SPEECH) == ["Overview", "Voices"]
 
 
@@ -583,3 +588,142 @@ def test_the_host_section_keeps_its_own_sampler_watched(
     _get(signed_in, f"{PAGE}/container")
     assert asyncio.run(series.watched(series.INFERENCE))
     assert not asyncio.run(series.watched(ui_runtime.SAMPLER))
+
+
+def _performance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tab an engine giving metrics has (``text_page.tabs``)."""
+    metered(monkeypatch, "splash", _fake_splash.ROUTES)
+    monkeypatch.setitem(text_page.TABS, *text_page.PERFORMANCE)
+
+
+def test_an_engine_with_metrics_shows_them_live_on_its_own_tab(
+    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its headline figures on the Overview; on Performance a verdict, four
+    figures and its charts, re-sent over SSE; not every series it gave
+    (``inference metrics --all``)."""
+    from app.core import series
+
+    _performance(monkeypatch)
+    # A reading 500 tokens and 2.5 seconds of writing before the one the
+    # page's sampler takes now (``_fake_splash``: 1465 tokens, 11.15 s).
+    kept = f"{sampler.METRICS}:Splash"
+    asyncio.run(
+        series.record(
+            {f"{kept}:decode_tokens": 965, f"{kept}:decode_seconds": 11.152 - 2.5}
+        )
+    )
+
+    # Its sampler's tick, as the scheduler takes it: the Overview reads
+    # what it kept and never the engine.
+    asyncio.run(series.sample(sampler.ENGINE_METRICS))
+
+    overview = _get(signed_in, TEXT)
+    assert not select(overview, "#inference-metrics")
+    said = {
+        text(one(cell, "dt")): text(select(cell, "dd")[0])
+        for cell in select(overview, "#inference-metrics-figures > div")
+    }
+    html = _get(signed_in, TEXT, "performance")
+
+    # Its rates lately, from the counters its sampler kept: 500 tokens
+    # written in 2.5 seconds; nothing read since.
+    assert said["Writing"] == "200 tok/s"
+    assert said["Reading"] == "idle"
+    assert "First word" in said
+    # A verdict and four figures, not a wall of counters (``inference
+    # metrics`` has those).
+    assert text(one(html, "#inference-verdict")) == "Healthy"
+    assert len(select(html, "#inference-glance > div")) == 4
+    titles = {text(h) for h in select(html, "#inference-metrics h2")}
+    assert not titles & {"Prompt cache", "Requests", "Disk cache", "Health"}
+    assert "splash_requests_cancelled_total" not in html
+    live = one(html, "#inference-metrics")
+    assert live.get("sse-connect", "").startswith(text_page.METRICS_EVENTS)
+    assert chart_json(html, "chart-inference-metrics-speed-data") is not None
+    # Its chart window asks for this tab again, not the Overview, whose
+    # reply has no block to swap in.
+    window = one(html, "#inference-metrics form[hx-get]")
+    assert window.get("hx-get", "").endswith("?tab=performance")
+
+
+def test_an_engine_without_metrics_has_no_performance_tab() -> None:
+    """Ollama gives none: the tab is only where the engine's class maps
+    some (``METRICS``)."""
+    from app.components.inference.ollama import OllamaEngine
+    from app.components.inference.splash import SplashEngine
+
+    assert text_page.tabs(OllamaEngine) == {
+        "overview": "Overview",
+        "models": "Models",
+        "activity": "Activity",
+    }
+    assert "performance" in text_page.tabs(SplashEngine)
+
+
+def test_a_performance_tab_with_nothing_read_says_why(
+    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(text_page.TABS, *text_page.PERFORMANCE)
+
+    html = _get(signed_in, TEXT, "performance")
+
+    assert "gave no metrics" in text(one(html, "main"))
+
+
+@pytest.mark.asyncio
+async def test_the_metrics_stream_sends_the_figures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    metered(monkeypatch, "splash", _fake_splash.ROUTES)
+
+    events = await sent_events(text_page.metrics_events(max_frames=1))
+
+    assert f"event: {text_page.METRICS_EVENT}" in [e.split("\n", 1)[0] for e in events]
+
+
+def test_the_metrics_charts_offer_the_day_and_the_week() -> None:
+    """Kept past the hour, as the host's and containers' charts are."""
+    from app.core import series
+
+    assert text_page.METRICS_WINDOWS == series.HISTORY_WINDOWS
+
+
+def test_an_engine_without_metrics_has_no_strip_of_them(signed_in: TestClient) -> None:
+    assert not select(_get(signed_in, TEXT), "#inference-metrics-figures")
+
+
+def test_the_overview_streams(signed_in: TestClient) -> None:
+    """A model loaded from Models or the CLI shows without a reload."""
+    live = one(_get(signed_in, TEXT), "#inference-overview-live")
+
+    assert live.get("sse-connect", "").startswith(text_page.OVERVIEW_EVENTS)
+
+
+@pytest.mark.asyncio
+async def test_the_overview_stream_sends_what_it_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    serve(monkeypatch)
+
+    events = await sent_events(text_page.overview_events(max_frames=1))
+
+    [sent] = [e for e in events if e.startswith(f"event: {text_page.OVERVIEW_EVENT}")]
+    assert "qwen2.5:7b" in sent
+
+
+def test_activity_streams(signed_in: TestClient) -> None:
+    live = one(_get(signed_in, TEXT, "activity"), "#inference-activity-live")
+
+    assert live.get("sse-connect", "").startswith(text_page.ACTIVITY_EVENTS)
+
+
+@pytest.mark.asyncio
+async def test_the_activity_stream_sends_what_moved() -> None:
+    """A load lands on the tab while it is open."""
+    activity.get_inference_activity().record_loaded("llama3.1:8b")
+
+    events = await sent_events(text_page.activity_events(max_frames=1))
+
+    [sent] = [e for e in events if e.startswith(f"event: {text_page.ACTIVITY_EVENT}")]
+    assert "llama3.1:8b" in sent

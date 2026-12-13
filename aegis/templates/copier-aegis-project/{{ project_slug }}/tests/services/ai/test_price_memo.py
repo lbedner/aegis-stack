@@ -18,6 +18,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.cache import get_cache
 from app.services.ai.domains.llm import queries
+from app.services.ai.domains.llm.etl.results import SyncResult
 from app.services.ai.models.llm import RATE_FIELDS, LargeLanguageModel, LLMOrg, LLMPrice
 
 KEY = f"{queries.PRICE_CACHE_PREFIX}deepseek-v4.1-flash"
@@ -139,14 +140,58 @@ class TestEveryProcessSeesTheSameAnswer:
 
         assert asked == ["deepseek-v4.1-flash"], "served a price the sync cleared"
 
-    def test_the_sync_clears_it(self) -> None:
-        """Wired, and awaited: an un-awaited clear is a clear that never
-        happens."""
-        from pathlib import Path
+    async def test_the_sync_clears_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Once a sync has written; a dry run writes nothing to clear."""
+        from app.services.ai.domains.llm.etl import llm_sync_service
 
-        source = Path("app/services/ai/domains/llm/etl/llm_sync_service.py").read_text()
+        cleared = _clears(monkeypatch)
 
-        assert source.count("await invalidate_price_cache()") >= 2
+        await llm_sync_service.sync_llm_catalog(None, dry_run=True)  # type: ignore[arg-type]
+        await llm_sync_service.sync_llm_catalog(None)  # type: ignore[arg-type]
+
+        assert cleared == ["cleared"]
+
+    async def test_a_sync_on_its_own_thread_clears_it_back_here(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The worker's sync runs on a thread of its own, its blocking
+        session with it, so its writes wait for SQLite's lock there and
+        never stop the worker's loop (#2303). The cache's client is this
+        loop's, so the clear is made back here."""
+        import threading
+
+        from app.services.ai.domains.llm.etl import llm_sync_service
+
+        cleared = _clears(monkeypatch)
+        ran_on: list[threading.Thread] = []
+
+        async def sync(self: object, **_: object) -> SyncResult:
+            ran_on.append(threading.current_thread())
+            return SyncResult()
+
+        monkeypatch.setattr(llm_sync_service.LLMSyncService, "sync", sync)
+
+        await llm_sync_service.sync_llm_catalog_in_thread(source="all")
+
+        assert ran_on and ran_on[0] is not threading.current_thread()
+        assert cleared == ["cleared"]
+
+
+def _clears(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each price cache clear, recorded; the sync itself writes nothing."""
+    from app.services.ai.domains.llm.etl import llm_sync_service
+
+    cleared: list[str] = []
+
+    async def clear() -> None:
+        cleared.append("cleared")
+
+    async def sync(self: object, **_: object) -> SyncResult:
+        return SyncResult()
+
+    monkeypatch.setattr(llm_sync_service, "invalidate_price_cache", clear)
+    monkeypatch.setattr(llm_sync_service.LLMSyncService, "sync", sync)
+    return cleared
 
 
 class TestItHandsBackPlainValues:

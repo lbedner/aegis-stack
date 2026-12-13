@@ -83,7 +83,7 @@ requires-dist = [
     { name = "rich", specifier = ">=13.0.0" },
     { name = "ruff", specifier = ">=0.9.0" },
     { name = "sqlalchemy", marker = "extra == 'dev'", specifier = ">=2.0.0" },
-    { name = "taskiq", marker = "extra == 'dev'", specifier = ">=0.11.11,<0.13" },
+    { name = "taskiq", marker = "extra == 'dev'", specifier = ">=0.11.11,<0.14" },
     { name = "taskiq-redis", marker = "extra == 'dev'", specifier = ">=1.0.2,<2" },
     { name = "ty", marker = "extra == 'dev'", specifier = ">=0.0.8" },
     { name = "typer", specifier = "==0.29.3" },

@@ -296,6 +296,16 @@
 
 ### Fixed
 
+- **The catalog sync no longer stops the worker.** The scheduled LLM
+  catalog sync ran its blocking database session on the worker's loop, so
+  each write waited for SQLite's lock with every other job frozen, and an
+  async session holding that lock could never commit: the sync failed
+  after 30 s and skipped its round. It now runs on a thread of its own,
+  reads every local engine before writing. The auth health check's reads
+  and the scheduler's run history go to a thread too: the history is
+  written in order by one thread, off the loop the jobs run on. The
+  `async` pattern flags a blocking session opened in an async function
+  (#2303).
 - **Every add and remove stops at a conflict.** `aegis add <component>`,
   `aegis add <plugin>` and both `aegis remove` paths wrote their revisions
   past a merge that left conflict markers, so the app import died on a

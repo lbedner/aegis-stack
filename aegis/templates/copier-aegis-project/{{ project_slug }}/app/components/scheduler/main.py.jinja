@@ -5,8 +5,11 @@ Schedules every service's jobs (``app.core.schedule``): a service lists its
 own in ``app/services/<service>/scheduled_jobs.py``.
 """
 
-from datetime import UTC, datetime
 import asyncio
+{%- if scheduler_backend != "memory" %}
+from concurrent.futures import Future
+{%- endif %}
+from datetime import UTC, datetime
 import logging
 from typing import Any
 
@@ -30,10 +33,9 @@ from app.core.db import engine, init_database, db_session
 from app.services.scheduler.orphans import drop_unknown_persisted_jobs
 from app.services.scheduler.execution_log import (
     cancel_stale_running_rows,
-    prune_executions,
-    record_job_finished,
-    record_job_missed,
-    record_job_started,
+    job_finished,
+    job_missed,
+    job_started,
 )
 {% endif %}
 from app.core.config import settings
@@ -102,9 +104,10 @@ INTERVAL_ANCHOR = datetime(2000, 1, 1)
 
 {%- if scheduler_backend != "memory" %}
 # Each job's run in flight, by job id, as the JobExecution row SUBMITTED
-# opened for it: closed by EXECUTED/ERROR, bound by ``scheduled_run``. One
-# per job (``max_instances=1``); one process, so no locking.
-_in_flight: dict[str, int] = {}
+# opens for it (its id once the history writer has written it): closed by
+# EXECUTED/ERROR, bound by ``scheduled_run``. One per job
+# (``max_instances=1``); one process, so no locking.
+_in_flight: "dict[str, Future[int | None]]" = {}
 {%- endif %}
 
 
@@ -120,7 +123,8 @@ async def scheduled_run(job_id: str) -> Any:
 {%- endif %}
     """
 {%- if scheduler_backend != "memory" %}
-    execution_id = _in_flight.get(job_id)
+    started = _in_flight.get(job_id)
+    execution_id = await asyncio.wrap_future(started) if started else None
     with run_log.bind_run(str(execution_id) if execution_id is not None else None):
         return await fire_service_job(job_id)
 {%- else %}
@@ -265,15 +269,13 @@ async def run_scheduler() -> None:
             # JobSubmissionEvent carries `scheduled_run_times` (a list).
             run_times = getattr(event, "scheduled_run_times", None)
             job = scheduler.get_job(event.job_id)
-            execution_id = record_job_started(
+            _in_flight[event.job_id] = job_started(
                 event.job_id,
                 job.name if job else event.job_id,
                 run_times[0] if run_times else None,
             )
-            if execution_id is not None:
-                _in_flight[event.job_id] = execution_id
             return
-        execution_id = _in_flight.pop(event.job_id, None)
+        started = _in_flight.pop(event.job_id, None)
 {%- endif %}
         if event.code == EVENT_JOB_EXECUTED:
             activity.add_event(
@@ -283,8 +285,7 @@ async def run_scheduler() -> None:
                 status="success",
             )
 {%- if scheduler_backend != "memory" %}
-            record_job_finished(execution_id, event.job_id, success=True)
-            prune_executions(event.job_id)
+            job_finished(started, event.job_id, success=True)
 {%- endif %}
         elif event.code == EVENT_JOB_ERROR:
             activity.add_event(
@@ -295,14 +296,13 @@ async def run_scheduler() -> None:
                 details=str(event.exception),
             )
 {%- if scheduler_backend != "memory" %}
-            record_job_finished(
-                execution_id,
+            job_finished(
+                started,
                 event.job_id,
                 success=False,
                 error=str(event.exception),
                 traceback=event.traceback,
             )
-            prune_executions(event.job_id)
 {%- endif %}
         elif event.code == EVENT_JOB_MISSED:
             activity.add_event(
@@ -313,7 +313,7 @@ async def run_scheduler() -> None:
                 details=f"scheduled_run={event.scheduled_run_time.isoformat()}",
             )
 {%- if scheduler_backend != "memory" %}
-            record_job_missed(event.job_id, event.scheduled_run_time)
+            job_missed(event.job_id, event.scheduled_run_time)
 {%- endif %}
 
     try:

@@ -107,6 +107,14 @@ def triggers(response: Any) -> dict[str, Any]:
     return merged
 
 
+def asked(client: Any, opener: HtmlElement | str) -> tuple[str, HtmlElement]:
+    """What a confirming ``opener`` (or its URL) asks in the one modal: its
+    title, and the button that does it (its ``hx-delete`` or ``hx-post``)."""
+    url = opener if isinstance(opener, str) else opener.get("hx-get")
+    dialog = client.get(url).text
+    return text(one(dialog, "h2")), one(dialog, "button[hx-delete], button[hx-post]")
+
+
 def oob(markup: str) -> tuple[list[HtmlElement], list[HtmlElement]]:
     """Split an action response into its primary elements and its
     out-of-band siblings (those carrying ``hx-swap-oob``), so a test asserts

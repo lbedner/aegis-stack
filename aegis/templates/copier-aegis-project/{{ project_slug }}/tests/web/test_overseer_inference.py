@@ -491,10 +491,42 @@ def test_activity_starts_empty(signed_in: TestClient) -> None:
     assert select(_get(signed_in, TEXT, "activity"), "[data-empty]")
 
 
-def test_activity_lists_what_moved(signed_in: TestClient) -> None:
+def test_activity_is_what_it_served_and_what_moved(
+    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No engine pushes events: its turns are the ledger's, its model moves
+    the poll's, in one list newest first (2026-12-12)."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from app.core.time import utcnow
+
+    turn = SimpleNamespace(  # a ledger row, as ``recent_usage`` reads it
+        timestamp=utcnow() - timedelta(minutes=5),
+        model_id="llama3.1:8b",
+        input_tokens=1200,
+        output_tokens=80,
+        success=True,
+        action="chat:assistant",
+        duration_ms=2300.0,
+    )
+    asked: list[str] = []
+
+    async def turns(engine: str) -> list[SimpleNamespace]:
+        asked.append(engine)
+        return [turn]
+
+    monkeypatch.setattr(text_page, "_turns", turns)
     activity.get_inference_activity().record_loaded("llama3.1:8b")
-    rows = select(_get(signed_in, TEXT, "activity"), "#inference-activity tbody tr")
-    assert "llama3.1:8b" in text(rows[0])
+
+    rows = table_text(_get(signed_in, TEXT, "activity"), "#inference-activity table")
+
+    assert asked == ["ollama"]
+    assert [(r["Model"], r["Event"], r["By"]) for r in rows] == [
+        ("llama3.1:8b", "Loaded", "This app"),
+        ("llama3.1:8b", "Turn", "chat:assistant"),
+    ]
+    assert rows[1]["Detail"] == "1,200 / 80 tokens, 2.3s"
 
 
 def test_models_are_served_from_the_one_shared_reading(

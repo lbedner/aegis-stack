@@ -413,12 +413,14 @@ async def usage_by_model(
 async def recent_usage(
     session: AsyncSession,
     *,
-    user_id: str | None,
-    start_time: datetime | None,
-    end_time: datetime | None,
     limit: int,
+    user_id: str | None = None,
+    start_time: datetime | None = None,
+    end_time: datetime | None = None,
+    engine: str | None = None,
 ) -> Sequence[Any]:
-    """The newest ledger rows, with what each call cost in time and work.
+    """The newest ledger rows, with what each call cost in time and work;
+    with ``engine`` (a provider's slug), only the turns its models served.
 
     Columns are named rather than selecting the whole row so the ledger
     can grow without widening this query by accident - but that cuts
@@ -444,6 +446,8 @@ async def recent_usage(
         .order_by(LLMUsage.timestamp.desc())
         .limit(limit)
     )
+    if engine:
+        stmt = with_vendor(stmt).where(LLMOrg.slug == engine)
     return (
         await session.exec(
             _usage_window(

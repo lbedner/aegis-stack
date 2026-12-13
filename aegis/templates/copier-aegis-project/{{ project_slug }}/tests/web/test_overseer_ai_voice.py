@@ -38,6 +38,7 @@ from app.services.ai.models.voice import VoiceProfile  # noqa: E402
 from tests._voice_catalog import keep_voice_settings, only_profile  # noqa: E402
 from tests._voice_settings import A_CLIP  # noqa: E402
 from tests.web.dom import (  # noqa: E402
+    asked,
     location,
     none,
     one,
@@ -362,13 +363,6 @@ def _editor(client: TestClient, profile: VoiceProfile, **query: str) -> str:
     return _voice(client, "profiles", profile=str(profile.id), **query)
 
 
-def _asked(client: TestClient, opener: Any) -> tuple[str, str]:
-    """What a Delete ``opener`` asks in the one modal, and where its
-    button sends the DELETE."""
-    asked = client.get(opener.get("hx-get")).text
-    return text(one(asked, "h2")), one(asked, "[hx-delete]").get("hx-delete")
-
-
 # Each test posts, then reads back what it changed: the reads repeat.
 @pytest.mark.queryspy(allow_n_plus_one=True)
 class TestRenamingAndDeleting:
@@ -401,7 +395,8 @@ class TestRenamingAndDeleting:
         self, client: TestClient, hers: VoiceProfile, async_db_session: AsyncSession
     ) -> None:
         nova = await profiles.create(async_db_session, name='Nova "warm"', like=hers)
-        title, url = _asked(client, one(_editor(client, nova), "[data-voice-delete]"))
+        title, button = asked(client, one(_editor(client, nova), "[data-voice-delete]"))
+        url = button.get("hx-delete")
         assert title == 'Delete Nova "warm"?'
         assert url == f"{PARTIALS}/voice/profiles/{nova.id}"
 
@@ -1298,8 +1293,8 @@ async def test_the_drawer_renames_a_clip_and_rewords_one_uploaded(
     assert one(form, "input[name=name]").get("value") == "Lily"
     assert one(form, "textarea[name=words]").get("readonly") is not None
     assert one(uploaded, "textarea[name=words]").get("readonly") is None
-    asked = _asked(client, one(html, "[data-clip-delete]"))
-    assert asked == ("Delete Lily?", form.get("hx-post"))
+    title, button = asked(client, one(html, "[data-clip-delete]"))
+    assert (title, button.get("hx-delete")) == ("Delete Lily?", form.get("hx-post"))
     assert len(select(html, "[data-speak]")) == 2
     assert client.get(overseer_ai_voice.clip_drawer_url(0)).status_code == 404
 

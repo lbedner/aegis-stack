@@ -1,6 +1,7 @@
 """Layout macros: card, stat_tile, chart_panel, dialog, badge, dropdown, confirm."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -107,7 +108,9 @@ class TestDialog:
         """A dialog is wide enough for two cards side by side; a short form
         asks for a column (``data-narrow``), one with much to show for more
         (``data-wide``)."""
-        classes = (one(render("{{ dialog() }}"), "dialog#dialog").get("class") or "").split()
+        classes = (
+            one(render("{{ dialog() }}"), "dialog#dialog").get("class") or ""
+        ).split()
         assert "max-w-4xl" in classes
         assert "has-[[data-narrow]]:max-w-md" in classes
         assert any(c.startswith("has-[[data-wide]]:max-w-") for c in classes)
@@ -157,6 +160,13 @@ class TestDropdown:
 
 
 class TestConfirm:
+    def test_no_template_asks_with_the_browser_s_popup(self) -> None:
+        """Every confirmation is the app's own modal; the browser's
+        ``hx-confirm`` box is unstyled and its button says OK."""
+        root = Path(templates.env.loader.searchpath[0])
+        asking = [p.name for p in root.rglob("*.html") if "hx-confirm" in p.read_text()]
+        assert asking == []
+
     def test_destructive_verb_and_a_way_out(self) -> None:
         html = render(
             '{{ confirm("Remove Savings?", "It goes away.", "/accounts/3") }}'
@@ -359,7 +369,9 @@ def test_a_primary_button_is_as_tall_as_an_action() -> None:
 
     def size(button: object) -> set[str]:
         classes = (button.get("class") or "").split()  # type: ignore[attr-defined]
-        return {c for c in classes if c.startswith(("text-xs", "text-sm", "py-", "px-"))}
+        return {
+            c for c in classes if c.startswith(("text-xs", "text-sm", "py-", "px-"))
+        }
 
     assert size(save) == size(read)
 

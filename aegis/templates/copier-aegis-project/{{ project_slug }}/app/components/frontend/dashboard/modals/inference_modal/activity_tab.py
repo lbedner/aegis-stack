@@ -23,8 +23,8 @@ from app.components.frontend.controls.data_table import (
 from app.components.frontend.controls.table import TableNameText
 from app.components.frontend.theme import AegisTheme as Theme
 from app.components.inference.activity import get_inference_activity
+from app.core.formatting import format_relative_time  # its events are UTC
 
-from ...activity_feed import format_relative_time
 from .columns import ACTIVITY_COLUMNS
 
 ACTIVITY_EVENT_LABELS = {

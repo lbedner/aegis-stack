@@ -14,7 +14,7 @@ from typing import Any
 from app.components.backend.api.ai.service import ai_service
 from app.core import ranges, series
 from app.core.config import settings
-from app.core.formatting import format_relative_time
+from app.core.formatting import format_duration_ms, format_relative_time
 from app.services.ai.schemas import RecentActivity, UsageStatsResponse
 from app.services.ai.service import ProviderReadiness, provider_readiness
 from app.services.system.models import ComponentStatus
@@ -177,7 +177,7 @@ def _call(r: RecentActivity, icon_url: str | None) -> dict[str, Any]:
         else status_cell("Failed", "error"),
         "detail": [
             ("Error", r.error_message),
-            ("Duration", f"{ms / 1000:.1f}s" if ms is not None else None),
+            ("Duration", format_duration_ms(ms) if ms is not None else None),
             ("Tool calls", r.tool_calls),
             ("Cache read", r.cache_read_tokens),
             ("Cache write", r.cache_write_tokens),

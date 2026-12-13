@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-13
+
 ### Added
 
 - **Warm the text model before you need it.** Splash's model loads and

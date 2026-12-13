@@ -102,7 +102,10 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 40s
+      # A grace, not a wait: it goes healthy at its first good check. A
+      # 1-CPU server booting it beside a restarted worker and scheduler
+      # took 108s (2026-12-13), and a rolling deploy kills it past the budget.
+      start_period: 300s
     restart: unless-stopped
     deploy:
       resources:

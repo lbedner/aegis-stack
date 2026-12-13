@@ -114,6 +114,20 @@ class TestTheGateIsUp:
         ]
         assert offenders == []
 
+    def test_the_gate_keeps_the_orm_scope_its_baseline_was_recorded_with(self) -> None:
+        """queryspy 0.7 also reports loops of Core statements and ``text()``
+        reads. The shipped baseline was recorded without them, so the template
+        keeps the ORM-only scope until a sweep records them; a stack without a
+        database sets nothing."""
+        import tomllib
+
+        def ini(database: bool) -> dict[str, Any]:
+            rendered = _render("pyproject.toml.jinja", _ctx(include_database=database))
+            return tomllib.loads(rendered)["tool"]["pytest"]["ini_options"]
+
+        assert ini(True)["queryspy_orm_only"] is True
+        assert "queryspy_orm_only" not in ini(False)
+
     def test_the_plugin_is_inert_unless_asked(self) -> None:
         """Installing it must not change a plain ``pytest`` run."""
         rendered = _render("pyproject.toml.jinja", _ctx(include_database=True))

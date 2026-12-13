@@ -9,7 +9,7 @@ same statement at another line of one function was never a new entry. The
 label stays readable SQL, so a baseline diff still says what changed.
 
 ponytail: rides two queryspy internals, ``_baseline.entry_for`` and the
-plugin's baseline stash, pinned by ``queryspy<0.5`` and guarded by
+plugin's baseline stash, pinned by ``queryspy<0.9`` and guarded by
 ``tests/test_queryspy_shape.py``. Delete this module once queryspy keys
 statements this way itself.
 """

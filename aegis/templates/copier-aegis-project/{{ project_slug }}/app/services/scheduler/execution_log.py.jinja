@@ -11,7 +11,9 @@ to keep ``finished_at - started_at`` duration math from mixing aware and
 naive values.
 """
 
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlmodel import col, delete, select
 
@@ -24,6 +26,42 @@ from .models import JobExecution
 
 # Keep the most recent N runs per job; older rows are pruned opportunistically.
 DEFAULT_RETENTION_PER_JOB = 100
+
+# The scheduler's listener runs on the loop its jobs share: a blocking
+# session there stops every job while it waits for the database, and an
+# async session holding SQLite's lock can then never commit (#2303). Its
+# writes go to this one thread instead, in the order the events came.
+_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="job-history")
+
+
+def job_started(
+    job_id: str, job_name: str, scheduled_run_time: datetime | None
+) -> "Future[int | None]":
+    """``record_job_started`` on the writer: the row's id, once written."""
+    return _writer.submit(record_job_started, job_id, job_name, scheduled_run_time)
+
+
+def job_finished(
+    started: "Future[int | None] | None", job_id: str, **outcome: Any
+) -> None:
+    """``record_job_finished`` (and the prune) on the writer, on the row
+    ``started`` opened: written before this, by the one thread."""
+
+    def write() -> None:
+        record_job_finished(started.result() if started else None, job_id, **outcome)
+        prune_executions(job_id)
+
+    _writer.submit(write)
+
+
+def job_missed(job_id: str, scheduled_run_time: datetime | None) -> None:
+    """``record_job_missed`` on the writer."""
+    _writer.submit(record_job_missed, job_id, scheduled_run_time)
+
+
+def drain() -> None:
+    """Wait for every write handed over so far."""
+    _writer.submit(lambda: None).result()
 
 
 

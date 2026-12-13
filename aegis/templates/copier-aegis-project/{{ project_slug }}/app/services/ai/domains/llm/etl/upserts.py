@@ -1,7 +1,7 @@
 """Writing one vendor, model, deployment, price or modality row."""
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlmodel import Session
 
@@ -34,6 +34,9 @@ from app.services.ai.models.llm import (
     LLMPrice,
     Modality,
 )
+
+if TYPE_CHECKING:
+    from app.components.inference.engine import InferenceModel
 
 
 class UpsertMixin:
@@ -360,3 +363,87 @@ class UpsertMixin:
             self.session.add(mod_record)
             existing_modalities[(modality, direction)] = mod_record
             result.modalities_synced += 1
+
+    def _sync_local_model(
+        self,
+        local_model: "InferenceModel",
+        vendor: LLMOrg,
+        context_window: int,
+        result: SyncResult,
+        dry_run: bool,
+    ) -> None:
+        """Sync one model the engine serves to the database.
+
+        Args:
+            local_model: The model, as the engine reports it.
+            vendor: The engine's vendor record.
+            context_window: The context it serves, 0 when not loaded.
+            result: SyncResult to update.
+            dry_run: If True, don't persist changes.
+        """
+        model_data = local_model
+
+        model_id = model_data.model_id  # e.g., "llama3.2" without tag
+        existing = self._model_cache.get(model_id)
+
+        # Generate title from model name
+        title = model_id.replace("-", " ").replace("_", " ").title()
+
+        # Build description from available metadata (nested in details)
+        desc_parts = []
+        if model_data.details.family:
+            desc_parts.append(f"Family: {model_data.details.family}")
+        if model_data.details.parameter_size:
+            desc_parts.append(f"Parameters: {model_data.details.parameter_size}")
+        if model_data.details.quantization_level:
+            desc_parts.append(f"Quantization: {model_data.details.quantization_level}")
+        desc_parts.append(f"Size: {model_data.size_gb:.1f} GB")
+        description = " | ".join(desc_parts)
+        # Unknown (None) where the engine cannot say: a router's unloaded
+        # model, whose known answer is kept.
+        caps = model_data.capabilities
+        tools = None if caps is None else "tools" in caps
+
+        if existing:
+            # Update existing model
+            changed = any(
+                [
+                    self._update_if_changed(existing, "title", title),
+                    self._update_if_changed(existing, "description", description),
+                    self._update_if_changed(existing, "served_by_org_id", vendor.id),
+                    self._update_if_changed(existing, "enabled", True),
+                    tools is not None
+                    and self._update_if_changed(existing, "supports_tools", tools),
+                    bool(context_window)
+                    and self._update_if_changed(
+                        existing, "context_window", context_window
+                    ),
+                ]
+            )
+
+            if changed:
+                if not dry_run:
+                    self.session.add(existing)
+                result.models_updated += 1
+        else:
+            # Create new model
+            model = LargeLanguageModel(
+                model_id=model_id,
+                title=title,
+                description=description,
+                context_window=context_window,
+                streamable=True,
+                enabled=True,
+                color=VENDOR_METADATA.get(vendor.name, {}).get("color", "#FFFFFF"),
+                family=model_data.details.family,
+                served_by_org_id=vendor.id,
+                supports_tools=tools,
+            )
+
+            if not dry_run:
+                self.session.add(model)
+                self.session.flush()
+
+            self._model_cache[model_id] = model
+            result.models_added += 1
+            logger.debug(f"Added local model: {model_id}")

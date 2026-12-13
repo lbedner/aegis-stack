@@ -11,6 +11,7 @@ from app.services.ai.domains.llm.etl.llm_sync_service import (
     SyncResult,
     get_catalog_stats,
     sync_llm_catalog,
+    sync_llm_catalog_in_thread,
     sync_source,
 )
 
@@ -20,5 +21,6 @@ __all__ = [
     "SyncResult",
     "get_catalog_stats",
     "sync_llm_catalog",
+    "sync_llm_catalog_in_thread",
     "sync_source",
 ]

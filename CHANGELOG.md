@@ -296,6 +296,20 @@
 
 ### Fixed
 
+- **Every add and remove stops at a conflict.** `aegis add <component>`,
+  `aegis add <plugin>` and both `aegis remove` paths wrote their revisions
+  past a merge that left conflict markers, so the app import died on a
+  marker. Each now stops as `add-service` does, done but held: resolve the
+  files, then `aegis add-service --finish` writes them. A second hold adds
+  to the first rather than replacing it (#2202).
+- **A required column its service fills.** A column with no default whose
+  service fills it in `data_after` goes in nullable, is filled, then is
+  made required in the same revision, instead of the generator refusing it
+  (#2329).
+- **Ollama models synced as Ollama describes them.** The catalog sync reads
+  each installed model's `/api/show`: its window, capabilities and
+  details, which `/api/tags` leaves out for MLX models (#2274).
+
 - A call's working sound waits for her to pick up: a local model's read
   of the call before its opening is a step, and the typing played over
   the ring (`callState.typing`).

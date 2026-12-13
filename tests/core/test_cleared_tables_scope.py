@@ -104,3 +104,33 @@ def test_a_required_column_added_outside_a_batch_clears_its_table(
 
     assert "DELETE FROM llm_deployment" in out
     assert "DELETE FROM llm_price" not in out
+
+
+def test_a_column_its_data_fills_is_made_required_after_the_fill(
+    tmp_path: Path,
+) -> None:
+    """``aegis_required_after_data`` (#2329): the generator added it
+    nullable; the service's ``data_after`` fills it, then it is tightened."""
+    from aegis.core.migration_generator import ServiceMigrationSpec
+
+    revision = tmp_path / "041_ai.py"
+    revision.write_text(
+        HEADER.replace(
+            "depends_on = None\n",
+            "depends_on = None\n"
+            "aegis_required_after_data = [('voice_profile', None, 'voice')]\n",
+        )
+        + "    op.add_column('voice_profile', sa.Column('voice', sa.String()))\n"
+        + FOOTER
+    )
+    spec = ServiceMigrationSpec(
+        service_name="ai", description="ai", data_after="    fill_voices()\n"
+    )
+
+    _place_data_statements(tmp_path, ["ai"], [revision], {"ai": spec})
+
+    upgrade = revision.read_text().partition("def downgrade")[0]
+    assert upgrade.index("add_column") < upgrade.index("fill_voices()")
+    tighten = upgrade.index("alter_column('voice', nullable=False)")
+    assert upgrade.index("fill_voices()") < tighten
+    assert "batch_alter_table('voice_profile', schema=None)" in upgrade

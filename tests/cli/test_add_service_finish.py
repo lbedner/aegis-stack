@@ -120,7 +120,7 @@ class TestFinish:
         self, conflicted: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _resolve(conflicted)
-        monkeypatch.setattr(ManualUpdater, "write_schema", lambda *_: False)
+        monkeypatch.setattr(ManualUpdater, "write_schema", lambda *_, **__: False)
         failed = run_aegis_command(
             "add-service", "--finish", "--project-path", str(conflicted)
         )
@@ -145,8 +145,8 @@ def test_a_plugin_dependency_that_stops_on_conflicts_is_finishable(
     _leave_a_conflict(monkeypatch)
     stopped = ManualUpdater(project).add_service("auth", run_post_gen=False)
     monkeypatch.undo()
-    assert not stopped.success
-    assert str(SHARED) in (stopped.error_message or "")
+    assert stopped.success
+    assert str(SHARED) in (stopped.held or "")
 
     _resolve(project)
     finished = run_aegis_command(
@@ -154,3 +154,135 @@ def test_a_plugin_dependency_that_stops_on_conflicts_is_finishable(
     )
     assert finished.returncode == 0, finished.stderr
     assert len(_auth_revisions(project)) == 1
+
+
+def _conflict_on_regen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every shared-file regeneration (add's and remove's) leaves markers."""
+    real = ManualUpdater._regenerate_shared_files
+
+    def merged_with_markers(self: ManualUpdater, *args: Any, **kwargs: Any) -> Any:
+        found = real(self, *args, **kwargs)
+        shared = self.project_path / SHARED
+        if MARKERS not in shared.read_text():
+            shared.write_text(shared.read_text() + MARKERS)
+        return found
+
+    monkeypatch.setattr(ManualUpdater, "_regenerate_shared_files", merged_with_markers)
+
+
+def _revisions(project: Path, name: str) -> list[Path]:
+    return list((project / "alembic" / "versions").glob(f"*{name}*.py"))
+
+
+def _finish(project: Path) -> None:
+    _resolve(project)
+    done = run_aegis_command("add-service", "--finish", "--project-path", str(project))
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.slow
+def test_a_component_with_tables_stops_on_conflicts_and_finishes(
+    project_factory: ProjectFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``aegis add`` and ``aegis remove`` stop where ``add-service`` does
+    (#2202): no revision written past a marker, and ``--finish`` writes
+    the one each held."""
+    project = project_factory("base_with_database")
+
+    _conflict_on_regen(monkeypatch)
+    added = run_aegis_command("add", "secrets", "--project-path", str(project), "--yes")
+    assert added.returncode == 0, added.stdout + added.stderr
+    assert "--finish" in added.stdout
+    assert _revisions(project, "secrets") == []
+    monkeypatch.undo()
+    _finish(project)
+    assert len(_revisions(project, "secrets")) == 1
+
+    _conflict_on_regen(monkeypatch)
+    removed = run_aegis_command(
+        "remove", "secrets", "--project-path", str(project), "--yes"
+    )
+    assert "--finish" in removed.stdout + removed.stderr
+    assert _revisions(project, "remove_secrets") == []
+    monkeypatch.undo()
+    _finish(project)
+    assert len(_revisions(project, "remove_secrets")) == 1
+
+
+def test_a_plugin_with_tables_writes_none_past_a_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``aegis add <plugin>``'s migration tail is held as a service's is,
+    named in the record ``--finish`` reads."""
+    import json
+
+    from aegis.core import migration_generator
+    from aegis.core.manual_updater import PENDING_ADD
+
+    _git(tmp_path, "init", "-q")
+    (tmp_path / SHARED).parent.mkdir(parents=True)
+    (tmp_path / SHARED).write_text(MARKERS)
+    written: list[object] = []
+    monkeypatch.setattr(
+        migration_generator,
+        "generate_plugin_migrations",
+        lambda *a, **k: written.append(a) or [],
+    )
+    updater = ManualUpdater.__new__(ManualUpdater)
+    updater.project_path = tmp_path
+
+    class Spec:
+        name = "ledger"
+        migrations = ("ledger",)
+
+    held = updater.write_schema_or_hold([], plugins=[Spec])
+
+    assert held and written == []
+    from aegis.core.copier_updater import pending_path
+
+    record = json.loads(pending_path(tmp_path, PENDING_ADD).read_text())
+    assert record["plugins"] == ["ledger"]
+
+
+def _marked(tmp_path: Path) -> ManualUpdater:
+    """An updater on a repo whose shared file holds a conflict."""
+    _git(tmp_path, "init", "-q")
+    (tmp_path / SHARED).parent.mkdir(parents=True)
+    (tmp_path / SHARED).write_text(MARKERS)
+    updater = ManualUpdater.__new__(ManualUpdater)
+    updater.project_path = tmp_path
+    return updater
+
+
+def test_a_second_hold_keeps_the_first(tmp_path: Path) -> None:
+    """``--finish`` writes everything held since the last one, not only
+    the latest: an add held, then a remove held, finishes both."""
+    import json
+
+    from aegis.core.copier_updater import pending_path
+    from aegis.core.manual_updater import PENDING_ADD
+
+    updater = _marked(tmp_path)
+    updater.write_schema_or_hold(["blog"], backup_tag="tag-1")
+    updater.write_schema_or_hold([], drops=["secrets"])
+
+    record = json.loads(pending_path(tmp_path, PENDING_ADD).read_text())
+    assert (record["services"], record["drops"]) == (["blog"], ["secrets"])
+    assert record["backup_tag"] == "tag-1"
+
+
+def test_a_held_add_is_done_not_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its files are in and ``--finish`` is pending: what to resolve is
+    said, and nothing reads it as a failed install."""
+    updater = _marked(tmp_path)
+    monkeypatch.setattr(
+        ManualUpdater,
+        "add_component",
+        lambda *_, **__: UpdateResult(component="blog", success=True),
+    )
+
+    result = updater.add_service("blog", run_post_gen=False)
+
+    assert result.success and result.held and "--finish" in result.held

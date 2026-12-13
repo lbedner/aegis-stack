@@ -72,6 +72,9 @@ def _uninstall_plugin(
     if not result.success:
         brand.error(f"\nPlugin remove failed: {result.error_message}", err=True)
         raise typer.Exit(1)
+    if result.held:
+        brand.warn("\n" + result.held)
+        return
 
     brand.success(f"\n{t('remove.plugin_success', name=plugin_spec.name)}")
     say_unused(unused)
@@ -436,6 +439,9 @@ def remove_command(
                 brand.success(
                     f"   {t('remove.removed_files', count=len(result.files_deleted))}"
                 )
+            if result.held:
+                brand.warn("\n" + result.held)
+                return
 
         brand.success(f"\n{t('remove.success')}")
         Messages.print_next_steps()

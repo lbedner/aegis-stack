@@ -34,6 +34,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.operations import ops
 from alembic.script import ScriptDirectory
+from app.cli import migrate_backfill
 from app.cli.migrate_backfill import backfill_not_null
 from app.cli.migrate_owners import claimed_by, includes_object, own_tables
 from app.cli.migrate_sqlite import kept_by_a_revision
@@ -384,9 +385,14 @@ def generate(services: list[str], scratch_dir: Path | None = None) -> list[Path]
                 render_as_batch=True,
             )
             command.upgrade(cfg, "head")
+            migrate_backfill.FILLING = service in migrate_backfill.FILLED_SERVICES
+            migrate_backfill.FILLED.clear()
             new_files = write_revision(cfg, service)
             for path in new_files:
-                _stamp_signature(path, signature.get("value"))
+                _stamp(path, "aegis_stamp_signature", signature.get("value"))
+                _stamp(
+                    path, "aegis_required_after_data", migrate_backfill.FILLED or None
+                )
                 if os.environ.get("AEGIS_RESTORE_DATA"):
                     # A re-added plugin gets back what its removal exported.
                     insert_calls(
@@ -397,16 +403,17 @@ def generate(services: list[str], scratch_dir: Path | None = None) -> list[Path]
     return written
 
 
-def _stamp_signature(path: Path, signature: tuple[str, ...] | None) -> None:
-    """Record the proof object in the revision itself, beside its id."""
-    if signature is None:
+def _stamp(path: Path, name: str, value: object) -> None:
+    """Record ``name = value`` in the revision itself, beside its id (the
+    proof object, the columns to tighten); nothing when it is None."""
+    if value is None:
         return
     body = path.read_text()
     anchor = "depends_on = None\n"
     if anchor not in body:
         return
     head, _, tail = body.partition(anchor)
-    path.write_text(f"{head}{anchor}aegis_stamp_signature = {signature!r}\n{tail}")
+    path.write_text(f"{head}{anchor}{name} = {value!r}\n{tail}")
 
 
 def write_revision(cfg: Config, message: str) -> list[Path]:

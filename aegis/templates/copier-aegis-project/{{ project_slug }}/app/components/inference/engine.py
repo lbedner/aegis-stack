@@ -244,6 +244,12 @@ class BaseInferenceEngine(ABC):
     async def fetch_models(self) -> list[InferenceModel]:
         """The models it has; raises the HTTP error when it is down."""
 
+    async def describe(self, models: list[InferenceModel]) -> list[InferenceModel]:
+        """``models`` with what the engine says of each beyond its list
+        (what it can do, its window, its make), where it says more; as
+        listed here: llama.cpp and Splash list it all."""
+        return models
+
     async def fit_context(self, models: list[str]) -> dict[str, int]:
         """Give each of ``models`` the window chat runs it at, where the
         engine keeps one per model; that window by name. None here:

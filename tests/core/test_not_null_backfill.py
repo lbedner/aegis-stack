@@ -49,7 +49,7 @@ def _generator_module() -> Any:
         # No project models here, so a JSON field's factory is never found.
         "SQLModel": SimpleNamespace(_sa_registry=SimpleNamespace(mappers=[])),
     }
-    exec(backfill[backfill.index("CLEARED_TABLES") :], namespace)  # noqa: S102
+    exec(backfill[backfill.index("def _env_set(") :], namespace)  # noqa: S102
     exec(_additive_source(_render("migrate_gen")), namespace)  # noqa: S102
     return namespace
 
@@ -141,6 +141,31 @@ class TestBackfillingAnAddedColumn:
         gen["backfill_not_null"](_add_column(column))
 
         assert column.server_default is None
+
+
+class TestFillingARequiredColumn:
+    """A service whose ``data_after`` fills the column (#2329): added
+    nullable, filled, then made required, rather than refused or given a
+    default the model only needs for the migration's sake."""
+
+    def test_it_goes_in_nullable_and_is_recorded_to_tighten(self) -> None:
+        gen = _generator_module()
+        gen["FILLING"] = True
+        column = sa.Column("voice", sa.String(), nullable=False)
+        op = _add_column(column, "voice_profile")
+
+        gen["backfill_not_null"](op)
+
+        assert op.column.nullable is True
+        assert column.nullable is False  # the model's own column is untouched
+        assert gen["FILLED"] == [("voice_profile", None, "voice")]
+
+    def test_without_a_fill_it_is_still_refused(self) -> None:
+        gen = _generator_module()
+        column = sa.Column("voice", sa.String(), nullable=False)
+
+        with pytest.raises(SystemExit):
+            gen["backfill_not_null"](_add_column(column, "voice_profile"))
 
 
 class TestClearingATableFirst:

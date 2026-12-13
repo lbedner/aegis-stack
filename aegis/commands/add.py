@@ -292,6 +292,9 @@ def _install_plugin(
     if not result.success:
         brand.error(f"\nPlugin install failed: {result.error_message}", err=True)
         raise typer.Exit(1)
+    if result.held:
+        brand.warn("\n" + result.held)
+        return
 
     # One sync + format pass for the entire dependency tree. Recursive
     # ``_install_plugin`` invocations forwarded ``run_post_gen=False``;
@@ -769,27 +772,19 @@ def add_command(
         # spec keeping no tables on the backend chosen (a memory scheduler)
         # brings none, and no empty alembic/ to fail the project's own
         # revision check (aegis-stack#1424).
-        from ..core.migration_generator import (
-            bootstrap_alembic,
-            generate_missing_migrations,
-            get_services_needing_migrations,
-        )
+        # A conflict left in a shared file holds them for ``--finish``, as
+        # ``add-service`` does: writing them imports the app (#2202).
+        from ..core.migration_generator import get_services_needing_migrations
 
         answers_now = load_copier_answers(target_path)
-        if set(get_services_needing_migrations(answers_now)) - set(
+        new_tables = set(get_services_needing_migrations(answers_now)) - set(
             get_services_needing_migrations(existing_answers)
+        )
+        if new_tables and (
+            held := updater.write_schema_or_hold([], installed=installed)
         ):
-            from ..core.post_gen_tasks import run_migrations
-
-            if not (target_path / "alembic").exists():
-                bootstrap_alembic(target_path, updater.jinja_env, updater.answers)
-            generated = generate_missing_migrations(target_path, answers_now)
-            for migration_path in generated:
-                brand.success(
-                    f"   {t('add.generated_migration', name=migration_path.name)}"
-                )
-            if generated and not run_migrations(target_path, include_migrations=True):
-                brand.warn(t("add_service.migration_failed"))
+            brand.warn("\n" + held)
+            return
 
         brand.success(f"\n{t('add.success')}")
 

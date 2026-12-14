@@ -39,6 +39,7 @@ CODE_ONLY = frozenset(
         "interactive_head",
         "chat_scripts",
         "interactive_body",
+        "page_progress",
     }
 )
 
@@ -292,6 +293,12 @@ EXAMPLES: dict[str, dict[str, str]] = {
             {{ timeline([{"when": "12:00:05", "what": "Read app/main.py"}, {"when": "12:00:09", "what": "dropped", "detail": "after 4s", "error": True}]) }}""",
     },
     "feedback": {
+        "page_progress": """
+            {# Mounted once by the shell (interactive_body). #}
+            {{ page_progress() }}""",
+        "loading_note": """
+            {# Replaced by the section's first live frame; the bar runs until then. #}
+            {{ loading_note("Reading the container...") }}""",
         "toast_region": """
             {# Mounted once by base.html. A route raises a toast with
                with_toast(response, "Saved"); a page with $dispatch('toast', ...). #}
@@ -305,6 +312,11 @@ EXAMPLES: dict[str, dict[str, str]] = {
             {% call oob("queue-count") %}1,204{% endcall %}""",
     },
     "form": {
+        "hidden_fields": """
+            {# Unseen: what the form carries along (the filters a dialog keeps). #}
+            {{ hidden_fields({"q": "Gas", "days": 30}.items()) }}""",
+        "check_option": """
+            {{ check_option("section", "receipts", "Receipts", checked=True, count=12) }}""",
         "control": """<input type="text" placeholder="A bare control" class="{{ control('input') }}">""",
         "button_classes": """
             <span class="flex gap-2">

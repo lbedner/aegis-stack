@@ -7,10 +7,10 @@
 {% from "components/macros/chat.html" import speak_button, speaking_line %}
 {% from "components/macros/layout.html" import avatar %}
 {% from "pages/overseer/ai/_voice_macros.html" import delete_action %}
-{% from "components/macros/form.html" import action, checklist, control, field, primary_button, range_chips, search_input, slider, text_input, textarea %}
+{% from "components/macros/form.html" import action, checklist, control, field, hidden_fields, primary_button, range_chips, search_input, slider, text_input, textarea %}
 {% set v = view %}
 {% set d = v.delivery %}
-{% macro carry(shown) %}{% for name, value in v.form.items() if name not in shown %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}{% endmacro %}
+{% macro carry(shown) %}{{ hidden_fields(v.form.items()|rejectattr("0", "in", shown)) }}{% endmacro %}
 {# The chosen voice, pinned: above the Voice step's search (as its picked
    radio), and atop Delivery (with the model it is spoken on); its play
    says the line with everything chosen so far. #}

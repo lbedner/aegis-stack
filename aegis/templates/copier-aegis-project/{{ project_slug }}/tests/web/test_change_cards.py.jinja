@@ -304,6 +304,43 @@ def test_saving_the_form_redraws_every_copy_of_the_card(hx_user: TestClient) -> 
     assert "bye" in text(one(redrawn, "[data-change]"))
 
 
+def test_saving_a_row_of_a_kind_redraws_the_card_it_folds_into(
+    hx_user: TestClient,
+) -> None:
+    """A row edited inside a card of its kind: the revision names the kind,
+    and that card listens for it (it never redrew, listening for a url no
+    edit sent)."""
+    with note_type(LETTER, payload_model=LetterPayload, editable=True):
+        first, _second = (
+            hx_user.post(
+                "/api/v1/changes", json={"change_type": LETTER, "payload": {"text": t}}
+            ).json()["id"]
+            for t in ("one", "two")
+        )
+        review = hx_user.get("/partials/changes").text
+        saved = hx_user.post(
+            f"/partials/changes/{first}/edit", data={"text": "uno", "to": ""}
+        )
+
+    revised = json.loads(saved.headers["HX-Trigger"])["change:revised"]
+    kind = one(review, f'[id="batch-kind-{LETTER}"]')
+    assert kind.get("hx-get") == revised["kind"] == f"/partials/changes/kind/{LETTER}"
+    assert "detail.kind==" in kind.get("hx-trigger", "")
+
+
+def test_a_kind_down_to_one_row_redraws_as_its_own_card(hx_user: TestClient) -> None:
+    """The others decided elsewhere, the one left redraws as the list would
+    draw it: its own card, not a batch of one."""
+    with note_type(LETTER, payload_model=LetterPayload, editable=True):
+        hx_user.post(
+            "/api/v1/changes", json={"change_type": LETTER, "payload": {"text": "one"}}
+        )
+        redrawn = hx_user.get(f"/partials/changes/kind/{LETTER}").text
+
+    one(redrawn, "[data-change]")
+    none(redrawn, "[data-change-batch]")
+
+
 async def test_a_card_shows_the_pictures_its_type_names(
     hx_user: TestClient,
     async_db_session: AsyncSession,
@@ -435,6 +472,8 @@ async def test_a_card_draws_the_page_its_claim_was_read_off(
     from app.components.web_frontend.routes.partials import changes
 
     monkeypatch.setattr(changes, "document_reader", reader.format if reader else None)
+    # Whether a page has a picture is its own test; this one draws it.
+    monkeypatch.setattr(changes, "pictured", None)
     card = await _card_of(
         hx_user,
         async_db_session,
@@ -452,6 +491,45 @@ async def test_a_card_draws_the_page_its_claim_was_read_off(
         assert opener.get("hx-get") == "/read/7"
     else:
         assert opener.get("href") == page.get("src")
+
+
+@pytest.mark.parametrize("drawn", [True, False])
+async def test_a_page_with_no_picture_is_not_drawn(
+    hx_user: TestClient,
+    async_db_session: AsyncSession,
+    acting_owner_user_id: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+    drawn: bool,
+) -> None:
+    """A mail is filed as its text, with no page to picture: its card cites
+    the lines it was read from and draws no broken image, but still opens
+    the mail. The app says which documents have pictures, for a whole list
+    in one call (``pictured``)."""
+    from app.components.web_frontend.routes.partials import changes
+
+    asked: list[list[int]] = []
+
+    async def pictured(db: AsyncSession, document_ids: list[int]) -> set[int]:
+        asked.append(document_ids)
+        return {7} if drawn else set()
+
+    monkeypatch.setattr(changes, "pictured", pictured)
+    monkeypatch.setattr(changes, "document_reader", lambda d: f"/documents/{d}/read")
+    card = await _card_of(
+        hx_user,
+        async_db_session,
+        acting_owner_user_id,
+        [
+            ChangeDisplayRow(label="Letter", value="a bill"),
+            ChangeDisplayRow(label="Due", value="Jul 1", document_id=7, page=2),
+        ],
+    )
+
+    opens = one(card, '[data-change] button[aria-label="Open the document at page 2"]')
+    assert opens.get("hx-get") == "/documents/7/read"
+    assert len(select(card, "[data-change] img[data-page]")) == (1 if drawn else 0)
+    assert len(select(card, "[data-change] [data-page-link]")) == (0 if drawn else 1)
+    assert asked == [[7]]
 
 
 async def test_a_folded_group_says_what_its_rows_come_to(
@@ -536,6 +614,46 @@ async def test_the_review_list_holds_only_what_waits(
     assert text(batch).index("first") < text(batch).index("second")
 
 {%- if include_ai %}
+
+
+def test_waiting_cards_of_one_kind_read_as_one(hx_user: TestClient) -> None:
+    """Two hundred contacts proposed one at a time were two hundred clicks:
+    waiting cards of the same kind fold into one, decided all at once with
+    a skip per row, the way a batch is."""
+    first, second = _propose(hx_user, "first"), _propose(hx_user, "second")
+
+    review = hx_user.get("/partials/changes")
+
+    (kind,) = select(review.text, "[data-change-batch]")
+    none(review.text, "[data-change]")  # no card left on its own
+    assert kind.get("id") == f"batch-kind-{NOTE}"
+    shown = [i.get("value") for i in select(kind, "input[name=change_ids]")]
+    assert sorted(shown) == sorted([str(first), str(second)])
+    assert len(select(kind, "input[name=exclude_ids]")) == 2
+    approve = one(kind, f'[hx-post="/partials/changes/kind/{NOTE}/approve"]')
+    assert text(approve) == "Approve all"
+    # Above the rows, not under two hundred of them.
+    assert text(kind).index("Approve all") < text(kind).index("first")
+
+
+async def test_approving_a_kind_takes_only_the_rows_shown(
+    hx_user: TestClient, async_db_session: AsyncSession
+) -> None:
+    """Approve all is the rows the reader saw, less the ones skipped: a card
+    of that kind proposed after the page drew waits for its own look."""
+    keep, veto, later = (_propose(hx_user, n) for n in ("keep", "veto", "later"))
+
+    resolved = hx_user.post(
+        f"/partials/changes/kind/{NOTE}/approve",
+        data={"change_ids": [str(keep), str(veto)], "exclude_ids": [str(veto)]},
+    )
+
+    assert resolved.status_code == 200
+    assert executed == ["keep"]
+    card = text(one(resolved.text, "[data-change-batch]"))
+    assert "Approved" in card and "Rejected" in card
+    row = await change_queue.get_change(async_db_session, later, owner_user_id=None)
+    assert row is not None and row.status == "pending"
 
 
 # The chat surface ships with the AI service; the cards it draws are the

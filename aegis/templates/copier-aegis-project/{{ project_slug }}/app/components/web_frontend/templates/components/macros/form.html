@@ -136,6 +136,23 @@ btn btn-outline {{ {"sm": "btn-sm", "xs": "btn-xs"}[size] }} {{ tones.get(tone, 
 </label>
 {% endmacro %}
 
+{# Fields a form carries unseen: ``pairs`` of name and value (a dict's
+   ``items()``), each a hidden input; a list sends its name once per item
+   (none for an empty one). ``form`` ties them to a form they sit outside of. #}
+{% macro hidden_fields(pairs, form=None) -%}
+{% for name, value in pairs %}{% for one in (value if value is sequence and value is not string else [value]) %}<input type="hidden" name="{{ name }}" value="{{ one if one is not none else '' }}"{% if form %} form="{{ form }}"{% endif %}>{% endfor %}{% endfor %}
+{%- endmacro %}
+
+{# One tick in a list of them (``checklist``, a dialog's choices): the box,
+   its label and, when given, how many it holds. #}
+{% macro check_option(name, value, label, checked=False, count=None, indent=False, attrs="") %}
+<label {{ attrs|safe }} class="flex items-center gap-2 px-2 py-1 rounded text-sm hover:bg-aegis-border/30 cursor-pointer{% if indent %} pl-6 text-aegis-muted{% endif %}">
+  <input type="checkbox" name="{{ name }}" value="{{ value }}" {% if checked %}checked{% endif %} class="{{ control("checkbox") }}">
+  <span class="flex-1 truncate">{{ label }}</span>
+  {% if count is not none %}<span data-count class="text-xxs text-aegis-muted tabular-nums">{{ "{:,}".format(count) }}</span>{% endif %}
+</label>
+{% endmacro %}
+
 {# A dropdown of checkboxes, posting ``name`` once per tick: a multi-pick
    filter. ``options`` are dicts with ``value``, ``label``, ``checked`` and
    an optional ``count``, and may carry their own ``name`` (a container under
@@ -162,11 +179,7 @@ btn btn-outline {{ {"sm": "btn-sm", "xs": "btn-xs"}[size] }} {{ tones.get(tone, 
       </button>
     </div>
     {% for o in options %}
-    <label class="flex items-center gap-2 px-2 py-1 rounded text-sm hover:bg-aegis-border/30 cursor-pointer{% if o.indent %} pl-6 text-aegis-muted{% endif %}">
-      <input type="checkbox" name="{{ o.name or name }}" value="{{ o.value }}" {% if o.checked %}checked{% endif %} class="{{ control("checkbox") }}">
-      <span class="flex-1 truncate">{{ o.label }}</span>
-      {% if o.count is defined %}<span class="text-xxs text-aegis-muted tabular-nums">{{ "{:,}".format(o.count) }}</span>{% endif %}
-    </label>
+    {{ check_option(o.name or name, o.value, o.label, o.checked, o.count if o.count is defined else none, o.indent) }}
     {% endfor %}
   </div>
 </details>

@@ -5,7 +5,7 @@
    Wrap opens every line, a click opens a row to where its keys lead),
    running to the bottom of the pane.
    Under them the pager, by the table's key where it is ordered by it. #}
-{% from "components/macros/form.html" import action, search_input, select %}
+{% from "components/macros/form.html" import action, hidden_fields, search_input, select %}
 {% from "components/macros/layout.html" import chip %}
 {% from "components/macros/table.html" import pager %}
 {% from "pages/overseer/_macros.html" import rows_scroller, wrap_actions, wraps %}
@@ -15,7 +15,7 @@
 {% else %}
 <div id="{{ rows_pane }}" class="flex-1 min-h-0 flex flex-col gap-3" {{ wraps() }}>
   <form data-rows-controls class="flex flex-wrap items-center gap-3" {{ hx_replace(request.url.path, "#" ~ rows_pane) }} hx-trigger="submit">
-    {% for field, given in rows_asked.items() %}<input type="hidden" name="{{ field }}" value="{{ given or '' }}">{% endfor %}
+    {{ hidden_fields(rows_asked.items()) }}
     {# The comparisons the column picked allows (``rows_allowed``, the
        server's one rule): the others hidden as it changes, no request. #}
     <div class="flex items-center gap-1.5" data-filter-allowed='{{ rows_allowed|tojson }}'

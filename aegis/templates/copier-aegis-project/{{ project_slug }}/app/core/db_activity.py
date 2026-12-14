@@ -71,20 +71,33 @@ _sweeper: asyncio.AbstractEventLoop | None = None
 _loop: asyncio.AbstractEventLoop | None = None
 
 
-def watch(engine: Engine) -> None:
+def watch(engine: Engine, begin: Callable[[Any], None] | None = None) -> None:
     """Time every transaction on ``engine`` and catch its lock failures;
     count every statement as a hop (``edges``): to the database from the
-    code on the stack, and from its innermost part to each table."""
+    code on the stack, and from its innermost part to each table.
+
+    ``begin`` is the engine's own BEGIN (``db.emit_begin``), run here: a
+    BEGIN IMMEDIATE waits there for the lock, so the timer starts ahead of
+    it, and a transaction is noted open only once it holds the lock (one
+    that timed out raises with no rollback to close it)."""
+    sqlite = engine.dialect.name == "sqlite"  # Postgres says who: pg_stat_activity
+
+    def began(conn: Any) -> None:
+        _began(conn)
+        if sqlite:
+            _waits_on_itself(conn)
+        if begin is not None:
+            begin(conn)
+        if sqlite:
+            _opened(conn)
+
     event.listen(engine, "before_cursor_execute", _statement_began)
     event.listen(engine, "after_cursor_execute", _statement_ran)
-    event.listen(engine, "begin", _began)
+    event.listen(engine, "begin", began)
     event.listen(engine, "commit", _ended)
     event.listen(engine, "rollback", _ended)
     event.listen(engine, "handle_error", _failed)
-    if engine.dialect.name == "sqlite":  # Postgres says who: pg_stat_activity
-        # Ahead of the engine's own BEGIN, which is where the wait happens.
-        event.listen(engine, "begin", _waits_on_itself, insert=True)
-        event.listen(engine, "begin", _opened)
+    if sqlite:
         event.listen(engine, "commit", _closed)
         event.listen(engine, "rollback", _closed)
 

@@ -25,7 +25,7 @@
 {% for to, heading, glyph, picks in (("file", "Download", "arrow-down-tray", ("csv", "json")), ("copy", "Copy", "copy", ("tsv", "csv", "json", "markdown"))) %}
 {{ menu_heading(heading, glyph) }}
 {% for format in picks %}
-{% set attrs %}data-export="{{ format }}" data-export-to="{{ to }}" data-export-rows="#{{ body }}" data-export-name="{{ name }}"{% endset %}
+{% set attrs %}data-export="{{ format }}" data-export-to="{{ to }}" data-export-rows="#{{ body }}" data-export-name="{{ name }}" data-formula="{{ formula }}"{% endset %}
 {% set item %}<span class="inline-flex items-center gap-2">{{ icon(formats[format][1], "w-3.5 h-3.5 text-aegis-muted") }}{{ formats[format][0] }}</span>{% endset %}
 {{ menu_item(item, attrs) }}
 {% endfor %}

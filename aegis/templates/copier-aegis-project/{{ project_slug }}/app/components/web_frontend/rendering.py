@@ -22,7 +22,7 @@ from app.components.web_frontend.assets import COMPONENT_DIR, static_url
 from app.components.web_frontend.file_icons import icon_for
 from app.components.web_frontend.filters import FILTERS
 from app.components.web_frontend.themes import theme_named, themes
-from app.core import series
+from app.core import series, untrusted
 from app.core.config import settings
 from app.core.formatting import with_query
 from app.core.time import zone_named
@@ -33,22 +33,21 @@ T = TypeVar("T")
 
 templates = Jinja2Templates(directory=str(COMPONENT_DIR / "templates"))
 
-templates.env.globals["static"] = static_url
-templates.env.globals["icon_for"] = icon_for
-# The one name of the public forms' honeypot input (``honeypot()`` macro).
+templates.env.globals.update(static=static_url, icon_for=icon_for)
+PAGE_LOADING = templates.env.globals["page_loading"] = "data-page-loading"
+# The one name of the public forms' honeypot input (``honeypot()`` macro),
+# and what a spreadsheet would run as a formula (rows.js ``data-formula``).
 templates.env.globals["honeypot_field"] = honeypot.FIELD
-# The themes a page may wear, as the toggle offers them, and the one the
-# stack opens with; a name no theme file has fails here, at boot, naming
-# the ones that exist.
+templates.env.globals["formula"] = untrusted.FORMULA.pattern
+# The themes a page may wear, as the toggle offers them, and the one the stack
+# opens with; a name no theme file has fails here, at boot, naming the others.
 templates.env.globals["theme_choices"] = [(t.name, t.label) for t in themes().values()]
 templates.env.globals["default_theme"] = theme_named(settings.WEB_THEME)
 # Every page's <title> and navbar name the project, so these are globals
 # rather than something each route has to remember to pass through.
 templates.env.globals["project_name"] = settings.PROJECT_DISPLAY_NAME
 templates.env.globals["project_description"] = settings.PROJECT_DESCRIPTION
-# Whether the auth service is wired up. Templates gate sign-in affordances
-# on this at render time. AUTH_ENABLED is False when the service was not
-# selected.
+# Whether the auth service was selected: the sign-in affordances hang on it.
 templates.env.globals["auth_enabled"] = settings.AUTH_ENABLED
 
 

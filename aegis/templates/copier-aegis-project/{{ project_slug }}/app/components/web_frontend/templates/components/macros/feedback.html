@@ -49,6 +49,24 @@
 {% endmacro %}
 
 
+{# The bar along the top: on while htmx has a request out, while a link
+   loads the next page, and while anything wears ``page_loading``
+   (``loading_note``). Mounted once, by the shell; its script finds the bar
+   just before it and the mark on its own tag. #}
+{% macro page_progress() %}
+<div class="aegis-page-progress" aria-hidden="true"></div>
+<script src="{{ static('js/progress.js') }}" data-mark="{{ page_loading }}"></script>
+{% endmacro %}
+
+{# A section rendered before its data: says so, and keeps the bar along
+   the top running until a live frame replaces it. Its mark
+   (``page_loading``, rendering.PAGE_LOADING) is the bar's alone: a domain
+   element wearing a word the bar read kept it running for good. #}
+{% macro loading_note(note, size="text-sm") -%}
+<p role="status" {{ page_loading }} class="{{ size }} text-aegis-muted">{{ note }}</p>
+{%- endmacro %}
+
+
 {# What a list shows instead of nothing: what is missing and, optionally,
    what to do about it. Swap it in wherever a table or card grid would
    otherwise render zero rows. #}

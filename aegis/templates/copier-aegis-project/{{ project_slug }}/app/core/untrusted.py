@@ -7,6 +7,8 @@ type. A PDF is the one left out: the browser's viewer runs it in its own
 sandbox, and a sandboxed page cannot open that viewer.
 """
 
+import re
+
 from starlette.responses import Response
 
 NO_SNIFFING = {"X-Content-Type-Options": "nosniff"}
@@ -41,3 +43,15 @@ def untrusted_picture(data: bytes) -> Response:
         "application/octet-stream",
     )
     return untrusted_response(data, kind)
+
+
+# A cell a spreadsheet would run as a formula: =, +, -, @, a tab or a return
+# first, unless it is a number ("-20.00"). One rule: the server's exports
+# apply it, and rows.js gets it from the page (the ``formula`` global).
+FORMULA = re.compile(r"^(?![-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$)[=+\-@\t\r]")
+
+
+def defused(value: str) -> str:
+    """A cell as text when a spreadsheet would run it: a payee from a bank
+    feed such as ``=HYPERLINK(...)`` reaches the sheet as words."""
+    return f"'{value}" if FORMULA.match(value) else value

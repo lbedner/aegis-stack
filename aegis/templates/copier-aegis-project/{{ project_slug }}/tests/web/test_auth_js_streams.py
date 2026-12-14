@@ -11,15 +11,14 @@ from pathlib import Path
 
 import pytest
 
-from tests.web.node import run
+from tests.web.node import EVENTS, run
 
 AUTH_JS = Path("app/components/web_frontend/static/js/auth.js")
 REFRESH = "/api/v1/auth/refresh"
 
-HARNESS = """
-const handlers = {};
+HARNESS = EVENTS + """
 global.window = { location: { pathname: '/overseer/components/worker' } };
-global.document = { addEventListener: (name, fn) => { (handlers[name] ||= []).push(fn); } };
+global.document = { addEventListener: on };
 const calls = [];
 let sessionValid = false;
 global.fetch = async (path, opts) => {
@@ -56,10 +55,9 @@ def test_a_burst_of_errors_probes_once() -> None:
     assert _stream_errors(5).count("/api/v1/auth/refresh") == 1
 
 
-BOUNCE_HARNESS = """
-const handlers = {};
+BOUNCE_HARNESS = EVENTS + """
 global.window = { location: { pathname: PATH } };
-global.document = { addEventListener: (name, fn) => { (handlers[name] ||= []).push(fn); } };
+global.document = { addEventListener: on };
 global.fetch = async () => ({ ok: false, status: 401 });
 require(%s);
 (async () => {
@@ -86,12 +84,12 @@ def test_a_session_past_renewing_signs_in_where_the_page_does() -> None:
     assert _bounced_from("/notes") == "/login?next=%2Fnotes"
 
 
-SIGN_IN_HARNESS = """
-const handlers = {}, components = {}, calls = [];
+SIGN_IN_HARNESS = EVENTS + """
+const components = {}, calls = [];
 const stored = STORED;
 global.window = { location: { pathname: PATH, search: SEARCH } };
 global.document = {
-  addEventListener: (name, fn) => { (handlers[name] ||= []).push(fn); },
+  addEventListener: on,
   // The page's hidden ``next``: the server has already kept it on the site.
   querySelector: (sel) => (sel === 'input[name=next]' && NEXT ? { value: NEXT } : null),
 };

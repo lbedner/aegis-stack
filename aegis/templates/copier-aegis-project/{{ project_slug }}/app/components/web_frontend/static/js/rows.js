@@ -7,20 +7,20 @@
    those, as tab-separated text that pastes into a sheet's cells, or as a
    Markdown table. Copying and the toast are app.js's. */
 
-// A cell a spreadsheet would run as a formula (=, +, -, @ first) becomes
-// text, unless it is a number (-5).
-function defused(value) {
-  return /^[=+\-@\t\r]/.test(value) && Number.isNaN(Number(value)) ? `'${value}` : value;
+// A cell a spreadsheet would run as a formula becomes text: ``formula`` is
+// the server's rule (``app.core.untrusted.FORMULA``, sent as data-formula).
+function defused(value, formula) {
+  return formula.test(value) ? `'${value}` : value;
 }
-function csvCell(value) {
-  const cell = defused(value);
-  return /[",\r\n]/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell;
+function toCsv(columns, rows, formula) {
+  const cell = (value) => {
+    const text = defused(value, formula);
+    return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  };
+  return [columns, ...rows].map((row) => row.map(cell).join(',')).join('\r\n');
 }
-function toCsv(columns, rows) {
-  return [columns, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
-}
-function toTsv(columns, rows) {
-  const flat = (value) => defused(value).replace(/[\t\r\n]+/g, ' ');
+function toTsv(columns, rows, formula) {
+  const flat = (value) => defused(value, formula).replace(/[\t\r\n]+/g, ' ');
   return [columns, ...rows].map((row) => row.map(flat).join('\t')).join('\n');
 }
 function toMarkdown(columns, rows) {
@@ -110,7 +110,7 @@ if (typeof document !== 'undefined') {
       return;
     }
     const format = FORMATS[button.dataset.export];
-    const text = format.as(found.columns, found.rows);
+    const text = format.as(found.columns, found.rows, new RegExp(button.dataset.formula));
     if (button.dataset.exportTo === 'file') {
       save(`${button.dataset.exportName}.${format.ext}`, text, format.type);
       return;
@@ -122,4 +122,4 @@ if (typeof document !== 'undefined') {
   });
 }
 
-if (typeof module !== 'undefined') module.exports = { toCsv, toTsv, toJson, toMarkdown, compare, sortBody };
+if (typeof module !== 'undefined') module.exports = { defused, toCsv, toTsv, toJson, toMarkdown, compare, sortBody };

@@ -16,6 +16,7 @@ from app.components.web_frontend import (
     overseer_heat,
     overseer_map,
 )
+from app.components.web_frontend.rendering import PAGE_LOADING
 from app.core import edges, runtime, secrets, series
 from app.core.config import settings
 from app.core.ontology import calls
@@ -68,7 +69,7 @@ def test_the_section_opens_without_waiting_on_the_runtime(
     fake = use_runtime(monkeypatch, FakeRuntime(REDIS))
     html = page_html(client, "/overseer/components/cache/container")
     assert (fake.listed, fake.asked) == (0, [])
-    assert "Reading" in text(one(html, "#container [data-pending]"))
+    assert "Reading" in text(one(html, f"#container [{PAGE_LOADING}]"))
     assert (
         one(html, "#container").get("sse-connect")
         == "/overseer/events/container/redis?window=900"

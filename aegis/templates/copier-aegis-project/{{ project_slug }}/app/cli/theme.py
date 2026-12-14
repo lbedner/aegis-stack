@@ -115,8 +115,9 @@ def label_text(text: str, *, bold: bool = False) -> str:
     return typer.style(text, dim=True, bold=bold or None)
 
 
-def console() -> Any:
-    """A Rich ``Console`` with the repr auto-highlighter disabled.
+def console(*, stderr: bool = False) -> Any:
+    """A Rich ``Console`` with the repr auto-highlighter disabled; on
+    stderr for a command whose stdout is its output.
 
     Rich's default highlighter auto-colors numbers, quoted strings, slash
     paths, URLs, etc. — incidental color that fights the theme, where color
@@ -126,7 +127,7 @@ def console() -> Any:
     """
     from rich.console import Console
 
-    return Console(highlight=False)
+    return Console(highlight=False, stderr=stderr)
 
 
 def keyed_table(columns: Sequence[str], keys: Sequence[str]) -> Any:

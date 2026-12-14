@@ -336,6 +336,18 @@ def test_a_route_is_anchored_on_its_handler_and_what_fastapi_injects(
     }
 
 
+async def test_a_route_is_walked_where_no_backend_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CLI (evals, a shell) runs no backend: a route on the map was
+    "No route" to the walk, so she guessed it (2026-12-14)."""
+    from app.components.backend import main
+
+    monkeypatch.setattr(main, "_configured_app", None)
+    found = await dry_path.of("GET /health/")
+    assert found.hops
+
+
 def test_the_detailed_health_route_reaches_the_status_walk(app: FastAPI) -> None:
     found = dry_path.walk(_route(app, "GET", "/health/detailed"))
     called = {h.symbol for h in found.hops}

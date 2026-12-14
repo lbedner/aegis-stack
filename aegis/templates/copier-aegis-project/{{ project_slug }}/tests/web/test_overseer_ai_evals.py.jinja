@@ -21,6 +21,7 @@ from app.components.web_frontend import (
 from app.components.web_frontend.overseer_live import JOB_DONE
 from app.services.ai.domains.evals import queries
 from app.services.ai.domains.evals.datasets import DatasetSummary, add, describe
+from app.services.ai.models.evals import EvalRun
 from app.services.system.jobs import get_job_runner
 from tests.services.ai.evals import _kept as kept
 from tests.services.ai.evals._mini import DATASET, turn
@@ -91,7 +92,9 @@ def test_each_dataset_is_one_row_with_its_last_run(
     assert text(row["Dataset"]) == "mini"
     assert one(row["Dataset"], "a").get("href").endswith("?dataset=mini")
     assert text(row["Checks"]) == "Reads what it is given."
-    assert text(row["Cases"]) == "1" and text(row["Last run"]) == "1 / 2"
+    assert text(row["Cases"]) == "1"
+    assert text(one(row["Last run"], "[data-tone]")) == "1 / 2"
+    one(row["Last run"], "[data-sub]")  # when it ran
 
 
 def test_with_no_datasets_it_says_how_one_comes_in(
@@ -237,6 +240,33 @@ def test_compare_picks_two_runs(client: TestClient, two_runs: tuple[int, int]) -
     assert chosen(html, "#ai-evals-pick select[name=a]") == str(before)
     assert chosen(html, "#ai-evals-pick select[name=b]") == str(after)
     none(html, "#ai-evals-compare")
+
+
+async def test_compare_sets_a_run_beside_the_one_before_it_alike(
+    client: TestClient, two_runs: tuple[int, int], async_db_session: AsyncSession
+) -> None:
+    """Picked as the latest two, a run of another dataset was set beside
+    one of ``mini``, and a run on another model beside one it was never
+    meant to beat. The latest run is set beside the one before it of its
+    dataset on its model, else of its dataset; only its dataset's runs
+    are offered before it."""
+    before, after = two_runs
+    alike = EvalRun(dataset="mini", model_id="gpt-other", cases=2, passed=2)
+    other = EvalRun(dataset="other", model_id="gpt-other", cases=1, passed=1)
+    async_db_session.add_all([alike, other])
+    await async_db_session.flush()
+    latest = EvalRun(dataset="mini", model_id="gpt-other", cases=2, passed=2)
+    async_db_session.add(latest)
+    await async_db_session.flush()
+
+    html = page_html(client, f"{PAGE}?tab=compare")
+
+    assert chosen(html, "#ai-evals-pick select[name=b]") == str(latest.id)
+    assert chosen(html, "#ai-evals-pick select[name=a]") == str(alike.id)
+    offered = {
+        o.get("value") for o in select(html, "#ai-evals-pick select[name=a] option")
+    }
+    assert offered == {str(before), str(after), str(alike.id)}
 
 
 def test_compare_shows_only_what_changed_flips_first_answers_side_by_side(

@@ -1,5 +1,6 @@
-/* A path card's parts named in Illiana's words (partials/chat/cards/path.html).
-   Each part the card draws is named by its title (Authentication) or its
+/* A map card's parts named in Illiana's words (a path or a stack card: any
+   drawn on the map, ``card_map``). Each part the card draws, a node or a
+   chip inside one, is named by its title (Authentication) or its
    own name (auth); nothing else matches, so a part the card does not draw
    is never lit. A settled answer marks each name it says in place: hover
    or tap it and the card lights that part and its lines, still. On a call
@@ -57,22 +58,34 @@
     return lastNamed(text.slice(0, Math.round(share * text.length)), parts);
   }
 
-  const mentions = { partsOf, namesIn, lastNamed, namedAt };
+  // Each part named in ``text`` past ``from`` (what it had said before
+  // these words), with ``share``, how far through these words it comes (0..1): lit as she reaches it,
+  // at an even pace, as their voice plays.
+  function pacedNames(text, from, parts) {
+    const fresh = text.slice(from);
+    return namesIn(fresh, parts).map((found) => ({
+      key: found.key,
+      share: found.start / fresh.length,
+    }));
+  }
+
+  const mentions = { partsOf, namesIn, lastNamed, namedAt, pacedNames };
   if (typeof module !== 'undefined') {
     module.exports = mentions;
     return;
   }
 
   // --- The page ---------------------------------------------------------
-  const CARD = '[data-card="path"]';
+  const CARD = '[data-card]:has([data-map])';
+  const PART = '[data-node], [data-chip]';
   // A card's parts, read off it once: what it draws does not change.
   const drawn = new WeakMap();
   const cardParts = (card) => {
     if (!drawn.has(card)) {
       drawn.set(card, partsOf(
-        [...card.querySelectorAll('[data-node]')].map((node) => ({
-          key: node.dataset.node,
-          title: node.querySelector('[data-title]')?.textContent.trim() || '',
+        [...card.querySelectorAll(PART)].map((part) => ({
+          key: part.dataset.node || part.dataset.chip,
+          title: part.querySelector('[data-title]')?.textContent.trim() || '',
         })),
       ));
     }
@@ -81,19 +94,24 @@
 
   // ``key``'s part and its lines lit on ``card`` (none: nothing lit); what
   // they do not join dims, as hovering a part on the map does (the map's
-  // own ``applyMapFocus``, app.js). The part already lit is left as it is.
+  // own ``applyMapFocus``, app.js). A chip is lit alone, its node kept
+  // in focus. The part already lit is left as it is.
   const lit = new WeakMap();
   function light(card, key) {
     if ((lit.get(card) ?? null) === key) return;
     lit.set(card, key);
     for (const el of card.querySelectorAll('[data-lit]')) el.removeAttribute('data-lit');
-    if (key) card.dataset.hover = key;
+    const at = key && CSS.escape(key);
+    const chip = at && card.querySelector(`[data-chip="${at}"]`);
+    const focus = chip ? chip.closest('[data-node]')?.dataset.node : key;
+    if (focus) card.dataset.hover = focus;
     else delete card.dataset.hover;
     applyMapFocus(card);
     if (!key) return;
-    const at = CSS.escape(key);
-    const parts = `[data-node="${at}"], .map-link[data-from="${at}"], .map-link[data-to="${at}"]`;
-    for (const el of card.querySelectorAll(parts)) el.setAttribute('data-lit', '');
+    const parts = chip ? [chip] : card.querySelectorAll(
+      `[data-node="${at}"], .map-link[data-from="${at}"], .map-link[data-to="${at}"]`,
+    );
+    for (const el of parts) el.setAttribute('data-lit', '');
   }
 
   // The names in a settled answer's text, each marked in place for
@@ -169,5 +187,8 @@
     light(card, share == null ? null : namedAt(body.textContent, share, cardParts(card)));
   }
 
-  window.mentions = { follow, along };
+  // ``pacedNames`` on the parts the card draws.
+  const paced = (card, text, from) => pacedNames(text, from, cardParts(card));
+
+  window.mentions = { CARD, follow, along, paced, light };
 })();

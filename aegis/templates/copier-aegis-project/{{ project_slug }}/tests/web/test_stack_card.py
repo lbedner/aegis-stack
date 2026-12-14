@@ -68,6 +68,30 @@ async def test_every_stack_has_its_server_and_frontend(components: str) -> None:
     assert {part.key for part in card.parts} <= drawn
 
 
+async def test_a_service_is_its_own_small_card_wired_to_what_it_needs() -> None:
+    """A service is drawn apart from the Server, smaller than a component,
+    with a line from the Server and one to each part it needs; what
+    else runs in the Server stays its chip."""
+    card = await stack_card.prepare(
+        StackAsk(title="Login", components="database,htmx", services="auth")
+    )
+    html = str(chat_stack_card.drawn(card)["stack_map"])
+    none(html, "[data-chip=auth]")
+    # named by its title, as a node is, so her words light it (mentions.js)
+    assert text(one(html, "[data-chip=web_frontend] [data-title]")) == "Web Frontend"
+    small = one(html, "[data-node=auth]").get("style") or ""
+    big = one(html, "[data-node=database]").get("style") or ""
+    assert _height(small) < _height(big)
+    lines = {
+        (el.get("data-from"), el.get("data-to")) for el in select(html, "[data-link]")
+    }
+    assert {(HOST, "auth"), ("auth", "database")} <= lines
+
+
+def _height(style: str) -> float:
+    return float(style.split("height:")[1].split("%")[0])
+
+
 REFUSED = StackAsk(title="No", components="redis", services="auth")
 
 
@@ -103,7 +127,7 @@ async def test_opened_larger_a_refused_one_says_its_rule_not_a_command(
 async def test_drawn_it_answers_what_the_check_found(
     async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One call, not a ``stack_menu`` check and then the draw: the draw
+    """One call, not a ``stack_check`` and then the draw: the draw
     hands back the card it kept, its command or the rules it breaks."""
     monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
     with memory_user("0", conversation_id="conv-1"), card_stage():
@@ -132,7 +156,7 @@ async def test_the_card_is_the_map_of_what_is_kept(client: TestClient) -> None:
         node.get("data-node") for node in select(card, "[data-node]")
     }
     assert "Server" in text(one(card, f"[data-node={HOST}]"))  # as Overseer names it
-    assert "org" in text(one(card, "[data-chip=auth]"))
+    assert "org" in text(one(card, "[data-node=auth]"))
     assert chat_stack_card.BROUGHT in text(one(card, "[data-node=database]"))
     assert select(card, "[data-link]")  # the Server's line to its database
     none(card, "[data-command]")  # the thumbnail: the map alone

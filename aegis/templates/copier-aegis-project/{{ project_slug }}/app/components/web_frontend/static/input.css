@@ -445,12 +445,18 @@
      unrelated stepping back as on a hover (``data-dim``); the name itself
      marked as one to point at. */
   [data-card] [data-node][data-lit] { @apply ring-4 ring-aegis-teal; }
+  [data-card] [data-chip][data-lit] { @apply ring-2 ring-aegis-teal text-aegis-text; }
   /* A part of the page an agent points at (``page_action``, chat.js). */
   [data-page-target][data-lit] { @apply ring-4 ring-aegis-teal rounded-lg; }
   [data-card] .map-link[data-lit] { @apply opacity-100; stroke-width: 2.5; }
   /* On the stage the card is the subject: the whole map at full strength
      until she names a part. */
   #chat-stage [data-card]:not(:has([data-lit])) .map-link { opacity: 1; }
+  /* A card on the stage fills it: what it builds from pinned to the bottom
+     (a stack's command), the map the room above, scrolling if it needs more. */
+  #chat-stage-front > [data-tab-panel] { @apply h-full; }
+  #chat-stage [data-card]:has(> [data-command]) { @apply h-full flex flex-col; }
+  #chat-stage [data-card]:has(> [data-command]) > [data-scene-map] { @apply flex-1 min-h-0 overflow-auto; }
   [data-mention] { @apply cursor-pointer underline decoration-dotted decoration-aegis-teal/70 underline-offset-4 hover:text-aegis-teal focus:outline-none focus-visible:text-aegis-teal; }
   [data-play-chapter][aria-current] { @apply bg-aegis-teal/15 text-aegis-text; }  /* the scene showing */
   [data-play-scene]:not([hidden]) { animation: play-scene 0.5s ease-out; }  /* a scene fades in */

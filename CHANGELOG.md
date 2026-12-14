@@ -20,6 +20,33 @@
   module defines), for an admin, only `app.*`, hidden with Overseer's Code,
   so she no longer guesses from the map (#2389).
 
+### Changed
+
+- **The stack tool is three, one question each.** `stack_menu` answered
+  the menu, one part and a selection checked from one function, in one
+  union of four shapes whose fields share names (the menu's `components`
+  are parts, a check's are names), and a local model's script reading the
+  menu's services was refused by the sandbox's type check on every Build a
+  stack call. Now `stack_menu()` is the menu, `stack_part(name)` one part
+  (a name there is not is refused, naming those there are) and
+  `stack_check(...)` a selection, as the API already asked them. Existing
+  agents are granted the two new tools on their first boot after the update.
+- **A new eval check, `ScriptsRan`:** a case fails when a script the turn
+  sent was refused by the sandbox (a type or syntax error) or failed in
+  it, naming how. A script a tool's refusal stopped ran: the tool said no.
+  The system dataset asks each stack question on its own and reads its
+  answer as a model writes it.
+- **Overseer's evals show when each dataset last ran, and compare like
+  with like.** The Datasets tab dates each last run. Compare sets the
+  latest run beside the one before it of its dataset on its model (else of
+  its dataset), and offers only that dataset's runs to set it beside; the
+  run page's compare link follows the same rule.
+- **A stack card draws each service as its own small card.** Services
+  (Authentication, AI) were chips inside the Server; on a stack card each is
+  now a small card under it, wired from the Server and to the parts it
+  needs (Authentication to the Database). On a call the card fills the
+  stage with its command pinned to the bottom, the map the room above it.
+
 ### Fixed
 
 - RAG stacks cap `tokenizers<1`: chromadb leaves it open, and 1.0.0 shipped
@@ -27,6 +54,57 @@
 - Compare the recorded template commit with the target commit when updating to
   a moving Git ref such as `HEAD`. An unchanged ref name no longer skips an
   available update (#2368).
+- **A stack she checks is drawn, whatever the model.** On a Build a stack
+  call she checked every selection and drew nothing, so the stage stayed
+  empty, and asked to show it, said she could not; asked to add ingress,
+  she said it was in without checking. `stack_check`'s description says
+  a part is not in until a card shows it, and a script that checks a selection and draws no stack card now
+  has it drawn (for an agent that may draw cards), and is told the card
+  carries the command, so she no longer reads it out; on any live call
+  she never reads out code or a command. The draw is listed among the
+  script's calls, so the trace and the evals see it.
+- **A script reads each tool as one answer, and a refusal stops it.** A
+  tool that answers in several shapes (`Part | Refused`, `Buildable |
+  Blocked`) failed the sandbox's type check on any key one shape lacks,
+  so a script asking a right question never ran. In a script each tool is
+  now typed as one answer with every key, a key its answer lacks coming
+  back empty, and a refusal raises there with its reason, instead of being
+  skipped over by a script that printed "done". Nine reads with several
+  shapes read as one (`stack_check`, `evals`, `ontology`, `health`,
+  `errors`, `requests`, `ledger`, `storage`, `aggregate`); one with a list
+  among them (`meetings`) stays a union. Direct calls, native or over MCP,
+  answer as before.
+- **A route walks where no backend runs.** `ontology(route=...)` looked the
+  route up on the running backend, so from the CLI (evals, a shell) every
+  route on the map was "No route" and she guessed instead; it now builds
+  the app there, as the map does. A route search also says how one is
+  walked. Where she can draw, the eval checking a selection now expects it
+  drawn as a stack card, as `stack_check` tells her to.
+- **A part she names lights on a stack card, a chip too.** Naming a part
+  lit it only on a path card, and only as a box; any card drawn on the map
+  now lights what she names, a chip inside the Server included.
+- **On a call, a part lights as she names it.** Her voice and her words
+  reached the page by two tasks that raced, and a sentence lit only the
+  last part it named, so a part lit seconds off. Her voice now goes out
+  with her words, each sentence's words just ahead of its audio, and each
+  part a sentence names lights as she reaches it. A part stays lit only for
+  the sentence that names it: the card is whole again when she moves on or
+  stops, where a part used to stay lit until another was named.
+- **A stack on a call's stage fits its panel.** A tall stack ran off the
+  bottom of the stage; it is zoomed to fit, as one opened larger is, again
+  as the panel resizes.
+- **A call says her answer, not her working.** On a call through a chat
+  model, each line she wrote before a tool call ("Let me read the menu
+  more carefully") was said, so the caller heard her think it through,
+  six times on one Build a stack answer. Words written beside a tool
+  call are no longer said, nor kept as said in the history she reads,
+  except her goodbye before `end_call`; an answer is said once it is
+  written whole.
+- **On a call she leads with the answer, in one to three sentences.** The
+  call rules every engine is seeded with now say so, at most two figures
+  or items, and that asked to see something she draws it and says its
+  point, the card holding the rows. An engine row already made keeps its
+  own rules.
 
 ## [0.22.0] - 2026-12-13
 

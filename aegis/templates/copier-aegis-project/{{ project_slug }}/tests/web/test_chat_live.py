@@ -45,7 +45,7 @@ from app.services.ai.domains.voice import realtime_calls
 from app.services.ai.domains.voice.lines import line
 from app.services.shared.deps import get_optional_owner_user_id
 from tests._pages import LANDING
-from tests._realtime import ENGINE, VOICE, FakeRealtime
+from tests._realtime import ENGINE, VOICE, FakeRealtime, FakeSession
 from tests.web.dom import none, one
 from tests.web.overseer import AI, sign_in, status_with
 
@@ -75,6 +75,8 @@ def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
 def gemini(monkeypatch: pytest.MonkeyPatch) -> FakeRealtime:
     """A call on Gemini Live, its session played by a fake: you say hi, a
     step runs, it answers, and it ends the call."""
+    # the page has her voice from her events
+    monkeypatch.setattr(FakeSession, "voiced", True)
     fake = FakeRealtime(
         [
             PartStartEvent(index=0, part=SpeechPart(speaker="user", transcript="")),
@@ -942,6 +944,34 @@ async def test_her_words_reach_the_page_as_she_says_them() -> None:
         {"type": "saying", "text": "First the"},
         {"type": "saying", "text": "First the Server"},
     ]
+
+
+async def test_her_voice_reaches_the_page_in_step_with_her_words() -> None:
+    """Her voice goes out with her words, in the order she makes them: a
+    sentence's words ahead of its audio, so the page lights what she names
+    as that audio plays. Sent apart, the two raced, and a part lit seconds
+    after she named it."""
+    from pydantic_ai.messages import PartDeltaEvent, SpeechPartDelta
+
+    told: list[object] = []
+
+    class Page:
+        async def send_json(self, message: dict[str, object]) -> None:
+            told.append(message)
+
+        async def send_bytes(self, data: bytes) -> None:
+            told.append(data)
+
+    def delta(**said: object) -> PartDeltaEvent:
+        part = SpeechPartDelta(speaker="assistant", **said)  # type: ignore[arg-type]
+        return PartDeltaEvent(index=0, delta=part)
+
+    for event in (
+        delta(transcript_delta="The Server", transcript="The Server"),
+        delta(audio_chunk=b"\x01\x02"),
+    ):
+        await chat_live_relay.tell(Page(), event)  # type: ignore[arg-type]
+    assert told == [{"type": "saying", "text": "The Server"}, b"\x01\x02"]
 
 
 async def test_each_stage_of_a_local_call_reaches_the_page_as_a_step() -> None:

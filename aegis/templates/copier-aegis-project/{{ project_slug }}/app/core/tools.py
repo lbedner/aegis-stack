@@ -170,6 +170,23 @@ class Refused(BaseModel):
     error: str
 
 
+# How code mode says a script did not run: refused by its checker, failed
+# in the sandbox, or the sandbox reset under it (``pydantic_ai_harness``).
+SCRIPT_FAILED = (
+    "Syntax error in code",
+    "Type error in code",
+    "Runtime error",
+    "The code crashed",
+    "Code execution failed",
+    "The code aborted",
+    "Fix the errors",
+)
+
+# How a refusal reads where a script stops on it: told apart from a script
+# that failed on its own (``one_answer``, the ``ScriptsRan`` eval).
+REFUSED_IN_A_SCRIPT = "Refused by the tool: "
+
+
 def result_data(result: Any) -> Any:
     """A tool's result as JSON data: its model dumped, dates and the like as
     their JSON strings, what is already data as it is."""

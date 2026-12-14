@@ -78,9 +78,9 @@ def _passed(run: EvalRun) -> str:
     return f"{run.passed} / {run.cases}"
 
 
-def _passed_cell(run: EvalRun) -> dict[str, str]:
+def _passed_cell(run: EvalRun, sub: str | None = None) -> dict[str, str]:
     """A run's passed count, as a status cell: ok only when every case passed."""
-    return status_cell(_passed(run), _tone(run.passed, run.cases))
+    return status_cell(_passed(run), _tone(run.passed, run.cases), sub=sub)
 
 
 def _verdict(passed: bool) -> dict[str, str]:
@@ -111,7 +111,8 @@ async def _datasets(db: "AsyncSession") -> dict[str, Any]:
                 "dataset": {"label": name, "url": section_url("evals", dataset=name)},
                 "about": found.about,
                 "cases": len(found.cases),
-                "last": last and _passed_cell(last),
+                "last": last
+                and _passed_cell(last, format_relative_time(last.started_at)),
             }
         )
     return {
@@ -322,18 +323,33 @@ def _change_row(delta: eval_runs.CaseDelta) -> dict[str, Any]:
     }
 
 
+def _option(run: EvalRun) -> dict[str, Any]:
+    return {
+        "id": run.id,
+        "name": f"{run.id} · {run.dataset} · {run.model_id} · {_passed(run)}",
+    }
+
+
 async def _compare(db: "AsyncSession", query: Mapping[str, str]) -> dict[str, Any]:
-    """Two runs to pick (the latest two unless picked) and, picked (``a``
-    and ``b``), what changed between them, flips first."""
+    """Two runs to pick and, picked (``a`` and ``b``), what changed
+    between them, flips first. Unpicked, the latest run beside the one
+    before it alike (``previous``); only its dataset's runs before it."""
     runs = await eval_runs.runs(db)
     picked = query.get("a", "").isdigit() and query.get("b", "").isdigit()
+    after = next((r for r in runs if picked and r.id == int(query["b"])), None)
+    after = after or (runs[0] if runs else None)
     view: dict[str, Any] = {
         "view": "compare",
-        "options": [
-            {"id": r.id, "name": f"{r.id} · {r.dataset} · {_passed(r)}"} for r in runs
+        "options": [_option(r) for r in runs],
+        "befores": [
+            _option(r)
+            for r in runs
+            if after and r.dataset == after.dataset and r is not after
         ],
-        "a": int(query["a"]) if picked else runs[1].id if len(runs) > 1 else None,
-        "b": int(query["b"]) if picked else runs[0].id if runs else None,
+        "a": int(query["a"])
+        if picked
+        else after and await eval_runs.previous(db, after),
+        "b": int(query["b"]) if picked else after and after.id,
         "compared": None,
     }
     if not picked:

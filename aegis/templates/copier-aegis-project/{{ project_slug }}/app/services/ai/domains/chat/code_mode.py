@@ -56,10 +56,11 @@ or a later one - crashes. Name the data for what it holds: `rows`, `found`.
 dicts). Never end a script on a bare non-data expression such as \
 `type(x)` - the tool report cannot carry it. `json.dumps` extras like \
 `default=` are unsupported.
-- A tool typed `A | B` returns one of them, picked by its arguments, and \
-the checker rejects `found["node"]` when any of them lacks the key \
-(`Unknown key ... in union type`). Read such a key with `.get` and a \
-default of its kind: `found.get("node", {{}})`, `found.get("edges", [])`. \
+- A tool that answers in several shapes, picked by its arguments, is \
+typed as one with every key: a key its answer lacks comes back empty \
+(`""`, `[]`, `{{}}`) or None, so index it straight. Only one with a \
+non-object among them (`A | list[B]`, `A | None`) is a union the checker \
+rejects `found["node"]` on: read its keys with `.get` and a default of its kind; \
 `if "node" in found:` and `isinstance(found, dict)` do not narrow it.
 - The sandbox's checker does not know `hasattr`/`getattr`/`setattr`; \
 use `isinstance(x, dict)` or `.get()` instead. If a script fails with \

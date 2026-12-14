@@ -31,7 +31,7 @@ from app.core.tools import RUN_CODE
 from app.services.ai.domains.chat import queries
 from app.services.ai.domains.chat.builtin_fetchers import APP_MAP
 from app.services.ai.domains.chat.chat_kit import ContextProvider, ToolChatAgent
-from app.services.ai.domains.chat.chat_kit.run_code_guard import run_code_guard
+from app.services.ai.domains.chat.chat_kit import run_code_guard as guards
 from app.services.ai.domains.chat.code_mode import with_sandbox_rules
 from app.services.ai.domains.chat.module_context import ContextModuleProvider
 from app.services.ai.domains.chat.tools import resolve_tools
@@ -143,6 +143,8 @@ def default_agent_config(lengths: dict[str, str] | None = None) -> AgentConfig:
             "ontology",
             "aggregate",
             "stack_menu",
+            "stack_part",
+            "stack_check",
 {%- if ai_backend != "memory" %}
             "catalog",
             "draw_card",
@@ -353,9 +355,6 @@ def agent_capabilities(config: AgentConfig) -> list[Any]:
     if config.code_mode:
         from pydantic_ai_harness import CodeMode
 
-        from app.core.tools import native_write_tool_names
-
-        native = native_write_tool_names()
         sandboxed = sandboxed_tools(config)
         capabilities.append(
             CodeMode(
@@ -368,9 +367,8 @@ def agent_capabilities(config: AgentConfig) -> list[Any]:
                 },
             )
         )
-        # Hint only at writes this agent holds: pointing a read-only agent
-        # at save_memory would send it after a tool it cannot call.
-        capabilities.append(run_code_guard(native & frozenset(config.tool_names)))
+        capabilities.append(guards.run_code_guard(frozenset(config.tool_names)))
+        capabilities.append(guards.one_answer(sandboxed))
     if config.code_mode or config.tool_names:
         capabilities.append(_tool_output_limits(code_mode=config.code_mode))
     return capabilities

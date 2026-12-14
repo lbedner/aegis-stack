@@ -1,9 +1,11 @@
-"""The guard around code mode's ``run_code`` (``agent_capabilities``).
+"""This module's guards on code mode's ``run_code`` (``agent_capabilities``).
 
 One script per user at a time, a script that failed calling a write tool
-(writes stay out of the sandbox) is told to call it directly, a script
-function called as a tool of its own runs in a script, and the tool asks
-for one script per answer rather than a REPL.
+(writes stay out of the sandbox) is told to call it directly, a tool a
+script called that refused raises there, a read that answers in several
+shapes reads as one, a selection a script checked and did not draw is
+drawn for it, a script function called as a tool of its own runs in a
+script, and the tool asks for one script per answer rather than a REPL.
 """
 
 import asyncio
@@ -12,7 +14,7 @@ import re
 from typing import Any
 import weakref
 
-from app.core.tools import RUN_CODE
+from app.core.tools import REFUSED_IN_A_SCRIPT, RUN_CODE, Refused, result_data
 
 # The harness describes run_code as a REPL, which invites a peek-then-compute
 # pair of calls; each call is a whole model turn over the whole context.
@@ -73,6 +75,199 @@ def in_scripts(response: Any, parameters: Any) -> Any:
     return replace(response, parts=parts)
 
 
+# What a key one shape lacks reads as, in a script, by its JSON type.
+_EMPTY: dict[str, Any] = {"array": [], "string": "", "object": {}}
+
+
+def as_answered(
+    schema: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """``schema`` (a tool's return schema) as a script reads it: without
+    its ``Refused`` branch, and its shapes, where it answers in several,
+    one with every key; and the empty value of each key an answer may
+    lack (``_EMPTY``, else None), which the call fills in.
+
+    Stubbed as ``Part | Refused`` or ``Buildable | Blocked``, a script's
+    ``found["options"]`` failed the sandbox's checker on the shape lacking
+    the key, so a script asking a right question never ran (2026-12-14).
+    A refusal raises in the script instead (``one_answer``)."""
+    branches = (schema or {}).get("anyOf")
+    if schema is None or not branches:
+        return schema, {}
+    defs = schema.get("$defs", {})
+
+    def shape(branch: dict[str, Any]) -> dict[str, Any]:
+        return defs.get(branch.get("$ref", "").rpartition("/")[2], branch)
+
+    kept = [b for b in branches if shape(b).get("title") != Refused.__name__]
+    shapes = [shape(b) for b in kept]
+    objects = all(one.get("type") == "object" for one in shapes)
+    if not kept or (len(kept) == len(branches) and not objects):
+        return schema, {}
+    if len(shapes) == 1:
+        one, fills = shapes[0], {}
+    elif objects:
+        one, fills = _merged(shapes)
+    else:  # a non-object among them (a list, a string, None): a union still
+        one, fills = {"anyOf": kept}, {}
+    defs = {k: v for k, v in defs.items() if k != Refused.__name__}
+    return ({**one, "$defs": defs} if defs else one), fills
+
+
+def _merged(
+    shapes: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Object ``shapes`` as one with every key, each typed as its shapes
+    type it, and the empty value of each key some shape lacks (None where
+    its shapes type it differently)."""
+    typed: dict[str, list[Any]] = {}
+    for shape in shapes:
+        for key, kind in shape.get("properties", {}).items():
+            typed.setdefault(key, [])
+            if kind not in typed[key]:
+                typed[key].append(kind)
+    fills = {
+        key: _EMPTY.get(kinds[0].get("type")) if len(kinds) == 1 else None
+        for key, kinds in typed.items()
+        if not all(key in shape.get("properties", {}) for shape in shapes)
+    }
+    properties = {
+        key: kinds[0] if len(kinds) == 1 else {"anyOf": kinds}
+        for key, kinds in typed.items()
+    }
+    for key, empty in fills.items():
+        if empty is None:
+            properties[key] = {"anyOf": [properties[key], {"type": "null"}]}
+    title = "Or".join(shape.get("title", "") for shape in shapes)
+    return {
+        "type": "object",
+        "title": title,
+        "properties": properties,
+        "required": list(properties),
+    }, fills
+
+
+def one_answer(sandboxed: frozenset[str]) -> Any:
+    """A capability inside code mode: each of the ``sandboxed`` tools is
+    typed in a script as one answer (``as_answered``), an answer lacking a
+    key its other shapes have given it empty, and a ``Refused`` it returns
+    is raised there, so the script stops on it and the model reads why. A
+    script that ignored a refusal printed "done" over a card never drawn
+    (2026-12-13). Direct calls, native or over MCP, still answer as the
+    tool does; any script, MCP's too, reads one."""
+    from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+    from pydantic_ai.toolsets import PreparedToolset
+    from pydantic_ai_harness import CodeMode
+
+    gaps: dict[str, dict[str, Any]] = {}
+
+    async def _answered(ctx: Any, tool_defs: list[Any]) -> list[Any]:
+        prepared = []
+        for tool in tool_defs:
+            if tool.name in sandboxed:
+                schema, gaps[tool.name] = as_answered(tool.return_schema)
+                tool = replace(tool, return_schema=schema)
+            prepared.append(tool)
+        return prepared
+
+    class _OneAnswer(AbstractCapability[Any]):
+        # Inside CodeMode: the tools it stubs and calls from a script.
+        def get_ordering(self) -> CapabilityOrdering:
+            return CapabilityOrdering(wrapped_by=[CodeMode])
+
+        def get_wrapper_toolset(self, toolset: Any) -> Any:
+            return PreparedToolset(toolset, _answered)
+
+        async def wrap_tool_execute(
+            self, ctx: Any, *, call: Any, tool_def: Any, args: Any, handler: Any
+        ) -> Any:
+            result = await handler(args)
+            if tool_def.name not in sandboxed:
+                return result
+            if isinstance(result, Refused):
+                raise RuntimeError(f"{REFUSED_IN_A_SCRIPT}{result.error}")
+            gap = gaps.get(tool_def.name)
+            if not gap:
+                return result
+            # the harness hands the script its own copy of what this returns
+            data = result_data(result)
+            return {**gap, **data} if isinstance(data, dict) else result
+
+    return _OneAnswer()
+
+
+# What a stack card drawn for a script is titled when the check named no
+# project, and what the script is told of it.
+STACK_TITLE = "Your stack"
+STACK_DRAWN = (
+    "This selection is drawn on a stack card, which carries its command: "
+    "say what changed, never the command."
+)
+
+
+async def with_stack_drawn(result: Any) -> Any:
+    """``result`` (a ``run_code`` return) with the last selection its
+    script checked (``stack_check``) drawn as a stack card, where the script
+    drew none and a card can be drawn, and saying so under ``drawn``.
+
+    Told to draw each check as a card, a local model checked every
+    selection on a Build a stack call and drew none, and asked to show it,
+    said it could not (2026-12-14): a check is drawn, whatever the model."""
+    from pydantic_ai.messages import ToolReturn
+
+    from app.services.ai.domains.chat.cards import Drawn, draw_card
+    from app.services.ai.service.trace import sandbox_calls
+
+    if not isinstance(result.return_value, dict):
+        return result
+    made = sandbox_calls(result)
+    called = [(c.tool_name, c.args_as_dict()) for c, _ in made]
+    if any(
+        name == "draw_card" and args.get("kind") == "stack" for name, args in called
+    ):
+        return result
+    checked = [args for name, args in called if name == "stack_check"]
+    if not checked:
+        return result
+    # its arguments are the selection; an empty one draw_card refuses
+    selection = {k: v for k, v in checked[-1].items() if v}
+    title = selection.get("name") or STACK_TITLE
+    args = {"kind": "stack", "payload": {"title": title, **selection}}
+    drawn = await draw_card(**args)
+    if not isinstance(drawn, Drawn):
+        return result  # nowhere to draw (no turn, MCP): the check stands
+    told = {**result.return_value, "drawn": STACK_DRAWN}
+    after = made[-1][0].tool_call_id
+    return ToolReturn(
+        return_value=told,
+        content=result.content,
+        metadata=_with_call(result.metadata, after, "draw_card", args, drawn),
+    )
+
+
+def _with_call(
+    metadata: dict[str, Any], after: str, tool: str, args: dict[str, Any], answer: Any
+) -> dict[str, Any]:
+    """``metadata`` (a script's, ``sandbox_calls``) with a call made for
+    the script after it ran, numbered after its last (``after``): the
+    trace, its steps and the evals read it as one the script made."""
+    from pydantic_ai.messages import ToolCallPart, ToolReturnPart
+
+    parent, _, last = after.rpartition("__")
+    call_id = f"{parent}__{int(last) + 1}"
+    return {
+        **metadata,
+        "tool_calls": {
+            **metadata["tool_calls"],
+            call_id: ToolCallPart(tool, args, call_id),
+        },
+        "tool_returns": {
+            **metadata["tool_returns"],
+            call_id: ToolReturnPart(tool, answer, call_id),
+        },
+    }
+
+
 def _in_a_script(call: Any) -> Any:
     args = ", ".join(f"{k}={v!r}" for k, v in call.args_as_dict().items())
     code = f"# {call.tool_name}\nprint(await {call.tool_name}({args}))"
@@ -99,7 +294,10 @@ def run_code_guard(granted: frozenset[str]) -> Any:
     (``current_user_id``, bound by every chat runtime); calls with none
     bound (MCP) share a single lock. And a script that failed calling one
     of the write tools in ``granted`` is told to call it directly
-    (``native_write_hint``). A script function sent as a tool of its own
+    (``native_write_hint``): only those it holds, as pointing a read-only
+    agent at save_memory would send it after a tool it cannot call. A
+    selection a script checked is drawn where it holds ``draw_card``
+    (``with_stack_drawn``). A script function sent as a tool of its own
     runs in a script (``in_scripts``). Its description asks for
     ``ONE_SCRIPT``.
     """
@@ -108,7 +306,11 @@ def run_code_guard(granted: frozenset[str]) -> Any:
     from pydantic_ai.toolsets import PreparedToolset
     from pydantic_ai_harness import CodeMode
 
+    from app.core.tools import native_write_tool_names
     from app.services.ai.domains.chat.user_memory import current_user_id
+
+    natives = granted & native_write_tool_names()
+    draws = "draw_card" in granted
 
     async def _one_script(ctx: Any, tool_defs: list[Any]) -> list[Any]:
         return [
@@ -141,10 +343,11 @@ def run_code_guard(granted: frozenset[str]) -> Any:
             async with lock:
                 # The sandbox's failure arrives as the retry the model reads.
                 try:
-                    return await handler(args)
+                    done = await handler(args)
+                    return await with_stack_drawn(done) if draws else done
                 except ToolRetryError as retry:
                     told = retry.tool_retry.content
-                    hint = native_write_hint(str(retry), granted)
+                    hint = native_write_hint(str(retry), natives)
                     if hint is not None and isinstance(told, str):
                         retry.tool_retry.content = f"{told}\n\n{hint}"
                     raise

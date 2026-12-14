@@ -2,10 +2,11 @@
 
 The caller's audio is heard (``turns``: Silero, then Smart Turn), each
 finished turn transcribed (``hear``), answered by a chat model, tools and
-all (``brain``), and the answer said a sentence at a time as it is written
-(``say``). Built as a Pydantic AI realtime model, so a call on it takes the
-one path every engine takes (``realtime_calls``): the relay, the tools, the
-saved turns and the bill are the same as on Gemini Live.
+all (``brain``), and the answer, once written whole, said a sentence at a
+time (``say``); words written beside a tool call are not (``as_heard``).
+Built as a Pydantic AI realtime model, so a call on it takes the one path
+every engine takes (``realtime_calls``): the relay, the tools, the saved
+turns and the bill are the same as on Gemini Live.
 
 It keeps the call's history itself, as a chat model reads it: the
 session's own records speech as realtime parts, and this has to answer the
@@ -59,7 +60,7 @@ from app.core.hooks import Hook
 from app.core.log import logger
 from app.core.steps import THINKING
 from app.services.ai.domains.chat.chat_kit.run_code_guard import in_scripts
-from app.services.ai.domains.voice.call_turns import END_CALL
+from app.services.ai.domains.voice.call_turns import END_CALL, as_heard
 
 from . import turns
 from .voice import Outage, Voice
@@ -303,14 +304,13 @@ class CascadeConnection(RealtimeConnection):
             self._tell(ResponseDone(interrupted=True))
 
     async def _replied(self) -> None:
-        """One answer: written by the brain, said a sentence at a time as it
-        comes; its tool calls handed to the session, which runs them and
-        sends their results back (``_tool_returned``)."""
+        """One answer: written whole by the brain, then said a sentence at a
+        time as heard (``as_heard``); its tool calls handed to the session,
+        which runs them and sends their results back."""
         self._owed = (
             False  # here, not where it is started: one stopped first owes it still
         )
         said: list[str] = []
-        pending = ""
         asked: ModelRequest | None = None
         if self._unasked:
             words = " ".join(self._unasked)
@@ -337,12 +337,9 @@ class CascadeConnection(RealtimeConnection):
                         continue
                     if self._stage[0] == THINKING:
                         self._staged(None, tell=False)  # thought
-                    *whole, pending = ENDS.split(pending + delta)
-                    for sentence in filter(str.strip, whole):
-                        await self._voice.say(sentence, said)
-                if pending.strip():
-                    await self._voice.say(pending, said)
-                response = stream.get()
+                response = as_heard(stream.get())
+            for sentence in filter(str.strip, ENDS.split(response.text or "")):
+                await self._voice.say(sentence, said)
         except asyncio.CancelledError:
             if said:
                 self._history.append(ModelResponse(parts=[TextPart(" ".join(said))]))

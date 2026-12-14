@@ -150,10 +150,10 @@ async def of(key: str) -> DryPath:
     """The running app's route behind ``key`` (``"GET /api/v1/..."``),
     walked off the event loop (it reads the source); ValueError naming the
     form when there is none."""
-    from app.components.backend.main import get_configured_app
+    from app.components.backend.main import app_or_built
 
-    app = get_configured_app()
-    found = find(app.routes if app else [], key)
+    app = await asyncio.to_thread(app_or_built)
+    found = find(app.routes, key)
     if found is None:
         raise ValueError(f"No route {key!r}; name one as 'METHOD /path'.")
     return await asyncio.to_thread(walk, found)

@@ -597,6 +597,159 @@ async def test_a_script_function_called_as_a_tool_runs_in_a_script() -> None:
     assert "Unknown tool" not in told
 
 
+async def test_a_refusal_inside_a_script_stops_it_with_its_reason() -> None:
+    """Her script drew a card with rows the kind refused, ignored what
+    ``draw_card`` answered, and printed "done": she said the card was
+    there, and nothing was drawn. A tool that refuses inside a script
+    raises there, so the script stops on it and she reads why."""
+    from pydantic_ai import Agent as PydanticAgent
+
+    from app.core.tools import (
+        REFUSED_IN_A_SCRIPT,
+        Refused,
+        register_tool,
+        unregister_tool,
+    )
+    from app.services.ai.domains.chat.tools import resolve_tools
+
+    async def draw_it(rows: list[str]) -> Refused:
+        """Draw a thing."""
+        return Refused(error="rows.0 should be a dictionary")
+
+    register_tool("draw_it", draw_it, effect="read", replace=True)
+    try:
+        config = _code_mode("draw_it")
+        agent = PydanticAgent(
+            _run_code_once('await draw_it(rows=["a"])\nprint("done")'),
+            tools=resolve_tools(config.tool_names),
+            capabilities=agent_capabilities(config),
+        )
+        told = (await agent.run("draw it")).output
+    finally:
+        unregister_tool("draw_it")
+
+    assert "done" not in told
+    assert f"{REFUSED_IN_A_SCRIPT}rows.0 should be a dictionary" in told
+
+
+async def test_a_read_that_may_refuse_is_typed_as_its_answer_in_a_script() -> None:
+    """A tool typed ``Part | Refused`` stubbed as the union failed the
+    sandbox's checker on ``found["options"]``, a key ``Refused`` lacks, so
+    a script asking a right question never ran (2026-12-14). In a script
+    it is typed as its answer; a refusal raises instead (above)."""
+    from pydantic_ai import Agent as PydanticAgent
+
+    from app.services.ai.domains.chat.tools import resolve_tools
+    import app.services.system.stack_menu  # noqa: F401  registers it
+
+    config = _code_mode("stack_part")
+    agent = PydanticAgent(
+        _run_code_once(
+            'found = await stack_part(name="auth")\n'
+            'print([option["name"] for option in found["options"]])'
+        ),
+        tools=resolve_tools(config.tool_names),
+        capabilities=agent_capabilities(config),
+    )
+    told = (await agent.run("what does auth offer")).output
+
+    assert "oauth" in told
+
+
+async def test_a_selection_checked_where_cards_can_be_drawn_is_drawn() -> None:
+    """On a Build a stack call she checked each selection with
+    ``stack_check`` and never drew it, though told to, so the caller saw
+    nothing (2026-12-14). A script that checks a selection and draws no
+    stack card has the card drawn for it, and is told so."""
+    from pydantic_ai import Agent as PydanticAgent
+    from pydantic_ai.messages import ToolReturnPart
+
+    from app.core.tools import current_conversation_id
+    from app.services.ai.domains.chat.cards import card_stage
+    from app.services.ai.domains.chat.tools import resolve_tools
+    from app.services.ai.service.trace import sandbox_calls
+    import app.services.system.stack_menu  # noqa: F401  registers it
+
+    config = _code_mode("stack_check", "draw_card")
+    agent = PydanticAgent(
+        _run_code_once(
+            'print(await stack_check(components="database", services="auth"))'
+        ),
+        tools=resolve_tools(config.tool_names),
+        capabilities=agent_capabilities(config),
+    )
+    token = current_conversation_id.set("a-build")
+    try:
+        with card_stage() as staged:
+            run = await agent.run("a login site")
+    finally:
+        current_conversation_id.reset(token)
+
+    assert len(staged) == 1  # the stack card, drawn for her
+    assert "drawn" in run.output
+    # among the script's calls, where the trace and the evals read them
+    script = next(
+        part
+        for message in run.all_messages()
+        for part in getattr(message, "parts", [])
+        if isinstance(part, ToolReturnPart) and part.tool_name == "run_code"
+    )
+    called = [call.tool_name for call, _ in sandbox_calls(script)]
+    assert called == ["stack_check", "draw_card"]
+
+
+async def test_a_read_of_several_shapes_is_one_in_a_script() -> None:
+    """``stack_check`` answers ``Buildable | Blocked``: stubbed as the
+    union, ``found["rules"]`` failed the checker, ``Buildable`` lacking it,
+    as ``Part | Refused`` did. In a script the shapes are one, every key
+    there, a key the answer lacks empty."""
+    from pydantic_ai import Agent as PydanticAgent
+
+    from app.services.ai.domains.chat.tools import resolve_tools
+    import app.services.system.stack_menu  # noqa: F401  registers it
+
+    config = _code_mode("stack_check")
+    agent = PydanticAgent(
+        _run_code_once(
+            'built = await stack_check(services="ai")\n'
+            'refused = await stack_check(components="redis", services="auth")\n'
+            'print(len(built["rules"]), refused["command"] or "none", '
+            'refused["missing"])'
+        ),
+        tools=resolve_tools(config.tool_names),
+        capabilities=agent_capabilities(config),
+    )
+    told = (await agent.run("is redis with auth buildable")).output
+
+    assert "0 none ['database']" in told
+
+
+async def test_no_card_is_drawn_for_an_agent_that_draws_none() -> None:
+    """The draw is the agent's own: one that may check a selection but
+    holds no ``draw_card`` has nothing drawn for it."""
+    from pydantic_ai import Agent as PydanticAgent
+
+    from app.core.tools import current_conversation_id
+    from app.services.ai.domains.chat.cards import card_stage
+    from app.services.ai.domains.chat.tools import resolve_tools
+    import app.services.system.stack_menu  # noqa: F401  registers it
+
+    config = _code_mode("stack_check")
+    agent = PydanticAgent(
+        _run_code_once('print(await stack_check(components="database"))'),
+        tools=resolve_tools(config.tool_names),
+        capabilities=agent_capabilities(config),
+    )
+    token = current_conversation_id.set("a-check")
+    try:
+        with card_stage() as staged:
+            await agent.run("is a database buildable")
+    finally:
+        current_conversation_id.reset(token)
+
+    assert not staged
+
+
 async def test_run_code_asks_for_one_script_not_a_repl() -> None:
     """Every extra run_code is another model call over the whole context,
     seconds each on a local model, so the tool must not invite a REPL."""

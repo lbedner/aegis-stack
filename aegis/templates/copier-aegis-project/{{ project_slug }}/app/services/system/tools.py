@@ -16,7 +16,13 @@ from app.core import replays, runtime
 from app.core import storage as storage_seam
 from app.core.audit import audit_emitter
 from app.core.ontology import PartNode, graph
-from app.core.ontology.model import STRUCTURE_KINDS, Node, SystemModel, kind_named
+from app.core.ontology.model import (
+    STRUCTURE_KINDS,
+    Kind,
+    Node,
+    SystemModel,
+    kind_named,
+)
 from app.core.ontology.observed import running
 from app.core.ontology.summary import summary
 from app.core.parts import Category
@@ -29,7 +35,7 @@ from app.services.system import (
     patterns,
     plugin_directory,
     source_read,
-    stack_menu,  # noqa: F401 - registers ``stack_menu``
+    stack_menu,  # noqa: F401 - registers the stack tools
     ui_errors,
     ui_logs,
 )
@@ -70,6 +76,9 @@ MAX_LINES = 500
 # The most a listing tool returns (an ``ontology`` call's nodes and edges,
 # requests, plugins, a bucket's files); each says when there were more.
 MAX_NODES = 100
+# Said with routes found: a match names a route, the walk is how it is
+# handled (one was answered from its match, 2026-12-14).
+WALK_A_ROUTE = 'How one is handled: ontology(route="GET /path/"), its every hop.'
 
 
 def _tree(component: ComponentStatus) -> HealthTree:
@@ -348,6 +357,8 @@ async def ontology(
             and (text is None or text.lower() in n.id.lower())
         ]
         listed = [BriefNode.of(n) for n in matches[:MAX_NODES]]
+        if kind == Kind.ROUTE and matches:
+            note = " ".join(filter(None, (note, WALK_A_ROUTE)))
         return Matches(nodes=listed, total=len(matches), note=note)
     found = summary(model)
     # A reader who may not see parts (``domain``) is not told of them.

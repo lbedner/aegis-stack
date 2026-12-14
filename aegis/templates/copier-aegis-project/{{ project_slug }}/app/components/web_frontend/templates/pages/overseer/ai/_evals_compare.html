@@ -24,7 +24,7 @@
 {% if options %}
 <form id="ai-evals-pick" {{ hx_replace(section, "#overseer-main") }} class="flex flex-wrap items-center gap-2">
   <input type="hidden" name="tab" value="compare">
-  {{ select("a", options, a, blank=None, attrs='aria-label="Before"') }}
+  {{ select("a", befores, a, blank=None, attrs='aria-label="Before"') }}
   <span class="text-xs text-aegis-muted">to</span>
   {{ select("b", options, b, blank=None, attrs='aria-label="After"') }}
   {{ action("Compare", "", type="submit") }}

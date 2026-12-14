@@ -349,3 +349,50 @@ async def test_unrecoverable_script_surfaces_an_error_frame(
     frames = await _drain(agent, "look up a for me")
 
     assert isinstance(frames[-1], ErrorFrame)
+
+
+def _union(*names: str) -> dict[str, Any]:
+    from pydantic import BaseModel, create_model
+
+    from app.core.tools import Refused
+
+    class Leaf(BaseModel):
+        name: str
+
+    made: dict[str, type[BaseModel]] = {"Refused": Refused}
+    for name in names:
+        if name != "Refused":
+            made[name] = create_model(
+                name, leaf=(Leaf, ...), **{name.lower(): (str, ...)}
+            )
+    from pydantic import TypeAdapter
+
+    union: Any = made[names[0]]
+    for name in names[1:]:
+        union = union | made[name]
+    return TypeAdapter(union).json_schema()
+
+
+def test_a_merged_answer_keeps_what_its_shapes_refer_to() -> None:
+    """A shape's own key may refer to another model by ``$ref``; merged,
+    every one it names is still there, and the refusal is gone."""
+    from app.services.ai.domains.chat.chat_kit.run_code_guard import as_answered
+
+    one, fills = as_answered(_union("Built", "Blocked", "Refused"))
+    assert one is not None
+    refs = {
+        kind["$ref"].rpartition("/")[2]
+        for kind in one["properties"].values()
+        if "$ref" in kind
+    }
+    assert refs <= set(one["$defs"]) and "Refused" not in one["$defs"]
+    assert set(one["required"]) == {"leaf", "built", "blocked"}
+    assert fills == {"built": "", "blocked": ""}
+
+
+def test_an_answer_that_is_only_a_refusal_is_left_as_it_is() -> None:
+    from app.core.tools import Refused
+    from app.services.ai.domains.chat.chat_kit.run_code_guard import as_answered
+
+    schema = {"anyOf": [Refused.model_json_schema()]}
+    assert as_answered(schema) == (schema, {})

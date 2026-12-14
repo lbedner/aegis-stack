@@ -20,7 +20,7 @@ from typing import Any
 from app.core.config import settings
 from app.core.formatting import counted, format_duration_ms
 from app.core.steps import SCRIPT, doing
-from app.core.tools import card_tool_names, result_data
+from app.core.tools import SCRIPT_FAILED, card_tool_names, result_data
 
 # Rendered while text is still arriving; dropped from the final render.
 STREAM_CURSOR = "▌"
@@ -256,15 +256,12 @@ def trace_output(entry: dict[str, Any]) -> str:
     return _pretty(result)
 
 
-_FAILURE_MARKS = ("Type error in code", "Runtime error", "Fix the errors")
-
-
 def trace_failed(entry: dict[str, Any]) -> bool:
     """Whether a trace entry's result is a sandbox failure report - the
     trail marks these so a spiral of failing scripts is visible instead
     of reading like quiet success."""
     result = entry.get("result")
-    return isinstance(result, str) and any(m in result for m in _FAILURE_MARKS)
+    return isinstance(result, str) and any(m in result for m in SCRIPT_FAILED)
 
 
 def narration_note(text: str, limit: int = 100) -> str:

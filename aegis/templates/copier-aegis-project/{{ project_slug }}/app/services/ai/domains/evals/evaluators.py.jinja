@@ -26,7 +26,8 @@ from pydantic_evals.evaluators.common import DEFAULT_EVALUATORS
 {%- if ai_backend != "memory" %}
 from pydantic_evals.evaluators.llm_as_a_judge import GradingOutput
 
-from app.core.tools import RUN_CODE
+from app.core.chat_transcript import trace_failed
+from app.core.tools import REFUSED_IN_A_SCRIPT, RUN_CODE
 from app.services.ai.domains.llm.writer import write
 
 from .agents import JUDGE, JUDGING
@@ -161,6 +162,29 @@ class SaysOnce(Evaluator[Any, Any, Any]):
         return "says nothing twice"
 
 
+@dataclass(repr=False)
+class ScriptsRan(Evaluator[Any, Any, Any]):
+    """Every script the turn sent ran: none refused by the sandbox (a type
+    or syntax error) nor failing in it. A refused one costs a round of the
+    model, seconds on a local one, and a weaker model writes them. One a
+    tool's refusal stopped ran: the tool said no (``REFUSED_IN_A_SCRIPT``)."""
+
+    def evaluate(self, ctx: EvaluatorContext[Any, Any, Any]) -> EvaluationReason:
+        failed = [
+            str(entry["result"]).split(":")[0]
+            for entry in ctx.attributes.get(TRACE) or []
+            if entry["tool"] == RUN_CODE
+            and trace_failed(entry)
+            and REFUSED_IN_A_SCRIPT not in entry["result"]
+        ]
+        return EvaluationReason(
+            not failed, f"refused: {failed}" if failed else "every script ran"
+        )
+
+    def explain(self) -> str:
+        return "every script it sends runs"
+
+
 {%- if ai_backend != "memory" %}
 
 
@@ -194,7 +218,7 @@ class Judged(Evaluator[Any, Any, Any]):
 {%- endif %}
 
 
-EVALUATORS = (ToolCalls, ToolOrder, AnswerAvoids, SaysOnce{% if ai_backend != "memory" %}, Judged{% endif %})
+EVALUATORS = (ToolCalls, ToolOrder, AnswerAvoids, SaysOnce, ScriptsRan{% if ai_backend != "memory" %}, Judged{% endif %})
 # The checks a model grades: a scripted run, with no model, leaves them out.
 GRADED = (LLMJudge{% if ai_backend != "memory" %}, Judged{% endif %})
 

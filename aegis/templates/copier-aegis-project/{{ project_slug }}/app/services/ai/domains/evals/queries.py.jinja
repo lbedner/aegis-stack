@@ -8,7 +8,6 @@ from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, computed_field
-from sqlalchemy import func
 from sqlalchemy.orm import defer
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -115,11 +114,14 @@ async def run(session: AsyncSession, run_id: int) -> EvalRun | None:
 
 
 async def previous(session: AsyncSession, run: EvalRun) -> int | None:
-    """The id of the run of the same dataset before ``run``, if any."""
-    query = select(func.max(EvalRun.id)).where(
+    """The id of the run before ``run`` to compare it with: of its dataset
+    on its model, else of its dataset on any, if any."""
+    query = select(EvalRun.id).where(
         EvalRun.dataset == run.dataset, col(EvalRun.id) < run.id
     )
-    return (await session.exec(query)).one()
+    same_model = col(EvalRun.model_id) == run.model_id
+    query = query.order_by(same_model.desc(), col(EvalRun.id).desc()).limit(1)
+    return (await session.exec(query)).first()
 
 
 async def cases(session: AsyncSession, run_id: int) -> list[EvalCase]:

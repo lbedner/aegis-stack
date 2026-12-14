@@ -360,7 +360,11 @@ def _tall(item: dict[str, Any], compact: bool) -> bool:
 
 
 def _height(item: dict[str, Any], base: int, compact: bool) -> int:
-    return SHAPE_HEIGHT if _tall(item, compact) else base
+    """A part's height: data in its own shape, one marked ``small`` (a
+    stack card's services) as a compact node, the rest ``base``."""
+    if _tall(item, compact):
+        return SHAPE_HEIGHT
+    return COMPACT_HEIGHT if item.get("small") else base
 
 
 def overlaid(item: dict[str, Any], tone: str) -> dict[str, str]:

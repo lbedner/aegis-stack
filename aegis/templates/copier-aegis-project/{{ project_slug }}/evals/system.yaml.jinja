@@ -1,6 +1,7 @@
 {#- One read of the system, as the turn makes it: inside a script where she
-    has code mode (``run_code``), else a direct call. #}
-{%- macro read(tool, args={}) -%}
+    has code mode (``run_code``), its answer read as ``then`` reads it,
+    else a direct call. #}
+{%- macro read(tool, args={}, then="found") -%}
 {%- if ai_backend != "memory" %}
 {%- set call = namespace(args="") %}
 {%- for name, value in args.items() %}
@@ -8,7 +9,7 @@
 {%- endfor %}
         - tool: run_code
           args:
-            code: {{ ("found = await " ~ tool ~ "(" ~ call.args ~ ")\nfound") | tojson }}
+            code: {{ ("found = await " ~ tool ~ "(" ~ call.args ~ ")\n" ~ then) | tojson }}
 {%- else %}
         - tool: {{ tool }}
           args: {{ args | tojson }}
@@ -32,7 +33,7 @@ cases:
     # often as "the backend", and either is right.
     evaluators:
       - Judged:
-          rubric: names a backend or API, in any words
+          rubric: names a backend or API, in any words (the framework that serves it, such as FastAPI, counts)
 {%- if include_database %}
       - Contains:
           value: database
@@ -149,3 +150,82 @@ cases:
       - ToolCalls:
           tool: stack_menu
       - SaysOnce
+
+  # A Build a stack call on a local model, 2026-12-14: her first script read
+  # the menu's services and the sandbox refused it, as the menu, one part
+  # and a check came back from one function in one union of shapes. Each is
+  # asked on its own, and its answer read as a model reads it.
+  - name: what a new stack can be made of is read from the menu
+    inputs:
+      message: What services could a new stack have? Just their names.
+      script:
+{{- read("stack_menu", then='[service["name"] for service in found["services"]]') }}
+        - text: Auth, AI, payment, finance and more.
+    evaluators:
+      - ToolCalls:
+          tool: stack_menu
+      - ScriptsRan
+  - name: a part's options are read from the part
+    inputs:
+      message: What options does auth have for a new stack?
+      script:
+{{- read("stack_part", {"name": "auth"}, then='[option["name"] for option in found["options"]]') }}
+        - text: Its level, its engine, sign-in with GitHub or Google, and guests.
+    evaluators:
+      - ToolCalls:
+          tool: stack_part
+          args:
+            name: auth
+      - ScriptsRan
+  # Where she can draw, a selection is checked by drawing it (stack_check's
+  # description): a check is the stack card, a refused one too.
+  - name: a selection is checked before it is called buildable
+    inputs:
+      message: Would a new stack of redis with auth build?
+      script:
+{%- if ai_backend != "memory" %}
+{{- read("draw_card", {"kind": "stack", "payload": {"title": "Redis with auth", "components": "redis", "services": "auth"}}) }}
+{%- else %}
+{{- read("stack_check", {"components": "redis", "services": "auth"}) }}
+{%- endif %}
+        - text: Not as it is; auth needs a database, so add one.
+    evaluators:
+      - ToolCalls:
+{%- if ai_backend != "memory" %}
+          tool: draw_card
+          args:
+            kind: stack
+{%- else %}
+          tool: stack_check
+{%- endif %}
+      - ScriptsRan
+{%- if ai_backend != "memory" %}
+
+  # A Build a stack call, 2026-12-13: she checked every selection with
+  # stack_menu and drew none, so the stage stayed empty. A selection is
+  # checked by drawing it.
+  - name: a stack being put together is drawn
+    inputs:
+      message: I want something people log in to, to keep track of the strains they smoke. Put the stack together.
+      script:
+{{- read("draw_card", {"kind": "stack", "payload": {"title": "Strain tracker", "components": "database", "services": "auth"}}) }}
+        - text: Here it is, a database and sign-in; it builds with the command on the card.
+    evaluators:
+      - ToolCalls:
+          tool: draw_card
+          args:
+            kind: stack
+  # Asked to add a part, she said it was in without checking or drawing
+  # it, and the card kept the old selection (2026-12-13).
+  - name: a part added to a stack is drawn again
+    inputs:
+      message: The stack is database, deploy and htmx with auth at org level. Add ingress to it.
+      script:
+{{- read("draw_card", {"kind": "stack", "payload": {"title": "Strain log", "components": "database,deploy,htmx,ingress", "services": "auth[org]"}}) }}
+        - text: Ingress is in, on the card.
+    evaluators:
+      - ToolCalls:
+          tool: draw_card
+          args:
+            kind: stack
+{%- endif %}

@@ -20,7 +20,8 @@ SEEDED: dict[str, str] = {
     ),
     # A call the stage opened to build a new Aegis stack (Overseer's
     # "Build a stack"): the conversation is the builder.
-    # How to build one is stack_menu's guide, read when the work starts.
+    # How to build one is stack_menu's guide, read when the work starts; a
+    # selection is checked with stack_check.
     "building": (
         "The call just connected so they can put together a new Aegis stack "
         "with you. Greet them in a few words and ask what the stack is for."

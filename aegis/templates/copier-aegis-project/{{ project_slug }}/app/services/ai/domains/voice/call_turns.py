@@ -6,12 +6,14 @@ saves each one); and the tool a call ends on (``end_call``)."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 import time
 from typing import Any
 
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
+    ModelResponse,
     PartDeltaEvent,
     PartEndEvent,
     RealtimeInputSpeechEndEvent,
@@ -19,6 +21,7 @@ from pydantic_ai.messages import (
     RealtimeTurnCompleteEvent,
     SpeechPart,
     SpeechPartDelta,
+    TextPart,
 )
 
 from app.services.ai.domains.chat.cards import attach_cards
@@ -38,6 +41,18 @@ def end_call() -> str:
 
 # The tool a call ends on (``realtime_calls.CALL_TOOLS``).
 END_CALL = end_call.__name__
+
+
+def as_heard(response: ModelResponse) -> ModelResponse:
+    """``response`` as a chain call says it: words written beside a tool
+    call are her working, not an answer, so they are dropped (each was
+    said, and the caller heard her think it through, 2026-12-13), except
+    her goodbye beside ``end_call``. Kept so, the history she reads holds
+    only what was said."""
+    if all(call.tool_name == END_CALL for call in response.tool_calls):
+        return response
+    kept = [part for part in response.parts if not isinstance(part, TextPart)]
+    return replace(response, parts=kept)
 
 
 class TurnLog:

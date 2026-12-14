@@ -86,7 +86,11 @@ def concern(name: str, package: source_index.Module | None) -> Category:
     if name in PLACED:
         return PLACED[name].category
     declared = package.declared.category if package else None
-    return Category(declared) if declared in Category else Category.APP
+    # Compared by value: on Python 3.11, ``x in Category`` raises TypeError
+    # for anything that is not already a member.
+    if declared in {category.value for category in Category}:
+        return Category(declared)
+    return Category.APP
 
 
 @cache

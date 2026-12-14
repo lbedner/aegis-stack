@@ -47,16 +47,19 @@ def test_ci_runs_two_shards_behind_one_required_check() -> None:
         assert jobs["test"]["if"] == "always()"
 
 
-def test_the_baseline_rewrite_runs_in_one_process() -> None:
-    """Under xdist the controller writes the baseline and runs no tests,
-    so the file would come out empty."""
+def test_the_baseline_rewrite_runs_under_xdist() -> None:
+    """queryspy 0.7 workers hand their findings to the controller, which
+    writes the baseline from the whole run, so the rewrite no longer needs
+    ``-n 0`` (#1254). Before 0.7 the controller ran no tests and wrote the
+    file empty."""
     makefile = _render("Makefile.jinja", include_database=True)
     pyproject = _render("pyproject.toml.jinja", include_database=True)
     for source in (makefile, pyproject):
         line = next(
             ln for ln in source.splitlines() if "--queryspy-baseline-update" in ln
         )
-        assert "pytest -n 0 " in line
+        assert " -n 0 " not in line
+    assert '"queryspy>=0.8.1,<0.9"' in pyproject
 
 
 def _shard_module() -> Any:

@@ -5,7 +5,7 @@
 # Entries key on (kind, label, file, function) with paths relative to the
 # generated project, so one file serves the whole matrix. The label of a
 # repeated_statement is the statement's shape, its SQL with the selected
-# columns collapsed (tests/_queryspy_shape.py in the template), so a column
+# columns collapsed (queryspy 0.8 keys it so itself), so a column
 # added to a model changes no entry and needs no sweep. A new WHERE, join,
 # DISTINCT or a call site in another function is a new entry, which is
 # what a sweep is for. (queryspy leaves line numbers out, so the same
@@ -37,9 +37,9 @@ while read -r name; do
   "$REPO/scripts/generate_stack.sh" "$name" "$OUT" > "$OUT/$name.gen.log" 2>&1 || { echo "$name: GENERATE FAILED ($OUT/$name.gen.log)"; continue; }
   grep -q queryspy "$proj/pyproject.toml" 2>/dev/null || { echo "$name: no database, skipped"; continue; }
   ( cd "$proj" && uv sync > "$OUT/$name.sync.log" 2>&1 ) || { echo "$name: SYNC FAILED"; continue; }
-  # Serially (-n 0), as the stacks' own `queryspy-baseline` task runs it:
-  # under xdist the recorder writes no entries at all.
-  ( cd "$proj" && uv run pytest -q -n 0 --queryspy-baseline="$OUT/baselines/$name.json" --queryspy-baseline-update > "$OUT/$name.qs.log" 2>&1 )
+  # Under the project's own xdist addopts: queryspy's workers hand their
+  # findings to the controller, which writes the baseline from the whole run.
+  ( cd "$proj" && uv run pytest -q --queryspy-baseline="$OUT/baselines/$name.json" --queryspy-baseline-update > "$OUT/$name.qs.log" 2>&1 )
   echo "$name: $(grep -oE '[0-9]+ (passed|failed)' "$OUT/$name.qs.log" | tr '\n' ' ')"
 done < "$OUT/stacks.txt"
 

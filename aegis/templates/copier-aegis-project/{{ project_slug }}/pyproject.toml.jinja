@@ -358,6 +358,12 @@ testpaths = ["tests"]
 # for the runtime probes) ``auto`` counts physical cores, which is half a
 # GitHub runner. loadgroup keeps an ``xdist_group`` on one worker.
 addopts = "-n logical --dist=loadgroup"
+{%- if include_database %}
+# queryspy's N+1 gate as the shipped baseline was recorded: ORM statements only.
+# Set it to false, then run check-queries-baseline, to also gate loops of Core
+# statements and text() reads.
+queryspy_orm_only = true
+{%- endif %}
 
 # Windows-compatible mirror of the Makefile: `uv run poe <target>` means the
 # same thing as `make <target>` on any OS, since `make` isn't a native
@@ -560,7 +566,7 @@ cmd = "uv run pytest --queryspy-strict --queryspy-baseline .queryspy-baseline.js
 
 [tool.poe.tasks.check-queries-baseline]
 help = "Rewrite .queryspy-baseline.json from the current suite"
-cmd = "uv run pytest -n 0 --queryspy-strict --queryspy-baseline .queryspy-baseline.json --queryspy-baseline-update"
+cmd = "uv run pytest --queryspy-strict --queryspy-baseline .queryspy-baseline.json --queryspy-baseline-update"
 
 {% endif %}[tool.poe.tasks.check]
 help = "Run all code quality checks"
@@ -658,7 +664,7 @@ dev = [
 {%- if include_database %}
     # N+1 and query-budget detection for the test suite (make check-queries).
     # Built on SQLAlchemy 2.0's do_orm_execute, so it needs a database stack.
-    "queryspy>=0.4.1,<0.5",
+    "queryspy>=0.8.1,<0.9",
 {%- endif %}
 {%- if include_database and database_engine != 'sqlite' %}
     # Tests use in-memory SQLite for speed/isolation regardless of the

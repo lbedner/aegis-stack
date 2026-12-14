@@ -7,6 +7,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Compare the recorded template commit with the target commit when updating to
+  a moving Git ref such as `HEAD`. An unchanged ref name no longer skips an
+  available update (#2368).
+
 ## [0.22.0] - 2026-12-13
 
 ### Added

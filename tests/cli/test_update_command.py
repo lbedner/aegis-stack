@@ -170,38 +170,42 @@ class TestUpdateCommandGitValidation:
             assert "git tree" not in result.stderr.lower()
             assert "uncommitted" not in result.stderr.lower()
 
-    def test_update_exits_early_when_at_target_commit(
-        self, project_factory: "ProjectFactory"
+    @pytest.mark.parametrize(
+        ("ref", "target_commit", "expected"),
+        [
+            ("HEAD", "b" * 40, "dry run mode"),
+            ("HEAD", "a" * 40, "already at the target commit"),
+            ("v-next", "b" * 40, "dry run mode"),
+            ("0.7.0-rc1", "b" * 40, "already at the requested version"),
+        ],
+    )
+    def test_update_uses_commit_to_compare_moving_template_refs(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        ref: str,
+        target_commit: str,
+        expected: str,
     ) -> None:
-        """Test that update exits early when project is already at target commit."""
-        # Use cached base project
-        project_path = project_factory("base")
+        subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
+        answers = tmp_path / ".copier-answers.yml"
+        answers.write_text(
+            f"_commit: {'a' * 40}\n_template_version: {ref}\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(
+            "aegis.commands.update.validate_clean_git_tree", lambda _: (True, "")
+        )
+        monkeypatch.setattr(
+            "aegis.commands.update.resolve_ref_to_commit", lambda *_: target_commit
+        )
+        monkeypatch.setattr("aegis.commands.update._preview_file_changes", MagicMock())
 
-        # Verify it's a Copier project
-        assert is_copier_project(project_path)
-
-        # Try to update to HEAD (should be same commit as project was just created)
         result = run_aegis_command(
-            "update",
-            "--project-path",
-            str(project_path),
-            "--to-version",
-            "HEAD",
-            "--yes",
+            "update", "--project-path", str(tmp_path), "--to-version", ref, "--dry-run"
         )
 
-        # When running from local dev template (no git tags), Copier doesn't record
-        # the template commit, so we can't detect "already at target commit".
-        # In that case, the update will fail because Copier can't find the version.
-        # This is expected behavior in dev environments.
-        if "cannot determine current template version" in result.stdout.lower():
-            # Skip this test scenario - no commit tracking available
-            # The update may fail or succeed depending on Copier's handling
-            return
-
-        # Should succeed and show early exit message
-        assert result.success
-        assert "already at the requested version" in result.stdout.lower()
+        assert result.success, result.stderr
+        assert expected in strip_ansi_codes(result.stdout).lower()
 
 
 class TestUpdateCommandDryRun:
@@ -225,7 +229,7 @@ class TestUpdateCommandDryRun:
         # Should succeed and either show dry-run message or early exit message
         assert result.success
         # If early exit happened (already at target), that's valid too
-        is_early_exit = "already at the requested version" in result.stdout.lower()
+        is_early_exit = "project is already at" in result.stdout.lower()
         has_dry_run_msg = (
             "dry run" in result.stdout.lower() or "preview" in result.stdout.lower()
         )

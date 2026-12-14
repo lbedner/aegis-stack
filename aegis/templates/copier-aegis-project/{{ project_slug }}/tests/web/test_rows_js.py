@@ -3,16 +3,41 @@ in node): CSV quoted as spreadsheets read it, a cell a spreadsheet would
 run as a formula made text, a Markdown table that stays one, numbers
 sorted as numbers."""
 
+import json
 from pathlib import Path
 
+from app.core.untrusted import FORMULA, defused
 from tests.web.node import call, run
 
 ROWS_JS = Path("app/components/web_frontend/static/js/rows.js")
+# The server's rule, as the page hands it to rows.js (``data-formula``).
+RULE = f"new RegExp({json.dumps(FORMULA.pattern)})"
+
+
+def test_a_cell_is_defused_in_the_page_as_on_the_server() -> None:
+    """One rule read in two languages: a sign or an operator first is a
+    formula unless the cell is a number, "+inf" and "-nan" included."""
+    cells = [
+        "=1+1",
+        "+inf",
+        "-nan",
+        "-1_000",
+        "@SUM(A1)",
+        "\tx",
+        "-5",
+        "+3.5",
+        "-.5",
+        "a=b",
+    ]
+    assert call(ROWS_JS, f"{cells}.map((v) => c.defused(v, {RULE}))") == [
+        defused(cell) for cell in cells
+    ]
+    assert [defused(cell) != cell for cell in cells] == [True] * 6 + [False] * 4
 
 
 def test_csv_quotes_what_needs_it_and_defuses_formulas() -> None:
     rows = [["a,b", 'say "hi"', "=1+1", "-5", "line\nbreak"]]
-    assert call(ROWS_JS, f"c.toCsv(['x', 'y', 'z', 'n', 'l'], {rows})") == (
+    assert call(ROWS_JS, f"c.toCsv(['x', 'y', 'z', 'n', 'l'], {rows}, {RULE})") == (
         'x,y,z,n,l\r\n"a,b","say ""hi""",\'=1+1,-5,"line\nbreak"'
     )
 

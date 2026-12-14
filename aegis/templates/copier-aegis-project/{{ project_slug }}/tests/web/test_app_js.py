@@ -14,17 +14,16 @@ import re
 import pytest
 
 from tests.test_formatting import MATCH_CASES
-from tests.web.node import run
+from tests.web.node import EVENTS, run
 
 APP_JS = Path("app/components/web_frontend/static/js/app.js")
 
 # The browser app.js expects, stubbed once: every listener it adds is kept
 # in ``handlers`` (``fire(name, event)`` runs them), and a harness sets only
 # what it watches (window.dispatchEvent, document.getElementById, htmx.ajax).
-STUBS = """
-const handlers = {};
-const on = (name, fn) => { (handlers[name] ||= []).push(fn); };
-const fire = (name, event) => (handlers[name] || []).forEach((fn) => fn(event));
+STUBS = (
+    EVENTS
+    + """
 global.Event = class { constructor(name) { this.type = name; } };
 global.CustomEvent = class extends global.Event {
   constructor(name, init) { super(name); this.detail = init && init.detail; } };
@@ -37,6 +36,7 @@ global.htmx = { ajax: () => {} };
 global.requestAnimationFrame = () => 0;
 global.cancelAnimationFrame = () => {};
 """
+)
 
 HARNESS = (
     STUBS
@@ -252,6 +252,34 @@ def test_any_copy_button_copies_its_text() -> None:
     assert result["toasts"][-1]["tone"] == "ok"
 
 
+COPY_URL_HARNESS = (
+    COPY_START
+    + """
+const asked = [];
+global.fetch = async (url) => { asked.push(url); return { text: async () => 'date,payee\\n' }; };
+global.Blob = class { constructor(parts) { this.text = async () => parts.join(''); } };
+global.ClipboardItem = class { constructor(items) { this.items = items; } };
+navigator.clipboard.write = async ([item]) => {
+  written.push(await (await item.items['text/plain']).text());
+};
+press({ marks: { 'data-copy-url': 1 }, dataset: { copyUrl: '/transactions/export?format=csv' },
+        querySelector: () => null });
+setTimeout(() => console.log(JSON.stringify({ asked, written })), 10);
+"""
+)
+
+
+def test_a_file_too_big_for_the_page_is_fetched_when_copied() -> None:
+    """An export's whole text (``data-copy-url``) is read when pressed, so
+    the dialog never carries thousands of rows on every tick; the clipboard
+    takes the pending read, so the press still counts as the reader's on a
+    browser that asks for one (Safari)."""
+    assert run(COPY_URL_HARNESS, APP_JS=APP_JS) == {
+        "asked": ["/transactions/export?format=csv"],
+        "written": ["date,payee\n"],
+    }
+
+
 # A transcript on the page: each line's label and its words, one with a
 # button among them, as ``_macros.html``'s ``transcript`` draws them.
 COPY_FROM_HARNESS = (
@@ -283,46 +311,6 @@ def test_a_copy_from_the_page_takes_each_line_without_its_buttons() -> None:
     ]
 
 
-PROGRESS_HARNESS = (
-    STUBS
-    + """
-const { navigates } = require(APP_JS);
-const link = (more = {}) => ({ origin: 'http://app', target: '',
-  getAttribute: () => more.href || '/overseer/components/cache',
-  hasAttribute: (name) => name in more, ...more });
-const click = (to, more = {}) => ({ button: 0, defaultPrevented: false,
-  target: { closest: () => to }, ...more });
-console.log(JSON.stringify({
-  link: navigates(click(link())),
-  new_tab: navigates(click(link(), { metaKey: true })),
-  other_site: navigates(click(link({ origin: 'http://elsewhere' }))),
-  target_blank: navigates(click(link({ target: '_blank' }))),
-  download: navigates(click(link({ download: '' }))),
-  anchor: navigates(click(link({ href: '#top' }))),
-  htmx_took_it: navigates(click(link(), { defaultPrevented: true })),
-  not_a_link: navigates(click(null)),
-}));
-"""
-)
-
-
-def test_only_a_click_that_leaves_the_page_starts_the_bar() -> None:
-    """The progress bar along the top starts for a link that loads another
-    page here; htmx shows it for its own requests, so a link htmx took,
-    a new tab, another site, a download or an anchor leave it alone."""
-    out = run(PROGRESS_HARNESS, APP_JS=APP_JS)
-    assert out == {
-        "link": True,
-        "new_tab": False,
-        "other_site": False,
-        "target_blank": False,
-        "download": False,
-        "anchor": False,
-        "htmx_took_it": False,
-        "not_a_link": False,
-    }
-
-
 SSE_SWAP_HARNESS = (
     STUBS
     + """
@@ -337,57 +325,6 @@ def test_a_live_stream_swap_has_no_target_and_breaks_nothing() -> None:
     """The SSE extension's swaps raise ``htmx:afterSwap`` without a
     ``target``; the swap handlers must let them pass."""
     assert run(SSE_SWAP_HARNESS, APP_JS=APP_JS) is True
-
-
-PENDING_HARNESS = (
-    STUBS
-    + """
-let pending = true;
-const classes = new Set();
-const bar = { classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) } };
-document.getElementById = (id) => (id === 'page-progress' ? bar : null);
-document.querySelector = (sel) => (sel === '[data-pending]' && pending ? {} : null);
-require(APP_JS);
-const seen = [];
-fire('htmx:load', { detail: { elt: { dataset: {} } } }); seen.push(classes.has('is-loading'));
-pending = false;
-fire('htmx:load', { detail: { elt: { dataset: {} } } }); seen.push(classes.has('is-loading'));
-console.log(JSON.stringify(seen));
-"""
-)
-
-
-def test_the_bar_runs_while_part_of_the_page_is_still_on_its_way() -> None:
-    """A section that renders before its data (``data-pending``, the
-    Container section's first read) keeps the bar going until it lands."""
-    out = run(PENDING_HARNESS, APP_JS=APP_JS)
-    assert out == [True, False]
-
-
-REQUEST_HARNESS = (
-    STUBS
-    + """
-const classes = new Set();
-const bar = { classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) } };
-document.getElementById = (id) => (id === 'page-progress' ? bar : null);
-require(APP_JS);
-const ends = [];
-const xhr = { addEventListener: (name, fn) => { if (name === 'loadend') ends.push(fn); } };
-const seen = [];
-fire('htmx:beforeRequest', { detail: { elt: {}, xhr } }); seen.push(classes.has('is-loading'));
-ends.forEach((fn) => fn());  // no htmx:afterRequest reaches the page
-seen.push(classes.has('is-loading'));
-console.log(JSON.stringify(seen));
-"""
-)
-
-
-def test_the_bar_stops_when_a_request_ends_even_if_its_sender_was_swapped_out() -> None:
-    """A live frame can swap out the element that sent a request while it is
-    out (a Restart button in a row the stream re-sends): htmx's
-    ``afterRequest`` then fires on a detached element and never bubbles
-    here, so the bar counts the request down when it ends (its ``loadend``)."""
-    assert run(REQUEST_HARNESS, APP_JS=APP_JS) == [True, False]
 
 
 SCROLL_HARNESS = (

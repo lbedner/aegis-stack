@@ -366,11 +366,13 @@ class TestWebFrontendScaffolding:
                 "cancel_button",
                 "checkbox",
                 "file_button",
+                "check_option",
                 "checklist",
                 "date_input",
                 "field",
                 "form_footer",
                 "form_section",
+                "hidden_fields",
                 "honeypot",
                 "human_check",
                 "money_input",
@@ -467,7 +469,9 @@ class TestWebFrontendScaffolding:
             "feedback.html": {
                 "empty_state",
                 "error_banner",
+                "loading_note",
                 "oob",
+                "page_progress",
                 "toast_region",
             },
         }

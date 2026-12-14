@@ -1,9 +1,9 @@
 {# Every card still waiting for the signed-in user, a batch as one card. #}
-{% from "components/macros/changes.html" import change_card, batch_card %}
+{% from "components/macros/changes.html" import card as change %}
 {% from "components/macros/feedback.html" import empty_state %}
 <section id="changes-review" data-changes-review>
   {% for card in cards %}
-  {% if card.rows %}{{ batch_card(card) }}{% else %}{{ change_card(card) }}{% endif %}
+  {{ change(card) }}
   {% else %}
   {{ empty_state("Nothing is waiting for your approval.") }}
   {% endfor %}

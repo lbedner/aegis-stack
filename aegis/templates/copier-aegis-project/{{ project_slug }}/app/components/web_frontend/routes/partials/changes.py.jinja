@@ -10,6 +10,8 @@ A type that lets the reader edit a card first opens its form in the one
 dialog (``edit``); a card that carries pictures serves them (``scan``).
 A card's first line is its subject, wearing the face a service gives it
 (``face_provider``); a line it cites from a document draws that page.
+The waiting list and the cards that decide many rows at once (a batch, a
+kind) are ``changes_queue``.
 """
 
 from collections.abc import Awaitable, Callable
@@ -20,7 +22,6 @@ from fastapi.responses import HTMLResponse, Response
 from markupsafe import Markup
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.components.web_frontend.filters import short_date
 from app.components.web_frontend.rendering import (
     close_dialog,
     dialog,
@@ -29,7 +30,7 @@ from app.components.web_frontend.rendering import (
     toast_response,
     trigger,
 )
-from app.core.chat_transcript import CARD_STATUS, batch_outcome, proposer_line
+from app.core.chat_transcript import CARD_STATUS, proposer_line
 from app.core.db import get_async_db
 from app.core.log import logger
 from app.core.storage import get_storage
@@ -41,12 +42,9 @@ from app.services.change_queue import (
     PendingChange,
 )
 from app.services.change_queue.deps import (
-    found_batch,
     found_change,
-    owned_batch,
     owned_change,
 )
-from app.services.shared.deps import get_owner_user_id
 
 PATH = "/partials/changes"
 router = APIRouter(prefix=PATH)
@@ -71,6 +69,10 @@ FACES: list[Faces] = []
 # Where a cited document opens, by its id, in an app with a reader for it;
 # without one, the cited page itself opens.
 document_reader: Callable[[int], str] | None = None
+# Which of a list's cited documents have pictures of their pages, in one
+# call; a mail filed as its text has none. Without it, every cited page is
+# drawn.
+pictured: Callable[[AsyncSession, list[int]], Awaitable[set[int]]] | None = None
 
 
 def face_provider(provider: Faces) -> Faces:
@@ -91,6 +93,10 @@ def edit_url(change_id: int | str) -> str:
 
 def batch_url(batch_id: str) -> str:
     return f"{PATH}/batch/{batch_id}"
+
+
+def kind_url(change_type: str) -> str:
+    return f"{PATH}/kind/{change_type}"
 
 
 def card_url(marker: dict[str, Any]) -> str | None:
@@ -144,36 +150,54 @@ def _fact(line: ChangeDisplayRow) -> str | Markup:
     ).format(shown, line.note)
 
 
-def _cited(lines: list[ChangeDisplayRow]) -> dict[str, Any] | None:
-    """The page the first citing line was read off, and where it opens."""
-    line = next((line for line in lines if line.document_id and line.page), None)
+def _citing(lines: list[ChangeDisplayRow]) -> ChangeDisplayRow | None:
+    """The first line that cites a page of a document."""
+    return next((line for line in lines if line.document_id and line.page), None)
+
+
+def _cited(
+    lines: list[ChangeDisplayRow], drawn: set[int] | None
+) -> dict[str, Any] | None:
+    """The page the first citing line was read off, and where it opens: no
+    picture (``src``) when its document has none (``drawn``: a mail filed
+    as its text), and nothing when there is neither."""
+    line = _citing(lines)
     if line is None or line.document_id is None:
         return None
+    reader = document_reader(line.document_id) if document_reader else None
     src = f"/api/v1/documents/{line.document_id}/pages/{line.page}/image"
-    return {
-        "page": line.page,
-        "src": src,
-        "reader": document_reader(line.document_id) if document_reader else None,
-    }
+    if drawn is not None and line.document_id not in drawn:
+        src = None
+    return {"page": line.page, "src": src, "reader": reader} if src or reader else None
 
 
-def _refresh(url: str) -> Markup:
+def redraws(url: str, on: str = "card") -> Markup:
     """The attributes of a card that redraws itself when it is revised
-    (``REVISED`` naming ``url``): every copy on the page, wherever it is."""
+    (``REVISED`` naming ``url`` as its ``on``: the card, or the kind its
+    row folds into): every copy on the page, wherever it is."""
     return Markup(
-        'hx-get="{0}" hx-trigger="{1}[detail.card==\'{0}\'] from:body" '
+        'hx-get="{0}" hx-trigger="{1}[detail.{2}==\'{0}\'] from:body" '
         'hx-swap="outerHTML"'
-    ).format(url, REVISED)
+    ).format(url, REVISED, on)
 
 
-async def _views(db: AsyncSession, rows: list[PendingChange]) -> list[dict[str, Any]]:
+async def card_views(
+    db: AsyncSession, rows: list[PendingChange]
+) -> list[dict[str, Any]]:
     """Rows as their cards show them, described together and faced
     together."""
     faces: dict[int, dict[str, Any]] = {}
     for provider in FACES:
         faces |= await provider(db, rows)
+    cards = await change_queue.cards(db, rows)
+    citing = {
+        line.document_id
+        for card in cards
+        if not card.scans and (line := _citing(card.display)) and line.document_id
+    }
+    drawn = await pictured(db, sorted(citing)) if pictured and citing else None
     views = []
-    for row, card in zip(rows, await change_queue.cards(db, rows)):
+    for row, card in zip(rows, cards):
         subject, *lines = card.display or [None]
         outcome = change_queue.outcome_of(row)
         label, tone = CARD_STATUS[outcome]
@@ -187,14 +211,14 @@ async def _views(db: AsyncSession, rows: list[PendingChange]) -> list[dict[str, 
                 "face": faces.get(card.id),
                 "display": [(line.label, _fact(line)) for line in lines if line],
                 # A card's own pictures are what it files; else the page cited.
-                "cited": None if card.scans else _cited(card.display),
+                "cited": None if card.scans else _cited(card.display, drawn),
                 "outcome": outcome,
                 "label": label,
                 "tone": tone,
                 "url": url,
                 "by": proposer_line(card.proposed_by_agent),
                 "edit": edit_url(card.id) if card.editable else None,
-                "refresh": _refresh(url) if card.editable else "",
+                "refresh": redraws(url) if card.editable else "",
                 "pictures": [
                     f"{url}/scan" + (f"?page={n}" if n else "")
                     for n in range(card.scans)
@@ -205,68 +229,14 @@ async def _views(db: AsyncSession, rows: list[PendingChange]) -> list[dict[str, 
 
 
 async def _view(db: AsyncSession, row: PendingChange) -> dict[str, Any]:
-    (view,) = await _views(db, [row])
+    (view,) = await card_views(db, [row])
     return view
 
 
-async def _batch_view(
-    db: AsyncSession, batch_id: str, rows: list[PendingChange]
-) -> dict[str, Any]:
-    return _batch_shape(batch_id, await _views(db, rows))
-
-
-def _batch_shape(batch_id: str, views: list[dict[str, Any]]) -> dict[str, Any]:
-    """One batch as its card shows it: every row, one decision, rows that
-    say the same thing folded together (``_groups``), and once decided, its
-    outcome."""
-    pending = any(v["status"] == "pending" for v in views)
-    url = batch_url(batch_id)
-    return {
-        "batch_id": batch_id,
-        "url": url,
-        "refresh": _refresh(url) if any(v["edit"] for v in views) else "",
-        "title": views[0]["title"],
-        "by": views[0]["by"],
-        "rows": views,
-        "groups": _groups(views),
-        "pending": pending,
-        "outcome": None if pending else batch_outcome(v["outcome"] for v in views),
-    }
-
-
-def _groups(views: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """A batch's rows folded into groups of the same change, in first-seen
-    order: rows whose face and lines match but for the subject (which one
-    it is about) read once, with ``shared`` those lines, what their
-    subjects' amounts come to and the dates they span. A group carries its
-    rows, so each one's skip survives behind the fold; one row is never a
-    group."""
-    found: dict[Any, list[dict[str, Any]]] = {}
-    for view in views:
-        rest = tuple((label, str(value)) for label, value in view["display"])
-        face = (view["face"] or {}).get("name")
-        found.setdefault((face, rest) if rest else view["id"], []).append(view)
-    return [_group(rows) for rows in found.values()]
-
-
-def _group(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    amounts = [row["amount_cents"] for row in rows]
-    dates = sorted(row["at"] for row in rows if row["at"])
-    return {
-        "rows": rows,
-        "shared": rows[0]["display"],
-        "face": rows[0]["face"],
-        "total": None if None in amounts else sum(amounts),
-        "span": " - ".join(dict.fromkeys(short_date(d) for d in (dates[0], dates[-1])))
-        if dates
-        else None,
-    }
-
-
-def _render(card: str, view: dict[str, Any]) -> HTMLResponse:
-    """One card macro (``change_card``, ``batch_card``) as the response."""
+def render_card(view: dict[str, Any]) -> HTMLResponse:
+    """A card as the response, drawn as the waiting list draws it."""
     macros = templates.env.get_template("components/macros/changes.html").module
-    return HTMLResponse(str(getattr(macros, card)(view)))
+    return HTMLResponse(str(macros.card(view)))
 
 
 async def _resolve(
@@ -283,48 +253,7 @@ async def _resolve(
         logger.exception(f"Resolving pending change {row.id} failed")
     await db.commit()
     await change_queue.after_commit(db)
-    return trigger(_render("change_card", await _view(db, row)), RESOLVED)
-
-
-async def waiting_cards(db: AsyncSession, owner: int | None) -> list[dict[str, Any]]:
-    """Every card still waiting for ``owner``, a batch as one card (every
-    batch read in one query): what ``partials/changes/review.html`` draws."""
-    rows = await change_queue.list_changes(db, owner_user_id=owner, status="pending")
-    ids = [*{row.batch_id for row in rows if row.batch_id}]
-    batches: dict[str, list[PendingChange]] = {}
-    if ids:
-        batched = await change_queue.list_changes(
-            db, owner_user_id=owner, status=None, batch_ids=ids
-        )
-        for row in reversed(batched):  # a batch reads in proposal order
-            batches.setdefault(str(row.batch_id), []).append(row)
-    groups: list[list[PendingChange]] = []
-    for row in rows:
-        if row.batch_id is None:
-            groups.append([row])
-        elif row.batch_id in batches:
-            groups.append(batches.pop(row.batch_id))
-    # Every card on the page is described in one pass.
-    views = iter(await _views(db, [row for group in groups for row in group]))
-    return [
-        _batch_shape(str(group[0].batch_id), [next(views) for _ in group])
-        if group[0].batch_id
-        else next(views)
-        for group in groups
-    ]
-
-
-@router.get("", response_class=HTMLResponse)
-async def review(
-    request: Request,
-    db: AsyncSession = Depends(get_async_db),
-    owner: int | None = Depends(get_owner_user_id),
-) -> Response:
-    return templates.TemplateResponse(
-        request,
-        "partials/changes/review.html",
-        {"cards": await waiting_cards(db, owner)},
-    )
+    return trigger(render_card(await _view(db, row)), RESOLVED)
 
 
 @router.get("/{change_id}", response_class=HTMLResponse)
@@ -335,7 +264,7 @@ async def show(
 ) -> Response:
     if row is None:
         return card_missing(request)
-    return _render("change_card", await _view(db, row))
+    return render_card(await _view(db, row))
 
 
 @router.post("/{change_id}/approve", response_class=HTMLResponse)
@@ -352,48 +281,6 @@ async def reject(
     db: AsyncSession = Depends(get_async_db),
 ) -> Response:
     return await _resolve(db, row, change_queue.reject_row)
-
-
-@router.get("/batch/{batch_id}", response_class=HTMLResponse)
-async def show_batch(
-    request: Request,
-    batch_id: str,
-    rows: list[PendingChange] | None = Depends(found_batch),
-    db: AsyncSession = Depends(get_async_db),
-) -> Response:
-    if rows is None:
-        return card_missing(request)
-    return _render("batch_card", await _batch_view(db, batch_id, rows))
-
-
-@router.post("/batch/{batch_id}/approve", response_class=HTMLResponse)
-async def approve_batch(
-    request: Request,
-    batch_id: str,
-    rows: list[PendingChange] = Depends(owned_batch),
-    db: AsyncSession = Depends(get_async_db),
-) -> Response:
-    """Approve the batch's waiting rows, rejecting the ones ticked to skip;
-    the rows resolved are the rows re-shown."""
-    form = await request.form()
-    skipped = [int(v) for v in form.getlist("exclude_ids") if str(v).isdigit()]
-    await change_queue.approve_rows(db, rows, exclude_ids=skipped)
-    await db.commit()
-    await change_queue.after_commit(db)
-    card = _render("batch_card", await _batch_view(db, batch_id, rows))
-    return trigger(card, RESOLVED)
-
-
-@router.post("/batch/{batch_id}/reject", response_class=HTMLResponse)
-async def reject_batch(
-    batch_id: str,
-    rows: list[PendingChange] = Depends(owned_batch),
-    db: AsyncSession = Depends(get_async_db),
-) -> Response:
-    await change_queue.reject_rows(db, rows)
-    await db.commit()
-    card = _render("batch_card", await _batch_view(db, batch_id, rows))
-    return trigger(card, RESOLVED)
 
 
 def _edit_fields(
@@ -472,8 +359,11 @@ async def save_edit(
     except ValueError as exc:
         return _edit_form(request, row, row.payload | fields, 422, [str(exc)])
     await db.commit()
-    card = batch_url(row.batch_id) if row.batch_id else change_url(str(row.id))
-    return close_dialog(trigger(toast_response("Saved"), REVISED, {"card": card}))
+    if row.batch_id:
+        revised = {"card": batch_url(row.batch_id)}
+    else:  # its own card, or the card of its kind it folds into
+        revised = {"card": change_url(str(row.id)), "kind": kind_url(row.change_type)}
+    return close_dialog(trigger(toast_response("Saved"), REVISED, revised))
 
 
 @router.get("/{change_id}/scan")

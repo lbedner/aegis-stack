@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 import socket
 import sqlite3
+import threading
 import time
 from unittest.mock import AsyncMock
 
@@ -206,6 +207,57 @@ def test_the_activity_view_says_it_plainly() -> None:
     event = {"kind": "self_wait", "seconds": None, "process": "p", "caller": "c"}
     (row,) = ui_database.activity([event | {"at": "2026-10-09T12:00:00+00:00"}])
     assert row["what"] == "Waits on itself"
+
+
+def _locking(path: Path, timeout: float) -> Engine:
+    """An engine that takes the write lock up front, the app's way: its
+    BEGIN IMMEDIATE is handed to ``watch``, which runs it."""
+    locking = create_engine(
+        f"sqlite:///{path}",
+        connect_args={"timeout": timeout, "check_same_thread": False},
+    )
+    event.listen(
+        locking, "connect", lambda dbapi, _: setattr(dbapi, "isolation_level", None)
+    )
+    db_activity.watch(
+        locking, begin=lambda conn: conn.exec_driver_sql("BEGIN IMMEDIATE")
+    )
+    return locking
+
+
+def _held(path: Path) -> sqlite3.Connection:
+    holder = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+    return holder
+
+
+async def test_the_wait_for_the_lock_counts_as_held(path: Path) -> None:
+    """A BEGIN IMMEDIATE waits for the write lock, and a timer started after
+    it never saw the wait: a page that queued behind the worker for seconds
+    did not show here."""
+    locking = _locking(path, timeout=2)
+    holder = _held(path)
+    threading.Timer(0.15, holder.rollback).start()
+    with locking.begin() as conn:
+        conn.execute(text("SELECT 1"))
+    locking.dispose()
+    holder.close()
+    (event,) = await _recorded()
+    assert event["kind"] == "slow" and event["seconds"] >= 0.1
+
+
+def test_a_begin_that_never_got_the_lock_is_not_left_open(path: Path) -> None:
+    """Noted as open only once it holds the lock: a BEGIN that timed out
+    raises with no rollback after it, so an entry made before it would
+    show a transaction held for good."""
+    locking = _locking(path, timeout=0.05)
+    holder = _held(path)
+    before = dict(db_activity._open)
+    with pytest.raises(OperationalError), locking.begin():
+        pass
+    holder.close()
+    locking.dispose()
+    assert db_activity._open == before
 
 
 async def test_a_short_transaction_is_never_published(engine: Engine) -> None:

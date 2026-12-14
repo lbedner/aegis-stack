@@ -14,6 +14,8 @@ from fastapi import APIRouter, FastAPI
 from fastapi.routing import APIRoute
 
 CHANGES = "app.components.web_frontend.routes.partials.changes"
+# The queue as a list, and its cards that decide many rows at once.
+CHANGES_QUEUE = f"{CHANGES}_queue"
 OVERSEER_CHAT = "app.components.web_frontend.routes.partials.overseer_ai_chat"
 SITE = "app.components.web_frontend.routes.site"
 MEETINGS = "app.components.web_frontend.routes.meetings"
@@ -42,6 +44,8 @@ def create_web_frontend_app() -> APIRouter:
     if importlib.util.find_spec(CHANGES) is not None:
         changes = importlib.import_module(CHANGES)
         router.include_router(changes.router, include_in_schema=False)
+        queue = importlib.import_module(CHANGES_QUEUE)
+        router.include_router(queue.router, include_in_schema=False)
     # The Meetings page (an app page, each meeting its owner's), on the
     # stacks with the meetings service.
     if importlib.util.find_spec(MEETINGS) is not None:

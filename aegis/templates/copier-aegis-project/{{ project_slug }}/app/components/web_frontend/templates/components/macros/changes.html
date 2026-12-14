@@ -5,7 +5,7 @@
    Reject swap the card for its new state; Edit (a type that lets the reader
    put their own words on it first) opens the one dialog, and a saved edit
    redraws the card wherever it is up (``refresh``). #}
-{% from "components/macros/form.html" import action, checkbox %}
+{% from "components/macros/form.html" import action, checkbox, hidden_fields %}
 {% from "components/macros/feedback.html" import error_banner %}
 {% from "components/macros/layout.html" import avatar, badge, facts %}
 
@@ -31,10 +31,10 @@
 {# Approve and Reject swap the card they sit on, found by its ``data``
    mark: the same card can be up twice (the thread and the waiting list),
    so an id would find the first copy, not this one. #}
-{% macro _actions(url, mark, reject, edit=none) %}
+{% macro _actions(url, mark, reject, edit=none, approve="Approve") %}
 {% set swap = 'hx-target="closest [' ~ mark ~ ']" hx-swap="outerHTML"' %}
 <div class="mt-3 flex gap-2">
-  {{ action("Approve", 'hx-post="' ~ url ~ '/approve" ' ~ swap, tone="primary") }}
+  {{ action(approve, 'hx-post="' ~ url ~ '/approve" ' ~ swap, tone="primary") }}
   {{ action(reject, 'hx-post="' ~ url ~ '/reject" ' ~ swap, tone="danger") }}
   {{ _edit(edit) }}
 </div>
@@ -63,9 +63,11 @@
    The intrinsic size is a rendered page's, so the box holds its place. #}
 {% macro _cited(cited) %}
 {% if cited %}
-{% set page %}<img data-page loading="lazy" width="1275" height="1650" src="{{ cited.src }}" alt="Page {{ cited.page }}, the page this was read from"
-     class="w-full max-h-64 object-contain object-top rounded border border-aegis-border bg-aegis-bg hover:border-aegis-teal transition-colors">{% endset %}
 {% set label = "Open the document at page " ~ cited.page %}
+{# The page as a picture, or in words where its document has none (a mail). #}
+{% set page %}{% if cited.src %}<img data-page loading="lazy" width="1275" height="1650" src="{{ cited.src }}" alt="Page {{ cited.page }}, the page this was read from"
+     class="w-full max-h-64 object-contain object-top rounded border border-aegis-border bg-aegis-bg hover:border-aegis-teal transition-colors">
+{% else %}<span data-page-link class="text-xs text-aegis-teal hover:underline">{{ label }}</span>{% endif %}{% endset %}
 {% if cited.reader %}<button type="button" {{ hx_dialog(cited.reader) }} aria-label="{{ label }}" class="block w-full mt-2 text-left">{{ page }}</button>
 {% else %}<a href="{{ cited.src }}" target="_blank" rel="noopener" aria-label="{{ label }}" class="block mt-2">{{ page }}</a>{% endif %}
 {% endif %}
@@ -118,7 +120,9 @@
 {% set count = batch.rows|length %}
 {% set side = count ~ (" change" if count == 1 else " changes") if batch.pending else batch.outcome %}
 {% call _card("form", "batch-" ~ batch.batch_id, "data-change-batch", batch.title, side, batch.by, decided=not batch.pending, refresh=batch.refresh) %}
-  <ul class="mt-2 space-y-2">
+  {# The decision above its rows: a card of two hundred kept it out of sight. #}
+  {% if batch.pending %}{{ hidden_fields([("change_ids", batch.ids)]) }}{{ _actions(batch.url, "data-change-batch", "Reject all", approve="Approve all") }}{% endif %}
+  <ul class="mt-3 space-y-2">
     {% for group in batch.groups %}
     {% if group.rows|length == 1 %}{{ _batch_row(group.rows[0]) }}{% else %}
     <li class="border-t border-aegis-border/50 pt-2 first:border-0 first:pt-0" data-change-group>
@@ -140,7 +144,6 @@
     {% endif %}
     {% endfor %}
   </ul>
-  {% if batch.pending %}{{ _actions(batch.url, "data-change-batch", "Reject all") }}{% endif %}
 {% endcall %}
 {% endmacro %}
 
@@ -154,3 +157,6 @@
 <div hidden data-redraws hx-get="{{ url }}" hx-trigger="{{ change_resolved }} from:body"
      hx-target="{{ target }}" hx-select="{{ target }}" hx-swap="outerHTML"{% if include %} hx-include="{{ include }}"{% endif %}></div>
 {%- endmacro %}
+
+{# A card as it stands: many rows decided at once (a batch, a kind) or one. #}
+{% macro card(view) %}{% if view.rows %}{{ batch_card(view) }}{% else %}{{ change_card(view) }}{% endif %}{% endmacro %}

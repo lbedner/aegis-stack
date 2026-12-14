@@ -207,7 +207,14 @@ function toast(text, tone) {
 // navigator.clipboard exists only in a secure context, which a stack served
 // over plain http to anything but localhost is not, so the old execCommand
 // path keeps every copy button working on a LAN address.
+// A pending read (``data-copy-url``) goes to the clipboard as it is, where
+// the browser takes one (Safari counts the press only if it does).
 function copyText(text) {
+  if (typeof text !== 'string') {
+    if (!window.ClipboardItem || !navigator.clipboard?.write) return text.then(copyText);
+    const blob = text.then((t) => new Blob([t], { type: 'text/plain' }));
+    return navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
+  }
   if (navigator.clipboard) return navigator.clipboard.writeText(text);
   const box = document.createElement('textarea');
   box.value = text;
@@ -242,10 +249,16 @@ function pageText(selector) {
     .join('');
 }
 document.addEventListener('click', (event) => {
-  const button = event.target.closest('[data-copy], [data-copy-from]');
+  const button = event.target.closest('[data-copy], [data-copy-from], [data-copy-url]');
   if (!button) return;
-  const { copy, copyFrom } = button.dataset;
-  const text = copyFrom ? pageText(copyFrom) : copy;
+  const { copy, copyFrom, copyUrl } = button.dataset;
+  // A file too big to carry in the page (``data-copy-url``: an export) is
+  // read when pressed.
+  const text = copyUrl
+    ? fetch(copyUrl).then((answer) => answer.text())
+    : copyFrom
+      ? pageText(copyFrom)
+      : copy;
   if (!text) return;
   const ticks = button.querySelector('[data-copy-done]');
   copyText(text).then(
@@ -677,50 +690,6 @@ document.addEventListener('close', (event) => {
 document.body.addEventListener('dialog:close', () => {
   const dialog = document.getElementById('dialog');
   if (dialog && dialog.open) dialog.close();
-});
-
-// The progress bar along the top (#page-progress in base.html): on while
-// htmx has a request out, while part of the page is still on its way
-// (``data-pending``: a section whose data a live stream brings), and from
-// a click on a link that loads another page here until that page replaces
-// this one. A link htmx took, a new tab, another site, a download or an
-// anchor never starts it.
-let requestsOut = 0;
-let leaving = false;
-function syncProgress() {
-  const on = leaving || requestsOut > 0 || document.querySelector('[data-pending]') !== null;
-  document.getElementById('page-progress')?.classList.toggle('is-loading', on);
-}
-function navigates(event) {
-  const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
-  if (event.button !== 0 || modified || event.defaultPrevented) return false;
-  const link = event.target.closest && event.target.closest('a[href]');
-  if (!link || link.target || link.hasAttribute('download')) return false;
-  return link.origin === window.location.origin && !link.getAttribute('href').startsWith('#');
-}
-document.addEventListener('click', (event) => {
-  if (!navigates(event)) return;
-  leaving = true;
-  syncProgress();
-});
-// Counted down when the request ends, not on htmx:afterRequest: that fires
-// on the element that sent it, and an element a live frame swapped out while
-// its request was out (a Restart button in a row the stream re-sends) is no
-// longer in the page, so the event never reaches here.
-document.body.addEventListener('htmx:beforeRequest', (event) => {
-  requestsOut += 1;
-  syncProgress();
-  event.detail.xhr.addEventListener('loadend', () => {
-    requestsOut = Math.max(0, requestsOut - 1);
-    syncProgress();
-  }, { once: true });
-});
-// The page's first paint, and every swap after it (a stream's included).
-document.body.addEventListener('htmx:load', syncProgress);
-// Back to this page from the browser's cache: nothing is loading.
-window.addEventListener('pageshow', () => {
-  leaving = false;
-  syncProgress();
 });
 
 // A range strip (``data-range``: the Logs volume): a click on a bar narrows
@@ -1169,4 +1138,4 @@ const refocus = () => applyMapFocus(document.getElementById('overview-stack'));
 document.body.addEventListener('htmx:afterSwap', refocus);
 document.body.addEventListener('htmx:load', refocus);
 
-if (typeof module !== 'undefined') module.exports = { revealTab, placeDropdown, unpin, closesDropdown, outsideClick, dismiss, navigates, markCurrent, spanned, inView, splitMatches, mapFocus, pathFocus, sourceColumn, kept, volumeOf };
+if (typeof module !== 'undefined') module.exports = { revealTab, placeDropdown, unpin, closesDropdown, outsideClick, dismiss, markCurrent, spanned, inView, splitMatches, mapFocus, pathFocus, sourceColumn, kept, volumeOf };

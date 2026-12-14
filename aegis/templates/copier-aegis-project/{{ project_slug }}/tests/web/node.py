@@ -13,6 +13,15 @@ from typing import Any
 import pytest
 
 
+# The listeners a harness's stubs keep, by event name: ``on`` adds one (an
+# ``addEventListener`` stand-in), ``fire(name, event)`` runs them.
+EVENTS = """
+const handlers = {};
+const on = (name, fn) => { (handlers[name] ||= []).push(fn); };
+const fire = (name, event) => (handlers[name] || []).forEach((fn) => fn(event));
+"""
+
+
 def run(script: str, **modules: Path) -> Any:
     """What ``script`` printed, read as JSON. Each ``NAME=path`` replaces
     ``NAME`` in the script with that module's path, for ``require``."""

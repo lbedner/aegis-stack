@@ -4,7 +4,7 @@
 
        {% from "components/macros/layout.html" import card, stat_tile, dialog, dropdown %}
 #}
-{% from "components/macros/feedback.html" import empty_state, toast_region %}
+{% from "components/macros/feedback.html" import empty_state, page_progress, toast_region %}
 {% from "components/macros/form.html" import action, button_classes, cancel_button, filter_input %}
 {% from "components/macros/icons.html" import icon, sprite %}
 
@@ -685,9 +685,10 @@
 
 {# Copy ``value`` to the clipboard and confirm with a toast. The value
    rides in a data attribute, so it is escaped like any other markup. #}
-{% macro copy_button(value, label="Copy") %}
-{# app.js copies it (the one copier, with the plain-http fallback). #}
-<button type="button" data-copy="{{ value }}"
+{% macro copy_button(value, label="Copy", url=None) %}
+{# app.js copies it (the one copier, with the plain-http fallback); a
+   ``url`` is read when pressed instead (a whole export). #}
+<button type="button" {% if url %}data-copy-url="{{ url }}"{% else %}data-copy="{{ value }}"{% endif %}
         class="shrink-0 text-xxs caps px-2 py-0.5 rounded border border-aegis-border text-aegis-muted hover:text-aegis-text hover:border-aegis-muted transition-colors">{{ label }}</button>
 {% endmacro %}
 
@@ -808,14 +809,15 @@
 
 
 {# ``interactive_head``'s other half, at the end of the body: the loading
-   bar along the top (app.js) and the icons ``icon()`` draws, once a page,
-   then where toasts, dialogs and drawers arrive. #}
-{% macro interactive_body() %}
-<div id="page-progress" class="aegis-page-progress" aria-hidden="true"></div>
+   bar along the top (``page_progress``) and the icons ``icon()`` draws, once a page,
+   then where toasts, dialogs and drawers arrive. ``modals=False`` leaves
+   the dialog and drawer to a layout that mounts its own. #}
+{% macro interactive_body(modals=True) %}
+{{ page_progress() }}
 {{ sprite() }}
 {{ toast_region() }}
-{{ dialog() }}
-{{ drawer() }}
+{% if modals %}{{ dialog() }}
+{{ drawer() }}{% endif %}
 <script src="{{ static('js/app.js') }}"></script>
 {% endmacro %}
 

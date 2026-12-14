@@ -3,9 +3,10 @@
    threshold), Restart, and the way to the Container and Logs sections.
    Nothing when there is no container to show; a quiet note while the
    first reading is on its way. #}
+{% from "components/macros/feedback.html" import loading_note %}
 {% from "pages/overseer/_glance_macros.html" import actions, cpu, memory, state, uptime %}
 {% if glance.pending %}
-<p role="status" data-pending class="text-xs text-aegis-muted">{{ glance.note }}</p>
+{{ loading_note(glance.note, "text-xs") }}
 {% elif not glance.note %}
 <div class="rounded-lg border border-aegis-border bg-aegis-card divide-y divide-aegis-border/60">
   {% for row in glance.rows %}

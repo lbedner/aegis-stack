@@ -230,7 +230,6 @@ def _async_sqlite_take_over_transactions(
 READ_ONLY = db_activity.READ_ONLY
 
 
-@event.listens_for(async_engine.sync_engine, "begin")
 def emit_begin(conn: Any) -> None:
     """BEGIN IMMEDIATE, not a bare BEGIN.
 
@@ -275,7 +274,7 @@ async_engine = create_async_engine(
 
 # Long-held transactions and lock failures, for the Database pages.
 db_activity.watch(engine)
-db_activity.watch(async_engine.sync_engine)
+db_activity.watch(async_engine.sync_engine{% if database_engine == "sqlite" %}, begin=emit_begin{% endif %})
 {% if database_engine != "sqlite" %}
 
 

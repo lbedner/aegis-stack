@@ -10,7 +10,7 @@ import pytest
 from app.components.frontend.dashboard.modals.modal_sections.chart_primitives import (
     ChartColors,
 )
-from app.components.web_frontend.rendering import templates
+from app.components.web_frontend.rendering import PAGE_LOADING, templates
 from app.components.web_frontend.themes import (
     THEMES_DIR,
     Theme,
@@ -158,6 +158,18 @@ class TestNoLiterals:
     def test_no_theme_blind_color_classes(self, path: Path) -> None:
         found = THEME_BLIND.findall(path.read_text())
         assert not found, found
+
+    @pytest.mark.parametrize(
+        "path",
+        sorted(p for p in WEB.rglob("*.html"))
+        + sorted((WEB / "static/js").glob("*.js")),
+        ids=lambda p: str(p.relative_to(WEB)),
+    )
+    def test_the_loading_mark_is_named_on_the_server_alone(self, path: Path) -> None:
+        """Written by ``loading_note``, read by progress.js through its tag:
+        an element spelling it by hand would run the bar (a domain element
+        did, wearing the old ``data-pending``)."""
+        assert PAGE_LOADING not in path.read_text()
 
 
 class TestSwitching:

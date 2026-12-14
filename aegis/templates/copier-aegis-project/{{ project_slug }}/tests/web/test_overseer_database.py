@@ -23,6 +23,7 @@ from app.core.cache import get_cache
 from app.core.config import settings
 from app.core.ontology import Kind, current
 from app.core.ontology.model import ObjectNode
+from app.core.untrusted import FORMULA
 from app.services.system import (
     db_filters,
     db_query,
@@ -532,6 +533,8 @@ class TestRows:
             ("copy", "json"),
             ("copy", "markdown"),
         ]
+        # Each carries the server's formula rule, which rows.js applies.
+        assert {f.get("data-formula") for f in formats} == {FORMULA.pattern}
 
     def test_off_outside_dev_until_it_is_turned_on(
         self, sqlite: TestClient, monkeypatch: pytest.MonkeyPatch

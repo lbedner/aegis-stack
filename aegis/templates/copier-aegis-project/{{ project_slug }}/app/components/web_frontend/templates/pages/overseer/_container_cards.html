@@ -4,11 +4,11 @@
    figures as a fixed strip, so a value changing width moves nothing else
    (CPU and memory in their tone past a threshold).
    Rendered in the page and again for each SSE frame. #}
+{% from "components/macros/feedback.html" import loading_note %}
 {% from "components/macros/layout.html" import stats_strip %}
 {% from "pages/overseer/_glance_macros.html" import restart, state, uptime %}
 {% if container.pending %}
-{# data-pending keeps the bar along the top running until the cards land. #}
-<p role="status" data-pending class="text-sm text-aegis-muted">{{ container.note }}</p>
+{{ loading_note(container.note) }}
 {% elif container.note %}
 <p class="text-sm text-aegis-muted">{{ container.note }}</p>
 {% else %}

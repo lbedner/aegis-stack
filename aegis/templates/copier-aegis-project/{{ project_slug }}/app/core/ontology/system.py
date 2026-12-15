@@ -25,6 +25,7 @@ from app.core import ownership, runtime, secrets, source_index
 from app.core.concurrency import background
 from app.core.constants import ComponentName, QueueName
 from app.core.ontology import calls, domain
+from app.core.ontology.declarations import keys_node, schedule_of
 from app.core.ontology.model import (
     ChangeNode,
     ContainerNode,
@@ -213,11 +214,6 @@ def _routes(app: Starlette, placed: Placed) -> list[RouteNode]:
     return list(found.values())
 
 
-def _schedule(trigger: dict[str, Any]) -> str:
-    """A trigger as written: ``trigger=cron hour=3``."""
-    return " ".join(f"{k}={v}" for k, v in trigger.items())
-
-
 def _jobs(placed: Placed) -> tuple[list[JobNode], list[JobNode]]:
     """The services' scheduled jobs and the scheduler's own (its heartbeat):
     none without a scheduler, which alone runs them."""
@@ -229,11 +225,11 @@ def _jobs(placed: Placed) -> tuple[list[JobNode], list[JobNode]]:
 
     beat = JobNode(
         name=heartbeat.HEARTBEAT_JOB_ID,
-        schedule=_schedule(heartbeat.HEARTBEAT_TRIGGER),
+        schedule=schedule_of(heartbeat.HEARTBEAT_TRIGGER),
         **placed(heartbeat.touch_scheduler_heartbeat),
     )
     return [
-        JobNode(name=job.id, schedule=_schedule(job.trigger), **placed(job.func))
+        JobNode(name=job.id, schedule=schedule_of(job.trigger), **placed(job.func))
         for job in service_jobs()
     ], [beat]
 
@@ -269,15 +265,7 @@ def _keys(owned: Callable[[str], str | None], ids: set[str]) -> list[KeysNode]:
     from app.services.system import redis_keys
 
     return [
-        KeysNode(
-            name=family.pattern,
-            title=family.name,
-            purpose=family.purpose,
-            type=family.kind,
-            db=family.db,
-            owner=owned(module) or redis,
-            module=module,
-        )
+        keys_node(family, owned(module) or redis, module)
         for module, family in redis_keys.declared()
     ]
 

@@ -150,6 +150,23 @@ class RouteWalk(BaseModel):
     total: dict[str, int]
 
 
+class SourceRead(BaseModel):
+    """A name in the app's code as its source says it now: its definition
+    (``text``, from ``start`` to ``end``, ``cut`` short when long), or for a
+    module what it defines, each at its line (``names``)."""
+
+    model_config = FIGURES
+
+    module: str
+    path: str
+    name: str | None = absent()
+    start: int | None = absent()
+    end: int | None = absent()
+    text: str | None = absent()
+    cut: bool | None = absent()
+    names: dict[str, int] | None = absent()
+
+
 class NodeAnswer(BaseModel):
     """One node, what is true of it now, and what is around it."""
 

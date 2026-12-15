@@ -25,7 +25,12 @@ from typing import TypeVar
 
 from app.core.constants import ComponentName, ServiceName
 from app.core.parts import Category
-from app.core.source_functions import Function, functions, registered_tools
+from app.core.source_functions import (
+    Function,
+    assigned,
+    functions,
+    registered_tools,
+)
 
 ROOT = Path(__file__).resolve().parents[2]  # the project's: where ``app`` is
 # The enums a ``Declared`` constant may name a member of.
@@ -209,15 +214,10 @@ def _value(node: ast.expr) -> str | None:
 def _declared(tree: ast.Module) -> Declared:
     """What the module's top-level ``FRONTS``, ``PART_OF`` and
     ``CATEGORY`` say."""
-    found: dict[str, str] = {}
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and (value := _value(node.value)):
-            found |= {
-                t.id.lower(): value
-                for t in node.targets
-                if isinstance(t, ast.Name) and t.id in DECLARED
-            }
-    return Declared(**found)
+    found = {name: assigned(tree.body, name) for name in DECLARED}
+    return Declared(
+        **{k.lower(): v for k, node in found.items() if node and (v := _value(node))}
+    )
 
 
 Kept = TypeVar("Kept")

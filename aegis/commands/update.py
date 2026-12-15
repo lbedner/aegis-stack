@@ -52,7 +52,11 @@ from ..core.template_cleanup import (
     stale_env_defaults,
     sync_template_changes,
 )
-from ..core.version_compatibility import get_cli_version, get_project_template_version
+from ..core.version_compatibility import (
+    get_cli_version,
+    get_project_template_version,
+    parse_version_safe,
+)
 from ..i18n import lazy_t, t
 
 
@@ -620,8 +624,12 @@ def update_command(
         typer.echo(t("update.current_template_unknown"))
     typer.echo(t("update.target_template", version=target_version_display))
 
-    # Check if already up to date (version-based)
-    if current_version and to_version and current_version == to_version:
+    # Only release versions can be compared by name. A moving ref needs its commit.
+    if (
+        current_version
+        and current_version == to_version
+        and parse_version_safe(current_version) is not None
+    ):
         typer.echo("")
         brand.success(t("update.already_at_version"))
         return

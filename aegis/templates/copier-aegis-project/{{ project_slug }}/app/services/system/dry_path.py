@@ -159,14 +159,20 @@ async def of(key: str) -> DryPath:
     return await asyncio.to_thread(walk, found)
 
 
+def require_code_shown() -> None:
+    """ValueError, saying why, where the app's source is hidden
+    (``exposure.refusal``): a dry path and a read of the code are its lines."""
+    if off := exposure.refusal(exposure.CODE):
+        raise ValueError(f"The source is hidden here: {off}")
+
+
 def walk(route: APIRoute) -> DryPath:
     """``route``'s dry path, its hops on the running app's model nodes.
     Raises ValueError while the source is hidden (``exposure.shown``):
     every hop is a line of it."""
     from app.core.ontology import current
 
-    if not exposure.shown(exposure.CODE):
-        raise ValueError("The source is hidden here: turn on Overseer > Code.")
+    require_code_shown()
     return trace(anchor(route), ids={n.id for n in current().nodes})
 
 

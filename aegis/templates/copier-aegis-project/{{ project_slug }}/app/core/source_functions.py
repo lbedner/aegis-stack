@@ -70,6 +70,26 @@ def called(func: ast.expr) -> str | None:
     return func.attr if isinstance(func, ast.Attribute) else None
 
 
+def arguments(call: ast.Call, positional: tuple[str, ...]) -> dict[str, ast.expr]:
+    """A call's arguments by name, its first ones by ``positional``."""
+    given = dict(zip(positional, call.args, strict=False))
+    return given | {k.arg: k.value for k in call.keywords if k.arg}
+
+
+def assigned(body: list[ast.stmt], name: str) -> ast.expr | None:
+    """What ``body`` (a module's or a class's) assigns ``name``."""
+    for node in body:
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign):
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            return value
+    return None
+
+
 def _spelled(func: ast.expr) -> str | None:
     """A call's name as written, its module or object with it where it is
     a plain name: ``f()`` is ``f``, ``x.f()`` is ``x.f``."""
@@ -140,6 +160,13 @@ def _looped(node: ast.AST) -> frozenset[tuple[str, int]]:
     return frozenset(found)
 
 
+def span(node: ast.stmt) -> tuple[int, int]:
+    """The lines ``node`` takes, from its first decorator to its last line."""
+    decorators = getattr(node, "decorator_list", [])
+    start = min([d.lineno for d in decorators] + [node.lineno])
+    return start, node.end_lineno or node.lineno
+
+
 def _function(
     node: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str, lines: tuple[str, ...]
 ) -> Function:
@@ -164,8 +191,7 @@ def _function(
     }
     return Function(
         qualname,
-        min([d.lineno for d in node.decorator_list] + [node.lineno]),
-        node.end_lineno or node.lineno,
+        *span(node),
         isinstance(node, ast.AsyncFunctionDef),
         _params(node, lines),
         frozenset(calls),
@@ -194,6 +220,7 @@ def registered_tools(tree: ast.AST) -> frozenset[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or called(node.func) != "register_tool":
             continue
-        given = node.args[1:2] + [k.value for k in node.keywords if k.arg == "func"]
-        found.update(g.id for g in given if isinstance(g, ast.Name))
+        func = arguments(node, ("name", "func")).get("func")
+        if isinstance(func, ast.Name):
+            found.add(func.id)
     return frozenset(found)

@@ -21,15 +21,14 @@ from app.core.ontology.observed import running
 from app.core.ontology.summary import summary
 from app.core.parts import Category
 from app.core.tools import current_agent_slug, register_tool
-from app.services.shared.deps import caller_is_admin
 from app.services.system import (
     aggregate_reads,  # noqa: F401 - registers ``aggregate``
-    dry_path,
     kept_requests,
     live_status,
     pattern_findings,
     patterns,
     plugin_directory,
+    source_read,
     stack_menu,  # noqa: F401 - registers ``stack_menu``
     ui_errors,
     ui_logs,
@@ -63,7 +62,7 @@ from app.services.system.tool_models import (
     QueryRows,
     RecentRequests,
     RouteWalk,
-    Walk,
+    SourceRead,
 )
 
 # The most log lines one call returns, newest first.
@@ -231,16 +230,6 @@ async def requests(
     return OneRequest(request=one)
 
 
-async def _dry_path(route: str) -> RouteWalk:
-    if not await caller_is_admin():
-        raise ValueError("A route's dry path is its code: an admin's to read.")
-    walked = await dry_path.of(route)
-    return RouteWalk(
-        dry_path=Walk.model_validate({**dict(walked), "hops": walked.hops[:MAX_NODES]}),
-        total={"hops": len(walked.hops)},
-    )
-
-
 def _findings(node: Node) -> list[pattern_findings.Finding]:
     """What every pattern finds in a part's code, as the map shows it
     (read from source once a process, so off the event loop)."""
@@ -284,7 +273,8 @@ async def ontology(
     to: str | None = None,
     depth: int = 1,
     route: str | None = None,
-) -> AppSummary | Matches | NodeAnswer | NodeAnswers | Paths | RouteWalk:
+    source: str | None = None,
+) -> AppSummary | Matches | NodeAnswer | NodeAnswers | Paths | RouteWalk | SourceRead:
     """What this app is, read from its code: its tables and the changes to
     them (a guest sees only its components and services, what each could
     be built as, and how they connect; an admin also sees parts, routes,
@@ -314,9 +304,13 @@ async def ontology(
     it, each at its file and line, and where the walk stops. An edge's
     ``mode`` is whether the caller waits on it (``sync``) or hands it to
     the queue (``async``), not how either is written: only a hand-off
-    carries one, every other call waits."""
+    carries one, every other call waits. ``source`` (an admin's: a node's
+    ``module``, or it and a name in it, ``app.x.jobs.JOBS``): that name's
+    definition as the code says it now, or what the module defines."""
+    if source:
+        return await source_read.of(source)
     if route:
-        return await _dry_path(route)
+        return await source_read.route_walk(route, MAX_NODES)
     whole = await running()
     model, kinds, only = await view_of(whole)
     live = kinds != STRUCTURE_KINDS
@@ -462,7 +456,7 @@ register_tool(
     ontology,
     description=(
         "What the app is: its tables and the changes to them; for an admin "
-        "also its parts, routes, jobs and tools, and how they connect"
+        "also its parts, routes, jobs and tools, how they connect, and their source"
     ),
     effect="read",
     doing="Looking up how the parts connect",

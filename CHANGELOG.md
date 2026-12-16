@@ -7,8 +7,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- **The twin reads what the app declares from its source.** Tools, scheduled
+  jobs, Redis key families, change types and secrets are read from the files
+  with nothing imported (`app/core/ontology/declarations.py`), the first step
+  to a twin of any part before it is built. Every stack checks the read
+  against what importing the app finds; what the source builds at runtime is
+  a listed baseline that only shrinks (#2373).
+- Illiana reads the app's code where the twin points: `ontology(source=...)`
+  returns a module's top-level name as the source says it now (or what a
+  module defines), for an admin, only `app.*`, hidden with Overseer's Code,
+  so she no longer guesses from the map (#2389).
+
 ### Fixed
 
+- RAG stacks cap `tokenizers<1`: chromadb leaves it open, and 1.0.0 shipped
+  with no x86_64 Linux wheel or sdist, so a fresh install there failed.
 - Compare the recorded template commit with the target commit when updating to
   a moving Git ref such as `HEAD`. An unchanged ref name no longer skips an
   available update (#2368).

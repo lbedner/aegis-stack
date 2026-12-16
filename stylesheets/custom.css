@@ -1,0 +1,290 @@
+/* Custom styles for Aegis Stack documentation */
+
+/* Banner / header / footer use Overseer's off-black chrome, regardless of
+   light/dark scheme. Teal is reserved for accents only (links, active nav,
+   admonition borders) so the banner doesn't become a giant teal slab. */
+:root,
+[data-md-color-scheme="default"][data-md-color-primary="custom"],
+[data-md-color-scheme="slate"][data-md-color-primary="custom"] {
+    --md-primary-fg-color:        #090B0D; /* banner background */
+    --md-primary-fg-color--light: #1A1D24;
+    --md-primary-fg-color--dark:  #050608;
+    --md-typeset-a-color:         #17CCBF; /* link colour — Overseer teal */
+    /* ``accent`` drives the active TOC item, hover states, and a handful of
+       other Material accents. Defaults to indigo otherwise. */
+    --md-accent-fg-color:           #17CCBF;
+    --md-accent-fg-color--transparent: rgba(23, 204, 191, 0.10);
+}
+
+/* Active tab / search outline / underline use the teal accent so the
+   banner still feels branded without being a flat color block. */
+.md-tabs__link--active,
+.md-tabs__link:focus,
+.md-tabs__link:hover,
+.md-nav__link--active,
+.md-search__input:focus + .md-search__icon,
+.md-typeset a:hover {
+    color: #17CCBF !important;
+}
+.md-tabs__item--active > .md-tabs__link {
+    border-bottom: 2px solid #17CCBF;
+}
+
+/* GitHub source-repo stats (top-right: version, stars, forks).
+   Default colour stays as Material renders it; teal only on hover. */
+.md-header__source:hover .md-source,
+.md-header__source:hover .md-source__repository,
+.md-header__source:hover .md-source__icon svg,
+.md-header__source:hover .md-source__fact {
+    color: #17CCBF;
+}
+.md-header__source:hover .md-source__icon svg {
+    fill: #17CCBF;
+}
+
+/* Code-block scrollbars (and other inner scrollbars Material exposes).
+   Webkit + Firefox; both supported by the browsers Material targets. */
+.md-typeset pre,
+.md-typeset .highlight pre,
+.md-typeset__scrollwrap {
+    scrollbar-color: #17CCBF transparent;
+}
+.md-typeset pre::-webkit-scrollbar-thumb,
+.md-typeset .highlight pre::-webkit-scrollbar-thumb,
+.md-typeset__scrollwrap::-webkit-scrollbar-thumb {
+    background-color: #17CCBF;
+}
+.md-typeset pre::-webkit-scrollbar-thumb:hover,
+.md-typeset .highlight pre::-webkit-scrollbar-thumb:hover,
+.md-typeset__scrollwrap::-webkit-scrollbar-thumb:hover {
+    background-color: #5eead4;
+}
+
+/* Dark mode: replace Material's default slate-navy with Overseer's
+   off-black surfaces (the dark palette in app/core/palette.json).
+   Body text stays near-white for long-read comfort; teal is reserved for
+   accents (links, headings, admonition borders) — set above. */
+[data-md-color-scheme="slate"] {
+    --md-default-bg-color:           #090B0D; /* page background */
+    --md-default-bg-color--light:    #111418; /* card / sidebar */
+    --md-default-bg-color--lighter:  #1A1D24; /* hover, code blocks */
+    --md-default-bg-color--lightest: #212530; /* selected / active */
+    --md-default-fg-color:           #e6e6e6; /* body text */
+    --md-default-fg-color--light:    #c9c9c9; /* secondary text */
+    --md-default-fg-color--lighter:  #8b8b8b; /* tertiary text */
+    --md-code-bg-color:              #111418;
+    --md-code-fg-color:              #e6e6e6;
+    --md-footer-bg-color:            #090B0D;
+    --md-footer-bg-color--dark:      #050608;
+}
+
+/* Headings keep their default colour in dark mode — adding a teal underline
+   on h1/h2 caused a horizontal divider that visually shifted the hero image
+   between light/dark modes. Body text stays near-white via the variables
+   above, which is enough for readability without extra chrome. */
+[data-md-color-scheme="slate"] .md-typeset h1,
+[data-md-color-scheme="slate"] .md-typeset h2,
+[data-md-color-scheme="slate"] .md-typeset h3,
+[data-md-color-scheme="slate"] .md-typeset h4 {
+    color: #f5f5f5;
+}
+
+/* The home page (scripts/gen_docs.py): the banner is its <h1>, so
+   Material adds no title above it, and the headline under it reads as the
+   most important line on the page, heavier than the bold beats below it
+   and in the logo's teal (darker on white, where Overseer teal is faint). */
+.md-typeset h1.home-banner {
+    margin: 0;
+}
+.md-typeset h2.home-headline {
+    font-weight: 700;
+    text-align: center;
+    color: var(--md-accent-fg-color);
+}
+
+/* A setting name is one token: STORAGE_BACKEND broken across two lines
+   reads as two settings. Code spans in a table never wrap, and the column
+   holding them takes the width it needs. */
+.md-typeset table:not([class]) td code,
+.md-typeset table:not([class]) th code {
+    white-space: nowrap;
+}
+.md-typeset table:not([class]) td:first-child {
+    white-space: nowrap;
+}
+
+/* Alternating row striping for tables (matches GitHub) */
+.md-typeset table:not([class]) tbody tr:nth-child(even) {
+    background-color: rgba(255, 255, 255, 0.025);
+}
+[data-md-color-scheme="default"] .md-typeset table:not([class]) tbody tr:nth-child(even) {
+    background-color: rgba(0, 0, 0, 0.025);
+}
+
+/* Make all tables stretch to full width */
+.md-typeset table {
+    width: 100%;
+    display: table;
+}
+
+/* Ensure table cells use available space properly */
+.md-typeset table:not([class]) {
+    display: table;
+    width: 100%;
+}
+
+/* Override Material theme's max-width for tables if needed */
+.md-typeset__table {
+    width: 100%;
+}
+
+/* Make the table wrapper full width */
+.md-typeset__scrollwrap {
+    width: 100%;
+}
+
+/* Ensure responsive tables also stretch */
+.md-typeset .md-typeset__table table {
+    width: 100%;
+}
+
+/* For comparison tables, distribute columns more evenly */
+.md-typeset table th,
+.md-typeset table td {
+    padding: 0.8rem 1.2rem;
+}
+
+/* Optional: Make specific columns wider/narrower as needed */
+/* Target the first column (usually labels) to be slightly narrower */
+.md-typeset table td:first-child,
+.md-typeset table th:first-child {
+    width: 20%;
+    font-weight: 600;
+}
+
+/* Make the "Use Cases" column in queue tables wider */
+.md-typeset table td:last-child,
+.md-typeset table th:last-child {
+    width: 35%;
+}
+
+/* Mermaid diagram fixes for dark mode */
+[data-md-color-scheme="slate"] .mermaid {
+    background-color: transparent !important;
+}
+
+[data-md-color-scheme="slate"] .mermaid .node text,
+[data-md-color-scheme="slate"] .mermaid .edgeLabel text,
+[data-md-color-scheme="slate"] .mermaid .messageText,
+[data-md-color-scheme="slate"] .mermaid .labelText {
+    fill: #ffffff !important;
+    color: #ffffff !important;
+}
+
+[data-md-color-scheme="slate"] .mermaid .node rect,
+[data-md-color-scheme="slate"] .mermaid .node circle,
+[data-md-color-scheme="slate"] .mermaid .node polygon {
+    stroke: #64748b !important;
+}
+
+[data-md-color-scheme="slate"] .mermaid .edgePath .path {
+    stroke: #64748b !important;
+}
+
+/* Light mode - ensure visibility */
+[data-md-color-scheme="default"] .mermaid .node text,
+[data-md-color-scheme="default"] .mermaid .edgeLabel text {
+    fill: #1e293b !important;
+    color: #1e293b !important;
+}
+
+/* Page Feedback Styles */
+.md-feedback {
+    margin: 2rem 0;
+    padding: 1rem;
+    border-top: 1px solid var(--md-default-fg-color--lightest);
+}
+
+.md-feedback fieldset {
+    border: none;
+    padding: 0;
+    margin: 0;
+}
+
+.md-feedback__title {
+    font-size: 0.8rem;
+    font-weight: 700;
+    margin-bottom: 0.5rem;
+}
+
+.md-feedback__inner {
+    display: flex;
+    gap: 0.5rem;
+}
+
+.md-feedback__icon {
+    background: none;
+    border: 1px solid var(--md-default-fg-color--lighter);
+    border-radius: 4px;
+    padding: 0.5rem;
+    cursor: pointer;
+    transition: background 0.2s;
+}
+
+.md-feedback__icon:hover {
+    background: var(--md-accent-fg-color--transparent);
+}
+
+.md-feedback__icon:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.md-feedback__icon svg {
+    width: 1.5rem;
+    height: 1.5rem;
+    fill: currentColor;
+}
+
+.md-feedback__note {
+    margin-top: 0.5rem;
+    min-height: 1.2rem;
+    font-size: 0.8rem;
+    color: var(--md-default-fg-color--light, #666);
+}
+
+/* The Twin's grid (docs/images/twin.svg, inlined by snippets so it takes
+   the page's light or dark scheme). Color is where a layer is read from. */
+.twin-grid { display: block; width: 100%; height: auto; margin: 1.5em 0; font-family: inherit; }
+.twin-grid .tw-head { font-size: 15px; font-weight: 700; fill: var(--md-default-fg-color); }
+.twin-grid .tw-muted { font-size: 13px; fill: var(--md-default-fg-color--light); }
+.twin-grid .tw-small { font-size: 12px; fill: var(--md-default-fg-color--light); }
+.twin-grid .tw-rule { stroke: var(--md-default-fg-color--light); stroke-width: 1.5; }
+.twin-grid .tw-fill-muted { fill: var(--md-default-fg-color--light); }
+.twin-grid .tw-read { fill: var(--md-default-fg-color--lightest); stroke: var(--md-default-fg-color--lighter); }
+.twin-grid .tw-code { fill: rgba(23, 204, 191, 0.18); stroke: #17CCBF; }
+.twin-grid .tw-stack { fill: rgba(139, 124, 246, 0.18); stroke: #8B7CF6; }
+.twin-grid .tw-requests { fill: rgba(242, 122, 98, 0.18); stroke: #F27A62; }
+
+/* README's "What you could build" toggle (``<details class="more">``):
+   a plain line under its table, not an admonition. */
+.md-typeset details.more {
+  border: 0;
+  box-shadow: none;
+  background: none;
+  margin-top: 0;
+}
+.md-typeset details.more > summary {
+  background: none;
+  padding-left: 1.2em;
+  color: var(--md-typeset-a-color);
+  font-weight: 600;
+}
+.md-typeset details.more > summary::before {
+  display: none;
+}
+.md-typeset details.more > summary::after {
+  left: 0;
+  right: auto;
+  background-color: var(--md-typeset-a-color);
+}

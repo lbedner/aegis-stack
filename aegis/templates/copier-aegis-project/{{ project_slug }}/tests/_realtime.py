@@ -4,7 +4,9 @@ It plays given events, one burst after the call's first audio (or its
 first text turn, ``after_text``; or at once), then stays open until
 closed, the way a call waits on the person; or (``ends``) the provider
 ends it once they are played.
-Its voice is one chunk of audio. What it was sent is kept for the test.
+Its voice is one chunk of audio (once given its opening, or once it hears
+you too: ``speaks_after_audio``), also its first event where ``voiced``. What it was sent is kept for
+the test.
 An event that is a coroutine function is awaited where it falls instead
 (a tool the agent runs mid-call).
 """
@@ -17,7 +19,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
-from pydantic_ai.messages import SystemPromptPart
+from pydantic_ai.messages import PartDeltaEvent, SpeechPartDelta, SystemPromptPart
 
 from app.services.ai.domains.voice.live_engines import GEMINI_LIVE
 
@@ -42,6 +44,7 @@ class FakeSession:
     audio_input_sample_rate = 16_000
     audio_output_sample_rate = 24_000
     speaks_after_audio = False  # its voice waits for the caller's first audio
+    voiced = False  # its voice comes as its first event too, as a call's page reads it
     profile: dict[str, Any] = {}  # what the model is (``RealtimeModelProfile``)
 
     def __init__(
@@ -105,9 +108,16 @@ class FakeSession:
         self.interrupted.append(played_bytes)
         return True
 
+    async def _voice(self) -> bool:
+        """Until she speaks: once given her opening (the page ready), or
+        once she hears you too (``speaks_after_audio``); whether it closed."""
+        if await self._until("_asked"):
+            return True
+        return self.speaks_after_audio and await self._until("_heard")
+
     def stream_audio(self) -> AsyncIterator[bytes]:
         async def voice() -> AsyncIterator[bytes]:
-            if self.speaks_after_audio and await self._until("_heard"):
+            if await self._voice():
                 return
             yield VOICE
             await self._flag("_closed").wait()
@@ -116,6 +126,11 @@ class FakeSession:
 
     def __aiter__(self) -> AsyncIterator[Any]:
         async def events() -> AsyncIterator[Any]:
+            if self.voiced:  # its voice as its events carry it, first
+                if await self._voice():
+                    return
+                voice = SpeechPartDelta(speaker="assistant", audio_chunk=VOICE)
+                yield PartDeltaEvent(index=0, delta=voice)
             # A call closed before its cue ends, as a real one does.
             if self.after_audio and await self._until("_heard"):
                 return

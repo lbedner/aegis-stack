@@ -7,6 +7,7 @@ from pydantic_evals.evaluators import EvaluatorContext
 from app.services.ai.domains.evals.evaluators import (
     AnswerAvoids,
     SaysOnce,
+    ScriptsRan,
     ToolCalls,
     ToolOrder,
     calls_of,
@@ -89,7 +90,9 @@ def test_says_once_finds_a_sentence_said_twice() -> None:
     once = SaysOnce().evaluate(_ctx("Hey there. Let me look. Here it is."))
     assert once.value is True
     twice = SaysOnce().evaluate(
-        _ctx("Hey, good to hear from you. A few ideas. hey, good to hear from you! More.")
+        _ctx(
+            "Hey, good to hear from you. A few ideas. hey, good to hear from you! More."
+        )
     )
     assert twice.value is False
     assert "good to hear from you" in (twice.reason or "").lower()
@@ -102,6 +105,36 @@ def test_says_once_reads_text_joined_across_a_tool_call() -> None:
     assert SaysOnce().evaluate(_ctx("It is $3.50 now. Then 50 more.")).value is True
 
 
+def test_scripts_ran_fails_on_a_script_the_sandbox_refused() -> None:
+    """Her first script on a Build a stack call was refused by the
+    sandbox's type check and the round was lost (2026-12-14): a script
+    refused or failing in the sandbox fails the case, naming it."""
+    refused = {
+        "tool": "run_code",
+        "code": 'm = await stack_menu()\nm.get("components")',
+        "result": "Type error in code:\nerror[unresolved-attribute]: ...",
+    }
+    crashed = {"tool": "run_code", "code": "x", "result": "Runtime error:\nKeyError"}
+    assert ScriptsRan().evaluate(_ctx()).value is True
+    for failed in (refused, crashed):
+        told = ScriptsRan().evaluate(_ctx(trace=[*TRACE, failed]))
+        assert told.value is False
+        assert failed["result"].split(":")[0] in (told.reason or "")
+
+
+def test_scripts_ran_holds_a_script_a_tool_refused() -> None:
+    """A tool that refuses inside a script stops it (``one_answer``):
+    the tool said no, the script was sound, so it ran."""
+    from app.core.tools import REFUSED_IN_A_SCRIPT
+
+    stopped = {
+        "tool": "run_code",
+        "code": 'await stack_check(components="redis[auth]")',
+        "result": f"Runtime error:\nRuntimeError: {REFUSED_IN_A_SCRIPT}no such option",
+    }
+    assert ScriptsRan().evaluate(_ctx(trace=[*TRACE, stopped])).value is True
+
+
 def test_a_turn_with_no_tools_called_none() -> None:
     assert ToolCalls("paper", times=0).evaluate(_ctx(trace=[])).value is True
 
@@ -109,7 +142,11 @@ def test_a_turn_with_no_tools_called_none() -> None:
 def test_a_scripts_long_arguments_reach_the_trace_whole() -> None:
     """A call a script dispatched keeps its arguments as a direct call
     does, not the trail's one-line preview, so ``args`` can match them."""
-    from pydantic_ai.messages import FunctionToolResultEvent, ToolCallPart, ToolReturnPart
+    from pydantic_ai.messages import (
+        FunctionToolResultEvent,
+        ToolCallPart,
+        ToolReturnPart,
+    )
 
     from app.services.ai.service.trace import record_tool_result
 
@@ -118,7 +155,9 @@ def test_a_scripts_long_arguments_reach_the_trace_whole() -> None:
         tool_name="run_code",
         content="done",
         tool_call_id="p",
-        metadata={"tool_calls": {"p__1": ToolCallPart("search", {"query": query}, "p__1")}},
+        metadata={
+            "tool_calls": {"p__1": ToolCallPart("search", {"query": query}, "p__1")}
+        },
     )
     trace: list[dict[str, Any]] = []
     record_tool_result(trace, FunctionToolResultEvent(part=part))
@@ -222,7 +261,10 @@ def test_a_result_reads_the_rule_of_the_check_it_came_from() -> None:
     a check this app does not know reads by its name and arguments."""
     from pydantic_evals.evaluators.spec import EvaluatorSpec
 
-    assert rule_of(EvaluatorSpec(name="Contains", arguments=("letter",))) == 'says "letter"'
+    assert (
+        rule_of(EvaluatorSpec(name="Contains", arguments=("letter",)))
+        == 'says "letter"'
+    )
     times = EvaluatorSpec(name="ToolCalls", arguments={"tool": "paper", "times": 1})
     assert rule_of(times) == "calls paper once"
     assert rule_of(EvaluatorSpec(name="Mine", arguments={"x": 1})) == "Mine(x=1)"

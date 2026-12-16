@@ -160,10 +160,6 @@ async def _carry(
 
     deaf_until = asyncio.get_running_loop().time() + DEAF_UNTIL_OPENED_SECONDS
 
-    async def speak() -> None:
-        async for chunk in session.stream_audio():
-            await ws.send_bytes(chunk)
-
     def heard(audio: bytes) -> bytes:
         """What the caller sent, or silence as long while she opens."""
         if asyncio.get_running_loop().time() > deaf_until:
@@ -200,7 +196,7 @@ async def _carry(
             elif cue := _cue(said):
                 await say(session, cue, as_app=as_app)
 
-    tasks = [asyncio.create_task(speak())]
+    tasks: list[asyncio.Task[Any]] = []
     if clock:
         tasks.append(asyncio.create_task(clock(session)))
     try:

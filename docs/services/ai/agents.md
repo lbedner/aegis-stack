@@ -108,17 +108,19 @@ async def orders_by_status(session: AsyncSession, days: int | None) -> OrderCoun
 AGGREGATES = (Aggregate("by_status", "Orders by status", orders_by_status),)
 ```
 
-### Making a new stack: `stack_menu`
+### Making a new stack: `stack_menu`, `stack_part`, `stack_check`
 
-Every stack carries the check `aegis init` runs on a selection, as `app/core/stack_menu` (written from the generator's own modules, so it needs no `aegis` package and no network). The `stack_menu` tool is how an agent uses it, and the default assistant has it:
+Every stack carries the check `aegis init` runs on a selection, as `app/core/stack_menu` (written from the generator's own modules, so it needs no `aegis` package and no network). Three tools are how an agent uses it, one question each, as the API asks them, and the default assistant has all three:
 
-- **No arguments:** the menu in brief: each component and service with its options' names, the blueprints, the Python versions, the rules between parts (what `init` refuses and what a choice brings, each with an example), and a short guide to composing a stack with someone.
-- **`part`** (`ai`): that part whole, every option with its choices and default.
-- **`components`, `services` or a `blueprint`** (with an optional `python_version` and `name`): the selection checked. It comes back as the command that builds it and every part it makes, or as the rules it breaks and the components missing.
+- **`stack_menu()`:** the menu in brief: each component and service with its options' names, the blueprints, the Python versions, the rules between parts (what `init` refuses and what a choice brings, each with an example), and a short guide to composing a stack with someone.
+- **`stack_part(name)`** (`ai`): that part whole, every option with its choices and default.
+- **`stack_check(components, services, blueprint)`** (with an optional `python_version` and `name`): the selection checked. It comes back as the command that builds it and every part it makes, or as the rules it breaks and the components missing.
 
-Where the assistant can draw cards, a checked selection is also a `stack` card: the parts it builds on Overseer's own map, those the selection brought marked, each with its options, and the command when opened larger. A refused selection is drawn too, as asked, with each rule it breaks and what would fix it in place of a command.
+Each answers in its own shape. One tool answering all three gave a script one type covering four shapes whose fields share names (the menu's `components` are parts, a check's are names), and a sandbox's type check refused a script that read the menu's services as a model naturally writes it.
 
-Overseer builds a stack by voice on the stage: **Build a stack** beside the chat's stage button opens a call that starts on it (`/stage?opening=build`). The assistant asks what the stack is for, proposes parts, and draws each selection as a stack card, the draw checking it in the same call (the card it answers with carries the command, or the rules broken); on the stage the stack card is one tab, redrawn at each check, so it always shows where the build stands. No one types bracket syntax. The command is only ever a check's (the tool's, or a drawn stack card's): an agent gives that back, never writes one. The assistant's map names the tool, so "help me put together a stack for a booking site" is answered from the real menu. From a shell it is `<app> stack-menu show [part]` and `<app> stack-menu check -s "auth[org],ai[anthropic,rag]"` (exit 1 on a refused selection); over HTTP, `GET /api/v1/stack-menu`, `/api/v1/stack-menu/parts/{name}` and `/api/v1/stack-menu/check`.
+Where the assistant can draw cards, a checked selection is also a `stack` card (a script that checks one and draws none has it drawn for it): the parts it builds on Overseer's own map, those the selection brought marked, each with its options, and the command when opened larger. A refused selection is drawn too, as asked, with each rule it breaks and what would fix it in place of a command.
+
+Overseer builds a stack by voice on the stage: **Build a stack** beside the chat's stage button opens a call that starts on it (`/stage?opening=build`). The assistant asks what the stack is for, proposes parts, and draws each selection as a stack card, the draw checking it in the same call (the card it answers with carries the command, or the rules broken); on the stage the stack card is one tab, redrawn at each check, so it always shows where the build stands. No one types bracket syntax. The command is only ever a check's (the tool's, or a drawn stack card's): an agent gives that back, never writes one. The assistant's map names the tools, so "help me put together a stack for a booking site" is answered from the real menu. From a shell it is `<app> stack-menu show [part]` and `<app> stack-menu check -s "auth[org],ai[anthropic,rag]"` (exit 1 on a refused selection); over HTTP, `GET /api/v1/stack-menu`, `/api/v1/stack-menu/parts/{name}` and `/api/v1/stack-menu/check`.
 
 ## Proposals: Writes the User Approves
 

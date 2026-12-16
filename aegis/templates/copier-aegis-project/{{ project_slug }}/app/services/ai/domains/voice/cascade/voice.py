@@ -75,11 +75,14 @@ class Voice:
         """``sentence`` said, after those ``said`` before it."""
         text = sentence.strip()
         self.spoke = True
-        if (audio := await self._mute.guard(self._say(text))) is not None:
+        audio = await self._mute.guard(self._say(text))
+        # Its words ahead of its voice: the page lights a part she names
+        # once the voice queued ahead has played (voice.js ``saying``).
+        self._tell(OutputTranscript((" " if said else "") + text))
+        if audio is not None:
             seconds = len(audio) / 2 / OUTPUT_RATE  # PCM16
             self._until = max(time.monotonic(), self._until) + seconds
             self._tell(AudioDelta(audio))
-        self._tell(OutputTranscript((" " if said else "") + text))
         said.append(text)
 
     def left(self) -> float:

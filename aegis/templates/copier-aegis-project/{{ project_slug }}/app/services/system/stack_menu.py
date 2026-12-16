@@ -1,9 +1,12 @@
-"""The ``stack_menu`` tool: composing a new stack by the rules ``aegis
-init`` enforces (``app.core.stack_menu``, the generator's own check), and
-the line naming it in an agent's map (``mapped``). The menu in brief, one
-part whole, or a selection checked into its command; the CLI
-(``stack-menu``) and the API (``/api/v1/stack-menu``) answer with the
-same."""
+"""The stack tools: composing a new stack by the rules ``aegis init``
+enforces (``app.core.stack_menu``, the generator's own check), and the
+line naming them in an agent's map (``mapped``). One question each, as the
+API asks them (``/api/v1/stack-menu``, its ``parts`` and ``check``) and the
+CLI (``stack-menu``): the menu in brief (``stack_menu``), one part whole
+(``stack_part``), a selection checked into its command (``stack_check``).
+One function answering all three sent a script a union of four shapes
+whose fields share names, and a script reading the menu's services was
+refused by the sandbox's type check (2026-12-14)."""
 
 from pydantic import BaseModel
 
@@ -14,7 +17,7 @@ from app.core.stack_menu import (
     build_replay_command,
     checked_selection,
 )
-from app.core.tools import register_tool
+from app.core.tools import Refused, register_tool
 
 
 class Option(BaseModel):
@@ -93,6 +96,11 @@ class Python(BaseModel):
 
 # The project name a selection is checked under when none is given.
 DEFAULT_NAME = "my-app"
+# What a check with nothing to check says.
+NOTHING_CHOSEN = (
+    "Nothing to check: give components, services, a blueprint or a Python "
+    "version. The menu is stack_menu."
+)
 
 # How to compose one with someone: in the menu's answer, so it is read
 # when the work starts and costs nothing on any other turn.
@@ -108,13 +116,10 @@ GUIDE = (
     "options, and give each option's default; a database engine with no "
     "default follows the stack's database. A rule here says why a "
     "selection is refused or what a choice adds: explain from it, not from "
-    "memory. Check the selection after each change, show what it now "
-    "builds, and end on the command the check returned. You write the "
-    "selection: never ask them to spell bracket syntax. Where you can "
-    "draw cards, check by drawing the selection as a stack card, so they "
-    "see it come together, a refused one too, with the rule and what "
-    "would fix it. When a check "
-    "names missing components, offer both fixes: add them, or leave "
+    "memory. Check the selection again after each change, as stack_check's "
+    "description says, with the rule and what would fix a refused one. "
+    "You write the selection: never ask them to spell bracket syntax. "
+    "When a check names missing components, offer both fixes: add them, or leave "
     "components out so the services bring their own. Do not offer a part "
     "that would run nothing (inference[no_chat] with no speech, hearing "
     "or embeddings server)."
@@ -219,29 +224,50 @@ def check_given(**selection: str | None) -> Buildable | Blocked | None:
     return check(**selection) if any(chosen) else None
 
 
-async def stack_menu(
-    part: str | None = None,
+async def stack_menu() -> Menu:
+    """What a new Aegis stack can be made of, and how to compose one: its
+    ``guide`` (how to put a stack together, read whole first), each
+    component and service with the names of its options, the blueprints,
+    the Python versions, and the rules between parts (what ``init``
+    refuses and what a choice brings, each with an example). A part whole
+    is ``stack_part``; a selection checked is ``stack_check``."""
+    return menu()
+
+
+async def stack_part(name: str) -> Part | Refused:
+    """One part of a new Aegis stack whole (``ai``): every option with its
+    choices and default, what it requires, recommends and conflicts with.
+    A name there is not is refused, naming the parts there are."""
+    try:
+        return part_named(name)
+    except ValueError as exc:
+        return Refused(error=str(exc))
+
+
+async def stack_check(
     components: str | None = None,
     services: str | None = None,
     blueprint: str | None = None,
     python_version: str | None = None,
     name: str | None = None,
-) -> Menu | Part | Buildable | Blocked:
-    """Composing a new Aegis stack, by the rules ``aegis init`` enforces.
-    No arguments: the menu in brief (each component and service with the
-    names of its options, the blueprints, the Python versions, and the
-    rules between parts: what ``init`` refuses and what a choice brings,
-    each with an example). ``part`` (``ai``): it whole, every option with
-    its choices and default. ``components`` and/or ``services`` as
-    ``init`` takes them (``"worker[taskiq],database[postgres]"``,
-    ``"auth[org],ai[anthropic,rag]"``), or a ``blueprint``, with an
-    optional ``python_version`` and project ``name``: the selection
-    checked. It comes back as the ``command`` that builds it and every
+) -> Buildable | Blocked | Refused:
+    """A new Aegis stack's selection checked by the rules ``aegis init``
+    enforces: ``components`` and/or ``services`` as ``init`` takes them
+    (``"worker[taskiq],database[postgres]"``, ``"auth[org],ai[anthropic,rag]"``),
+    or a ``blueprint``, with an optional ``python_version`` and project
+    ``name``. It comes back as the ``command`` that builds it and every
     part it makes (``components`` includes what the choices brought), or
     as the ``rules`` it breaks and the components ``missing``. Leave
-    ``components`` out and the services bring what they need. The command
-    is only ever a check's (this tool's, or a drawn stack card's): give
-    that back, never write one."""
+    ``components`` out and the services bring what they need. Where you
+    can draw cards, check every selection, the first and each change
+    after it, by drawing it as a stack card instead
+    (``draw_card(kind="stack", payload={"title": ..., "components": ...,
+    "services": ...})``, the same selection), so they see it come
+    together, a refused one too: a part is not in until a card you drew
+    shows it (a check you leave undrawn is drawn for you). The card
+    carries the command: say what changed, never read the command out.
+    Where you cannot draw, show what the selection builds and end on the
+    command this check returned, never one you wrote."""
     found = check_given(
         components=components,
         services=services,
@@ -249,27 +275,42 @@ async def stack_menu(
         python_version=python_version,
         name=name,
     )
-    if found is not None:
-        return found
-    return part_named(part) if part else menu()
+    if found is None:
+        return Refused(error=NOTHING_CHOSEN)
+    return found
 
 
 def mapped() -> str:
     """What an agent's map says of it."""
     return (
-        "Making a new Aegis stack: the stack_menu tool has every component "
-        "and service aegis init offers, their options and the rules between "
-        "them, and checks a selection into the init command that builds it."
+        "Making a new Aegis stack: stack_menu has every component and service "
+        "aegis init offers and the rules between them, stack_part one part "
+        "whole, and stack_check checks a selection into the init command "
+        "that builds it."
     )
 
 
 register_tool(
     "stack_menu",
     stack_menu,
+    description="Making a new stack: what aegis init offers, in brief",
+    effect="read",
+    doing="Reading the stack menu",
+)
+register_tool(
+    "stack_part",
+    stack_part,
+    description="Making a new stack: one part aegis init offers, whole",
+    effect="read",
+    doing="Reading a part",
+)
+register_tool(
+    "stack_check",
+    stack_check,
     description=(
-        "Making a new stack: what aegis init offers, and a selection checked "
-        "into the command that builds it"
+        "Making a new stack: a selection checked into the command that "
+        "builds it, or the rules it breaks"
     ),
     effect="read",
-    doing="Checking the stack menu",
+    doing="Checking the stack",
 )

@@ -43,9 +43,9 @@ app = typer.Typer(
 
 
 def _routes() -> list[Any]:
-    from app.integrations.main import create_integrated_app
+    from app.components.backend.main import app_or_built
 
-    return list(create_integrated_app().routes)
+    return list(app_or_built().routes)
 
 
 def _pattern(report: patterns.Report) -> dict[str, Any]:

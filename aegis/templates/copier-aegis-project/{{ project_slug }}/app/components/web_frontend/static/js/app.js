@@ -541,24 +541,32 @@ document.body.addEventListener('htmx:afterSwap', (event) => {
     if (drawer && !drawer.open) drawer.show();
   }
 });
-// What the modal holds marked ``data-fit-whole`` (a map opened larger,
-// partials/chat/cards/path.html) shows whole: a map is HTML laid out at its
-// own size, so it is zoomed down to the room the open dialog has, both ways
-// and never up, at any window size or zoom level, again on every resize.
-const fitWhole = () => {
+// A map marked ``data-fit-whole`` (partials/chat/cards/_frame.html) shows
+// whole: a map is HTML laid out at its own size, so it is zoomed down to
+// ``room`` (its height to fill; its own box's when none), both ways and
+// never up, at any window size or zoom level. The open dialog fits one to
+// what the window leaves it, again on every resize; the call's stage
+// (stage.js) to its panel, again as that resizes.
+window.fitWhole = (whole, room = null) => {
+  const map = whole?.firstElementChild;
+  if (!map) return;
+  map.style.zoom = 1;
+  const pad = parseFloat(getComputedStyle(whole).paddingTop) * 2;
+  const tall = (room ?? whole.clientHeight) - pad;
+  map.style.zoom = Math.min(1, (whole.clientWidth - pad) / map.scrollWidth, tall / map.scrollHeight);
+};
+const fitDialog = () => {
   const dialog = document.getElementById('dialog');
   const whole = dialog?.open && dialog.querySelector('[data-fit-whole]');
   if (!whole) return;
-  whole.style.zoom = 1;
   // What else the dialog holds (the card's header), and the margin a
   // modal keeps from the window's edges.
-  const room = window.innerHeight - 40 - (dialog.scrollHeight - whole.offsetHeight);
-  whole.style.zoom = Math.min(1, whole.clientWidth / whole.scrollWidth, room / whole.scrollHeight);
+  window.fitWhole(whole, window.innerHeight - 40 - (dialog.scrollHeight - whole.offsetHeight));
 };
 document.body.addEventListener('htmx:afterSettle', (event) => {
-  if (event.detail.target?.id === 'dialog-body') fitWhole();
+  if (event.detail.target?.id === 'dialog-body') fitDialog();
 });
-window.addEventListener('resize', fitWhole);
+window.addEventListener('resize', fitDialog);
 // The one drawer. A list renders a ``drawer_sync`` marker naming what is
 // open, so the address bar is the state: a row click navigates the list
 // with ``?document=12``, a reload or a shared link opens the same item,

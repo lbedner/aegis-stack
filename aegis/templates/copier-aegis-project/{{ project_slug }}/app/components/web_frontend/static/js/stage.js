@@ -36,6 +36,8 @@
     // being built: drawn again, it takes the last one's place, so the strip
     // holds where the build stands, not every check.
     loaded(slot) {
+      const whole = slot.querySelector('[data-fit-whole]');
+      if (whole) new ResizeObserver(() => window.fitWhole(whole)).observe(whole);
       const tab = tabOf(slot);
       const title = slot.querySelector('[data-card] > :first-child > :first-child');
       if (tab) tab.textContent = title?.textContent.trim() ?? '';

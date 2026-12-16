@@ -551,8 +551,8 @@
   // earlier answer is never it. On the stage nothing replaces its slot.
   const drawnCard = () => {
     if (!call?.drawn) return null;
-    if (!chatThread()) return call.slot?.querySelector('[data-card="path"]') ?? null;
-    return [...chatThread().querySelectorAll(`[data-card="path"][hx-get^="${call.drawn}"]`)].pop() || null;
+    if (!chatThread()) return call.slot?.querySelector(mentions.CARD) ?? null;
+    return [...chatThread().querySelectorAll(`${mentions.CARD}[hx-get^="${call.drawn}"]`)].pop() || null;
   };
   // Its reply is done: no longer the cut one, and its steps with it.
   const replied = () => {
@@ -563,7 +563,10 @@
   const heardOut = (ms) => {
     happen({ type: 'audio', on: true });
     clearTimeout(call.audioEnd);
-    call.audioEnd = setTimeout(() => happen({ type: 'audio', on: false }), ms);
+    call.audioEnd = setTimeout(() => {
+      happen({ type: 'audio', on: false });
+      unlight(); // she has stopped: the card back as it was drawn
+    }, ms);
   };
   // The thread, reloaded so a saved turn shows with its steps and cards.
   const showTurns = (id) => {
@@ -616,6 +619,7 @@
     node.start(at);
     call.playhead = at + buffer.duration;
     call.sources.push(node);
+    if (call.words) lightAlong(call.words, at, buffer.duration);
     node.onended = () => { if (call) call.sources = call.sources.filter((s) => s !== node); };
     heardOut(queued() * 1000 + 300);
   };
@@ -623,6 +627,30 @@
   const unfollow = () => {
     call.follows.forEach(clearTimeout);
     call.follows = [];
+    call.words = null;
+  };
+  // The card she is speaking over, nothing on it lit.
+  const unlight = () => {
+    const card = drawnCard();
+    if (card) mentions.light(card, null);
+  };
+  // Her words lit across the voice made for them, which plays from ``at``
+  // for ``seconds``: each part she names as she reaches it, at an even
+  // pace (no word timings), and her line on her speaker tile as it starts.
+  // A part stays lit for the sentence that names it, no longer.
+  const lightAlong = (words, at, seconds) => {
+    call.words = null;
+    const { said, from } = words;
+    const lead = Math.max(0, at - call.speaker.currentTime);
+    const later = (delay, then) => call.follows.push(setTimeout(then, delay * 1000));
+    later(lead, () => {
+      unlight();
+      window.chatStage?.saying(lastSentence(said));
+    });
+    const card = drawnCard();
+    for (const name of card ? mentions.paced(card, said, from) : []) {
+      later(lead + seconds * name.share, () => mentions.light(card, name.key));
+    }
   };
   // Talked over: how much of her voice has played, as the server counts it
   // (all it sent, less what is still queued here), so her turn is cut
@@ -686,15 +714,20 @@
     } else if (event.type === 'done') {
       replied();
     } else if (event.type === 'saying') {
-      // Lit as it is heard, not as it is written: her words come with the
-      // audio made for them, which plays once what is queued ahead has.
-      const ahead = queued();
+      // Lit as it is heard, not as it is written: her words come just
+      // ahead of the voice made for them (chat_live_relay.tell), lit across
+      // it as it plays (``lightAlong``). Words no voice follows (an engine
+      // that sends its transcript after its audio) light once what is
+      // queued has played.
       const said = event.text;
+      const before = call.saidSoFar ?? '';
+      const from = call.words?.from ?? (said.startsWith(before) ? before.length : 0);
+      const words = { said, from };
+      call.words = words;
+      call.saidSoFar = said;
       call.follows.push(setTimeout(() => {
-        const card = drawnCard();
-        if (card) mentions.follow(card, said);
-        window.chatStage?.saying(lastSentence(said)); // her speaker tile
-      }, ahead * 1000));
+        if (call.words === words) lightAlong(words, call.speaker.currentTime, 0);
+      }, queued() * 1000));
     } else if (event.type === 'card') {
       call.drawn = event.url; // what she names lights here (``drawnCard``)
       // A chart up while it is talked about; the saved turn replaces it.

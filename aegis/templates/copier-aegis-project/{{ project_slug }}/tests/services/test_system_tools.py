@@ -569,6 +569,15 @@ async def test_a_filter_lists_the_first_hundred_and_says_how_many() -> None:
 
 
 @pytest.mark.usefixtures("model")
+async def test_routes_found_say_how_one_is_walked() -> None:
+    """Asked how ``GET /health/`` is handled, she searched the routes and
+    answered from the match, never walking it (2026-12-14)."""
+    result = result_data(await tools.ontology(kind="route"))
+
+    assert "route=" in result["note"]
+
+
+@pytest.mark.usefixtures("model")
 async def test_a_kind_asked_for_in_the_plural_is_its_kind() -> None:
     """Asked for ``routes``, she was refused, then searched a category that
     matched nothing (2026-12-07)."""

@@ -1,7 +1,7 @@
 """The stack a selection builds, drawn under an answer on the map as
 Overseer draws one (the ``stack`` card kind).
 
-She passes the selection, as she gives it to ``stack_menu``; never nodes
+She passes the selection, as she gives it to ``stack_check``; never nodes
 or lines. The server checks it once, when it is drawn (``prepare``,
 ``app.services.system.stack_menu``), and keeps what it builds: each part
 by its map name, the options chosen for it, whether the selection brought
@@ -28,7 +28,7 @@ from app.services.system.stack_menu import Blocked
 
 
 class StackAsk(BaseModel):
-    """What she asks for: a title and the selection, as ``stack_menu``
+    """What she asks for: a title and the selection, as ``stack_check``
     takes it."""
 
     title: str
@@ -88,7 +88,7 @@ async def prepare(ask: StackAsk) -> StackCard:
     if found is None:
         raise ValueError(
             "no selection to draw: pass components, services or a blueprint, "
-            "as you gave them to stack_menu"
+            "as you gave them to stack_check"
         )
     asked = _asked(ask)
     if isinstance(found, Blocked):

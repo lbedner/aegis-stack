@@ -136,7 +136,7 @@
         {% for chip in node.hosted %}
         <a data-chip="{{ chip.key }}" href="{{ chip.url }}" {{ hx_replace(chip.url, map_target) }} title="{{ chip.message }}"
            class="flex items-center gap-1.5 rounded border border-aegis-border px-1.5 py-1 text-xxs text-aegis-muted hover:text-aegis-text hover:border-aegis-muted truncate">
-          {% set health_status = chip.status %}{% include "pages/overseer/_status_dot.html" %}<span class="truncate">{{ chip.title }}</span>{% if chip.load %}<span data-load class="ml-auto shrink-0 tabular-nums">{{ chip.load }}</span>{% endif %}
+          {% set health_status = chip.status %}{% include "pages/overseer/_status_dot.html" %}<span data-title class="truncate">{{ chip.title }}</span>{% if chip.load %}<span data-load class="ml-auto shrink-0 tabular-nums">{{ chip.load }}</span>{% endif %}
         </a>
         {% endfor %}
       </div>

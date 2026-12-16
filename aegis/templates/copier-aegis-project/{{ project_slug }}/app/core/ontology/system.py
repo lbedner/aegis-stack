@@ -102,10 +102,10 @@ def with_app() -> SystemModel:
     ``current``'s, so the readers it serves (the ``ontology`` tool, asked
     from a shell) read it too."""
     global _kept
-    from app.integrations.main import create_integrated_app
+    from app.components.backend.main import app_or_built
 
     with _building:
-        _kept = system_model(create_integrated_app())
+        _kept = system_model(app_or_built())
     return _kept
 
 

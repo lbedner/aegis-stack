@@ -46,3 +46,11 @@ def get_configured_app() -> FastAPI | None:
         The configured FastAPI app instance, or None if not yet configured.
     """
     return _configured_app
+
+
+def app_or_built() -> FastAPI:
+    """The configured app, or where no backend runs (the CLI, evals) the
+    whole app built now, which configures it: built once a process."""
+    from app.integrations.main import create_integrated_app
+
+    return _configured_app or create_integrated_app()

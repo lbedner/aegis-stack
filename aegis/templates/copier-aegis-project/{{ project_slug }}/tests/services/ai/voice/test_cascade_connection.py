@@ -60,8 +60,11 @@ async def _ask(session: Any) -> None:
     await session.send(BinaryContent(turn(), media_type="audio/pcm"))
 
 
-async def _brain(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Any]:
-    """Looks the balance up first, then answers in two sentences."""
+async def _brain(
+    messages: list[ModelMessage], info: AgentInfo, aside: str = ""
+) -> AsyncIterator[Any]:
+    """Looks the balance up first (writing ``aside`` beside the call), then
+    answers in two sentences."""
     returned = any(
         isinstance(part, ToolReturnPart)
         for message in messages
@@ -69,6 +72,8 @@ async def _brain(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator
         for part in message.parts
     )
     if not returned:
+        if aside:
+            yield aside
         yield {0: DeltaToolCall("balance", "{}", tool_call_id="call-1")}
         return
     for piece in ("Your checking has 42 ", "dollars. Anything ", "else?"):
@@ -108,6 +113,37 @@ async def test_a_spoken_turn_is_answered_and_said_back() -> None:
         if isinstance(part, SpeechPart)
     ]
     assert spoken == ["What is in checking?", ANSWER]
+
+
+async def test_each_sentences_words_come_before_its_voice() -> None:
+    """The page lights the part she names once the voice queued ahead has
+    played: her words sent after their own sentence's voice counted it as
+    ahead, so a part lit as she finished saying it, not as she began."""
+    agent = Agent()
+
+    @agent.tool_plain
+    def balance() -> str:
+        """The checking balance."""
+        return "$42"
+
+    order: list[str] = []
+    realtime = agent.realtime(_model(_brain), instructions="Be brief.")
+    async with realtime.session() as session:
+        await _ask(session)
+        async for event in session:
+            if isinstance(event, RealtimeTurnCompleteEvent):
+                break
+            if (
+                isinstance(event, PartDeltaEvent)
+                and isinstance(event.delta, SpeechPartDelta)
+                and event.delta.speaker == "assistant"
+            ):
+                if event.delta.transcript_delta:
+                    order.append("words")
+                if event.delta.audio_chunk:
+                    order.append("voice")
+
+    assert order == ["words", "voice", "words", "voice"]
 
 
 async def test_speaking_over_the_answer_cuts_it_off() -> None:
@@ -699,3 +735,39 @@ async def test_she_says_nothing_after_hanging_up() -> None:
 
     assert len(asked) == 1
     assert b"".join(said) == b"Take care!"
+
+
+async def test_words_written_beside_a_tool_call_are_not_said() -> None:
+    """On a Build a stack call she wrote a line before each of six scripts
+    ("Let me read the menu more carefully") and every one was said, so the
+    caller heard her work it out (2026-12-13). Only the answer is said, and
+    the history she reads holds only what was."""
+    read: list[list[ModelMessage]] = []
+
+    async def brain(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[Any]:
+        read.append(list(messages))
+        async for piece in _brain(messages, info, aside="Let me look that up. "):
+            yield piece
+
+    agent = Agent()
+
+    @agent.tool_plain
+    def balance() -> str:
+        """The checking balance."""
+        return "$42"
+
+    said: list[bytes] = []
+    async with agent.realtime(_model(brain)).session() as session:
+        await _ask(session)
+        async for event in session:
+            if isinstance(event, RealtimeTurnCompleteEvent):
+                break
+            if isinstance(event, PartDeltaEvent) and isinstance(
+                event.delta, SpeechPartDelta
+            ):
+                said.append(event.delta.audio_chunk or b"")
+
+    assert b"".join(said) == b"Your checking has 42 dollars.Anything else?"
+    assert "Let me look that up" not in str(read[-1])

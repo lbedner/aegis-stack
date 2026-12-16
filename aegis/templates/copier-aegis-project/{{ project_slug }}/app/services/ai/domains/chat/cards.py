@@ -351,10 +351,10 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
           with inside (its id, service:ai): its pieces lane by lane, the
           ways in, wiring, facade, domains, data and what it reaches
         a new Aegis stack someone is putting together -> stack: the
-          selection as stack_menu takes it (components, services or a
+          selection as stack_check takes it (components, services or a
           blueprint), drawn as the parts it builds and its command, or
           a refused one's rule. Drawing it checks it: draw it in place of
-          a stack_menu check (in code mode, print what it answers)
+          a stack_check (in code mode, print what it answers)
         call these a flow, a replay, a code path or its wiring, never a
           "path card"; a diagram of parts is this card, never arrows
           typed in your answer. Name its parts as the map titles them

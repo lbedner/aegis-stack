@@ -49,6 +49,11 @@
 
 ### Fixed
 
+- Worker SSE event stream (`/events/worker/stream`) now seeds its Redis Stream
+  cursor from the newest entry id (`XREVRANGE ... COUNT 1`, or `0-0` on an
+  empty stream) captured alongside the initial queue totals in a single
+  `MULTI` transaction, instead of starting at `$` and dropping events added
+  between reads (#2397).
 - RAG stacks cap `tokenizers<1`: chromadb leaves it open, and 1.0.0 shipped
   with no x86_64 Linux wheel or sdist, so a fresh install there failed.
 - Compare the recorded template commit with the target commit when updating to

@@ -64,7 +64,7 @@ from app.services.ai.domains.voice.call_turns import END_CALL, as_heard
 
 from . import turns
 from .voice import Outage, Voice
-from .words import ENDS, filler, text_of
+from .words import ENDS, filler, text_of, without
 
 if TYPE_CHECKING:
     from .call import CascadeRealtimeModel
@@ -350,6 +350,8 @@ class CascadeConnection(RealtimeConnection):
                 self._owed = True
             raise
         response = in_scripts(response, self._parameters)
+        if self._reply is self._opening or not self._spoken:
+            response = without(response, END_CALL)
         self._history.append(response)
         calls = [p for p in response.parts if isinstance(p, ToolCallPart)]
         for call in calls:

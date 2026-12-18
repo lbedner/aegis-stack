@@ -180,6 +180,34 @@ async def test_a_clips_line_carries_its_audio_and_its_words(
 
     body = json.loads(asked[0].content)
     # As the host's launcher reads it (``scripts/mlx_audio_host.py``).
+    assert "voice" not in body
+    assert body["ref_audio"] == INLINE + b64encode(b"RIFF-lily").decode()
+    assert (body["ref_text"], body["lang_code"]) == (cloning.PASSAGE, "english")
+
+
+async def test_a_clips_stream_sends_no_voice(
+    monkeypatch: pytest.MonkeyPatch, lily_clip: str
+) -> None:
+    """Streamed speech from a clip also omits ``voice`` so mlx-audio 0.6.12+
+    accepts the reference clip (#2404)."""
+    from base64 import b64encode
+
+    from app.services.ai.domains.voice.tts import cloning
+
+    asked = openai_answering(monkeypatch, lambda: httpx.Response(200, content=PCM))
+    said = get_tts_provider(TTSProvider.MLX_AUDIO, server_url=URL)
+
+    chunks = [
+        chunk
+        async for chunk in said.synthesize_stream(
+            SpeechRequest(text="Hello", voice=lily_clip)
+        )
+    ]
+
+    assert chunks
+    body = json.loads(asked[0].content)
+    assert "voice" not in body
+    assert body["stream"] is True
     assert body["ref_audio"] == INLINE + b64encode(b"RIFF-lily").decode()
     assert (body["ref_text"], body["lang_code"]) == (cloning.PASSAGE, "english")
 

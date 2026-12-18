@@ -424,7 +424,13 @@ class ServerTTSProvider(OpenAITTSProvider):
         return served_as(request.voice or self.default_voice)
 
     def _speech_kwargs(self, request: SpeechRequest) -> dict[str, Any]:
-        return super()._speech_kwargs(request) | {"voice": self._named(request)}
+        name = self._named(request)
+        if clip_of(name) is not None:
+            import openai
+
+            # mlx-audio 0.6.12+ refuses `voice` alongside `ref_audio`/`ref_text`.
+            return super()._speech_kwargs(request) | {"voice": openai.omit}
+        return super()._speech_kwargs(request) | {"voice": name}
 
     async def _extra_body(
         self, request: SpeechRequest, streamed: bool

@@ -479,13 +479,14 @@ def test_mlx_audio_serves_where_the_app_reaches_it(
     for url, port in (("http://localhost:8891/v1", "8891"), (None, "8881")):
         monkeypatch.setattr(settings, "MLX_AUDIO_BASE_URL", url)
 
+        assert "==" in inference.MLX_AUDIO_PACKAGE
         assert invoke(["inference", "mlx-audio"]).exit_code == 0
         assert became.pop() == [
             "uvx",
             "--python",
             "3.12",
             "--from",
-            "mlx-audio[server]",
+            inference.MLX_AUDIO_PACKAGE,
             "python",
             str(inference.MLX_AUDIO_HOST),
             "--port",

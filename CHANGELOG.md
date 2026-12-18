@@ -49,6 +49,12 @@
 
 ### Fixed
 
+- Opening replies on a live call can no longer hang up before the caller has
+  spoken: `CascadeConnection._replied` drops `end_call` (via `cascade/words.without`)
+  from any reply written before the caller has been heard so it neither reaches
+  the session nor stays in history, and `call-state.js` ignores `goodbye` until
+  the caller has been heard while keeping the quiet timer's `idle` goodbye
+  intact (#2408).
 - RAG stacks cap `tokenizers<1`: chromadb leaves it open, and 1.0.0 shipped
   with no x86_64 Linux wheel or sdist, so a fresh install there failed.
 - Compare the recorded template commit with the target commit when updating to

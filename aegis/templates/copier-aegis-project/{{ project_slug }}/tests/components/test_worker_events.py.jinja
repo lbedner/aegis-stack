@@ -776,4 +776,168 @@ def test_the_dialog_drives_the_feed() -> None:
 
     assert calls == ["start", "stop"]
 {%- endif %}
+
+
+# ---------------------------------------------------------------------------
+# Group 6: SSE stream cursor starts from newest id and never drops events
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_worker_stream_forwards_event_added_between_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An event published between two XREAD calls must still be forwarded.
+
+    Starting the cursor at ``"$"`` drops anything arriving between timeouts
+    or between the baseline read and the first XREAD; seeding the cursor
+    from ``XREVRANGE`` keeps every subsequent read anchored on an explicit id.
+    """
+    import json
+
+    from app.components.backend.api import events as api_events
+    from app.components.worker.events import WORKER_EVENT_STREAM
+    from tests._fake_redis import FakeRedis
+
+    redis = FakeRedis()
+    await redis.xadd(
+        WORKER_EVENT_STREAM,
+        {"type": "job.started", "queue": "system", "job_id": "before-connect"},
+    )
+
+    real_xread = redis.xread
+    xread_cursors: list[str] = []
+    injected = False
+
+    async def intercept_xread(
+        streams: dict[str, str],
+        block: int | None = None,
+        count: int | None = None,
+    ) -> list[tuple[str, list[tuple[str, dict[str, str]]]]]:
+        nonlocal injected
+        xread_cursors.append(streams[WORKER_EVENT_STREAM])
+        result = await real_xread(streams, block=block, count=count)
+        if not result and not injected:
+            # First XREAD timed out with no events; a worker publishes an event
+            # in the gap before the next XREAD begins.
+            injected = True
+            await redis.xadd(
+                WORKER_EVENT_STREAM,
+                {"type": "job.completed", "queue": "system", "job_id": "between-reads"},
+            )
+        return result
+
+    monkeypatch.setattr(redis, "xread", intercept_xread)
+    monkeypatch.setattr(api_events.aioredis, "from_url", lambda *_a, **_k: redis)
+    monkeypatch.setattr(api_events, "until_closing", lambda gen: gen)
+
+    request = MagicMock()
+    checks = 0
+
+    async def is_disconnected() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks > 3
+
+    request.is_disconnected = is_disconnected
+
+    response = await api_events.worker_event_stream(request)
+    payloads = [
+        json.loads(chunk[6:])
+        async for chunk in response.body_iterator
+        if isinstance(chunk, str) and chunk.startswith("data: ")
+    ]
+
+    assert payloads[0]["type"] == "totals"
+    assert [p.get("job_id") for p in payloads[1:]] == ["between-reads"]
+    assert "$" not in xread_cursors
+    assert xread_cursors[0] == "1000-1"
+    assert xread_cursors[-1] == "1000-2"
+
+
+@pytest.mark.asyncio
+async def test_worker_stream_empty_starts_at_zero_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the stream is empty on connect, the cursor starts at ``0-0`` so
+    an event published before the first XREAD is forwarded instead of dropped."""
+    import json
+
+    from app.components.backend.api import events as api_events
+    from app.components.worker.events import WORKER_EVENT_STREAM
+    from tests._fake_redis import FakeRedis
+
+    redis = FakeRedis()
+    real_xread = redis.xread
+    xread_cursors: list[str] = []
+    published = False
+
+    async def intercept_xread(
+        streams: dict[str, str],
+        block: int | None = None,
+        count: int | None = None,
+    ) -> list[tuple[str, list[tuple[str, dict[str, str]]]]]:
+        nonlocal published
+        xread_cursors.append(streams[WORKER_EVENT_STREAM])
+        if not published:
+            published = True
+            await redis.xadd(
+                WORKER_EVENT_STREAM,
+                {"type": "job.started", "queue": "system", "job_id": "first-ever"},
+            )
+        return await real_xread(streams, block=block, count=count)
+
+    monkeypatch.setattr(redis, "xread", intercept_xread)
+    monkeypatch.setattr(api_events.aioredis, "from_url", lambda *_a, **_k: redis)
+    monkeypatch.setattr(api_events, "until_closing", lambda gen: gen)
+
+    request = MagicMock()
+    checks = 0
+
+    async def is_disconnected() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks > 2
+
+    request.is_disconnected = is_disconnected
+
+    response = await api_events.worker_event_stream(request)
+    payloads = [
+        json.loads(chunk[6:])
+        async for chunk in response.body_iterator
+        if isinstance(chunk, str) and chunk.startswith("data: ")
+    ]
+
+    assert xread_cursors[0] == "0-0"
+    assert [p.get("job_id") for p in payloads[1:]] == ["first-ever"]
+
+
+@pytest.mark.asyncio
+async def test_read_queue_totals_and_cursor_reads_baseline_in_multi() -> None:
+    """Totals and newest stream id are captured together in one MULTI when the
+    backend maintains Redis counters, closing the gap between baseline and tail."""
+    from app.components.worker.events import (
+        WORKER_EVENT_STREAM,
+        read_queue_totals_and_cursor,
+    )
+    from tests._fake_redis import FakeRedis
+
+    redis = FakeRedis()
+    await redis.xadd(WORKER_EVENT_STREAM, {"type": "job.started", "queue": "system"})
+    transactions: list[bool] = []
+    real_pipeline = redis.pipeline
+
+    def spy_pipeline(transaction: bool = True) -> Any:
+        transactions.append(transaction)
+        return real_pipeline(transaction=transaction)
+
+    redis.pipeline = spy_pipeline  # type: ignore[method-assign]
+
+    totals, cursor = await read_queue_totals_and_cursor(redis)
+
+    assert cursor == "1000-1"
+    assert isinstance(totals, dict)
+{% if worker_backend != "taskiq" %}
+    assert transactions == [True]
+{% endif %}
 {%- endif %}

@@ -9,7 +9,10 @@ import redis.asyncio as aioredis
 from fastapi import APIRouter, Request
 from starlette.responses import StreamingResponse
 
-from app.components.worker.events import WORKER_EVENT_STREAM, read_queue_totals
+from app.components.worker.events import (
+    WORKER_EVENT_STREAM,
+    read_queue_totals_and_cursor,
+)
 from app.core.concurrency import until_closing
 from app.core.config import settings
 from app.core.log import logger
@@ -41,13 +44,11 @@ async def worker_event_stream(request: Request) -> StreamingResponse:
             redis_url, decode_responses=True
         )
         try:
-            # Send initial baseline totals (read from Redis ONCE)
-            totals = await read_queue_totals(redis_client)
+            totals, last_id = await read_queue_totals_and_cursor(redis_client)
             yield f"data: {json.dumps({'type': 'totals', 'queues': totals})}\n\n"
-            logger.debug(f"SSE: sent initial totals baseline: {totals}")
-
-            # Start from latest entries only (no replay of old events)
-            last_id = "$"
+            logger.debug(
+                f"SSE: sent initial totals baseline: {totals} (cursor={last_id})"
+            )
 
             while True:
                 # Check if client disconnected

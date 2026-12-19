@@ -353,7 +353,6 @@ def _prune(
                     )
         # The downgrade mirrors exactly what upgrade kept, in reverse.
         _normalize_boolean_defaults(kept)
-        script.upgrade_ops.ops[:] = kept
         script.downgrade_ops.ops[:] = [
             op.reverse()
             for op in reversed(script.upgrade_ops.ops)
@@ -376,7 +375,7 @@ def _normalize_boolean_defaults(op_list: list[Any]) -> None:
             cols = [c for c in op.columns if hasattr(c, "type")]
         elif isinstance(op, ops.AddColumnOp):
             cols = [op.column]
-        elif isinstance(op, ops.ModifyTableOp):
+        elif isinstance(op, ops.ModifyTableOps):
             _normalize_boolean_defaults(op.ops)
             continue
         elif isinstance(op, ops.AlterColumnOp) and isinstance(op.modify_type, Boolean):

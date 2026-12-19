@@ -21,13 +21,13 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-from typing import Any
+from typing import Any, Literal
 
-from sqlalchemy import Connection, create_engine, event, inspect, text
+from sqlalchemy import Boolean, Connection, DefaultClause, create_engine, event, false, inspect, text, true
 from sqlalchemy.engine import make_url
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema
-from sqlalchemy.sql.elements import TextClause
+from sqlalchemy.sql.elements import False_, TextClause, True_
 from sqlmodel import SQLModel
 
 from alembic import command
@@ -352,6 +352,7 @@ def _prune(
                         )
                     )
         # The downgrade mirrors exactly what upgrade kept, in reverse.
+        _normalize_boolean_defaults(kept)
         script.downgrade_ops.ops[:] = [
             op.reverse()
             for op in reversed(script.upgrade_ops.ops)
@@ -367,6 +368,52 @@ def _prune(
     return process
 
 
+def _normalize_boolean_defaults(op_list: list[Any]) -> None:
+    """Convert integer-text boolean defaults (0/1) to dialect-neutral sa.false()/sa.true()."""
+    for op in op_list:
+        if isinstance(op, ops.CreateTableOp):
+            cols = [c for c in op.columns if hasattr(c, "type")]
+        elif isinstance(op, ops.AddColumnOp):
+            cols = [op.column]
+        elif isinstance(op, ops.ModifyTableOps):
+            _normalize_boolean_defaults(op.ops)
+            continue
+        elif isinstance(op, ops.AlterColumnOp) and isinstance(op.modify_type, Boolean):
+            if isinstance(op.modify_server_default, DefaultClause) and isinstance(
+                op.modify_server_default.arg, TextClause
+            ):
+                txt = op.modify_server_default.arg.text.strip()
+                if txt == "0":
+                    op.modify_server_default = DefaultClause(false())
+                elif txt == "1":
+                    op.modify_server_default = DefaultClause(true())
+            continue
+        else:
+            continue
+
+        for col in cols:
+            if isinstance(col.type, Boolean) and isinstance(col.server_default, DefaultClause):
+                arg = col.server_default.arg
+                if isinstance(arg, TextClause):
+                    txt = arg.text.strip()
+                    if txt == "0":
+                        col.server_default = DefaultClause(false())
+                    elif txt == "1":
+                        col.server_default = DefaultClause(true())
+
+
+def _render_item(type_: str, obj: Any, autogen_context: Any) -> str | Literal[False]:
+    """Render boolean server defaults as ``sa.false()`` / ``sa.true()`` across dialects."""
+    if type_ == "server_default" and isinstance(obj, DefaultClause):
+        if isinstance(obj.arg, False_):
+            autogen_context.imports.add("import sqlalchemy as sa")
+            return "sa.false()"
+        if isinstance(obj.arg, True_):
+            autogen_context.imports.add("import sqlalchemy as sa")
+            return "sa.true()"
+    return False
+
+
 def generate(services: list[str], scratch_dir: Path | None = None) -> list[Path]:
     """Write one revision per service that has tables not yet in a revision."""
     written: list[Path] = []
@@ -380,6 +427,7 @@ def generate(services: list[str], scratch_dir: Path | None = None) -> list[Path]
                     includes_object(obj, type_, reflected, service, services, claimed)
                 ),
                 process_revision_directives=_prune(conn, signature, own_tables(service)),
+                render_item=_render_item,
                 compare_type=False,
                 compare_server_default=False,
                 render_as_batch=True,

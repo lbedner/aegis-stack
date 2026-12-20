@@ -60,11 +60,11 @@ from app.core.hooks import Hook
 from app.core.log import logger
 from app.core.steps import THINKING
 from app.services.ai.domains.chat.chat_kit.run_code_guard import in_scripts
-from app.services.ai.domains.voice.call_turns import END_CALL, as_heard
+from app.services.ai.domains.voice.call_turns import END_CALL, as_heard, without
 
 from . import turns
 from .voice import Outage, Voice
-from .words import ENDS, filler, text_of, without
+from .words import ENDS, filler, text_of
 
 if TYPE_CHECKING:
     from .call import CascadeRealtimeModel

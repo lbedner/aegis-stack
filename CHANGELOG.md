@@ -69,6 +69,10 @@
   between reads (#2397).
 - RAG stacks cap `tokenizers<1`: chromadb leaves it open, and 1.0.0 shipped
   with no x86_64 Linux wheel or sdist, so a fresh install there failed.
+- Render boolean `server_default` expressions as dialect-neutral `sa.false()` /
+  `sa.true()` in generated Alembic revisions (`migrate_gen`), preventing SQLite
+  scratch-replay fallback from emitting `sa.text("0")` that PostgreSQL rejects
+  with `DatatypeMismatch` (#2386).
 - Compare the recorded template commit with the target commit when updating to
   a moving Git ref such as `HEAD`. An unchanged ref name no longer skips an
   available update (#2368).

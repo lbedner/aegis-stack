@@ -55,6 +55,13 @@
   the session nor stays in history, and `call-state.js` ignores `goodbye` until
   the caller has been heard while keeping the quiet timer's `idle` goodbye
   intact (#2408).
+- **A voice cloned from a clip omits `voice` on mlx-audio, and the
+  launcher pins its release.** `ServerTTSProvider._speech_kwargs` now
+  passes `openai.omit` for `voice` when speaking from a reference clip
+  (whole file and streamed alike), avoiding 400 errors on mlx-audio
+  0.6.12+ where `voice` is rejected alongside `ref_audio`/`ref_text`.
+  `inference mlx-audio` now pins `MLX_AUDIO_PACKAGE` (`mlx-audio[server]==0.6.12`)
+  instead of floating on the newest release (#2404).
 - RAG stacks cap `tokenizers<1`: chromadb leaves it open, and 1.0.0 shipped
   with no x86_64 Linux wheel or sdist, so a fresh install there failed.
 - Compare the recorded template commit with the target commit when updating to

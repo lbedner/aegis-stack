@@ -327,6 +327,7 @@ async def kokoro() -> None:
 # and the port it serves on where MLX_AUDIO_BASE_URL names none.
 MLX_AUDIO_HOST = Path(__file__).parents[2] / "scripts" / "mlx_audio_host.py"
 MLX_AUDIO_PORT = 8881
+MLX_AUDIO_PACKAGE = "mlx-audio[server]==0.6.12"
 
 
 @app.command("mlx-audio")
@@ -342,5 +343,5 @@ async def mlx_audio() -> None:
         )
     url = speech_server.reach(settings, "MLX_AUDIO_BASE_URL") or ""
     port = urlsplit(url).port or MLX_AUDIO_PORT
-    argv = ["uvx", "--python", "3.12", "--from", "mlx-audio[server]", "python"]
+    argv = ["uvx", "--python", "3.12", "--from", MLX_AUDIO_PACKAGE, "python"]
     _become([*argv, str(MLX_AUDIO_HOST), "--port", str(port)], "brew install uv")

@@ -60,7 +60,7 @@ from app.core.hooks import Hook
 from app.core.log import logger
 from app.core.steps import THINKING
 from app.services.ai.domains.chat.chat_kit.run_code_guard import in_scripts
-from app.services.ai.domains.voice.call_turns import END_CALL, as_heard, without
+from app.services.ai.domains.voice.call_turns import END_CALL, as_heard
 
 from . import turns
 from .voice import Outage, Voice
@@ -241,9 +241,9 @@ class CascadeConnection(RealtimeConnection):
         name = self._waiting.pop(result.tool_call_id, None)
         if name is None:
             return
-        self._returned.append(
-            ToolReturnPart(name, result.output, tool_call_id=result.tool_call_id)
-        )
+        part = ToolReturnPart(name, result.output, tool_call_id=result.tool_call_id)
+        part.outcome = "failed" if result.failed else "success"
+        self._returned.append(part)
         if not self._waiting:
             self._history.append(self._request(*self._returned))
             # Her goodbye is her last word: no answer, the turn done (asked,
@@ -350,8 +350,6 @@ class CascadeConnection(RealtimeConnection):
                 self._owed = True
             raise
         response = in_scripts(response, self._parameters)
-        if self._reply is self._opening or not self._spoken:
-            response = without(response, END_CALL)
         self._history.append(response)
         calls = [p for p in response.parts if isinstance(p, ToolCallPart)]
         for call in calls:

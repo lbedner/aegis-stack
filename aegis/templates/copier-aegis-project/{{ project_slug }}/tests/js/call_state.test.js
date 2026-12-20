@@ -165,26 +165,9 @@ test('you starting to speak in the grace holds it', () => {
   assert.ok(!hungUp(play(...SAID_GOODBYE, speech(true), GRACE).outs));
 });
 
-test('its goodbye before you have said a word is no goodbye', () => {
-  // 2026-12-17: a local model called end_call with its own greeting, and the
-  // call hung up as the caller started to speak. The quiet's own goodbye
-  // (idle) still ends a silent call.
-  const opening = play(audio(true), GOODBYE, audio(false));
-  assert.equal(opening.state.leaving, false);
-  assert.notEqual(opening.last.grace, 'arm');
-  assert.ok(!hungUp(play(audio(true), GOODBYE, audio(false), GRACE).outs));
-  assert.equal(play(...GREETED, GOODBYE).state.leaving, false);
-  // Once the caller has been heard (speech, onset, words, or a cut), goodbye counts.
-  assert.equal(play(...GREETED, WORDS, GOODBYE).state.leaving, true);
-  assert.equal(play(...GREETED, ONSET, GOODBYE).state.leaving, true);
-  assert.equal(play(...GREETED, speech(true), speech(false), GOODBYE).state.leaving, true);
-  // Quiet's own goodbye still ends a silent call.
-  assert.ok(hungUp(play(...SAID_GOODBYE, GRACE).outs));
-});
-
 test('saying "wait" calls its goodbye off', () => {
   // GPT-Live reports no speech onset: each piece of your words comes as speech.
-  const { state, outs } = play(...GREETED, WORDS, GOODBYE, audio(true), speech(true), WORDS, speech(false));
+  const { state, outs } = play(...GREETED, GOODBYE, audio(true), speech(true), WORDS, speech(false));
   assert.equal(state.leaving, false);
   assert.equal(outs.at(-2).leave, 'stop');
 });
@@ -267,28 +250,28 @@ test('a late transcript of your "bye" does not call its goodbye off', () => {
 });
 
 test('words you start after its goodbye began do call it off', () => {
-  const { state } = play(...GREETED, WORDS, audio(true), GOODBYE, speech(true), WORDS);
+  const { state } = play(...GREETED, audio(true), GOODBYE, speech(true), WORDS);
   assert.equal(state.leaving, false);
 });
 
 test('the backstop waits while you are speaking', () => {
   // "wait, before you go..." runs past the backstop before it is transcribed.
-  const { last } = play(...GREETED, WORDS, audio(true), GOODBYE, audio(false), speech(true), LEAVE);
+  const { last } = play(...GREETED, audio(true), GOODBYE, audio(false), speech(true), LEAVE);
   assert.ok(!last.hangUp);
   assert.equal(last.leave, 'arm');
-  assert.ok(play(...GREETED, WORDS, audio(true), GOODBYE, audio(false), LEAVE).last.hangUp);
+  assert.ok(play(...GREETED, audio(true), GOODBYE, audio(false), LEAVE).last.hangUp);
 });
 
 test('its audio starting again holds the hang-up', () => {
   // Its goodbye played, then a last "Bye!" begins within the grace.
-  const { last, state } = play(...GREETED, WORDS, audio(true), GOODBYE, audio(false), audio(true));
+  const { last, state } = play(...GREETED, audio(true), GOODBYE, audio(false), audio(true));
   assert.equal(state.played, false);
   assert.equal(last.grace, 'stop');
 });
 
 test('a goodbye told after its audio ended ends the call after the grace', () => {
   // A short "Bye." can finish playing before its end_call arrives.
-  const { last } = play(...GREETED, WORDS, audio(true), audio(false), GOODBYE);
+  const { last } = play(...GREETED, audio(true), audio(false), GOODBYE);
   assert.equal(last.grace, 'arm');
 });
 

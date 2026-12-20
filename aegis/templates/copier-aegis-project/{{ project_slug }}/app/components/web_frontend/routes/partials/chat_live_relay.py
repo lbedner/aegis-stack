@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import WebSocket
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
+    FunctionToolResultEvent,
     PartDeltaEvent,
     PartEndEvent,
     PartStartEvent,
@@ -17,6 +18,7 @@ from pydantic_ai.messages import (
     RealtimeTurnCompleteEvent,
     SpeechPart,
     SpeechPartDelta,
+    ToolReturnPart,
 )
 
 from app.core.chat_transcript import trace_label
@@ -65,12 +67,18 @@ async def tell(ws: WebSocket, event: Any) -> None:
     elif isinstance(event, RealtimeInputSpeechEndEvent):
         said = {"type": "turn_end"}  # its answer is owed
     elif isinstance(event, FunctionToolCallEvent):
-        if event.part.tool_name == realtime_calls.END_CALL:
-            said = {"type": "hang_up"}  # after the goodbye has played
-        else:
+        if event.part.tool_name != realtime_calls.END_CALL:
             step: list[dict[str, Any]] = []
             record_tool_call(step, event)
             said = working(trace_label(step[0]))
+    elif isinstance(event, FunctionToolResultEvent):
+        part = event.part
+        if (
+            part.tool_name == realtime_calls.END_CALL
+            and isinstance(part, ToolReturnPart)
+            and part.outcome == "success"
+        ):
+            said = {"type": "hang_up"}  # after the goodbye has played
     elif isinstance(event, RealtimeTurnCompleteEvent):
         said = working(None)
     elif (

@@ -10,6 +10,7 @@ from dataclasses import replace
 import time
 from typing import Any
 
+from pydantic_ai import RunContext, ToolFailed
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -22,7 +23,6 @@ from pydantic_ai.messages import (
     SpeechPart,
     SpeechPartDelta,
     TextPart,
-    ToolCallPart,
 )
 
 from app.services.ai.domains.chat.cards import attach_cards
@@ -31,12 +31,21 @@ from app.services.ai.models import MessageRole
 from app.services.ai.service.trace import record_tool_call, record_tool_result
 
 
-def end_call() -> str:
+def end_call(ctx: RunContext[Any]) -> str:
     """End the call. Use it once they have said they are done - a goodbye,
     "that's all", thanks with nothing more to ask - right after your short
     goodbye, and say nothing after it. Never on a turn with no words of
     theirs in it (a noise, a breath, your own voice heard back): that is
     not a goodbye, so carry on or ask what they meant."""
+    # Not before they are heard, on every engine: a caller's turn is in the
+    # call from their first sound; the opening's cue and a seeded thread are
+    # text. A failure, not a retry: a second retry ends the call in error.
+    if not any(
+        isinstance(part, SpeechPart) and part.speaker == "user"
+        for message in ctx.messages
+        for part in message.parts
+    ):
+        raise ToolFailed(line("end_call_unheard"))
     return line("end_call")
 
 
@@ -53,19 +62,6 @@ def as_heard(response: ModelResponse) -> ModelResponse:
     if all(call.tool_name == END_CALL for call in response.tool_calls):
         return response
     kept = [part for part in response.parts if not isinstance(part, TextPart)]
-    return replace(response, parts=kept)
-
-
-def without(response: ModelResponse, tool_name: str) -> ModelResponse:
-    """``response`` with any call to ``tool_name`` dropped, so it is neither
-    handed to the session nor kept in the history the model reads back."""
-    if all(call.tool_name != tool_name for call in response.tool_calls):
-        return response
-    kept = [
-        part
-        for part in response.parts
-        if not (isinstance(part, ToolCallPart) and part.tool_name == tool_name)
-    ]
     return replace(response, parts=kept)
 
 

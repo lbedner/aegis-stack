@@ -187,14 +187,7 @@ class QueueHealthSection(ft.Container):
         cells[3].value = str(new_val)
         if new_val == 0:
             queued = int(cells[2].value or "0")
-            if queued <= 1:
-                # Revert to Online when truly idle. The <= 1 guard
-                # tolerates a stale queued count of 1 caused by SSE
-                # event gaps (events published between read_queue_totals
-                # and the first XREAD are lost, leaving the counter off
-                # by 1). Zero out queued to prevent the stale value from
-                # persisting in the UI.
-                cells[2].value = "0"
+            if queued == 0:
                 cells[0].content.bgcolor = Theme.Colors.SUCCESS
                 cells[9].value = "Online"
                 cells[9].color = Theme.Colors.SUCCESS

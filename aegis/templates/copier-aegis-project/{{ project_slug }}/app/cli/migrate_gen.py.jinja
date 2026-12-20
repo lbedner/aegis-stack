@@ -36,6 +36,7 @@ from alembic.operations import ops
 from alembic.script import ScriptDirectory
 from app.cli import migrate_backfill
 from app.cli.migrate_backfill import backfill_not_null
+from app.cli.migrate_defaults import render_item
 from app.cli.migrate_owners import claimed_by, includes_object, own_tables
 from app.cli.migrate_sqlite import kept_by_a_revision
 from app.cli.plugin_data import SCRATCH
@@ -142,7 +143,8 @@ def _connection(url: str | None, scratch_dir: Path | None) -> Iterator[Connectio
 def _config(conn: Connection, **configure: Any) -> Config:
     cfg = Config(str(ALEMBIC_INI))
     cfg.attributes["connection"] = conn
-    cfg.attributes["configure"] = configure
+    # Every revision written renders a boolean default for any database.
+    cfg.attributes["configure"] = {"render_item": render_item, **configure}
     return cfg
 
 

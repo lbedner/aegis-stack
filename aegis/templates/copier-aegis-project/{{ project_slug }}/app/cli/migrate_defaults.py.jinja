@@ -1,0 +1,44 @@
+"""Boolean server defaults that render the same on every database.
+
+Revisions are written against the scratch database, so alembic compiles a
+model's ``false()`` with SQLite's dialect, to ``sa.text('0')``, and a table
+SQLite reflects (a drop's downgrade) has the text ``'0'``; PostgreSQL rejects
+both for a boolean column. This renders them as ``sa.false()`` / ``sa.true()``.
+"""
+{% if include_database %}
+
+from typing import Any, Literal
+
+from sqlalchemy import Boolean, DefaultClause
+from sqlalchemy.sql.elements import False_, TextClause, True_
+
+_BOOLEANS = {"0": "sa.false()", "1": "sa.true()"}
+
+
+def _boolean(default: DefaultClause) -> str | None:
+    """``default`` as ``sa.false()`` / ``sa.true()``, if it is a boolean's."""
+    if isinstance(default.arg, False_ | True_):
+        return "sa.false()" if isinstance(default.arg, False_) else "sa.true()"
+    column = getattr(default, "column", None)
+    if isinstance(default.arg, TextClause) and isinstance(
+        getattr(column, "type", None), Boolean
+    ):
+        return _BOOLEANS.get(default.arg.text.strip("' "))
+    return None
+
+
+def render_item(type_: str, obj: Any, autogen_context: Any) -> str | Literal[False]:
+    """Alembic's ``render_item`` hook: a boolean default dialect-neutral,
+    anything else left to alembic."""
+    rendered = (
+        _boolean(obj)
+        if type_ == "server_default" and isinstance(obj, DefaultClause)
+        else None
+    )
+    if rendered is None:
+        return False
+    autogen_context.imports.add("import sqlalchemy as sa")
+    return rendered
+{% else %}
+# No database component: no revisions to render.
+{% endif %}

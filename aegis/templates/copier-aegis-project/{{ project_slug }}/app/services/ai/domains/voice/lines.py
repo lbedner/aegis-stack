@@ -55,7 +55,7 @@ SEEDED: dict[str, str] = {
     "goodbye": (
         "You asked if they were still there and they did not answer: they "
         "have stepped away. Do not ask again. Say a short goodbye in your own "
-        "words, never one already said in this conversation, and end the call."
+        "words, never one already said in this conversation."
     ),
     # A picture shown mid-call: what the turn is asked with it (nothing was
     # said, the picture is the question), and the cue she says what she saw
@@ -84,6 +84,11 @@ SEEDED: dict[str, str] = {
     ),
     # A call's end (``call_turns.end_call``): what the model is told back.
     "end_call": "The call ends when your goodbye has played. Say nothing more.",
+    # ... and when it ends a call before the caller is heard (it refuses).
+    "end_call_unheard": (
+        "They have not said anything yet, so the call goes on. Say nothing "
+        "more until they speak."
+    ),
     # The form a voice's delivery is put in (``delivery.compose``): OpenAI's
     # voices read "Voice Affect / Tone / Pacing" as instructions, and Gemini
     # takes the same words as the line's style.

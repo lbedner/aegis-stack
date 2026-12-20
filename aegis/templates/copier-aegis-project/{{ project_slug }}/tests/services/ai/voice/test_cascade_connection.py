@@ -13,6 +13,7 @@ from typing import Any
 from pydantic_ai import Agent
 from pydantic_ai.messages import (
     BinaryContent,
+    FunctionToolResultEvent,
     ModelMessage,
     ModelRequest,
     PartDeltaEvent,
@@ -773,66 +774,49 @@ async def test_words_written_beside_a_tool_call_are_not_said() -> None:
     assert "Let me look that up" not in str(read[-1])
 
 
-async def test_her_opening_does_not_hang_up() -> None:
-    """On a chain call a local model sometimes called ``end_call`` in the same
-    reply as its greeting (or after a lookup made during the opening), hanging
-    up before the caller had said a word. Any ``end_call`` written before the
-    caller has been heard is dropped before it reaches the session or stays in
-    the history she reads back on the caller's first turn."""
+async def test_she_cannot_hang_up_before_the_caller_is_heard() -> None:
+    """On a chain call a local model called ``end_call`` with its greeting,
+    and the call hung up as the caller began to speak (2026-12-17); GPT-Live
+    did the same. ``end_call`` refuses until the caller has been heard, so
+    the call goes on, and her goodbye once they have spoken ends it."""
     from app.services.ai.domains.voice.call_turns import end_call
 
-    seen_histories: list[list[ModelMessage]] = []
-    ended: list[str] = []
-
-    def guarded_end_call() -> str:
-        ended.append("called")
-        return end_call()
-
-    guarded_end_call.__name__ = "end_call"
+    replies = 0
+    read: list[ModelMessage] = []
 
     async def brain(
         messages: list[ModelMessage], info: AgentInfo
     ) -> AsyncIterator[Any]:
-        seen_histories.append(list(messages))
-        turn_idx = len(seen_histories)
-        if turn_idx == 1:
-            # Opening looks something up first before greeting.
-            yield {0: DeltaToolCall("balance", "{}", tool_call_id="open-lookup")}
-            return
-        if turn_idx == 2:
-            # Second opening reply (still before caller has spoken) greets + calls end_call.
-            yield "Hello, how can I help?"
-            yield {0: DeltaToolCall("end_call", "{}", tool_call_id="bad-bye")}
-            return
-        # Caller's first spoken turn.
-        yield "Your checking has 42 dollars."
+        nonlocal replies
+        replies += 1
+        read[:] = messages
+        yield "Hello!" if replies == 1 else "Bye!"
+        yield {0: DeltaToolCall("end_call", "{}", tool_call_id=f"bye-{replies}")}
 
-    agent = Agent(tools=[guarded_end_call])
+    async def heard_from(session: Any) -> None:
+        async with asyncio.timeout(5):
+            async for event in session:
+                if isinstance(event, FunctionToolResultEvent):
+                    ended.append(event.part)
+                if isinstance(event, RealtimeTurnCompleteEvent):
+                    return
 
-    @agent.tool_plain
-    def balance() -> str:
-        """The checking balance."""
-        return "$42"
-
-    said_chunks: list[bytes] = []
+    ended: list[Any] = []
+    agent = Agent(tools=[end_call])
     async with agent.realtime(_model(brain)).session() as session:
-        await session.send("Greet them.")
-        async with asyncio.timeout(5):
-            async for event in session:
-                if isinstance(event, PartDeltaEvent) and isinstance(
-                    event.delta, SpeechPartDelta
-                ):
-                    said_chunks.append(event.delta.audio_chunk or b"")
-                if isinstance(event, RealtimeTurnCompleteEvent):
-                    break
+        # Refused twice: a refusal spends no retries.
+        for cue in ("Greet them.", "Say goodbye."):
+            await session.send(cue)
+            await heard_from(session)
         await _ask(session)
-        async with asyncio.timeout(5):
-            async for event in session:
-                if isinstance(event, RealtimeTurnCompleteEvent):
-                    break
+        await heard_from(session)
 
-    assert b"Hello, how can I help?" in b"".join(said_chunks)
-    assert ended == []
-    assert len(seen_histories) == 3
-    # The history the model receives on the caller's first turn must not keep end_call.
-    assert "end_call" not in str(seen_histories[2])
+    assert [part.outcome for part in ended] == ["failed", "failed", "success"]
+    # She reads her refusals back as refusals, not as calls that worked.
+    returned = [
+        part.outcome
+        for message in read
+        for part in message.parts
+        if isinstance(part, ToolReturnPart)
+    ]
+    assert returned == ["failed", "failed"]

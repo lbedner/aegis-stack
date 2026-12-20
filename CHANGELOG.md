@@ -49,12 +49,12 @@
 
 ### Fixed
 
-- Opening replies on a live call can no longer hang up before the caller has
-  spoken: `CascadeConnection._replied` drops `end_call` (via `cascade/words.without`)
-  from any reply written before the caller has been heard so it neither reaches
-  the session nor stays in history, and `call-state.js` ignores `goodbye` until
-  the caller has been heard while keeping the quiet timer's `idle` goodbye
-  intact (#2408).
+- **A live call can no longer hang up before the caller has spoken, on any
+  engine.** `end_call` itself refuses (`ToolFailed`) until a turn of the
+  caller's is in the call, so the model is told the call goes on, and the
+  page hangs up on `end_call`'s result rather than on the call to it, so a
+  refused one leaves the call up. This replaces the chained engine's own
+  guard and the page's, so the rule has one home (#2408).
 - **A voice cloned from a clip omits `voice` on mlx-audio, and the
   launcher pins its release.** `ServerTTSProvider._speech_kwargs` now
   passes `openai.omit` for `voice` when speaking from a reference clip
@@ -62,6 +62,11 @@
   0.6.12+ where `voice` is rejected alongside `ref_audio`/`ref_text`.
   `inference mlx-audio` now pins `MLX_AUDIO_PACKAGE` (`mlx-audio[server]==0.6.12`)
   instead of floating on the newest release (#2404).
+- Worker SSE event stream (`/events/worker/stream`) now seeds its Redis Stream
+  cursor from the newest entry id (`XREVRANGE ... COUNT 1`, or `0-0` on an
+  empty stream) captured alongside the initial queue totals in a single
+  `MULTI` transaction, instead of starting at `$` and dropping events added
+  between reads (#2397).
 - RAG stacks cap `tokenizers<1`: chromadb leaves it open, and 1.0.0 shipped
   with no x86_64 Linux wheel or sdist, so a fresh install there failed.
 - Compare the recorded template commit with the target commit when updating to

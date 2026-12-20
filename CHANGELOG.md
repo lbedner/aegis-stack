@@ -49,12 +49,12 @@
 
 ### Fixed
 
-- Opening replies on a live call can no longer hang up before the caller has
-  spoken: `CascadeConnection._replied` drops `end_call` (via `cascade/words.without`)
-  from any reply written before the caller has been heard so it neither reaches
-  the session nor stays in history, and `call-state.js` ignores `goodbye` until
-  the caller has been heard while keeping the quiet timer's `idle` goodbye
-  intact (#2408).
+- **A live call can no longer hang up before the caller has spoken, on any
+  engine.** `end_call` itself refuses (`ToolFailed`) until a turn of the
+  caller's is in the call, so the model is told the call goes on, and the
+  page hangs up on `end_call`'s result rather than on the call to it, so a
+  refused one leaves the call up. This replaces the chained engine's own
+  guard and the page's, so the rule has one home (#2408).
 - **A voice cloned from a clip omits `voice` on mlx-audio, and the
   launcher pins its release.** `ServerTTSProvider._speech_kwargs` now
   passes `openai.omit` for `voice` when speaking from a reference clip

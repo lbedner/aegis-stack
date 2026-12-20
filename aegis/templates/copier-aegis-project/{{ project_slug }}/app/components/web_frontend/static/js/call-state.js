@@ -39,6 +39,7 @@
     owed: false, // your turn ended: its answer is coming
     chooses: false, // it answers when it chooses to, not every turn (GPT-Live)
     answered: false, // its first audio, or your words where its opening never came
+    yours: false, // you have been heard at all on this call (speech, onset, words, a cut)
   });
 
   const counting = (s) =>
@@ -71,12 +72,16 @@
         break;
       case 'speech':
         s.hearing = event.on;
-        if (event.on) s.spoke = true;
+        if (event.on) {
+          s.spoke = true;
+          s.yours = true;
+        }
         break;
       case 'onset': // the provider heard you start, before any transcript
         s.turns = true;
         s.hearing = true;
         s.spoke = true;
+        s.yours = true;
         break;
       case 'turn_end': // ... and stop: its answer is owed, no quiet until it comes
         // ponytail: an answer that never comes holds the count until its
@@ -94,6 +99,7 @@
         // is off, unless they were said before it began (a late transcript)
         s.nudged = 0;
         s.answered = true;
+        s.yours = true;
         if (!s.leaving || s.spoke) stay();
         break;
       case 'audio':
@@ -105,14 +111,16 @@
       case 'cut': // spoken over: no goodbye played out, and the goodbye is off
         s.talking = false;
         s.cut = true;
+        s.yours = true;
         stay();
         break;
       case 'reply': // a reply of hers begins or ends: no longer the cut one
         s.cut = false;
         s.owed = false;
         break;
-      case 'goodbye': // its end_call - but a cut reply's "Talk soon." still comes in
-        if (!s.leaving && !s.cut) {
+      case 'goodbye': // its end_call - ignored until you have been heard at all,
+        // and a cut reply's "Talk soon." still comes in
+        if (s.yours && !s.leaving && !s.cut) {
           s.leaving = true;
           s.played = !s.talking; // a short "Bye." can have played before this came
           s.spoke = false;

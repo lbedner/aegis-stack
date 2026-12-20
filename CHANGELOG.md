@@ -49,6 +49,12 @@
 
 ### Fixed
 
+- Opening replies on a live call can no longer hang up before the caller has
+  spoken: `CascadeConnection._replied` drops `end_call` (via `cascade/words.without`)
+  from any reply written before the caller has been heard so it neither reaches
+  the session nor stays in history, and `call-state.js` ignores `goodbye` until
+  the caller has been heard while keeping the quiet timer's `idle` goodbye
+  intact (#2408).
 - **A voice cloned from a clip omits `voice` on mlx-audio, and the
   launcher pins its release.** `ServerTTSProvider._speech_kwargs` now
   passes `openai.omit` for `voice` when speaking from a reference clip

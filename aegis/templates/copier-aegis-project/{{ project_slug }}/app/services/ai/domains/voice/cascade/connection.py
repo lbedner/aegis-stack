@@ -60,7 +60,7 @@ from app.core.hooks import Hook
 from app.core.log import logger
 from app.core.steps import THINKING
 from app.services.ai.domains.chat.chat_kit.run_code_guard import in_scripts
-from app.services.ai.domains.voice.call_turns import END_CALL, as_heard
+from app.services.ai.domains.voice.call_turns import END_CALL, as_heard, without
 
 from . import turns
 from .voice import Outage, Voice
@@ -350,6 +350,8 @@ class CascadeConnection(RealtimeConnection):
                 self._owed = True
             raise
         response = in_scripts(response, self._parameters)
+        if self._reply is self._opening or not self._spoken:
+            response = without(response, END_CALL)
         self._history.append(response)
         calls = [p for p in response.parts if isinstance(p, ToolCallPart)]
         for call in calls:

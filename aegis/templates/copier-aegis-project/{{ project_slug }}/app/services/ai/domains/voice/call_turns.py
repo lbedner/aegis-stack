@@ -22,6 +22,7 @@ from pydantic_ai.messages import (
     SpeechPart,
     SpeechPartDelta,
     TextPart,
+    ToolCallPart,
 )
 
 from app.services.ai.domains.chat.cards import attach_cards
@@ -52,6 +53,19 @@ def as_heard(response: ModelResponse) -> ModelResponse:
     if all(call.tool_name == END_CALL for call in response.tool_calls):
         return response
     kept = [part for part in response.parts if not isinstance(part, TextPart)]
+    return replace(response, parts=kept)
+
+
+def without(response: ModelResponse, tool_name: str) -> ModelResponse:
+    """``response`` with any call to ``tool_name`` dropped, so it is neither
+    handed to the session nor kept in the history the model reads back."""
+    if all(call.tool_name != tool_name for call in response.tool_calls):
+        return response
+    kept = [
+        part
+        for part in response.parts
+        if not (isinstance(part, ToolCallPart) and part.tool_name == tool_name)
+    ]
     return replace(response, parts=kept)
 
 

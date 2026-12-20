@@ -771,3 +771,68 @@ async def test_words_written_beside_a_tool_call_are_not_said() -> None:
 
     assert b"".join(said) == b"Your checking has 42 dollars.Anything else?"
     assert "Let me look that up" not in str(read[-1])
+
+
+async def test_her_opening_does_not_hang_up() -> None:
+    """On a chain call a local model sometimes called ``end_call`` in the same
+    reply as its greeting (or after a lookup made during the opening), hanging
+    up before the caller had said a word. Any ``end_call`` written before the
+    caller has been heard is dropped before it reaches the session or stays in
+    the history she reads back on the caller's first turn."""
+    from app.services.ai.domains.voice.call_turns import end_call
+
+    seen_histories: list[list[ModelMessage]] = []
+    ended: list[str] = []
+
+    def guarded_end_call() -> str:
+        ended.append("called")
+        return end_call()
+
+    guarded_end_call.__name__ = "end_call"
+
+    async def brain(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[Any]:
+        seen_histories.append(list(messages))
+        turn_idx = len(seen_histories)
+        if turn_idx == 1:
+            # Opening looks something up first before greeting.
+            yield {0: DeltaToolCall("balance", "{}", tool_call_id="open-lookup")}
+            return
+        if turn_idx == 2:
+            # Second opening reply (still before caller has spoken) greets + calls end_call.
+            yield "Hello, how can I help?"
+            yield {0: DeltaToolCall("end_call", "{}", tool_call_id="bad-bye")}
+            return
+        # Caller's first spoken turn.
+        yield "Your checking has 42 dollars."
+
+    agent = Agent(tools=[guarded_end_call])
+
+    @agent.tool_plain
+    def balance() -> str:
+        """The checking balance."""
+        return "$42"
+
+    said_chunks: list[bytes] = []
+    async with agent.realtime(_model(brain)).session() as session:
+        await session.send("Greet them.")
+        async with asyncio.timeout(5):
+            async for event in session:
+                if isinstance(event, PartDeltaEvent) and isinstance(
+                    event.delta, SpeechPartDelta
+                ):
+                    said_chunks.append(event.delta.audio_chunk or b"")
+                if isinstance(event, RealtimeTurnCompleteEvent):
+                    break
+        await _ask(session)
+        async with asyncio.timeout(5):
+            async for event in session:
+                if isinstance(event, RealtimeTurnCompleteEvent):
+                    break
+
+    assert b"Hello, how can I help?" in b"".join(said_chunks)
+    assert ended == []
+    assert len(seen_histories) == 3
+    # The history the model receives on the caller's first turn must not keep end_call.
+    assert "end_call" not in str(seen_histories[2])

@@ -8,15 +8,17 @@ from app.core import hearing_server
 from app.core.formatting import counted
 from app.core.hearing_server import HearingServerReading
 
-from .health_speech import server_health
+from .health_speech import server_health, unreachable
 from .models import ComponentStatus, ComponentStatusType
 
 
 def _said(reading: HearingServerReading) -> tuple[ComponentStatusType, str]:
     """The status a reading is, and the line that says it: idle (none in
     memory) is information, not a fault, since the first call loads one."""
+    if doing := reading.busy:
+        return ComponentStatusType.WARNING, f"Hearing server {doing}"
     if not reading.available:
-        return ComponentStatusType.UNHEALTHY, "Hearing server not reachable"
+        return unreachable("Hearing")
     if not reading.models:
         return ComponentStatusType.WARNING, "Hearing server running but holds no models"
     held = f"{hearing_server.NAME} • {counted(len(reading.models), 'model')}"

@@ -4,14 +4,15 @@ in one bar, who runs on each, how to add one the app lacks), the nav
 grouped by job, and a page per engine with its own tabs: the text engine's
 (``overseer_inference_text``), the speech server's
 (``overseer_inference_speech``) and the hearing server's
-(``overseer_inference_hearing``); the embeddings server is a row alone.
+(``overseer_inference_hearing``); mlx-audio and the embeddings server
+are each a row alone.
 Container and Logs follow, as on every page with containers behind it.
 
 A new engine is an ``overview.Engine`` with its row, and a page here where
 it has one.
 """
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Any, NamedTuple
 
 from app.components.inference import overview
@@ -21,6 +22,7 @@ from app.services.system.models import ComponentStatus
 from . import overseer_inference_hearing as hearing
 from . import overseer_inference_speech as speech
 from . import overseer_inference_text as text
+from .overseer_live import LiveBlock
 from .overseer_nav import SectionRequest, page_url, tab_links
 from .rendering import status_cell
 
@@ -89,8 +91,8 @@ def _memory(found: overview.InferenceOverview) -> list[dict[str, Any]]:
     ]
 
 
-async def _overview(req: SectionRequest) -> dict[str, Any]:
-    found = await overview.read_overview(req.db)
+def _view(found: overview.InferenceOverview) -> dict[str, Any]:
+    """The Overview's body (``ENGINES_LIVE``)."""
     return {
         "engines": [_row(r) for r in found.engines],
         "memory": _memory(found),
@@ -98,6 +100,37 @@ async def _overview(req: SectionRequest) -> dict[str, Any]:
         "reported_label": overview.REPORTED,
         "to_add": found.to_add,
     }
+
+
+# The Overview, sent again as an engine's reading changes: a server
+# started or stopped shows on its row without a reload.
+ENGINES_EVENTS = f"{text.PARTIALS}/engines/events"
+ENGINES_EVENT = "inference-engines"
+ENGINES_LIVE = LiveBlock(
+    ENGINES_EVENTS, ENGINES_EVENT, "pages/overseer/inference/_overview_body.html"
+)
+
+
+def engines_events(max_frames: int | None = None) -> AsyncIterator[str]:
+    """Every engine as its sampler last read it, pushed as any of them
+    changes (``LiveBlock.pushed``). Who runs on each is read from the
+    database once a connection: no reading's change is news of it."""
+    used: dict[str, list[str]] | None = None
+
+    async def view() -> dict[str, Any]:
+        nonlocal used
+        found = await overview.current_overview(used_by=used)
+        used = {row.id: row.used_by for row in found.engines}
+        return _view(found)
+
+    return ENGINES_LIVE.pushed(
+        view, overview.sampled(), max_frames, also=overview.heard()
+    )
+
+
+async def _overview(req: SectionRequest) -> dict[str, Any]:
+    found = await overview.read_overview(req.db)
+    return _view(found) | {"live_block": ENGINES_LIVE}
 
 
 async def _engine(page: EnginePage, req: SectionRequest) -> dict[str, Any]:

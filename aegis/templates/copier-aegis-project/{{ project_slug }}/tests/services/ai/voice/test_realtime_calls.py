@@ -860,6 +860,24 @@ class TestACutCall:
         assert resumed(stored, now=datetime.now(UTC) + RESUME_WINDOW * 2) is None
 
     @pytest.mark.asyncio
+    async def test_a_reply_names_the_agent_that_answered(self) -> None:
+        """A call answered by a voice agent opened the chat agent's editor
+        from its reply: the reply keeps who answered, as a typed one does."""
+        conversation = await _conversation()
+        await save_turn(
+            ai_service,
+            conversation.id,
+            "How much is left?",
+            "Forty dollars.",
+            [],
+            model="gemini-3.8-live",
+            provider="google",
+            agent="assistant-voice",
+        )
+        stored = await ai_service.get_conversation(conversation.id)
+        assert stored.messages[-1].metadata["agent"] == {"slug": "assistant-voice"}
+
+    @pytest.mark.asyncio
     async def test_a_finished_turn_is_not_picked_up(self) -> None:
         conversation = await _conversation()
         await save_turn(
@@ -1360,12 +1378,14 @@ class TestDrivingACall:
         await _priced(async_db_session, monkeypatch)
         conversation = await _conversation()
         order: list[object] = []
+        heard: list[bool] = []
 
         async def on_event(event: object) -> None:
             if isinstance(event, FunctionToolCallEvent):  # her script draws
                 staged = cards._staged.get()
                 assert staged is not None
                 staged.append({"kind": cards.MARKER, "id": "c1"})
+                heard.append(cards._heard.get())
 
         async def on_drawn(ids: list[str]) -> None:
             order.append(ids)
@@ -1384,9 +1404,36 @@ class TestDrivingACall:
         )
 
         assert order == [["c1"], "saved"]
+        assert heard == [True]  # the card answers what to say beside it
         stored = await ai_service.get_conversation(conversation.id)
         trace = stored.messages[-1].metadata["tool_trace"]
         assert trace[-1]["component"] == [{"kind": cards.MARKER, "id": "c1"}]
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_shows_no_cards_has_none_to_talk_beside(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A meeting's voice is heard by a room shown no card: a card drawn
+        there does not answer "they are looking at it" (``cards.SAY``)."""
+        from app.services.ai.domains.chat import cards
+        from tests._realtime import FakeRealtime
+
+        await _priced(async_db_session, monkeypatch)
+        conversation = await _conversation()
+        heard: list[bool] = []
+
+        async def on_event(event: object) -> None:
+            heard.append(cards._heard.get())
+
+        await _call(
+            async_db_session,
+            FakeRealtime(_turn()),
+            conversation.id,
+            "google:gemini-3.8-live",
+            on_event=on_event,
+        )
+
+        assert heard and not any(heard)
 
     @pytest.mark.asyncio
     async def test_a_card_stays_with_its_turn_after_a_silent_one(

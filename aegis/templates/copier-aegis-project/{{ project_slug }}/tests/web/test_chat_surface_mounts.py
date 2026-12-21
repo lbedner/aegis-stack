@@ -169,6 +169,8 @@ def test_a_turn_read_out_is_heard(
     client.post("/chat/stream", json={"message": "downloads?"})
 
     assert [turn["heard"] for turn in turns] == [True, False]
+    # The page shows a card under the answer it plays (``card_stage``).
+    assert all(turn["shown"] for turn in turns)
 
 
 def test_a_turn_continues_only_the_mounts_own_conversation(

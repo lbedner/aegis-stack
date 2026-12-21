@@ -65,8 +65,9 @@ class Agent(SQLModel, table=True):
         max_length=LENGTH_KEY,
         sa_column_args=[ForeignKey("answer_length.key", name="fk_agent_call_length")],
     )
-    # The agent this one extends, one level deep: its section goes in front
-    # of the parent's prompt, and tools, context modules and knowledge
+    # The agent this one extends, one level deep: its prompt is laid on the
+    # parent's (a section they share is this row's, the rest of it goes in
+    # front: ``prompts.extended``), and tools, context modules and knowledge
     # bases come from the parent unless this row names its own. Model,
     # sampling and code mode are always this row's own.
     extends: str | None = Field(default=None, index=True)

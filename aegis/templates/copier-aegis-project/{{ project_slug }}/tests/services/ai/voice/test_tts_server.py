@@ -28,6 +28,7 @@ from app.services.ai.domains.voice.tts import (
     realtime,
     server,
 )
+from app.services.ai.domains.voice.tts.service import unsaid
 from tests import _speech_server as speaking
 from tests._fake_dns import answering
 from tests._speech_server import openai_answering
@@ -107,6 +108,41 @@ SERVED = pytest.mark.parametrize(
         (TTSProvider.MLX_AUDIO, "MLX_AUDIO_BASE_URL", 8881),
     ],
 )
+
+
+def _refused() -> httpx.Response:
+    raise httpx.ConnectError("refused")
+
+
+@SERVED
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_a_server_that_is_not_running_says_which_and_what_to_do(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: TTSProvider,
+    setting: str,
+    port: int,
+    streamed: bool,
+) -> None:
+    """A call's voice spoke through mlx-audio, which was not running: the
+    greeting was written and never said, and the caller was told only that
+    the voice "stopped" (2026-12-16)."""
+    url = f"http://127.0.0.1:{port}/v1"
+    called = {TTSProvider.LOCAL_SERVER: "speech", TTSProvider.MLX_AUDIO: "mlx-audio"}
+    openai_answering(monkeypatch, _refused)
+    said = get_tts_provider(provider, server_url=url)
+    said._get_client().max_retries = 0  # no waits between tries, in a test
+    line = SpeechRequest(text="Hello")
+
+    with pytest.raises(speech_server.SpeechServerError) as refused:
+        if streamed:
+            [_ async for _ in said.synthesize_stream(line)]
+        else:
+            await said.synthesize(line)
+
+    assert str(refused.value) == (
+        f"No {called[provider]} server answered at {url}. Start it, or check {setting}."
+    )
+    assert unsaid(refused.value) == str(refused.value)
 
 
 @SERVED

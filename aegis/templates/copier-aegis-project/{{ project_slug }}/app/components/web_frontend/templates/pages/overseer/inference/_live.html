@@ -1,0 +1,5 @@
+{# A block of an Inference page, live (``overseer_live.LiveBlock``): its
+   body is sent again over SSE when it changes while the page is open. #}
+<section id="{{ live_block.event }}-live" hx-ext="sse" sse-connect="{{ live_block.events }}">
+  <div sse-swap="{{ live_block.event }}" hx-target="this">{% include live_block.body %}</div>
+</section>

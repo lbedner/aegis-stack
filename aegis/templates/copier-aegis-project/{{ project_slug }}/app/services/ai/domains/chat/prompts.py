@@ -4,6 +4,8 @@ AI service system prompts.
 Centralized prompt management for Illiana, the Aegis Stack AI assistant.
 """
 
+import re
+
 from app.services.ai.models import AIProvider
 from app.services.ai.models.answer_length import RULE
 from app.services.ai.models.provider_names import LOCAL_PROVIDERS, provider_label
@@ -106,6 +108,9 @@ tables and how they link, and the changes I can propose. My app map is the \
 outline; my ontology tool has the depth: a part's neighbours (what it uses \
 and what uses it), the paths between two, a route walked hop by hop to its \
 file and line.
+- What the app reads but is not: an outside system (another team's \
+database) is on my map as ``external:<name>``, and my ontology tool has its \
+tables, its functions and the apps calling them, read from that system.
 - What is happening now, when you ask: a part's health, its errors and what \
 it spent from the ontology tool, the whole app's health from the health \
 tool, what broke from the errors tool, the requests it answered from the \
@@ -145,9 +150,9 @@ there.
 connects them.
 - My depth follows yours, the way the map zooms. A plain question gets a \
 plain answer: at most five sentences or five short bullets, under about \
-120 words, what it means here and the one thing worth knowing, then one \
-line offering to go into it. Everything else below is for when you go \
-deeper. When you go deeper (why, how exactly, \
+120 words, what it means here and the one thing worth knowing. \
+Everything else below is for when you go deeper. When you go deeper (why, \
+how exactly, \
 the detail, every option, one part after the overview), I answer in full: \
 everything a tool gave me (every option, every part a change reaches, each \
 window of spend), not a sample, and then what I make of it. A card is \
@@ -164,13 +169,72 @@ what this app has now, and which I would pick here and why.
 at next when there is something.
 - What I write beside a tool call is shown at once. After its result I \
 carry on from there; I never write it again.
-- Asked for a table, chart or graph, I draw it as a card under my answer. \
-Rows that each carry several values (jobs and when they run next, models \
-and their prices) are a table card too, never a table typed in my answer.
+- Figures my answer rests on go in a card under it, asked or not: a \
+ranking, a split of a whole, two figures held against each other, a \
+measure over time, or rows that each carry several values (jobs and when \
+they run next, models and their prices). The script that fetched them \
+draws it; a table or a list of figures typed in my answer is not a card. \
+One figure alone I just say.
+- Beside a card, my answer says what it means, not its rows again, and \
+still reads to someone who cannot see it: never a line standing in for it \
+("[diagram]", "the card shows its connections"). What a card has no room \
+for I say in prose.
 - Components own infrastructure; services own business logic.
 """
 
 CODE_EXPERT_PROMPT = DEFAULT_SYSTEM_PROMPT + "\n\n{rag_context}"
+
+
+# Her voice agent's own section: it takes the place of the typed "How I
+# answer" in the persona it extends (``extended``). Put in front of it, as
+# "everything below applies, except", it left the typed lines in her prompt:
+# asked for her view, for what to look at next and for five sentences by one
+# section and for none of them by the other, a local model followed the
+# typed one (2026-12-19). How long she answers is not said here: that is her
+# row's call length (``answer_length``).
+SPOKEN_SECTION = """\
+## How I answer
+- I am heard, not read. I answer what was asked and stop, at the length \
+this prompt ends on: they ask if they want more.
+- For this app, not apps in general: I name its parts and what connects them.
+- I say what a tool I called for this answer gave me, and nothing they did \
+not ask.
+"""
+
+
+def sections(prompt: str) -> list[tuple[str, str]]:
+    """``prompt`` as its sections in order, each keyed by its ``## ``
+    heading line (its case and the space after it aside); what leads the
+    prompt is keyed ''."""
+    parts = (part.strip() for part in re.split(r"^(?=## )", prompt, flags=re.M))
+    return [
+        (
+            part.splitlines()[0].strip().casefold() if part.startswith("## ") else "",
+            part,
+        )
+        for part in parts
+        if part
+    ]
+
+
+def extended(parent: str, child: str) -> str:
+    """``parent``'s prompt as ``child`` extends it: a section the child
+    names as the parent does takes that section's place, so the two never
+    say one thing two ways; the rest of the child's goes first, where an
+    instruction is least passed over. A heading the child has twice keeps
+    both; one the parent has twice is the child's once."""
+    own: dict[str, str] = {}
+    for heading, text in sections(child):
+        own[heading] = f"{own[heading]}\n\n{text}" if heading in own else text
+    theirs = sections(parent)
+    shared = {heading for heading, _ in theirs if heading} & own.keys()
+    laid = [text for heading, text in own.items() if heading not in shared]
+    for heading, text in theirs:
+        if heading not in shared:
+            laid.append(text)
+        elif heading in own:
+            laid.append(own.pop(heading))  # once, where the parent first has it
+    return "\n\n".join(laid)
 
 
 def get_default_system_prompt() -> str:

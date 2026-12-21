@@ -35,9 +35,9 @@ TREND = {
 
 
 async def _drawn(
-    kind: str, payload: Any
+    kind: str, payload: Any, heard: bool = False
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    with memory_user("0", conversation_id="conv-1"), card_stage() as staged:
+    with memory_user("0", conversation_id="conv-1"), card_stage(heard) as staged:
         result = result_data(await draw_card(kind, payload))
     return result, staged
 
@@ -114,6 +114,32 @@ class TestDrawing:
         result, staged = await _drawn("table", table(cards.TABLE_ROWS + 1))
         assert f"at most {cards.TABLE_ROWS}" in result["error"]
         assert staged == []
+
+    @pytest.mark.asyncio
+    async def test_a_card_drawn_on_a_call_says_what_to_say_beside_it(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Told in her prompt alone, on a call she read every figure on the
+        card out (13 of 17 carded answers, 2026-12-19): the card's own
+        answer is the last thing she reads before she speaks. A typed
+        answer's card says nothing of it."""
+        monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
+
+        heard, _ = await _drawn("trend", TREND, heard=True)
+        typed, _ = await _drawn("trend", TREND)
+
+        assert "none of its figures" in heard["say"]
+        assert "say" not in typed
+
+    def test_a_script_is_shown_printing_the_cards_answer(self) -> None:
+        """A script that drew and printed "drawn" never read the card's
+        answer: a refused table was said to be on screen, and what to say
+        beside a card went unseen in four carded answers of sixteen
+        (2026-12-19). She writes what the example writes."""
+        from app.services.ai.domains.chat.code_mode import SANDBOX_RULES
+
+        assert "print(drawn)" in (draw_card.__doc__ or "")
+        assert "printing what it answers" in " ".join(SANDBOX_RULES.split())
 
     @pytest.mark.asyncio
     async def test_a_card_with_no_rows_is_not_drawn(self) -> None:
@@ -219,3 +245,16 @@ def test_it_is_a_tool_an_agent_can_be_granted() -> None:
     # It shows what the script computed and changes nothing: a read, so it
     # runs inside run_code beside the code that computed the rows.
     assert tool is not None and tool.effect == "read"
+
+
+def test_only_a_heard_turn_with_no_card_staged_is_undrawn() -> None:
+    """``undrawn``: what a script that drew nothing is told, on a turn
+    said aloud. A script that drew, or a typed turn, is told nothing."""
+    assert cards.undrawn() is None  # no turn
+    with cards.card_stage():
+        assert cards.undrawn() is None
+    with cards.card_stage(heard=True) as staged:
+        assert cards.undrawn() == cards.UNDRAWN
+        assert not cards.drew()
+        staged.append({"kind": cards.MARKER, "id": "c1"})
+        assert cards.undrawn() is None and cards.drew()

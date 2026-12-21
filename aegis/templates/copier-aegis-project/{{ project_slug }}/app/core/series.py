@@ -68,7 +68,7 @@ TICK_SECONDS = 1.0
 # chart needs it.
 RAW_LENGTH = int(KEEP_SECONDS / TICK_SECONDS)
 # How long a view's look keeps its sampler at full pace: longer than the
-# slowest reader's pace (the Flet modal reads every 5 s), so it never lapses
+# slowest reader's pace (the Flet modal reads every 10 s), so it never lapses
 # between two looks.
 WATCH_SECONDS = 15
 # The windows a live chart offers, in seconds, labelled as every range chip
@@ -260,7 +260,10 @@ async def sample(sampler: Sampler, cadence: float | None = None) -> None:
         # A history sampler's last reading is also what its next one is
         # compared with (a container's restart): kept past a restart.
         ttl = DAY if sampler.history else int(sampler.idle_interval * 2)
+        changed = await latest(sampler.name) != reading.latest
         await get_cache().set(LATEST + sampler.name, reading.latest, ttl=ttl)
+        if changed:  # what a pushed view waits on (``series_changes``)
+            await get_store().announce(sampler.name)
     await _keep(sampler.name, reading.values)
     if sampler.history:
         await roll(sampler.name, time.time())

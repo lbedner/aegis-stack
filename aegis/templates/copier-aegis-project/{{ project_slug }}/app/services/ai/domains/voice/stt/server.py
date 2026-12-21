@@ -34,7 +34,10 @@ PROVIDER = ProviderInfo(
     type="stt",
     requires_api_key=False,
     is_local=True,
-    description="A transcription server you run (speaches), at HEARING_BASE_URL",
+    description=(
+        f"A transcription server you run ({hearing_server.NAME}),"
+        f" at {hearing_server.SETTING}"
+    ),
 )
 MODELS = [
     ModelInfo(
@@ -60,7 +63,16 @@ class ServerSTTProvider(OpenAIWhisperProvider):
     async def transcribe(self, audio: AudioInput) -> TranscriptionResult:
         """What was said, charted with how long it took (its Inference page)."""
         started = time.perf_counter()
-        heard = await super().transcribe(audio)
+        try:
+            heard = await super().transcribe(audio)
+        except RuntimeError as failed:
+            # Its model still arriving is why, said for whoever asked.
+            if arriving := hearing_server.fetching():
+                doing = hearing_server.downloading(arriving)
+                raise speech_server.SpeechServerError(
+                    f"{hearing_server.NAME} {doing}: nothing is heard until it has"
+                ) from failed
+            raise
         await series.record({hearing_server.LATENCY: time.perf_counter() - started})
         return heard
 

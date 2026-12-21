@@ -20,7 +20,7 @@ from tests._fake_ollama import (
     serve,
     speaking,
 )
-from tests._speech_server import WHISPER
+from tests._speech_server import HALFWAY, HALFWAY_SAID, WHISPER
 
 
 @pytest.fixture(autouse=True)
@@ -88,6 +88,19 @@ def test_hearing_says_what_it_holds_and_what_is_in_memory(
     assert result.exit_code == 0
     assert f"{PARAKEET} (in memory)" in result.output
     assert f"{WHISPER}\n" in result.output
+
+
+def test_hearing_fetching_its_first_model_says_that_not_to_start_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = {"available": False, "models": [], "fetching": {PARAKEET: HALFWAY}}
+    hearing(monkeypatch, HEARING_READY.model_copy(update=first))
+
+    result = invoke(["inference", "hearing"])
+
+    assert result.exit_code == 1
+    assert f"speaches is downloading its model ({HALFWAY_SAID})" in result.output
+    assert "Start it" not in result.output
 
 
 @pytest.mark.parametrize("action", hearing_server.ACTIONS)
@@ -475,6 +488,8 @@ def test_mlx_audio_serves_where_the_app_reaches_it(
     host = tmp_path / "mlx_audio_host.py"  # it ships with ai[voice] alone
     host.write_text("")
     monkeypatch.setattr(inference, "MLX_AUDIO_HOST", host)
+    # Pinned: a release fetched at a restart changed what it refuses, mid-use.
+    assert "==" in inference.MLX_AUDIO_PACKAGE
     became = _became(monkeypatch)
     for url, port in (("http://localhost:8891/v1", "8891"), (None, "8881")):
         monkeypatch.setattr(settings, "MLX_AUDIO_BASE_URL", url)

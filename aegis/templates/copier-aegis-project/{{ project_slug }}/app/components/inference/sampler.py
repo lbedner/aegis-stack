@@ -6,11 +6,13 @@ that notices models loading and leaving (``get_inference_activity``): Ollama
 has no event API, so each reading's running set is diffed with the last.
 
 The speech server is read the same way (``SPEECH``) for its own page, and
-the hearing server (``HEARING``) for its; the embeddings server
-(``EMBEDDINGS``) for the overview's row.
+the hearing server (``HEARING``) for its; mlx-audio (``MLX_AUDIO``) and
+the embeddings server (``EMBEDDINGS``) for the overview's rows.
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import httpx
 
@@ -25,7 +27,13 @@ from app.components.inference.metrics import (
     EngineMetrics,
     over,
 )
-from app.core import embeddings_server, hearing_server, series, speech_server
+from app.core import (
+    embeddings_server,
+    hearing_server,
+    mlx_audio_server,
+    series,
+    speech_server,
+)
 from app.core.log import logger
 from app.core.series import Sample, Sampler
 from app.services.system.models import ComponentStatus
@@ -90,27 +98,37 @@ HOST = Host(
 REQUESTS = "requests"
 
 
-async def read_speech() -> Sample:
-    """The speech server now (``app.core.speech_server``): its process's
-    memory and its requests in flight for the charts, where it reports them,
-    and the reading whole for its page; nothing where none is
-    set."""
-    from app.core.config import settings
+def _whole(
+    server: Any, charted: Callable[[Any], dict[str, float]] = lambda reading: {}
+) -> Callable[[], Awaitable[Sample]]:
+    """A read of ``server`` (its ``app.core`` module) now: the points its
+    reading charts (``charted``; none by default) and the reading whole,
+    for its page or the overview's row; nothing where none is set."""
 
-    url = speech_server.reach(settings)
-    if url is None:
-        return Sample({}, None)
-    reading = await speech_server.read(url)
+    async def read() -> Sample:
+        from app.core.config import settings
+
+        url = server.reach(settings)
+        if url is None:
+            return Sample({}, None)
+        reading = await server.read(url)
+        return Sample(charted(reading), reading)
+
+    return read
+
+
+def _speech_points(reading: speech_server.SpeechServerReading) -> dict[str, float]:
+    """The speech server's process's memory and its requests in flight,
+    where it reports them."""
     found = {series.MEMORY: reading.memory_bytes, REQUESTS: reading.active_requests}
-    values = {
+    return {
         f"{speech_server.NAME}:{metric}": float(value)
         for metric, value in found.items()
         if value is not None
     }
-    return Sample(values, reading)
 
 
-SPEECH = Sampler(speech_server.SAMPLER, read_speech)
+SPEECH = Sampler(speech_server.SAMPLER, _whole(speech_server, _speech_points))
 SPEECH_CHARTS = (
     Chart(
         "memory",
@@ -145,25 +163,14 @@ SPEECH_CHARTS = (
 LOADED = "loaded"
 
 
-async def read_hearing() -> Sample:
-    """The hearing server now (``app.core.hearing_server``): how many models
-    it holds in memory for the chart, where it says, and the reading whole
-    for its page; nothing where none is set."""
-    from app.core.config import settings
-
-    url = hearing_server.reach(settings)
-    if url is None:
-        return Sample({}, None)
-    reading = await hearing_server.read(url)
-    values = (
-        {}
-        if reading.loaded is None
-        else {f"{hearing_server.NAME}:{LOADED}": float(len(reading.loaded))}
-    )
-    return Sample(values, reading)
+def _hearing_points(reading: hearing_server.HearingServerReading) -> dict[str, float]:
+    """How many models the hearing server holds in memory, where it says."""
+    if reading.loaded is None:
+        return {}
+    return {f"{hearing_server.NAME}:{LOADED}": float(len(reading.loaded))}
 
 
-HEARING = Sampler(hearing_server.SAMPLER, read_hearing)
+HEARING = Sampler(hearing_server.SAMPLER, _whole(hearing_server, _hearing_points))
 HEARING_CHARTS = (
     Chart(
         "loaded",
@@ -268,18 +275,8 @@ async def read_metrics() -> Sample:
 ENGINE_METRICS = Sampler(METRICS, read_metrics, history=True)
 
 
-async def read_embeddings() -> Sample:
-    """The embeddings server now (``app.core.embeddings_server``): the
-    reading whole, for the overview's row; nothing where none is set."""
-    from app.core.config import settings
-
-    url = embeddings_server.reach(settings)
-    if url is None:
-        return Sample({}, None)
-    return Sample({}, await embeddings_server.read(url))
-
-
-EMBEDDINGS = Sampler(embeddings_server.SLUG, read_embeddings)
+EMBEDDINGS = Sampler(embeddings_server.SLUG, _whole(embeddings_server))
+MLX_AUDIO = Sampler(mlx_audio_server.SLUG, _whole(mlx_audio_server))
 
 
 async def current_status(*, fresh: bool = False) -> ComponentStatus:

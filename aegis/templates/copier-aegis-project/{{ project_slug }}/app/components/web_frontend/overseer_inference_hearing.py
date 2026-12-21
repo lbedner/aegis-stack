@@ -35,10 +35,14 @@ STATES = {
 
 
 def _models(reading: HearingServerReading) -> list[dict[str, Any]]:
-    """Each model it holds, its state and the action that moves it."""
+    """Each model it holds, its state and the action that moves it; one
+    still arriving, how far it is, and nothing to move until it has."""
     rows = []
-    for model in reading.models:
+    for model in dict.fromkeys([*reading.models, *reading.fetching]):
         label, tone, action, button = STATES[reading.in_memory(model)]
+        if fetch := reading.fetching.get(model):
+            label = f"Downloading: {hearing_server.progress(fetch)}"
+            tone, action, button = "warn", None, None
         rows.append(
             {
                 "model": model,
@@ -64,7 +68,7 @@ def hearing_view(reading: HearingServerReading) -> dict[str, Any]:
         ],
         "models": _models(reading),
         "errors": []
-        if reading.available
+        if reading.available or reading.busy
         else [hearing_server.unanswered(reading.base_url)],
     }
 

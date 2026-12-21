@@ -56,6 +56,7 @@ UNREAD: dict[str, str] = {
     "keys:deploy:footprint": KEPT_KEY,
     "keys:series-300:*": SERIES,
     "keys:series-60:*": SERIES,
+    "keys:series-changes": SERIES,
     "keys:series-claim:*": SERIES,
     "keys:series-hour:*": SERIES,
     "keys:series-index-*:*": SERIES,

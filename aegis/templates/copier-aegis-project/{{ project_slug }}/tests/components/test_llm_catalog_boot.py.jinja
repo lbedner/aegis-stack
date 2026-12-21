@@ -32,6 +32,10 @@ async def test_boot_asks_about_the_engine_of_the_model_picked(
 
     monkeypatch.setattr(active_model, "sync_from_db", picked)
     monkeypatch.setattr(llm_catalog, "local_models_present", present)
+{%- if database_engine == "postgres" %}
+    # On Postgres the boot also fills an empty catalog: not this test's.
+    monkeypatch.setattr(llm_catalog, "catalog_is_populated", lambda session: True)
+{%- endif %}
     monkeypatch.setattr(llm_catalog, "Session", lambda engine: nullcontext())
 
     await llm_catalog.seed_llm_catalog()

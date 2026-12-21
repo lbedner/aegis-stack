@@ -19,7 +19,15 @@ from app.services.ai.domains.voice.models import (
 )
 from app.services.ai.domains.voice.stt import STTConfig, get_stt_provider, server
 from tests import _speech_server as speaking
-from tests._speech_server import PARAKEET, SPEACHES, WHISPER, openai_answering, serving
+from tests._speech_server import (
+    HALFWAY,
+    HALFWAY_SAID,
+    PARAKEET,
+    SPEACHES,
+    WHISPER,
+    openai_answering,
+    serving,
+)
 
 URL = "http://localhost:8010/v1"
 
@@ -68,6 +76,26 @@ async def test_each_transcription_is_charted_for_its_page(
         await heard.transcribe(clip)
 
     assert [list(points) for points in charted] == [[hearing_server.LATENCY]]
+
+
+async def test_one_that_fails_while_its_model_arrives_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """speaches answered 500 through a five-minute fetch (2026-12-16), and
+    every caller (a call, the mic, the CLI) was told only that."""
+    from app.core import hearing_server, speech_server
+
+    monkeypatch.setattr(hearing_server, "fetching", lambda: {PARAKEET: HALFWAY})
+    openai_answering(monkeypatch, lambda: httpx.Response(500))
+    heard = get_stt_provider(STTProvider.HEARING_SERVER, server_url=URL)
+
+    with pytest.raises(speech_server.SpeechServerError) as refused:
+        await heard.transcribe(AudioInput(content=b"RIFF", format=AudioFormat.WAV))
+
+    assert str(refused.value) == (
+        f"speaches is downloading its model ({HALFWAY_SAID}):"
+        " nothing is heard until it has"
+    )
 
 
 def test_it_is_refused_until_its_address_is_set() -> None:

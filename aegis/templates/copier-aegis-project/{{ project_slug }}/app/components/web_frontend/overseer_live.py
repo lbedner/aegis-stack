@@ -2,11 +2,14 @@
 
 The page connects when it renders and the stream ends after
 ``MAX_STREAM_SECONDS`` (the browser reconnects), so nothing samples while
-nobody is looking. A frame goes out only when the fragment changed.
+nobody is looking. A frame goes out only when the fragment changed. It is
+read again on a timer (``fragments_events``, ``LiveBlock.stream``) or,
+where all it shows is samplers' readings, as one of them changes
+(``LiveBlock.pushed``).
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 import contextlib
 from dataclasses import dataclass
 import time
@@ -15,7 +18,7 @@ from typing import Any
 from fastapi.responses import StreamingResponse
 from markupsafe import Markup
 
-from app.core import series
+from app.core import series, series_changes
 from app.core.concurrency import until_closing
 from app.core.log import logger
 from app.core.series import Sampler
@@ -57,22 +60,71 @@ def fragment_events(
     return fragments_events(one, interval, max_frames)
 
 
-def view_events(
-    event: str,
-    template: str,
-    view: Callable[[], Awaitable[dict[str, Any]]],
-    interval: float,
-) -> Callable[..., AsyncIterator[str]]:  # (max_frames=None)
-    """A live block over SSE (``event``): ``template`` over ``view()`` every
-    ``interval``, sent again only when it changes (``fragment_events``)."""
+@dataclass(frozen=True)
+class LiveBlock:
+    """A block of a page sent again as it changes (``_live.html``, the
+    page's ``live_block``): where its stream is, the event it sends, and
+    the template it sends."""
 
-    def events(max_frames: int | None = None) -> AsyncIterator[str]:
-        async def render() -> str:
-            return fragment(template, **await view())
+    events: str
+    event: str
+    body: str
 
-        return fragment_events(event, render, interval, max_frames)
+    def _render(
+        self, view: Callable[[], Awaitable[dict[str, Any]]]
+    ) -> Callable[[], Awaitable[dict[str, str]]]:
+        async def render() -> dict[str, str]:
+            return {self.event: fragment(self.body, **await view())}
 
-    return events
+        return render
+
+    def stream(
+        self, view: Callable[[], Awaitable[dict[str, Any]]], interval: float
+    ) -> Callable[..., AsyncIterator[str]]:  # (max_frames=None)
+        """Its stream on a timer: ``body`` over ``view()`` every
+        ``interval``, for a view of more than samplers' readings."""
+
+        def events(max_frames: int | None = None) -> AsyncIterator[str]:
+            return fragments_events(self._render(view), interval, max_frames)
+
+        return events
+
+    def pushed(
+        self,
+        view: Callable[[], Awaitable[dict[str, Any]]],
+        samplers: Collection[str],
+        max_frames: int | None = None,
+        *,
+        also: Collection[str] = (),
+    ) -> AsyncIterator[str]:
+        """Its stream with no timer: ``body`` over ``view()`` at once,
+        then again each time one of ``samplers`` (kept at full pace) or
+        ``also`` (only heard) is read anew and differs
+        (``series_changes``); no more often than the samplers read, so a
+        burst of changes is one render."""
+
+        async def frames() -> AsyncIterator[str]:
+            # Marked before the first read: a change after it is not missed.
+            since = await series_changes.mark()
+            waiting = series_changes.changes(samplers, since, also)
+            drawn = time.monotonic()
+
+            async def changed() -> None:
+                nonlocal drawn
+                await anext(waiting)
+                rest = drawn + series.TICK_SECONDS - time.monotonic()
+                await asyncio.sleep(max(0.0, rest))
+                drawn = time.monotonic()
+
+            try:
+                async for frame in fragments_events(
+                    self._render(view), 0, max_frames, wait=changed
+                ):
+                    yield frame
+            finally:
+                await waiting.aclose()
+
+        return heartbeat(frames())
 
 
 async def fragments_events(
@@ -81,12 +133,15 @@ async def fragments_events(
     max_frames: int | None = None,
     *,
     done: str | None = None,
+    wait: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncIterator[str]:
     """Several fragments on one stream (a table and its charts, say):
     ``render()`` gives html by event name, and each event goes out when
     its html differs from the last one sent. A ``render()`` that fails
     sends nothing that round: the page keeps what it shows. A round that
-    sends ``done`` is the last (``until_done``)."""
+    sends ``done`` is the last (``until_done``). Rounds are ``interval``
+    apart, or, given ``wait``, as it returns (a pushed stream, whose
+    quiet is ``heartbeat``'s to fill)."""
     last: dict[str, str] = {}
     deadline = time.monotonic() + MAX_STREAM_SECONDS
     frames = 0
@@ -101,6 +156,10 @@ async def fragments_events(
             yield frame
         if done in last:
             return
+        if wait is not None:
+            if frames != max_frames:
+                await wait()
+            continue
         if not sent:
             yield ": unchanged\n\n"
         await asyncio.sleep(interval)

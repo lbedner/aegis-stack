@@ -11,10 +11,8 @@ if TYPE_CHECKING:
     from app.services.ai.domains.chat import cards
 {%- endif %}
     from app.services.ai.domains.chat.agent_loader import (
-{%- if ai_framework == "pydantic-ai" and ai_backend != "memory" %}
-        CODE_MODE_TOOL_CALLS_LIMIT,
-{%- endif %}
         DEFAULT_AGENT_SLUG,
+        VOICE_AGENT_SLUG,
         AgentConfig,
 {%- if ai_framework == "pydantic-ai" and ai_backend != "memory" %}
         agent_capabilities,

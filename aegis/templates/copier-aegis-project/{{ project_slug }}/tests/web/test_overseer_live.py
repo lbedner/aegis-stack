@@ -3,8 +3,12 @@ stream shares, and the heartbeat a pushed stream (Logs) rides on."""
 
 import asyncio
 from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
 
 from app.components.web_frontend import overseer_live
+from app.core import series
 from tests.web.overseer import frame_html, sent_events
 
 
@@ -55,3 +59,27 @@ async def test_a_failed_read_sends_nothing_and_the_stream_goes_on() -> None:
         overseer_live.frame("x", "<p>a</p>"),
         overseer_live.frame("x", "<p>b</p>"),
     ]
+
+
+async def test_a_pushed_block_goes_on_past_a_read_that_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cache or database that blinks is one frame not sent, as on a
+    timer stream; the next change still reaches the page."""
+    monkeypatch.setattr(series, "TICK_SECONDS", 0.0)
+    monkeypatch.setattr(overseer_live, "fragment", lambda body, **found: found["said"])
+    reads: list[Any] = [RuntimeError("the cache did not answer"), {"said": "up"}]
+
+    async def view() -> dict[str, Any]:
+        if isinstance(found := reads.pop(0), Exception):
+            raise found
+        return found
+
+    stream = overseer_live.LiveBlock("/events", "block", "body").pushed(view, {"a"})
+    upcoming = asyncio.ensure_future(anext(stream))
+    await asyncio.sleep(0.01)  # the first read has failed; it waits
+
+    await series.get_store().announce("a")
+
+    assert frame_html(await asyncio.wait_for(upcoming, 5)) == "up"
+    await stream.aclose()  # type: ignore[attr-defined]

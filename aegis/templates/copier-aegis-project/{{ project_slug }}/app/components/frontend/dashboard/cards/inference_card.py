@@ -80,7 +80,7 @@ class InferenceCard:
         from app.components.inference.overview import check_said, server_checks
 
         cells = [
-            create_metric_container(server.job, check_said(check))
+            create_metric_container(server.module.NAME, check_said(check))
             for server, check in server_checks(self.component_data)
         ]
         return ft.Container(content=ft.Row(cells, expand=True), expand=True)

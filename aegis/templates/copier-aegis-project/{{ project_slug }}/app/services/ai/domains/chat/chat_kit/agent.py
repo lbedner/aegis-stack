@@ -84,6 +84,27 @@ def to_model_history(messages: Sequence[ChatMessage]) -> list[ModelMessage]:
 # generated project imports on Python 3.11 (the template's floor).
 DepsT = TypeVar("DepsT")
 
+# Per-turn budgets. Chat stays briefing-first and snappy: the tool calls a
+# turn may make. Code mode's loop is script -> observe -> script, so its
+# budget must cover a real investigation without letting a runaway loop
+# stack latency forever: sixteen scripts, counted as the model's own moves,
+# since each is a full model turn and a script's lookups are millisecond
+# reads. Counted as tool calls, one script reading eighteen parts ended its
+# turn with no answer.
+DEFAULT_TOOL_CALLS_LIMIT = 4
+CODE_MODE_SCRIPTS_LIMIT = 16
+
+
+def turn_limits(code_mode: bool, tool_calls_limit: int | None = None) -> UsageLimits:
+    """A turn's limits, for every runtime that runs one (this kit, the chat
+    page's ``stream_chat``): ``tool_calls_limit`` where given, else code
+    mode's scripts (and the answer after them) or chat's tool calls."""
+    if tool_calls_limit is not None:
+        return UsageLimits(tool_calls_limit=tool_calls_limit)
+    if code_mode:
+        return UsageLimits(request_limit=CODE_MODE_SCRIPTS_LIMIT + 1)
+    return UsageLimits(tool_calls_limit=DEFAULT_TOOL_CALLS_LIMIT)
+
 
 class ToolChatAgent(Generic[DepsT]):
     """A reusable streaming chat agent with context, tools, and cost control."""
@@ -98,7 +119,7 @@ class ToolChatAgent(Generic[DepsT]):
         tools: Sequence[Any] = (),
         context_providers: Sequence[ContextProvider[DepsT]] = (),
         model_settings: ModelSettings | None = None,
-        tool_calls_limit: int = 4,
+        usage_limits: UsageLimits | None = None,
         action: str = chat_action("generic"),
         recorder: Callable[..., float | Awaitable[float]] = record_usage,
         capabilities: Sequence[Any] = (),
@@ -114,8 +135,8 @@ class ToolChatAgent(Generic[DepsT]):
                 receive it); the kit never inspects it.
             tools: pydantic-ai tools (plain callables or ``Tool`` instances).
             context_providers: Per-turn "what's true now" blocks.
-            tool_calls_limit: Hard cap on tool calls per turn (bounds fan-out
-                latency — the whole reason the design is briefing-first).
+            usage_limits: The turn's limits (``turn_limits``);
+                chat's tool calls where none are given.
             action: Ledger action family for these turns (e.g. "chat:metrics").
             recorder: Usage-recording hook; injected in tests to assert cost.
             name: Agent name stamped on traces (``gen_ai.agent.name``), so
@@ -138,7 +159,7 @@ class ToolChatAgent(Generic[DepsT]):
         )
         self._model_name = model_name
         self._providers = tuple(context_providers)
-        self._limits = UsageLimits(tool_calls_limit=tool_calls_limit)
+        self._limits = usage_limits or turn_limits(code_mode=False)
         self._action = action
         self._recorder = recorder
 

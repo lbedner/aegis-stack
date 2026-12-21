@@ -82,11 +82,18 @@ async def prepare(ask: PathAsk) -> PathCard:
             )
         return PathCard(title=ask.title, path=found)
     if ask.node is not None:
-        if not staged_paths.wired(await running(), ask.node):
+        model = await running()
+        if (found := staged_paths.around(model, ask.node)) is None:
+            if not staged_paths.wired(model, ask.node):
+                raise ValueError(
+                    f"Nothing on the map: no line joins {ask.node} to anything "
+                    "the map draws. Draw a part it is wired to (its owner, a "
+                    "queue, a service), or say it in words."
+                )
+        elif not (found[1] or found[2]):
             raise ValueError(
-                f"Nothing on the map: no line joins {ask.node} to anything the "
-                "map draws. Draw a part it is wired to (its owner, a queue, a "
-                "service), or say it in words."
+                f"Nothing else calls {ask.node} or links to it, and it points "
+                "at nothing else: there is no wiring to draw. Say that in words."
             )
         return PathCard(title=ask.title, node=ask.node)
     if ask.inside is not None:

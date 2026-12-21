@@ -12,8 +12,10 @@ import pytest
 from app.components.web_frontend import overseer_replay
 from app.core import edges, replays
 from app.core.ontology.model import (
+    AppNode,
     ContainerNode,
     EdgeKind,
+    FunctionNode,
     JobNode,
     Kind,
     PartNode,
@@ -28,7 +30,7 @@ from app.services.ai.domains.chat.path_card import PathCard
 from app.services.system import kept_requests, staged_paths, topology, ui_runtime
 from app.services.system.kept_requests import RequestHops
 from app.services.system.models import ComponentStatus
-from tests._ontology import dry_walk, edge_of, model_of, node_of
+from tests._ontology import dry_walk, edge_of, model_of, node_of, serve
 from tests._replays import kept
 from tests.web.cards import CARDS, stored
 from tests.web.cards import opened as _opened
@@ -210,12 +212,7 @@ def _wired(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _serve(monkeypatch: pytest.MonkeyPatch, model: SystemModel) -> None:
-    """``model`` as the running one the cards read."""
-
-    async def running() -> SystemModel:
-        return model
-
-    monkeypatch.setattr(overseer_replay, "running", running)
+    serve(monkeypatch, overseer_replay, model)
 
 
 def test_a_queue_is_its_own_box_not_a_part_named_like_it() -> None:
@@ -245,6 +242,52 @@ async def test_a_parts_wiring_draws_the_edges_she_read_and_nothing_else(
     none(inline, "[data-link][data-observed]")  # declared, not seen only
     assert "Wiring · Database" in text(one(inline, "[data-card=path]"))
     none(inline, "[data-play-badge]")
+
+
+async def test_an_outside_apps_wiring_is_the_first_functions_it_calls(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An app of the outside system calls several hundred functions: the
+    first few are drawn (``AROUND``), the rest counted, each by its name."""
+    client = zoomable(app, monkeypatch, INGRESS)
+    coach = "app:coach"
+    few = overseer_replay.AROUND
+    functions = [FunctionNode(name=f"fn-{n:02}", type="rpc") for n in range(few + 3)]
+    _serve(
+        monkeypatch,
+        model_of(
+            [AppNode(name="coach"), *functions],
+            [edge_of(coach, f.id) for f in functions],
+        ),
+    )
+    card_id = await _card(PathCard(title="Coach", node=coach))
+    client.headers["HX-Request"] = "true"
+    inline = client.get(f"{CARDS}/{card_id}").text
+
+    drawn = _drawn(inline)
+    assert coach in drawn and len(drawn) == 1 + few + 1
+    assert {functions[0].id, functions[few - 1].id} <= drawn
+    assert functions[few].id not in drawn
+    assert "3 more" in text(one(inline, "[data-card=path]"))
+    assert "Wiring · coach" in text(one(inline, "[data-card=path]"))
+    assert len(select(inline, "[data-link]")) == few + 1
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # two cards opened in turn
+async def test_a_card_whose_node_has_left_the_model_says_it_is_gone(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An outside system is read in again every night: a function drawn
+    yesterday and retired since was a 500 each time its thread opened."""
+    client = zoomable(app, monkeypatch, INGRESS)
+    _serve(monkeypatch, model_of([AppNode(name="coach")]))
+    client.headers["HX-Request"] = "true"
+
+    for gone in ("function:retired", "service:gone"):
+        card_id = await _card(PathCard(title="Gone", node=gone))
+        found = client.get(f"{CARDS}/{card_id}")
+
+        assert found.status_code == 200 and "data-node" not in found.text
 
 
 async def test_a_job_is_drawn_where_its_part_runs_it(

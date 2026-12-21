@@ -158,17 +158,43 @@ def test_grouped_rows_tally_by_each_label() -> None:
 def test_every_aggregate_this_app_declares_is_figures() -> None:
     """Never a row: each read returns a frozen model refusing what it does
     not declare, whose fields are figures and the labels they are grouped
-    by (no list of rows, no nested record)."""
+    by, or a record of those by a label (one outside system's figures by
+    its name); never a list of rows."""
     for name, one in aggregates.declared().items():
-        model = typing.get_type_hints(one.read)["return"]
-        assert model.model_config.get("frozen") is True, name
-        assert model.model_config.get("extra") == "forbid", name
-        for field in model.model_fields.values():
-            assert _figures(field.annotation), (name, field.annotation)
+        assert _record(one.figures), name
+
+
+def test_a_record_of_rows_is_not_figures() -> None:
+    """The record a summary may hold is held to the summary's own rule."""
+
+    class Rows(BaseModel):
+        model_config = FIGURES
+        rows: list[str]
+
+    class Holds(BaseModel):
+        model_config = FIGURES
+        by_system: dict[str, Rows]
+
+    class Loose(BaseModel):
+        total: int
+
+    assert not _record(Holds)
+    assert not _record(Loose)  # not frozen: a figure never changes once read
+
+
+def _record(model: type[BaseModel]) -> bool:
+    """Frozen, refusing what it does not declare, every field figures."""
+    config = model.model_config
+    return (
+        config.get("frozen") is True
+        and config.get("extra") == "forbid"
+        and all(_figures(f.annotation) for f in model.model_fields.values())
+    )
 
 
 def _figures(annotation: object) -> bool:
-    """A scalar, a timestamp, or a mapping of labels to figures."""
+    """A scalar, a timestamp, a mapping of labels to figures, or a record
+    of them."""
     origin, args = typing.get_origin(annotation), typing.get_args(annotation)
     if origin is typing.Annotated:
         return _figures(args[0])
@@ -176,4 +202,6 @@ def _figures(annotation: object) -> bool:
         return args[0] is str and _figures(args[1])
     if origin in (types.UnionType, typing.Union):
         return all(_figures(arg) for arg in args)
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return _record(annotation)
     return annotation in (int, float, str, bool, datetime, type(None))

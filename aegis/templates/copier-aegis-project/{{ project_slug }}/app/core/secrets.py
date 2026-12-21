@@ -49,6 +49,7 @@ OWNERS = (
     "app.components.storage.s3",
     "app.components.deploy.agent",
     "app.services.system.offsite",
+    "app.services.system.supabase_twin",
     "app.services.finance.adapters.providers.plaid_keys",
     "app.services.finance.adapters.providers.snaptrade",
     "app.services.insights.adapters.collectors.base",

@@ -48,7 +48,7 @@ from app.components.inference.llamacpp import (
 from app.components.inference.ollama_library import link_ollama as link
 from app.components.inference.ollama_library import pulled_here
 from app.components.inference.splash import SplashEngine, serve_command
-from app.core import hearing_server, speech_server
+from app.core import hearing_server, mlx_audio_server, speech_server
 from app.core.config import settings
 
 app = typer.Typer(
@@ -173,6 +173,8 @@ async def speech_model(
 async def hearing() -> None:
     """The hearing server's models, and those in memory where it says."""
     reading = await hearing_server.read(_url(hearing_server))
+    if doing := reading.busy:
+        theme.fail(f"{hearing_server.NAME} {doing}")
     if not reading.available:
         theme.fail(f"{hearing_server.unanswered(reading.base_url)} ({reading.error})")
     theme.good(f"{hearing_server.NAME} at {reading.base_url}")
@@ -323,10 +325,10 @@ async def kokoro() -> None:
     os.execvpe(argv[0], argv, env)
 
 
-# mlx-audio's server, taking a clone's clip inline (the script says why),
-# and the port it serves on where MLX_AUDIO_BASE_URL names none.
+# mlx-audio's server, taking a clone's clip inline (the script says why).
 MLX_AUDIO_HOST = Path(__file__).parents[2] / "scripts" / "mlx_audio_host.py"
-MLX_AUDIO_PORT = 8881
+# Pinned, as uvx otherwise fetches the newest at each start: 0.6.12 began
+# refusing a clip's line that named a voice, and a call went silent.
 MLX_AUDIO_PACKAGE = "mlx-audio[server]==0.6.12"
 
 
@@ -341,7 +343,7 @@ async def mlx_audio() -> None:
         theme.fail(
             f"No {MLX_AUDIO_HOST.name}: it comes with the AI service's ai[voice]"
         )
-    url = speech_server.reach(settings, "MLX_AUDIO_BASE_URL") or ""
-    port = urlsplit(url).port or MLX_AUDIO_PORT
+    url = mlx_audio_server.reach(settings) or ""
+    port = urlsplit(url).port or mlx_audio_server.PORT
     argv = ["uvx", "--python", "3.12", "--from", MLX_AUDIO_PACKAGE, "python"]
     _become([*argv, str(MLX_AUDIO_HOST), "--port", str(port)], "brew install uv")

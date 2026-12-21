@@ -131,7 +131,12 @@ def test_a_plugins_revisions_follow_the_database_components(tmp_path: Path) -> N
     with patch("aegis.core.migration_generator.subprocess.run", run):
         generate_plugin_migrations(tmp_path, spec)
 
-    assert run.call_args.args[0][-3:] == ["database", "database_audit", "crawler"]
+    assert run.call_args.args[0][-4:] == [
+        "database",
+        "database_audit",
+        "database_outside",
+        "crawler",
+    ]
 
 
 def test_a_plugins_data_runs_in_its_revision(tmp_path: Path) -> None:

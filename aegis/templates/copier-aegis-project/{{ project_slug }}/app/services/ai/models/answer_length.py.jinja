@@ -36,8 +36,7 @@ SEEDS: tuple[dict[str, Any], ...] = (
     {
         "key": DEFAULT_CALL_LENGTH,
         "text": "A sentence or two, the answer first: no lead-in and no "
-        "restating the question. When a card shows the detail, say what it "
-        "means and stop.",
+        "restating the question.",
         "sort_order": 0,
     },
     {
@@ -56,9 +55,7 @@ SEEDS: tuple[dict[str, Any], ...] = (
     },
     {
         "key": RULE,
-        "text": "Never close by offering to say more. What you wrote before a "
-        "tool call was already read: after its result, add only what the "
-        "result changed, never the same answer again. This decides how long "
+        "text": "Never close by offering to say more. This decides how long "
         "you answer, over anything above.",
         "sort_order": 3,
     },

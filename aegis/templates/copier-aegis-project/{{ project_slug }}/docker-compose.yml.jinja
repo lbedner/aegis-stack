@@ -33,6 +33,9 @@ x-app: &app
 {%- if include_deploy and deploy_target == "compose" %}
     - docker-proxy:/var/run/docker-proxy
 {%- endif %}
+{%- if include_inference and inference_hearing == "speaches" %}
+    - speaches-models:/hearing-models:ro
+{%- endif %}
   labels:
     logging: "aegis-stack"
 

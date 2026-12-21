@@ -16,7 +16,7 @@ from itertools import groupby, pairwise
 from typing import Any
 
 from app.core.edges import SERVER
-from app.core.ontology.model import State
+from app.core.ontology.model import Node, State, counted_as
 from app.core.ontology.observed import running
 from app.core.ownership import HOST
 from app.services.system import kept_requests, staged_paths, topology
@@ -27,7 +27,7 @@ from app.services.system.ui import is_service
 from . import overseer_container, overseer_map
 from .filters import answer_tone, worst_tone
 from .overseer_nav import NavItem, current_navigation
-from .overseer_zoom import Path, subject_of, title_of
+from .overseer_zoom import Path, plain_node, subject_of, title_of
 from .rendering import templates, with_query
 
 HOME = "/overseer/replay"
@@ -141,7 +141,10 @@ async def wiring(node_id: str) -> dict[str, Any]:
     """A path card's wiring (its ``node``): its lines as the map draws
     them (``staged_paths.wired``), on the Server's map as a replay draws a
     path, so the card shows what she read; still, nothing to play."""
-    pairs = staged_paths.wired(await running(), node_id)
+    model = await running()
+    if (found := staged_paths.around(model, node_id)) is not None:
+        return _around(*found)
+    pairs = staged_paths.wired(model, node_id)
     # A part joined to it both ways (seen calling it, and called) is drawn
     # once, as its caller: above it, not tangled through what it calls.
     key = registry_of(node_id)
@@ -155,6 +158,34 @@ async def wiring(node_id: str) -> dict[str, Any]:
         "path_steps": [],
         "path_scenes": [scene],
         "path_wired": title_of(key),
+    }
+
+
+# The most drawn each side of an outside node, the rest counted: a card
+# in a thread is as tall as its longer side.
+AROUND = 6
+
+
+def _around(here: Node, into: list[Node], out: list[Node]) -> dict[str, Any]:
+    """An outside system's table, function or app, wired
+    (``staged_paths.around``) as a table's relationships are drawn
+    (``overseer_map.around``): each by its name and what it is counted as,
+    ``AROUND`` a side, the rest counted in a box of their own."""
+
+    def boxes(side: str, found: list[Node]) -> list[dict[str, Any]]:
+        shown = [box(node) for node in found[:AROUND]]
+        if rest := len(found) - len(shown):
+            shown.append(plain_node(f"more:{side}", f"{rest} more", ""))
+        return shown
+
+    def box(node: Node) -> dict[str, Any]:
+        return plain_node(node.id, node.name, "", tone="ok", badges=[counted_as(node)])
+
+    drawn = overseer_map.around(box(here), boxes("left", into), boxes("right", out))
+    return {
+        "path_steps": [],
+        "path_scenes": [{"map": overseer_map.drawn(drawn)}],
+        "path_wired": here.name,
     }
 
 

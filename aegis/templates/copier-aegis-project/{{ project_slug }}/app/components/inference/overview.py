@@ -5,7 +5,7 @@ Inference's overview, the ``inference status`` command and
 A row per engine: its job, whether it answers, what it holds, the memory it
 reports and who runs on it. Each engine reports memory its own way (Ollama
 each loaded model's, Kokoro-FastAPI its process's with its debug routes
-on, llama.cpp's servers and speaches none), so a row that reports nothing
+on, llama.cpp's servers, speaches and mlx-audio none), so a row that reports nothing
 says why, never 0; one that runs in a container here has its container's
 (as last sampled, ``ui_runtime.sampled``). The engines' memory is not
 summed into the machine's: the webserver runs in Docker and sees the VM,
@@ -30,6 +30,7 @@ from app.core import (
     discovery,
     embeddings_server,
     hearing_server,
+    mlx_audio_server,
     series,
     speech_server,
 )
@@ -53,8 +54,8 @@ DB = "app.core.db"
 
 class Engine(NamedTuple):
     """What an engine is: its id (its ``inference[...]`` name, or the
-    speech, hearing or embeddings server's slug), the name it goes by, and
-    its job."""
+    speech, mlx-audio, hearing or embeddings server's slug), the name it
+    goes by, and its job."""
 
     id: str
     name: str
@@ -76,6 +77,7 @@ def text_unset() -> str:
 
 
 SPEECH_ENGINE = Engine(speech_server.SLUG, speech_server.NAME, SPEECH)
+MLX_AUDIO_ENGINE = Engine(mlx_audio_server.SLUG, mlx_audio_server.NAME, SPEECH)
 HEARING_ENGINE = Engine(hearing_server.SLUG, hearing_server.NAME, HEARING)
 EMBEDDINGS_ENGINE = Engine(embeddings_server.SLUG, embeddings_server.NAME, EMBEDDINGS)
 
@@ -200,44 +202,50 @@ def speech_row(reading: speech_server.SpeechServerReading) -> EngineRow:
     )
 
 
-def hearing_row(reading: hearing_server.HearingServerReading) -> EngineRow:
-    """The hearing server, as its sampler last read it."""
+def _unreporting(engine: Engine, reading: Any, held: list[str]) -> EngineRow:
+    """A server that reports no memory, as its sampler last read it, with
+    the models it holds."""
     return EngineRow(
-        **HEARING_ENGINE._asdict(),
+        **engine._asdict(),
         available=reading.available,
         url=reading.base_url,
-        loaded=[LoadedModel(name=m) for m in reading.loaded or []],
+        loaded=[LoadedModel(name=m) for m in held],
         memory_note=_note(reading.available, UNREPORTED),
     )
+
+
+def mlx_audio_row(reading: speech_server.SpeechServerReading) -> EngineRow:
+    """mlx-audio: the models it lists are the ones it has loaded."""
+    return _unreporting(MLX_AUDIO_ENGINE, reading, reading.models)
+
+
+def hearing_row(reading: hearing_server.HearingServerReading) -> EngineRow:
+    """The hearing server: the models it has loaded."""
+    return _unreporting(HEARING_ENGINE, reading, reading.loaded or [])
 
 
 def embeddings_row(reading: embeddings_server.EmbeddingsServerReading) -> EngineRow:
-    """The embeddings server, as its sampler last read it: llama.cpp holds
-    the model it serves in memory, and reports none."""
-    return EngineRow(
-        **EMBEDDINGS_ENGINE._asdict(),
-        available=reading.available,
-        url=reading.base_url,
-        loaded=[LoadedModel(name=m) for m in reading.models],
-        memory_note=_note(reading.available, UNREPORTED),
-    )
+    """The embeddings server: llama.cpp holds the model it serves."""
+    return _unreporting(EMBEDDINGS_ENGINE, reading, reading.models)
 
 
 class Server(NamedTuple):
-    """A server beside the text engine: its module, its job, what reads it
-    (``sampler``'s name for it, looked up as it is read) and its row."""
+    """A server beside the text engine: its module, the engine it is on
+    the page, what reads it (``sampler``'s name for it, looked up as it is
+    read) and its row."""
 
     module: Any
-    job: str
+    engine: Engine
     sampler: str
     row: Callable[[Any], EngineRow]
 
 
 # Read, shown and offered in this order.
 SERVERS = (
-    Server(speech_server, SPEECH, "SPEECH", speech_row),
-    Server(hearing_server, HEARING, "HEARING", hearing_row),
-    Server(embeddings_server, EMBEDDINGS, "EMBEDDINGS", embeddings_row),
+    Server(speech_server, SPEECH_ENGINE, "SPEECH", speech_row),
+    Server(mlx_audio_server, MLX_AUDIO_ENGINE, "MLX_AUDIO", mlx_audio_row),
+    Server(hearing_server, HEARING_ENGINE, "HEARING", hearing_row),
+    Server(embeddings_server, EMBEDDINGS_ENGINE, "EMBEDDINGS", embeddings_row),
 )
 # What a server the stack does not have reads as.
 NOT_ADDED = "Not added"
@@ -279,7 +287,7 @@ def _to_add(has: list[bool]) -> list[EngineToAdd]:
     found += [
         EngineToAdd(
             name=s.module.NAME,
-            job=s.job,
+            job=s.engine.job,
             how=f"{s.module.HOW_TO_ADD}.",
             command=s.module.ADD,
         )
@@ -336,6 +344,30 @@ async def _users(session: Any, server: InferenceServerStatus) -> Any:
     return await read(session, served)
 
 
+def samplers() -> list[series.Sampler]:
+    """The samplers the overview is read from, which are the ones the app
+    runs for it (``system.samplers``): the text engine's where it serves
+    one, and each server's that is set."""
+    text = [sampler.SAMPLER] if inference_engine_class().SERVES else []
+    return text + [
+        getattr(sampler, s.sampler) for s in SERVERS if s.module.reach(settings)
+    ]
+
+
+def sampled() -> set[str]:
+    """``samplers``, by name."""
+    return {each.name for each in samplers()}
+
+
+def heard() -> set[str]:
+    """The sampler a row's container memory comes from (``_containers``),
+    where the component has containers: a pushed view hears it change, and
+    leaves Docker at the pace it is read at."""
+    return (
+        {ui_runtime.SAMPLER} if ui_runtime.page_of(ComponentName.INFERENCE) else set()
+    )
+
+
 async def _readings(serving: bool) -> list[Any]:
     """The text engine, then each server (``SERVERS``), together: in the
     webserver, the samplers' last readings (one read a tick for every
@@ -348,12 +380,12 @@ async def _readings(serving: bool) -> list[Any]:
 
     # With no chat model server its sampler is not registered: read now,
     # which asks no one (``NoEngine``).
-    served = inference_engine_class().SERVES
+    on = sampled()
     return await asyncio.gather(
-        (read if served else _now)(sampler.SAMPLER),
+        (read if sampler.SAMPLER.name in on else _now)(sampler.SAMPLER),
         *(
-            read(getattr(sampler, s.sampler)) if s.module.reach(settings) else unset()
-            for s in SERVERS
+            read(each) if each.name in on else unset()
+            for each in (getattr(sampler, s.sampler) for s in SERVERS)
         ),
     )
 
@@ -362,10 +394,26 @@ async def _now(each: series.Sampler) -> Any:
     return (await each.read()).latest
 
 
-async def read_overview(session: Any, *, serving: bool = True) -> InferenceOverview:
+async def _used_by(session: Any, server: InferenceServerStatus) -> dict[str, list[str]]:
+    """Who runs on each engine, by its id (``_users``)."""
+    used = await _users(session, server)
+    by: dict[str, list[str]] = {}
+    for use in used.uses if used is not None else []:
+        by.setdefault(use.engine, []).append(use.by)
+    return by
+
+
+async def read_overview(
+    session: Any,
+    *,
+    serving: bool = True,
+    used_by: dict[str, list[str]] | None = None,
+) -> InferenceOverview:
     """Every engine now, and who runs on each where ``session`` is a
-    database's; read from the sampled series where this process is the
-    webserver (``serving``; a CLI command is not)."""
+    database's (or as ``used_by`` has it: a pushed view reads that once a
+    connection, a reading's change being no news of it); read from the
+    sampled series where this process is the webserver (``serving``; a
+    CLI command is not)."""
     (server, url), *read = await _readings(serving)
     rows = [text_row(server, url)] if inference_engine_class().SERVES else []
     rows += [
@@ -375,10 +423,7 @@ async def read_overview(session: Any, *, serving: bool = True) -> InferenceOverv
     ]
     held = await _containers()
     rows = [_contained(row, held) for row in rows]
-    used = await _users(session, server)
-    by: dict[str, list[str]] = {}
-    for use in used.uses if used is not None else []:
-        by.setdefault(use.engine, []).append(use.by)
+    by = used_by if used_by is not None else await _used_by(session, server)
     engines = [r.model_copy(update={"used_by": by.get(r.id, [])}) for r in rows]
     return InferenceOverview(
         engines=engines,
@@ -387,11 +432,14 @@ async def read_overview(session: Any, *, serving: bool = True) -> InferenceOverv
     )
 
 
-async def current_overview(*, serving: bool = True) -> InferenceOverview:
+async def current_overview(
+    *, serving: bool = True, used_by: dict[str, list[str]] | None = None
+) -> InferenceOverview:
     """``read_overview`` in a session of its own where the stack has a
-    database (the API's and the CLI's: an entry point opens the one)."""
+    database (the API's and the CLI's: an entry point opens the one), and
+    none where ``used_by`` is in hand."""
     db = discovery.optional(DB)
-    if db is None:
-        return await read_overview(None, serving=serving)
+    if db is None or used_by is not None:
+        return await read_overview(None, serving=serving, used_by=used_by)
     async with db.get_async_session(read_only=True) as session:
         return await read_overview(session, serving=serving)

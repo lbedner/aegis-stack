@@ -49,7 +49,10 @@ BUDGET_MB = {
     "shared": 50,
     # ponytail: fastmcp counts here where the MCP component is installed
     # (78 MB on mcp_finance, 58 without); a per-stack budget if it matters.
-    "system": 80,
+    # 100: the aggregate tool's return type is every part's figures, read
+    # at import (``aggregate_reads``), so their models count here too (99 MB
+    # on mcp_finance, finance's 20 with it).
+    "system": 100,
 }
 # Allowed over budget before it fails: the larger of these. Memory varies a
 # few megabytes by platform and Python version.

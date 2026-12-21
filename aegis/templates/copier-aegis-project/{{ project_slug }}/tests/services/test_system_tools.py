@@ -2,7 +2,7 @@
 (``errors``) and what led up to it (``logs``), for an agent or an MCP
 client."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 import json
 from typing import Any
@@ -10,33 +10,43 @@ from typing import Any
 import httpx
 import pytest
 
+from app.core import graph as core_graph
 from app.core.config import settings
 from app.core.ontology.model import (
+    AppNode,
     ChangeNode,
     Edge,
     EdgeKind,
+    ExternalNode,
+    FunctionNode,
+    JobNode,
     Kind,
+    Node,
     ObjectNode,
     PartNode,
     QueueNode,
     RouteNode,
     SystemModel,
+    TableNode,
     TaskNode,
 )
 from app.core.parts import Category
 from app.core.tools import acting_as, current_user_id, get_tool, result_data
 from app.core.visitor import guest_visitor
-from app.services.system import health as health_module
 from app.services.system import (
+    cuts,
     live_status,
     node_now,
+    ontology_reads,
     ontology_view,
     pattern_findings,
+    tool_models,
     tools,
     ui_errors,
     ui_logs,
     ui_runtime,
 )
+from app.services.system import health as health_module
 from app.services.system.errors.models import ErrorIssue
 from app.services.system.models import (
     ComponentStatus,
@@ -45,7 +55,7 @@ from app.services.system.models import (
 )
 from app.services.system.node_now import ContainerNow, NodeNow
 from app.services.system.pattern_findings import Finding
-from tests._ontology import model_of
+from tests._ontology import edge_of, model_of
 
 UNHEALTHY = ComponentStatusType.UNHEALTHY
 # What the registry holds in the webserver, and in any other process.
@@ -526,11 +536,31 @@ def model(monkeypatch: pytest.MonkeyPatch) -> SystemModel:
 
     monkeypatch.setattr("app.core.edges.observed", nothing_seen)
     # The patterns' reports are built once a process: never from this model.
-    monkeypatch.setattr(tools.patterns, "own_reports", dict)
+    monkeypatch.setattr(ontology_reads.patterns, "own_reports", dict)
     monkeypatch.setattr(pattern_findings, "findings", lambda report: [])
     # Read as an admin unless a test binds otherwise: sign-in off.
     monkeypatch.setattr(settings, "AUTH_ENABLED", False)
     return found
+
+
+@pytest.fixture
+def also(model: SystemModel, monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """``model`` with more nodes and edges on it, as ``current`` answers."""
+
+    def serve(nodes: Sequence[Node] = (), edges: Sequence[Edge] = ()) -> None:
+        found = model_of([*model.nodes, *nodes], [*model.edges, *edges])
+        monkeypatch.setattr("app.core.ontology.system.current", lambda _=None: found)
+
+    return serve
+
+
+@pytest.fixture
+def coach(also: Callable[..., None]) -> tuple[AppNode, list[FunctionNode]]:
+    """An app on the model, and the three functions it calls."""
+    app = AppNode(name="coach")
+    functions = [FunctionNode(name=f"f{i}", type="rpc") for i in range(3)]
+    also([app, *functions], [edge_of(app.id, f.id) for f in functions])
+    return app, functions
 
 
 @pytest.mark.usefixtures("model")
@@ -539,7 +569,7 @@ async def test_the_ontology_summary_fits_one_call_record() -> None:
     by owner with what each links to, and the changes to them): whole under
     the MCP call record's cap, so nothing a reader saw is clipped."""
     cap = pytest.importorskip("app.components.mcp.server").TEXT_CAP
-    result = result_data(await tools.ontology())
+    result = result_data(await ontology_reads.ontology())
 
     assert result["app"]["name"] == "app" and "stack" not in result
     assert result["counts"]["route"] == 151
@@ -562,17 +592,19 @@ async def test_the_ontology_summary_fits_one_call_record() -> None:
 
 @pytest.mark.usefixtures("model")
 async def test_a_filter_lists_the_first_hundred_and_says_how_many() -> None:
-    result = result_data(await tools.ontology(kind="route"))
+    result = result_data(await ontology_reads.ontology(kind="route"))
 
     assert len(result["nodes"]) == 100
     assert result["total"] == 151
+    # Cut with nothing said, a reader took the hundred for all of them.
+    assert "100 of 151" in result["note"] and "`text`" in result["note"]
 
 
 @pytest.mark.usefixtures("model")
 async def test_routes_found_say_how_one_is_walked() -> None:
     """Asked how ``GET /health/`` is handled, she searched the routes and
     answered from the match, never walking it (2026-12-14)."""
-    result = result_data(await tools.ontology(kind="route"))
+    result = result_data(await ontology_reads.ontology(kind="route"))
 
     assert "route=" in result["note"]
 
@@ -581,7 +613,7 @@ async def test_routes_found_say_how_one_is_walked() -> None:
 async def test_a_kind_asked_for_in_the_plural_is_its_kind() -> None:
     """Asked for ``routes``, she was refused, then searched a category that
     matched nothing (2026-12-07)."""
-    result = result_data(await tools.ontology(kind="routes"))
+    result = result_data(await ontology_reads.ontology(kind="routes"))
 
     assert result["total"] == 151
 
@@ -591,21 +623,21 @@ async def test_a_category_there_is_none_of_is_refused_with_the_ones_there_are() 
     """``category="route"`` matched nothing, and nothing said it was the
     wrong word: none read as there being none (2026-12-07)."""
     with pytest.raises(ValueError, match="No category 'route'") as refused:
-        await tools.ontology(category="route")
+        await ontology_reads.ontology(category="route")
 
     assert "stack" in str(refused.value) and "kind" in str(refused.value)
 
 
+@pytest.mark.queryspy(allow_n_plus_one=True)  # calls in turn, one read each
 async def test_a_queue_has_its_own_health_and_a_part_named_like_it_does_not(
-    model: SystemModel, monkeypatch: pytest.MonkeyPatch
+    also: Callable[..., None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The load test queue's check sits under the worker's queues; read by
     name anywhere in the tree it was the load test service's (2026-10-25),
     from the node and from the health tool alike."""
     queue = QueueNode(name="load_test", owner="component:backend")
     shared = PartNode(kind=Kind.SHARED, name="load_test", category=Category.STACK)
-    found = model_of([*model.nodes, queue, shared], model.edges)
-    monkeypatch.setattr("app.core.ontology.system.current", lambda _=None: found)
+    also([queue, shared])
     checked = ComponentStatus(name="load_test", message="idle")
     tree = checked
     for name in ("queues", "worker", "components"):
@@ -631,8 +663,8 @@ async def test_a_queue_has_its_own_health_and_a_part_named_like_it_does_not(
 
     monkeypatch.setattr(live_status, "live_status", fake)
 
-    of_queue = result_data(await tools.ontology(node=queue.id))
-    of_shared = result_data(await tools.ontology(node=shared.id))
+    of_queue = result_data(await ontology_reads.ontology(node=queue.id))
+    of_shared = result_data(await ontology_reads.ontology(node=shared.id))
 
     assert NodeNow.model_validate(of_queue["now"]).health == checked
     assert of_shared["now"]["health"]["message"] == "a service's"  # its own
@@ -641,14 +673,13 @@ async def test_a_queue_has_its_own_health_and_a_part_named_like_it_does_not(
 
 
 async def test_a_task_is_listed_on_its_queue(
-    model: SystemModel, monkeypatch: pytest.MonkeyPatch
+    also: Callable[..., None],
 ) -> None:
     """Asked what a queue runs, she reads it off the listing."""
     task = TaskNode(name="sync_catalog", queue="system", owner="component:backend")
-    found = model_of([*model.nodes, task], model.edges)
-    monkeypatch.setattr("app.core.ontology.system.current", lambda _=None: found)
+    also([task])
 
-    result = result_data(await tools.ontology(kind="task"))
+    result = result_data(await ontology_reads.ontology(kind="task"))
 
     assert [(n["id"], n["queue"]) for n in result["nodes"]] == [
         ("task:sync_catalog", "system")
@@ -657,7 +688,7 @@ async def test_a_task_is_listed_on_its_queue(
 
 @pytest.mark.usefixtures("model")
 async def test_a_node_comes_with_its_edges_and_neighbours() -> None:
-    result = result_data(await tools.ontology(node="service:payment"))
+    result = result_data(await ontology_reads.ontology(node="service:payment"))
 
     assert result["node"]["name"] == "payment"
     assert {n["id"] for n in result["neighbors"]} >= {
@@ -671,20 +702,21 @@ async def test_a_node_comes_with_its_edges_and_neighbours() -> None:
     assert all("mode" not in e for e in result["edges"])
 
 
+@pytest.mark.queryspy(allow_n_plus_one=True)  # calls in turn, one read each
 @pytest.mark.usefixtures("model")
 async def test_several_nodes_are_one_call_each_answered_as_alone() -> None:
     """A part and its neighbours asked at once read as one call, not one a
     part (2026-10-23: nine calls to say how AI was wired)."""
     asked = ["service:payment", "component:database"]
-    result = result_data(await tools.ontology(node=asked))
+    result = result_data(await ontology_reads.ontology(node=asked))
 
-    alone = [result_data(await tools.ontology(node=n)) for n in asked]
+    alone = [result_data(await ontology_reads.ontology(node=n)) for n in asked]
     same = ("node", "edges", "neighbors", "findings")
-    assert [{k: a[k] for k in same} for a in result["nodes"]] == [
+    assert [{k: a[k] for k in same} for a in result["answers"]] == [
         {k: a[k] for k in same} for a in alone
     ]
     with pytest.raises(ValueError, match="one node"):
-        await tools.ontology(node=asked, to="component:database")
+        await ontology_reads.ontology(node=asked, to="component:database")
 
 
 @pytest.mark.usefixtures("status")
@@ -748,7 +780,7 @@ async def test_a_part_says_what_is_true_of_it_now(
     model: live data she reads off the node, not out of her prompt
     (2026-10-16)."""
     asked = errors_asked
-    result = result_data(await tools.ontology(node="component:backend"))
+    result = result_data(await ontology_reads.ontology(node="component:backend"))
 
     now = NodeNow.model_validate(result["now"])
     assert now.health is not None and now.health.name == "backend"
@@ -788,7 +820,7 @@ async def test_a_part_says_what_each_of_its_containers_uses(
     """Each container behind it, as its Overseer page reads them: asked
     which worker was using the memory, she had only the warning's one
     line (2026-10-24)."""
-    result = result_data(await tools.ontology(node="component:backend"))
+    result = result_data(await ontology_reads.ontology(node="component:backend"))
 
     now = NodeNow.model_validate(result["now"])
     assert sampled == [ui_runtime.page_of("backend")]
@@ -814,7 +846,7 @@ async def test_health_of_a_part_says_what_its_containers_use(
 @pytest.mark.usefixtures("model", "status")
 async def test_a_table_has_no_now() -> None:
     """What is live is a part's: a table is what its code says."""
-    result = result_data(await tools.ontology(node="object:payment_charge"))
+    result = result_data(await ontology_reads.ontology(node="object:payment_charge"))
 
     assert result["now"] is None
 
@@ -835,7 +867,7 @@ def _finding(subject: str) -> Finding:
 @pytest.fixture
 def found(monkeypatch: pytest.MonkeyPatch) -> None:
     """What the patterns find (one report): one about payment, one about blog."""
-    monkeypatch.setattr(tools.patterns, "own_reports", lambda: {"parts": None})
+    monkeypatch.setattr(ontology_reads.patterns, "own_reports", lambda: {"parts": None})
     monkeypatch.setattr(
         pattern_findings,
         "findings",
@@ -847,7 +879,7 @@ def found(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_part_says_what_its_code_breaks() -> None:
     """The findings the map shows on a part, on its node: what she reads to
     say how it is built, not only how it is doing."""
-    result = result_data(await tools.ontology(node="service:payment"))
+    result = result_data(await ontology_reads.ontology(node="service:payment"))
 
     findings = [Finding.model_validate(f) for f in result["findings"]]
     assert [f.subject for f in findings] == ["service:payment"]
@@ -856,7 +888,7 @@ async def test_a_part_says_what_its_code_breaks() -> None:
 
 @pytest.mark.usefixtures("model", "status", "found")
 async def test_a_table_has_no_findings() -> None:
-    result = result_data(await tools.ontology(node="object:payment_charge"))
+    result = result_data(await ontology_reads.ontology(node="object:payment_charge"))
 
     assert result["findings"] == []
 
@@ -864,9 +896,11 @@ async def test_a_table_has_no_findings() -> None:
 @pytest.mark.usefixtures("model")
 async def test_the_path_between_two_nodes_names_each_edge() -> None:
     """Where does the charge route touch the database? Through Payment."""
-    result = result_data(await tools.ontology(
-        node="route:POST /api/v1/charge", to="component:database"
-    ))
+    result = result_data(
+        await ontology_reads.ontology(
+            node="route:POST /api/v1/charge", to="component:database"
+        )
+    )
 
     (path,) = result["paths"]
     assert [step["kind"] for step in path] == ["contains", "calls"]
@@ -876,7 +910,7 @@ async def test_the_path_between_two_nodes_names_each_edge() -> None:
 @pytest.mark.usefixtures("model")
 async def test_an_unknown_node_names_the_close_ones() -> None:
     with pytest.raises(ValueError, match="service:payment"):
-        await tools.ontology(node="service:paymnt")
+        await ontology_reads.ontology(node="service:paymnt")
 
 
 def test_the_ontology_is_a_read_any_granted_agent_may_use() -> None:
@@ -884,14 +918,15 @@ def test_the_ontology_is_a_read_any_granted_agent_may_use() -> None:
     assert tool is not None and tool.effect == "read" and not tool.admin
 
 
+@pytest.mark.queryspy(allow_n_plus_one=True)  # calls in turn, one read each
 @pytest.mark.usefixtures("model")
 async def test_anyone_but_an_admin_reads_only_the_apps_data() -> None:
     """The tables and the changes to them are anyone's to ask about; the
     routes, containers and providers behind them an admin's."""
     with acting_as(None, "assistant", admin=False):
-        summary = result_data(await tools.ontology())
-        routes = result_data(await tools.ontology(kind="route"))
-        table = result_data(await tools.ontology(node="object:payment_charge"))
+        summary = result_data(await ontology_reads.ontology())
+        routes = result_data(await ontology_reads.ontology(kind="route"))
+        table = result_data(await ontology_reads.ontology(node="object:payment_charge"))
     assert summary["counts"] == {"object": 2, "change": 1}
     assert "parts" not in summary
     assert summary["tables"]["service:payment"]["payment_charge"] == [
@@ -902,12 +937,15 @@ async def test_anyone_but_an_admin_reads_only_the_apps_data() -> None:
     assert table["node"]["class_name"] == "Charge"
     assert table["node"]["module"] is None  # where the code lives: an admin's
     with acting_as(None, "assistant", admin=False), pytest.raises(ValueError):
-        await tools.ontology(node="service:payment")
+        await ontology_reads.ontology(node="service:payment")
 
     with acting_as(None, "assistant", admin=True):
-        assert (result_data(await tools.ontology(kind="route")))["total"] == 151
+        assert (result_data(await ontology_reads.ontology(kind="route")))[
+            "total"
+        ] == 151
 
 
+@pytest.mark.queryspy(allow_n_plus_one=True)  # calls in turn, one read each
 @pytest.mark.usefixtures("model")
 async def test_anyone_but_an_admin_is_told_what_is_an_admins() -> None:
     """Every answer says what it leaves out, and a part asked for by name
@@ -915,20 +953,21 @@ async def test_anyone_but_an_admin_is_told_what_is_an_admins() -> None:
     where an empty list had it look further."""
     with acting_as(None, "assistant", admin=False):
         answers = [
-            result_data(await tools.ontology()),
-            result_data(await tools.ontology(kind="route")),
-            result_data(await tools.ontology(node="object:payment_charge")),
+            result_data(await ontology_reads.ontology()),
+            result_data(await ontology_reads.ontology(kind="route")),
+            result_data(await ontology_reads.ontology(node="object:payment_charge")),
         ]
         for hidden in ("service:payment", ["object:payment_charge", "route:x"]):
             with pytest.raises(ValueError, match="an admin's"):
-                await tools.ontology(node=hidden)
+                await ontology_reads.ontology(node=hidden)
     assert [a["note"] for a in answers] == [ontology_view.DOMAIN_ONLY] * 3
 
     with acting_as(None, "assistant", admin=True):
-        seen = result_data(await tools.ontology(kind="route"))
+        seen = result_data(await ontology_reads.ontology(kind="route"))
     assert ontology_view.DOMAIN_ONLY not in (seen["note"] or "")
 
 
+@pytest.mark.queryspy(allow_n_plus_one=True)  # calls in turn, one read each
 @pytest.mark.usefixtures("model")
 async def test_a_guest_reads_only_how_the_parts_fit() -> None:
     """The parts and the edges between them, what each could be built as:
@@ -939,13 +978,13 @@ async def test_a_guest_reads_only_how_the_parts_fit() -> None:
     token = current_user_id.set(guest_visitor("s"))
     try:
         with acting_as(None, "assistant", admin=False):
-            summary = result_data(await tools.ontology())
-            part = result_data(await tools.ontology(node="service:payment"))
+            summary = result_data(await ontology_reads.ontology())
+            part = result_data(await ontology_reads.ontology(node="service:payment"))
             for hidden in ("object:payment_charge", "route:GET /api/v1/r1"):
                 with pytest.raises(ValueError, match="structure"):
-                    await tools.ontology(node=hidden)
+                    await ontology_reads.ontology(node=hidden)
             with pytest.raises(ValueError):
-                await tools.ontology(route="GET /health/detailed")
+                await ontology_reads.ontology(route="GET /health/detailed")
     finally:
         current_user_id.reset(token)
     assert summary["counts"] == {"component": 2, "service": 1}
@@ -959,13 +998,15 @@ async def test_a_guest_reads_only_how_the_parts_fit() -> None:
 async def test_a_routes_dry_path_is_an_admins(app: object) -> None:
     """Every hop it can take, each at its line: the code's, so an admin's."""
     with acting_as(None, "assistant", admin=True):
-        result = result_data(await tools.ontology(route="GET /health/detailed"))
+        result = result_data(
+            await ontology_reads.ontology(route="GET /health/detailed")
+        )
     hops = result["dry_path"]["hops"]
     assert hops[0]["kind"] == "handler" and hops[0]["path"].startswith("app/")
     with acting_as(None, "assistant", admin=False), pytest.raises(ValueError):
-        await tools.ontology(route="GET /health/detailed")
+        await ontology_reads.ontology(route="GET /health/detailed")
     with acting_as(None, "assistant", admin=True), pytest.raises(ValueError):
-        await tools.ontology(route="GET /nowhere")
+        await ontology_reads.ontology(route="GET /nowhere")
 
 
 async def test_a_routes_dry_path_is_hidden_with_the_code(
@@ -977,7 +1018,7 @@ async def test_a_routes_dry_path_is_hidden_with_the_code(
     if hasattr(settings, "OVERSEER_CODE_ENABLED"):  # a stack with the Overseer
         monkeypatch.setattr(settings, "OVERSEER_CODE_ENABLED", False)
     with acting_as(None, "assistant", admin=True), pytest.raises(ValueError):
-        await tools.ontology(route="GET /health/detailed")
+        await ontology_reads.ontology(route="GET /health/detailed")
 
 
 @pytest.fixture
@@ -1021,8 +1062,16 @@ async def test_the_aggregates_say_what_each_counts_and_the_windows() -> None:
     listed = result_data(await aggregate())
 
     assert listed["aggregates"] == [
-        {"name": "documents.tags", "about": "Documents by tag"},
-        {"name": "scheduler.runs", "about": "Job runs by job"},
+        {
+            "name": "documents.tags",
+            "about": "Documents by tag",
+            "figures": "{by: {str: int}}",
+        },
+        {
+            "name": "scheduler.runs",
+            "about": "Job runs by job",
+            "figures": "{by: {str: int}}",
+        },
     ]
     assert listed["windows"] == list(ranges.DAYS)  # never "everything"'s 9999
 
@@ -1044,11 +1093,326 @@ def test_the_aggregates_are_an_admins() -> None:
 
 @pytest.mark.usefixtures("declared")
 def test_the_app_map_names_each_aggregate() -> None:
-    """She uses what her map names (the worker queues, 2026-10-25)."""
+    """She uses what her map names (the worker queues, 2026-10-25), and
+    reads a result whose keys she was told: one typed only ``BaseModel``
+    cost her a run to list them and another to read them (2026-12-16)."""
     from app.services.system.aggregate_reads import listed
 
     assert listed() == (
         "Aggregates (the aggregate tool reads each; days 1, 7, 14, 30, 90, "
-        "365 or all):\n- documents.tags: Documents by tag\n"
-        "- scheduler.runs: Job runs by job"
+        "365 or all; each with the figures it returns):\n"
+        "- documents.tags: Documents by tag {by: {str: int}}\n"
+        "- scheduler.runs: Job runs by job {by: {str: int}}"
     )
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # calls in turn, one read each
+@pytest.mark.parametrize(
+    "asked",
+    [{"kind": "function", "category": "edge-function"}, {"kind": "edge-function"}],
+)
+async def test_a_function_type_is_a_category_of_functions(
+    also: Callable[..., None], asked: dict[str, str]
+) -> None:
+    """Asked about edge functions, the AI searched every function's id for
+    words: a function's type (an edge function, an RPC, a cron) was in no
+    filter. And her map counts "748 edge-function" among a system's kinds,
+    so she asked for it as a kind: refused, which read in her script as no
+    matches, three scripts spent elsewhere (2026-12-16)."""
+    functions = [
+        FunctionNode(name="send-sms", type="edge-function"),
+        FunctionNode(name="claim_ritual", type="rpc"),
+    ]
+    also(functions)
+
+    result = result_data(await ontology_reads.ontology(**asked))
+
+    assert [n["id"] for n in result["nodes"]] == ["function:send-sms"]
+    with pytest.raises(ValueError, match="edge-function") as refused:
+        await ontology_reads.ontology(category="edge-functions")
+    assert "rpc" in str(refused.value)
+
+
+async def test_a_search_reads_what_each_node_is_about(
+    also: Callable[..., None],
+) -> None:
+    """Asked which functions scan for security problems, the AI searched
+    "security", "scan" and more: matched in the ids alone, most found
+    nothing, and a list said nothing of what each one does, so it opened
+    them one by one (2026-12-16)."""
+    scans = FunctionNode(
+        name="bulk-scan-login-health",
+        type="edge-function",
+        description="Checks every member's login for security problems. " + "x" * 300,
+    )
+    other = FunctionNode(name="claim_ritual", type="rpc", description="Claims a day.")
+    also([scans, other])
+
+    result = result_data(
+        await ontology_reads.ontology(kind="function", text="Security")
+    )
+
+    [item] = result["nodes"]
+    assert item["id"] == scans.id
+    assert item["category"] == "edge-function"
+    assert item["description"].startswith("Checks every member's login")
+    assert len(item["description"]) <= tool_models.ABOUT
+
+
+async def test_a_nodes_few_links_are_not_cut_behind_what_it_holds(
+    also: Callable[..., None],
+) -> None:
+    """Asked what reads an outside system, the AI asked its node for the
+    edges into it: the one edge was cut behind the first 100 of the 2966
+    tables the system holds, with no word of a cut, so it read every job
+    in turn to find it, sixty lookups (2026-12-16)."""
+    shop = ExternalNode(name="shop")
+    tables = [TableNode(name=f"public.t{i}") for i in range(150)]
+    reader = JobNode(name="supabase_twin", module="app.x", schedule="cron")
+    holds = [Edge(source=shop.id, target=t.id, kind=EdgeKind.CONTAINS) for t in tables]
+    reads = Edge(source=reader.id, target=shop.id, kind=EdgeKind.CALLS)
+    also([shop, *tables, reader], [*holds, reads])
+
+    result = result_data(await ontology_reads.ontology(node="external:shop"))
+
+    assert result["edges"][0]["source"] == "job:supabase_twin"
+    assert result["neighbors"][0]["id"] == "job:supabase_twin"
+    assert result["total"] == {
+        "edges": 151,
+        "neighbors": 151,
+        "contains": 150,
+        "calls": 1,
+    }
+    assert "100 of 151 edges" in result["note"]
+
+
+async def test_a_list_says_which_functions_no_longer_run_and_each_ones_auth(
+    also: Callable[..., None],
+) -> None:
+    """Asked which of a provider's functions was retired, the AI found all
+    eighteen in one search, then spent four more scripts working out which
+    no longer ran: the list did not say (2026-12-16)."""
+    runs = FunctionNode(name="elevenlabs-tts", type="edge-function", auth="none")
+    gone = FunctionNode(
+        name="voice-onboarding", type="edge-function", active=False, auth="required"
+    )
+    also([runs, gone])
+
+    result = result_data(await ontology_reads.ontology(kind="function"))
+
+    by_id = {n["id"]: n for n in result["nodes"]}
+    assert by_id[gone.id]["active"] is False
+    assert "active" not in by_id[runs.id]  # said only of one that does not run
+    assert by_id[runs.id]["auth"] == "none"
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # calls in turn, one read each
+async def test_a_listed_function_says_how_many_apps_call_it(
+    also: Callable[..., None],
+) -> None:
+    """Asked on a call to name the edge functions no app calls, the AI had
+    a two-read recipe to follow (every function, then each one's edges)
+    and searched for words she guessed instead, sixty-seven lookups, then
+    said the tool could not name them (2026-12-19). The list says it of
+    each: the job that reads the system in calls them too, and is no app."""
+    used = FunctionNode(name="send-sms", type="edge-function")
+    idle = FunctionNode(name="old-export", type="edge-function")
+    coach, hub = AppNode(name="coach"), AppNode(name="hub")
+    reader = JobNode(name="supabase_twin", module="app.x", schedule="cron")
+    calls = [
+        Edge(source=source.id, target=target.id, kind=EdgeKind.CALLS)
+        for source, target in ((coach, used), (hub, used), (reader, idle))
+    ]
+    also([used, idle, coach, hub, reader], calls)
+
+    result = result_data(await ontology_reads.ontology(kind="edge-function"))
+
+    assert {n["name"]: n["app_count"] for n in result["nodes"]} == {
+        "send-sms": 2,
+        "old-export": 0,
+    }
+    listed = result_data(await ontology_reads.ontology(kind="app"))
+    assert all("app_count" not in n for n in listed["nodes"])  # a function's alone
+
+
+async def test_a_routes_dry_path_says_when_its_hops_are_cut(app: object) -> None:
+    """A walk longer than is shown says so, as every cut list does."""
+    with acting_as(None, "assistant", admin=True):
+        result = result_data(
+            await ontology_reads.ontology(route="GET /health/detailed", limit=1)
+        )
+
+    assert len(result["dry_path"]["hops"]) == 1 < result["total"]["hops"]
+    assert f"1 of {result['total']['hops']} hops" in result["note"]
+
+
+@pytest.mark.parametrize(
+    ("said", "found"),
+    [
+        ("eleven labs", ["function:elevenlabs-tts"]),
+        ("send push", ["function:comms-send-push"]),
+        ("push eleven", []),
+    ],
+)
+async def test_a_phrase_is_matched_word_by_word(
+    also: Callable[..., None], said: str, found: list[str]
+) -> None:
+    """On a call a name arrives as it is spoken: "eleven labs" matched no
+    ``elevenlabs-tts`` and "send push" no ``comms-send-push``, so she said
+    there was none, then tried five spellings (2026-12-16). Every word is
+    looked for on its own; all of them must be there."""
+    also(
+        [
+            FunctionNode(name="elevenlabs-tts", type="edge-function"),
+            FunctionNode(name="comms-send-push", type="edge-function"),
+        ]
+    )
+
+    result = result_data(await ontology_reads.ontology(kind="function", text=said))
+
+    assert [n["id"] for n in result["nodes"]] == found
+
+
+async def test_a_listed_cron_says_when_it_runs(also: Callable[..., None]) -> None:
+    """Asked which functions run every minute, she had each schedule's
+    count and no list that said whose it was: eight lookups guessing at
+    words in descriptions (2026-12-16)."""
+    also(
+        [
+            FunctionNode(name="runner-tick", type="cron", schedule="* * * * *"),
+            # One too: it runs on a schedule of its own.
+            FunctionNode(name="sync", type="edge-function", schedule="0 * * * *"),
+            FunctionNode(name="send-sms", type="edge-function"),
+        ]
+    )
+
+    result = result_data(await ontology_reads.ontology(kind="cron"))
+
+    assert [(n["id"], n["category"], n["schedule"]) for n in result["nodes"]] == [
+        ("function:runner-tick", "cron", "* * * * *"),
+        ("function:sync", "edge-function", "0 * * * *"),
+    ]
+
+
+async def test_a_system_with_no_cron_of_its_own_still_lists_its_crons(
+    also: Callable[..., None],
+) -> None:
+    """The map counts a function with a schedule as a cron and says to ask
+    for ``kind="cron"``: with none of the cron type read, that was refused
+    as no kind at all."""
+    also([FunctionNode(name="sync", type="edge-function", schedule="0 * * * *")])
+
+    result = result_data(await ontology_reads.ontology(kind="cron"))
+
+    assert [n["id"] for n in result["nodes"]] == ["function:sync"]
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # calls in turn, one read each
+async def test_several_nodes_say_when_any_ones_edges_are_cut(
+    coach: tuple[AppNode, list[FunctionNode]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asked which app uses the most functions, she read every app at once,
+    saw no note on the answer and counted edges: 99 each for the top five,
+    whose notes were one level down (2026-12-16)."""
+    app, functions = coach
+    built: list[object] = []
+    touching = core_graph.touching
+    monkeypatch.setattr(
+        core_graph, "touching", lambda m: built.append(m) or touching(m)
+    )
+
+    both = [app.id, functions[0].id]
+    result = result_data(await ontology_reads.ontology(node=both, limit=2))
+
+    # Every function of a system read at once walked every edge once for
+    # each: the edges are indexed once for the call.
+    assert len(built) == 1
+
+    assert "1 of these" in result["note"] and "`total`" in result["note"]
+    whole = result_data(await ontology_reads.ontology(node=[functions[0].id]))
+    assert "note" not in whole
+    # Under a key of their own: a list's matches are ``nodes`` too, and a
+    # script that read one's ``["id"]`` was refused by the type check, the
+    # two being one union to it. A move lost on every such script.
+    assert [a["node"]["id"] for a in result["answers"]] == both
+    assert "nodes" not in result
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # calls in turn, one read each
+async def test_a_script_raises_how_many_a_list_gives(
+    coach: tuple[AppNode, list[FunctionNode]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asked which functions no app calls, she could count them and not
+    name them: every list stopped at a hundred, the functions' and each
+    app's calls (2026-12-16). A script that filters a list asks for all of
+    it with ``limit``, up to ``cuts.MAX_LIMIT``."""
+    app, functions = coach
+    some = result_data(await ontology_reads.ontology(kind="function", limit=2))
+    every = result_data(await ontology_reads.ontology(kind="function", limit=3))
+    calls = result_data(await ontology_reads.ontology(node=app.id, limit=2))
+    whole = result_data(await ontology_reads.ontology(node=app.id, limit=3))
+
+    assert len(some["nodes"]) == 2 and "2 of 3" in some["note"]
+    # Told to raise what is already at its most, a reader asks again.
+    assert f"`limit` (at most {cuts.MAX_LIMIT})" in some["note"]
+    assert len(every["nodes"]) == 3 and not every.get("note")
+    assert len(calls["edges"]) == 2 and "2 of 3 edges" in calls["note"]
+    assert len(whole["edges"]) == 3 and not whole.get("note")
+
+    monkeypatch.setattr(cuts, "MAX_LIMIT", 1)
+    held = result_data(await ontology_reads.ontology(kind="function", limit=50))
+    assert len(held["nodes"]) == 1
+
+
+def test_the_limit_she_is_told_is_the_one_held() -> None:
+    """The tool's own words name the most ``limit`` gives."""
+    assert f"at most {cuts.MAX_LIMIT}" in (ontology_reads.ontology.__doc__ or "")
+
+
+@pytest.mark.parametrize(("asked", "held"), [(-1, 1), (7, 7), (10**6, 500)])
+def test_a_callers_count_is_held_between_one_and_the_most(
+    asked: int, held: int
+) -> None:
+    """``logs(limit=-1)`` sliced from the end, past its 500."""
+    assert cuts.held(asked, 500) == held
+
+
+@pytest.mark.parametrize(
+    ("description", "shown"),
+    [
+        # Nothing cut before the word: no mark saying there was.
+        ("Sends SMS. Uses Twilio to send.", "Sends SMS. Uses Twilio to send."),
+        ("Uses Twilio. Then waits.", "Uses Twilio."),
+    ],
+)
+def test_what_a_search_shows_is_marked_only_where_it_is_cut(
+    description: str, shown: str
+) -> None:
+    assert tool_models.about(description, ["twilio"]) == shown
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # calls in turn, one read each
+async def test_a_search_shows_where_the_word_was_found(
+    also: Callable[..., None],
+) -> None:
+    """Asked which functions talk to a provider, she found all eighteen in
+    one search and read every one again: four showed a first sentence cut
+    before the word they matched on, so nothing said why they were there
+    (2026-12-16). A search shows the stretch that has the word."""
+    late = FunctionNode(
+        name="send-voicedrop",
+        type="edge-function",
+        description=(
+            "Sends ringless voicemail drops to one or more recipients using"
+            " VoiceDrop, optionally generating personalized audio for each of"
+            " them first with the ElevenLabs API. Retries twice."
+        ),
+    )
+    also([late])
+
+    found = result_data(await ontology_reads.ontology(kind="function", text="eleven"))
+    listed = result_data(await ontology_reads.ontology(kind="function"))
+
+    assert "ElevenLabs" in found["nodes"][0]["description"]
+    assert len(found["nodes"][0]["description"]) <= tool_models.ABOUT + 3
+    assert listed["nodes"][0]["description"].startswith("Sends ringless")

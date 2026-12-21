@@ -114,7 +114,7 @@ class _FakeAgent:
         self.released = released
 
     @asynccontextmanager
-    async def run_stream_events(self, prompt: str) -> AsyncIterator[Any]:
+    async def run_stream_events(self, prompt: str, **kwargs: Any) -> AsyncIterator[Any]:
         self.heard["message"] = prompt
         yield _FakeEventStream(self.released)
 
@@ -235,7 +235,9 @@ class TestTheTurnCarriesItsUser:
 
         class _RecordingAgent(_FakeAgent):
             @asynccontextmanager
-            async def run_stream_events(self, prompt: str) -> "AsyncIterator[Any]":
+            async def run_stream_events(
+                self, prompt: str, **kwargs: Any
+            ) -> "AsyncIterator[Any]":
                 seen["user_id"] = current_user_id.get()
                 yield _FakeEventStream()
 
@@ -250,6 +252,48 @@ class TestTheTurnCarriesItsUser:
 
         assert seen["user_id"] == "u42"
         assert current_user_id.get() is None
+
+
+class TestAHeardTurnTellsItsCards:
+    """A card drawn on a turn that is said aloud answers what to say beside
+    it (``cards.SAY``): the turn has to tell its card stage it is heard,
+    and only where the card is seen. A terminal's voice turn, or a picture
+    looked at on a call, plays the answer and shows no card."""
+
+    @pytest.mark.parametrize(
+        ("heard", "shown", "beside"),
+        [(True, True, True), (True, False, False), (False, True, False)],
+        ids=["page", "voice-only", "typed"],
+    )
+    async def test_the_streaming_path_stages_cards_as_heard(
+        self,
+        harness: tuple[AIService, MagicMock, dict[str, Any], pytest.MonkeyPatch],
+        heard: bool,
+        shown: bool,
+        beside: bool,
+    ) -> None:
+        from app.services.ai.domains.chat import cards
+
+        service, _recorder, _captured, monkeypatch = harness
+        _stub_resolve(monkeypatch, _custom_config())
+        seen: dict[str, Any] = {}
+
+        class _RecordingAgent(_FakeAgent):
+            @asynccontextmanager
+            async def run_stream_events(
+                self, prompt: str, **kwargs: Any
+            ) -> AsyncIterator[Any]:
+                seen["heard"] = cards._heard.get()
+                yield _FakeEventStream()
+
+        monkeypatch.setattr(prompt_module, "get_agent", _built(_RecordingAgent()))
+
+        async for _chunk in service.stream_chat(
+            "draw it", user_id="7", heard=heard, shown=shown
+        ):
+            pass
+
+        assert seen["heard"] is beside
 
 
 class TestTheTurnCarriesItsSubject:
@@ -268,7 +312,9 @@ class TestTheTurnCarriesItsSubject:
 
         class _RecordingAgent(_FakeAgent):
             @asynccontextmanager
-            async def run_stream_events(self, prompt: str) -> AsyncIterator[Any]:
+            async def run_stream_events(
+                self, prompt: str, **kwargs: Any
+            ) -> AsyncIterator[Any]:
                 seen["subject"] = current_subject.get()
                 yield _FakeEventStream()
 
@@ -363,7 +409,9 @@ class _CutOffResult(_FakeResult):
 
 class _CutOffAgent(_FakeAgent):
     @asynccontextmanager
-    async def run_stream_events(self, prompt: str) -> "AsyncIterator[Any]":
+    async def run_stream_events(
+        self, prompt: str, **kwargs: Any
+    ) -> "AsyncIterator[Any]":
         class _Events:
             def __aiter__(self) -> "AsyncIterator[Any]":
                 return self._events()
@@ -1049,7 +1097,9 @@ class TestToolUseSurfacing:
 
         class _Thinking(_FakeAgent):
             @asynccontextmanager
-            async def run_stream_events(self, prompt: str) -> AsyncIterator[Any]:
+            async def run_stream_events(
+                self, prompt: str, **kwargs: Any
+            ) -> AsyncIterator[Any]:
                 class _Events:
                     def __aiter__(self) -> AsyncIterator[Any]:
                         return self._events()
@@ -1155,4 +1205,40 @@ class TestStreamChatAttribution:
 
         action = recorder.call_args.args[0]
         assert action == "chat:assistant"
+
+
+class TestTheTurnIsCapped:
+    """The chat page's turn ran with no tool call limit: a local model sent
+    one script 26 times, 44 tool calls in one turn (2026-12-16). Capped as
+    the chat kit caps it, from the one rule."""
+
+    @pytest.mark.parametrize(
+        ("code_mode", "tool_calls", "moves"), [(False, 4, 50), (True, None, 17)]
+    )
+    async def test_streaming_path_caps_its_turn(
+        self,
+        harness: tuple[AIService, MagicMock, dict[str, Any], pytest.MonkeyPatch],
+        code_mode: bool,
+        tool_calls: int | None,
+        moves: int,
+    ) -> None:
+        service, _recorder, _captured, monkeypatch = harness
+        _stub_resolve(monkeypatch, _custom_config(code_mode=code_mode))
+        seen: dict[str, Any] = {}
+
+        class _RecordingAgent(_FakeAgent):
+            @asynccontextmanager
+            async def run_stream_events(
+                self, prompt: str, **kwargs: Any
+            ) -> AsyncIterator[Any]:
+                seen.update(kwargs)
+                yield _FakeEventStream()
+
+        monkeypatch.setattr(prompt_module, "get_agent", _built(_RecordingAgent()))
+
+        async for _chunk in service.stream_chat("anything?", user_id="7"):
+            pass
+
+        assert seen["usage_limits"].tool_calls_limit == tool_calls
+        assert seen["usage_limits"].request_limit == moves
 {% endif %}

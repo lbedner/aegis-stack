@@ -12,7 +12,7 @@ from app.core import source_index
 from app.core.source_functions import span
 from app.core.source_index import Index, within
 from app.services.shared.deps import caller_is_admin
-from app.services.system import dry_path
+from app.services.system import cuts, dry_path
 from app.services.system.tool_models import RouteWalk, SourceRead, Walk
 
 MAX_LINES = 150  # one definition, not a turn's worth of file
@@ -31,6 +31,7 @@ async def route_walk(route: str, limit: int) -> RouteWalk:
     return RouteWalk(
         dry_path=Walk.model_validate({**dict(walked), "hops": hops}),
         total={"hops": len(walked.hops)},
+        note=cuts.cut(None, len(walked.hops), limit, cuts.WALKED),
     )
 
 

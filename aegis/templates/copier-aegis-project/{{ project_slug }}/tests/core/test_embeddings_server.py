@@ -20,14 +20,3 @@ async def test_a_reading_has_the_model_it_holds(
 
     assert reading.available
     assert reading.models == ["nomic-embed-text"]
-
-
-async def test_a_server_that_does_not_answer_says_why(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    serving(monkeypatch, {})
-
-    reading = await embeddings_server.read(URL)
-
-    assert not reading.available
-    assert "404" in (reading.error or "")

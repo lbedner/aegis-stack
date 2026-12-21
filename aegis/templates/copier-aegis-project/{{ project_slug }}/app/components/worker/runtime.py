@@ -25,6 +25,7 @@ from app.core.config import settings
 from app.core.log import logger
 from app.core.queue_workers import concurrency_for
 from app.core.key_family import KeyFamily
+from app.core.redis_streams import decoded
 
 RUNTIME_KEY_PREFIX = "worker:"
 RUNTIME_KEY_SUFFIX = ":runtime"
@@ -186,16 +187,12 @@ def engine_version(package: str) -> str:
         return ""
 
 
-def _text(value: Any) -> str:
-    return value.decode() if isinstance(value, bytes) else str(value)
-
-
 async def read_runtime(redis: Any) -> list[dict[str, str]]:
     """Every live worker's report, by queue then worker."""
     reports = []
     async for key in redis.scan_iter(match=runtime_key("*"), count=100):
         fields = await redis.hgetall(key)
-        reports.append({_text(k): _text(v) for k, v in fields.items()})
+        reports.append({decoded(k): decoded(v) for k, v in fields.items()})
     return sorted(reports, key=lambda r: (r.get("queue", ""), r.get("worker", "")))
 
 

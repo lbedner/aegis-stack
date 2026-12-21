@@ -19,7 +19,7 @@ from app.services.system.errors.models import (
     ErrorSearch,
 )
 from app.core.key_family import KeyFamily
-from app.services.system.redis_keys import decoded
+from app.core.redis_streams import decoded
 
 InsertResult = Literal["inserted", "replay", "expired", "fenced"]
 PREFIX = "aegis:errors:"

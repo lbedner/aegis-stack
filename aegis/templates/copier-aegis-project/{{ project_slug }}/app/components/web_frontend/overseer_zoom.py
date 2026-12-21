@@ -227,7 +227,7 @@ def missing(lacks: list[str]) -> list[dict[str, Any]]:
     """A slot for each part a service lacks (the parts pattern's steps), in
     the lane it would have: a hole in the shape every service shares."""
     return [
-        _node(
+        plain_node(
             f"missing:{label}",
             label,
             f"Missing: {service_parts.HAS[label][0]}",
@@ -289,7 +289,7 @@ def _piece(piece: Piece, held: Held, tables: dict[str, str]) -> dict[str, Any]:
     urls = {m: overseer_code.module_url(m) for m in piece.modules}
     names = [PurePosixPath(path).stem for path in piece.paths]
     files = ", ".join(n for n in names if n != "__init__")
-    return _node(
+    return plain_node(
         piece.key,
         piece.title,
         f"Files: {files}" if files else piece.title,
@@ -436,7 +436,7 @@ def title_of(key: str) -> str:
 def _code(key: str) -> dict[str, Any]:
     """A worker's queue or task, or a container, as a node of its own: its
     name, and what it is under it."""
-    return _node(key, title_of(key), CODE[key.partition(":")[0]])
+    return plain_node(key, title_of(key), CODE[key.partition(":")[0]])
 
 
 async def stated(stack: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -462,7 +462,7 @@ async def stated(stack: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _outside(key: str) -> dict[str, Any]:
     """An outside provider's node: no page, no health check of ours."""
-    return _node(
+    return plain_node(
         key,
         title_of(key),
         topology.ROLE_LABELS[topology.Role.OUTSIDE],
@@ -470,7 +470,7 @@ def _outside(key: str) -> dict[str, Any]:
     )
 
 
-def _node(key: str, title: str, message: str, **extra: Any) -> dict[str, Any]:
+def plain_node(key: str, title: str, message: str, **extra: Any) -> dict[str, Any]:
     """A node of ours with no page or health check (an outside provider, a
     piece of a service, a part it lacks): ``extra`` says the rest."""
     return {

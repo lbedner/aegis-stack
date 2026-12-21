@@ -83,6 +83,7 @@ async def list_models(
     include_disabled: bool = False,
     released_after: date | None = None,
     mode: str | None = "chat",
+    modes: list[str] | None = None,
 ) -> list[LLMListResult]:
     """List LLM models from catalog with optional filtering.
 
@@ -100,6 +101,7 @@ async def list_models(
         mode: The kind of model ("chat", a voice kind), or None for every
             kind; a chat listing is the default, so no caller picking a
             model to talk to is offered a voice one
+        modes: Several kinds in one read, in place of ``mode``
 
     Returns:
         List of LLMListResult with model summary data
@@ -117,6 +119,7 @@ async def list_models(
             limit=None if vendors else limit,
             released_after=released_after,
             mode=mode,
+            modes=modes,
         )
         if vendors:
             models = _capped_per_vendor(models, limit)

@@ -23,6 +23,15 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def nothing_sent(request: pytest.FixtureRequest) -> None:
+    """A walk reaches the routes that hand work to the worker: none is sent.
+    With no queue to reach (CI) the document a test before it left made its
+    read a 500."""
+    if find_spec("app.components.worker") is not None:
+        request.getfixturevalue("queued")
+
+
 @pytest.mark.queryspy(allow_n_plus_one=True)  # one request per route walked
 def test_nothing_refuses_the_local_dev_build(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch

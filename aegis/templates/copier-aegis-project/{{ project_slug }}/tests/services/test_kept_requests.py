@@ -15,7 +15,7 @@ from app.core.ontology.parts import node_of
 from app.core.parts import Category
 from app.core.replays import Hop
 from app.core.tools import get_tool, result_data
-from app.services.system import kept_requests, service_pieces, tools
+from app.services.system import cuts, kept_requests, service_pieces, tools
 from app.services.system.service_pieces import Piece
 from tests._ontology import model_of
 from tests._replays import kept
@@ -111,7 +111,11 @@ async def test_illianas_tool_reads_what_the_api_does() -> None:
     )
     await _id("/api/v1/other")
     recent = [r.model_dump(mode="json") for r in await kept_requests.recent()]
-    assert result_data(await tools.requests()) == {"requests": recent, "kept": replays.KEEP}
+    assert result_data(await tools.requests()) == {
+        "requests": recent,
+        "total": 2,
+        "kept": replays.KEEP,
+    }
     assert (result_data(await tools.requests(route="/me")))["requests"] == recent[1:]
     found = await kept_requests.find(request_id)
     assert found is not None
@@ -138,3 +142,18 @@ def test_every_part_a_hop_names_reads_as_the_dry_path_names_it() -> None:
             named[name] = (kept_requests._named((hop,), ids), (dry,))
     assert named
     assert {name: pair for name, pair in named.items() if pair[0] != pair[1]} == {}
+
+
+async def test_the_tool_says_when_it_lists_fewer_than_are_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list that stops short says so: cut with nothing said, a reader
+    took the ones shown for all of them (a node's edges, 2026-12-16)."""
+    monkeypatch.setattr(cuts, "MAX_NODES", 2)
+    for i in range(3):
+        await _id(f"/api/v1/users/{i}", route="/api/v1/users/{id}")
+
+    listed = result_data(await tools.requests())
+
+    assert len(listed["requests"]) == 2 and listed["total"] == 3
+    assert "2 of 3" in listed["note"]

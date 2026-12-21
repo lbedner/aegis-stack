@@ -423,8 +423,9 @@ async def seeded_active(session: AsyncSession, settings: Any) -> VoiceProfile:
     when there is none yet."""
     if (active := await active_profile(session)) is not None:
         return active
-    await _seeded_profile(session, settings)
-    return await active_profile(session)  # type: ignore[return-value]
+    # The one just seeded is the active one: not read a second time.
+    seeded = await _seeded_profile(session, settings)
+    return seeded or await active_profile(session)  # type: ignore[return-value]
 
 
 # Why the profiles did not load at startup, as the voice screens' banner

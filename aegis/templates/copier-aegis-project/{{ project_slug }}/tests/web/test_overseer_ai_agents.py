@@ -133,6 +133,7 @@ def test_the_drawer_edits_the_definition(
     assert "Extends" in grants and "assistant" in grants
     # What it leaves unticked is its parent's: said beside the ticks.
     assert "assistant" in text(one(form, "[data-inherits]"))
+    assert "takes that section's place" in text(one(form, "[data-extends-prompt]"))
     assert client.get(f"{PARTIALS}/agents/nobody/drawer").status_code == 404
 
 

@@ -153,9 +153,11 @@ async def save_turn(
     provider: str,
     usage: dict[str, Any] | None = None,
     interrupted: bool = False,
+    agent: str | None = None,
 ) -> None:
     """The turn into the conversation, as a typed turn is kept: ``usage``
-    is its share of the call (tokens and cost), for its footer. A turn the
+    is its share of the call (tokens and cost), for its footer, ``agent``
+    the one the call named to answer it (its drawer opens that one). A turn the
     call dropped in the middle of is ``interrupted``, and keeps what was
     asked so the next call can pick it up (``resumed``)."""
     conversation = await ai.get_conversation(conversation_id)
@@ -172,6 +174,8 @@ async def save_turn(
     if trace:
         metadata["tool_trace"] = trace
     metadata.update(usage or {})
+    if agent:
+        metadata["agent"] = {"slug": agent}
     if interrupted:
         metadata.update(interrupted=True, asked=heard)
     conversation.add_message(MessageRole.ASSISTANT, said, metadata=metadata)

@@ -8,7 +8,7 @@ import pytest
 from app.core import source_index
 from app.core.config import settings
 from app.core.tools import acting_as, result_data
-from app.services.system import source_read, tools
+from app.services.system import ontology_reads, source_read
 from tests._files import write_tree
 
 JOBS = (
@@ -84,12 +84,12 @@ async def test_the_source_is_an_admins(monkeypatch: pytest.MonkeyPatch) -> None:
     while the source is hidden."""
     name = "app.services.system.source_read.MAX_LINES"
     with acting_as(None, "assistant", admin=True):
-        read = result_data(await tools.ontology(source=name))
+        read = result_data(await ontology_reads.ontology(source=name))
     assert read["text"].startswith("MAX_LINES =")
     with acting_as(None, "assistant", admin=False), pytest.raises(ValueError):
-        await tools.ontology(source=name)
+        await ontology_reads.ontology(source=name)
     monkeypatch.setattr(settings, "APP_ENV", "production")
     if hasattr(settings, "OVERSEER_CODE_ENABLED"):
         monkeypatch.setattr(settings, "OVERSEER_CODE_ENABLED", False)
     with acting_as(None, "assistant", admin=True), pytest.raises(ValueError):
-        await tools.ontology(source=name)
+        await ontology_reads.ontology(source=name)

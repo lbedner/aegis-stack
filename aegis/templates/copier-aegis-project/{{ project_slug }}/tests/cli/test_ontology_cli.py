@@ -68,7 +68,7 @@ class TestLookingUp:
 
     def test_several_nodes_in_one_ask(self) -> None:
         ids = [n["id"] for n in _found("find", "--kind", "component")["nodes"][:2]]
-        assert [n["node"]["id"] for n in _found("node", *ids)["nodes"]] == ids
+        assert [n["node"]["id"] for n in _found("node", *ids)["answers"]] == ids
 
     def test_paths_run_between_two_parts(self) -> None:
         first, second = (

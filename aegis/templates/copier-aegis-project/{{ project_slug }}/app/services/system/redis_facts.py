@@ -16,6 +16,7 @@ from app.core.config import settings
 from app.core.formatting import counted, format_ago
 from app.core.key_family import KeyFamily
 from app.core.log import logger
+from app.core.redis_streams import decoded
 from app.core.series import sparkline
 from app.services.system import redis_keys
 from app.services.system.models import (
@@ -25,7 +26,7 @@ from app.services.system.models import (
     ReaderGroup,
     Tally,
 )
-from app.services.system.redis_keys import decoded, shown
+from app.services.system.redis_keys import shown
 
 # ponytail: a family's figures read its first FACT_KEYS keys and a stream's
 # newest RECENT_CAP entries of the hour; past either they say so.

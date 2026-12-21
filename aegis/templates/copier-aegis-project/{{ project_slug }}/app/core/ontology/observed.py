@@ -35,10 +35,12 @@ DECLARING = (EdgeKind.CALLS, EdgeKind.DEPENDS_ON, EdgeKind.CONTAINS)
 
 async def running() -> SystemModel:
     """The model (``shared.twin``) with what this build has done so far:
-    what its readers (the API, the MCP tool) give out."""
+    what its readers (the API, the MCP tool) give out, every outside system
+    it reads laid on (``outside``)."""
+    from app.core.ontology import outside
     from app.core.ontology.shared import twin
 
-    model = await twin()
+    model = await outside.laid(await twin())
     return overlaid(model, await edges.observed(), time.time())
 
 

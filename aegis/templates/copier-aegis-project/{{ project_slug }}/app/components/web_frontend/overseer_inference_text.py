@@ -32,7 +32,7 @@ from app.core.formatting import format_duration_ms, format_relative_time
 from app.core.log import logger
 from app.core.model_picker import format_context_window
 
-from .overseer_live import ServerPage, view_events
+from .overseer_live import LiveBlock, ServerPage
 from .overseer_nav import SectionRequest
 from .rendering import status_cell
 
@@ -60,6 +60,7 @@ FAILED = {"load": "Load failed", "unload": "Unload failed"}
 MODELS_EVENTS = f"{PARTIALS}/models/events"
 MODELS_EVENT = "inference-models"
 MODELS_TEMPLATE = "pages/overseer/inference/_models_table.html"
+MODELS_LIVE = LiveBlock(MODELS_EVENTS, MODELS_EVENT, MODELS_TEMPLATE)
 ACTIVITY_EVENTS = f"{PARTIALS}/activity/events"
 ACTIVITY_EVENT = "inference-activity"
 ACTIVITY_BODY = "pages/overseer/inference/_text_activity_body.html"
@@ -209,8 +210,6 @@ async def models_view() -> dict[str, Any]:
         "partials": PARTIALS,
         "models": model_rows(server),
         "can_move": server.can_load_unload,
-        "models_events": MODELS_EVENTS,
-        "models_event": MODELS_EVENT,
     }
 
 
@@ -288,15 +287,11 @@ async def activity_view() -> dict[str, Any]:
     return {"events": await _activity_rows()}
 
 
-models_events = view_events(
-    MODELS_EVENT, MODELS_TEMPLATE, models_view, MODELS_INTERVAL_SECONDS
-)
-overview_events = view_events(
-    OVERVIEW_EVENT, OVERVIEW_BODY, overview_view, MODELS_INTERVAL_SECONDS
-)
-activity_events = view_events(
-    ACTIVITY_EVENT, ACTIVITY_BODY, activity_view, MODELS_INTERVAL_SECONDS
-)
+models_events = MODELS_LIVE.stream(models_view, MODELS_INTERVAL_SECONDS)
+OVERVIEW_LIVE = LiveBlock(OVERVIEW_EVENTS, OVERVIEW_EVENT, OVERVIEW_BODY)
+overview_events = OVERVIEW_LIVE.stream(overview_view, MODELS_INTERVAL_SECONDS)
+ACTIVITY_LIVE = LiveBlock(ACTIVITY_EVENTS, ACTIVITY_EVENT, ACTIVITY_BODY)
+activity_events = ACTIVITY_LIVE.stream(activity_view, MODELS_INTERVAL_SECONDS)
 
 
 async def context(tab: str, req: SectionRequest) -> dict[str, Any]:
@@ -305,15 +300,9 @@ async def context(tab: str, req: SectionRequest) -> dict[str, Any]:
     if not inference_engine_class().SERVES:
         return {"unset": engines.text_unset()}
     if tab == "activity":
-        return await activity_view() | {
-            "activity_events": ACTIVITY_EVENTS,
-            "activity_event": ACTIVITY_EVENT,
-        }
+        return await activity_view() | {"live_block": ACTIVITY_LIVE}
     if tab == "models":
-        return await models_view()
+        return await models_view() | {"live_block": MODELS_LIVE}
     if tab == PERFORMANCE[0]:
         return await _performance(req)
-    return await overview_view() | {
-        "overview_events": OVERVIEW_EVENTS,
-        "overview_event": OVERVIEW_EVENT,
-    }
+    return await overview_view() | {"live_block": OVERVIEW_LIVE}

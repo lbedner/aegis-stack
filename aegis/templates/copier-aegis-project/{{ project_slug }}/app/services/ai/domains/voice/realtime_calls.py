@@ -363,6 +363,7 @@ async def drive(
             provider=provider or "openai",
             usage=shares,
             interrupted=interrupted,
+            agent=agent_slug,
         )
         so_far = now
         return float(now["cost"])
@@ -378,7 +379,9 @@ async def drive(
                 admin=admin,
             ),
             reading_stage(),
-            card_stage() as drawn,
+            # Heard beside a card only where the call shows them (the
+            # page's; a meeting's room is shown none).
+            card_stage(heard=on_drawn is not None) as drawn,
         ):
             log.drawn = drawn
             async with realtime.session() as session:

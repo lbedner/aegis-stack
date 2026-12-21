@@ -12,7 +12,7 @@ from app.components.inference.activity import (
 )
 from app.components.inference.engine import InferenceServerStatus, NoEngine
 from app.components.inference.ollama import OllamaEngine
-from app.core import hearing_server, series, speech_server
+from app.core import hearing_server, mlx_audio_server, series, speech_server
 from app.core.config import settings
 from app.core.speech_server import SpeechServerReading
 from app.services.system.health_inference import check_inference_health
@@ -30,9 +30,11 @@ from tests._fake_ollama import (
     down,
     hearing,
     no_chat,
+    read_as,
     serve,
     serving,
 )
+from tests._speech_server import HALFWAY, HALFWAY_SAID, PARAKEET
 
 
 class TestActivityTracker:
@@ -259,18 +261,27 @@ class TestSpeechServer:
         serve(monkeypatch)
         monkeypatch.setattr(settings, "SPEECH_BASE_URL", SPEECH_URL)
 
-    def _answers(
-        self, monkeypatch: pytest.MonkeyPatch, reading: SpeechServerReading
+    async def test_mlx_audio_down_beside_a_chat_server_is_its_own_check(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        async def read(url: str) -> SpeechServerReading:
-            return reading
+        """The component reads as its text engine (``inference_status``):
+        a second speech server that is down shows under it, by name."""
+        from tests._fake_ollama import MLX_AUDIO_DOWN
 
-        monkeypatch.setattr(speech_server, "read", read)
+        read_as(monkeypatch, speech_server, SPEECH_READY)
+        read_as(monkeypatch, mlx_audio_server, MLX_AUDIO_DOWN)
+
+        status = await check_inference_health()
+
+        found = status.sub_components[mlx_audio_server.SLUG]
+        assert found.status == ComponentStatusType.UNHEALTHY
+        assert found.message == "mlx-audio server not reachable"
+        assert status.status == ComponentStatusType.HEALTHY  # the text engine's
 
     async def test_its_voices_are_in_the_inference_check(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        self._answers(monkeypatch, SPEECH_READY)
+        read_as(monkeypatch, speech_server, SPEECH_READY)
 
         status = await check_inference_health()
 
@@ -284,7 +295,7 @@ class TestSpeechServer:
     async def test_one_that_does_not_answer_is_unhealthy(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        self._answers(monkeypatch, SPEECH_DOWN)
+        read_as(monkeypatch, speech_server, SPEECH_DOWN)
 
         speech = (await check_inference_health()).sub_components[speech_server.SLUG]
 
@@ -298,7 +309,7 @@ class TestSpeechServer:
                 raise httpx.ReadError("/api/ps failed")
 
         serve(monkeypatch, Failing)
-        self._answers(monkeypatch, SPEECH_READY)
+        read_as(monkeypatch, speech_server, SPEECH_READY)
 
         status = await check_inference_health()
 
@@ -326,7 +337,7 @@ class TestSpeechServer:
     ) -> None:
         """The check is the component's; each engine under it is named as
         its ``inference[...]`` is, and says what it holds."""
-        self._answers(monkeypatch, SPEECH_READY)
+        read_as(monkeypatch, speech_server, SPEECH_READY)
 
         status = await check_inference_health()
 
@@ -340,7 +351,7 @@ class TestSpeechServer:
     ) -> None:
         """Every reader of the check (the status table, the diagram, the
         card) finds the text engine's version and models on the check itself."""
-        self._answers(monkeypatch, SPEECH_READY)
+        read_as(monkeypatch, speech_server, SPEECH_READY)
 
         status = await check_inference_health()
 
@@ -356,7 +367,7 @@ class TestSpeechServer:
         from tests import _fake_splash
         from tests._fake_ollama import metered
 
-        self._answers(monkeypatch, SPEECH_READY)
+        read_as(monkeypatch, speech_server, SPEECH_READY)
         metered(monkeypatch, "splash", _fake_splash.ROUTES)
         await series.sample(sampler.ENGINE_METRICS)
 
@@ -378,7 +389,7 @@ class TestSpeechServer:
         # whether its check passes or fails.
         picked = inference.ENGINES["splash"]
         monkeypatch.setattr(inference, "inference_engine_class", lambda: picked)
-        self._answers(monkeypatch, SPEECH_READY)
+        read_as(monkeypatch, speech_server, SPEECH_READY)
 
         status = await check_inference_health()
 
@@ -450,6 +461,26 @@ class TestHearingServer:
 
         assert heard.status == expected
 
+    @pytest.mark.parametrize(
+        "reading",
+        [dict(available=False, models=[], loaded=None), dict(models=[], loaded=[])],
+    )
+    async def test_one_fetching_its_model_says_that_and_how_far(
+        self, monkeypatch: pytest.MonkeyPatch, reading: dict[str, Any]
+    ) -> None:
+        """Through a five-minute fetch it read "holds no models", the words
+        for a server that never had one (2026-12-16); and speaches answers
+        nothing at all while it fetches its first."""
+        update = reading | {"fetching": {PARAKEET: HALFWAY}}
+        hearing(monkeypatch, HEARING_READY.model_copy(update=update))
+
+        heard = (await check_inference_health()).sub_components[hearing_server.SLUG]
+
+        assert heard.status == ComponentStatusType.WARNING
+        assert heard.message == (
+            f"Hearing server is downloading its model ({HALFWAY_SAID})"
+        )
+
     async def test_without_an_address_there_is_none(self) -> None:
         status = await check_inference_health()
 
@@ -517,6 +548,33 @@ class TestNoChatServer:
         assert status.sub_components[embeddings_server.SLUG].status == expected
         assert status.status == expected
 
+    @pytest.mark.parametrize(
+        ("down", "expected", "said"),
+        [
+            (False, ComponentStatusType.HEALTHY, "mlx-audio • Qwen3-TTS-0.6B"),
+            (True, ComponentStatusType.UNHEALTHY, "mlx-audio server not reachable"),
+        ],
+    )
+    async def test_mlx_audio_is_in_the_check(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        down: bool,
+        expected: ComponentStatusType,
+        said: str,
+    ) -> None:
+        """A voice speaks through it: down, its check says which server,
+        and with no chat model server the component reads as it does."""
+        from tests._fake_ollama import MLX_AUDIO_DOWN, MLX_AUDIO_READY
+
+        reading = MLX_AUDIO_DOWN if down else MLX_AUDIO_READY
+        read_as(monkeypatch, mlx_audio_server, reading)
+
+        status = await check_inference_health()
+
+        found = status.sub_components[mlx_audio_server.SLUG]
+        assert (found.status, found.message) == (expected, said)
+        assert status.status == expected
+
     async def test_the_dashboard_card_and_modal_show_its_other_servers(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -539,7 +597,8 @@ class TestNoChatServer:
         status = await check_inference_health()
 
         card = texts(InferenceCard(status).build())
-        assert {"Speech", "Healthy", "Hearing", "Not added"} <= set(card)
+        named = {speech_server.NAME, hearing_server.NAME, mlx_audio_server.NAME}
+        assert {*named, "Healthy", "Not added"} <= set(card)
         assert NoEngine.LABEL in card
         assert not {"Active Model", "VRAM", "Models"} & set(card)
 
@@ -549,7 +608,7 @@ class TestNoChatServer:
         dialog.show()
 
         assert not {"Models", "Activity"} & set(tab_names(dialog))
-        assert {text_unset(), "Speech", "Healthy", "Not added"} <= set(texts(dialog))
+        assert {text_unset(), *named, "Healthy", "Not added"} <= set(texts(dialog))
         assert not [n for n in walk(dialog) if isinstance(n, OverviewSection)]
         assert polls == []
 

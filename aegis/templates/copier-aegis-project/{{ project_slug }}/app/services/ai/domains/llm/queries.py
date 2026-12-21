@@ -179,10 +179,12 @@ async def catalog_models(
     limit: int | None = None,
     released_after: date | None = None,
     mode: str | None = "chat",
+    modes: Sequence[str] | None = None,
 ) -> list[LargeLanguageModel]:
     """Catalog rows newest-first with both orgs loaded.
 
-    ``vendor`` is a substring match, ``vendors`` an exact whitelist.
+    ``vendor`` is a substring match, ``vendors`` an exact whitelist;
+    ``modes`` several kinds in one read, in place of ``mode``.
     ``released_after`` keeps models released on or after that day; an
     undated model has nothing to compare, so a window leaves it out.
     ``mode`` is the kind of model (chat unless asked; None for every
@@ -206,7 +208,9 @@ async def catalog_models(
                 LargeLanguageModel.title.ilike(f"%{pattern}%"),
             )
         )
-    if mode:
+    if modes is not None:
+        stmt = stmt.where(col(LargeLanguageModel.mode).in_(modes))
+    elif mode:
         stmt = stmt.where(LargeLanguageModel.mode == mode)
     if vendor:
         stmt = stmt.where(LLMOrg.name.ilike(f"%{vendor}%"))

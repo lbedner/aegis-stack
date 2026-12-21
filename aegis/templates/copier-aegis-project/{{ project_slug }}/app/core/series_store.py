@@ -10,18 +10,27 @@ apart and a week of history cost.
 
 Each series is listed in its sampler's index set, so a read never scans
 the keyspace.
+
+The samplers whose readings changed are a stream beside them (``announce``,
+read on from a ``mark`` by ``announced``): what a pushed view waits on.
 """
 
+import asyncio
 from bisect import bisect_left
+from collections import deque
+import contextlib
 from operator import itemgetter
 import time
 from typing import Any
 
+from app.core import redis_streams
+from app.core.redis_streams import decoded
+
 Points = dict[str, list[tuple[float, float]]]
-
-
-def _text(value: Any) -> str:
-    return value.decode() if isinstance(value, bytes) else str(value)
+# The samplers whose readings changed, newest last: a stream a live view
+# reads on from its mark (``announce``, ``announced``), capped.
+CHANGES = "series-changes"
+CHANGES_KEPT = 1000
 
 
 def _member(at: float, value: float) -> str:
@@ -32,7 +41,7 @@ def _member(at: float, value: float) -> str:
 
 def _point(member: Any) -> tuple[float, float]:
     """A point as ``_member`` stored it."""
-    at, value = _text(member).split(":")
+    at, value = decoded(member).split(":")
     return float(at), float(value)
 
 
@@ -52,6 +61,44 @@ class SeriesStore:
             )
         else:
             self._store = {}
+        # Without Redis: the names announced, how many ever, and a waiter's
+        # wake.
+        self._said: deque[str] = deque(maxlen=CHANGES_KEPT)
+        self._count = 0
+        self._news = asyncio.Event()
+
+    async def announce(self, name: str) -> None:
+        """Sampler ``name``'s reading changed: said to whoever waits on it."""
+        if self._redis is not None:
+            await self._redis.xadd(
+                CHANGES, {"sampler": name}, maxlen=CHANGES_KEPT, approximate=True
+            )
+            return
+        self._said.append(name)
+        self._count += 1
+        self._news.set()
+
+    async def mark(self) -> str:
+        """Where the changes stand now: what ``announced`` reads on from."""
+        if self._redis is not None:
+            return await redis_streams.newest(self._redis.xrevrange, CHANGES)
+        return str(self._count)
+
+    async def announced(self, mark: str, wait: float) -> tuple[str, set[str]]:
+        """The samplers announced since ``mark``, waiting up to ``wait``
+        seconds for the first (under the client's socket timeout); with
+        the mark to read on from."""
+        if self._redis is not None:
+            mark, entries = await redis_streams.after(
+                self._redis.xread, CHANGES, mark, block=max(int(wait * 1000), 1)
+            )
+            return mark, {decoded(v) for _, fields in entries for v in fields.values()}
+        if int(mark) >= self._count:
+            self._news.clear()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._news.wait(), wait)
+        new = self._count - int(mark)
+        return str(self._count), set(list(self._said)[-new:] if new else [])
 
     async def push(
         self,
@@ -110,7 +157,7 @@ class SeriesStore:
         self, prefix: str, index: str, ending: tuple[str, ...]
     ) -> list[str]:
         """The series ``index`` lists under ``prefix`` (and ``ending``)."""
-        listed = sorted(_text(k) for k in await self._redis.smembers(index))
+        listed = sorted(decoded(k) for k in await self._redis.smembers(index))
         return [
             key
             for key in listed

@@ -367,7 +367,7 @@ class TestListModels:
             results = await list_models(pattern="test")
         assert results == []
 
-    @pytest.mark.queryspy(allow_n_plus_one=True)  # two listings
+    @pytest.mark.queryspy(allow_n_plus_one=True)  # three listings
     async def test_voice_models_are_listed_only_when_asked_for(
         self,
         mock_async_session,
@@ -396,8 +396,11 @@ class TestListModels:
         ):
             chat = await list_models(pattern="gpt")
             every = await list_models(pattern="gpt", mode=None)
+            kinds = await list_models(pattern="gpt", modes=["realtime", "audio_speech"])
         assert "gpt-realtime" not in {r.model_id for r in chat}
         assert "gpt-realtime" in {r.model_id for r in every}
+        # Several kinds in one read: those named, no chat model among them.
+        assert {r.model_id for r in kinds} == {"gpt-realtime"}
 
     async def test_pattern_filter_model_id(
         self,

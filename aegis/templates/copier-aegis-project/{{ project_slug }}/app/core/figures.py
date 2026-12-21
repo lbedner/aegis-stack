@@ -3,7 +3,7 @@ changed after it was read, is refused. Every model an agent, the API or
 Overseer reads takes ``model_config = FIGURES``."""
 
 from types import UnionType
-from typing import Any, Literal, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -28,9 +28,14 @@ def shape_of(schema: type[BaseModel], depth: int = 0) -> str:
 
 def _type_name(annotation: Any, depth: int) -> str:
     origin = get_origin(annotation)
+    if origin is Annotated:
+        return _type_name(get_args(annotation)[0], depth)
     if origin is list:
         (inner,) = get_args(annotation)
         return f"[{_type_name(inner, depth + 1)}, ...]"
+    if origin is dict:
+        key, value = get_args(annotation)
+        return f"{{{_type_name(key, depth)}: {_type_name(value, depth)}}}"
     if origin in (Union, UnionType):
         return "|".join(_type_name(arg, depth) for arg in get_args(annotation))
     if origin is Literal:

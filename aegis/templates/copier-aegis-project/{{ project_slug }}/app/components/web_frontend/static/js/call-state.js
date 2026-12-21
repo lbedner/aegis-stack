@@ -39,6 +39,7 @@
     owed: false, // your turn ended: its answer is coming
     chooses: false, // it answers when it chooses to, not every turn (GPT-Live)
     answered: false, // its first audio, or your words where its opening never came
+    yours: false, // you have been heard on this call: speech, its onset, words
   });
 
   const counting = (s) =>
@@ -65,6 +66,7 @@
       s.leaving = false;
       s.played = false;
     };
+    if (['onset', 'words', 'heard', 'cut'].includes(event.type) || (event.type === 'speech' && event.on)) s.yours = true;
     switch (event.type) {
       case 'begin': // the call is up
         s.chooses = Boolean(event.chooses);
@@ -111,8 +113,10 @@
         s.cut = false;
         s.owed = false;
         break;
-      case 'goodbye': // its end_call - but a cut reply's "Talk soon." still comes in
-        if (!s.leaving && !s.cut) {
+      case 'goodbye': // its end_call - but a cut reply's "Talk soon." still comes in,
+        // and one before you have been heard ends nothing: a local model
+        // hung up with its greeting (the quiet's own goodbye is 'idle')
+        if (s.yours && !s.leaving && !s.cut) {
           s.leaving = true;
           s.played = !s.talking; // a short "Bye." can have played before this came
           s.spoke = false;

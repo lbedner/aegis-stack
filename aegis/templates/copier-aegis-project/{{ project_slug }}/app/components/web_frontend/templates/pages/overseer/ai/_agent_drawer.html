@@ -45,7 +45,11 @@
     {% endif %}
     <div id="ai-agent-grants">{{ facts(grants) }}</div>
     {% endcall %}
-    {% call form_section("System prompt") %}{{ textarea("system_prompt", agent.system_prompt or "", rows=10, attrs='aria-label="System prompt"') }}{% endcall %}
+    {% call form_section("System prompt") %}{{ textarea("system_prompt", agent.system_prompt or "", rows=10, attrs='aria-label="System prompt"') }}
+    {% if agent.extends %}
+    <p class="text-xs text-aegis-muted" data-extends-prompt>A "## " heading this shares with {{ agent.extends }}'s prompt takes that section's place; the rest goes ahead of it.</p>
+    {% endif %}
+    {% endcall %}
     {{ form_footer("Save", attrs="data-write") }}
   </form>
 </div>

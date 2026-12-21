@@ -1,6 +1,7 @@
 """An Ollama server for tests (``app.components.inference``): one model
 loaded and two installed, behind a client that answers without a network;
-and the speech server it tracks, up and down. Shared by the inference
+and the servers it tracks beside it (speech, mlx-audio, hearing,
+embeddings), up and down. Shared by the inference
 component's tests and the Overseer Inference page's, so it ships with the
 component, not with either frontend."""
 
@@ -79,6 +80,18 @@ EMBEDDINGS_READY = EmbeddingsServerReading(
 )
 
 
+def read_as(monkeypatch: pytest.MonkeyPatch, server: Any, reading: Any) -> None:
+    """A server of yours (its ``app.core`` module) set at ``reading``'s
+    address and faked: it reads as ``reading``."""
+    from app.core.config import settings
+
+    async def read(url: str) -> Any:
+        return reading
+
+    monkeypatch.setattr(settings, server.SETTING, reading.base_url)
+    monkeypatch.setattr(server, "read", read)
+
+
 def speaking(
     monkeypatch: pytest.MonkeyPatch, reading: SpeechServerReading = SPEECH_READY
 ) -> list[tuple[str, ...]]:
@@ -86,12 +99,8 @@ def speaking(
     reads as ``reading``, says every line as ``b"ID3"`` and takes every
     action it knows. Returns each line said and action taken."""
     from app.core import speech_server
-    from app.core.config import settings
 
     done: list[tuple[str, ...]] = []
-
-    async def read(url: str) -> SpeechServerReading:
-        return reading
 
     async def say(url: str, text: str, voice: str) -> bytes:
         done.append(("say", text, voice))
@@ -102,10 +111,20 @@ def speaking(
             raise ValueError(f"No action {action}.")
         done.append(("move", action))
 
-    monkeypatch.setattr(settings, "SPEECH_BASE_URL", reading.base_url)
-    for name, fake in (("read", read), ("say", say), ("move", move)):
+    read_as(monkeypatch, speech_server, reading)
+    for name, fake in (("say", say), ("move", move)):
         monkeypatch.setattr(speech_server, name, fake)
     return done
+
+
+MLX_AUDIO_URL = "http://host.docker.internal:8881/v1"
+# mlx-audio lists the models it has loaded, and no voices.
+MLX_AUDIO_READY = SpeechServerReading(
+    base_url=MLX_AUDIO_URL, available=True, models=["Qwen3-TTS-0.6B"]
+)
+MLX_AUDIO_DOWN = SpeechServerReading(
+    base_url=MLX_AUDIO_URL, available=False, error="refused"
+)
 
 
 def hearing(
@@ -115,21 +134,16 @@ def hearing(
     reads as ``reading`` and takes every action it knows. Returns each
     action taken."""
     from app.core import hearing_server
-    from app.core.config import settings
 
     done: list[tuple[str, ...]] = []
-
-    async def read(url: str) -> HearingServerReading:
-        return reading
 
     async def move(url: str, action: str, model: str) -> None:
         if action not in hearing_server.ACTIONS:
             raise ValueError(f"No action {action}.")
         done.append(("move", action, model))
 
-    monkeypatch.setattr(settings, "HEARING_BASE_URL", reading.base_url)
-    for name, fake in (("read", read), ("move", move)):
-        monkeypatch.setattr(hearing_server, name, fake)
+    read_as(monkeypatch, hearing_server, reading)
+    monkeypatch.setattr(hearing_server, "move", move)
     return done
 
 
@@ -140,13 +154,8 @@ def embedding(
     """The embeddings server set and faked (``app.core.embeddings_server``):
     it reads as ``reading``."""
     from app.core import embeddings_server
-    from app.core.config import settings
 
-    async def read(url: str) -> EmbeddingsServerReading:
-        return reading
-
-    monkeypatch.setattr(settings, "EMBEDDINGS_BASE_URL", reading.base_url)
-    monkeypatch.setattr(embeddings_server, "read", read)
+    read_as(monkeypatch, embeddings_server, reading)
 
 
 class FakeClient(OllamaEngine):

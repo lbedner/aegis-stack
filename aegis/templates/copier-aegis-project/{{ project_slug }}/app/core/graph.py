@@ -84,13 +84,23 @@ def _other_end(edge: Joining, here: str) -> str:
     return edge.target if edge.source == here else edge.source
 
 
+def index(model: Graph[N, E]) -> tuple[dict[str, N], dict[str, list[E]]]:
+    """Each node by its id, and each node's edges: what a walk reads, built
+    once where several nodes are walked (``neighbors``'s ``built``)."""
+    return {n.id: n for n in model.nodes}, touching(model)
+
+
 def neighbors(
-    model: Graph[N, E], node_id: str, depth: int = 1
+    model: Graph[N, E],
+    node_id: str,
+    depth: int = 1,
+    built: tuple[dict[str, N], dict[str, list[E]]] | None = None,
 ) -> tuple[N, list[N], list[E]]:
     """``node_id``'s node, the nodes up to ``depth`` edges from it (at most
     ``MAX_DEPTH``) by id, and the edges that reach them."""
-    found = node(model, node_id)
-    edges_of = touching(model)
+    by_id, edges_of = built or index(model)
+    if (found := by_id.get(node_id)) is None:
+        raise UnknownNodeError(model, node_id)
     seen, frontier = {node_id}, [node_id]
     edges: dict[E, None] = {}  # each once, in the order reached
     for _ in range(min(max(depth, 1), MAX_DEPTH)):
@@ -102,7 +112,6 @@ def neighbors(
                     seen.add(there)
                     reached.append(there)
         frontier = reached
-    by_id = {n.id: n for n in model.nodes}
     return found, [by_id[i] for i in sorted(seen - {node_id})], list(edges)
 
 

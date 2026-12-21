@@ -1,0 +1,9 @@
+{# A drawn card on a page of its own, for a browser with no session (the
+   meeting bot pictures the card she drew for her tile: ``chat_cards.card_page``).
+   As wide as the page it is loaded in; its static files are served by whoever
+   loads it. #}
+{% extends "base.html" %}
+{% block navbar %}{% endblock %}
+{% block page_body %}
+<main>{{ card|safe }}</main>
+{% endblock %}

@@ -1,7 +1,7 @@
 """What an agent is doing, step by step: each tool call, heard by whoever is
 watching, as a phrase a person reads."""
 
-from app.core.steps import doing, heard, watching
+from app.core.steps import doing, drawing, drew, heard, watching
 from app.core.tools import register_tool, unregister_tool
 
 
@@ -50,3 +50,15 @@ def test_a_listener_inside_anothers_is_told_beside_it() -> None:
             heard("bill_candidates", {"months": 3})
 
     assert outer == inner == [("Bill candidates", "bill_candidates", {"months": 3})]
+
+
+def test_a_card_drawn_is_told_only_where_someone_is_watching_for_one() -> None:
+    """A meeting bot shows the card she drew on her own tile."""
+    drawn: list[str] = []
+
+    drew("card-1")
+    with drawing(drawn.append):
+        drew("card-2")
+    drew("card-3")
+
+    assert drawn == ["card-2"]

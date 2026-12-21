@@ -22,6 +22,8 @@ from app.components.web_frontend.rendering import dialog, fragment, templates
 from app.components.web_frontend.routes.partials.changes import card_missing
 from app.services.ai.service import PathCard, StackCard, cards
 
+ALONE = "partials/chat/card_alone.html"
+
 
 def add_card_routes(router: APIRouter, mount: ChatSurface) -> None:
     """A drawn card under ``mount.path``/cards, small or opened larger."""
@@ -86,10 +88,26 @@ async def drawn_full(card_id: str) -> dict[str, Any]:
     it draws lives in Overseer (``part``); nothing for a card that is gone."""
     from app.components.web_frontend.overseer_database_browser import owner_link
 
-    row = await cards.stored_card(card_id)
-    found = await drawn(row, "", large=True) if row else None
+    found = await _drawn_large(card_id)
     if found is None:
         return {}
     template, context = found
     node = context["card"].get("node")
     return {"card": fragment(template, **context), "part": owner_link(node)}
+
+
+async def _drawn_large(card_id: str) -> tuple[str, dict[str, Any]] | None:
+    """The card ``card_id`` drawn full size: its template and context."""
+    row = await cards.stored_card(card_id)
+    return await drawn(row, "", large=True) if row else None
+
+
+async def card_page(card_id: str) -> str | None:
+    """The card ``card_id`` on a page of its own (``card_alone.html``), for
+    a browser with no session: the meeting bot's picture of the card she
+    drew; None for a card that is gone."""
+    found = await _drawn_large(card_id)
+    if found is None:
+        return None
+    template, context = found
+    return fragment(ALONE, card=fragment(template, **context))

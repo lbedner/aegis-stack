@@ -481,19 +481,22 @@ async def test_a_card_she_drew_is_drawn_in_the_panel(page: Page) -> None:
 async def test_a_page_of_hers_is_drawn_and_cut_left_of_the_hosts_corner(
     page: Page,
 ) -> None:
-    """A page shows in her tile's panel, each of its lines wrapped and the
-    rest cut where the panel runs out, the host's corner kept clear; gone,
-    the card is hers again."""
+    """A page is the tile alone: its title over its text on a panel, each
+    line wrapped and the rest cut where the panel runs out, the host's
+    corner kept clear; not her name or her status.
+    Gone, the card is hers again."""
     idle = await page.evaluate("() => window.__meetingCard.picture()")
     text = "Login loops on Safari\n\nSearch is slow\n" + "and more " * 80
-    shown = {"title": "Top bugs", "text": text, "at": 1, "of": 2}
+    shown = {"title": "Top bugs", "text": text}
     await card.show(page, status=card.LISTENING, page=shown)
     paged = await page.evaluate("() => window.__meetingCard.picture()")
     widest = await page.evaluate("() => window.__meetingCard.widest()")
     corner = await page.evaluate("() => window.__meetingCard.cornerClear()")
+    await card.show(page, status="Thinking", page=shown)
+    same = await page.evaluate("() => window.__meetingCard.picture()")
     await card.show(page, page=None)
 
-    assert paged != idle and widest <= 640 and corner
+    assert paged != idle and widest <= 640 and corner and same == paged
     assert await page.evaluate("() => window.__meetingCard.picture()") != paged
 
 

@@ -137,10 +137,16 @@
     g.fillStyle = MUTED;
     g.font = '600 11px sans-serif';
     write(g, kind, M, M + 58);
+    return title(g, headline, M + 88, 24, most);
+  }
+
+  // A headline in bold, wrapped to ``most`` lines from ``y``: where the
+  // next thing starts.
+  function title(g, text, y, size, most) {
+    g.textAlign = 'left';
     g.fillStyle = LIGHT;
-    g.font = '600 24px sans-serif';
-    let y = M + 88;
-    for (const line of lines(g, headline, W - M * 2, most)) y = write(g, line, M, y) + 30;
+    g.font = `600 ${size}px sans-serif`;
+    for (const line of lines(g, text, W - M * 2, most)) y = write(g, line, M, y) + size + 6;
     return y;
   }
 
@@ -180,13 +186,13 @@
     foot(g);
   }
 
-  // A page of hers while she listens (``page``): which of how many, its
-  // title, then its text on a panel down to the foot, left of the host's
-  // corner, each of its lines wrapped and the rest cut where it runs out.
+  // A page of hers while she listens (``page``): the tile is the page's
+  // alone, not her name or state. Its title, then its text on a panel
+  // down to the foot, left of the host's corner, each of its lines
+  // wrapped and the rest cut where it runs out.
   function paged(g) {
     const page = card.page, pad = 14, step = 23;
-    const kind = page.of > 1 ? `PAGE ${page.at} OF ${page.of}` : 'PAGE';
-    const top = heading(g, card.status, kind, page.title, 1) - 10;
+    const top = title(g, page.title, M + 30, 28, 1) - 10;
     if (!page.text) return;
     const h = H - M - 8 - top;
     g.fillStyle = PANEL;

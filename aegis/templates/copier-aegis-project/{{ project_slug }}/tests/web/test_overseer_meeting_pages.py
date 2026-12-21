@@ -1,6 +1,7 @@
 """Overseer > Meetings > Pages: the pages her tile shows in a call between
-answers, made, edited and removed there, and which of them every meeting
-shows by default, or one meeting shows of its own."""
+answers, a list with New page over it; each made and edited in the one
+modal, removed from its row; and which of them every meeting shows by
+default, or one meeting shows of its own, chosen in the modal too."""
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -11,10 +12,10 @@ from app.components.web_frontend import overseer_meetings
 from app.services.meetings.service import PagesService
 from app.services.system.models import ComponentStatus
 from tests._meetings import a_meeting
-from tests.web.dom import one, select, text
+from tests.web.dom import location, one, select, table_text, text, triggers
 from tests.web.overseer import page_html, sign_in, status_with
 
-PAGES = f"{overseer_meetings.PAGE}/pages"
+PAGES = overseer_meetings.PAGES
 PARTIALS = f"{overseer_meetings.PARTIALS}/pages"
 MEETINGS = ComponentStatus(name="meetings", message="Meetings ready")
 HX = {"HX-Request": "true"}
@@ -29,45 +30,79 @@ def overseer(
     return async_client_with_db
 
 
+def _saved(response: object) -> None:
+    """A dialog form that worked: the modal closes and the tab is shown
+    again, with what changed in it."""
+    assert location(response) == PAGES and "dialog:close" in triggers(response)
+
+
 @pytest.mark.queryspy(allow_n_plus_one=True)  # one flow, read back after each step
-async def test_pages_are_made_edited_chosen_and_removed_from_overseer(
+async def test_pages_are_a_list_made_and_edited_in_the_modal(
+    overseer: TestClient, async_db_session: AsyncSession
+) -> None:
+    empty = page_html(overseer, PAGES)
+    assert "No pages yet" in empty
+    form = one(overseer.get(one(empty, "[data-page-new]").get("hx-get")).text, "form")
+    assert form.get("hx-post") == PARTIALS
+
+    _saved(overseer.post(PARTIALS, data={"title": "Top bugs", "text": "x"}, headers=HX))
+    _saved(overseer.post(PARTIALS, data={"title": "Goals"}, headers=HX))
+    bugs, goals = [p.id for p in await PagesService(async_db_session, None).pages()]
+    listed = page_html(overseer, PAGES)
+    assert [r["Title"] for r in table_text(listed)] == ["Top bugs", "Goals"]
+
+    editing = overseer.get(f"{PARTIALS}/{goals}/edit").text
+    assert one(editing, "input[name=title]").get("value") == "Goals"
+    _saved(
+        overseer.post(
+            f"{PARTIALS}/{goals}", data={"title": "Goals", "text": "Ship"}, headers=HX
+        )
+    )
+    assert "Ship" in text(one(page_html(overseer, PAGES), f"#meeting-page-{goals}"))
+    for refused in (
+        overseer.post(PARTIALS, data={"title": " ", "text": "kept"}, headers=HX),
+        overseer.post(f"{PARTIALS}/{goals}", data={"title": ""}, headers=HX),
+    ):  # said in the modal, the form kept to fix
+        assert refused.status_code == 422 and "needs a title" in refused.text
+        one(refused.text, "form[hx-post]")
+
+    removed = overseer.delete(f"{PARTIALS}/{goals}", headers=HX)
+    assert [r["Title"] for r in table_text(removed.text)] == ["Top bugs"]
+    one(removed.text, f"#meeting-page-{bugs}")
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # one flow, read back after each step
+async def test_which_pages_a_meeting_shows_is_chosen_in_the_modal(
     overseer: TestClient, async_db_session: AsyncSession
 ) -> None:
     meeting = await a_meeting(async_db_session)
-    assert "No pages yet" in page_html(overseer, PAGES)
+    svc = PagesService(async_db_session, None)
+    bugs, goals = (await svc.add("Top bugs", "")).id, (await svc.add("Goals", "")).id
+    opener = one(page_html(overseer, PAGES), "[data-pages-choose]")
+    form = one(overseer.get(opener.get("hx-get")).text, "form")
+    assert form.get("hx-post") == f"{PARTIALS}/choice"
 
-    made = overseer.post(PARTIALS, data={"title": "Top bugs", "text": "x"}, headers=HX)
-    overseer.post(PARTIALS, data={"title": "Goals"}, headers=HX)
-    bugs, goals = [p.id for p in await PagesService(async_db_session, None).pages()]
-    edited = overseer.post(
-        f"{PARTIALS}/{goals}", data={"title": "Goals", "text": "Ship"}, headers=HX
+    _saved(
+        overseer.post(
+            f"{PARTIALS}/choice", data={"page_ids": [bugs], "seconds": 15}, headers=HX
+        )
     )
-    by_default = overseer.post(
-        f"{PARTIALS}/choice", data={"page_ids": [bugs], "seconds": 15}, headers=HX
+    _saved(
+        overseer.post(
+            f"{PARTIALS}/choice",
+            data={"page_ids": [bugs, goals], "seconds": 20, "meeting_id": meeting},
+            headers=HX,
+        )
     )
-    own = overseer.post(
-        f"{PARTIALS}/choice",
-        data={"page_ids": [bugs, goals], "seconds": 20, "meeting_id": meeting},
-        headers=HX,
-    )
-    untitled = overseer.post(PARTIALS, data={"title": " "}, headers=HX)
-    blanked = overseer.post(f"{PARTIALS}/{goals}", data={"title": ""}, headers=HX)
-    removed = overseer.delete(f"{PARTIALS}/{goals}", headers=HX)
+    chosen = [text(c) for c in select(page_html(overseer, PAGES), "[data-choice]")]
+    assert chosen == [
+        "Default: Top bugs",
+        f"Meeting {meeting}: Top bugs, Goals, every 20s",
+    ]
+
     reset = overseer.delete(
         f"{PARTIALS}/choice", params={"meeting_id": meeting}, headers=HX
     )
-
-    assert made.status_code == 200 and "Top bugs" in made.text
-    assert "Ship" in edited.text
-    assert [text(c) for c in select(by_default.text, "[data-choice]")] == [
-        "Default: Top bugs"
-    ]
-    chosen = [text(c) for c in select(own.text, "[data-choice]")]
-    assert f"Meeting {meeting}: Top bugs, Goals, every 20s" in chosen
-    for refused in (untitled, blanked):  # said in the tab, not a bare 422
-        assert refused.status_code == 422 and "needs a title" in refused.text
-        one(refused.text, "#overseer-meeting-pages")
-    assert "Goals" not in text(one(removed.text, "[data-pages]"))
     assert [text(c) for c in select(reset.text, "[data-choice]")] == [
         "Default: Top bugs"
     ]

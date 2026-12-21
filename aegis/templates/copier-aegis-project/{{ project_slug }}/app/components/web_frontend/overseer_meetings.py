@@ -74,6 +74,7 @@ EVENT_PARAM = "event"
 PEOPLE_PARTIALS = f"{PARTIALS}/people"
 PERSON_PARAM = "person"
 SERIES = f"{PAGE}/series"
+PAGES = f"{PAGE}/pages"
 SERIES_PARTIALS = f"{PARTIALS}/series"
 SERIES_PARAM = "series"
 LIMIT = 200

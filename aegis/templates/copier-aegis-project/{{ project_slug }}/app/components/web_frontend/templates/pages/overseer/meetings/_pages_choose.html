@@ -1,0 +1,14 @@
+{# Which pages a meeting shows (dialog body): every meeting by default, or
+   the one picked; one page is held still, several take turns. A 422
+   re-renders it with ``errors``. #}
+{% from "components/macros/layout.html" import dialog_title %}
+{% from "components/macros/form.html" import checkbox, field, form_footer, number_input, select %}
+{% from "components/macros/feedback.html" import error_banner %}
+{{ dialog_title("Show pages", subtitle="One page is held still; several take turns.") }}
+<form data-write {{ hx_dialog_post(url) }} class="space-y-4">
+  {{ error_banner(errors) }}
+  {% call field("For") %}{{ select("meeting_id", meetings, blank="Every meeting (default)", block=True) }}{% endcall %}
+  {% call field("Pages") %}<div class="flex flex-wrap gap-3">{% for page in pages %}{{ checkbox("page_ids", False, page.title, page.id) }}{% endfor %}</div>{% endcall %}
+  {% call field("Seconds each") %}{{ number_input("seconds", seconds, min=5, required=True) }}{% endcall %}
+  {{ form_footer("Show") }}
+</form>

@@ -146,18 +146,13 @@ def test_her_pages_take_turns_and_one_holds_still() -> None:
     read: list[PagesShown | None] = [_shown("Top bugs", "Goals")]
     turns = pages.Turns(lambda: read[0])
 
-    seen = [(p.title, p.at, p.of) for t in (0, 9, 10, 25) if (p := turns.now(t))]
-    assert seen == [
-        ("Top bugs", 1, 2),
-        ("Top bugs", 1, 2),
-        ("Goals", 2, 2),
-        ("Top bugs", 1, 2),
-    ]
+    seen = [p.title for t in (0, 9, 10, 25) if (p := turns.now(t))]
+    assert seen == ["Top bugs", "Top bugs", "Goals", "Top bugs"]
     read[0] = _shown("Standup", "Goals")
     assert [p.title for t in (26, 35) if (p := turns.now(t))] == ["Standup", "Standup"]
     read[0] = _shown("Standup")
     held = [turns.now(t) for t in (40, 90)]
-    assert [(p.title, p.of) for p in held if p] == [("Standup", 1), ("Standup", 1)]
+    assert [p.title for p in held if p] == ["Standup", "Standup"]
     read[0] = None
     assert turns.now(200) is None
 

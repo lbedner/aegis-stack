@@ -9,6 +9,20 @@
 
 ### Added
 
+- **The twin reads an outside system.** A Supabase project's tables,
+  columns, functions and the apps that call them are read nightly through
+  its `execute_readonly_query` RPC (`SUPABASE_URL`, `SUPABASE_KEY`,
+  `SUPABASE_NAME`, `SUPABASE_SCHEMAS`, `SUPABASE_REGISTRY`) and kept as the
+  system's last read in a table of the database component's own
+  (`outside_system`, revision `database_outside`). The model lays each kept
+  system on as `table`, `function` and `app` nodes under the system's node,
+  and the `system.outside` aggregate gives its figures. With none set
+  nothing is read and the model is unchanged; the nightly read ships where
+  the stack has the scheduler and a database (#2390).
+- **mlx-audio is a server inference tracks.** It has a row on Overseer >
+  Inference, a sampler and a health check of its own, and where no address
+  is set (`MLX_AUDIO_BASE_URL`) it is offered under "Add an engine" with
+  `make mlx-audio` (#2395).
 - **The twin reads what the app declares from its source.** Tools, scheduled
   jobs, Redis key families, change types and secrets are read from the files
   with nothing imported (`app/core/ontology/declarations.py`), the first step
@@ -27,6 +41,27 @@
 
 ### Changed
 
+- **The twin's tools say when a list is cut.** `ontology` takes a `limit`
+  (100, raised by the caller up to 2000) and its `text` matches word by
+  word over a node's id and description; several nodes in one ask answer
+  under `answers`; a list, a node's edges and a dry path that stop at the
+  cap carry a `note` saying so and how to narrow it (#2401).
+- **Code mode caps a turn by its scripts.** A turn in code mode is limited
+  by its model requests (16 scripts), chat without it keeps its tool-call
+  cap, and a streamed turn takes the same limits, where it took none. A
+  script sent again within a minute is not run again: the model is told it
+  has that result (#2393).
+- **Overseer > Inference's overview is pushed.** A reading that differs
+  from the one kept is announced on a capped stream (`series-changes`) and
+  the rows are sent as they change, no more often than the samplers read.
+  One reader (`app/core/redis_streams.py`) is behind every Redis stream
+  feed: the worker events, the errors page and the series store (#2399).
+- **On a call, numbers are written in words and figures go on a card.**
+  The call rules ask for every number in words (digits were read out one
+  at a time) and for the figures an answer rests on to go on a card, asked
+  or not. The call is answered by a seeded voice agent (`assistant-voice`)
+  that extends the default one with a spoken section of its own in place
+  of the typed "How I answer" (`prompts.extended`) (#2402, #2403, #2406).
 - **The stack tool is three, one question each.** `stack_menu` answered
   the menu, one part and a selection checked from one function, in one
   union of four shapes whose fields share names (the menu's `components`
@@ -54,6 +89,17 @@
 
 ### Fixed
 
+- **A speech server that is down says which, and what to do.** A call
+  showed a generic "stopped" toast when the server that speaks did not
+  answer; it now says "No <name> server answered at <url>. Start it, or
+  check <SETTING>.", for the speech server and mlx-audio alike. An address
+  left empty is no server, in health and on the page, and a malformed one
+  no longer takes the whole inference check with it (#2396).
+- **A generated project's own tests pass on its first CI run.** Every
+  test's object store is on disk (clip tests reached for S3), the catalog
+  boot test stubs the catalog check where the boot has one, the Overseer
+  route walk sends nothing to a queue, and the voice pages read the model
+  catalog once where they read it once per kind (#2414).
 - **The meeting bot leaves when asked from the app, and a slow step no
   longer fails her run.** A run busy past a minute (her live voice opening
   under load) was failed as stopped while still in the call; it now beats

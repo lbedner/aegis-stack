@@ -159,6 +159,28 @@ def test_splash_in_the_background_is_left_to_stop(
 {%- endif %}
 
 
+def test_serve_says_why_it_cannot_start_splash_and_starts_none(
+    host: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Started aside, a Splash too old for its model said so only in its
+    log while serve said it had started: serve asks first, and says why."""
+    from app.components.inference.splash import SplashEngine
+
+    async def refused(cls: type[SplashEngine], model: str) -> str:
+        return f"{model} needs a newer Splash"
+
+    monkeypatch.setattr(SplashEngine, "cannot_serve", classmethod(refused))
+    _splash_installed(monkeypatch)
+    Path(".env").write_text("INFERENCE_ENGINE=splash\nSPLASH_MODEL=owner/new\n")
+
+    dev_tasks.serve()
+
+    assert SPLASH not in host["started"]
+    assert "owner/new needs a newer Splash" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(("engine", "installed"), [("ollama", True), ("splash", False)])
 def test_no_splash_for_another_engine_or_where_it_is_not_installed(
     host: dict[str, Any], monkeypatch: pytest.MonkeyPatch, engine: str, installed: bool

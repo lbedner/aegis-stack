@@ -9,6 +9,7 @@ env-file ternary{% if include_database %}, ``migrate-reset``'s confirmation prom
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import platform
 import shutil
@@ -99,12 +100,20 @@ def _speech_checkout() -> bool:
 
 
 def _splash_engine() -> bool:
-    """Splash is the engine (INFERENCE_ENGINE, or its default) and is
-    installed."""
+    """Splash is the engine (INFERENCE_ENGINE, or its default), is
+    installed, and can serve SPLASH_MODEL: started aside, a refusal would
+    reach only its log (``SplashEngine.cannot_serve``), so it is said here."""
+    from app.components.inference.splash import SplashEngine
     from app.core.speech_settings import InferenceEngineSettings
 
     engine = _setting(InferenceEngineSettings, "INFERENCE_ENGINE")
-    return engine == "splash" and shutil.which("splash") is not None
+    if engine != "splash" or shutil.which("splash") is None:
+        return False
+    model = _setting(InferenceEngineSettings, "SPLASH_MODEL")
+    if refused := asyncio.run(SplashEngine.cannot_serve(model)):
+        print(f"Splash not started: {refused}")
+        return False
+    return True
 
 
 class _HostServer(NamedTuple):

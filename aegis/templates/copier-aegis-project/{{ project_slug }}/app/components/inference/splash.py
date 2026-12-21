@@ -8,10 +8,12 @@ silicon, so that model is what it has, and it has no load or unload.
 asking for any other name is refused (404). What it weighs, what the engine
 holds in memory and whether the weights are there now come from ``/status``:
 idle, it frees them, and restores them on the next request. No path says
-which Splash it is, so it reports no version.
+which Splash it is: its version is its binary's (``splash --version``),
+where it is installed.
 """
 
 import asyncio
+from asyncio.subprocess import PIPE
 import shlex
 from typing import Any, ClassVar
 
@@ -28,6 +30,8 @@ from app.components.inference.metrics import Series
 from app.core.config import settings
 from app.core.constants import CONTAINER_HOST
 
+# Where Homebrew gets it.
+TAP = "incoai/tap/splash"
 # Its own default, 8000, is the app's.
 PORT = 8095
 
@@ -98,6 +102,8 @@ class SplashEngine(BaseInferenceEngine):
     DEFAULT_URL = f"http://localhost:{PORT}"
     START = " ".join(serve_command("<owner/repo[:variant]>", PORT))
     ADD_MODEL = "its --model, downloaded at the first start (make splash)"
+    NEEDS: ClassVar[dict[str, str]] = {"glimmer-1.5": "1.9.0"}
+    UPGRADE = f"brew upgrade {TAP}"
     # What its ``/metrics`` gives (``EngineMetrics``), by series name.
     METRICS: ClassVar[dict[str, Series]] = {
         "writing_tokens_per_second": "splash_decode_tokens_per_second",
@@ -148,6 +154,23 @@ class SplashEngine(BaseInferenceEngine):
         "gpu_failures": "splash_metal_failures_total",
         "slowest_tick_ms": "splash_loop_max_tick_milliseconds",
     }
+
+    @classmethod
+    async def installed_version(cls) -> str | None:
+        """``splash --version``'s release; None where it is not installed
+        (a container: it runs on the host) or does not say in time."""
+        quiet = asyncio.subprocess.DEVNULL
+        try:
+            run = await asyncio.create_subprocess_exec(
+                "splash", "--version", stdin=quiet, stdout=PIPE, stderr=quiet
+            )
+            async with asyncio.timeout(5):
+                said, _ = await run.communicate()
+        except (OSError, TimeoutError):
+            return None
+        if run.returncode:
+            return None
+        return said.decode().removeprefix("Splash").strip() or None
 
     async def _read(self) -> tuple[dict[str, Any], dict[str, Any]]:
         """``/v1/models`` and ``/status``, read together."""

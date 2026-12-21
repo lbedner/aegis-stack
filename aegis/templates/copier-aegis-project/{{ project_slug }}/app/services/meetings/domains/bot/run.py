@@ -14,7 +14,7 @@ and it says who it is in the chat; it speaks (``voice``) only to answer.
 """
 
 import asyncio
-import base64
+from collections.abc import AsyncIterator
 import contextlib
 import math
 from pathlib import Path
@@ -26,13 +26,8 @@ from app.components.runner.runs import watching as runs_watching
 from app.core.config import settings
 from app.core.db import get_async_session
 from app.core.log import logger
-from app.core.steps import watching
 from app.core.tools import acting_as
-from app.services.meetings.domains.accounts.service import (
-    image_named,
-    pick,
-    sent_as,
-)
+from app.services.meetings.domains.accounts.service import pick, sent_as
 from app.services.meetings.domains.actions.live import ASKED
 from app.services.meetings.domains.actions.queries import answered_in, going_in
 from app.services.meetings.domains.bot import card
@@ -65,6 +60,7 @@ from app.services.meetings.models import (
 from app.services.meetings.service import JOINS, MeetingsService, notes_writer
 
 POLL_SECONDS = 2.0
+ALIVE_SECONDS = 10.0  # ``alive``'s beat, whatever the run is doing
 # How often instead while a line for the bot is settling or its answer is
 # still playing: a beat of the slower one would be on every answer. Her
 # answer awaited needs none: it wakes the bot as it lands (``changes``).
@@ -113,6 +109,7 @@ class _Pulse:
         self.going: list[Going] = []
         self.answered: list[Going] = []  # its last answers, for the card's trail
         self.wanted = False
+        self.staying = True  # what the last beat read, whoever took it
         self.woken = asyncio.Event()
 
     def soon(self) -> None:
@@ -138,12 +135,13 @@ class _Pulse:
             self.last = self.read = now
             async with get_async_session() as session:
                 await self._read(session)
-                return await heartbeat(session, self.meeting_id) in STILL_WANTED
+                status = await heartbeat(session, self.meeting_id)
+                self.staying = status in STILL_WANTED
         if self.wanted or (self.going and now - self.read >= GOING_SECONDS):
             self.read, self.wanted = now, False
             async with get_async_session() as session:
                 await self._read(session)
-        return True
+        return self.staying
 
     async def _read(self, session: AsyncSession) -> None:
         self.going = await going_in(session, self.meeting_id)
@@ -304,21 +302,26 @@ def announcement(name: str) -> str:
     return f"{who}. {TRANSCRIBED}"
 
 
-async def _start(
-    session: AsyncSession, meeting: Meeting, account: BotAccount, voice: Any | None
-) -> card.Start:
-    """The card the bot joins as: the name it joins as, its agent's
-    (``account``) picture and camera setting, and what plays while it works
-    (its ``voice``'s working sound)."""
-    kept = await image_named(session, account.name)
-    image = None
-    if kept is not None:
-        encoded = base64.b64encode(kept.data).decode()
-        image = f"data:{kept.content_type};base64,{encoded}"
-    sound = getattr(voice, "VOICE_WORKING_SOUND", None) or "none"
-    return card.Start(
-        name=meeting.bot_name, image=image, camera=account.camera, sound=sound
-    )
+@contextlib.asynccontextmanager
+async def alive(pulse: _Pulse) -> AsyncIterator[None]:
+    """The run's heartbeat while it is alive, however long a step takes
+    (her voice opening under load outlasted the stale window: swept)."""
+
+    async def beat() -> None:
+        while True:
+            await asyncio.sleep(ALIVE_SECONDS)
+            try:
+                await pulse.still_wanted()  # beats when one is due
+            except Exception as exc:  # a beat missed: the next may land
+                logger.warning(f"A beat failed: {exc}", meeting_id=pulse.meeting_id)
+
+    beating = asyncio.create_task(beat())
+    try:
+        yield
+    finally:
+        beating.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await beating
 
 
 async def _join(
@@ -339,7 +342,10 @@ async def _join(
     pulse = _Pulse(meeting_id)
     keep_in = settings.MEETINGS_KEEP_AUDIO_DIR
     hearing = Hearing(Path(keep_in) / str(meeting_id) if keep_in else None)
-    async with open_meet(meeting.url, hearing.heard, login=login, start=start) as call:
+    async with (
+        alive(pulse),
+        open_meet(meeting.url, hearing.heard, login=login, start=start) as call,
+    ):
         try:
             await _in_call(call, meeting, pulse, hearing, voice, engine, ledger)
         finally:
@@ -381,19 +387,14 @@ async def _in_call(
     await call.watch_captions(moved)
     answering: Answers | None = None
 
-    def heard(step: str, *_call: Any) -> None:
-        """A step of her turns here (live, or answered in the app): on
-        the card under the question it answers, read at the next look,
-        and, for one put to her, that she looks it up."""
+    def answers() -> int | None:
+        """The question a step or card of her turns here (live, or answered
+        in the app) is for, and, for one put to her, that she looks it up."""
         moment = ASKED.get()
-        if answering is not None:
-            moment = answering.looking_up(moment)
-        if moment is not None:
-            shown.heard(step, moment)
-            pulse.soon()
+        return moment if answering is None else answering.looking_up(moment)
 
     # What is started inside (her live call, her answers) carries them.
-    with watching(heard), runs_watching(pulse.soon):
+    with shown.watching(answers, pulse.soon), runs_watching(pulse.soon):
         async with live(
             call, voice, engine, meeting.owner_user_id, ledger
         ) as her_voice:
@@ -432,7 +433,7 @@ async def run_meeting(meeting_id: int) -> None:
         meeting = await MeetingsService(session, None).get(meeting_id)
         account = await sent_as(session, meeting.account_id)
         voice = await voice_of(session)
-        start = await _start(session, meeting, account, voice)
+        start = await card.joining_as(session, meeting.bot_name, account, voice)
         engine = await live_engine_of(session, voice)
     # What the bot spends (her answers, its speech, the notes after) is the
     # meeting owner's, bound once for the run.

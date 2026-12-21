@@ -33,6 +33,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.core import steps
 from app.core.chat_transcript import DRAW_CARD, DRAWN_CARD, card_markers
 from app.core.db import get_async_session
 from app.core.figures import FIGURES, absent, misfit, shape_of
@@ -466,6 +467,7 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
     async with get_async_session() as session:
         session.add(card)
     staged.append({"kind": MARKER, "id": card.id})
+    steps.drew(card.id)
     told = data if isinstance(data, stack_card.StackCard) else None
     say = SAY if _heard.get() else None
     return Drawn(kind=declared.name, id=card.id, card=told, say=say)

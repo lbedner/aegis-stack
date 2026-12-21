@@ -611,6 +611,31 @@ async def test_a_line_for_her_is_heard_before_it_is_said_in_full(
     assert transcript.hearing() == [("Dana", "Hey Notes, who owns it?")]
 
 
+async def test_a_line_for_her_paused_before_its_end_is_still_hers(
+    async_db_session: AsyncSession, voiced: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Meet ends a line (its full stop, its question mark) a few seconds
+    after its speaker pauses. Written at the pause, it asked her nothing
+    (a line is put to her once said to its end), her card fell back to
+    Listening, and came back to the question once Meet ended it: held until
+    it ends, it is heard throughout, and asked once."""
+
+    monkeypatch.setattr(captions, "SETTLE_SECONDS", 0.0)
+    meeting_id = await a_meeting(async_db_session)
+    transcript = captions.Transcript(meeting_id, "Notes")
+    paused = Caption("1", "Dana", "Hey Notes, who owns it")
+
+    before_its_end = await _took(async_db_session, transcript, [paused])
+    heard = transcript.hearing()
+    ended = await _took(
+        async_db_session, transcript, [Caption("1", "Dana", "Hey Notes, who owns it?")]
+    )
+
+    assert before_its_end == []
+    assert heard == [("Dana", "Hey Notes, who owns it")]
+    assert [kind for _, kind in ended] == ["addressed"]
+
+
 async def test_each_time_the_bot_is_named_in_one_long_caption_is_its_own_line(
     async_db_session: AsyncSession, voiced: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

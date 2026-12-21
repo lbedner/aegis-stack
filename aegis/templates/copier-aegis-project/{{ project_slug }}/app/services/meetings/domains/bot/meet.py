@@ -28,8 +28,9 @@ from playwright.async_api import Page
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from app.components.browser.client import connect
+from app.core.concurrency import background
 from app.core.time import utcnow
-from app.services.meetings.domains.bot import card
+from app.services.meetings.domains.bot import card, tile
 from app.services.meetings.domains.bot.audio import listen
 from app.services.meetings.domains.bot.login import LOGIN, stored_login
 from app.services.meetings.domains.bot.scripts import (
@@ -188,6 +189,7 @@ class MeetPage(Steps):
         self.spoken = False  # whether it has said anything yet
         self.open_mic = False  # open until ``hush``
         self.until = float("-inf")  # when what it says has played (loop time)
+        self._pictured: set[str] = set()  # her cards pictured, or being
 
     async def _shown(self, selector: str) -> bool:
         """On the page and visible: Meet keeps controls it is not showing."""
@@ -330,8 +332,25 @@ class MeetPage(Steps):
         raise MeetPageError("The meeting chat never opened")
 
     async def show(self, **update: Any) -> None:
-        """Redraw the card its camera shows (``card.show``)."""
+        """Redraw the card its camera shows (``card.show``). A card she drew
+        is pictured once, aside (``_picture``): the call is not held up for
+        it, and its brief shows until the picture is in."""
+        focus = update.get("focus")
+        if focus and (drawn := focus.get("card")) and drawn not in self._pictured:
+            self._pictured.add(drawn)
+            background(self._picture(drawn))
         await card.show(self.page, **update)
+
+    async def _picture(self, card_id: str) -> None:
+        """Her card ``card_id`` pictured at her panel's size (``tile``), and
+        handed to the page once, by its id."""
+        browser = self.page.context.browser
+        if browser is None:  # a page not opened by the bot (a test's)
+            return
+        panel = await self.page.evaluate("() => window.__meetingCard.panel()")
+        shot = await tile.picture(browser, card_id, panel["width"], panel["scale"])
+        if shot is not None:
+            await card.show(self.page, drawn={"id": card_id, "picture": shot})
 
     async def unmute(self) -> None:
         """The mic open, until ``hush``: a moment later the first time (Meet

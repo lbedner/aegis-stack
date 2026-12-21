@@ -81,6 +81,19 @@ def static_url(path: str) -> str:
         return f"/static/{path}"
 
 
+def static_file(url: str) -> Path | None:
+    """The file a ``static_url`` (``/static/...``, with any query) names in
+    the static folder; None for anything else, or outside it. For a page
+    loaded with no server behind it (the meeting bot's picture of a card)."""
+    name = url.split("?", 1)[0]
+    if not name.startswith("/static/"):
+        return None
+    found = (STATIC_DIR / name.removeprefix("/static/")).resolve()
+    if not found.is_relative_to(STATIC_DIR.resolve()) or not found.is_file():
+        return None
+    return found
+
+
 # ---------------------------------------------------------------------------
 # Static file serving
 # ---------------------------------------------------------------------------

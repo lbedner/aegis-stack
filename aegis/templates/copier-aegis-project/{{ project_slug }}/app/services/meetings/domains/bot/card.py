@@ -27,7 +27,8 @@ not it saying what it looks up.
 
 import asyncio
 import base64
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 import json
 import math
 from pathlib import Path
@@ -36,9 +37,12 @@ from typing import Any
 
 from playwright.async_api import Page
 from pydantic import BaseModel, ConfigDict
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.runner.models import CLAIMED, DONE
+from app.core import steps
 from app.core.log import logger
+from app.services.meetings.domains.accounts.queries import image_named
 from app.services.meetings.domains.bot.voice import sentences
 from app.services.meetings.domains.moments.detectors import (
     FILLERS,
@@ -53,6 +57,7 @@ from app.services.meetings.domains.moments.detectors import (
 )
 from app.services.meetings.models import (
     IN_THE_APP,
+    BotAccount,
     Going,
 )
 
@@ -92,6 +97,21 @@ class Start(BaseModel):
     # What plays while it works (the voice's ``VOICE_WORKING_SOUND``; a
     # str, as a stack with meetings may have no voice settings).
     sound: str = "none"
+
+
+async def joining_as(
+    session: AsyncSession, name: str, account: BotAccount, voice: Any | None
+) -> Start:
+    """The card the bot joins as: the ``name`` it joins as, its agent's
+    (``account``) picture and camera setting, and what plays while it works
+    (its ``voice``'s working sound)."""
+    kept = await image_named(session, account.name)
+    image = None
+    if kept is not None:
+        encoded = base64.b64encode(kept.data).decode()
+        image = f"data:{kept.content_type};base64,{encoded}"
+    sound = getattr(voice, "VOICE_WORKING_SOUND", None) or "none"
+    return Start(name=name, image=image, camera=account.camera, sound=sound)
 
 
 def put_to(text: str, name: str) -> str:
@@ -151,6 +171,9 @@ class Focus(BaseModel):
     voice: str | None = None
     # Whether a runner has taken it and works on it (key taps play).
     working: bool = False
+    # The card she drew for it (its id), shown in place of the brief: the
+    # call hands the page its picture (``MeetPage.show``).
+    card: str | None = None
 
 
 class Pill(BaseModel):
@@ -189,9 +212,9 @@ class Card:
     """What the bot's card shows, from the last read (``update``): its
     status, the one request it is about (``Focus``: the one it is saying,
     else answering, else hearing, else waiting), the others as pills (up
-    next, and its last answers), and what it is doing for each (``heard``);
-    a run done stays its focus until it has been said. Redrawn only when
-    that changes."""
+    next, and its last answers), what it is doing for each (``heard``)
+    and the card it drew for each (``drew``); a run done stays its focus
+    until it has been said. Redrawn only when that changes."""
 
     def __init__(self, call: Any, captions: bool, name: str = "") -> None:
         self.call, self.captions, self.name = call, captions, name
@@ -204,6 +227,30 @@ class Card:
         # What it looked something up for: only those answers are history (a
         # mic check is small talk, kept in the chat).
         self.looked: set[int] = set()
+        self.drawn: dict[int, str] = {}  # moment -> the card she drew for it
+
+    @contextmanager
+    def watching(
+        self, answers: Callable[[], int | None], wake: Callable[[], None]
+    ) -> Iterator[None]:
+        """Her turns' steps (``steps.watching``) and the cards they draw
+        (``steps.drawing``) on this card, under the question each is for
+        (``answers``: None, for none), ``wake`` told of each."""
+
+        def told(keep: Callable[[str, int], None]) -> Callable[..., None]:
+            def tell(what: str, *_call: Any) -> None:
+                if (moment := answers()) is not None:
+                    keep(what, moment)
+                    wake()
+
+            return tell
+
+        with steps.watching(told(self.heard)), steps.drawing(told(self.drew)):
+            yield
+
+    def drew(self, card_id: str, moment: int) -> None:
+        """A card she drew answering ``moment``: the last one drawn is it."""
+        self.drawn[moment] = card_id
 
     def heard(self, step: str, moment: int) -> None:
         """A step of the agent's turn answering ``moment``."""
@@ -241,11 +288,12 @@ class Card:
             )
         }
         self.runs = said | {run.moment: run for run in going}
-        # A step heard before its run is read stays for it; one of a run
-        # gone goes with it.
-        self.steps = {
-            m: s for m, s in self.steps.items() if m in self.runs or m not in were
-        }
+        # A step or card of hers told before its run is read stays for it;
+        # one of a run gone goes with it.
+        self.steps, self.drawn = (
+            {m: v for m, v in kept.items() if m in self.runs or m not in were}
+            for kept in (self.steps, self.drawn)
+        )
         self.back_at = {m: t for m, t in self.back_at.items() if m in self.runs}
         self.seen_at = {m: self.seen_at.get(m, now) for m in self.runs}
         listed = sorted(self.runs.values(), key=lambda run: (_rank(run), run.id))
@@ -297,6 +345,7 @@ class Card:
                 status=SAYING,
                 verdict=verdict or None,
                 detail=detail or None,
+                card=self.drawn.get(run.moment),
             )
         if run.status != CLAIMED:
             status = WAITING
@@ -315,6 +364,7 @@ class Card:
             steps=steps,
             voice=voice,
             working=run.status == CLAIMED,
+            card=self.drawn.get(run.moment),
         )
 
 

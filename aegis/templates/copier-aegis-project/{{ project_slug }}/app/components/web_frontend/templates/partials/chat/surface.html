@@ -81,7 +81,7 @@
               placeholder="Message {{ assistant }}"
               @keydown.enter="if (!$event.shiftKey) { $event.preventDefault(); if (text.trim() || staged) $el.form.requestSubmit() }"
               @input="$el.style.height = 'auto'; $el.style.height = $el.scrollHeight + 'px'"
-              class="{{ control("textarea") }} flex-1 resize-none max-h-40 leading-relaxed min-h-0 py-3"></textarea>
+              class="{{ control("textarea") }} flex-1 min-w-40 resize-none max-h-40 leading-relaxed min-h-0 py-1 placeholder:truncate"></textarea>
     <label class="{{ button_classes('default') }} cursor-pointer" title="Attach {{ composer.kinds }}">
       <input type="file" id="chat-attach" accept="{{ composer.types|join(',') }}" multiple class="sr-only" aria-label="Attach {{ composer.kinds }}">
       {{ icon("paperclip", "w-4 h-4") }}
@@ -108,10 +108,10 @@
        onclick="this.search = conversationId() ? '?conversation_id=' + encodeURIComponent(conversationId()) : ''">
       {{ icon("zoom-in", "w-4 h-4") }}
     </a>
-    {% if operator %}
+    {% if builds %}
     {# A new stack, built on the stage with her (BM-05): a new call. #}
     <a href="{{ chat_path }}/stage?opening=build" data-build-stack class="{{ button_classes('default') }}" title="Build a stack" aria-label="Build a stack">
-      {{ icon("overview", "w-4 h-4") }}
+      {{ icon("squares-2x2", "w-4 h-4") }}
     </a>
     {% endif %}
     {% endif %}

@@ -8,6 +8,7 @@ import typer
 
 from app.cli import theme
 from app.components.mcp import tokens
+from app.components.mcp.models.tokens import DEFAULT_SCOPE
 from app.core.db import get_async_session
 from app.core.formatting import format_relative_time
 {%- if include_auth %}
@@ -40,7 +41,7 @@ async def create(
     name: Annotated[str, typer.Option("--name", help="What the token is for.")],
     scope: Annotated[
         str, typer.Option("--scope", help="read, or propose (read and propose).")
-    ] = "read",
+    ] = DEFAULT_SCOPE,
 ) -> None:
     """Make a token. Its value is printed this once."""
     holder = {% if include_auth %}await _holder(email){% else %}None{% endif %}

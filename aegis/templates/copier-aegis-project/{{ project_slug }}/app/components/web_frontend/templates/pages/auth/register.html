@@ -29,5 +29,5 @@
 {% endblock %}
 
 {% block auth_footer %}
-Already have an account? <a href="/login" class="text-aegis-teal hover:text-aegis-text transition-colors">Sign in</a>.
+Already have an account? <a href="{{ '/login?next=' ~ (next | urlencode) if next else '/login' }}" class="text-aegis-teal hover:text-aegis-text transition-colors">Sign in</a>.
 {% endblock %}

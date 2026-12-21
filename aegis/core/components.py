@@ -118,6 +118,16 @@ OUTSIDE_READ_FILES = [
     "tests/services/test_supabase_twin.py",
 ]
 
+MCP_SIGN_IN_FILES = [
+    "app/components/mcp/oauth.py",
+    "app/components/web_frontend/routes/mcp_connect.py",
+    "app/components/web_frontend/templates/pages/auth/connect.html",
+    "app/components/web_frontend/templates/pages/connected_apps.html",
+    "tests/components/test_mcp_oauth.py",
+    "tests/web/test_connected_apps.py",
+]
+
+
 COMPONENTS: dict[str, ComponentSpec] = {
     "backend": ComponentSpec(
         readme=ReadmeWiring(
@@ -894,6 +904,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
                 AnswerKeys.DATABASE: [
                     "app/components/mcp/models/__init__.py",
                     "app/components/mcp/models/calls.py",
+                    "app/components/mcp/models/clients.py",
                     "app/components/mcp/activity.py",
                     "tests/components/test_mcp_activity.py",
                     "app/components/mcp/models/tokens.py",
@@ -905,7 +916,11 @@ COMPONENTS: dict[str, ComponentSpec] = {
                     "app/cli/mcp_tokens_cli.py",
                     "tests/components/test_mcp_tokens.py",
                     "tests/components/test_mcp_http.py",
+                    *MCP_SIGN_IN_FILES,
                 ],
+                # Signing an agent in given the URL alone: someone to sign
+                # in, the pages to ask them on, and the database.
+                AnswerKeys.AUTH: MCP_SIGN_IN_FILES,
                 # run_code: the AI service's code mode, over MCP.
                 AnswerKeys.AI: [
                     "app/components/mcp/run_code.py",
@@ -917,6 +932,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
                     "app/components/web_frontend/routes/partials/overseer_mcp.py",
                     "app/components/web_frontend/templates/pages/overseer/mcp",
                     "tests/web/test_overseer_mcp.py",
+                    *MCP_SIGN_IN_FILES,
                 ],
             },
         ),

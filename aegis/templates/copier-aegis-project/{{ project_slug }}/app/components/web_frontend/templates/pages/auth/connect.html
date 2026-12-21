@@ -1,0 +1,34 @@
+{# The one question an MCP client's sign-in asks (routes/mcp_connect):
+   focused, so nothing sits beside it. Written for whoever is signed in,
+   who may never have opened Overseer. #}
+{% set focused = true %}
+{% extends "pages/auth/_layout.html" %}
+{% from "components/macros/form.html" import button_classes %}
+
+{% block title %}Connect an app - {{ project_name }}{% endblock %}
+
+{% block auth_form %}
+<h1 class="text-2xl font-semibold text-aegis-text mb-3">
+  Let <span data-connect-client>{{ client_name }}</span> into {{ project_name }}?
+</h1>
+<p class="text-sm text-aegis-muted mb-8">
+  It will see what you can see here, as you.
+</p>
+<form method="post" class="space-y-4">
+  {% for value, label, about in scopes %}
+  <div>
+    <button type="submit" name="scope" value="{{ value }}" class="{{ button_classes('primary' if loop.first else 'default') }} w-full">Allow: {{ label }}</button>
+    <p class="mt-1 text-xs text-aegis-muted">{{ about }}</p>
+  </div>
+  {% endfor %}
+  <button type="submit" class="{{ button_classes('danger') }} w-full">Deny</button>
+</form>
+<p class="mt-8 text-xs text-aegis-muted">
+  {% if local %}
+  <span data-connect-local>Afterwards you go back to {{ client_name }} on this computer.</span>
+  {% else %}
+  Afterwards you go to <strong data-connect-back>{{ back }}</strong>. If you did not start this, deny it.
+  {% endif %}
+  Stop it any time in <a href="{{ apps }}" class="underline">Connected apps</a>.
+</p>
+{% endblock %}

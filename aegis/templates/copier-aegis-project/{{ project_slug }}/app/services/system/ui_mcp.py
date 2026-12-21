@@ -48,7 +48,12 @@ TOKEN_COLUMNS = (
     ("last_used", "Last used"),
 )
 SCOPE_LABELS = {"read": "Read", "propose": "Read and propose"}
-NO_TOKENS = "No tokens yet. A client beyond stdio needs one."
+# What each scope lets an app do, to the person allowing it.
+SCOPE_ABOUT = {
+    "read": "It can look, never change anything.",
+    "propose": "It can also suggest changes; nothing changes until you approve it.",
+}
+NO_TOKENS = "No tokens yet. A client over HTTP that cannot sign in needs one."
 SHOWN_ONCE = "Copy it now: it is not shown again."
 RUN_CODE_ABOUT = "Runs a script against the read tools, in the sandbox"
 NOT_KEPT = (
@@ -106,14 +111,16 @@ def connect() -> list[dict[str, str]]:
         },
     ]
     if has_tokens():
-        from app.components.mcp.http import PATH
+        from app.components.mcp.http import public_url, sign_in
 
+        url = f"claude mcp add --transport http {app} {public_url()}/"
+        if sign_in():
+            # The client signs the person in: the URL is all it needs.
+            commands.append({"label": "Over HTTP", "command": url})
         commands.append(
             {
-                "label": "Over HTTP",
-                "command": f"claude mcp add --transport http {app} "
-                f"{settings.API_BASE_URL}{PATH}/ "
-                '--header "Authorization: Bearer <token>"',
+                "label": "Over HTTP, with a token",
+                "command": f'{url} --header "Authorization: Bearer <token>"',
             }
         )
     return commands
@@ -189,7 +196,7 @@ async def call_detail(call_id: int) -> dict[str, Any] | None:
         "facts": [
             ("Client version", call.client_version),
             ("Session", call.session),
-            ("Acting for", f"user {call.user_id}" if call.user_id else None),
+            ("User", f"user {call.user_id}" if call.user_id else None),
             ("Token", call.token),
         ],
     }

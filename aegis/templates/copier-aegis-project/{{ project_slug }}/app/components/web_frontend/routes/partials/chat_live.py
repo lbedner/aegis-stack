@@ -47,7 +47,7 @@ from app.services.ai.service import (
 )
 from app.services.shared.deps import get_optional_owner_user_id
 
-from .chat_live_lines import CUES, SEEN_CHARS, TIME_UP, opening, say
+from .chat_live_lines import CUES, SEEN_CHARS, TIME_UP, allowed, opening, say
 from .chat_live_relay import send, staging, tell
 
 # A mount's longest call (``ChatSurface.longest_call``): this long before
@@ -382,7 +382,7 @@ def live_router(
                                 else None,
                                 see,
                                 as_app=as_app,
-                                opens=opens,
+                                opens=allowed(bound, opens),
                             ),
                             on_event=lambda event: tell(ws, event),
                             on_saved=saved,

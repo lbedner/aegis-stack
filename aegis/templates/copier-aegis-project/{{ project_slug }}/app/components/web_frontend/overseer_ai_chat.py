@@ -31,6 +31,7 @@ OVERSEER = ChatSurface(
     surface="overseer",
     voice_agent_slug=VOICE_AGENT_SLUG,
     agent_drawer=True,
+    builds_stacks=True,
     eval_cases=f"{PARTIALS}/evals/cases/new" if HAS_EVALS else None,
     bind=for_viewer,
 )

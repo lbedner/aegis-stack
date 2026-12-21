@@ -9,6 +9,17 @@
 
 ### Added
 
+- **An agent signs in over MCP with the URL alone.** With auth, the htmx
+  frontend and a database, a client pointed at `/mcp` registers itself and
+  sends the person to the app's own login and an Allow page (read, or read
+  and propose); what it gets is an ordinary MCP token of theirs. Each person
+  sees and disconnects the apps they let in at `/connected-apps`. It needs
+  `PUBLIC_BASE_URL` on https or localhost; anywhere else, tokens made by hand
+  work as before. New table `mcp_client` and column `mcp_token.client_id`.
+- **Building a stack is Overseer's alone.** A chat mount offers the button
+  only with `ChatSurface(builds_stacks=True)`, so an app's own chat no longer
+  shows it to its admins. The button has its icon back, and the message box
+  is as tall as the buttons beside it and keeps its placeholder on one line.
 - **Splash follows the selected model.** `llm use`, the API and Overseer's
   Inference page select a Splash model (`owner/repo[:variant]`) before it is
   downloaded; `make splash` restarts Splash on it within a few seconds and
@@ -106,6 +117,14 @@
 
 ### Fixed
 
+- **A disabled or deleted person's MCP tokens stop working.** They were
+  still answered, though the person could no longer sign in.
+- **Links the app gives out follow the port it is served on.** An unset
+  `PUBLIC_BASE_URL` was always `localhost:8000`, even when `make serve` had
+  moved the app because another held that port.
+- **Signing up instead of in still goes where you were headed.** The two
+  pages' links to each other, and a refused sign-up, dropped the `?next=`
+  page.
 - **A speech server that is down says which, and what to do.** A call
   showed a generic "stopped" toast when the server that speaks did not
   answer; it now says "No <name> server answered at <url>. Start it, or

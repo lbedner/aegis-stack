@@ -72,9 +72,8 @@ class ChatSurface:
     # A reply's drawer edits the agent behind it (the Overseer's agent
     # editor); a mount without one leaves the link out.
     agent_drawer: bool = False
-    # Where a reply is made an eval case: the address its dialog opens
-    # from (the Overseer's Evals), the reply named by ``?turn=``. None
-    # leaves the action out.
+    # Where a reply is made an eval case: the address its dialog opens from
+    # (the Overseer's Evals), the reply named by ``?turn=``; None, nowhere.
     eval_cases: str | None = None
     # What its conversations are about, within the surface: an app's
     # scope key (a project's id, say). The turn binds it for tools and
@@ -95,21 +94,19 @@ class ChatSurface:
     # its ``bind`` may turn them back on for the request of someone who
     # runs the install (an admin).
     operator_controls: bool = True
+    builds_stacks: bool = False  # Build a stack on the stage: Overseer's only
     # Whether its agent proposes changes for someone to approve: the queue
-    # of them beside the thread. A mount whose agent only reads leaves it
-    # out.
+    # of them beside the thread, left out where its agent only reads.
     approvals: bool = True
     # Whether its users may speak a turn and hear one read aloud: paid per
-    # use, so a mount whose users spend from a budget that does not count
-    # them leaves the microphone, read-aloud and their routes out.
+    # use, so a mount whose budget does not count them leaves both out.
     speech: bool = True
     # Whether its users may call, on what the install calls with. None
     # follows ``operator_controls``; True lets in a caller with no controls
     # (a signed-out visitor), and ``bind`` may decide it per request.
     calls: bool | None = None
-    # A bound on its calls, where someone other than the operator pays for
-    # the minutes. The longest a call runs, in seconds (None: no limit;
-    # how it ends: ``chat_live.WRAP_UP_SECONDS``).
+    # The longest a call runs, in seconds, where its caller does not pay for
+    # it (None: no limit; how it ends: ``chat_live.WRAP_UP_SECONDS``).
     longest_call: float | None = None
     # Seconds of quiet before the assistant checks in (None: the active
     # voice profile's, install-wide).
@@ -146,6 +143,11 @@ def offers_calls(chat: ChatSurface) -> bool:
     mount's say (``calls``, else the operator's controls)."""
     allowed = chat.operator_controls if chat.calls is None else chat.calls
     return HAS_VOICE and PERSISTED and allowed
+
+
+def builds(chat: ChatSurface) -> bool:
+    """Whether a call here may open on building a stack."""
+    return chat.operator_controls and chat.builds_stacks
 
 
 async def assistant_name(chat: ChatSurface, session: Any = None) -> str:
@@ -455,6 +457,7 @@ def _call_context(chat: ChatSurface) -> dict[str, Any]:
         "calls": offers_calls(chat),
         # A call's engine and running cost are the operator's figures.
         "operator": chat.operator_controls,
+        "builds": builds(chat),
     }
 
 

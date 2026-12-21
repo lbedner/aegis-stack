@@ -14,7 +14,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.mcp import http, tokens
 from app.core.config import settings
+{% if include_auth %}from app.core.time import utcnow
+{% endif %}from app.core.tokens import use_due
 from app.core.tools import current_owner_user_id, register_tool
+{% if include_auth %}from app.models.user import User
+{% endif %}from tests._session import opens
 from tests.components.mcp_calls import Recorder
 
 # A client's session is several HTTP requests (initialize, initialized, then
@@ -97,14 +101,10 @@ def granted(
     """The HTTP app reads tokens through the test's session, and is granted
     a read, a proposal and a write."""
 
-    @asynccontextmanager
-    async def test_session() -> AsyncIterator[AsyncSession]:
-        yield async_db_session
-
     async def keep(call: Any) -> None:
         return None
 
-    monkeypatch.setattr(http, "get_async_session", test_session)
+    monkeypatch.setattr(http, "get_async_session", opens(async_db_session))
     monkeypatch.setattr(http, "record", keep)
     monkeypatch.setattr(settings, "MCP_TOOLS", ["look", "file_it", "save", "peek"])
     register_tool("look", look, effect="read")
@@ -353,10 +353,47 @@ def test_the_webserver_serves_it_at_mcp(client: TestClient) -> None:
 
 
 def test_connect_says_how_a_client_signs_in_over_http() -> None:
+    """The URL alone where the client can sign a person in, and with a
+    token anywhere."""
     from app.services.system import ui_mcp
 
-    (line,) = [c for c in ui_mcp.connect() if "--transport http" in c["command"]]
+    lines = [c["command"] for c in ui_mcp.connect() if "--transport http" in c["command"]]
 
-    assert f"{http.PATH}/" in line["command"]
-    assert "Authorization: Bearer" in line["command"]
+    assert all(http.public_url() in line for line in lines)
+    assert "Authorization: Bearer" in lines[-1]
+    assert len(lines) == (2 if http.sign_in() else 1)
+
+
+async def test_a_tokens_use_is_noted_once_a_minute(
+    granted: None, async_db_session: AsyncSession, token_owner: int | None
+) -> None:
+    """Not a write on every request."""
+    value = await _token(async_db_session, token_owner, "read")
+
+    assert await http.McpTokens().verify_token(value) is not None
+
+    (row,) = await tokens.live(async_db_session, token_owner)
+    await async_db_session.refresh(row)
+    assert row.last_used_at is not None and not use_due(row.last_used_at)
+{%- if include_auth %}
+
+
+@pytest.mark.parametrize("gone", [{"is_active": False}, {"deleted_at": utcnow()}])
+async def test_a_disabled_or_deleted_persons_token_is_refused(
+    granted: None,
+    async_db_session: AsyncSession,
+    token_owner: int,
+    gone: dict[str, Any],
+) -> None:
+    """Their agents lose the app when they do."""
+    value = await _token(async_db_session, token_owner, "read")
+    assert await http.McpTokens().verify_token(value) is not None
+
+    owner = await async_db_session.get(User, token_owner)
+    assert owner is not None
+    owner.sqlmodel_update(gone)
+    await async_db_session.commit()
+
+    assert await http.McpTokens().verify_token(value) is None
+{%- endif %}
 {% endif %}

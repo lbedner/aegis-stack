@@ -70,6 +70,16 @@ stdout carries the protocol and nothing else; the command sends every log line t
 
 With a database, the webserver serves the same tools at `/mcp`. Every request carries an [MCP token](#tokens); without one the answer is 401 and no tools. With the auth service, the token's owner is who the calls act for (in place of `MCP_OWNER_USER_ID`); without it, a token is the operator's and its calls act for `MCP_OWNER_USER_ID`, as stdio's do. Its scope is what they reach.
 
+With the auth service and the htmx frontend, the URL is all a client needs:
+
+```bash
+claude mcp add --transport http my-app http://localhost:8000/mcp/
+```
+
+The client finds where to sign in, registers itself and opens your browser: sign in to the app as usual, then choose what it may do (**Read**, or **Read and propose**) or deny it. What it gets is an ordinary [token](#tokens) of yours. The page names the client and, when it is not on your computer, the address you are sent back to. Anyone can see the apps they let in, and disconnect one, at `/connected-apps`.
+
+The URL a client is given is `PUBLIC_BASE_URL` plus `/mcp`, and signing in needs it to be https or localhost, which the standard requires. On any other address, with `AUTH_ENABLED=false`, or in a stack without auth or the htmx frontend, send a token instead:
+
 ```bash
 claude mcp add --transport http my-app http://localhost:8000/mcp/ \
   --header "Authorization: Bearer mcp_..."
@@ -121,7 +131,7 @@ A client's proposals are approved where every card is, and each one names the cl
 
 ## Tokens
 
-A client over HTTP needs a credential someone makes and can revoke, kept in the database: on Overseer's MCP page (Tokens), from the CLI, or through the API.
+A client over HTTP needs a credential that can be revoked, kept in the database. One that signs you in ([above](#over-http)) is handed its own; connecting it again retires the last one. For any other, make one: on Overseer's MCP page (Tokens), from the CLI, or through the API.
 
 With the auth service, each person makes their own, and the CLI names whose:
 
@@ -145,7 +155,7 @@ A token's scope is its grant: `read` reaches the read tools in `MCP_TOOLS`, `pro
 
 `health`, `errors`, `logs`, `requests` and (with `ai[evals]`) `evals` are Overseer's reads, and Overseer shows them to admins only, so with the auth service a token reaches them only when its owner is an admin (`ADMIN_USER_EMAILS`, or the admin role); without it, the operator's token reaches them. Anyone else's token, and a script it runs with `run_code`, sees the other tools in its scope. `ontology` answers anyone with the app's tables and the changes to them, and only an admin with the rest. Chat holds an agent's admin tools to the same rule: granted to an agent everyone chats with, they answer only the admins.
 
-Only a hash of the token is kept, so its value is shown once, when it is made. It works until it is revoked: each request checks it, so a revoked token fails on its next request, and each use is noted as its last use. Sessions in the browser are unaffected.
+Only a hash of the token is kept, so its value is shown once, when it is made. It works until it is revoked: each request checks it, so a revoked token fails on its next request, and its last use is noted, at most once a minute. Sessions in the browser are unaffected.
 
 The API is the signed-in person's own (without auth, the operator's): `GET /api/v1/mcp/tokens` lists them (never their values), `POST` makes one (its value in that answer only), and `DELETE /api/v1/mcp/tokens/{id}` revokes one.
 

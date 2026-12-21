@@ -32,6 +32,16 @@ def test_an_explicit_value_wins() -> None:
     assert settings.API_BASE_URL == "https://api.example.test"
 
 
+def test_the_links_it_gives_out_follow_the_published_port_too() -> None:
+    """Another app may hold 8000: an email's link, or the MCP URL an agent
+    signs in at, must not land there."""
+    moved = Settings(PORT=8000, WEBSERVER_HOST_PORT=8001, PUBLIC_BASE_URL="")
+    named = Settings(WEBSERVER_HOST_PORT=8001, PUBLIC_BASE_URL="https://app.test")
+
+    assert moved.PUBLIC_BASE_URL == "http://localhost:8001"
+    assert named.PUBLIC_BASE_URL == "https://app.test"
+
+
 def test_inside_a_container_it_is_the_webserver_on_its_own_port(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

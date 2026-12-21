@@ -57,11 +57,9 @@ class Settings(
     # PROJECT_NAME above is the URL-safe slug. Override via env var.
     PROJECT_DISPLAY_NAME: str = "{{ project_name }}"
 
-    # Public-facing base URL (used to build absolute links in outgoing
-    # emails - receipts, password reset, subscription welcome, etc.).
-    # Override per environment via .env (e.g. https://app.your-domain.com);
-    # the localhost default keeps dev working without configuration.
-    PUBLIC_BASE_URL: str = "http://localhost:8000"
+    # The app's public address, for absolute links (emails, the MCP sign-in): set
+    # per environment in .env; empty, localhost on the port it is served on here.
+    PUBLIC_BASE_URL: str = ""
 
     # Application environment: "dev" or "prod"
     APP_ENV: str = AppEnv.DEV
@@ -105,12 +103,14 @@ class Settings(
 
     @model_validator(mode="after")
     def _default_api_base_url(self) -> "Settings":
-        """Point the CLI at wherever this app is actually reachable."""
+        """Point the CLI, and the app's own links, at where it is reachable."""
+        port = self.WEBSERVER_HOST_PORT or self.PORT
         if not self.API_BASE_URL:
             # In a container, the webserver by name on its own port (not the host's).
             docker = f"webserver:{self.PORT}" if self.is_docker else None
-            local = f"{HOST_LOOPBACK}:{self.WEBSERVER_HOST_PORT or self.PORT}"
+            local = f"{HOST_LOOPBACK}:{port}"
             self.API_BASE_URL = f"http://{docker or local}"
+        self.PUBLIC_BASE_URL = self.PUBLIC_BASE_URL or f"http://localhost:{port}"
         return self
 
     # Development settings

@@ -120,7 +120,7 @@ async def recent(*, limit: int = 50) -> list[McpToolCall]:
         .order_by(col(McpToolCall.id).desc())
         .limit(limit)
     )
-    async with get_async_session() as db:
+    async with get_async_session(read_only=True) as db:
         return list((await db.exec(query)).all())
 
 
@@ -132,7 +132,7 @@ async def one(call_id: int) -> McpToolCall | None:
         .where(col(McpToolCall.id) == call_id)
         .execution_options(populate_existing=True)
     )
-    async with get_async_session() as db:
+    async with get_async_session(read_only=True) as db:
         return (await db.exec(query)).first()
 
 
@@ -151,7 +151,7 @@ async def by_client() -> list[ClientActivity]:
         .group_by(McpToolCall.client)
         .order_by(func.max(McpToolCall.called_at).desc())
     )
-    async with get_async_session() as db:
+    async with get_async_session(read_only=True) as db:
         rows = (await db.exec(query)).all()
     return [
         ClientActivity(

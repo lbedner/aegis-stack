@@ -17,6 +17,8 @@ from sqlmodel import Field, SQLModel
 from app.core.time import utcnow
 
 Scope = Literal["read", "propose"]
+# A token's scope when none is asked for.
+DEFAULT_SCOPE: Scope = "read"
 
 
 class McpToken(SQLModel, table=True):
@@ -36,6 +38,10 @@ class McpToken(SQLModel, table=True):
         sa_column=Column(String(64), nullable=False, unique=True, index=True)
     )
     hint: str = Field(sa_column=Column(String(16), nullable=False))
+    # The OAuth client it was signed in for (``oauth``); None if made by hand.
+    client_id: str | None = Field(
+        default=None, sa_column=Column(String(64), nullable=True)
+    )
     created_at: datetime = Field(
         default_factory=utcnow, sa_column=Column(DateTime, nullable=False)
     )
@@ -51,7 +57,7 @@ class McpTokenCreate(BaseModel):
     """What a new token is called, and what it may reach."""
 
     name: str = PydanticField(min_length=1, max_length=128)
-    scope: Scope = "read"
+    scope: Scope = DEFAULT_SCOPE
 
 
 class McpTokenResponse(BaseModel):

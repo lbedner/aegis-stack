@@ -1,7 +1,6 @@
 {% if include_mcp and include_database %}"""What did an outside assistant look at, and what did it propose? Every MCP
 call is kept, by client, apart from the chat agents' own tool calls."""
 
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 import json
 from typing import Any
@@ -16,6 +15,7 @@ from app.components.mcp import activity
 from app.components.mcp.server import McpCall, McpStep, build_server
 from app.core.tools import register_tool
 from app.services.system import ui_mcp
+from tests._session import opens
 
 CLAUDE = Implementation(name="claude-code", version="1")
 DESKTOP = Implementation(name="claude-desktop", version="1")
@@ -39,11 +39,7 @@ def server(
 ) -> FastMCP:
     """A server whose calls are kept through the test session."""
 
-    @asynccontextmanager
-    async def test_session():  # type: ignore[no-untyped-def]
-        yield async_db_session
-
-    monkeypatch.setattr(activity, "get_async_session", test_session)
+    monkeypatch.setattr(activity, "get_async_session", opens(async_db_session))
     # No prune is due: one would run beside the next call, on its session.
     monkeypatch.setattr(activity, "_pruned_at", float("inf"))
     register_tool("lookup", lookup, effect="read")

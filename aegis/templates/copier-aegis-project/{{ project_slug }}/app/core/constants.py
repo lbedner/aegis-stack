@@ -27,6 +27,8 @@ DEV_ENVS = frozenset({AppEnv.DEV, "development", "local"})
 # publishes every port on. Not ``localhost``, which is ``::1`` first where
 # there is one, where another process on the same port answers in its place.
 HOST_LOOPBACK = "127.0.0.1"
+# How an address names this computer.
+LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 # The name a container reaches the host machine by.
 CONTAINER_HOST = "host.docker.internal"
 

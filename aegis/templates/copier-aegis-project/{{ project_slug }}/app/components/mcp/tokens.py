@@ -14,7 +14,7 @@ commits them.
 from collections.abc import Iterable
 
 from sqlalchemy.sql.elements import ColumnElement
-from sqlmodel import col, select
+from sqlmodel import col, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.time import utcnow
@@ -43,12 +43,27 @@ def _held_by(user_id: int | None) -> ColumnElement[bool]:
 
 
 async def create(
-    db: AsyncSession, user_id: int | None, name: str, scope: str
+    db: AsyncSession,
+    user_id: int | None,
+    name: str,
+    scope: str,
+    client_id: str | None = None,
 ) -> tuple[McpToken, str]:
     """A new token for ``user_id`` (None: the operator): its row, and its
-    value (shown once)."""
+    value (shown once). One signed in for ``client_id`` retires the one
+    that client held before: a reconnect leaves one live token."""
     if scope not in SCOPES:
         raise ValueError(f"Unknown scope {scope!r}: one of {', '.join(SCOPES)}")
+    if client_id is not None:
+        await db.exec(
+            update(McpToken)
+            .where(
+                _held_by(user_id),
+                col(McpToken.client_id) == client_id,
+                col(McpToken.revoked_at).is_(None),
+            )
+            .values(revoked_at=utcnow())
+        )
     minted = mint(PREFIX)
     row = McpToken(
         user_id=user_id,
@@ -56,6 +71,7 @@ async def create(
         scope=scope,
         token_hash=minted.digest,
         hint=minted.hint,
+        client_id=client_id,
     )
     db.add(row)
     await db.flush()
@@ -63,18 +79,20 @@ async def create(
 
 
 async def resolve(db: AsyncSession, value: str) -> McpToken | None:
-    """The live token ``value`` is, noting its use; None if it is unknown
-    or revoked."""
+    """The live token ``value`` is; None if it is unknown or revoked."""
     query = select(McpToken).where(
         McpToken.token_hash == digest(value), col(McpToken.revoked_at).is_(None)
     )
-    row = (await db.exec(query)).first()
-    if row is None:
-        return None
-    row.last_used_at = utcnow()
-    db.add(row)
-    await db.flush()
-    return row
+    return (await db.exec(query)).first()
+
+
+async def used(db: AsyncSession, token_id: int) -> None:
+    """Note token ``token_id``'s use, now (when it is ``use_due``)."""
+    await db.exec(
+        update(McpToken)
+        .where(col(McpToken.id) == token_id)
+        .values(last_used_at=utcnow())
+    )
 
 
 async def live(db: AsyncSession, user_id: int | None) -> list[McpToken]:
@@ -87,11 +105,19 @@ async def live(db: AsyncSession, user_id: int | None) -> list[McpToken]:
     return list((await db.exec(query)).all())
 
 
+async def held(db: AsyncSession, token_id: int, user_id: int | None) -> McpToken | None:
+    """``user_id``'s live token ``token_id``, or None."""
+    row = await db.get(McpToken, token_id)
+    if row is None or row.user_id != user_id or row.revoked_at is not None:
+        return None
+    return row
+
+
 async def revoke(db: AsyncSession, token_id: int, user_id: int | None) -> bool:
     """Revoke ``user_id``'s token ``token_id``: it fails on its next use.
     False if they have no live token by that id."""
-    row = await db.get(McpToken, token_id)
-    if row is None or row.user_id != user_id or row.revoked_at is not None:
+    row = await held(db, token_id, user_id)
+    if row is None:
         return False
     row.revoked_at = utcnow()
     db.add(row)

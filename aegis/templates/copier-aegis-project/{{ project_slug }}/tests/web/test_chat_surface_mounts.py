@@ -458,3 +458,24 @@ def test_an_install_without_voice_has_no_socket(
 ) -> None:
     monkeypatch.setattr(chat_surface, "HAS_VOICE", False)
     assert live_sockets(MOUNT, allow) is None
+
+
+def test_only_a_mount_that_says_so_offers_to_build_a_stack(
+    turns: list[dict[str, Any]],
+) -> None:
+    """Building a stack on the stage is Overseer's: an app's own chat, an
+    operator's included, leaves the button out."""
+    if not (chat_surface.HAS_VOICE and chat_surface.PERSISTED):
+        pytest.skip("the button sits with the calls")
+    for builds, count in ((False, 0), (True, 1)):
+        app = FastAPI()
+        app.include_router(chat_router(replace(MOUNT, builds_stacks=builds), allow))
+        client = TestClient(app, headers={"x-user": "7"})
+        drawer = client.get("/chat/drawer").text
+        # Typing the stage's address opens it on no more than the button does.
+        stage = one(client.get("/chat/stage?opening=build").text, "#chat-stage")
+        assert stage.get("data-opening") == ("build" if builds else None)
+        if count:
+            one(drawer, "[data-build-stack]")
+        else:
+            none(drawer, "[data-build-stack]")

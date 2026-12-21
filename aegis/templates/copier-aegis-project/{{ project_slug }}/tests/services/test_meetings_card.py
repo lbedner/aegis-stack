@@ -2,6 +2,7 @@
 voice its microphone carries. The page half runs in the browser
 container, so those tests skip where none is up."""
 
+import base64
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import io
@@ -23,6 +24,7 @@ from app.services.meetings.models import (
     Going,
 )
 from tests._browser import live_browser
+from tests._meetings import PIXEL_PNG
 
 _ids = count(1)
 
@@ -130,6 +132,7 @@ async def test_the_card_is_about_one_request_and_the_rest_are_pills() -> None:
             "detail": None,
             "voice": None,
             "working": True,
+            "card": None,
         },
         # Earlier: what she looked something up for; a mic check is not.
         "pills": [
@@ -162,6 +165,30 @@ async def test_her_answer_is_the_card_while_she_says_it_then_she_is_idle(
     assert (saying["verdict"], saying["detail"]) == ("Redis is up.", "No restarts.")
     assert call.cards[-1] == {"status": card.LISTENING, "focus": None, "pills": []}
     assert shown.steps == {}
+
+
+async def test_a_card_she_draws_is_the_cards_while_she_answers_and_says_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A card she draws for a question shows on her tile in place of her
+    answer's brief, from when it is drawn until the answer is said; one
+    drawn again replaces it, and another question's is not this one's."""
+    monkeypatch.setattr(card, "LINGER_SECONDS", 0.0)
+    call, shown = _card()
+    hers = _going(CLAIMED, IN_THE_APP, text="Notes, top three tickets?")
+    other = _going(ASKED, text="Notes, any errors?")
+    said = hers.model_copy(update={"status": DONE, "result": "These three."})
+
+    shown.drew("card-1", hers.moment)
+    shown.drew("card-2", hers.moment)
+    await shown.update([hers, other], set(), [])
+    answering = call.cards[-1]["focus"]
+    await shown.update([other], {hers.moment}, [said])
+    saying = call.cards[-1]["focus"]
+    await shown.update([], set(), [said])
+
+    assert answering["card"] == saying["card"] == "card-2"
+    assert shown.drawn == {}
 
 
 async def test_her_answer_stays_up_a_while_even_once_said() -> None:
@@ -425,6 +452,24 @@ async def test_answering_it_presents_one_request_and_keeps_the_corner_clear(
     assert shown != idle and widest <= 640
     assert corner
     assert back == idle
+
+
+async def test_a_card_she_drew_is_drawn_in_the_panel(page: Page) -> None:
+    """Her card's picture takes the panel her answer's brief would, kept
+    clear of the host's corner."""
+    focus = card.Focus(question="Top three tickets?", status=card.SAYING, card="c1")
+    brief = focus.model_copy(update={"verdict": "These three."}).model_dump()
+    await card.show(page, status=card.ANSWERING, focus=brief, pills=[])
+    in_words = await page.evaluate("() => window.__meetingCard.picture()")
+
+    # Its picture is handed over once, by its id, apart from the focus.
+    picture = "data:image/png;base64," + base64.b64encode(PIXEL_PNG).decode()
+    await card.show(page, drawn={"id": "c1", "picture": picture})
+    await page.wait_for_function("() => window.__meetingCard.panelShown()")
+    drawn = await page.evaluate("() => window.__meetingCard.picture()")
+    corner = await page.evaluate("() => window.__meetingCard.cornerClear()")
+
+    assert drawn != in_words and corner
 
 
 def _pcm(seconds: float, rate: int = 16_000) -> bytes:

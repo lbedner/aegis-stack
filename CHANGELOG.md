@@ -19,6 +19,11 @@
   returns a module's top-level name as the source says it now (or what a
   module defines), for an admin, only `app.*`, hidden with Overseer's Code,
   so she no longer guesses from the map (#2389).
+- **A card she draws in a meeting shows on her camera tile.** Asked in a
+  call for something a few rows say better than a sentence, Illiana draws a
+  card (`draw_card`) and it takes her tile's panel in place of her answer
+  in brief, drawn by the app's own card template at the panel's size, so
+  its text stays readable once Meet has compressed the tile.
 
 ### Changed
 
@@ -49,6 +54,16 @@
 
 ### Fixed
 
+- **The meeting bot leaves when asked from the app, and a slow step no
+  longer fails her run.** A run busy past a minute (her live voice opening
+  under load) was failed as stopped while still in the call; it now beats
+  for as long as it is alive, and a leave asked for while it beats is no
+  longer dropped.
+- **A question put to her no longer flickers back to Listening.** Meet
+  ends a caption (its full stop, its question mark) a few seconds after
+  its speaker pauses; a line for her taken at the pause asked her nothing
+  until Meet ended it, and her tile showed Listening in between. It is now
+  held until it ends, heard throughout, and asked once.
 - **A live call can no longer hang up before the caller has spoken, on any
   engine.** `end_call` itself refuses (`ToolFailed`) until a turn of the
   caller's is in the call, so the model is told the call goes on, and the

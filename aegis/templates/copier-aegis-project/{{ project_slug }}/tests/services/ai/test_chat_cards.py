@@ -58,6 +58,21 @@ class TestDrawing:
         assert staged == [{"kind": "chat_card", "id": result["id"]}]
 
     @pytest.mark.asyncio
+    async def test_a_card_drawn_is_told_to_whoever_watches(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A meeting bot watching her turn hears each card she draws."""
+        from app.core.steps import drawing
+
+        monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
+        told: list[str] = []
+        with drawing(told.append):
+            result, _ = await _drawn("trend", TREND)
+            refused, _ = await _drawn("radar", TREND)
+
+        assert told == [result["id"]] and "error" in refused
+
+    @pytest.mark.asyncio
     async def test_outside_a_turn_it_says_so(self) -> None:
         result = result_data(await draw_card("trend", TREND))
         assert "error" in result

@@ -21,6 +21,7 @@ from app.services.meetings.domains.moments.detectors import (
     its_own,
     mentions,
     replying,
+    said_to_its_end,
     says_more,
     stops,
     talking_over,
@@ -34,6 +35,10 @@ BEAT_SECONDS = 10.0
 # captions put a question mark on every pause.
 # ponytail: a fixed pause; tune it from real calls.
 SETTLE_SECONDS = 2.0
+# How long one not yet ended (no full stop or question mark) is waited on:
+# Meet ends a line a few seconds after its speaker pauses, and only a line
+# said to its end is put to her (``addressed``).
+END_SECONDS = 6.0
 # Meet at times starts a second block for what a speaker is still saying
 # (its words captioned anew): one opening like theirs from this recently,
 # this alike over its first characters, is that line drawn again.
@@ -130,7 +135,10 @@ class Transcript:
         }
         for_bot = {line for line, c in self.pending.items() if self._for_bot(c)}
         held = self.held = {
-            line for line in for_bot if now - self.changed[line] < SETTLE_SECONDS
+            line
+            for line in for_bot
+            if now - self.changed[line]
+            < (SETTLE_SECONDS if said_to_its_end(self.lines[line]) else END_SECONDS)
         }
         settled = bool(at_once or for_bot - held)
         if settled or now - self.written_at >= BEAT_SECONDS:

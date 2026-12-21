@@ -5,8 +5,9 @@
 // agent, centered: its picture, name and status. With a request in flight
 // it presents it (``focus``): the agent small at the top left with its
 // state, the question as the headline, what it is doing, then its answer
-// in brief on a panel; the others are pills along the foot (``pills``: up
-// next, and earlier). The bottom right stays empty: Meet lays the host's
+// in brief on a panel, or the card it drew there (``focus.card``, its
+// picture handed over once as ``drawn``: tile.py); the others are pills
+// along the foot (``pills``: up next, and earlier). The bottom right stays empty: Meet lays the host's
 // own picture there. Drawn at twice the size (``SCALE``), for a sharp
 // picture once Meet has compressed it.
 (() => {
@@ -19,11 +20,16 @@
   const EDGE = 36, M = 24;
   // The corner Meet lays the host's own picture over: nothing drawn there.
   const PIP_W = 170, PIP_H = 100;
+  // The panel under the question, left of that corner; a card she drew is
+  // drawn inside it (``CARD_PAD``), pictured at that width (``panel``).
+  const PANEL_W = W - M * 2 - PIP_W - 12, CARD_PAD = 8;
   const card = __START__;
   const canvas = document.createElement('canvas');
   canvas.width = W * SCALE;
   canvas.height = H * SCALE;
   let picture = null, widest = 0;
+  // Each card she drew, by its id, once its picture has loaded (``drawn``).
+  const drawnCards = new Map();
   // Frames a second, steady whether or not the card changed: at two, and
   // in bursts, Meet left a change half drawn (the old card's ghost) or not
   // drawn at all. Each is drawn again: a canvas not drawn on sends nothing
@@ -134,9 +140,14 @@
     g.fillStyle = LIGHT;
     g.font = '600 24px sans-serif';
     let y = M + 88;
-    for (const line of lines(g, focus.question, width, 2)) y = write(g, line, M, y) + 30;
+    // One line of question over a card: the room is the card's.
+    const drawnCard = drawnCards.get(focus.card);
+    const most = drawnCard ? 1 : 2;
+    for (const line of lines(g, focus.question, width, most)) y = write(g, line, M, y) + 30;
 
-    if (focus.verdict) {
+    if (drawnCard) {
+      cardPanel(g, drawnCard, y - 10);
+    } else if (focus.verdict) {
       panel(g, focus, y - 10);
     } else {
       // What it is doing, then what it is saying meanwhile, in its words.
@@ -151,7 +162,7 @@
       if (focus.voice) {
         g.fillStyle = MUTED;
         g.font = 'italic 17px sans-serif';
-        const room = W - M * 2 - PIP_W - 12;
+        const room = PANEL_W;
         for (const line of lines(g, `“${focus.voice}”`, room, 2)) {
           at = write(g, line, M, at) + 24;
         }
@@ -163,7 +174,7 @@
   // The answer in brief: its verdict, then a line of detail, kept left of
   // the host's corner.
   function panel(g, focus, top) {
-    const w = W - M * 2 - PIP_W - 12, pad = 14;
+    const w = PANEL_W, pad = 14;
     g.font = '600 17px sans-serif';
     const verdict = lines(g, focus.verdict, w - pad * 2, 2);
     g.font = '14px sans-serif';
@@ -179,6 +190,18 @@
     g.font = '14px sans-serif';
     y += 4;
     for (const line of detail) y = write(g, line, M + pad, y) + 19;
+  }
+
+  // The card she drew, as big as fits between the question and the foot,
+  // left of the host's corner, centred on the panel.
+  function cardPanel(g, drawnCard, top) {
+    const w = PANEL_W, h = H - M - 33 - top, pad = CARD_PAD;
+    g.fillStyle = PANEL;
+    rounded(g, M, top, w, h, 10);
+    const scale = Math.min((w - pad * 2) / drawnCard.width, (h - pad * 2) / drawnCard.height);
+    const dw = drawnCard.width * scale, dh = drawnCard.height * scale;
+    g.drawImage(drawnCard, M + (w - dw) / 2, top + (h - dh) / 2, dw, dh);
+    widest = Math.max(widest, M + (w + dw) / 2);
   }
 
   // The other requests, a pill each along the foot: up next, then earlier
@@ -237,11 +260,11 @@
     return true;
   }
 
-  function picture_of(src) {
-    picture = null;
+  // An image from ``src``, handed to ``keep`` once loaded, then drawn.
+  function load(src, keep) {
     if (!src) return;
     const image = new Image();
-    image.onload = () => { picture = image; draw(); };
+    image.onload = () => { keep(image); draw(); };
     image.src = src;
   }
   const video = canvas.captureStream(0).getVideoTracks()[0];
@@ -287,8 +310,14 @@
   }
   window.__meetingCard = {
     show(update) {
-      Object.assign(card, update);
-      if ('image' in update) picture_of(update.image);
+      // A card she drew is kept by its id, not on the card it shows.
+      const {drawn, ...shown} = update;
+      Object.assign(card, shown);
+      if ('image' in shown) {
+        picture = null;
+        load(shown.image, (image) => { picture = image; });
+      }
+      if (drawn) load(drawn.picture, (image) => drawnCards.set(drawn.id, image));
       draw();
     },
     async speak(audio) {
@@ -312,6 +341,10 @@
       until = 0;
     },
     picture() { return canvas.toDataURL(); },
+    // Whether the card she drew is up on the panel (its picture loaded).
+    panelShown() { return drawnCards.has(card.focus?.card); },
+    // What a card she draws is pictured at: the panel's inside, its scale.
+    panel() { return {width: PANEL_W - CARD_PAD * 2, scale: SCALE}; },
     typing() { return Boolean(keys?.on); },
     // How far right the last drawing's text reached: never past the card.
     widest() { return widest; },

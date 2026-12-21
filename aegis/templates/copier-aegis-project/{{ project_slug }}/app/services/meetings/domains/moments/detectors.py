@@ -195,6 +195,14 @@ REQUESTS = frozenset(
 # they hear it (Illiana, Iliana, Eliana).
 NAME_LIKE = 0.75
 ENDS = ("?", ".", "!")
+
+
+def said_to_its_end(text: str) -> bool:
+    """Whether captions have ended ``text`` (a full stop, a question mark):
+    only a line said to its end is put to her."""
+    return text.strip().endswith(ENDS)
+
+
 # The word a name runs straight on into, nothing between.
 ABOUT = re.compile(r"\s+([a-z']+)", re.IGNORECASE)
 
@@ -318,7 +326,7 @@ def _put_to_her(heard: Heard) -> str | None:
     to it (``replying``: more than thanks); else what its name opens or
     closes (``past_name``). None for a stop, or a line not put to it."""
     text = heard.text.strip()
-    if not heard.addressee or not text.endswith(ENDS) or stop(heard):
+    if not heard.addressee or not said_to_its_end(text) or stop(heard):
         return None
     if heard.replying and not mentions(text, heard.addressee):
         return text if _says_back(heard) else None

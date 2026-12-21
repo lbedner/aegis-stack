@@ -4,6 +4,7 @@ writes each step on the meeting row, never over a leave request or a
 failure written elsewhere. A scripted call stands in for the browser; the
 Meet page itself is tested against a fake page (``test_meet_page``)."""
 
+import asyncio
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +40,7 @@ from tests._meetings import (
     bot_on,
     hold_the_answers,
 )
+from tests._session import opens
 
 # The run beats on every look here (BEAT_SECONDS is 0), by design.
 pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
@@ -345,6 +347,55 @@ async def test_a_failure_written_elsewhere_stops_the_run_and_stands(
     assert call.left
     assert after.status == MeetingStatus.FAILED
     assert after.failure_reason == "Failed by another process"
+
+
+async def test_a_run_beats_while_it_is_alive_however_long_a_step_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Opening her live voice under load outlasted the stale window with no
+    look to beat on, and the sweep failed a run that was still in the call:
+    it beats for as long as it is alive, and stops with it."""
+    beats: list[int] = []
+
+    class Pulse:
+        meeting_id = 7
+
+        async def still_wanted(self) -> bool:
+            beats.append(self.meeting_id)
+            return True
+
+    monkeypatch.setattr(bot, "ALIVE_SECONDS", 0.01)
+    async with bot.alive(Pulse()):  # type: ignore[arg-type]
+        await asyncio.sleep(0.1)  # one slow step, scaled down
+    beaten = len(beats)
+    await asyncio.sleep(0.05)
+
+    assert beaten >= 3 and set(beats) == {7}
+    assert len(beats) == beaten  # none once the run is over
+
+
+async def test_a_leave_read_on_any_beat_is_kept_until_the_run_looks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The heartbeat (``alive``) and the run's own look share one beat: a
+    leave it read and dropped left the look a fresh beat saying stay, and
+    she never left. Once read, the answer holds until the next beat."""
+
+    async def leaving(_db: Any, _meeting_id: int) -> MeetingStatus:
+        return MeetingStatus.LEAVING
+
+    monkeypatch.setattr(bot, "heartbeat", leaving)
+    monkeypatch.setattr(bot, "get_async_session", opens(None))  # type: ignore[arg-type]
+    monkeypatch.setattr(bot, "going_in", _none)
+    monkeypatch.setattr(bot, "answered_in", _none)
+    pulse = bot._Pulse(meeting_id=1)
+
+    assert await pulse.still_wanted() is False  # the heartbeat's beat
+    assert await pulse.still_wanted() is False  # the run's look, between beats
+
+
+async def _none(*_args: Any) -> list[Any]:
+    return []
 
 
 async def test_a_broken_call_fails_with_the_error(run: Callable[..., Any]) -> None:

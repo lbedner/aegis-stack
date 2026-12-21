@@ -1,0 +1,46 @@
+"""``meetings pages``: her pages from the terminal, made with no owner
+(as the terminal makes everything), and which a meeting, or by default
+every meeting, shows. The commands are awaited as they are: the harness
+runs its own loop, and these share the test's database."""
+
+import click
+import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.cli import meeting_pages as cli
+from app.services.meetings.service import PagesService, choice_line
+from tests._meetings import a_meeting
+from tests._session import opens
+
+
+@pytest.fixture(autouse=True)
+def _session(async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "get_async_session", opens(async_db_session))
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # one flow, read back after each step
+async def test_pages_are_made_shown_and_stopped_from_the_terminal(
+    async_db_session: AsyncSession,
+) -> None:
+    meeting = await a_meeting(async_db_session)
+    svc = PagesService(async_db_session, None)
+
+    await cli.add("Top bugs", text="Login loops")
+    await cli.add("Goals", text="")
+    bugs, goals = [p.id for p in await svc.pages()]
+    await cli.show([bugs], meeting=None, seconds=15)  # type: ignore[list-item]
+    await cli.show([bugs, goals], meeting=meeting, seconds=20)  # type: ignore[list-item]
+    lines = [choice_line(c, await svc.pages()) for c in await svc.choices()]
+    with pytest.raises(click.exceptions.Exit):
+        await cli.show([99], meeting=None, seconds=15)
+    await cli.remove(goals)  # type: ignore[arg-type]
+    await cli.stop(meeting=meeting)
+
+    assert lines == [
+        "Default: Top bugs",
+        f"Meeting {meeting}: Top bugs, Goals, every 20s",
+    ]
+    assert [p.title for p in await svc.pages()] == ["Top bugs"]
+    stopped = await svc.choice(meeting)
+    assert stopped is not None and stopped.page_ids == []
+    assert choice_line(stopped, []) == f"Meeting {meeting}: no pages"

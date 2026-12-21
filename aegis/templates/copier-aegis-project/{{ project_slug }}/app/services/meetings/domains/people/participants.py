@@ -6,6 +6,7 @@ meeting nobody owns given to someone, its people with it (``give``)."""
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.formatting import spoken_key
 from app.services.meetings.domains.actions import runs as action_runs
 from app.services.meetings.domains.calendar.owners import check_owner
 from app.services.meetings.domains.people import queries
@@ -98,10 +99,6 @@ async def _hand_over(db: AsyncSession, meeting: Meeting, owner_user_id: int) -> 
     await queries.drop_people_in_no_meeting(db, list(old))  # type: ignore[arg-type]
 
 
-def _key(name: str) -> str:
-    return " ".join(name.split()).casefold()
-
-
 async def named(
     db: AsyncSession, meeting: Meeting, names: set[str]
 ) -> dict[str, int | None]:
@@ -111,10 +108,10 @@ async def named(
     customer), whose name stays as written."""
     here = await queries.meeting_people(db, meeting.id)  # type: ignore[arg-type]
     exact = {p.display_name: person.id for p, person in here}
-    loose = {_key(p.display_name): person.id for p, person in here}
-    rest = {n for n in names if _key(n) not in loose}
+    loose = {spoken_key(p.display_name): person.id for p, person in here}
+    rest = {n for n in names if spoken_key(n) not in loose}
     elsewhere = await _known_loosely(db, meeting.owner_user_id, rest)
-    return {n: exact.get(n, loose.get(_key(n), elsewhere.get(n))) for n in names}
+    return {n: exact.get(n, loose.get(spoken_key(n), elsewhere.get(n))) for n in names}
 
 
 async def _known_loosely(
@@ -123,8 +120,10 @@ async def _known_loosely(
     """The owner's person each of ``names`` is, ignoring case and spacing."""
     if not names:
         return {}
-    known = {_key(p.name): p.id for p in await queries.owner_people(db, owner_user_id)}
-    return {n: known[_key(n)] for n in names if _key(n) in known}  # type: ignore[misc]
+    known = {
+        spoken_key(p.name): p.id for p in await queries.owner_people(db, owner_user_id)
+    }
+    return {n: known[spoken_key(n)] for n in names if spoken_key(n) in known}  # type: ignore[misc]
 
 
 async def set_me(db: AsyncSession, meeting_id: int, name: str | None) -> bool:

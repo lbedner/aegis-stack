@@ -43,6 +43,7 @@ from app.services.system.models import ComponentStatus
 
 from .meeting_agents import agent_options, agents_context, owner_options
 from .meeting_calendar import calendar_context
+from .meeting_pages import pages_context
 from .meeting_status import state_cell
 from .overseer_live import fragments_events
 from .overseer_meeting_search import search_context
@@ -59,6 +60,7 @@ SECTIONS = (
             "series": "Series",
             "people": "People",
             "agents": "Agents",
+            "pages": "Pages",
         },
     ),
 )
@@ -94,6 +96,8 @@ async def section_context(
         return await _series(req)
     if section == "agents":
         return await agents_context(req.db, meeting_url) | {"partials": PARTIALS}
+    if section == "pages":
+        return await pages_context(req.db) | {"partials": PARTIALS}
     if section == "calendar":
         return await _calendar(req)
     listed, every, meetings = await _listing(req.db)

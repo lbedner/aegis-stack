@@ -21,6 +21,11 @@ from app.services.meetings.domains.actions.runs import (
 )
 from app.services.meetings.domains.calendar.entries import EventNotFoundError
 from app.services.meetings.domains.calendar.owners import NoSuchOwnerError
+from app.services.meetings.domains.pages.service import (
+    PageNotFoundError,
+    PagesService,
+    PageTitleError,
+)
 from app.services.meetings.domains.people.participants import MeetingOwnedError
 from app.services.meetings.domains.people.service import (
     GuideNotFoundError,
@@ -83,14 +88,27 @@ def get_every_owners_series(db: AsyncSession = Depends(get_async_db)) -> SeriesS
     return SeriesService(db, None)
 
 
+async def get_pages_service(
+    db: AsyncSession = Depends(get_async_db),
+    owner_user_id: int | None = Depends(get_owner_user_id),
+) -> PagesService:
+    return PagesService(db, owner_user_id)
+
+
+def get_unowned_pages(db: AsyncSession = Depends(get_async_db)) -> PagesService:
+    """The pages with no owner, for Overseer (the terminal makes the same):
+    each route that takes it is behind Overseer's gate."""
+    return PagesService(db, None)
+
+
 @contextmanager
 def as_http() -> Iterator[None]:
     """The service's refusals as HTTP, for every route over meetings (the
     API's, the Meetings page's and Overseer's): a meeting, guide or series
-    the caller cannot see is a 404, one the bot is still in or someone owns
+    (or page) the caller cannot see is a 404, one the bot is still in or someone owns
     already (or notes, a guide or a series that cannot be written now) a 409, a link it cannot join, a speaker who was not
-    there, an agent there is not, a picture a card cannot carry or an owner
-    nobody here is a 422. A moment or action the caller cannot reach is a
+    there, an agent there is not, a picture a card cannot carry, a page
+    with no title or an owner nobody here is a 422. A moment or action the caller cannot reach is a
     404 too, as is a meeting on no calendar."""
     try:
         yield
@@ -101,6 +119,7 @@ def as_http() -> Iterator[None]:
         MomentNotFoundError,
         ActionNotFoundError,
         EventNotFoundError,
+        PageNotFoundError,
     ) as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except (MeetingInProgressError, MeetingOwnedError, NothingToWriteError) as exc:
@@ -111,6 +130,7 @@ def as_http() -> Iterator[None]:
         AgentNotFoundError,
         AgentImageError,
         NoSuchOwnerError,
+        PageTitleError,
     ) as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 

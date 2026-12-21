@@ -9,7 +9,7 @@ from itertools import groupby
 from rich.table import Table
 import typer
 
-from app.cli import theme
+from app.cli import meeting_pages, theme
 from app.core import secrets
 from app.core.audit import cli_actor
 from app.core.db import get_async_session
@@ -44,6 +44,7 @@ from app.services.meetings.service import (
 )
 
 app = typer.Typer(help="Calls the meeting bot joins, and what was said in them.")
+app.add_typer(meeting_pages.app, name="pages")
 console = theme.console()
 
 

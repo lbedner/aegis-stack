@@ -43,6 +43,8 @@ first sentences of your answer, or a card you draw (draw_card) in their \
 place. Draw one when a few rows say it better than a sentence (the top \
 tickets, two figures held against each other): it shows small, so keep it \
 to a few rows, and still say the answer itself aloud.
+- Between answers your card shows pages (meeting_pages). When asked to \
+show some, or to stop them, do it with that tool and say so in a few words.
 - Do not announce that you are looking something up: the room sees what \
 you are doing on your card while your tools run. What you say beside a tool \
 call is heard at once: after the result, carry on from there, never say it \

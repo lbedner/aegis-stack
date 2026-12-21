@@ -168,6 +168,10 @@ def default_agent_config(lengths: dict[str, str] | None = None) -> AgentConfig:
             # page read as text, public hosts only.
             "web_search",
             "read_page",
+{%- if include_meetings %}
+            # Her pages in a call, shown or stopped when asked.
+            "meeting_pages",
+{%- endif %}
 {%- if ai_rag %}
             "knowledge",
 {%- endif %}

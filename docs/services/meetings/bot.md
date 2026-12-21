@@ -41,6 +41,8 @@ The bot's camera tile is a card: its agent's picture (or initials), its name, an
 
 While Illiana is answering, the card shows the question, what she is looking up, and her answer in brief, with what is next and her last few answers along the foot. Each agent's picture and its **Camera** switch are set on Overseer's Agents tab.
 
+Between answers, the card can show pages instead of the status: each a title over its text, defined once and tied to no meeting ("Top bugs", "This sprint"). A meeting shows the pages it chose, else its owner's default, else the default made from the terminal or Overseer. One page is held still; several take turns, each for its seconds (15 unless chosen, at least 5). A question still takes the card while she answers it, and the page comes back after. A change made anywhere is on the card by the bot's next beat, within ten seconds. Pages are made and chosen with `meetings pages` (see [CLI](cli.md)), the API (see [API](api.md#pages)), Overseer's Pages tab, or by asking her in the call (see [Talking to Illiana](illiana.md#quick-actions)).
+
 The bot joins with its camera on (unless its Camera switch is off), so its card shows from the first moment; it joins muted, unmutes only to answer, and never speaks to announce itself.
 
 While Illiana works on a question and has said nothing yet, the call hears her working instead of her saying what she is looking up: the same sound as Overseer's voice chat (key taps, papers, or both), set by its working sound (`VOICE_WORKING_SOUND`, or the active voice profile).

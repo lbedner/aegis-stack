@@ -1931,6 +1931,11 @@ SERVICES: dict[str, ServiceSpec] = {
                 "app/components/frontend/dashboard/modals/meetings_search_tab.py",
                 "tests/services/test_meetings_search.py",
                 "tests/services/test_meetings_tool.py",
+                "tests/services/test_meetings_pages.py",
+                "tests/services/test_meetings_pages_tool.py",
+                "tests/api/test_meetings_pages_endpoints.py",
+                "app/cli/meeting_pages.py",
+                "tests/cli/test_meeting_pages_cli.py",
                 "tests/api/test_meetings_search_endpoints.py",
                 "tests/components/frontend/test_meetings_search_ui.py",
                 "tests/api/test_meetings_endpoints.py",
@@ -1968,6 +1973,8 @@ SERVICES: dict[str, ServiceSpec] = {
                     "app/components/web_frontend/overseer_meeting_search.py",
                     "tests/web/test_overseer_meeting_search.py",
                     "tests/web/test_overseer_meeting_moments.py",
+                    "app/components/web_frontend/meeting_pages.py",
+                    "tests/web/test_overseer_meeting_pages.py",
                 ],
                 # The bot's own queue, where the stack has a worker: a call
                 # outlives any webserver restart.

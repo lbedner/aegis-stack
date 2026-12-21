@@ -6,6 +6,11 @@ import re
 from urllib.parse import urlencode, urlparse
 
 
+def spoken_key(text: str) -> str:
+    """``text`` as said, to match by: however it was spaced or cased."""
+    return " ".join(text.split()).casefold()
+
+
 def format_number(num: int) -> str:
     """Format large numbers with commas (e.g., 1234567 -> '1,234,567')."""
     return f"{num:,}"

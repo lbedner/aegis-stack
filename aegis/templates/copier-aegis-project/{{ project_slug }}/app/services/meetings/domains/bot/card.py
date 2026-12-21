@@ -43,6 +43,7 @@ from app.components.runner.models import CLAIMED, DONE
 from app.core import steps
 from app.core.log import logger
 from app.services.meetings.domains.accounts.queries import image_named
+from app.services.meetings.domains.bot import pages as paging
 from app.services.meetings.domains.bot.voice import sentences
 from app.services.meetings.domains.moments.detectors import (
     FILLERS,
@@ -214,11 +215,25 @@ class Card:
     else answering, else hearing, else waiting), the others as pills (up
     next, and its last answers), what it is doing for each (``heard``)
     and the card it drew for each (``drew``); a run done stays its focus
-    until it has been said. Redrawn only when that changes."""
+    until it has been said. With nothing to show, the meeting's page
+    (``pages``: the last read of them, in turn). Redrawn only when that
+    changes."""
 
-    def __init__(self, call: Any, captions: bool, name: str = "") -> None:
+    def __init__(
+        self,
+        call: Any,
+        captions: bool,
+        name: str = "",
+        pages: paging.Read | None = None,
+    ) -> None:
         self.call, self.captions, self.name = call, captions, name
-        self.shown: tuple[str, Focus | None, tuple[Pill, ...]] = (LISTENING, None, ())
+        self.pages = paging.Turns(pages or (lambda: None))
+        self.shown: tuple[str, Focus | None, tuple[Pill, ...], paging.Page | None] = (
+            LISTENING,
+            None,
+            (),
+            None,
+        )
         self.runs: dict[int, Going] = {}  # moment -> its run, as listed
         # moment -> what it is doing for it, and how many steps so far
         self.steps: dict[int, tuple[str, int]] = {}
@@ -322,12 +337,14 @@ class Card:
                 ]
             )
         )
-        if (status, focus, pills) != self.shown:
-            self.shown = (status, focus, pills)
+        page = self.pages.now(now) if focus is None else None
+        if (status, focus, pills, page) != self.shown:
+            self.shown = (status, focus, pills, page)
             await self.call.show(
                 status=status,
                 focus=None if focus is None else focus.model_dump(),
                 pills=[pill.model_dump() for pill in pills],
+                page=None if page is None else page.model_dump(),
             )
 
     def _asked(self, run: Going) -> str:
@@ -413,9 +430,9 @@ def script(start: Start) -> str:
     return taps + CARD.replace("__START__", json.dumps(card))
 
 
-async def show(page: Page, **update: Any) -> None:
-    """Redraw the card with ``update`` (its status, image, name, ``focus``
-    or ``pills``, each as a dict); a page opened without the card
+async def show(page: Page, /, **update: Any) -> None:
+    """Redraw the card with ``update`` (its status, image, name, ``focus``,
+    ``pills`` or ``page``, each as a dict); a page opened without the card
     (``script``) has none to redraw."""
     await page.evaluate("(update) => window.__meetingCard?.show(update)", update)
 

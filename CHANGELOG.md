@@ -37,6 +37,12 @@
   old for before its weights download, naming the release it needs and how
   to upgrade; the engine says which release a model family needs (`NEEDS`)
   and the shared engine checks it (`cannot_serve`) (#2422).
+- Illiana's meeting card shows pages between answers: each defined once
+  ("Top bugs") and tied to no meeting, held still or in turn every N
+  seconds. A meeting picks its pages, else a default covers it; chosen by
+  voice in the call ("show the standup pages", "stop the pages") with the
+  `meeting_pages` tool, from `meetings pages`, the API
+  (`/api/v1/meetings/pages`) and Overseer's Pages tab (#2426).
 - **A card she draws in a meeting shows on her camera tile.** Asked in a
   call for something a few rows say better than a sentence, Illiana draws a
   card (`draw_card`) and it takes her tile's panel in place of her answer

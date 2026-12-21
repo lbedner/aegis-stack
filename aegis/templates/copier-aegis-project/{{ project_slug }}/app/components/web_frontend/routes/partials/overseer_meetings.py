@@ -5,18 +5,21 @@ and the meeting deleted; and one person's guide, its owner's note kept
 and the guide written again; and a meeting's threads, loaded into its
 drawer; and one series, written again; and one meeting on a calendar;
 and who owns what nobody pressed send for: a meeting nobody owns given to
-someone, an agent's calendar meetings' default owner. Mounted by ``routes/pages.py`` behind
+someone, an agent's calendar meetings' default owner; and the pages her
+tile shows between answers, by default or in one meeting. Mounted by ``routes/pages.py`` behind
 Overseer's gate; the admin reads and writes every owner's meetings (``Every``), and
 a meeting the admin sends is the admin's own (``Mine``).
 """
 
-from typing import Annotated
+from collections.abc import Awaitable
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 from app.components.web_frontend import overseer_meetings
 from app.components.web_frontend.meeting_agents import agents_context
+from app.components.web_frontend.meeting_pages import pages_context
 from app.components.web_frontend.overseer_live import event_stream
 from app.components.web_frontend.rendering import dialog, fragment, viewer_zone
 from app.components.web_frontend.routes.meetings import (
@@ -30,13 +33,19 @@ from app.services.meetings.deps import (
     get_every_owners_people,
     get_every_owners_series,
     get_meetings_service,
+    get_unowned_pages,
     picture_response,
     take_picture,
 )
 from app.services.meetings.service import (
+    PAGE_SECONDS,
     AgentImageError,
     GuideRecord,
+    MeetingNotFoundError,
     MeetingsService,
+    PageNotFoundError,
+    PagesService,
+    PageTitleError,
     PeopleService,
     SeriesRecord,
     SeriesService,
@@ -55,6 +64,7 @@ Every = Annotated[MeetingsService, Depends(get_every_owners_meetings)]
 Mine = Annotated[MeetingsService, Depends(get_meetings_service)]
 People = Annotated[PeopleService, Depends(get_every_owners_people)]
 Series = Annotated[SeriesService, Depends(get_every_owners_series)]
+Pages = Annotated[PagesService, Depends(get_unowned_pages)]
 
 
 @router.get("/events", include_in_schema=False)
@@ -72,6 +82,7 @@ SERIES = "pages/overseer/meetings/_series_drawer.html"
 SERIES_BODY = "pages/overseer/meetings/_series_body.html"
 EVENT = "pages/overseer/meetings/_event_drawer.html"
 AGENTS = "pages/overseer/meetings/_agents.html"
+PAGES = "pages/overseer/meetings/_pages.html"
 
 
 @router.post("")
@@ -175,10 +186,72 @@ async def agent_switch(
 
 
 async def _agents(svc: MeetingsService, error: str | None = None) -> HTMLResponse:
-    """The Agents tab redrawn, after a change to one of them; with why a
-    change was refused (a 422, which the page swaps in), when it was."""
+    """The Agents tab redrawn, after a change to one of them."""
     context = await agents_context(svc.db, overseer_meetings.meeting_url)
-    body = fragment(AGENTS, **context, partials=PREFIX, error=error)
+    return _tab(AGENTS, context, error=error)
+
+
+# What a page write can be refused for, said in the tab.
+PAGE_REFUSALS = (PageTitleError, PageNotFoundError, MeetingNotFoundError)
+
+
+@router.post("/pages/choice", response_class=HTMLResponse)
+async def pages_choose(
+    svc: Pages,
+    page_ids: Annotated[list[int], Form()] = [],  # noqa: B006
+    seconds: Annotated[int, Form()] = PAGE_SECONDS,
+    meeting_id: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    """These pages shown in turn by every meeting (no meeting picked), or
+    by the one picked."""
+    meeting = int(meeting_id) if meeting_id.isdigit() else None
+    return await _page_write(svc, svc.choose(meeting, page_ids, seconds))
+
+
+@router.delete("/pages/choice", response_class=HTMLResponse)
+async def pages_reset(svc: Pages, meeting_id: int | None = None) -> HTMLResponse:
+    """A meeting back to the default, or no default."""
+    return await _page_write(svc, svc.clear(meeting_id))
+
+
+@router.post("/pages", response_class=HTMLResponse)
+async def page_add(
+    svc: Pages, title: Annotated[str, Form()], text: Annotated[str, Form()] = ""
+) -> HTMLResponse:
+    return await _page_write(svc, svc.add(title, text))
+
+
+@router.post("/pages/{page_id}", response_class=HTMLResponse)
+async def page_edit(
+    page_id: int,
+    svc: Pages,
+    title: Annotated[str, Form()],
+    text: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    return await _page_write(svc, svc.edit(page_id, title, text))
+
+
+@router.delete("/pages/{page_id}", response_class=HTMLResponse)
+async def page_remove(page_id: int, svc: Pages) -> HTMLResponse:
+    return await _page_write(svc, svc.remove(page_id))
+
+
+async def _page_write(svc: PagesService, write: Awaitable[object]) -> HTMLResponse:
+    """The Pages tab redrawn after ``write``; with why it was refused, when
+    it was."""
+    try:
+        await write
+    except PAGE_REFUSALS as exc:
+        return _tab(PAGES, await pages_context(svc.db), error=str(exc))
+    return _tab(PAGES, await pages_context(svc.db))
+
+
+def _tab(
+    template: str, context: dict[str, Any], error: str | None = None
+) -> HTMLResponse:
+    """A tab redrawn after a change; with why a change was refused (a 422,
+    which the page swaps in), when it was."""
+    body = fragment(template, **context, partials=PREFIX, error=error)
     return HTMLResponse(body, status_code=422 if error else 200)
 
 

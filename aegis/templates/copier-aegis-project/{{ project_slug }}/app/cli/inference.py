@@ -19,8 +19,8 @@ Inference and the inference API:
   (``make llama``).
 - ``inference llama-unload`` - every model it holds out of memory
   (``make llama-unload``).
-- ``inference splash`` - Splash serving ``SPLASH_MODEL``, here
-  (``make splash``).
+- ``inference splash`` - Splash serving the selected model, else
+  ``SPLASH_MODEL``, here, following the selection (``make splash``).
 - ``inference kokoro`` - Kokoro-FastAPI served from its checkout, here
   (``make kokoro``).
 - ``inference mlx-audio`` - mlx-audio, which speaks Qwen3-TTS, here
@@ -39,7 +39,7 @@ from urllib.parse import urlsplit
 import typer
 
 from app.cli import theme
-from app.components.inference import get_inference_engine, metrics, overview
+from app.components.inference import get_inference_engine, metrics, overview, restart
 from app.components.inference.llamacpp import (
     LlamaCppEngine,
     mtp_preset,
@@ -262,19 +262,23 @@ async def llama() -> None:
 
 @app.command()
 async def splash() -> None:
-    """Serve Splash on this machine (make splash): this process becomes
-    Splash serving SPLASH_MODEL (downloaded at the first start) on
-    SPLASH_BASE_URL's port, where the app's containers reach it, with
-    SPLASH_ARGS. Ctrl-C stops it. A model the installed Splash is too old
-    for is refused first, before its weights download."""
-    if refused := await SplashEngine.cannot_serve(settings.SPLASH_MODEL):
-        theme.fail(refused)
-    argv = serve_command(
-        settings.SPLASH_MODEL,
-        SplashEngine.port(),
-        settings.SPLASH_ARGS,
-    )
-    _become(argv, f"brew install {TAP}")
+    """Serve Splash on this machine (make splash) on SPLASH_BASE_URL's port,
+    where the app's containers reach it, with SPLASH_ARGS: on the model
+    selected for it (``llm use``, the API, Overseer), else SPLASH_MODEL,
+    downloaded at its first start. It stays up, starting Splash again on
+    the selection when it changes (``inference.restart``); Ctrl-C stops
+    both. A model the installed Splash is too old for is refused first,
+    before its weights download."""
+    if shutil.which("splash") is None:
+        theme.fail(f"splash is not installed: brew install {TAP}")
+
+    def command(model: str) -> list[str]:
+        return serve_command(model, SplashEngine.port(), settings.SPLASH_ARGS)
+
+    try:
+        await restart.follow(SplashEngine, command)
+    except restart.CannotServeError as refused:
+        theme.fail(str(refused))
 
 
 @app.command("llama-unload")

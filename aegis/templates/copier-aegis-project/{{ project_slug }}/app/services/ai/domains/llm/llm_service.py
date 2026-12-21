@@ -248,6 +248,10 @@ async def check_model(session: AsyncSession, model_id: str) -> SetModelResult:
     # fail every answer after it until someone found the row.
     if why := await unusable_reason(vendor_name):
         return _refused(model_id, why, vendor=vendor_name)
+    # A restart engine is started on it next: one too new for it is refused
+    # here, where it was asked, not only in that engine's log.
+    if why := await _restart_refusal(model_id, vendor_name):
+        return _refused(model_id, why, vendor=vendor_name)
     return SetModelResult(
         success=True,
         model_id=model_id,
@@ -270,17 +274,34 @@ def _refused(model_id: str, message: str, *, vendor: str | None = None) -> SetMo
 
 async def _local_vendor(model_id: str) -> str | None:
     """The app's inference engine (its provider's name) when it serves
-    ``model_id``."""
+    ``model_id``, or can be started on it (a restart engine's host side
+    does, ``inference.restart``)."""
     try:
         from app.components.inference import get_inference_engine
 
         engine = get_inference_engine()
+        if engine.starts_on(model_id):
+            return engine.NAME
         served = await engine.fetch_models()
         if any(m.model_id == model_id for m in served):
             return engine.NAME
     except Exception:
         pass  # no engine, or it is down: not found anywhere
     return None
+
+
+async def _restart_refusal(model_id: str, vendor: str | None) -> str | None:
+    """Why the app's restart engine cannot be started on ``model_id``, its
+    own (catalogued or not): the installed release is too old for it."""
+    try:
+        from app.components.inference import get_inference_engine
+
+        engine = get_inference_engine()
+    except Exception:
+        return None  # no inference component: nothing restarts
+    if not engine.RESTARTS or vendor != engine.NAME:
+        return None
+    return await engine.cannot_serve(model_id)
 
 
 async def set_active_model(model_id: str, force: bool = False) -> SetModelResult:

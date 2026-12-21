@@ -104,6 +104,8 @@ class SplashEngine(BaseInferenceEngine):
     ADD_MODEL = "its --model, downloaded at the first start (make splash)"
     NEEDS: ClassVar[dict[str, str]] = {"glimmer-1.5": "1.9.0"}
     UPGRADE = f"brew upgrade {TAP}"
+    RESTARTS = True
+    MODEL_SETTING = "SPLASH_MODEL"
     # What its ``/metrics`` gives (``EngineMetrics``), by series name.
     METRICS: ClassVar[dict[str, Series]] = {
         "writing_tokens_per_second": "splash_decode_tokens_per_second",
@@ -157,8 +159,9 @@ class SplashEngine(BaseInferenceEngine):
 
     @classmethod
     async def installed_version(cls) -> str | None:
-        """``splash --version``'s release; None where it is not installed
-        (a container: it runs on the host) or does not say in time."""
+        """``splash --version``'s release; where it is not installed (a
+        container: it runs on the host), what its host side said; None
+        where neither says, or the binary not in time."""
         quiet = asyncio.subprocess.DEVNULL
         try:
             run = await asyncio.create_subprocess_exec(
@@ -166,11 +169,18 @@ class SplashEngine(BaseInferenceEngine):
             )
             async with asyncio.timeout(5):
                 said, _ = await run.communicate()
+        except FileNotFoundError:
+            return await super().installed_version()
         except (OSError, TimeoutError):
             return None
         if run.returncode:
             return None
         return said.decode().removeprefix("Splash").strip() or None
+
+    @classmethod
+    def starts_on(cls, model: str) -> bool:
+        """A Hugging Face ``owner/repo[:variant]``, downloaded at its start."""
+        return "/" in model
 
     async def _read(self) -> tuple[dict[str, Any], dict[str, Any]]:
         """``/v1/models`` and ``/status``, read together."""

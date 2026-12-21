@@ -19,16 +19,24 @@ LATEST = 20
 
 
 async def pages_context(db: AsyncSession) -> dict[str, Any]:
-    """The pages, the choices made and the meetings one can be made for."""
+    """The pages and the choices made."""
     svc = PagesService(db, None)
     pages, choices = await svc.pages(), await svc.choices()
     shown = await svc.in_choices(choices)
-    meetings = await MeetingsService(db, None).list_meetings(LATEST)
     return {
         "pages": pages,
         "choices": [
             {"line": choice_line(c, shown), "meeting_id": c.meeting_id} for c in choices
         ],
+    }
+
+
+async def choose_context(svc: PagesService) -> dict[str, Any]:
+    """What Show pages asks from: the pages, the meetings a choice of its
+    own can be made for, and how long each shows unless said."""
+    meetings = await MeetingsService(svc.db, None).list_meetings(LATEST)
+    return {
+        "pages": await svc.pages(),
         "meetings": [
             {"id": m.id, "name": f"Meeting {m.id}: {m.title or m.url}"}
             for m in meetings

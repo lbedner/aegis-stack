@@ -11,7 +11,8 @@ Overseer's gate; the admin reads and writes every owner's meetings (``Every``), 
 a meeting the admin sends is the admin's own (``Mine``).
 """
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
+from inspect import isawaitable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Form, Request, UploadFile
@@ -19,9 +20,14 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 from app.components.web_frontend import overseer_meetings
 from app.components.web_frontend.meeting_agents import agents_context
-from app.components.web_frontend.meeting_pages import pages_context
+from app.components.web_frontend.meeting_pages import choose_context, pages_context
 from app.components.web_frontend.overseer_live import event_stream
-from app.components.web_frontend.rendering import dialog, fragment, viewer_zone
+from app.components.web_frontend.rendering import (
+    dialog,
+    fragment,
+    go_to,
+    viewer_zone,
+)
 from app.components.web_frontend.routes.meetings import (
     meeting_context,
     meeting_routes,
@@ -191,21 +197,46 @@ async def _agents(svc: MeetingsService, error: str | None = None) -> HTMLRespons
     return _tab(AGENTS, context, error=error)
 
 
-# What a page write can be refused for, said in the tab.
+# What a page write can be refused for: said in the modal, or the tab.
 PAGE_REFUSALS = (PageTitleError, PageNotFoundError, MeetingNotFoundError)
+PAGE_FORM = "pages/overseer/meetings/_page_form.html"
+CHOOSE_FORM = "pages/overseer/meetings/_pages_choose.html"
+PAGES_URL = f"{PREFIX}/pages"
+
+
+@router.get("/pages/new", response_class=HTMLResponse)
+async def page_new(request: Request) -> Response:
+    return _page_form(request, PAGES_URL)
+
+
+@router.get("/pages/choice/new", response_class=HTMLResponse)
+async def pages_choose_form(request: Request, svc: Pages) -> Response:
+    return await _choose_form(request, svc)
+
+
+@router.get("/pages/{page_id}/edit", response_class=HTMLResponse)
+async def page_edit_form(request: Request, page_id: int, svc: Pages) -> Response:
+    with as_http():
+        page = await svc.get(page_id)
+    return _page_form(request, f"{PAGES_URL}/{page_id}", page.title, page.text)
 
 
 @router.post("/pages/choice", response_class=HTMLResponse)
 async def pages_choose(
+    request: Request,
     svc: Pages,
     page_ids: Annotated[list[int], Form()] = [],  # noqa: B006
     seconds: Annotated[int, Form()] = PAGE_SECONDS,
     meeting_id: Annotated[str, Form()] = "",
-) -> HTMLResponse:
+) -> Response:
     """These pages shown in turn by every meeting (no meeting picked), or
     by the one picked."""
     meeting = int(meeting_id) if meeting_id.isdigit() else None
-    return await _page_write(svc, svc.choose(meeting, page_ids, seconds))
+    return await _modal_write(
+        svc.choose(meeting, page_ids, seconds),
+        lambda error: _choose_form(request, svc, error),
+        "Pages shown",
+    )
 
 
 @router.delete("/pages/choice", response_class=HTMLResponse)
@@ -216,19 +247,32 @@ async def pages_reset(svc: Pages, meeting_id: int | None = None) -> HTMLResponse
 
 @router.post("/pages", response_class=HTMLResponse)
 async def page_add(
-    svc: Pages, title: Annotated[str, Form()], text: Annotated[str, Form()] = ""
-) -> HTMLResponse:
-    return await _page_write(svc, svc.add(title, text))
+    request: Request,
+    svc: Pages,
+    title: Annotated[str, Form()],
+    text: Annotated[str, Form()] = "",
+) -> Response:
+    return await _modal_write(
+        svc.add(title, text),
+        lambda error: _page_form(request, PAGES_URL, title, text, error),
+        "Page added",
+    )
 
 
 @router.post("/pages/{page_id}", response_class=HTMLResponse)
 async def page_edit(
+    request: Request,
     page_id: int,
     svc: Pages,
     title: Annotated[str, Form()],
     text: Annotated[str, Form()] = "",
-) -> HTMLResponse:
-    return await _page_write(svc, svc.edit(page_id, title, text))
+) -> Response:
+    url = f"{PAGES_URL}/{page_id}"
+    return await _modal_write(
+        svc.edit(page_id, title, text),
+        lambda error: _page_form(request, url, title, text, error),
+        "Page saved",
+    )
 
 
 @router.delete("/pages/{page_id}", response_class=HTMLResponse)
@@ -236,9 +280,56 @@ async def page_remove(page_id: int, svc: Pages) -> HTMLResponse:
     return await _page_write(svc, svc.remove(page_id))
 
 
+def _page_form(
+    request: Request,
+    url: str,
+    title: str = "",
+    text: str = "",
+    error: str | None = None,
+) -> Response:
+    """A page's form in the one modal: new, or editing the one ``url``
+    names."""
+    editing = url != PAGES_URL
+    return _modal(
+        request, PAGE_FORM, error, url=url, editing=editing, title=title, text=text
+    )
+
+
+async def _choose_form(
+    request: Request, svc: PagesService, error: str | None = None
+) -> Response:
+    """Which pages a meeting shows, asked in the one modal."""
+    context = await choose_context(svc)
+    return _modal(request, CHOOSE_FORM, error, url=f"{PAGES_URL}/choice", **context)
+
+
+def _modal(
+    request: Request, template: str, error: str | None, **context: Any
+) -> Response:
+    """A form in the one modal; refused (a 422), with why, what was typed
+    kept by the caller."""
+    errors = [error] if error else []
+    return dialog(request, template, 422 if error else 200, errors=errors, **context)
+
+
+async def _modal_write(
+    write: Awaitable[object],
+    refused: Callable[[str], Response | Awaitable[Response]],
+    toast: str,
+) -> Response:
+    """A modal's write: done, it closes and the tab is shown again with
+    ``toast``; refused, its form again with why."""
+    try:
+        await write
+    except PAGE_REFUSALS as exc:
+        answer = refused(str(exc))
+        return await answer if isawaitable(answer) else answer
+    return go_to(overseer_meetings.PAGES, toast, "#overseer-meeting-pages")
+
+
 async def _page_write(svc: PagesService, write: Awaitable[object]) -> HTMLResponse:
-    """The Pages tab redrawn after ``write``; with why it was refused, when
-    it was."""
+    """The Pages tab redrawn after a write from it; with why it was
+    refused, when it was."""
     try:
         await write
     except PAGE_REFUSALS as exc:

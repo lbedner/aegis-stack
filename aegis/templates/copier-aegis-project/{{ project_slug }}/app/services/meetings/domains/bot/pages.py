@@ -14,14 +14,12 @@ Read = Callable[[], PagesShown | None]
 
 
 class Page(BaseModel):
-    """The page her tile shows now: which of how many."""
+    """The page her tile shows now."""
 
     model_config = ConfigDict(frozen=True)
 
     title: str
     text: str
-    at: int
-    of: int
 
 
 class Turns:
@@ -42,7 +40,7 @@ class Turns:
             return None
         turn = int((at - self.since) // shown.seconds) % len(shown.pages)
         page = shown.pages[turn]
-        return Page(title=page.title, text=page.text, at=turn + 1, of=len(shown.pages))
+        return Page(title=page.title, text=page.text)
 
 
 def _key(shown: PagesShown | None) -> tuple[object, ...] | None:

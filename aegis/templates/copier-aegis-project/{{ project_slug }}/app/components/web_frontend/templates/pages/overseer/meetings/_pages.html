@@ -1,33 +1,36 @@
-{# The pages her tile shows in a call between answers: each made, edited
-   and removed here, the same in every meeting that shows it; and which
-   of them every meeting shows by default, or one meeting of its own,
-   held still (one) or in turn. In a call she changes them when asked. #}
+{# The pages her tile shows in a call between answers: a list, New page
+   over it (``_page_form.html`` in the one modal, Edit from a row too),
+   the same in every meeting that shows it; and which of them every
+   meeting shows by default, or one meeting of its own, held still (one)
+   or in turn, chosen in the modal (``_pages_choose.html``). In a call she
+   changes them when asked. #}
 {% from "components/macros/feedback.html" import empty_state, error_banner %}
-{% from "components/macros/form.html" import action, checkbox, control, field, primary_button, select %}
-{% from "components/macros/layout.html" import card %}
+{% from "components/macros/form.html" import action %}
+{% from "components/macros/layout.html" import card, dropdown, menu_item %}
+{% from "components/macros/table.html" import data_table %}
 {% set base = partials ~ "/pages" %}
 {% set redraw = 'hx-target="#overseer-meeting-pages" hx-select="#overseer-meeting-pages" hx-swap="outerHTML"' %}
-{% macro page_form(url, page=None) -%}
-<form data-write hx-post="{{ url }}" {{ redraw|safe }} class="space-y-2">
-  {% call field("Title") %}<input name="title" required maxlength="80" value="{{ page.title if page else '' }}" class="{{ control('input') }} w-full">{% endcall %}
-  {% call field("Text") %}<textarea name="text" rows="3" class="{{ control('textarea') }} w-full">{{ page.text if page else '' }}</textarea>{% endcall %}
-  {{ primary_button("Save" if page else "Add page", type="submit") }}
-</form>
+{% macro actions(p) -%}
+{% call dropdown(options=True) %}
+  {{ menu_item("Edit", hx_dialog(base ~ "/" ~ p.id ~ "/edit", "data-page-edit")) }}
+  {{ menu_item("Remove", 'data-write hx-delete="' ~ base ~ '/' ~ p.id ~ '" ' ~ redraw, danger=True) }}
+{% endcall %}
 {%- endmacro %}
 <div id="overseer-meeting-pages" class="space-y-4">
   {% if error %}{{ error_banner([error]) }}{% endif %}
+  <div class="flex justify-end items-center gap-2">
+    {% if pages %}{{ action("Show pages", hx_dialog(base ~ "/choice/new", "data-pages-choose")) }}{% endif %}
+    {{ action("New page", hx_dialog(base ~ "/new", "data-page-new"), "primary") }}
+  </div>
   {% call card("Pages") %}
-    <ul data-pages class="space-y-4">
-      {% for page in pages %}
-      <li data-page="{{ page.id }}" class="space-y-2 border-b border-aegis-border pb-4">
-        {{ page_form(base ~ "/" ~ page.id, page) }}
-        {{ action("Remove", 'data-write hx-delete="' ~ base ~ '/' ~ page.id ~ '" ' ~ redraw) }}
-      </li>
-      {% else %}
-      <li>{{ empty_state("No pages yet", "Each is a title over its text, shown on her card in a call between answers.") }}</li>
-      {% endfor %}
-    </ul>
-    <div class="mt-4">{{ page_form(base) }}</div>
+  {% if pages %}
+  {{ data_table([
+    {"key": "title", "label": "Title"},
+    {"key": "text", "label": "Text", "wrap": True},
+  ], pages, row_id="meeting-page", actions=actions) }}
+  {% else %}
+  {{ empty_state("No pages yet", "Each is a title over its text, shown on her card in a call between answers.") }}
+  {% endif %}
   {% endcall %}
   {% call card("Shown") %}
     <ul data-choices class="space-y-1 text-sm">
@@ -38,13 +41,5 @@
       <li>{{ empty_state("Nothing chosen", "Her card shows her status between answers.") }}</li>
       {% endfor %}
     </ul>
-    {% if pages %}
-    <form data-write hx-post="{{ base }}/choice" {{ redraw|safe }} class="mt-4 space-y-2">
-      {{ select("meeting_id", meetings, blank="Every meeting (default)", label="For") }}
-      <div class="flex flex-wrap gap-3">{% for page in pages %}{{ checkbox("page_ids", False, page.title, page.id) }}{% endfor %}</div>
-      {% call field("Seconds each") %}<input type="number" name="seconds" min="5" value="{{ seconds }}" class="{{ control('input') }} w-24">{% endcall %}
-      {{ primary_button("Show", type="submit") }}
-    </form>
-    {% endif %}
   {% endcall %}
 </div>

@@ -19,6 +19,10 @@
   returns a module's top-level name as the source says it now (or what a
   module defines), for an admin, only `app.*`, hidden with Overseer's Code,
   so she no longer guesses from the map (#2389).
+- `make splash` and `make serve` refuse a model the installed Splash is too
+  old for before its weights download, naming the release it needs and how
+  to upgrade; the engine says which release a model family needs (`NEEDS`)
+  and the shared engine checks it (`cannot_serve`) (#2422).
 - **A card she draws in a meeting shows on her camera tile.** Asked in a
   call for something a few rows say better than a sentence, Illiana draws a
   card (`draw_card`) and it takes her tile's panel in place of her answer

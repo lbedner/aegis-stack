@@ -8,6 +8,7 @@ pages leave it out.
 
 from abc import ABC, abstractmethod
 from datetime import datetime
+import re
 from typing import Any, ClassVar, Self
 from urllib.parse import urlsplit
 
@@ -143,6 +144,13 @@ class InferenceServerStatus(BaseModel):
         return len(self.running_models)
 
 
+def _release(version: str) -> tuple[int, ...] | None:
+    """A release's leading numbers, compared as numbers (1.10 is past 1.9);
+    None for one with none."""
+    found = re.search(r"\d+(?:\.\d+)*", version)
+    return tuple(map(int, found[0].split("."))) if found else None
+
+
 class BaseInferenceEngine(ABC):
     """A local inference server, read and driven over HTTP."""
 
@@ -159,6 +167,10 @@ class BaseInferenceEngine(ABC):
     # The figures its own ``/metrics`` gives (``EngineMetrics`` field: the
     # series it writes); none where it serves none.
     METRICS: ClassVar[dict[str, Series]] = {}
+    # The release a model family needs, by a name in the model's id
+    # (lowercase): one older is refused before it serves (``cannot_serve``).
+    NEEDS: ClassVar[dict[str, str]] = {}
+    UPGRADE: ClassVar[str] = ""  # how a person upgrades it
 
     def __init__(
         self,
@@ -184,6 +196,26 @@ class BaseInferenceEngine(ABC):
         if not version:
             return cls.LABEL
         return f"{cls.LABEL} {'v' if version[0].isdigit() else ''}{version}"
+
+    @classmethod
+    async def installed_version(cls) -> str | None:
+        """The release installed where this runs; None where it cannot say."""
+        return None
+
+    @classmethod
+    async def cannot_serve(cls, model: str) -> str | None:
+        """Why the installed engine cannot serve ``model`` (its family needs
+        a later release, ``NEEDS``), said before it starts and downloads
+        the weights; None when it can, or cannot tell."""
+        needs = next((v for k, v in cls.NEEDS.items() if k in model.lower()), None)
+        if needs is None or (have := await cls.installed_version()) is None:
+            return None
+        if (release := _release(have)) is None or release >= (_release(needs) or ()):
+            return None
+        return (
+            f"{model} needs {cls.LABEL} {needs} or newer, and {cls.titled(have)} "
+            f"is installed: {cls.UPGRADE}"
+        )
 
     @classmethod
     def configured_url(cls) -> str:

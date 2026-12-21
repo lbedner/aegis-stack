@@ -47,7 +47,7 @@ from app.components.inference.llamacpp import (
 )
 from app.components.inference.ollama_library import link_ollama as link
 from app.components.inference.ollama_library import pulled_here
-from app.components.inference.splash import SplashEngine, serve_command
+from app.components.inference.splash import TAP, SplashEngine, serve_command
 from app.core import hearing_server, mlx_audio_server, speech_server
 from app.core.config import settings
 
@@ -265,13 +265,16 @@ async def splash() -> None:
     """Serve Splash on this machine (make splash): this process becomes
     Splash serving SPLASH_MODEL (downloaded at the first start) on
     SPLASH_BASE_URL's port, where the app's containers reach it, with
-    SPLASH_ARGS. Ctrl-C stops it."""
+    SPLASH_ARGS. Ctrl-C stops it. A model the installed Splash is too old
+    for is refused first, before its weights download."""
+    if refused := await SplashEngine.cannot_serve(settings.SPLASH_MODEL):
+        theme.fail(refused)
     argv = serve_command(
         settings.SPLASH_MODEL,
         SplashEngine.port(),
         settings.SPLASH_ARGS,
     )
-    _become(argv, "brew install incoai/tap/splash")
+    _become(argv, f"brew install {TAP}")
 
 
 @app.command("llama-unload")

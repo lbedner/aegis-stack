@@ -3,6 +3,7 @@
 has, and whether it is there. A second engine is a fake server added to
 ``SERVERS``, not a second set of tests."""
 
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -342,3 +343,50 @@ async def test_with_no_chat_server_no_one_is_asked(
     assert await engine.fetch_models() == []
     assert not await engine.move("load", "m")
     assert await engine.waiting_reason("m") is None
+
+
+async def test_an_engine_too_old_for_a_models_family_says_so_before_it_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A model family newer than the installed engine failed only at serve,
+    after its weights downloaded: the engine says which version the family
+    needs first, comparing releases as numbers (1.10 is past 1.9)."""
+    from app.components.inference.splash import SplashEngine
+
+    def installed(version: str) -> None:
+        async def said(cls: type[SplashEngine]) -> str:
+            return version
+
+        monkeypatch.setattr(SplashEngine, "installed_version", classmethod(said))
+
+    monkeypatch.setattr(SplashEngine, "NEEDS", {"family-2": "1.9.0"})
+    installed("1.7.7")
+
+    refused = await SplashEngine.cannot_serve("owner/Family-2-30B-4bit")
+    assert refused is not None
+    assert "1.9.0" in refused and SplashEngine.UPGRADE in refused
+    assert await SplashEngine.cannot_serve("owner/Other-30B-4bit") is None
+
+    for passes in ("1.10.0", "dev"):  # past it, or no release to compare
+        installed(passes)
+        assert await SplashEngine.cannot_serve("owner/Family-2-30B-4bit") is None
+
+
+async def test_splash_says_its_version_from_its_own_binary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its HTTP API says no version: ``splash --version`` does, where it is
+    installed; elsewhere (a container) there is none to say."""
+    from app.components.inference.splash import SplashEngine
+
+    binary = tmp_path / "splash"
+    binary.write_text("#!/bin/sh\necho 'Splash 1.9.2'\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert await SplashEngine.installed_version() == "1.9.2"
+
+    binary.write_text("#!/bin/sh\necho 'usage: splash 2.0'\nexit 2\n")
+    assert await SplashEngine.installed_version() is None
+
+    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
+    assert await SplashEngine.installed_version() is None

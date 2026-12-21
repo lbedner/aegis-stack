@@ -18,6 +18,7 @@ Say the bot's name and Illiana answers in the call, out loud, with her own promp
 | A new question over her | Drops what she kept and answers that |
 | A follow-up right after she answers | No name needed |
 | *Thanks, Illiana.* | Nothing |
+| *Illiana, show the top bugs and goals pages.* / *Stop the pages.* | Shows those pages on her card between answers in this meeting, or none |
 
 ## Who can ask
 

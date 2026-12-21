@@ -18,6 +18,13 @@ my-app meetings search "<words>"         # Lines and notes with any of the words
 my-app meetings series [ID]              # The series, or one in full
 my-app meetings look-over [ID...]        # Read calls over again for moments (--series, --all)
 
+# Pages her card shows between answers
+my-app meetings pages list               # The pages, and what each meeting and the default shows
+my-app meetings pages add "Top bugs" -t "Login loops"   # Make a page (edit <id> --title, remove <id>)
+my-app meetings pages show 1 2 -s 20     # The default shows these in turn (-m <id>: one meeting)
+my-app meetings pages stop -m 7          # Meeting 7 shows none (no -m: no default)
+my-app meetings pages reset -m 7         # Meeting 7 shows the default again
+
 ```
 
 ## The runner

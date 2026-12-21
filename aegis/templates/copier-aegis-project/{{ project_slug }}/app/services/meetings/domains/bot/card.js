@@ -7,7 +7,8 @@
 // state, the question as the headline, what it is doing, then its answer
 // in brief on a panel, or the card it drew there (``focus.card``, its
 // picture handed over once as ``drawn``: tile.py); the others are pills
-// along the foot (``pills``: up next, and earlier). The bottom right stays empty: Meet lays the host's
+// along the foot (``pills``: up next, and earlier). Between requests, a page
+// of hers (``page``: pages.py) takes the place of the question. The bottom right stays empty: Meet lays the host's
 // own picture there. Drawn at twice the size (``SCALE``), for a sharp
 // picture once Meet has compressed it.
 (() => {
@@ -118,11 +119,11 @@
     g.fill();
   }
 
-  // A request in flight, presented: the agent and its state at the top
-  // left, the question, what it is doing (or its answer in brief, on a
-  // panel), the others as pills along the foot.
-  function working(g) {
-    const focus = card.focus, width = W - M * 2, r = 13;
+  // The agent small at the top left with its state, a label under it
+  // (``kind``), and the headline under that, in at most ``most`` lines;
+  // where the next line goes.
+  function heading(g, state, kind, headline, most) {
+    const r = 13;
     avatar(g, M + r, M + r, r);
     g.textAlign = 'left';
     g.fillStyle = LIGHT;
@@ -131,19 +132,27 @@
     const named = M + r * 2 + 10 + g.measureText(card.name).width + 10;
     g.fillStyle = TEAL;
     g.font = '14px sans-serif';
-    const steps = focus.steps ? ` · step ${focus.steps}` : '';
-    write(g, `${card.status}${steps}`, named, M + 18);
+    write(g, state, named, M + 18);
 
     g.fillStyle = MUTED;
     g.font = '600 11px sans-serif';
-    write(g, 'QUESTION', M, M + 58);
+    write(g, kind, M, M + 58);
     g.fillStyle = LIGHT;
     g.font = '600 24px sans-serif';
     let y = M + 88;
+    for (const line of lines(g, headline, W - M * 2, most)) y = write(g, line, M, y) + 30;
+    return y;
+  }
+
+  // A request in flight, presented: the agent and its state at the top
+  // left, the question, what it is doing (or its answer in brief, on a
+  // panel), the others as pills along the foot.
+  function working(g) {
+    const focus = card.focus, width = W - M * 2;
+    const steps = focus.steps ? ` · step ${focus.steps}` : '';
     // One line of question over a card: the room is the card's.
     const drawnCard = drawnCards.get(focus.card);
-    const most = drawnCard ? 1 : 2;
-    for (const line of lines(g, focus.question, width, most)) y = write(g, line, M, y) + 30;
+    const y = heading(g, `${card.status}${steps}`, 'QUESTION', focus.question, drawnCard ? 1 : 2);
 
     if (drawnCard) {
       cardPanel(g, drawnCard, y - 10);
@@ -169,6 +178,29 @@
       }
     }
     foot(g);
+  }
+
+  // A page of hers while she listens (``page``): which of how many, its
+  // title, then its text on a panel down to the foot, left of the host's
+  // corner, each of its lines wrapped and the rest cut where it runs out.
+  function paged(g) {
+    const page = card.page, pad = 14, step = 23;
+    const kind = page.of > 1 ? `PAGE ${page.at} OF ${page.of}` : 'PAGE';
+    const top = heading(g, card.status, kind, page.title, 1) - 10;
+    if (!page.text) return;
+    const h = H - M - 8 - top;
+    g.fillStyle = PANEL;
+    rounded(g, M, top, PANEL_W, h, 10);
+    g.fillStyle = LIGHT;
+    g.font = '17px sans-serif';
+    let y = top + pad + 15, left = Math.floor((h - pad) / step);
+    for (const said of page.text.split('\n')) {
+      if (left <= 0) break;
+      const wrapped = lines(g, said, PANEL_W - pad * 2, left);
+      for (const line of wrapped) y = write(g, line, M + pad, y) + step;
+      if (!wrapped.length) y += step;
+      left -= Math.max(wrapped.length, 1);
+    }
   }
 
   // The answer in brief: its verdict, then a line of detail, kept left of
@@ -245,7 +277,7 @@
     g.fillRect(0, 0, W, H);
     g.textBaseline = 'alphabetic';
     widest = 0;
-    (card.focus ? working : idle)(g);
+    (card.focus ? working : card.page ? paged : idle)(g);
   }
 
   // Whether the host's corner is empty: nothing drawn but the card.

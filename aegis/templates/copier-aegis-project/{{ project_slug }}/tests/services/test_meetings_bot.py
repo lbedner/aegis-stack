@@ -388,6 +388,7 @@ async def test_a_leave_read_on_any_beat_is_kept_until_the_run_looks(
     monkeypatch.setattr(bot, "get_async_session", opens(None))  # type: ignore[arg-type]
     monkeypatch.setattr(bot, "going_in", _none)
     monkeypatch.setattr(bot, "answered_in", _none)
+    monkeypatch.setattr(bot, "pages_shown", _no_pages)
     pulse = bot._Pulse(meeting_id=1)
 
     assert await pulse.still_wanted() is False  # the heartbeat's beat
@@ -396,6 +397,10 @@ async def test_a_leave_read_on_any_beat_is_kept_until_the_run_looks(
 
 async def _none(*_args: Any) -> list[Any]:
     return []
+
+
+async def _no_pages(*_args: Any) -> None:
+    return None
 
 
 async def test_a_broken_call_fails_with_the_error(run: Callable[..., Any]) -> None:
@@ -597,7 +602,12 @@ async def test_its_card_says_it_cannot_see_captions_and_that_it_leaves(
     statuses = [c["status"] for c in call.cards if "status" in c]
     assert statuses[0] == card.NO_CAPTIONS
     # Leaving, it is its own card again: no question left on it.
-    assert call.cards[-1] == {"status": card.LEAVING, "focus": None, "pills": []}
+    assert call.cards[-1] == {
+        "status": card.LEAVING,
+        "focus": None,
+        "pills": [],
+        "page": None,
+    }
 
 
 async def test_what_it_did_on_the_page_is_kept_with_why_it_left(

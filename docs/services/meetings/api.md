@@ -58,6 +58,20 @@ How to work with each person. The caller's own guides under `/api/v1/meetings/pe
 | `PUT .../people/{id}/note` | `{"note": ...}`: the owner's note on the person (blank clears it); returns the guide |
 | `POST .../people/{id}/guide` | Write the guide again, in the background; `409` without a model or while it is being written |
 
+## Pages
+
+The pages the bot's card shows between answers, the caller's own, under `/api/v1/meetings/pages`. With no `meeting_id`, a choice is the default for every meeting that chose none:
+
+| Route | What it does |
+|-------|--------------|
+| `GET .../pages` | The pages, oldest first |
+| `POST .../pages` | Make one (`{"title", "text"}`); `422` without a title |
+| `PUT .../pages/{id}` | Change its title and text |
+| `DELETE .../pages/{id}` | Remove it, from every choice it was in |
+| `GET .../pages/choice?meeting_id=` | What the meeting (or the default) chose, or `null` |
+| `PUT .../pages/choice?meeting_id=` | Choose its pages in turn (`{"page_ids", "seconds"}`); none: it shows none; `404` for a page or meeting not the caller's |
+| `DELETE .../pages/choice?meeting_id=` | Take the choice back: the meeting shows the default again |
+
 ## Series
 
 What each series keeps coming back to. The caller's own series under `/api/v1/meetings/series`; every owner's, for Overseer, under `/api/v1/meetings/admin/series`, read by an admin and written again by an operator:

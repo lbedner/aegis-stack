@@ -140,6 +140,7 @@ async def test_the_card_is_about_one_request_and_the_rest_are_pills() -> None:
             {"question": "Any errors?", "mark": card.ANSWERED},
             {"question": "How does it work?", "mark": card.FAILED_PILL},
         ],
+        "page": None,
     }
 
 
@@ -163,7 +164,12 @@ async def test_her_answer_is_the_card_while_she_says_it_then_she_is_idle(
 
     assert saying["status"] == card.SAYING and saying["step"] is None
     assert (saying["verdict"], saying["detail"]) == ("Redis is up.", "No restarts.")
-    assert call.cards[-1] == {"status": card.LISTENING, "focus": None, "pills": []}
+    assert call.cards[-1] == {
+        "status": card.LISTENING,
+        "focus": None,
+        "pills": [],
+        "page": None,
+    }
     assert shown.steps == {}
 
 
@@ -470,6 +476,25 @@ async def test_a_card_she_drew_is_drawn_in_the_panel(page: Page) -> None:
     corner = await page.evaluate("() => window.__meetingCard.cornerClear()")
 
     assert drawn != in_words and corner
+
+
+async def test_a_page_of_hers_is_drawn_and_cut_left_of_the_hosts_corner(
+    page: Page,
+) -> None:
+    """A page shows in her tile's panel, each of its lines wrapped and the
+    rest cut where the panel runs out, the host's corner kept clear; gone,
+    the card is hers again."""
+    idle = await page.evaluate("() => window.__meetingCard.picture()")
+    text = "Login loops on Safari\n\nSearch is slow\n" + "and more " * 80
+    shown = {"title": "Top bugs", "text": text, "at": 1, "of": 2}
+    await card.show(page, status=card.LISTENING, page=shown)
+    paged = await page.evaluate("() => window.__meetingCard.picture()")
+    widest = await page.evaluate("() => window.__meetingCard.widest()")
+    corner = await page.evaluate("() => window.__meetingCard.cornerClear()")
+    await card.show(page, page=None)
+
+    assert paged != idle and widest <= 640 and corner
+    assert await page.evaluate("() => window.__meetingCard.picture()") != paged
 
 
 def _pcm(seconds: float, rate: int = 16_000) -> bytes:

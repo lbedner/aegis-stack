@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.core.cache import get_cache
 from app.core.config import settings
+from app.core.formatting import spoken_key
 from app.core.log import logger
 
 PROVIDER = "brave"
@@ -121,16 +122,11 @@ def _spoken(query: str) -> str:
     return " ".join(query.split())
 
 
-def _normalized(query: str) -> str:
-    """The cache's key: the same lookup however it was spaced or cased."""
-    return _spoken(query).casefold()
-
-
 async def search(query: str, *, limit: int = 5) -> list[SearchHit]:
     """Up to ``limit`` hits as ``{title, url, snippet}``, or [] when search
     is off, the day's budget is spent, or the provider fails."""
     key = settings.BRAVE_SEARCH_API_KEY
-    wanted = _normalized(query)
+    wanted = spoken_key(query)  # the cache's key
     if not key or not wanted:
         return []
     cache = get_cache()

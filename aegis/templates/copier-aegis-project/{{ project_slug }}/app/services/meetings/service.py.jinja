@@ -133,6 +133,14 @@ if TYPE_CHECKING:
         by_kind,
         moments_of,
     )
+    from app.services.meetings.domains.pages.service import (  # noqa: F401
+        PageNotFoundError,
+        PagesService,
+        PageTitleError,
+        choice_line,
+        chosen_pages,
+        pages_named,
+    )
     from app.services.meetings.domains.people.heard import (  # noqa: F401
         heard_rows,
         voice,
@@ -159,10 +167,13 @@ if TYPE_CHECKING:
         meeting_threads,
     )
     from app.services.meetings.models import (  # noqa: F401
+        PAGE_SECONDS,
         BotAccount,
         GuideRecord,
         GuideRow,
         LineAbout,
+        MeetingPage,
+        MeetingPageChoice,
         MeetingSeries,
         MomentRecord,
         Notes,

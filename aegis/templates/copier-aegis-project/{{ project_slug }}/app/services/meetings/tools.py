@@ -1,7 +1,10 @@
-"""Meetings' tool (``app.core.tools.load_tools``): one read of the
+"""Meetings' tools (``app.core.tools.load_tools``): one read of the
 meetings for Overseer's chat or any agent granted it, answering by what it
 is asked: the series and the latest meetings, one series, one meeting in
-full, or a search of what was said. Read-only."""
+full, or a search of what was said. Read-only. And the pages her tile
+shows in the call she is in (``meeting_pages``), changed when asked."""
+
+from typing import Literal
 
 from pydantic import BaseModel
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -11,14 +14,19 @@ from app.core.figures import FIGURES, absent
 from app.core.formatting import format_clock
 from app.core.tools import Refused, current_owner_user_id, register_tool
 from app.services.meetings.service import (
+    PAGE_SECONDS,
     Meeting,
     MeetingNotFoundError,
     MeetingSeries,
     MeetingsService,
+    PageNotFoundError,
+    PagesService,
     SeriesNotFoundError,
     SeriesService,
+    chosen_pages,
     meeting_link,
     note_points,
+    pages_named,
     search_meetings,
     series_name,
     status_label,
@@ -250,9 +258,72 @@ def _meeting_brief(meeting: Meeting, admin: bool) -> MeetingBrief:
     )
 
 
+NOT_IN_A_CALL = "Pages are shown in a call: there is no meeting to show them in"
+
+
+class PageBrief(BaseModel):
+    """A page there is to show."""
+
+    model_config = FIGURES
+
+    title: str
+    text: str
+
+
+class PagesRead(BaseModel):
+    """The pages, and which this meeting shows of its own (by title), each
+    for ``seconds``; none chosen: the default, if there is one."""
+
+    model_config = FIGURES
+
+    pages: list[PageBrief]
+    showing: list[str]
+    seconds: int
+
+
+async def meeting_pages(
+    action: Literal["list", "show", "stop"] = "list",
+    pages: list[str] | None = None,
+    seconds: int = PAGE_SECONDS,
+) -> PagesRead | Refused:
+    """The pages your tile shows in this meeting between answers. "list":
+    the pages there are, and which this meeting shows. "show": show
+    ``pages`` (their titles, as listed) in turn, each for ``seconds``; one
+    page is held still. "stop": show none. Only in a call, and only when
+    asked to: say what you did in a few words."""
+    async with get_async_session() as session:
+        svc = PagesService(session, current_owner_user_id.get())
+        meeting, every = await svc.asked_in(), await svc.pages()
+        if meeting is None:
+            if action != "list":
+                return Refused(error=NOT_IN_A_CALL)
+            choice = None
+        elif action == "list":
+            choice = await svc.choice(meeting)
+        else:
+            try:
+                ids = [] if action == "stop" else pages_named(every, pages or [])
+            except PageNotFoundError as exc:
+                return Refused(error=str(exc))
+            choice = await svc.choose(meeting, ids, seconds)
+    return PagesRead(
+        pages=[PageBrief(title=p.title, text=p.text) for p in every],
+        showing=[
+            p.title for p in chosen_pages(choice.page_ids if choice else [], every)
+        ],
+        seconds=choice.seconds if choice else PAGE_SECONDS,
+    )
+
+
 register_tool(
     "meetings",
     meetings,
     effect="read",
     doing="Reading the meetings",
+)
+register_tool(
+    "meeting_pages",
+    meeting_pages,
+    effect="writes",
+    doing="Changing the pages on her tile",
 )

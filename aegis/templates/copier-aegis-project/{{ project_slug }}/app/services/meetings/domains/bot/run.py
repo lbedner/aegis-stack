@@ -37,12 +37,9 @@ from app.services.meetings.domains.bot.dispatch import start_meeting
 from app.services.meetings.domains.bot.meet import CallState, MeetPage, open_meet
 from app.services.meetings.domains.bot.row import heartbeat, keep_steps, transition
 from app.services.meetings.domains.bot.transcript import BEAT_SECONDS, Transcript
-from app.services.meetings.domains.bot.voice import (
-    live,
-    live_engine_of,
-    voice_of,
-)
+from app.services.meetings.domains.bot.voice import live, live_engine_of, voice_of
 from app.services.meetings.domains.moments.tidy import cleaner
+from app.services.meetings.domains.pages.queries import shown as pages_shown
 from app.services.meetings.domains.people.participants import keep_heard
 from app.services.meetings.domains.people.service import guides_writer
 from app.services.meetings.domains.series.service import themes_writer
@@ -55,6 +52,7 @@ from app.services.meetings.models import (
     Going,
     Meeting,
     MeetingStatus,
+    PagesShown,
     Took,
 )
 from app.services.meetings.service import JOINS, MeetingsService, notes_writer
@@ -98,16 +96,17 @@ class _RunEnded(Exception):  # noqa: N818 - control flow, not an error
 class _Pulse:
     """The run's heartbeat, every ``BEAT_SECONDS``: False once the meeting
     is no longer one the run should be in (asked to leave, or failed by
-    another process). Each beat also reads the call's runs not yet done
-    (``going``) and its last answers (``answered``), for its card; while any
-    is going, or once wanted (``soon``), every ``GOING_SECONDS`` between
-    beats too."""
+    another process). Each beat also reads, for its card, its pages, the
+    call's runs not yet done (``going``) and its last answers (``answered``);
+    those two, while any is going or once wanted (``soon``), between beats
+    too, every ``GOING_SECONDS``."""
 
     def __init__(self, meeting_id: int) -> None:
         self.meeting_id = meeting_id
         self.last = self.read = float("-inf")
         self.going: list[Going] = []
         self.answered: list[Going] = []  # its last answers, for the card's trail
+        self.pages: PagesShown | None = None  # what its card shows between answers
         self.wanted = False
         self.staying = True  # what the last beat read, whoever took it
         self.woken = asyncio.Event()
@@ -135,6 +134,7 @@ class _Pulse:
             self.last = self.read = now
             async with get_async_session() as session:
                 await self._read(session)
+                self.pages = await pages_shown(session, self.meeting_id)
                 status = await heartbeat(session, self.meeting_id)
                 self.staying = status in STILL_WANTED
         if self.wanted or (self.going and now - self.read >= GOING_SECONDS):
@@ -376,7 +376,7 @@ async def _in_call(
         logger.warning("No captions in this call", meeting_id=meeting_id)
     # In the chat only: said aloud, it cut into the call as it joined.
     await call.say(announcement(meeting.bot_name))
-    shown = card.Card(call, captions, meeting.bot_name)
+    shown = card.Card(call, captions, meeting.bot_name, lambda: pulse.pages)
     await shown.update([], set(), [])
 
     def moved(captions: list[Caption]) -> None:
@@ -404,7 +404,7 @@ async def _in_call(
                 await _stay(call, pulse, transcript, hearing, shown, answering)
             finally:
                 answering.close()
-    await call.show(status=card.LEAVING, focus=None, pills=[])
+    await call.show(status=card.LEAVING, focus=None, pills=[], page=None)
     await call.leave()
 
 

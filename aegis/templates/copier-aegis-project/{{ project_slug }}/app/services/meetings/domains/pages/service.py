@@ -1,0 +1,158 @@
+"""An owner's pages (``owner_user_id``; ``None``: those with no owner, as
+the terminal and Overseer make them), and which of them each meeting
+shows, or by default a meeting that chose none (``queries.shown``). An
+owner sees their own pages and those with no owner; a meeting's choice
+is the meeting's, one per meeting, whoever made it."""
+
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.core.formatting import spoken_key
+from app.services.meetings.domains.actions.live import ASKED
+from app.services.meetings.domains.pages import queries
+from app.services.meetings.domains.pages.queries import chosen_pages
+from app.services.meetings.models import (
+    LEAST_PAGE_SECONDS,
+    MOST_TITLE_CHARS,
+    PAGE_SECONDS,
+    MeetingPage,
+    MeetingPageChoice,
+)
+from app.services.meetings.service import MeetingsService
+
+
+class PageNotFoundError(LookupError):
+    """No such page for this owner."""
+
+
+class PageTitleError(ValueError):
+    """A page needs a title, one no other page it can be shown beside has."""
+
+
+class PagesService:
+    def __init__(self, db: AsyncSession, owner_user_id: int | None) -> None:
+        self.db = db
+        self.owner_user_id = owner_user_id
+
+    async def pages(self) -> list[MeetingPage]:
+        """The pages the owner can show (theirs, and those with no owner),
+        oldest first."""
+        return await queries.pages_of(self.db, self.owner_user_id)
+
+    async def choices(self) -> list[MeetingPageChoice]:
+        """The owner's default and each of their meetings' choices."""
+        return await queries.choices_of(self.db, self.owner_user_id)
+
+    async def choice(self, meeting_id: int | None) -> MeetingPageChoice | None:
+        """The pages ``meeting_id`` shows (None: the default), if chosen."""
+        await self._meeting_owner(meeting_id)
+        return await queries.choice_of(self.db, self.owner_user_id, meeting_id)
+
+    async def in_choices(self, choices: list[MeetingPageChoice]) -> list[MeetingPage]:
+        """Every page ``choices`` show, whoever's: what names them."""
+        ids = sorted({i for c in choices for i in c.page_ids})
+        return await queries.pages_in(self.db, ids)
+
+    async def asked_in(self) -> int | None:
+        """The meeting of the line put to her now (``live.ASKED``): the one
+        she shows pages in when asked by voice; none outside a call."""
+        moment = ASKED.get()
+        if moment is None:
+            return None
+        return await queries.meeting_of_moment(self.db, moment)
+
+    async def get(self, page_id: int) -> MeetingPage:
+        """One of the owner's own pages: one with no owner is theirs to
+        show, not to change."""
+        found = await queries.pages_of(self.db, self.owner_user_id, [page_id], own=True)
+        if not found:
+            raise PageNotFoundError(f"Page {page_id} not found")
+        return found[0]
+
+    async def add(self, title: str, text: str) -> MeetingPage:
+        page = MeetingPage(
+            owner_user_id=self.owner_user_id,
+            title=await self._title(title),
+            text=text.strip(),
+        )
+        self.db.add(page)
+        await self.db.commit()
+        return page
+
+    async def edit(self, page_id: int, title: str, text: str) -> MeetingPage:
+        page = await self.get(page_id)
+        page.title, page.text = await self._title(title, page_id), text.strip()
+        await self.db.commit()
+        return page
+
+    async def remove(self, page_id: int) -> None:
+        """The page, and its place in every choice it was in."""
+        page = await self.get(page_id)
+        for choice in await queries.every_choice_with(self.db, page_id):
+            choice.page_ids = [i for i in choice.page_ids if i != page_id]
+        await self.db.delete(page)
+        await self.db.commit()
+
+    async def choose(
+        self, meeting_id: int | None, page_ids: list[int], seconds: int = PAGE_SECONDS
+    ) -> MeetingPageChoice:
+        """``meeting_id`` (None: by default) shows ``page_ids`` in turn,
+        each for ``seconds`` (one page is held still; none: stopped, the
+        default too). A meeting's choice is kept as its owner's."""
+        owner = await self._meeting_owner(meeting_id)
+        found = await queries.pages_of(self.db, self.owner_user_id, page_ids)
+        if missing := set(page_ids) - {p.id for p in found}:
+            raise PageNotFoundError(f"Page {min(missing)} not found")
+        choice = await queries.choice_of(self.db, owner, meeting_id)
+        choice = choice or MeetingPageChoice(owner_user_id=owner, meeting_id=meeting_id)
+        choice.page_ids = list(page_ids)
+        choice.seconds = max(seconds, LEAST_PAGE_SECONDS)
+        self.db.add(choice)
+        await self.db.commit()
+        return choice
+
+    async def clear(self, meeting_id: int | None) -> None:
+        """``meeting_id`` (None: the default) has no choice of its own: a
+        meeting shows the default again."""
+        if (choice := await self.choice(meeting_id)) is not None:
+            await self.db.delete(choice)
+            await self.db.commit()
+
+    async def _meeting_owner(self, meeting_id: int | None) -> int | None:
+        """Whose a choice for ``meeting_id`` is: the meeting's owner, once
+        the caller is let see it (``MeetingNotFoundError`` if not); with
+        no meeting, the caller's."""
+        if meeting_id is None:
+            return self.owner_user_id
+        meeting = await MeetingsService(self.db, self.owner_user_id).get(meeting_id)
+        return meeting.owner_user_id
+
+    async def _title(self, title: str, page_id: int | None = None) -> str:
+        """A page's title as kept: trimmed, never empty, and none of the
+        pages it can be shown beside called the same, as it would be said."""
+        if not (kept := title.strip()[:MOST_TITLE_CHARS]):
+            raise PageTitleError("A page needs a title")
+        if any(
+            spoken_key(p.title) == spoken_key(kept) and p.id != page_id
+            for p in await self.pages()
+        ):
+            raise PageTitleError(f"There is a page called {kept} already")
+        return kept
+
+
+def pages_named(pages: list[MeetingPage], titles: list[str]) -> list[int]:
+    """The ids of ``pages`` by title, as said ("top bugs"), in that order."""
+    by_title = {spoken_key(p.title): p.id for p in pages}
+    if missing := [t for t in titles if spoken_key(t) not in by_title]:
+        raise PageNotFoundError(f"No page called {', '.join(missing)}")
+    return [by_title[spoken_key(t)] for t in titles]  # type: ignore[misc]
+
+
+def choice_line(choice: MeetingPageChoice, pages: list[MeetingPage]) -> str:
+    """One choice in a line: whose (the default, or a meeting), which
+    pages, and how long each where they take turns."""
+    whose = "Default" if choice.meeting_id is None else f"Meeting {choice.meeting_id}"
+    shown = [p.title for p in chosen_pages(choice.page_ids, pages)]
+    if not shown:
+        return f"{whose}: no pages"
+    every = f", every {choice.seconds}s" if len(shown) > 1 else ""
+    return f"{whose}: {', '.join(shown)}{every}"

@@ -4295,6 +4295,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#pages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pages
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#series" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7178,6 +7189,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#pages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pages
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#series" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7384,6 +7406,46 @@
 <tr>
 <td><code>POST .../people/{id}/guide</code></td>
 <td>Write the guide again, in the background; <code>409</code> without a model or while it is being written</td>
+</tr>
+</tbody>
+</table>
+<h2 id="pages">Pages</h2>
+<p>The pages the bot's card shows between answers, the caller's own, under <code>/api/v1/meetings/pages</code>. With no <code>meeting_id</code>, a choice is the default for every meeting that chose none:</p>
+<table>
+<thead>
+<tr>
+<th>Route</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET .../pages</code></td>
+<td>The pages, oldest first</td>
+</tr>
+<tr>
+<td><code>POST .../pages</code></td>
+<td>Make one (<code>{"title", "text"}</code>); <code>422</code> without a title</td>
+</tr>
+<tr>
+<td><code>PUT .../pages/{id}</code></td>
+<td>Change its title and text</td>
+</tr>
+<tr>
+<td><code>DELETE .../pages/{id}</code></td>
+<td>Remove it, from every choice it was in</td>
+</tr>
+<tr>
+<td><code>GET .../pages/choice?meeting_id=</code></td>
+<td>What the meeting (or the default) chose, or <code>null</code></td>
+</tr>
+<tr>
+<td><code>PUT .../pages/choice?meeting_id=</code></td>
+<td>Choose its pages in turn (<code>{"page_ids", "seconds"}</code>); none: it shows none; <code>404</code> for a page or meeting not the caller's</td>
+</tr>
+<tr>
+<td><code>DELETE .../pages/choice?meeting_id=</code></td>
+<td>Take the choice back: the meeting shows the default again</td>
 </tr>
 </tbody>
 </table>

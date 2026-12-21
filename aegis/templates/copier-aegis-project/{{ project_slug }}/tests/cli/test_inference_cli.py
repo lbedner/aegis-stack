@@ -458,10 +458,36 @@ def test_splash_serves_its_model_where_the_app_reaches_it(
     ]
 
 
+def test_splash_refuses_a_model_it_is_too_old_for_before_it_downloads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Started on a model family newer than it, Splash downloaded the
+    weights and failed at serve: it is refused first, saying how to upgrade."""
+    from app.components.inference.splash import SplashEngine
+    from app.core.config import settings
+
+    async def refused(cls: type[SplashEngine], model: str) -> str:
+        return f"{model} is too new"
+
+    monkeypatch.setattr(settings, "SPLASH_MODEL", "owner/new")
+    monkeypatch.setattr(SplashEngine, "cannot_serve", classmethod(refused))
+    became = _became(monkeypatch)
+
+    result = invoke(["inference", "splash"])
+
+    assert result.exit_code == 1
+    assert became == []
+    assert "owner/new is too new" in result.output
+
+
 def test_splash_not_installed_says_how_to_get_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import os
+
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "SPLASH_MODEL", "owner/repo:Q4")
 
     def missing(path: str, argv: list[str]) -> None:
         raise FileNotFoundError(path)

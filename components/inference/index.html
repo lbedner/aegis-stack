@@ -2280,6 +2280,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#switching-models" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Switching models
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#switching-engines" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7255,6 +7266,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#switching-models" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Switching models
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#switching-engines" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7432,7 +7454,7 @@
 <li><strong>It is started accepting the name a container asks for the host by</strong> (<code>--allowed-host host.docker.internal</code>). Started by hand without it, Splash answers the app 403.</li>
 <li><strong><code>SPLASH_THINKING_TOKENS</code></strong> (default 512, <code>-1</code> for no cap) is the most a reply may think before it answers, sent with every request. Uncapped, 7 of 48 turns of the chats above thought until the reply limit and answered nothing; capped at 512, none did.</li>
 <li><strong><code>make serve</code> starts it</strong> where <code>INFERENCE_ENGINE</code> is <code>splash</code> and <code>splash</code> is installed, and <code>make stop</code> (or Ctrl-C on a foreground serve) stops it; its output goes to <code>.splash.log</code>. A Splash already serving on the port refuses a second one, so stop one started by hand first.</li>
-<li><strong>Moving to a new model:</strong> set <code>SPLASH_MODEL</code>, restart <code>make splash</code>, then <code>llm sync --source local</code> and <code>llm use &lt;id&gt;</code>. A model family newer than the installed Splash is refused before anything downloads, naming the release it needs (<code>splash --version</code> says which is installed) and <code>brew upgrade incoai/tap/splash</code>. <code>make serve</code> says the same and leaves Splash unstarted. The release each family needs is <code>NEEDS</code> on the engine's class, checked by the shared engine (<code>cannot_serve</code>).</li>
+<li><strong>A model it is too old for is refused</strong> before anything downloads, naming the release it needs (<code>splash --version</code> says which is installed) and <code>brew upgrade incoai/tap/splash</code>. The release each family needs is <code>NEEDS</code> on the engine's class, checked by the shared engine (<code>cannot_serve</code>).</li>
 <li><strong><code>SPLASH_ARGS</code></strong> takes any further <code>splash serve</code> flags. It frees its weights after 10 idle minutes unless told otherwise (<code>--idle-release 30m</code>).</li>
 <li><strong>Load warms it, unload frees it.</strong> Splash has no load call: load sends a one-token completion, which brings released weights back (seconds, from the SSD) so the next turn does not wait for them. Unload is Splash's own release, now rather than at the idle timeout; it refuses while a request is running.</li>
 </ul>
@@ -7491,6 +7513,14 @@
 <li>It holds one model at a time (<code>--models-max 1</code>). The container's 8G holds one small model with its context, so loading another frees the last.</li>
 <li>On its first start it downloads <code>LLAMACPP_MODEL</code> (a Hugging Face <code>repo[:quant]</code>, default <code>ggml-org/Qwen3-1.7B-GGUF</code>) and loads it under that name, which is the <code>AI_MODEL</code> chat starts on.</li>
 <li>To add a <code>.gguf</code>: <code>docker compose cp &lt;model.gguf&gt; llamacpp:/models/local/</code>, then restart the service.</li>
+</ul>
+<h3 id="switching-models">Switching models</h3>
+<p>Each engine says how it moves to another model (<code>RESTARTS</code> on its class). Ollama and llama.cpp load one by name; Splash serves the one it was started on, so it is started again. Either way it is the one selection the app answers with, set by <code>my-app llm use &lt;model&gt;</code>, <code>POST /api/v1/llm/current</code> (<code>{"model_id": "&lt;model&gt;"}</code>), or Overseer: a load engine's Inference &gt; Models tab loads one, and a restart engine's Overview takes the next model by name. <code>llm reset</code> (or Reset to .env) goes back to the <code>.env</code> model.</p>
+<ul>
+<li><strong>Ollama and llama.cpp</strong> load the model on the next turn; <code>llm sync --source local</code> adds one pulled since to the catalog.</li>
+<li><strong>Splash</strong> follows the selection from its host side: <code>make splash</code> (and <code>make serve</code>, which starts it) reads it every few seconds, and when it names a Splash model other than the one serving, stops Splash and starts it on that one, downloading it first. The container never reaches into the host. While it loads, a turn says so ("loading", from <code>.splash.starting</code>, which the host side keeps until the model answers); once it answers, the catalog syncs it. A selection is <code>SPLASH_MODEL</code> unless one is stored, and outranks it.</li>
+<li><strong>A model the installed Splash is too old for is refused where it is selected</strong>, catalogued or not, naming the release it needs: the host side writes the installed release to <code>.splash.version</code> for the container to check. <code>make splash</code> and <code>make serve</code> start on <code>SPLASH_MODEL</code> where the selection is too new, and refuse only when both are. After upgrading Splash, restart <code>make splash</code>. One that fails to start falls back to the model that last served, else <code>SPLASH_MODEL</code>, and is not tried again until it is selected anew.</li>
+<li><strong>While the database is down</strong> (<code>make serve</code> starts Splash before it), the selection last read stands, kept in <code>.splash.selected</code>.</li>
 </ul>
 <h3 id="switching-engines">Switching engines</h3>
 <p>The engine holds nothing of the project's (its models live where it keeps them), so an installed component switches in place. The AI service's local provider moves with it, the placement stays, and everything that branches on the engine re-renders:</p>

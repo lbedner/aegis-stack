@@ -13,14 +13,14 @@ from app.components.mcp.models.tokens import (
     McpTokenResponse,
 )
 from app.core.db import get_async_db
-from app.services.shared.deps import get_owner_user_id, get_token_holder
+from app.services.shared.deps import {% if not include_auth %}get_owner_user_id, {% endif %}get_token_holder
 
 router = APIRouter(prefix="/mcp/tokens", tags=["mcp"])
 
 
 @router.get("", response_model=list[McpTokenResponse])
 async def list_tokens(
-    user_id: int | None = Depends(get_owner_user_id),
+    user_id: int | None = Depends({% if include_auth %}get_token_holder{% else %}get_owner_user_id{% endif %}),
     db: AsyncSession = Depends(get_async_db),
 ) -> list[McpTokenResponse]:
     """The live tokens, newest first; never their values."""

@@ -36,6 +36,7 @@ from app.components.backend.security.trusted_proxies import (  # noqa: E402
 from app.components.frontend.main import create_frontend_app  # noqa: E402
 {%- if include_mcp and include_database %}
 from app.components.mcp.http import PATH as MCP_PATH  # noqa: E402
+from app.components.mcp.http import discovery_routes as mcp_discovery  # noqa: E402
 from app.components.mcp.http import mount_app as mount_mcp_app  # noqa: E402
 {%- endif %}
 {%- if include_htmx %}
@@ -128,6 +129,8 @@ def create_integrated_app() -> FastAPI:
     # MCP over HTTP, token required (its lifespan runs from the backend's
     # hooks). Mounted before the pages so no page route answers for it.
     app.mount(MCP_PATH, mount_mcp_app())
+    # How a client given only the URL finds where to sign in.
+    app.router.routes.extend(mcp_discovery())
 {%- endif %}
 {%- if include_htmx %}
     # Server-rendered pages at /. Registered as routes rather than a mount so

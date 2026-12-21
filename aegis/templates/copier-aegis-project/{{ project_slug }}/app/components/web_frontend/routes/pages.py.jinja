@@ -344,10 +344,10 @@ async def register_submit(
         )
     except HTTPException as exc:
         if exc.status_code == 403:
-            return RedirectResponse(url="/register?error=closed", status_code=303)
+            return refused_sign_in("/register", "closed", next)
         if exc.status_code == 400:
-            return RedirectResponse(url="/register?error=exists", status_code=303)
-        return RedirectResponse(url="/register?error=invalid", status_code=303)
+            return refused_sign_in("/register", "exists", next)
+        return refused_sign_in("/register", "invalid", next)
     return redirect
 
 

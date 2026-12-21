@@ -14,7 +14,7 @@ from jinja2 import Environment, FileSystemLoader
 
 from aegis.constants import AnswerKeys, ComponentNames
 from aegis.core.component_files import get_copier_defaults, get_template_path
-from aegis.core.components import COMPONENTS
+from aegis.core.components import COMPONENTS, MCP_SIGN_IN_FILES
 from aegis.core.template_generator import TemplateGenerator
 
 
@@ -49,6 +49,7 @@ def test_init_keeps_the_activity_files_only_with_a_database(
     paths = [
         tmp_path / p
         for p in COMPONENTS[ComponentNames.MCP].files.extras[AnswerKeys.DATABASE]
+        if p not in MCP_SIGN_IN_FILES  # these need a person and a page too
     ]
     for path in paths:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,7 +93,7 @@ def test_tokens_come_with_the_database() -> None:
     is the operator's."""
     extras = COMPONENTS[ComponentNames.MCP].files.extras
     assert set(TOKEN_FILES) <= set(extras[AnswerKeys.DATABASE])
-    assert AnswerKeys.AUTH not in extras
+    assert not set(TOKEN_FILES) & set(extras[AnswerKeys.AUTH])
 
 
 @pytest.mark.parametrize(
@@ -109,6 +110,35 @@ def test_init_keeps_the_token_files_only_with_a_database(
     from aegis.core.post_gen_tasks import cleanup_components
 
     paths = [tmp_path / p for p in TOKEN_FILES]
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# stub\n")
+    context = TemplateGenerator(
+        "demo", components, selected_services=services
+    ).get_template_context()
+
+    cleanup_components(tmp_path, context)
+
+    assert all(path.exists() is kept for path in paths)
+
+
+@pytest.mark.parametrize(
+    ("components", "services", "kept"),
+    [
+        (["database", "htmx", "mcp"], ["auth"], True),
+        (["database", "htmx", "mcp"], [], False),
+        (["database", "mcp"], ["auth"], False),
+        (["htmx", "mcp"], [], False),
+    ],
+)
+def test_signing_in_needs_a_person_a_page_and_a_database(
+    tmp_path: Any, components: list[str], services: list[str], kept: bool
+) -> None:
+    """Given the URL alone an agent sends someone to the app's login and an
+    Allow page; a stack without all three takes tokens made by hand."""
+    from aegis.core.post_gen_tasks import cleanup_components
+
+    paths = [tmp_path / p for p in MCP_SIGN_IN_FILES]
     for path in paths:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("# stub\n")

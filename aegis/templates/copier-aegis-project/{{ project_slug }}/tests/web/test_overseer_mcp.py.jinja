@@ -189,6 +189,10 @@ def made(
         assert db is REQUEST_SESSION and user_id == VIEWER
         return [row]
 
+    async def held(db: Any, token_id: int, user_id: int | None) -> McpToken | None:
+        assert db is REQUEST_SESSION and user_id == VIEWER
+        return row if token_id == row.id else None
+
     async def create(db: Any, user_id: int | None, name: str, scope: str) -> Any:
         assert db is REQUEST_SESSION
         if scope not in tokens.SCOPES:
@@ -198,6 +202,7 @@ def made(
 
     on_session(app, REQUEST_SESSION)
     monkeypatch.setattr(tokens, "live", live)
+    monkeypatch.setattr(tokens, "held", held)
     monkeypatch.setattr(tokens, "create", create)
     return calls
 

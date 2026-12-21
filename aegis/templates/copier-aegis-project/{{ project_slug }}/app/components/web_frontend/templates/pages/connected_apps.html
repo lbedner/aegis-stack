@@ -1,0 +1,17 @@
+{% extends layout %}
+{% from "components/macros/layout.html" import page_header, card %}
+{% from "components/macros/table.html" import data_table %}
+{% from "components/macros/form.html" import action %}
+
+{% block title %}Connected apps - {{ project_name }}{% endblock %}
+
+{# The apps the signed-in person let in (routes/mcp_connect), each to
+   disconnect: the person's side of Overseer > MCP's tokens. #}
+{% block app_content %}
+{{ page_header("Connected apps", "Apps and agents you let into " ~ project_name) }}
+{% call card("Apps", id="apps") %}
+  {% call(row) data_table(app_columns, apps, empty="No apps connected. Give an agent this app's MCP address and it asks you here.") %}
+  {{ action("Disconnect", hx_dialog(path ~ "/" ~ row.id ~ "/disconnect"), "danger") }}
+  {% endcall %}
+{% endcall %}
+{% endblock %}

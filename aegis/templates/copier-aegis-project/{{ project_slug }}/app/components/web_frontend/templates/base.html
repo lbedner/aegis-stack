@@ -33,14 +33,16 @@
   {% block head_extra %}{% endblock %}
 </head>
 <body class="min-h-screen bg-aegis-bg text-aegis-text {% block body_class %}{% endblock %}">
+  {% macro header_link(href, label) %}<a href="{{ href }}" class="text-xs text-aegis-muted border border-aegis-border rounded px-3 py-1 hover:text-aegis-text hover:border-aegis-muted">{{ label }}</a>{% endmacro %}
   {% block navbar %}
   <div class="max-w-screen-xl mx-auto px-6 lg:px-16 py-3 flex items-center justify-between border-b border-aegis-border">
     <a href="/" class="text-sm font-semibold text-aegis-teal tracking-wide">{{ project_name }}</a>
     <div class="flex items-center gap-2">
       {{ theme_toggle() }}
-      {% if meetings_page is defined %}<a href="{{ meetings_page }}" class="text-xs text-aegis-muted border border-aegis-border rounded px-3 py-1 hover:text-aegis-text hover:border-aegis-muted">Meetings</a>{% endif %}
-      {% if auth_enabled %}<a href="/overseer" class="text-xs text-aegis-muted border border-aegis-border rounded px-3 py-1 hover:text-aegis-text hover:border-aegis-muted">Overseer</a>{% endif %}
-      <a href="/dashboard" class="text-xs text-aegis-muted border border-aegis-border rounded px-3 py-1 hover:text-aegis-text hover:border-aegis-muted">Dashboard</a>
+      {% if meetings_page is defined %}{{ header_link(meetings_page, 'Meetings') }}{% endif %}
+      {% if connected_apps_page is defined %}{{ header_link(connected_apps_page, 'Connected apps') }}{% endif %}
+      {% if auth_enabled %}{{ header_link('/overseer', 'Overseer') }}{% endif %}
+      {{ header_link('/dashboard', 'Dashboard') }}
     </div>
   </div>
   {% endblock %}

@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic_ai.messages import SystemPromptPart
 
+from app.components.web_frontend.chat_surface import ChatSurface, builds
 from app.services.ai.service import line, realtime_calls
 
 # Into the quiet: no provider ends a call on silence, so the page counts
@@ -25,6 +26,11 @@ Cue = tuple[str, dict[str, str]]
 # What a page may open a new call on (the stage's ``?opening=``), as the
 # line it opens with: only these, so the page never picks her words.
 OPENINGS = {"build": "building"}
+
+
+def allowed(chat: ChatSurface, asked: str | None) -> str | None:
+    """What the page ``asked`` to open on, where ``chat`` may (``builds``)."""
+    return asked if asked in OPENINGS and builds(chat) else None
 
 
 def opening(conversation: Any, asked: str | None = None) -> Cue:

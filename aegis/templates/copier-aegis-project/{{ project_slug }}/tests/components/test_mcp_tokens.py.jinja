@@ -3,8 +3,6 @@ Kept only as a hash, shown once, revocable, and scoped: a token reaches the
 granted tools its scope allows (read, or read and propose), never a write.
 {%- if include_auth %} Each is a person's.{% else %} With no one to sign in, each is the operator's.{% endif %}"""
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -14,6 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.cli import mcp_tokens_cli
 from app.components.mcp import tokens
 from app.core.tools import register_tool
+from tests._session import opens
 
 URL = "/api/v1/mcp/tokens"
 
@@ -149,12 +148,7 @@ def cli_session(
     async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The CLI's sessions are the test's."""
-
-    @asynccontextmanager
-    async def test_session() -> AsyncIterator[AsyncSession]:
-        yield async_db_session
-
-    monkeypatch.setattr(mcp_tokens_cli, "get_async_session", test_session)
+    monkeypatch.setattr(mcp_tokens_cli, "get_async_session", opens(async_db_session))
 
 
 async def test_the_cli_creates_lists_and_revokes_tokens(

@@ -4,6 +4,10 @@
      auth_form   - the form card (left side)
      auth_footer - the small link row under the form (optional)
 
+   A page that is one question and nothing else (the MCP Allow page) sets
+   ``focused`` before it extends this: the form alone, in the middle, with
+   no panel and no Appearance control beside it.
+
    The right panel is deliberately quiet: an ambient backdrop and the
    project's own name and description. It is the first screen a user of your
    app sees, so it is a good place to put a product visual once you have one.
@@ -19,6 +23,14 @@
 {% block navbar %}{# auth pages stand alone - no navbar #}{% endblock %}
 
 {% block content %}
+{% if focused %}
+<div class="min-h-screen flex flex-col items-center justify-center px-6 py-12">
+  <p class="text-sm font-semibold text-aegis-text tracking-wide mb-10">{{ project_name }}</p>
+  <div class="w-full max-w-md">
+    {{ self.auth_form() }}
+  </div>
+</div>
+{% else %}
 <div class="min-h-screen grid grid-cols-1 lg:grid-cols-2">
 
   {# -------- LEFT: form -------- #}
@@ -61,4 +73,5 @@
   </div>
 
 </div>
+{% endif %}
 {% endblock %}

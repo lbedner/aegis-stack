@@ -1,0 +1,5 @@
+{# A question before an app page's own route acts (dialog body): the route
+   answers with what happens next (``dialog_done``). Overseer's, which calls
+   the JSON API, is pages/overseer/_confirm.html. #}
+{% from "components/macros/layout.html" import confirm %}
+{{ confirm(title, body, url, label) }}

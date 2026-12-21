@@ -112,10 +112,10 @@ def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:
         if not chat.offers_calls(bound):
             raise HTTPException(status_code=404)
         # Shipped with calls alone (ai[voice] and a database), as is this page.
-        from .chat_live_lines import OPENINGS
+        from .chat_live_lines import allowed
 
         context = await chat.stage_context(bound, conversation_id)
-        context["opening"] = opening if opening in OPENINGS else None
+        context["opening"] = allowed(bound, opening)
         return _fragment(request, "partials/chat/stage.html", **context)
 
     @router.get("/conversations", response_class=HTMLResponse)

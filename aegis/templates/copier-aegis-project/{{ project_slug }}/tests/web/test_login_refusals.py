@@ -10,6 +10,7 @@ from starlette.requests import Request
 from app.components.backend.security.rate_limit import login_limiter
 from app.components.web_frontend.routes import pages
 from app.core.config import settings
+from tests.web.dom import one
 
 
 @pytest.fixture(autouse=True)
@@ -50,6 +51,41 @@ def test_the_sign_in_page_reads_whether_signups_are_open_as_it_renders(
     has booted, so the page reads it each time, not at import."""
     monkeypatch.setattr(settings, "REGISTRATION_ENABLED", open_)
     assert says in client.get("/login").text
+
+
+def test_signing_up_instead_still_goes_where_they_were_headed(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent's Allow page, say, asked of someone with no account yet."""
+    monkeypatch.setattr(settings, "REGISTRATION_ENABLED", True)
+
+    page = client.get("/login?next=/connect/a1").text
+
+    one(page, "a[href='/register?next=/connect/a1']")
+
+
+def test_a_refused_sign_up_still_goes_where_they_were_headed(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An email that has an account is told to sign in, not made to start
+    over from the agent."""
+
+    async def refuse(**_: Any) -> None:
+        raise HTTPException(status_code=400, detail="refused")
+
+    monkeypatch.setattr(pages, "api_register", refuse)
+    refused = client.post(
+        "/register",
+        data={
+            "email": "a@example.com",
+            "password": "whatever-long",
+            "next": "/connect/a1",
+        },
+        follow_redirects=False,
+    ).headers["location"]
+    assert refused.startswith("/register?error=exists")
+
+    one(client.get(refused).text, "a[href='/login?next=/connect/a1']")
 
 
 def _asking(htmx: bool) -> Request:

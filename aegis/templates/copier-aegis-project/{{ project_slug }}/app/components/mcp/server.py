@@ -64,7 +64,7 @@ class McpCall(BaseModel):
     # The reads a run_code script made inside the sandbox, in order.
     steps: tuple[McpStep, ...] = ()
     # For debugging a client: how it reached the server ("stdio", "http"),
-    # the version and session it gave, who the call acted for and with
+    # the version and session it gave, who called (whom it acted for, over stdio) and with
     # which token (HTTP), what it sent and got back (``TEXT_CAP``) and the
     # error.
     transport: str | None = None
@@ -125,9 +125,10 @@ def _client(context: MiddlewareContext[Any]) -> dict[str, Any]:
     }
 
 
-def _token_name() -> str | None:
+def _claim(name: str, default: Any = None) -> Any:
+    """The request's token's claim ``name``; ``default`` with no token."""
     token = get_access_token()
-    return token.claims.get("token") if token is not None else None
+    return token.claims.get(name, default) if token is not None else default
 
 
 def _text(result: ToolResult) -> str:
@@ -144,7 +145,7 @@ def operator() -> tuple[int | None, bool]:
 
 def _reach() -> tuple[int | None, frozenset[str] | None, bool]:
     """Who a call acts for, the effects it may reach, and whether it may
-    reach the admin tools: over HTTP, the token's owner, scope (its scopes
+    reach the admin tools: over HTTP, whom its owner acts for, scope (its scopes
     are effects, ``tokens.SCOPES``) and admin claim; over stdio there is no
     token, so MCP_OWNER_USER_ID, the grant, and the operator's shell."""
     token = get_access_token()
@@ -152,7 +153,7 @@ def _reach() -> tuple[int | None, frozenset[str] | None, bool]:
         acts_for, admin = operator()
         return acts_for, None, admin
     return (
-        token.claims["user_id"],
+        token.claims["acts_for"],
         frozenset(token.scopes),
         bool(token.claims.get("admin")),
     )
@@ -255,8 +256,9 @@ class Attribution(Middleware):
                     result_bytes=len(text.encode()) if text else 0,
                     ok=result is not None,
                     steps=tuple(steps),
-                    user_id=owner,
-                    token=_token_name(),
+                    # Who called: the token's holder, whoever it acts for.
+                    user_id=_claim("user_id", owner),
+                    token=_claim("token"),
                     args=json.dumps(context.message.arguments or {})[:TEXT_CAP],
                     response=text[:TEXT_CAP] if text is not None else None,
                     error=error,

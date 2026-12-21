@@ -6,12 +6,12 @@ kept. A token belongs to one owner exactly (no owner: the operator's, on a
 stack without auth); revoked, it resolves to nothing.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.time import utcnow
-from app.core.tokens import digest, mint
+from app.core.tokens import NOTED_EVERY, digest, mint, use_due
 
 from . import queries
 from .models import RunnerToken
@@ -20,11 +20,6 @@ PREFIX = "rnr_"
 # What a token starts with: ours, or meetings', which minted them before
 # the runner was a component (found by their digest all the same).
 PREFIXES = (PREFIX, "mrt_")
-# How often a token's use is noted: a runner polls every few seconds, and
-# each note is a write.
-NOTED_EVERY = timedelta(minutes=1)
-
-
 # A runner polls every few seconds and its token's use is noted once a
 # minute: unseen for longer than this, none is running.
 LISTENING = 2 * NOTED_EVERY
@@ -54,9 +49,8 @@ async def resolve(db: AsyncSession, value: str) -> RunnerToken | None:
     row = await queries.live_token(db, digest=digest(value))
     if row is None:
         return None
-    now = utcnow()
-    if row.last_used_at is None or now - row.last_used_at >= NOTED_EVERY:
-        row.last_used_at = now
+    if use_due(row.last_used_at):
+        row.last_used_at = utcnow()
         db.add(row)
         await db.commit()
     return row

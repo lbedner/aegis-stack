@@ -107,8 +107,7 @@ async def confirm_revoke(
     db: Any = Depends(overseer_db),
 ) -> Response:
     """The revoke confirmation. Its button calls the token API."""
-    rows = await _tokens().live(db, actor.id)
-    row = next((r for r in rows if r.id == token_id), None)
+    row = await _tokens().held(db, token_id, actor.id)
     if row is None:
         raise HTTPException(status_code=404)
     return dialog(

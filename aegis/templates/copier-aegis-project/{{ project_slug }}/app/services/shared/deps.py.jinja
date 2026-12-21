@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING
 from fastapi import Depends, HTTPException, status
 
 from app.core import exposure
+from app.core.constants import LOOPBACK
 from app.core.tools import current_admin, current_user_id
 from app.core.visitor import is_guest_visitor
 
@@ -42,8 +43,6 @@ if TYPE_CHECKING:
     # No database in every stack without auth: named for the checker only.
     from sqlmodel.ext.asyncio.session import AsyncSession
 
-# Without auth, an operator's change is asked only at these (``refusal_at``).
-LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 {%- endif %}
 
 NO_AUTH_REFUSAL = (

@@ -19,6 +19,7 @@ CHANGES_QUEUE = f"{CHANGES}_queue"
 OVERSEER_CHAT = "app.components.web_frontend.routes.partials.overseer_ai_chat"
 SITE = "app.components.web_frontend.routes.site"
 MEETINGS = "app.components.web_frontend.routes.meetings"
+MCP_CONNECT = "app.components.web_frontend.routes.mcp_connect"
 
 
 def create_web_frontend_app() -> APIRouter:
@@ -51,6 +52,11 @@ def create_web_frontend_app() -> APIRouter:
     if importlib.util.find_spec(MEETINGS) is not None:
         meetings = importlib.import_module(MEETINGS)
         router.include_router(meetings.router, include_in_schema=False)
+    # Signing an agent in over MCP, and the apps a person let in, on the
+    # stacks where someone can sign in to one.
+    if importlib.util.find_spec(MCP_CONNECT) is not None:
+        connect = importlib.import_module(MCP_CONNECT)
+        router.include_router(connect.router, include_in_schema=False)
     # The Overseer chat's live call: a socket, outside the pages' gate,
     # behind its own (routes/partials/overseer_ai_chat.py).
     if importlib.util.find_spec(OVERSEER_CHAT) is not None:

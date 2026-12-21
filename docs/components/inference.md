@@ -35,7 +35,7 @@ make splash
 - **It is started accepting the name a container asks for the host by** (`--allowed-host host.docker.internal`). Started by hand without it, Splash answers the app 403.
 - **`SPLASH_THINKING_TOKENS`** (default 512, `-1` for no cap) is the most a reply may think before it answers, sent with every request. Uncapped, 7 of 48 turns of the chats above thought until the reply limit and answered nothing; capped at 512, none did.
 - **`make serve` starts it** where `INFERENCE_ENGINE` is `splash` and `splash` is installed, and `make stop` (or Ctrl-C on a foreground serve) stops it; its output goes to `.splash.log`. A Splash already serving on the port refuses a second one, so stop one started by hand first.
-- **Moving to a new model:** set `SPLASH_MODEL`, restart `make splash`, then `llm sync --source local` and `llm use <id>`. A model family newer than the installed Splash is refused before anything downloads, naming the release it needs (`splash --version` says which is installed) and `brew upgrade incoai/tap/splash`. `make serve` says the same and leaves Splash unstarted. The release each family needs is `NEEDS` on the engine's class, checked by the shared engine (`cannot_serve`).
+- **A model it is too old for is refused** before anything downloads, naming the release it needs (`splash --version` says which is installed) and `brew upgrade incoai/tap/splash`. The release each family needs is `NEEDS` on the engine's class, checked by the shared engine (`cannot_serve`).
 - **`SPLASH_ARGS`** takes any further `splash serve` flags. It frees its weights after 10 idle minutes unless told otherwise (`--idle-release 30m`).
 - **Load warms it, unload frees it.** Splash has no load call: load sends a one-token completion, which brings released weights back (seconds, from the SSD) so the next turn does not wait for them. Unload is Splash's own release, now rather than at the idle timeout; it refuses while a request is running.
 
@@ -78,6 +78,15 @@ In docker, the `llamacpp` service is a router too:
 - It holds one model at a time (`--models-max 1`). The container's 8G holds one small model with its context, so loading another frees the last.
 - On its first start it downloads `LLAMACPP_MODEL` (a Hugging Face `repo[:quant]`, default `ggml-org/Qwen3-1.7B-GGUF`) and loads it under that name, which is the `AI_MODEL` chat starts on.
 - To add a `.gguf`: `docker compose cp <model.gguf> llamacpp:/models/local/`, then restart the service.
+
+### Switching models
+
+Each engine says how it moves to another model (`RESTARTS` on its class). Ollama and llama.cpp load one by name; Splash serves the one it was started on, so it is started again. Either way it is the one selection the app answers with, set by `my-app llm use <model>`, `POST /api/v1/llm/current` (`{"model_id": "<model>"}`), or Overseer: a load engine's Inference > Models tab loads one, and a restart engine's Overview takes the next model by name. `llm reset` (or Reset to .env) goes back to the `.env` model.
+
+- **Ollama and llama.cpp** load the model on the next turn; `llm sync --source local` adds one pulled since to the catalog.
+- **Splash** follows the selection from its host side: `make splash` (and `make serve`, which starts it) reads it every few seconds, and when it names a Splash model other than the one serving, stops Splash and starts it on that one, downloading it first. The container never reaches into the host. While it loads, a turn says so ("loading", from `.splash.starting`, which the host side keeps until the model answers); once it answers, the catalog syncs it. A selection is `SPLASH_MODEL` unless one is stored, and outranks it.
+- **A model the installed Splash is too old for is refused where it is selected**, catalogued or not, naming the release it needs: the host side writes the installed release to `.splash.version` for the container to check. `make splash` and `make serve` start on `SPLASH_MODEL` where the selection is too new, and refuse only when both are. After upgrading Splash, restart `make splash`. One that fails to start falls back to the model that last served, else `SPLASH_MODEL`, and is not tried again until it is selected anew.
+- **While the database is down** (`make serve` starts Splash before it), the selection last read stands, kept in `.splash.selected`.
 
 ### Switching engines
 

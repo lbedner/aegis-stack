@@ -70,11 +70,15 @@ class TestTheContract:
         assert not (await _engine(name, down).get_server_status()).available
 
     async def test_a_quiet_turn_says_whether_its_model_is_loading(
-        self, name: str, routes: dict[str, Any]
+        self,
+        name: str,
+        routes: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
     ) -> None:
         """A turn's silence, explained: its model is in memory and working,
         or still being loaded. A single-model server answers on the model it
-        serves, whatever the turn calls it."""
+        serves, whatever the turn calls it. Down, it says nothing."""
         engine = _engine(name, serving(routes))
         status = await engine.get_server_status()
         # A server of one model answers on it, whatever the turn calls it.
@@ -83,6 +87,7 @@ class TestTheContract:
 
         assert await engine.waiting_reason("qwen2.5:7b") == "thinking"
         assert await engine.waiting_reason("llama3.1:8b") == cold
+        monkeypatch.chdir(tmp_path)  # no host side starting one here
         assert await _engine(name, down).waiting_reason("qwen2.5:7b") is None
 
     async def test_a_quiet_turn_costs_one_read(
@@ -382,6 +387,7 @@ async def test_splash_says_its_version_from_its_own_binary(
     binary = tmp_path / "splash"
     binary.write_text("#!/bin/sh\necho 'Splash 1.9.2'\n")
     binary.chmod(0o755)
+    monkeypatch.chdir(tmp_path)  # no release said by a host side here
     monkeypatch.setenv("PATH", str(tmp_path))
     assert await SplashEngine.installed_version() == "1.9.2"
 

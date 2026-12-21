@@ -26,6 +26,7 @@ from app.components.inference.activity import get_inference_activity
 from app.components.inference.engine import BaseInferenceEngine, InferenceServerStatus
 from app.components.inference.formatting import format_quantization
 from app.components.inference.metrics import EngineMetrics
+from app.components.inference.restart import STORE
 from app.core import discovery, series
 from app.core.concurrency import background
 from app.core.formatting import format_duration_ms, format_relative_time
@@ -67,6 +68,9 @@ ACTIVITY_BODY = "pages/overseer/inference/_text_activity_body.html"
 OVERVIEW_EVENTS = f"{PARTIALS}/overview/events"
 OVERVIEW_EVENT = "inference-overview"
 OVERVIEW_BODY = "pages/overseer/inference/_text_overview_body.html"
+# Where a restart engine's next model is selected (``RESTARTS``), with the
+# AI service's selection: its host side restarts it there.
+SELECTION_PATH = "/selection"
 # The inference sampler's tick: every viewer reads its one reading.
 MODELS_INTERVAL_SECONDS = series.TICK_SECONDS
 
@@ -305,4 +309,16 @@ async def context(tab: str, req: SectionRequest) -> dict[str, Any]:
         return await models_view() | {"live_block": MODELS_LIVE}
     if tab == PERFORMANCE[0]:
         return await _performance(req)
-    return await overview_view() | {"live_block": OVERVIEW_LIVE}
+    return await overview_view() | {"live_block": OVERVIEW_LIVE} | _switch()
+
+
+def switchable() -> bool:
+    """Whether the engine is switched here: a restart engine, where the app
+    stores a selection; a load engine's Models tab loads one instead."""
+    return inference_engine_class().RESTARTS and discovery.present(STORE)
+
+
+def _switch() -> dict[str, Any]:
+    if not switchable():
+        return {}
+    return {"selection_url": f"{PARTIALS}{SELECTION_PATH}"}

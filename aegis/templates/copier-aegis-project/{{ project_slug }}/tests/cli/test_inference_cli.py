@@ -5,6 +5,7 @@ Overseer pages call, faked here."""
 
 from pathlib import Path
 import struct
+from typing import Any
 
 import pytest
 
@@ -424,13 +425,32 @@ def test_llama_unload_with_nothing_loaded_says_so(
     assert "Nothing loaded" in result.output
 
 
-def test_splash_serves_its_model_where_the_app_reaches_it(
+def _followed(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """What ``inference splash`` runs, without running it: the engine its
+    host side keeps on the selection (``restart.follow``) and its serve
+    command for a model. Splash itself installed (``which``)."""
+    import shutil
+
+    from app.components.inference import restart
+
+    followed: list[Any] = []
+
+    async def follow(engine: Any, command: Any) -> None:
+        followed.append((engine, command))
+
+    monkeypatch.setattr(restart, "follow", follow)
+    monkeypatch.setattr(shutil, "which", lambda name: f"/opt/{name}")
+    return followed
+
+
+def test_splash_serves_the_selected_model_where_the_app_reaches_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``make splash``: this process becomes Splash serving SPLASH_MODEL on
-    SPLASH_BASE_URL's port, with SPLASH_ARGS as typed, accepting the Host a
-    container asks for: Splash refuses one it was not started accepting
-    (403), and from a container the app asks for ``host.docker.internal``."""
+    """``make splash``: Splash on SPLASH_BASE_URL's port, with SPLASH_ARGS as
+    typed, accepting the Host a container asks for: Splash refuses one it
+    was not started accepting (403), and from a container the app asks for
+    ``host.docker.internal``. Which model is the selection's, kept by its
+    host side (``restart``), SPLASH_MODEL unless one is chosen."""
     from app.components.inference.splash import SplashEngine
     from app.core.config import settings
 
@@ -439,22 +459,22 @@ def test_splash_serves_its_model_where_the_app_reaches_it(
     monkeypatch.setattr(
         SplashEngine, "configured_url", classmethod(lambda cls: "http://localhost:8097")
     )
-    became = _became(monkeypatch)
+    followed = _followed(monkeypatch)
 
     assert invoke(["inference", "splash"]).exit_code == 0
-    assert became == [
-        [
-            "splash",
-            "serve",
-            "--model",
-            "owner/repo:Q4",
-            "--port",
-            "8097",
-            "--allowed-host",
-            "host.docker.internal",
-            "--idle-release",
-            "1h",
-        ]
+    [(engine, command)] = followed
+    assert engine is SplashEngine
+    assert command("owner/chosen:Q8") == [
+        "splash",
+        "serve",
+        "--model",
+        "owner/chosen:Q8",
+        "--port",
+        "8097",
+        "--allowed-host",
+        "host.docker.internal",
+        "--idle-release",
+        "1h",
     ]
 
 
@@ -462,41 +482,37 @@ def test_splash_refuses_a_model_it_is_too_old_for_before_it_downloads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Started on a model family newer than it, Splash downloaded the
-    weights and failed at serve: it is refused first, saying how to upgrade."""
-    from app.components.inference.splash import SplashEngine
-    from app.core.config import settings
+    weights and failed at serve: its host side refuses first
+    (``restart.servable``), and the command says why, how to upgrade."""
+    from app.components.inference import restart
 
-    async def refused(cls: type[SplashEngine], model: str) -> str:
-        return f"{model} is too new"
+    _followed(monkeypatch)
 
-    monkeypatch.setattr(settings, "SPLASH_MODEL", "owner/new")
-    monkeypatch.setattr(SplashEngine, "cannot_serve", classmethod(refused))
-    became = _became(monkeypatch)
+    async def refuses(engine: Any, command: Any) -> None:
+        raise restart.CannotServeError("owner/new is too new")
+
+    monkeypatch.setattr(restart, "follow", refuses)
 
     result = invoke(["inference", "splash"])
 
     assert result.exit_code == 1
-    assert became == []
     assert "owner/new is too new" in result.output
 
 
 def test_splash_not_installed_says_how_to_get_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import os
+    import shutil
 
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "SPLASH_MODEL", "owner/repo:Q4")
-
-    def missing(path: str, argv: list[str]) -> None:
-        raise FileNotFoundError(path)
-
-    monkeypatch.setattr(os, "execvp", missing)
+    followed = _followed(monkeypatch)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
 
     result = invoke(["inference", "splash"])
 
-    assert result.exit_code == 1
+    assert result.exit_code == 1 and followed == []
     assert "brew install" in result.output
 
 

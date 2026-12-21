@@ -1,3 +1,16 @@
 {# The text engine's Overview, live: a model loaded from Models or the CLI
-   shows as it lands. #}
-{% include "pages/overseer/inference/_live.html" %}
+   shows as it lands. A restart engine (Splash: it serves the one model it
+   was started on) is switched here, outside the live block so a stream
+   never clears what is typed; its host side restarts it on the selection. #}
+{% from "components/macros/form.html" import action, text_input %}
+{% from "components/macros/layout.html" import card %}
+{% if selection_url %}
+{% call card("Model", "Its host side restarts it on the model selected, downloading it first.") %}
+<form data-switch-model data-write hx-post="{{ selection_url }}" hx-swap="none" class="flex flex-wrap items-center gap-2">
+  {{ text_input("model", placeholder="owner/repo", required=True, block=False) }}
+  {{ action("Switch", "", "primary", type="submit") }}
+  {{ action("Reset to .env", 'data-reset-model data-write hx-delete="' ~ selection_url ~ '" hx-swap="none"') }}
+</form>
+{% endcall %}
+{% endif %}
+<div class="{{ 'mt-4' if selection_url }}">{% include "pages/overseer/inference/_live.html" %}</div>

@@ -9,7 +9,7 @@ servers'; those servers' actions are the inference API's
 
 from typing import Annotated
 
-from fastapi import APIRouter, Form, HTTPException
+from fastapi import APIRouter, Depends, Form, HTTPException
 from fastapi.responses import Response, StreamingResponse
 
 from app.components.inference.engine import MODEL_ACTIONS
@@ -18,6 +18,7 @@ from app.components.web_frontend import overseer_inference_hearing as hearing_pa
 from app.components.web_frontend import overseer_inference_speech as speech_page
 from app.components.web_frontend import overseer_inference_text as text_page
 from app.components.web_frontend.overseer_live import event_stream
+from app.components.web_frontend.rendering import toast_response
 from app.core import series
 
 router = APIRouter(prefix=text_page.PARTIALS)
@@ -69,6 +70,31 @@ async def hearing_events(window: str | None = None) -> StreamingResponse:
     chips chose, while its page is open."""
     seconds = series.window_of(window, hearing_page.HEARING_WINDOWS)
     return event_stream(hearing_page.hearing_events(seconds))
+
+
+def switchable() -> None:
+    """404 where there is no engine to switch or selection to store."""
+    if not text_page.switchable():
+        raise HTTPException(status_code=404)
+
+
+@router.post(text_page.SELECTION_PATH, dependencies=[Depends(switchable)])
+async def select_model(model: Annotated[str, Form()]) -> Response:
+    """Select ``model`` for a restart engine (Splash), as ``llm use`` does:
+    its host side starts it there; a refusal is said here."""
+    from app.services.ai.service import set_active_model
+
+    result = await set_active_model(model.strip())
+    return toast_response(result.message, "ok" if result.success else "error")
+
+
+@router.delete(text_page.SELECTION_PATH, dependencies=[Depends(switchable)])
+async def reset_model() -> Response:
+    """Back to the engine's .env model, as ``llm reset`` does."""
+    from app.services.ai.service import clear_active_model
+
+    await clear_active_model()
+    return toast_response("Back to the .env model")
 
 
 @router.post("/{action}")

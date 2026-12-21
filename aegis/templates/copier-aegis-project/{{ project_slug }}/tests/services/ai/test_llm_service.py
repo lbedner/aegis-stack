@@ -835,7 +835,12 @@ class TestSetActiveModel:
         async def served() -> list[Any]:
             return [SimpleNamespace(model_id="qwen3:1.7b")]
 
-        engine = SimpleNamespace(NAME="llamacpp", fetch_models=served)
+        engine = SimpleNamespace(
+            NAME="llamacpp",
+            RESTARTS=False,
+            starts_on=lambda m: False,
+            fetch_models=served,
+        )
         monkeypatch.setattr(inference, "get_inference_engine", lambda: engine)
         with (
             patch(
@@ -850,6 +855,62 @@ class TestSetActiveModel:
 
         assert result.success is True, result.message
         assert mock_update.call_args[0][0]["AI_PROVIDER"] == "llamacpp"
+
+    @pytest.mark.queryspy(allow_n_plus_one=True)  # four models set in turn
+    async def test_a_restart_engine_takes_a_model_before_it_serves_it(
+        self,
+        mock_async_session,
+        llm_session: Session,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Splash serves only the model it was started on, so the one asked
+        for is not served yet: a repo it can start on is set under it (its
+        host side restarts it there), one the installed Splash is too old
+        for is refused here, catalogued (synced once served) or not, and a
+        name that is no repo is not found."""
+        inference = pytest.importorskip("app.components.inference")
+        splash = LLMOrg(slug="splash", name="splash", description="Splash")
+        llm_session.add(splash)
+        llm_session.flush()
+        llm_session.add(
+            LargeLanguageModel(
+                model_id="owner/Newer-Synced-4bit",
+                title="Synced",
+                description="",
+                context_window=8192,
+                streamable=True,
+                enabled=True,
+                served_by_org_id=splash.id,
+            )
+        )
+        llm_session.commit()
+        from app.components.inference.splash import SplashEngine
+
+        async def refuses(cls: type[SplashEngine], model: str) -> str | None:
+            return "needs a newer Splash" if "Newer" in model else None
+
+        monkeypatch.setattr(SplashEngine, "cannot_serve", classmethod(refuses))
+        engine = SplashEngine("http://127.0.0.1:9")
+        monkeypatch.setattr(inference, "get_inference_engine", lambda: engine)
+        with (
+            patch(
+                "app.services.ai.domains.llm.llm_service.get_async_session",
+                mock_async_session,
+            ),
+            patch(
+                "app.services.ai.domains.llm.llm_service.update_env_file"
+            ) as mock_update,
+        ):
+            taken = await set_active_model("owner/Unpulled-4bit")
+            newer = await set_active_model("owner/Newer-4bit")
+            synced = await set_active_model("owner/Newer-Synced-4bit")
+            typo = await set_active_model("unpulled")
+
+        assert taken.success is True, taken.message
+        assert mock_update.call_args[0][0]["AI_PROVIDER"] == "splash"
+        assert not newer.success and newer.message == "needs a newer Splash"
+        assert not synced.success and synced.message == "needs a newer Splash"
+        assert not typo.success and "not found in catalog" in typo.message
 
     async def test_model_not_found_with_force(
         self,
@@ -1003,3 +1064,38 @@ async def test_the_catalog_can_start_at_a_release_date(async_db_session) -> None
         async_db_session, released_after=date(2026, 1, 1)
     )
     assert [r.model_id for r in rows] == ["new"]
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # read after each selection
+async def test_a_restart_engines_selection_outranks_its_env_model(
+    async_db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What Splash's host side starts it on: the stored selection where it
+    is Splash's, else SPLASH_MODEL, a reset or another provider's included."""
+    pytest.importorskip("app.components.inference")
+    from app.components.inference import restart
+    from app.components.inference.splash import SplashEngine
+    from app.core.config import settings
+    from app.services.ai.service import active_model
+
+    async def wanted() -> str:
+        return await restart.wanted_model(SplashEngine, async_db_session)
+
+    monkeypatch.setattr(settings, "SPLASH_MODEL", "owner/From-Env-4bit")
+    assert await wanted() == "owner/From-Env-4bit"
+
+    await active_model.set_active_override(
+        async_db_session, model_id="owner/Chosen-4bit", provider="splash"
+    )
+    assert await wanted() == "owner/Chosen-4bit"
+
+    await active_model.set_active_override(
+        async_db_session, model_id="gpt-9", provider="openai"
+    )
+    assert await wanted() == "owner/From-Env-4bit"
+
+    await active_model.set_active_override(
+        async_db_session, model_id="owner/Chosen-4bit", provider="splash"
+    )
+    await active_model.clear_active_override(async_db_session, settings)
+    assert await wanted() == "owner/From-Env-4bit"

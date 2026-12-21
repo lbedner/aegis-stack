@@ -9,6 +9,13 @@
 
 ### Added
 
+- **Splash follows the selected model.** `llm use`, the API and Overseer's
+  Inference page select a Splash model (`owner/repo[:variant]`) before it is
+  downloaded; `make splash` restarts Splash on it within a few seconds and
+  `llm reset` brings back `SPLASH_MODEL`. A model the installed Splash is too
+  old for is refused where it is selected, and the running one keeps
+  serving. Engines declare how they switch (`RESTARTS`); Ollama and
+  llama.cpp still load by name. (#2425)
 - **The twin reads an outside system.** A Supabase project's tables,
   columns, functions and the apps that call them are read nightly through
   its `execute_readonly_query` RPC (`SUPABASE_URL`, `SUPABASE_KEY`,

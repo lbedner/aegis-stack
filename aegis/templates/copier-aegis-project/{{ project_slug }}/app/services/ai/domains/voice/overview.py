@@ -161,17 +161,14 @@ def _vendor_key(slug: str) -> str | None:
 
 async def _prices() -> dict[str, Any]:
     """Each voice model's catalog row, by its id as the provider names it:
-    one read per kind, none where the catalog is not kept."""
+    one read for every kind, none where the catalog is not kept."""
     catalog = optional(CATALOG)
     if catalog is None:
         return {}
-    # One after another: on SQLite each session takes the write lock (BEGIN
-    # IMMEDIATE), so reads at once fail as "database is locked".
-    found = [
-        m
-        for mode in MODES.values()
-        for m in await catalog.list_models(mode=mode, limit=500)
-    ]
+    # ponytail: one cap across the kinds, newest first; cap each kind (as
+    # ``vendors`` is capped) if one ever crowds the others out.
+    kinds = list(MODES.values())
+    found = await catalog.list_models(modes=kinds, limit=500 * len(kinds))
     return {m.model_id.rpartition("/")[2]: m for m in found}
 
 
@@ -414,10 +411,15 @@ async def use_voice(db: "AsyncSession", choice: dict[str, str], service: Any) ->
     return ", ".join(str(v) for v in changes.values())
 
 
-async def switch_voice(db: "AsyncSession", profile_id: int, service: Any) -> list[Any]:
+async def switch_voice(
+    db: "AsyncSession", profile_id: int, service: Any, engine: Any = ...
+) -> list[Any]:
     """The profile ``profile_id`` made the active one, applied at once;
     every profile, so a caller showing them reads none again. One that
-    cannot be heard now (its engine, or the engine calls run on: ``speakers``) is refused with why (``VoiceProfileError``): a call on it is silent."""
+    cannot be heard now (its engine, or the engine calls run on:
+    ``speakers``) is refused with why (``VoiceProfileError``): a call on it
+    is silent. ``engine``: what calls run on (None: nothing), where the
+    caller has read it."""
     from .call_setup import speakers
     from .live_engines import calling
 
@@ -425,7 +427,8 @@ async def switch_voice(db: "AsyncSession", profile_id: int, service: Any) -> lis
     chosen = await db.get(profiles.VoiceProfile, profile_id)
     if chosen is None:
         raise profiles.VoiceProfileError(profiles.GONE)
-    [heard] = await speakers([chosen], settings, await calling(db))
+    on = await calling(db) if engine is ... else engine
+    [heard] = await speakers([chosen], settings, on)
     if not heard.usable:
         raise profiles.VoiceProfileError(heard.note)
     rows = await profiles.activate(db, profile_id)

@@ -13,6 +13,10 @@ from app.services.system.backup import backup_database_job
 {%- if include_deploy and include_scheduler and include_database %}
 from app.services.system.offsite import offsite_backup_job
 {%- endif %}
+{%- if include_scheduler and include_database %}
+from app.services.system.supabase_twin import JOB as SUPABASE_TWIN
+from app.services.system.supabase_twin import supabase_twin_job
+{%- endif %}
 
 JOBS: tuple[ServiceJob, ...] = (
 {%- if include_scheduler %}
@@ -42,6 +46,15 @@ JOBS: tuple[ServiceJob, ...] = (
         "Off-site Backup",
         {"trigger": "cron", "hour": 2, "minute": 30},
         timeout=LONG_RUNNING,
+    ),
+{%- endif %}
+{%- if include_scheduler and include_database %}
+    # An outside Supabase project read into the twin; nothing until it is set.
+    ServiceJob(
+        supabase_twin_job,
+        SUPABASE_TWIN,
+        "Supabase Twin",
+        {"trigger": "cron", "hour": 4, "minute": 0},
     ),
 {%- endif %}
 )

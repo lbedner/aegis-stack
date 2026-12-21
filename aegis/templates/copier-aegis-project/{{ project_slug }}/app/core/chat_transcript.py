@@ -424,6 +424,8 @@ def card_markers(entry: dict[str, Any]) -> list[dict[str, Any]]:
 
 # The marker a card the assistant drew rides its script's trace entry as.
 DRAWN_CARD = "chat_card"
+# The tool that draws one, by the name an agent is granted it under.
+DRAW_CARD = "draw_card"
 
 
 def last_drawn(trace: list[dict[str, Any]]) -> str | None:

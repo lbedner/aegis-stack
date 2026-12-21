@@ -2,6 +2,7 @@
 when the stack has it, this process's memory otherwise; both read the
 same."""
 
+import asyncio
 from collections.abc import Callable
 
 import pytest
@@ -101,3 +102,31 @@ async def test_a_running_total_keeps_what_its_rate_needs(
         "series-hour:a:rx"
     ]
     assert (v2 - v1) / (t2 - t1) == 1024 / 1.25
+
+
+@BACKENDS
+async def test_a_change_announced_reaches_whoever_marked_before_it(
+    make: Callable[[], SeriesStore],
+) -> None:
+    """What a live view waits on in place of a timer: the samplers whose
+    readings changed since its mark, each once."""
+    store = make()
+    await store.announce("containers")
+    mark = await store.mark()
+    await store.announce("speech")
+    await store.announce("hearing")
+
+    after, said = await store.announced(mark, wait=0.01)
+
+    assert said == {"speech", "hearing"}
+    assert await store.announced(after, wait=0.01) == (after, set())
+
+
+async def test_a_wait_ends_as_a_change_is_announced() -> None:
+    store = _memory()
+    waiting = asyncio.ensure_future(store.announced(await store.mark(), wait=5))
+    await asyncio.sleep(0)
+
+    await store.announce("speech")
+
+    assert (await asyncio.wait_for(waiting, 1))[1] == {"speech"}

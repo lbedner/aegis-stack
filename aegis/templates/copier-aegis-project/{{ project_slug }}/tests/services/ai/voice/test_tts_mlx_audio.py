@@ -212,6 +212,30 @@ async def test_a_clips_stream_sends_no_voice(
     assert (body["ref_text"], body["lang_code"]) == (cloning.PASSAGE, "english")
 
 
+async def test_a_clips_line_names_no_voice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clip is the voice: mlx-audio (0.6.12 on) refuses a line that
+    names one beside its reference, and nothing is said."""
+    pytest.importorskip("app.services.ai.models.voice.clip", reason="no clips kept")
+    from app.services.ai.domains.voice.tts import cloning
+
+    async def reference(name: str) -> dict[str, str]:
+        return {"ref_audio": INLINE, "ref_text": "said", "lang_code": "english"}
+
+    monkeypatch.setattr(cloning, "reference", reference)
+    asked = openai_answering(
+        monkeypatch, lambda: httpx.Response(200, content=realtime.wav(PCM))
+    )
+    said = get_tts_provider(TTSProvider.MLX_AUDIO, server_url=URL)
+
+    await said.synthesize(SpeechRequest(text="Hello", voice=server.clip_voice(3)))
+    async for _ in said.synthesize_stream(
+        SpeechRequest(text="Hello", voice=server.clip_voice(3))
+    ):
+        pass
+
+    assert ["voice" in json.loads(sent.content) for sent in asked] == [False, False]
+
+
 def test_each_model_and_speaker_goes_by_a_name_of_its_own() -> None:
     """Three 1.7B models are three names in a model list, and a speaker
     is named as a reader writes it."""

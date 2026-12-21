@@ -178,6 +178,7 @@ class TestFamilyOf:
             "series-index-hour:containers",
             "series-index-60:containers",
             "series-latest:containers",
+            "series-changes",
         ]
         names = [getattr(redis_keys.family_of(k), "name", None) for k in keys]
         assert None not in names and "Shared cache" not in names

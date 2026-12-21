@@ -11,6 +11,8 @@ import logging
 import time
 from typing import Any, NamedTuple
 
+from app.core.speech_server import SpeechServerError
+
 from ..models import (
     MEDIA_TYPES,
     CannotRunError,
@@ -71,14 +73,15 @@ UNSAID = {
 
 
 def unsaid(exc: BaseException) -> str:
-    """Why speech could not be made, safe to show: the app's own refusal,
+    """Why speech could not be made, safe to show: the app's own refusal
+    (a server of yours that is not running too),
     or what the provider's answer means (``UNSAID``), found down the chain
     of causes; never the provider's text, which the log has."""
     seen: set[int] = set()
     cause: BaseException | None = exc
     while cause is not None and id(cause) not in seen:
         seen.add(id(cause))
-        if isinstance(cause, CannotRunError):
+        if isinstance(cause, CannotRunError | SpeechServerError):
             return str(cause)
         if said := UNSAID.get(getattr(cause, "status_code", None) or 0):
             return said

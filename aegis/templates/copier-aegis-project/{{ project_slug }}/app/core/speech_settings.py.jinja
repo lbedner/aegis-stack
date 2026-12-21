@@ -124,7 +124,7 @@ class SpeechServerSettings(InferenceEngineSettings):
     SPEECH_SERVER_DIR: str = "~/Kokoro-FastAPI"
     # mlx-audio serving Qwen3-TTS beside it, on a Mac's host alone (Metal:
     # no container), started by ``make mlx-audio`` (the inference
-    # component, on ``inference.MLX_AUDIO_PORT``) and set here once it
+    # component, on ``mlx_audio_server.PORT``) and set here once it
     # runs. None for none.
     MLX_AUDIO_BASE_URL: str | None = None
     # A hearing server you run: any OpenAI-compatible transcription server

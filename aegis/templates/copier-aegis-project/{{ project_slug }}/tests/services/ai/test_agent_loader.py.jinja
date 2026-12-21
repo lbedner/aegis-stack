@@ -363,7 +363,8 @@ async def _grant(session: AsyncSession, agent: Agent, name: str) -> None:
 
 class TestExtends:
     """One level of inheritance: a child agent is its parent with its own
-    section in front and its own model and sampling, so an edit to the
+    section (in front, or in place of the parent's of that name) and its
+    own model and sampling, so an edit to the
     parent's prompt, tools or modules reaches both."""
 
     async def _family(self, session: AsyncSession, **child: object) -> Agent:
@@ -473,15 +474,30 @@ def _code_mode(*tool_names: str) -> AgentConfig:
     )
 
 
-def _run_code_once(code: str) -> Any:
-    """A model that sends one ``run_code`` and then answers, keeping what
-    the sandbox told it."""
-    return _call_once("run_code", {"code": code})
+def _run_code_once(code: str, times: int = 1) -> Any:
+    """A model that sends one ``run_code`` (``times`` over, the same one)
+    and then answers, keeping what the sandbox told it last."""
+    return _call_once("run_code", {"code": code}, times)
 
 
-def _call_once(tool_name: str, args: dict[str, Any]) -> Any:
-    """A model that calls ``tool_name`` once and then answers with what
-    the call told it."""
+async def _answered(config: AgentConfig, model: Any, prompt: str = "go") -> str:
+    """What ``model`` answers as ``config``'s agent: its tools, and the
+    capabilities a turn runs it with."""
+    from pydantic_ai import Agent as PydanticAgent
+
+    from app.services.ai.domains.chat.tools import resolve_tools
+
+    agent = PydanticAgent(
+        model,
+        tools=resolve_tools(config.tool_names),
+        capabilities=agent_capabilities(config),
+    )
+    return str((await agent.run(prompt)).output)
+
+
+def _call_once(tool_name: str, args: dict[str, Any], times: int = 1) -> Any:
+    """A model that calls ``tool_name`` (``times`` over, the same call)
+    and then answers with what the last call told it."""
     from pydantic_ai.messages import (
         ModelMessage,
         ModelResponse,
@@ -499,7 +515,7 @@ def _call_once(tool_name: str, args: dict[str, Any]) -> Any:
             for part in getattr(message, "parts", [])
             if isinstance(part, ToolReturnPart | RetryPromptPart)
         ]
-        if not answered:
+        if len(answered) < times:
             return ModelResponse(parts=[ToolCallPart(tool_name, args)])
         return ModelResponse(parts=[TextPart(str(answered[-1].content))])
 
@@ -541,29 +557,22 @@ class TestAWriteCalledFromAScript:
     ) -> None:
         """Only at a write this agent holds: a read-only agent pointed at
         save_memory would go after a tool it cannot call."""
-        from pydantic_ai import Agent as PydanticAgent
-
-        from app.services.ai.domains.chat.tools import resolve_tools
-
         # Registers save_memory, the native write this test calls.
         import app.services.ai.domains.chat.user_memory  # noqa: F401
 
-        config = _code_mode(*tool_names)
-        agent = PydanticAgent(
-            _run_code_once('await save_memory(new_fact="x")'),
-            tools=resolve_tools(config.tool_names),
-            capabilities=agent_capabilities(config),
+        told = await _answered(
+            _code_mode(*tool_names), _run_code_once('await save_memory(new_fact="x")')
         )
-        told = (await agent.run("remember x")).output
 
         assert "save_memory" in told  # the sandbox's own error
         assert ("`save_memory` is its own tool" in told) is hinted
 
 
 @contextmanager
-def a_script_function() -> Iterator[AgentConfig]:
+def a_script_function(*also: str) -> Iterator[AgentConfig]:
     """A code-mode agent holding one read, ``find_page``, that answers
-    "page about <query>"; registered while the block runs."""
+    "page about <query>" (and the tools ``also`` names); registered while
+    the block runs."""
     from app.core.tools import register_tool, unregister_tool
 
     async def find_page(query: str) -> dict[str, str]:
@@ -572,7 +581,7 @@ def a_script_function() -> Iterator[AgentConfig]:
 
     register_tool("find_page", find_page, effect="read", replace=True)
     try:
-        yield _code_mode("find_page")
+        yield _code_mode("find_page", *also)
     finally:
         unregister_tool("find_page")
 
@@ -581,17 +590,8 @@ async def test_a_script_function_called_as_a_tool_runs_in_a_script() -> None:
     """She sent ``web_search`` as a tool of its own, heard "Unknown tool
     name", and told the caller she could not reach the web. A function
     that lives in the sandbox, called directly, runs there."""
-    from pydantic_ai import Agent as PydanticAgent
-
-    from app.services.ai.domains.chat.tools import resolve_tools
-
     with a_script_function() as config:
-        agent = PydanticAgent(
-            _call_once("find_page", {"query": "hard cider"}),
-            tools=resolve_tools(config.tool_names),
-            capabilities=agent_capabilities(config),
-        )
-        told = (await agent.run("look it up")).output
+        told = await _answered(config, _call_once("find_page", {"query": "hard cider"}))
 
     assert "page about hard cider" in told
     assert "Unknown tool" not in told
@@ -750,15 +750,109 @@ async def test_no_card_is_drawn_for_an_agent_that_draws_none() -> None:
     assert not staged
 
 
+_PRINTS = 'print(await find_page(query="x"))'
+
+
+@pytest.mark.parametrize(
+    ("heard", "also", "code", "shown", "told_so"),
+    [
+        (True, ("draw_card",), _PRINTS, "page about x", True),
+        (False, ("draw_card",), _PRINTS, "page about x", False),
+        (True, (), _PRINTS, "page about x", False),
+        # A script's own value keeps every key of it, the reminder after.
+        (True, ("draw_card",), '{"card": "mine"}', '"card":"mine"', True),
+        # A long print reaches the guard as text, cut to the output cap.
+        (True, ("draw_card",), 'print("y" * 20000)', "yyyy", True),
+    ],
+    ids=["heard", "typed", "cannot-draw", "own-value", "long-print"],
+)
+async def test_a_script_that_drew_no_card_on_a_heard_turn_is_told_so(
+    heard: bool, also: tuple[str, ...], code: str, shown: str, told_so: bool
+) -> None:
+    """One first answer in four on a call read the figures in one script,
+    drew nothing and read them out (2026-12-20): the rule sat in the
+    prompt, far from where she decides. The script's own result says it,
+    the last thing she reads before she speaks."""
+    from app.services.ai.domains.chat import cards
+
+    with a_script_function(*also) as config, cards.card_stage(heard):
+        told = await _answered(config, _run_code_once(code))
+
+    assert shown in told
+    assert told.rstrip("'}\"").endswith(cards.UNDRAWN) is told_so
+
+
+class TestAScriptSentAgain:
+    """A script run a moment ago is given back with ``AGAIN``, not run
+    again."""
+
+    async def test_it_reads_what_the_script_printed_not_how_it_was_kept(
+        self,
+    ) -> None:
+        """The repeat was the whole kept return written out (every inner
+        call's own return, the harness's parts), not the script's result."""
+        from app.services.ai.domains.chat.chat_kit.run_code_guard import AGAIN
+
+        with a_script_function() as config:
+            told = await _answered(config, _run_code_once(_PRINTS, times=2))
+
+        assert AGAIN in told and "page about x" in told
+        assert "ToolReturn(" not in told and "metadata" not in told
+
+    async def test_a_scripts_own_value_reads_as_it_did_the_first_time(self) -> None:
+        from app.services.ai.domains.chat.chat_kit.run_code_guard import AGAIN
+
+        with a_script_function() as config:
+            told = await _answered(config, _run_code_once('{"ok": True}', times=2))
+
+        assert told == '{"ok":true}' + f"\n\n{AGAIN}"
+
+    async def test_it_still_says_no_card_was_drawn(self) -> None:
+        from app.services.ai.domains.chat import cards
+        from app.services.ai.domains.chat.chat_kit.run_code_guard import AGAIN
+
+        with a_script_function("draw_card") as config, cards.card_stage(heard=True):
+            told = await _answered(config, _run_code_once(_PRINTS, times=2))
+
+        assert cards.UNDRAWN in told and AGAIN in told
+
+    async def test_a_script_that_drew_is_not_kept(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Given back, it said its card was up while nothing was drawn:
+        on a call the guard outlives the turn, and the page showed the
+        card of whatever was asked since."""
+        from app.services.ai.domains.chat import cards
+        from app.services.ai.domains.chat.chat_kit.run_code_guard import AGAIN
+
+        monkeypatch.setattr(cards, "drew", lambda: True)
+        with a_script_function("draw_card") as config:
+            told = await _answered(config, _run_code_once(_PRINTS, times=2))
+
+        assert AGAIN not in told and "page about x" in told
+
+    async def test_a_while_later_it_runs_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A call is one run of the guard, so "this turn" was the whole
+        call: the same question a few minutes on got the first answer's
+        result back as if nothing could have changed."""
+        from app.services.ai.domains.chat.chat_kit import run_code_guard
+
+        monkeypatch.setattr(run_code_guard, "AGAIN_SECONDS", -1.0)
+        with a_script_function() as config:
+            told = await _answered(config, _run_code_once(_PRINTS, times=2))
+
+        assert run_code_guard.AGAIN not in told and "page about x" in told
+
+
 async def test_run_code_asks_for_one_script_not_a_repl() -> None:
     """Every extra run_code is another model call over the whole context,
     seconds each on a local model, so the tool must not invite a REPL."""
-    from pydantic_ai import Agent as PydanticAgent
     from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
     from pydantic_ai.models.function import AgentInfo, FunctionModel
 
     from app.services.ai.domains.chat.chat_kit.run_code_guard import ONE_SCRIPT
-    from app.services.ai.domains.chat.tools import resolve_tools
 
     offered: dict[str, str] = {}
 
@@ -766,13 +860,7 @@ async def test_run_code_asks_for_one_script_not_a_repl() -> None:
         offered.update({t.name: t.description or "" for t in info.function_tools})
         return ModelResponse(parts=[TextPart("done")])
 
-    config = _code_mode("lookup")
-    agent = PydanticAgent(
-        FunctionModel(model),
-        tools=resolve_tools(config.tool_names),
-        capabilities=agent_capabilities(config),
-    )
-    await agent.run("hi")
+    await _answered(_code_mode("lookup"), FunctionModel(model), "hi")
 
     assert "REPL" not in offered["run_code"]
     assert ONE_SCRIPT in offered["run_code"]

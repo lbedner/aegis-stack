@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, get_type_hints
 
 from pydantic import BaseModel
 
@@ -51,6 +51,12 @@ class Aggregate:
     read: Callable[[Any, int | None], Awaitable[BaseModel]]
     database: bool = True
     dated: bool = True
+
+    @property
+    def figures(self) -> type[BaseModel]:
+        """The model ``read`` returns, as it is annotated."""
+        found: type[BaseModel] = get_type_hints(self.read)["return"]
+        return found
 
 
 def declared() -> dict[str, Aggregate]:

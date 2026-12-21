@@ -16,6 +16,7 @@ from pydantic_ai.realtime.codec import AudioDelta, OutputTranscript
 
 from app.core.hooks import Hook
 from app.core.log import logger
+from app.core.speech_server import SpeechServerError
 
 from ..tts import realtime
 
@@ -34,7 +35,9 @@ T = TypeVar("T")
 
 class Outage:
     """One engine of a call (its voice, its hearing) failing: the caller is
-    told ``told`` once, until it works again, and the call goes on."""
+    told ``told`` once, until it works again, and the call goes on. A
+    failure that says why for its caller (a ``SpeechServerError``: its
+    model is still downloading) is told in its own words."""
 
     def __init__(self, told: str, failing: str) -> None:
         self._told, self._failing = told, failing
@@ -45,10 +48,11 @@ class Outage:
         (not each sentence or turn)."""
         try:
             done = await work
-        except Exception:
+        except Exception as failed:
             if not self.down:
                 logger.exception(self._failing)
-                notices.tell(self._told)
+                said = isinstance(failed, SpeechServerError)
+                notices.tell(str(failed) if said else self._told)
             self.down = True
             return None
         self.down = False

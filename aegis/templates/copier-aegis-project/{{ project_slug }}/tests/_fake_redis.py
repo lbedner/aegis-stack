@@ -4,6 +4,7 @@ family holds (``redis_facts``)."""
 
 from __future__ import annotations
 
+import asyncio
 from fnmatch import fnmatchcase
 from typing import Any, TypeVar
 
@@ -161,6 +162,7 @@ class FakeRedis:
         self,
         key: str,
         fields: dict[str, Any],
+        maxlen: int | None = None,
         **_options: Any,
     ) -> str:
         stream = self.streams.setdefault(key, [])
@@ -168,15 +170,17 @@ class FakeRedis:
         self.added[key] = seq
         entry_id = f"1000-{seq}"
         stream.append((entry_id, {str(k): str(v) for k, v in fields.items()}))
+        if maxlen:
+            del stream[:-maxlen]
         return entry_id
 
     async def xread(
         self,
         streams: dict[str, str],
-        block: int | None = None,
         count: int | None = None,
+        block: int | None = None,
     ) -> list[tuple[str, list[tuple[str, dict[str, str]]]]]:
-        del block
+        """Each stream's entries after its id; none is no wait here."""
         out: list[tuple[str, list[tuple[str, dict[str, str]]]]] = []
         for key, last_id in streams.items():
             last_parts = tuple(int(p) for p in last_id.split("-"))
@@ -189,6 +193,8 @@ class FakeRedis:
                 newer = newer[:count]
             if newer:
                 out.append((key, newer))
+        if not out and block:  # a reader in a loop still lets others run
+            await asyncio.sleep(min(block, 10) / 1000)
         return out
 
     async def xlen(self, key: str) -> int:

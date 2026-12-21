@@ -5,11 +5,13 @@ viewer, reloading only when something changed)."""
 import asyncio
 from collections.abc import AsyncIterator, Mapping
 from datetime import datetime
+from functools import partial
 import time
 from typing import Any
 
 from pydantic import BaseModel
 
+from app.core import redis_streams
 from app.core.config import settings
 from app.core.formatting import format_relative_time
 from app.core.parts import Category
@@ -18,7 +20,6 @@ from app.services.system.errors.client import repository, unavailable_reason
 from app.services.system.errors.models import ErrorIssue
 from app.services.system.errors.store import StoreUnavailableError
 from app.services.system.models import ComponentStatus
-from app.services.system.redis_keys import decoded
 
 from .overseer_live import changed_frames, frame, heartbeat
 from .overseer_logs import picker
@@ -201,8 +202,9 @@ async def updates(query: Mapping[str, str]) -> AsyncIterator[str]:
     store = repository()
     sent: dict[str, str] = {}
     try:
-        latest = await store.call("xrevrange", store.notifications, count=1)
-        cursor = decoded(latest[0][0]) if latest else "0-0"
+        cursor = await redis_streams.newest(
+            partial(store.call, "xrevrange"), store.notifications
+        )
         context: dict[str, Any] = {}
         version: tuple[int, str] | None = None
         arrived = True
@@ -216,12 +218,14 @@ async def updates(query: Mapping[str, str]) -> AsyncIterator[str]:
             arrived = False
             until = time.monotonic() + RECONCILE_SECONDS
             while not arrived and time.monotonic() < until:
-                entries = await store.call(
-                    "xread", {store.notifications: cursor}, count=256, block=1000
+                cursor, entries = await redis_streams.after(
+                    partial(store.call, "xread"),
+                    store.notifications,
+                    cursor,
+                    block=1000,
                 )
                 if entries:
                     arrived = True
-                    cursor = decoded(entries[-1][1][-1][0])
                     await asyncio.sleep(0.25)  # coalesce a burst into one reload
     except StoreUnavailableError:
         yield frame(

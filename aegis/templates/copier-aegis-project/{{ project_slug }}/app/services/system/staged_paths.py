@@ -11,7 +11,14 @@ from itertools import pairwise
 from app.core.constants import ComponentName
 from app.core.edges import DATABASE, SERVER
 from app.core.ontology import Kind, graph
-from app.core.ontology.model import Edge, EdgeKind, SystemModel, parse_node_id
+from app.core.ontology.model import (
+    OUTSIDE_KINDS,
+    Edge,
+    EdgeKind,
+    Node,
+    SystemModel,
+    parse_node_id,
+)
 from app.services.system import dry_path
 from app.services.system.dry_path import DryPath
 from app.services.system.kept_requests import RequestHop, RequestHops
@@ -79,6 +86,29 @@ def wired(model: SystemModel, node_id: str) -> dict[tuple[str, str], list[Edge]]
             if a != b:
                 pairs.setdefault((a, b), []).append(edge)
     return pairs
+
+
+def around(
+    model: SystemModel, node_id: str
+) -> tuple[Node, list[Node], list[Node]] | None:
+    """An outside system's table, function or app as its wiring is drawn:
+    it, what points at it (the apps calling a function, the tables linking
+    to a table) and what it points at, each once, in the model's order;
+    one pointing both ways is among what it points at alone. The system
+    holding it is left out, as it holds every one, and a link to itself. None for the app's own parts: those are the map's
+    (``wired``). One the model lacks is refused by name."""
+    if parse_node_id(node_id)[0] not in OUTSIDE_KINDS:
+        return None
+    here, near, edges = graph.neighbors(model, node_id)
+    by_id = {n.id: n for n in near}
+    wires = [
+        e for e in edges if e.kind is not EdgeKind.CONTAINS and e.source != e.target
+    ]
+    out = dict.fromkeys(e.target for e in wires if e.source == node_id)
+    into = dict.fromkeys(
+        e.source for e in wires if e.target == node_id and e.source not in out
+    )
+    return here, [by_id[i] for i in into], [by_id[i] for i in out]
 
 
 def joined(model: SystemModel, stops: Sequence[str]) -> RequestHops:

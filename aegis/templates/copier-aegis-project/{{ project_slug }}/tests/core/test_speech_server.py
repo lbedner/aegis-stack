@@ -223,3 +223,29 @@ async def test_a_server_says_which_models_it_holds_on_disk(
         monkeypatch.undo()
         serving(monkeypatch, refused)
         assert await speech_server.cached(URL, route) is None
+
+
+@pytest.mark.parametrize("setting", ["", None])
+def test_an_address_left_empty_is_no_server(setting: str | None) -> None:
+    """``SPEECH_BASE_URL=`` in .env turns it off: read as an address, the
+    health check asked no one and called the server down, while the page
+    offered to add it."""
+    assert speech_server.reach(Shell(SPEECH_BASE_URL=setting)) is None
+
+
+async def test_a_server_read_for_its_models_alone_says_why_it_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """mlx-audio's and the embeddings server's read (``read_listed``):
+    one that answers nothing it can use, or whose address is no address,
+    is down and says why; it never raises (a raise took the whole
+    inference check with it)."""
+    serving(monkeypatch, {})
+
+    missing = await speech_server.read_listed(URL, speech_server.SpeechServerReading)
+    malformed = await speech_server.read_listed(
+        "http://localhost:port/v1", speech_server.SpeechServerReading
+    )
+
+    assert not missing.available and "404" in (missing.error or "")
+    assert not malformed.available and "Invalid port" in (malformed.error or "")

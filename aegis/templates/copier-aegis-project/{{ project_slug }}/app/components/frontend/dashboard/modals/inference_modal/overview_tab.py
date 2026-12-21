@@ -172,7 +172,7 @@ class OtherServersSection(ft.Container):
         self.padding = Theme.Spacing.MD
         servers = [
             MetricCard(
-                server.job,
+                server.module.NAME,
                 check_said(check),
                 get_status_colors(check)[0] if check else ft.Colors.OUTLINE,
                 tooltip=check.message if check else server.module.ADD,

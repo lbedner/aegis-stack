@@ -13,10 +13,17 @@ from app.components.inference import overview, sampler
 from app.components.inference.engine import InferenceServerStatus
 from app.components.inference.llamacpp import LlamaCppEngine
 from app.components.inference.ollama import OllamaEngine
-from app.core import embeddings_server, hearing_server, speech_server
+from app.core import (
+    embeddings_server,
+    hearing_server,
+    mlx_audio_server,
+    speech_server,
+)
 from app.core.config import settings
 from tests._fake_ollama import (
     EMBEDDINGS_READY,
+    MLX_AUDIO_DOWN,
+    MLX_AUDIO_READY,
     PARAKEET,
     RUNNING,
     SERVING,
@@ -25,6 +32,7 @@ from tests._fake_ollama import (
     embedding,
     hearing,
     no_chat,
+    read_as,
     serve,
     speaking,
 )
@@ -192,6 +200,50 @@ async def test_the_embeddings_server_is_a_row_with_the_model_it_holds(
     assert row.used_by == ["Knowledge"]
 
 
+@pytest.mark.parametrize(
+    ("reading", "held", "note"),
+    [
+        (MLX_AUDIO_READY, MLX_AUDIO_READY.models, overview.UNREPORTED),
+        (MLX_AUDIO_DOWN, [], overview.DOWN),
+    ],
+)
+async def test_mlx_audio_is_a_speech_row_of_its_own_up_or_down(
+    monkeypatch: pytest.MonkeyPatch, reading: Any, held: list[str], note: str
+) -> None:
+    """A call's voice spoke through mlx-audio, which was not running: the
+    page listed Kokoro-FastAPI alone, reachable and used by no one, and
+    said nothing of the server that was down (2026-12-16)."""
+    speaking(monkeypatch)
+    read_as(monkeypatch, mlx_audio_server, reading)
+    _answers(monkeypatch, Used([(mlx_audio_server.SLUG, "Voice, speaking")]))
+
+    found = await overview.read_overview(object())
+    row = _row(found, mlx_audio_server.SLUG)
+
+    assert (row.name, row.job) == (mlx_audio_server.NAME, overview.SPEECH)
+    assert row.available is reading.available
+    assert ([m.name for m in row.loaded], row.memory_note) == (held, note)
+    assert row.used_by == ["Voice, speaking"]
+    assert _row(found, speech_server.SLUG).used_by == []
+    assert mlx_audio_server.NAME not in [a.name for a in found.to_add]
+
+
+async def test_with_no_mlx_audio_set_none_is_asked_and_it_says_how(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def read() -> None:
+        raise AssertionError("read with no MLX_AUDIO_BASE_URL")
+
+    monkeypatch.setattr(sampler, "MLX_AUDIO", replace(sampler.MLX_AUDIO, read=read))
+
+    found = await overview.read_overview(None)
+
+    assert mlx_audio_server.SLUG not in [r.id for r in found.engines]
+    to_add = {a.name: a for a in found.to_add}
+    assert to_add[mlx_audio_server.NAME].command == "make mlx-audio"
+    assert "MLX_AUDIO_BASE_URL" in to_add[mlx_audio_server.NAME].how
+
+
 def _containers(monkeypatch: pytest.MonkeyPatch, memory: dict[str, int]) -> None:
     """The container sampler's last reading: each service's memory."""
     rows: list[dict[str, Any]] = [
@@ -322,3 +374,17 @@ async def test_with_no_chat_server_there_is_no_text_row_and_each_is_offered(
     assert to_add[OllamaEngine.LABEL].command == "aegis add inference[ollama]"
     assert to_add[LlamaCppEngine.LABEL].command == "aegis add inference[llamacpp]"
     assert "Switch" not in to_add[OllamaEngine.LABEL].how
+
+
+def test_the_samplers_it_is_read_from_are_the_ones_the_app_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One list: a server tailed for the page but not sampled would never
+    change on it."""
+    monkeypatch.setattr(settings, "SPEECH_BASE_URL", "http://speech:8880/v1")
+
+    assert [each.name for each in overview.samplers()] == [
+        sampler.SAMPLER.name,
+        sampler.SPEECH.name,
+    ]
+    assert overview.sampled() == {sampler.SAMPLER.name, sampler.SPEECH.name}

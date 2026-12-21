@@ -9,15 +9,23 @@ from typing import Any
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.ontology.model import ContainerNode, EdgeKind, SystemModel
+from app.core.ontology.model import (
+    AppNode,
+    ContainerNode,
+    EdgeKind,
+    FunctionNode,
+    SystemModel,
+    TableNode,
+)
 from app.core.tools import acting_as, result_data
 from app.services.ai.domains.chat import cards, path_card
 from app.services.ai.domains.chat.cards import card_stage, draw_card
 from app.services.ai.domains.chat.path_card import SOURCES, PathAsk, PathCard
 from app.services.ai.domains.chat.user_memory import memory_user
 from app.services.ai.models.chat_card import ChatCard
+from app.services.system import staged_paths
 from app.services.system.kept_requests import RequestHops
-from tests._ontology import edge_of, model_of, node_of
+from tests._ontology import edge_of, model_of, node_of, serve
 from tests._session import opens
 
 KEPT = RequestHops(
@@ -59,10 +67,7 @@ async def test_a_flows_stops_are_joined_on_the_running_model(
     auth, db = "service:auth", "component:database"
     model = model_of([node_of(auth), node_of(db)], [edge_of(auth, db)])
 
-    async def running() -> SystemModel:
-        return model
-
-    monkeypatch.setattr(path_card, "running", running)
+    serve(monkeypatch, path_card, model)
     card = await path_card.prepare(PathAsk(title="Reading", stops=[auth, db]))
     assert card.path.staged and [h.chain for h in card.path.hops] == [(auth, db)]
     with pytest.raises(ValueError, match="Nothing on the map"):
@@ -76,10 +81,11 @@ async def test_a_nodes_wiring_names_a_node_the_running_model_has(
     the model does not have is refused by name."""
     auth, db = "service:auth", "component:database"
 
-    async def running() -> SystemModel:
-        return model_of([node_of(auth), node_of(db)], [edge_of(auth, db)])
-
-    monkeypatch.setattr(path_card, "running", running)
+    serve(
+        monkeypatch,
+        path_card,
+        model_of([node_of(auth), node_of(db)], [edge_of(auth, db)]),
+    )
     card = await path_card.prepare(PathAsk(title="Auth", node=auth))
     assert card == PathCard(title="Auth", node=auth)
     with pytest.raises(ValueError, match="service:auths"):
@@ -98,12 +104,78 @@ async def test_a_wiring_with_nothing_on_the_map_is_refused(
         [edge_of(shared, box, EdgeKind.RUNS_ON)],
     )
 
-    async def running() -> SystemModel:
-        return model
-
-    monkeypatch.setattr(path_card, "running", running)
+    serve(monkeypatch, path_card, model)
     with pytest.raises(ValueError, match="Nothing on the map"):
         await path_card.prepare(PathAsk(title="Load test", node=shared))
+
+
+def _outside() -> SystemModel:
+    """An outside system as it is read in: an app calling one of its
+    functions, tables linking to each other (one to itself, two both
+    ways), and a cron nothing calls."""
+    system = "external:hq"
+    tables = [TableNode(name=f"public.{n}") for n in "abc"]
+    a, b, c = (t.id for t in tables)
+    held = ("function:send-sms", "function:nightly", "app:coach", a, b, c)
+    return model_of(
+        [
+            node_of(system),
+            FunctionNode(name="send-sms", type="edge-function"),
+            FunctionNode(name="nightly", type="cron"),
+            AppNode(name="coach"),
+            *tables,
+        ],
+        [
+            *(edge_of(system, part, EdgeKind.CONTAINS) for part in held),
+            edge_of("app:coach", "function:send-sms"),
+            edge_of(a, b, EdgeKind.LINK),
+            edge_of(b, a, EdgeKind.LINK),
+            edge_of(c, b, EdgeKind.LINK),
+            edge_of(c, c, EdgeKind.LINK),
+        ],
+    )
+
+
+def _around(model: SystemModel, node_id: str) -> tuple[list[str], list[str]]:
+    found = staged_paths.around(model, node_id)
+    assert found is not None and found[0].id == node_id
+    return [n.id for n in found[1]], [n.id for n in found[2]]
+
+
+def test_an_outside_nodes_wiring_is_what_points_at_it_and_what_it_points_at() -> None:
+    """Not the system holding it: every one of them is held by it."""
+    model = _outside()
+
+    assert _around(model, "function:send-sms") == (["app:coach"], [])
+    assert _around(model, "app:coach") == ([], ["function:send-sms"])
+    assert _around(model, "function:nightly") == ([], [])
+    # One pointing both ways is drawn once, among what it points at.
+    assert _around(model, "table:public.b") == (["table:public.c"], ["table:public.a"])
+    # A link to itself is no line to another.
+    assert _around(model, "table:public.c") == ([], ["table:public.b"])
+    # The app's own parts are the map's to draw (``wired``), not this.
+    assert staged_paths.around(model, "external:hq") is None
+    with pytest.raises(ValueError, match="function:send-sm"):
+        staged_paths.around(model, "function:send-sm")
+
+
+async def test_an_outside_function_is_drawn_by_who_calls_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every table, function and app of the outside system was "Nothing on
+    the map": the map places the app's own parts, and these were reachable
+    only as lists (2026-12-16). One nothing calls still has nothing to
+    draw, and says so; one the system lacks is refused by name."""
+    serve(monkeypatch, path_card, _outside())
+    fn = "function:send-sms"
+
+    assert await path_card.prepare(PathAsk(title="SMS", node=fn)) == PathCard(
+        title="SMS", node=fn
+    )
+    with pytest.raises(ValueError, match="Nothing else calls function:nightly"):
+        await path_card.prepare(PathAsk(title="x", node="function:nightly"))
+    with pytest.raises(ValueError, match="No node"):
+        await path_card.prepare(PathAsk(title="x", node="function:send-sm"))
 
 
 async def test_a_route_is_its_dry_path(monkeypatch: pytest.MonkeyPatch) -> None:

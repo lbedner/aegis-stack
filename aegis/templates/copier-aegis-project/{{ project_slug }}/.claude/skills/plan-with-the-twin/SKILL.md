@@ -41,7 +41,11 @@ for that kind of work (`add-api-endpoint`, `add-model-and-migration`, ...).
    Kinds: `component`, `service`, `route`, `job`, `queue` (one of the
    worker's queues: its tasks, its container, its live state), `task`,
    `tool`, `object` (a table), `keys`, `container`,
-   `external`.
+   `external`. An outside system the app reads (a Supabase project) is an
+   `external:<name>` containing its `table`, `function` and `app` nodes,
+   read from that system, not this code: look there for what a change on
+   its side reaches. A list stops at 100; its `note` says so, and `text`
+   (matched in the id and the description, `table:public.`) narrows it.
 
 2. **Look each one up.** What it is, what it is wired to (its edges and
    neighbours), what is true of it now (health, errors) and its findings

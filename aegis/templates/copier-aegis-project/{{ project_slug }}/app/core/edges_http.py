@@ -20,7 +20,8 @@ from app.core import edges, replays
 from app.core.parts import PARTS
 
 AI = "service:ai"
-# A compose service's host as the component it runs (``postgres``: database).
+# A compose service's host as the component it runs (``postgres``: database);
+# an outside system's reader adds its host, as that system's node.
 HOSTS = {
     host: f"component:{name}"
     for name, part in PARTS.items()

@@ -20,7 +20,7 @@ from app.core.formatting import counted, format_duration_ms, format_number, page
 from app.core.ontology import Kind
 from app.core.ontology.model import parse_node_id
 from app.core.ontology.shared import twin
-from app.services.system import topology, ui_database
+from app.services.system import ui_database
 from app.services.system.ui import registry_key
 
 from . import overseer_database_saved as saved_view
@@ -215,7 +215,7 @@ def table_graph(
     owned: dict[str, str],
 ) -> dict[str, Any]:
     """A table's Relationships as Overseer's map draws them
-    (``overseer_map.layout``, across): the tables pointing at it on the
+    (``overseer_map.around``): the tables pointing at it on the
     left, it in the middle, those it points at on the right (one pointing
     both ways too), a line for each pair saying what its keys do on hover
     (``_key_said``); each a node with its owner, its rows and, on hover, the
@@ -231,11 +231,7 @@ def table_graph(
         between.setdefault(other, []).append(key)
     said = {other: [_key_said(k) for k in keys] for other, keys in between.items()}
     right = list(dict.fromkeys(k.target for k in out if k.target != name))
-    left = [
-        t
-        for t in dict.fromkeys(k.table for k in into if k.table != name)
-        if t not in right
-    ]
+    left = list(dict.fromkeys(k.table for k in into if k.table != name))
 
     def node(table_name: str) -> dict[str, Any]:
         rows = counts.get(table_name)
@@ -256,23 +252,16 @@ def table_graph(
             "note": f"Points at itself: {', '.join(keys)}" if here and keys else None,
         }
 
-    tiers = [tier for tier in (left, [name], right) if tier]
-    shape = topology.Shape(
-        tiers=tiers,
-        links=[(t, name) for t in left] + [(name, t) for t in right],
-        hosted=[],
-    )
-    lines = {
-        (a, b): {"why": "\n".join(said[other]), "label": _keys_short(between[other])}
-        for a, b in shape.links
-        for other in [b if a == name else a]
-    }
-    return overseer_map.layout(
-        [node(t) for tier in tiers for t in tier],
-        shape,
-        across=True,
+    return overseer_map.around(
+        node(name),
+        [node(t) for t in left],
+        [node(t) for t in right],
+        lines={
+            other: {"why": "\n".join(keys), "label": _keys_short(between[other])}
+            for other, keys in said.items()
+            if other != name
+        },
         target="#database-table",
-        tones=lines,
     ) | {"table_alone": not (left or right)}
 
 

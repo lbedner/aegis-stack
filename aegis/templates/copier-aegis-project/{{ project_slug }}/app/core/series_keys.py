@@ -4,7 +4,7 @@ points, its history tiers, and the samplers' own keys."""
 
 from typing import Any
 
-from app.core import series
+from app.core import series, series_store
 from app.core.formatting import counted
 from app.core.key_family import KeyFamily
 
@@ -59,5 +59,13 @@ REDIS_KEYS = (
         "string",
         "Sampler claims",
         "Held by the process reading this tick, or folding a bucket into history",
+    ),
+    _ours(
+        series_store.CHANGES,
+        "stream",
+        "Changed readings",
+        "The samplers whose readings changed, capped: a live view is sent again from it",
+        columns=("Entry", "Sampler"),
+        holds="change",
     ),
 )

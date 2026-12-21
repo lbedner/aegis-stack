@@ -274,6 +274,14 @@ def test_a_reply_is_made_an_eval_where_the_evals_are(client: TestClient) -> None
     )
 
 
+def test_a_call_is_answered_by_her_voice() -> None:
+    """The agent the page's call answers as (``chat_live``): the default
+    agent's voice, answering by its own section in her prompt."""
+    from app.services.ai.service import VOICE_AGENT_SLUG
+
+    assert OVERSEER.voice_agent_slug == VOICE_AGENT_SLUG
+
+
 def test_a_reply_cut_off_at_the_limit_says_so(client: TestClient) -> None:
     """Ending mid-sentence reads as a broken app; the bubble says it was the
     token limit, and how many tokens that was."""

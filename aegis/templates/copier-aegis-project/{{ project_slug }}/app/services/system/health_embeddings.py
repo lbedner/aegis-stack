@@ -6,14 +6,14 @@ up or down, and the model it holds. It rides the inference check
 from app.core import embeddings_server
 from app.core.embeddings_server import EmbeddingsServerReading
 
-from .health_speech import server_health
+from .health_speech import server_health, unreachable
 from .models import ComponentStatus, ComponentStatusType
 
 
 def _said(reading: EmbeddingsServerReading) -> tuple[ComponentStatusType, str]:
     """The status a reading is, and the line that says it."""
     if not reading.available:
-        return ComponentStatusType.UNHEALTHY, "Embeddings server not reachable"
+        return unreachable("Embeddings")
     if not reading.models:
         return (
             ComponentStatusType.WARNING,

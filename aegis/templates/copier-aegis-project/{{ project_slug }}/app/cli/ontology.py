@@ -54,13 +54,13 @@ async def _ask(**query: Any) -> None:
     app, so its routes are in it; building logs to stdout, which a program
     reads, so that is set aside. Asked as an admin: this is the app's own
     shell, as MCP's token or an admin-only socket is."""
-    from app.services.system import tools
+    from app.services.system import ontology_reads
 
     with contextlib.redirect_stdout(io.StringIO()):
         with_app()
         with acting_as(None, "cli", admin=True):
             try:
-                found = await tools.ontology(**query)
+                found = await ontology_reads.ontology(**query)
             except ValueError as exc:
                 raise typer.BadParameter(str(exc)) from None
     typer.echo(result_json(found))

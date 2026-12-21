@@ -10,6 +10,7 @@ import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, AsyncGenerator, Callable, Generator
 
 # Before any app import reads settings: a developer .env with a real
@@ -339,8 +340,10 @@ def queued(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]:
 
     enqueued: list[tuple[object, ...]] = []
 
-    async def enqueue(name: str, queue: str, *args: object, **_: object) -> None:
+    async def enqueue(name: str, queue: str, *args: object, **_: object) -> Any:
         enqueued.append((name, queue, *args))
+        # A handle, as the pool gives: a started job records its task id.
+        return SimpleNamespace(job_id=f"{name}:{len(enqueued)}")
 
     cache = CacheService()
     monkeypatch.setattr(pools, "enqueue_task", enqueue)
@@ -482,16 +485,34 @@ def client(app: FastAPI) -> Generator[TestClient, None, None]:
         yield test_client
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def files(tmp_path: Path) -> Generator[Any, None, None]:
     """The object store (``app.core.storage``), on disk in the test's own
-    directory and put back after it."""
+    directory and put back after it. Every test's: one that keeps a file
+    without asking for this reached the store the app is set up with (a
+    project on S3 failed 11 clip tests at its first CI run, no server to
+    connect to)."""
     from app.core.storage import FilesystemStorage, set_storage
 
     store = FilesystemStorage(tmp_path)
     set_storage(store)
     yield store
     set_storage(None)
+{%- if include_database %}
+
+
+@pytest.fixture
+def outside_db(
+    async_db_session: "AsyncSession", monkeypatch: pytest.MonkeyPatch
+) -> "AsyncSession":
+    """The test's session, where what is kept of outside systems is read
+    and written (``app.components.database.outside``)."""
+    from app.components.database import outside
+    from tests._session import opens
+
+    monkeypatch.setattr(outside, "get_async_session", opens(async_db_session))
+    return async_db_session
+{%- endif %}
 {%- if include_documents %}
 
 
@@ -774,7 +795,6 @@ def clip_speech(
     """What each clip made of a voice was said as (``clips.cloned``), no
     engine asked: the voice, the line, and whether the test's session held
     a transaction (its write lock) meanwhile. Said as silence."""
-    from types import SimpleNamespace
 
     from app.services.ai.domains.voice import clips
     from app.services.ai.domains.voice.tts.realtime import wav

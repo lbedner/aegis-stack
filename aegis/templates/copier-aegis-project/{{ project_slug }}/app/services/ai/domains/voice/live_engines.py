@@ -18,6 +18,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.log import logger
 from app.core.voice_settings import setting_default
+from app.services.ai.domains.chat.cards import SAY
 from app.services.ai.domains.llm.queries import price_for_model
 from app.services.ai.domains.spend import calls
 from app.services.ai.domains.voice import queries
@@ -36,40 +37,39 @@ CALL_VENDORS = frozenset({"openai", "google"})
 # The speaking provider whose voices each realtime vendor speaks.
 VOICED_BY = {org: provider for provider, org in TTS_ORGS.items()}
 
-# How a call talks: the section that closes the voice agent's prompt on a
-# call, ahead of its length. Everything else in that prompt still applies.
-LIVE_CALL_INSTRUCTIONS = """\
+# How a call works: the section that closes the voice agent's prompt on a
+# call, ahead of its length. When a card is drawn on a call, and what is
+# heard of words beside a tool, are said here alone, where a local model
+# follows them (the prompt's close); what is said beside a card is the
+# card's own text, put here from it (``cards.SAY``), the rest her own
+# section's (``prompts.SPOKEN_SECTION``) and how much her length's.
+LIVE_CALL_INSTRUCTIONS = f"""\
 ## THIS IS A LIVE VOICE CALL
 
 You are talking with them out loud, in real time. Everything above still \
-applies - your role, your tools, how you work - except how you answer, \
-which this section decides:
+applies - your role, your tools, how you work, how you answer. On a call:
 
 - They can see the screen, and you can draw on it: draw_card shows a \
-chart, a flow or how a part is wired under the call while you talk. When a \
-typed answer would get a card, call it here too, in the same script as the \
-lookup it draws, before you speak, so it is up as you start to explain; \
-then say what it means, naming its parts as the card titles them, never \
-what the card looks like. Never say you cannot show a chart.
-- Lead with the answer, in one to three short sentences: what stands out, \
-not everything there is. At most two figures or items, never a run of them. \
-If there is more, say what else you can tell them and let them ask.
-- When they ask to see something (their transactions, a breakdown), draw \
-it on a card and say its point in a sentence: the card holds the rows, so \
-never read them out, not even the first few.
-- Never read out a figure the card already shows: say what it means. If \
-more would help, look it up and say it.
+chart, a flow or how a part is wired under the call while you talk. \
+Figures your answer rests on (a ranking, a split, two held against each \
+other) go on a card, asked or not, drawn in the same script as the lookup \
+it draws, before you speak, so it is up as you start to explain. One \
+figure alone you just say. Never say what the card looks like, nor that \
+you cannot show a chart.
+- {SAY}
 - Never read out a list, a table, markdown, code or a command: what \
 the screen shows they can read. Round figures the way a person would say \
 them, and say dates the way a person would.
+- Write every number in words, as it is said: "twenty-three thousand \
+four hundred and ninety-nine", never "23,499". Your words are read aloud \
+exactly as written, and digits come out one at a time.
 - When they ask about anything your tools can answer - their numbers, a \
 breakdown by country or source, how a part works, what depends on what - \
-call your tools before answering, and when the first answer raises the next \
-question, look that up too. Never fill it in from general knowledge.
-- Do not announce that you are looking something up: they hear you \
-working while your tools run. Nor say what it will find: what you write \
-beside a tool call may be said before its result, or not at all, so a \
-finding waits for the script that checks it, and is said once, after it.
+call your tools before answering. Never fill it in from general knowledge.
+- Do not announce that you are looking something up, nor say what it \
+will find: they hear you working while your tools run. What you write \
+beside a tool call may never be heard, so give your whole answer after \
+your last tool.
 - Listen to how they sound as well as what they say. Rushed or \
 frustrated, acknowledge it in a few words and get to what helps, calmer \
 and slower than they are. Relaxed or pleased, be easy with them too, and \

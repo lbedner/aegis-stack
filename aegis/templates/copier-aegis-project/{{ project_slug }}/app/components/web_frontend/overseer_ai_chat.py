@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import Depends
 
 from app.components.backend.api.ai.service import own_user
+from app.services.ai.service import VOICE_AGENT_SLUG
 
 from .chat_surface import ChatSurface
 from .overseer_access import Viewer, viewer
@@ -28,6 +29,7 @@ OVERSEER = ChatSurface(
     # Without sign-in, the chat API's one user; with it, bound per request.
     user="api-user",
     surface="overseer",
+    voice_agent_slug=VOICE_AGENT_SLUG,
     agent_drawer=True,
     eval_cases=f"{PARTIALS}/evals/cases/new" if HAS_EVALS else None,
     bind=for_viewer,

@@ -27,8 +27,7 @@ from ..constants import (
 from .component_files import SCHEDULER_PERSISTENCE
 from .file_manifest import FileManifest
 from .migration_generator import (
-    DATABASE_AUDIT_MIGRATION,
-    DATABASE_MIGRATION,
+    DATABASE_MIGRATIONS,
     DEPLOY_MIGRATION,
     MCP_MIGRATION,
     RUNNER_MIGRATION,
@@ -110,6 +109,13 @@ OFFSITE_FILES = [
     "app/components/deploy/drill.py",
     "tests/services/test_offsite_backup.py",
     "tests/components/test_restore_drill_check.py",
+]
+
+# The nightly read of an outside system into the twin, with its test: the
+# database keeps it and the scheduler runs it.
+OUTSIDE_READ_FILES = [
+    "app/services/system/supabase_twin.py",
+    "tests/services/test_supabase_twin.py",
 ]
 
 COMPONENTS: dict[str, ComponentSpec] = {
@@ -354,8 +360,9 @@ COMPONENTS: dict[str, ComponentSpec] = {
         marker_path="app/core/db.py",
         docker_services=["postgres"],
         # Query's saved queries and the storage catalog, in its own tables
-        # (app/components/database), and the audit log in its own schema.
-        migrations=[DATABASE_MIGRATION, DATABASE_AUDIT_MIGRATION],
+        # (app/components/database), the audit log in its own schema, and
+        # the outside systems read into the twin.
+        migrations=DATABASE_MIGRATIONS,
         files=FileManifest(
             primary=[
                 "app/core/db.py",
@@ -373,6 +380,11 @@ COMPONENTS: dict[str, ComponentSpec] = {
                 "tests/components/test_schema_gaps.py",
                 "app/core/db_activity.py",
                 "tests/core/test_db_activity.py",
+                # The outside systems the twin reads: kept in a table.
+                *OUTSIDE_READ_FILES,
+                "tests/core/test_ontology_outside.py",
+                "app/services/system/aggregates.py",
+                "tests/services/test_system_aggregates.py",
                 "app/services/system/db_transactions.py",
                 "tests/services/test_db_transactions.py",
                 "app/services/system/db_activity_search.py",
@@ -404,6 +416,8 @@ COMPONENTS: dict[str, ComponentSpec] = {
                     "tests/web/test_overseer_database.py",
                     "app/components/web_frontend/routes/partials/overseer_database.py",
                 ],
+                # Listed under both, so it goes when either does.
+                AnswerKeys.SCHEDULER: OUTSIDE_READ_FILES,
             },
         ),
     ),

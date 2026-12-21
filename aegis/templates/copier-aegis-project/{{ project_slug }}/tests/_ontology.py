@@ -2,6 +2,9 @@
 edge from its ids; a route's dry path, walked by hand."""
 
 from collections.abc import Iterable
+from types import ModuleType
+
+import pytest
 
 from app.core.ontology.model import (
     Edge,
@@ -42,6 +45,17 @@ def node_of(key: str) -> Node:
 
 def edge_of(source: str, target: str, kind: EdgeKind = EdgeKind.CALLS) -> Edge:
     return Edge(source=source, target=target, kind=kind)
+
+
+def serve(
+    monkeypatch: pytest.MonkeyPatch, module: ModuleType, model: SystemModel
+) -> None:
+    """``model`` as the running one ``module`` reads."""
+
+    async def running() -> SystemModel:
+        return model
+
+    monkeypatch.setattr(module, "running", running)
 
 
 def dry_walk(route: str, entry: str, *edges: tuple[str, str]) -> DryPath:

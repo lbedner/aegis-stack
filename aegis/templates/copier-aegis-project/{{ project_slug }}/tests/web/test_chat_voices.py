@@ -519,6 +519,7 @@ class TestCalls:
         ]
         assert ("gpt-transcribe" in rows) is bool(key)
 
+    @pytest.mark.queryspy(threshold=3)  # the request, then its check: 2 by design
     async def test_hears_picks_the_voices_hearing_model(
         self,
         hx: TestClient,
@@ -759,6 +760,7 @@ class TestSpeaksAs:
         )
         none(nova, "[data-voice-pick]")
 
+    @pytest.mark.queryspy(threshold=3)  # the request, then its check: 2 by design
     async def test_a_realtime_call_refuses_a_voice_on_another_vendor(
         self,
         hx: TestClient,
@@ -775,6 +777,7 @@ class TestSpeaksAs:
         active = await profiles.active_profile(async_db_session)
         assert active is not None and active.name == "Marin"
 
+    @pytest.mark.queryspy(threshold=3)  # the request, then its check: 2 by design
     async def test_one_that_cannot_be_heard_is_refused_with_why(
         self,
         hx: TestClient,
@@ -995,6 +998,7 @@ class TestThePronunciationList:
     """The saved list (the Voice page's Pronunciation tab) is what every
     voice says, wherever it speaks."""
 
+    @pytest.mark.queryspy(threshold=3)  # saved, then loaded: 2 by design
     async def test_the_app_starts_with_the_saved_list(
         self, async_db_session: AsyncSession
     ) -> None:
@@ -1005,6 +1009,7 @@ class TestThePronunciationList:
 
         assert spoken.pronounced("Steward") == "stew-ard"
 
+    @pytest.mark.queryspy(threshold=3)  # saved, then loaded: 2 by design
     async def test_a_voice_outside_the_webserver_says_the_saved_list(
         self, async_db_session: AsyncSession
     ) -> None:

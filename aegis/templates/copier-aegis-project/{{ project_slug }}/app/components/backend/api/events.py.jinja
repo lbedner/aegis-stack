@@ -13,6 +13,7 @@ from app.components.worker.events import (
     WORKER_EVENT_STREAM,
     read_queue_totals_and_cursor,
 )
+from app.core import redis_streams
 from app.core.concurrency import until_closing
 from app.core.config import settings
 from app.core.log import logger
@@ -55,26 +56,24 @@ async def worker_event_stream(request: Request) -> StreamingResponse:
                 if await request.is_disconnected():
                     break
 
-                results = await redis_client.xread(
-                    {WORKER_EVENT_STREAM: last_id},
+                last_id, messages = await redis_streams.after(
+                    redis_client.xread,
+                    WORKER_EVENT_STREAM,
+                    last_id,
                     block=_XREAD_BLOCK_MS,
                     count=_XREAD_COUNT,
                 )
 
-                if not results:
+                if not messages:
                     # No events within the block timeout — send keepalive
                     yield ": heartbeat\n\n"
                     continue
 
                 # Forward every stream event as-is
-                msg_count = 0
-                for _stream_name, messages in results:
-                    last_id = messages[-1][0]
-                    msg_count += len(messages)
-                    for _msg_id, data in messages:
-                        yield f"data: {json.dumps(data)}\n\n"
+                for _msg_id, data in messages:
+                    yield f"data: {json.dumps(data)}\n\n"
 
-                logger.debug(f"SSE: forwarded {msg_count} events")
+                logger.debug(f"SSE: forwarded {len(messages)} events")
 
                 # No sleep needed — XREAD(block=5s) naturally waits
                 # when the stream is empty. Events are forwarded instantly.

@@ -7,6 +7,7 @@ stacks prune.
 
 from collections.abc import Generator
 from dataclasses import dataclass
+import json
 from typing import Any
 
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
@@ -178,10 +179,13 @@ def test_tool_granted_config_caps_all_tool_output_without_code_mode(
 def test_code_mode_raises_the_default_tool_call_budget(
     recording_agent: type,
 ) -> None:
-    """The script -> observe -> script loop needs more turns than chat's 4."""
+    """The script -> observe -> script loop needs more turns than chat's 4,
+    counted as the model's own moves (sixteen scripts, then the answer): a
+    script's lookups are not moves."""
     kit = _build(_config(code_mode=True))
 
-    assert kit._limits.tool_calls_limit == 16
+    assert kit._limits.request_limit == 17
+    assert kit._limits.tool_calls_limit is None
 
 
 def test_explicit_limit_wins_over_the_code_mode_default(
@@ -396,3 +400,75 @@ def test_an_answer_that_is_only_a_refusal_is_left_as_it_is() -> None:
 
     schema = {"anyOf": [Refused.model_json_schema()]}
     assert as_answered(schema) == (schema, {})
+
+
+# --- A model asking the same thing again (2026-12-16) --------------------
+
+
+@pytest.fixture
+def counted_lookup() -> Generator[list[str]]:
+    """``lookup``, noting each key it is run with."""
+    ran: list[str] = []
+
+    async def lookup(key: str) -> str:
+        """Look up a value for a key."""
+        ran.append(key)
+        return f"val-{key}"
+
+    register_tool("lookup", lookup, effect="read", replace=True)
+    yield ran
+    unregister_tool("lookup")
+
+
+async def test_the_same_script_again_is_not_run_and_the_turn_still_ends(
+    counted_lookup: list[str],
+) -> None:
+    """A local Qwen sent one script 26 times in a turn, its answer the same
+    each time. Asked again, the script's answer is the one it had, with word
+    that it had it; a model asking forever still meets the turn's limit."""
+
+    async def asks_forever(messages: Any, info: AgentInfo) -> Any:
+        yield {0: DeltaToolCall(name="run_code", json_args=FIXED_SCRIPT)}
+
+    agent = build_chat_agent(
+        _config(code_mode=True, tool_names=("lookup",)),
+        model=FunctionModel(stream_function=asks_forever),
+        model_name="scripted",
+        deps_type=_Deps,
+        recorder=lambda **kwargs: 0.0,
+    )
+
+    frames = await _drain(agent, "look up a for me")
+
+    assert counted_lookup == ["a"]
+    assert not isinstance(frames[-1], DeltaFrame)  # the turn ended
+
+
+async def test_a_scripts_lookups_do_not_count_as_moves(
+    counted_lookup: list[str],
+) -> None:
+    """Asked which functions talk to a provider, she looped a lookup over
+    eighteen of them in one script; counted as eighteen tool calls, the
+    turn failed at its limit with no answer (2026-12-16)."""
+    many = json.dumps(
+        {"code": "for i in range(20):\n    await lookup(key=str(i))\nprint('ok')"}
+    )
+
+    async def scripted(messages: Any, info: AgentInfo) -> Any:
+        if len(messages) == 1:  # the question alone: nothing run yet
+            yield {0: DeltaToolCall(name="run_code", json_args=many)}
+        else:
+            yield "twenty read"
+
+    agent = build_chat_agent(
+        _config(code_mode=True, tool_names=("lookup",)),
+        model=FunctionModel(stream_function=scripted),
+        model_name="scripted",
+        deps_type=_Deps,
+        recorder=lambda **kwargs: 0.0,
+    )
+
+    frames = await _drain(agent, "read twenty")
+
+    assert len(counted_lookup) == 20
+    assert "".join(f.text for f in frames if isinstance(f, DeltaFrame)) == "twenty read"

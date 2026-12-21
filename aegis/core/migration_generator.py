@@ -761,9 +761,23 @@ DATABASE_AUDIT_MIGRATION = ServiceMigrationSpec(
     stamp_signature=("table", "audit.audit_event"),
 )
 
+# The outside systems read into the twin
+# (``app/components/database/models/outside.py``), each kept as its last
+# read. Its own revision, after the audit log's, for the same reason.
+DATABASE_OUTSIDE_MIGRATION = ServiceMigrationSpec(
+    service_name="database_outside",
+    description="Outside systems read into the twin, each as its last read",
+    stamp_signature=("table", "outside_system"),
+)
+
 # The database component's own revisions, in order: every run that migrates
 # anything (a plugin's included) carries them first or last.
-DATABASE_OWN = ["database", "database_audit"]
+DATABASE_MIGRATIONS = [
+    DATABASE_MIGRATION,
+    DATABASE_AUDIT_MIGRATION,
+    DATABASE_OUTSIDE_MIGRATION,
+]
+DATABASE_OWN = [spec.service_name for spec in DATABASE_MIGRATIONS]
 
 
 # The runner component's queue and tokens were meetings' until any service
@@ -1558,9 +1572,9 @@ def get_services_needing_migrations(context: dict[str, Any]) -> list[str]:
             and on(AnswerKeys.include_key(name))
         )
 
-    # The database component's own tables (saved queries, then the audit
-    # log): last, and only where something else migrates; otherwise
-    # ``create_all`` makes them.
+    # The database component's own tables (``DATABASE_MIGRATIONS``): last,
+    # and only where something else migrates; otherwise ``create_all``
+    # makes them.
     if services and include_database_on:
         services.extend(DATABASE_OWN)
 

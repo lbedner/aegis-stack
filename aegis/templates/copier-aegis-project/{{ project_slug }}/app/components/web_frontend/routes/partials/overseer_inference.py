@@ -1,8 +1,9 @@
 """Actions for the Overseer Inference page: load a model into the
 inference server's memory, or unload it. Mounted by ``routes/pages.py`` at
 ``overseer_inference_text.PARTIALS``. The action runs in the background and
-answers at once; the Models table's stream shows it arriving. The speech
-and hearing servers' streams too; their actions are the inference API's
+answers at once; the Models table's stream shows it arriving. It also
+serves the engines' Overview's stream and the speech and hearing
+servers'; those servers' actions are the inference API's
 (``api/inference.py``).
 """
 
@@ -12,6 +13,7 @@ from fastapi import APIRouter, Form, HTTPException
 from fastapi.responses import Response, StreamingResponse
 
 from app.components.inference.engine import MODEL_ACTIONS
+from app.components.web_frontend import overseer_inference as inference_page
 from app.components.web_frontend import overseer_inference_hearing as hearing_page
 from app.components.web_frontend import overseer_inference_speech as speech_page
 from app.components.web_frontend import overseer_inference_text as text_page
@@ -25,6 +27,12 @@ router = APIRouter(prefix=text_page.PARTIALS)
 async def models_events() -> StreamingResponse:
     """The Models table, while the page is open."""
     return event_stream(text_page.models_events())
+
+
+@router.get("/engines/events", include_in_schema=False)
+async def engines_events() -> StreamingResponse:
+    """Every engine's row, while the Overview is open."""
+    return event_stream(inference_page.engines_events())
 
 
 @router.get("/overview/events", include_in_schema=False)

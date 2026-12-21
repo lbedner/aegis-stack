@@ -36,7 +36,7 @@ from app.services.system.health_worker_rules import (
     last_delivered,
     taskiq_group_stats,
 )
-from app.services.system.redis_keys import decoded
+from app.core.redis_streams import decoded
 
 REDIS_KEYS = (
     KeyFamily(

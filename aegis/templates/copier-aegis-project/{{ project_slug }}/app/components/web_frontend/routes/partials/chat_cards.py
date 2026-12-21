@@ -20,6 +20,7 @@ from app.components.web_frontend import chat_surface as chat
 from app.components.web_frontend.chat_surface import ChatSurface
 from app.components.web_frontend.rendering import dialog, fragment, templates
 from app.components.web_frontend.routes.partials.changes import card_missing
+from app.core.graph import UnknownNodeError
 from app.services.ai.service import PathCard, StackCard, cards
 
 
@@ -71,7 +72,10 @@ async def drawn(
     # A path card's map and steps, played as the Replay page plays them:
     # drawn from its hops, not kept with them.
     if isinstance(kept, PathCard) and kept.node:
-        context |= await overseer_replay.wiring(kept.node)
+        try:
+            context |= await overseer_replay.wiring(kept.node)
+        except UnknownNodeError:  # it has left the model since
+            return None
     elif isinstance(kept, PathCard) and kept.inside:
         context |= await overseer_replay.inside(kept.inside)
     elif isinstance(kept, PathCard) and kept.path:

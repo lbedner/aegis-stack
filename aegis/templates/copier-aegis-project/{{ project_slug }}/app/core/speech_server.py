@@ -12,8 +12,9 @@ is named so the reader knows what to turn on.
 """
 
 import asyncio
+from collections.abc import Callable
 import time
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
 import httpx
@@ -26,6 +27,7 @@ from app.core.formatting import format_bytes, format_span
 NAME = "Kokoro-FastAPI"
 # Its id (SPEECH_SERVER, and the catalog's org for what it serves).
 SLUG = "kokoro_fastapi"
+SETTING = "SPEECH_BASE_URL"
 # What a server of yours (speaking, hearing) is called on the Docker
 # network: the host, or its own compose service
 # (``inference[docker,kokoro_fastapi]``, ``inference[speaches]``).
@@ -67,7 +69,7 @@ REPORTS = {"web/config": None, "dev/model": DEV, "debug/threads": DEBUG}
 OPENS = {DEV: "its model's state, unload and reload", DEBUG: "its memory and threads"}
 # How an app gets one: an address, or the stack's own.
 ADD = f"aegis add inference[{SLUG}]"
-HOW_TO_ADD = f"Run {NAME} and set SPEECH_BASE_URL in .env, or add it to the stack"
+HOW_TO_ADD = f"Run {NAME} and set {SETTING} in .env, or add it to the stack"
 UNSET = f"No speech server is set. {HOW_TO_ADD}: {ADD}."
 # Kokoro's voice names say their accent and gender (``af_heart``).
 ACCENTS = {
@@ -121,14 +123,14 @@ class SpeechServerError(Exception):
         self.flag = flag
 
 
-def reach(settings: Any, setting: str = "SPEECH_BASE_URL") -> str | None:
-    """A server's address (``setting``: SPEECH_BASE_URL, HEARING_BASE_URL,
-    EMBEDDINGS_BASE_URL)
-    as this process reaches it: a shell on the host swaps a Docker name for
+def reach(settings: Any, setting: str = SETTING) -> str | None:
+    """A server's address (``setting``: its module's ``SETTING``) as this
+    process reaches it: a shell on the host swaps a Docker name for
     ``HOST_LOOPBACK``, on the port ``make serve`` published it on (its
-    ``*_HOST_PORT``, else compose's default: ``PUBLISHED``). Only inference and ai[voice] carry the settings;
-    elsewhere there is no server."""
-    url = getattr(settings, setting, None)
+    ``*_HOST_PORT``, else compose's default: ``PUBLISHED``). None where
+    none is set, the setting left empty too; only inference and ai[voice]
+    carry the settings, so elsewhere there is no server."""
+    url = getattr(settings, setting, None) or None
     if not url or settings.is_docker:
         return url
     port = getattr(settings, setting.replace("_BASE_URL", "_HOST_PORT"), None)
@@ -150,6 +152,36 @@ async def _get(client: httpx.AsyncClient, url: str, path: str) -> Any:
     answer = await client.get(f"{url.rstrip('/')}/{path}")
     answer.raise_for_status()
     return answer.json()
+
+
+# What a server that cannot be read raises: no answer, a refusal, an
+# address that is none, or an answer of another shape.
+UNREADABLE = (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError)
+
+
+async def listed(url: str) -> list[str]:
+    """The models an OpenAI-style server at ``url`` (its ``/v1`` base)
+    lists, asked nothing else: mlx-audio's and the embeddings server's
+    whole reading. Raises where it cannot be read."""
+    async with httpx.AsyncClient(timeout=WAIT_SECONDS) as client:
+        return model_ids(await _get(client, url, "models"))
+
+
+# ``TypeVar`` rather than PEP 695 ``def read_listed[R]``: the generated
+# project imports on Python 3.11 (the template's floor).
+R = TypeVar("R")
+
+
+async def read_listed(
+    url: str, reading: Callable[..., R], base: str | None = None
+) -> R:
+    """A server read for its models alone (``listed``; at ``base`` where
+    its ``/v1`` is not ``url``), as its module's ``reading``: up with them,
+    or unavailable and why."""
+    try:
+        return reading(base_url=url, available=True, models=await listed(base or url))
+    except UNREADABLE as e:
+        return reading(base_url=url, available=False, error=repr(e))
 
 
 async def _report(client: httpx.AsyncClient, root: str, path: str) -> Any:
@@ -183,7 +215,7 @@ def left_off(closed: list[str]) -> str:
     return f"Start {NAME} with {flags} to see the rest."
 
 
-def unanswered(url: str, kind: str = "speech", setting: str = "SPEECH_BASE_URL") -> str:
+def unanswered(url: str, kind: str = "speech", setting: str = SETTING) -> str:
     """What to do where nothing answered at ``url`` (a ``kind`` server of
     yours, set by ``setting``)."""
     return f"No {kind} server answered at {url}. Start it, or check {setting}."
@@ -262,7 +294,7 @@ async def cached(url: str, route: str) -> dict[str, int] | None:
         async with httpx.AsyncClient(timeout=WAIT_SECONDS) as client:
             found = await _report(client, root(url), route.lstrip("/"))
         return {m["id"]: m["size"] for m in found["data"]}
-    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+    except UNREADABLE:
         return None  # no answer, no such route, a refusal, or not this shape
 
 
@@ -299,7 +331,7 @@ async def read(url: str) -> SpeechServerReading:
             ],
             **_reported(found),
         )
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as e:
+    except (*UNREADABLE, AttributeError) as e:
         return SpeechServerReading(base_url=url, available=False, error=repr(e))
 
 

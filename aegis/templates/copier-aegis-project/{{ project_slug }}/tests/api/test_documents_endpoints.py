@@ -15,11 +15,6 @@ session, which cannot see rows written inside a test transaction.
 """
 
 from fastapi.testclient import TestClient
-import pytest
-
-
-
-pytestmark = pytest.mark.usefixtures("files")
 
 
 class TestDocumentEndpoints:

@@ -61,17 +61,17 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
         *,
         chip: bool = False,
         active: VoiceProfile | None = None,
-        engine: Any | None = None,
+        engine: Any = ...,
         mode: str | None = None,
         slot: str | None = None,
         q: str = "",
     ) -> Response:
-        """The dialog, ``engine`` what calls run on where the caller has
-        read it already;
+        """The dialog, ``engine`` what calls run on (None: nothing) where
+        the caller has read it already;
         ``mode`` and ``slot`` what the call setup shows, ``q`` its search
         (``chat_calls.view``)."""
         active = active or await profiles.active_profile(db)
-        engine = engine or await calling(db)
+        engine = await calling(db) if engine is ... else engine
         return dialog(
             request,
             TEMPLATE,
@@ -242,15 +242,20 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
         """Another voice in use; one that cannot be heard now says why and
         changes nothing (``switch_voice``)."""
         await owned(db, profile_id)
+        # Read once: the check's (whatever this mount takes), and the page's.
+        on = await live_engines.calling(db)
+        shown = on if calls else None
         try:
-            rows = await switch_voice(db, profile_id, ai_service)
+            rows = await switch_voice(db, profile_id, ai_service, on)
         except profiles.VoiceProfileError as error:
             return with_toast(
-                await listing_response(request, db), str(error), tone="error"
+                await listing_response(request, db, engine=shown),
+                str(error),
+                tone="error",
             )
         chosen = next(p for p in rows if p.is_active)
         return with_toast(
-            await listing_response(request, db, chip=True, active=chosen),
+            await listing_response(request, db, chip=True, active=chosen, engine=shown),
             f"Now speaking as {chosen.name}.",
         )
 

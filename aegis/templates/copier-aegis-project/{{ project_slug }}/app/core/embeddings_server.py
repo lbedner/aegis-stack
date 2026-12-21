@@ -6,12 +6,10 @@ Reaching it is the speech server's rule (``speech_server.reach``).
 
 from typing import Any
 
-import httpx
 from pydantic import BaseModel, Field
 
 from app.core import speech_server
 from app.core.figures import FIGURES
-from app.core.speech_server import WAIT_SECONDS
 
 NAME = "llama.cpp embeddings"
 # Its id (the inference overview's and its sampler's), and its
@@ -42,11 +40,6 @@ def reach(settings: Any) -> str | None:
 async def read(url: str) -> EmbeddingsServerReading:
     """The server at ``url`` as it answers now; unavailable, and why, where
     it cannot be read."""
-    try:
-        async with httpx.AsyncClient(timeout=WAIT_SECONDS) as client:
-            listed = await client.get(f"{url.rstrip('/')}/v1/models")
-        listed.raise_for_status()
-        models = speech_server.model_ids(listed.json())
-        return EmbeddingsServerReading(base_url=url, available=True, models=models)
-    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
-        return EmbeddingsServerReading(base_url=url, available=False, error=repr(e))
+    return await speech_server.read_listed(
+        url, EmbeddingsServerReading, f"{url.rstrip('/')}/v1"
+    )

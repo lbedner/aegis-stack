@@ -18,6 +18,7 @@ from typing import Any
 from app.core.config import settings
 from app.core.key_family import KeyFamily
 from app.core.log import logger
+from app.core.redis_streams import decoded
 from app.core.series import Sample, Sampler
 from app.services.system.models import (
     KeyActivity,
@@ -90,11 +91,6 @@ def families() -> tuple[KeyFamily, ...]:
 def _db(family: KeyFamily) -> int:
     """The logical database a family's keys live in."""
     return int(getattr(settings, family.db, 0))
-
-
-def decoded(value: Any) -> str:
-    """A reply from a client without ``decode_responses`` as text."""
-    return value.decode() if isinstance(value, bytes) else str(value)
 
 
 def redis_url() -> str:
@@ -265,7 +261,7 @@ async def scan(
     """Up to ``limit`` key names, optionally only those matching ``pattern``."""
     keys: list[str] = []
     async for key in client.scan_iter(match=pattern, count=1000):
-        keys.append(key.decode() if isinstance(key, bytes) else key)
+        keys.append(decoded(key))
         if len(keys) >= limit:
             break
     return keys

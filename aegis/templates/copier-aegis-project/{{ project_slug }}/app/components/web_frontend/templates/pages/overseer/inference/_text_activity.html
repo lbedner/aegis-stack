@@ -1,5 +1,2 @@
-{# Activity, live: its body streams while the page is open, so a turn, a load or an
-   eviction shows as it happens. #}
-<section id="inference-activity-live" hx-ext="sse" sse-connect="{{ activity_events }}">
-  <div sse-swap="{{ activity_event }}" hx-target="this">{% include "pages/overseer/inference/_text_activity_body.html" %}</div>
-</section>
+{# Activity, live: a turn, a load or an eviction shows as it happens. #}
+{% include "pages/overseer/inference/_live.html" %}

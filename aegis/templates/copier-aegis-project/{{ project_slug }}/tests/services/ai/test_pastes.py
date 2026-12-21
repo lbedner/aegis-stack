@@ -10,9 +10,8 @@ turn.
 """
 
 import base64
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from pathlib import Path
 import time
 from typing import Any
 
@@ -25,7 +24,7 @@ from app.components.backend.api.ai.service import ai_service, lifted_turn
 from app.core.chat_transcript import readable
 import app.core.db
 from app.core.discovery import present
-from app.core.storage import FilesystemStorage, content_key, set_storage
+from app.core.storage import FilesystemStorage, content_key
 from app.services.ai.domains.chat import pastes
 from app.services.ai.domains.chat.attachments import (
     PASTE_THRESHOLD,
@@ -46,9 +45,11 @@ PAGE = "Your Orders\n" + "\n".join(f"Order {n}: one item" for n in range(200))
 
 @pytest.fixture(autouse=True)
 def store(
-    tmp_path: Path, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[FilesystemStorage]:
-    """An object store on disk, and every session the test's own."""
+    files: FilesystemStorage,
+    async_db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> FilesystemStorage:
+    """The test's object store (``files``), and every session the test's own."""
 
     # Signed as the real one: a module first imported under this patch
     # keeps it, and a read-only read of its failed in a later test.
@@ -58,10 +59,7 @@ def store(
 
     monkeypatch.setattr(app.core.db, "get_async_session", session)
     monkeypatch.setattr(pastes, "get_async_session", session)
-    storage = FilesystemStorage(tmp_path)
-    set_storage(storage)
-    yield storage
-    set_storage(None)
+    return files
 
 
 @pytest.fixture

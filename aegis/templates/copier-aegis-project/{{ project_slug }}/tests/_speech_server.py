@@ -10,10 +10,15 @@ import httpx
 import pytest
 
 from app.core.config import Settings
+from app.core.hearing_server import Fetch
 
 # Hearing models a hearing server holds (speaches' Parakeet first).
 PARAKEET = "istupakov/parakeet-tdt-0.6b-v3-onnx"
 WHISPER = "Systran/faster-whisper-small"
+# A model a fifth of the way in, and how that is said.
+MB = 1024 * 1024
+HALFWAY = Fetch(arrived=500 * MB, of=2560 * MB)
+HALFWAY_SAID = "500.0 MB of 2.5 GB"
 # What speaches answers: the hearing models it holds, and those in memory.
 SPEACHES = {
     "/v1/models": {"object": "list", "data": [{"id": WHISPER}, {"id": PARAKEET}]},

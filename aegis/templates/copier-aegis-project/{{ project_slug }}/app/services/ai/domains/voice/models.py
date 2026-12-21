@@ -7,12 +7,14 @@ audio input handling, and voice chat responses.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.core import speech_server
+from app.core import hearing_server, mlx_audio_server, speech_server
 from app.core.voice_settings import TTS_SPEED_MAX, TTS_SPEED_MIN, setting_default
 
 
@@ -103,27 +105,45 @@ STT_KEYS: dict[STTProvider, str] = {
 }
 
 
-# Each provider a server of yours runs, and the setting holding its address:
-# the one home of which server a provider is reached at.
-SERVED: dict[str, str] = {
-    TTSProvider.LOCAL_SERVER: "SPEECH_BASE_URL",
-    TTSProvider.MLX_AUDIO: "MLX_AUDIO_BASE_URL",
-    STTProvider.HEARING_SERVER: "HEARING_BASE_URL",
+# Each provider a server of yours runs, and that server (its ``app.core``
+# module: its address, its setting, the engine it is tracked as): the one
+# home of which server a provider is reached at.
+SERVED: dict[str, Any] = {
+    TTSProvider.LOCAL_SERVER: speech_server,
+    TTSProvider.MLX_AUDIO: mlx_audio_server,
+    STTProvider.HEARING_SERVER: hearing_server,
 }
 
 
 def server_url(provider: str, settings: Any) -> str | None:
     """Where this process reaches ``provider``'s server (``SERVED``); None
     for a provider no server of yours runs."""
-    setting = SERVED.get(provider)
-    return speech_server.reach(settings, setting) if setting else None
+    server = SERVED.get(provider)
+    return server.reach(settings) if server else None
 
 
 def unserved(provider: str, url: str | None) -> str | None:
     """Why a provider reached over the network cannot run: its server's
     address (``SERVED``, ``url``) is not set."""
-    setting = SERVED.get(provider)
-    return f"{setting} missing" if setting and not url else None
+    server = SERVED.get(provider)
+    return f"{server.SETTING} missing" if server and not url else None
+
+
+@contextmanager
+def answered(provider: str, url: str) -> Iterator[None]:
+    """Around a call to a provider's server (``SERVED``, at ``url``): one
+    that is not running says which, where and what to set
+    (``SpeechServerError``, which a call tells as said), not that speech
+    failed."""
+    import openai
+
+    try:
+        yield
+    except RuntimeError as failed:
+        if not isinstance(failed.__cause__, openai.APIConnectionError):
+            raise
+        where = SERVED[provider].unanswered(url)
+        raise speech_server.SpeechServerError(where) from failed
 
 
 class CannotRunError(RuntimeError):

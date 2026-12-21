@@ -5,7 +5,7 @@ checks when drawn and draws, and each part's top-level part (``roots``).
 Pure functions of the model, so the MCP tool, Overseer's map (ON-03) and
 the dry path (ON-10) share them."""
 
-from app.core.graph import neighbors, node, node_id, paths, touching
+from app.core.graph import index, neighbors, node, node_id, paths, touching
 from app.core.ontology.model import (
     Edge,
     EdgeKind,
@@ -17,7 +17,7 @@ from app.core.ontology.model import (
     parse_node_id,
 )
 
-__all__ = ["neighbors", "paths", "roots", "wiring"]
+__all__ = ["index", "neighbors", "paths", "roots", "wiring"]
 
 
 def wiring(model: SystemModel, node_id: str) -> list[Edge]:

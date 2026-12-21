@@ -17,7 +17,7 @@ import logging
 import time
 from typing import Any
 
-from app.core import speech_server
+from app.core import mlx_audio_server, speech_server
 from app.core.voice_settings import setting_default
 from scripts.mlx_audio_host import CACHED
 
@@ -30,6 +30,7 @@ from ..models import (
     SpeechResult,
     TTSProvider,
     VoiceInfo,
+    answered,
     server_url,
 )
 from . import realtime
@@ -87,7 +88,7 @@ def _qwen_model(id: str, about: str, steers: tuple[str, ...] = ()) -> ModelInfo:
         # Its size and kind, as its id says them (``1.7B-Base-bf16``).
         name=" ".join(["Qwen3-TTS", *id.split("12Hz-")[-1].split("-")[:2]]),
         provider_id=TTSProvider.MLX_AUDIO.value,
-        description=f"{about} on mlx-audio; streams as it speaks",
+        description=f"{about} on {mlx_audio_server.NAME}; streams as it speaks",
         supports_streaming=True,
         steers=list(steers),
         speeds=None,  # it says every line at its own pace
@@ -273,7 +274,7 @@ SERVERS = {
     "kokoro_fastapi": Server(
         provider=TTSProvider.LOCAL_SERVER,
         name=speech_server.NAME,
-        about=f"A speech server you run ({speech_server.NAME}), at SPEECH_BASE_URL",
+        about=f"A speech server you run ({speech_server.NAME}), at {speech_server.SETTING}",
         models=(
             ModelInfo(
                 id=DEFAULT_TTS_MODELS[TTSProvider.LOCAL_SERVER],
@@ -299,9 +300,9 @@ SPOKEN = {
         SERVER,
         Server(
             provider=TTSProvider.MLX_AUDIO,
-            name="mlx-audio",
-            about="Qwen3-TTS on mlx-audio, a speech server you run on a Mac, at "
-            "MLX_AUDIO_BASE_URL (make mlx-audio)",
+            name=mlx_audio_server.NAME,
+            about=f"Qwen3-TTS on {mlx_audio_server.NAME}, a speech server you run "
+            f"on a Mac, at {mlx_audio_server.SETTING} ({mlx_audio_server.ADD})",
             models=QWEN_MODELS,
             voices=tuple(QWEN_VOICES),
             described=_qwen,
@@ -455,7 +456,8 @@ class ServerTTSProvider(OpenAITTSProvider):
     async def synthesize(self, request: SpeechRequest) -> SpeechResult:
         """The whole file, charted with how long it took."""
         started = time.perf_counter()
-        said = await super().synthesize(request)
+        with answered(self.provider_type, self.base_url):
+            said = await super().synthesize(request)
         await self._charted("file", time.perf_counter() - started)
         return said
 
@@ -466,10 +468,11 @@ class ServerTTSProvider(OpenAITTSProvider):
         started, first = time.perf_counter(), None
         if rate := self.server.pcm_rate:
             yield realtime.wav(b"", rate, streamed=True)
-        async for chunk in super().synthesize_stream(request):
-            if first is None:
-                first = time.perf_counter() - started
-            yield chunk
+        with answered(self.provider_type, self.base_url):
+            async for chunk in super().synthesize_stream(request):
+                if first is None:
+                    first = time.perf_counter() - started
+                yield chunk
         if first is not None:
             await self._charted("stream", first)
 

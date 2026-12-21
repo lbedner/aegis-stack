@@ -23,7 +23,7 @@ from tests._fake_ollama import (
     hearing,
     serve,
 )
-from tests._speech_server import WHISPER
+from tests._speech_server import HALFWAY, HALFWAY_SAID, WHISPER
 from tests.web.dom import chart_json, one, select, stat, table_text, text
 from tests.web.overseer import sent_events, sign_in, status_with
 
@@ -74,6 +74,36 @@ def test_it_says_what_it_holds_and_what_is_in_memory(
     assert HEARING_URL in text(one(html, "#card-server"))
     rows = {r["Model"]: r["State"] for r in table_text(html, "#hearing-models table")}
     assert rows == {PARAKEET: "In memory", WHISPER: "On disk"}
+
+
+def test_a_model_still_arriving_says_how_much_has(
+    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It read "It holds no hearing models yet" through a five-minute
+    fetch (2026-12-16): nothing said one was under way, or how far."""
+    hearing(
+        monkeypatch, HEARING_READY.model_copy(update={"fetching": {WHISPER: HALFWAY}})
+    )
+
+    html = _get(signed_in)
+
+    rows = {r["Model"]: r["State"] for r in table_text(html, "#hearing-models table")}
+    assert rows == {PARAKEET: "In memory", WHISPER: f"Downloading: {HALFWAY_SAID}"}
+    assert not select(html, f"[data-hearing-action][data-model='{WHISPER}']")
+
+
+def test_one_fetching_its_first_model_is_not_told_to_be_started(
+    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """speaches answers nothing until its first model is in: "No hearing
+    server answered: start it" above a row that says it is downloading."""
+    first = {"available": False, "models": [], "fetching": {PARAKEET: HALFWAY}}
+    hearing(monkeypatch, HEARING_READY.model_copy(update=first))
+
+    html = _get(signed_in)
+
+    assert not select(html, "[role=alert]")
+    assert "Downloading" in text(one(html, "#hearing-models"))
 
 
 def test_each_model_moves_through_the_inference_api(

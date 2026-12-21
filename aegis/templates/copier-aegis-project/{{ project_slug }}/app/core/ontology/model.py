@@ -4,6 +4,7 @@ is its own model, told apart by ``kind``; ``SystemModel.model_json_schema``
 is the published schema. New fields are additive; only a breaking change
 bumps ``SCHEMA_VERSION``."""
 
+from collections.abc import Iterable
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
@@ -30,6 +31,10 @@ class Kind(StrEnum):
     EXTERNAL = "external"  # an outside provider a service calls
     OBJECT = "object"  # a table: what the app's data is (``domain``)
     KEYS = "keys"  # what a part keeps in Redis, by key pattern (``KeyFamily``)
+    # An outside system's, read from it (``outside``), never from this code:
+    TABLE = "table"  # a table or view, by ``schema.name``
+    FUNCTION = "function"  # an edge function, RPC or cron its registry lists
+    APP = "app"  # an app that calls its functions
 
 
 class EdgeKind(StrEnum):
@@ -193,7 +198,47 @@ class ContainerNode(_Node):
 class ExternalNode(_Node):
     kind: Literal[Kind.EXTERNAL] = Kind.EXTERNAL
     keys: tuple[str, ...] = ()  # the needed secrets it is called with
+    description: str = ""  # an outside system's: where its figures are
 
+
+# An outside system's (``outside``): its ``external:<name>`` contains it.
+class TableNode(_Node):
+    kind: Literal[Kind.TABLE] = Kind.TABLE
+    description: str = ""
+    view: bool = False
+    fields: tuple[ObjectField, ...] = ()
+
+
+CRON = "cron"  # a function's type, and what ``FunctionNode.cron`` matches
+# Said wherever a model reads a count or a list of crons.
+CRON_IS = (
+    "a cron is whatever runs on a schedule: a function with one of its own"
+    " is one too, and is under its type as well"
+)
+
+
+class FunctionNode(_Node):
+    kind: Literal[Kind.FUNCTION] = Kind.FUNCTION
+    type: str  # as its registry says: ``edge-function``, ``rpc``, ``cron``
+    description: str = ""
+    method: str | None = None
+    auth: str | None = None
+    schedule: str | None = None  # a cron's expression
+    active: bool = True
+
+    @property
+    def cron(self) -> bool:
+        """It runs on a schedule: the registry's crons, and any function
+        with a schedule of its own (an edge function run hourly is one)."""
+        return self.type == CRON or self.schedule is not None
+
+
+class AppNode(_Node):
+    kind: Literal[Kind.APP] = Kind.APP
+
+
+# An outside system's own, as read in (``outside``): no box on the map.
+OUTSIDE_KINDS = frozenset({Kind.TABLE, Kind.FUNCTION, Kind.APP})
 
 Node = Annotated[
     PartNode
@@ -206,9 +251,55 @@ Node = Annotated[
     | ContainerNode
     | ExternalNode
     | ObjectNode
-    | KeysNode,
+    | KeysNode
+    | TableNode
+    | FunctionNode
+    | AppNode,
     Field(discriminator="kind"),
 ]
+
+
+def app_calls(edges: Iterable["Edge"]) -> list[tuple[str, str]]:
+    """Each call an app makes, as (app, what it calls). The job that reads
+    an outside system in calls it too, and is no app."""
+    return [
+        (app, e.target)
+        for e in edges
+        if e.kind is EdgeKind.CALLS
+        for kind, app in [parse_node_id(e.source)]
+        if kind is Kind.APP
+    ]
+
+
+def category_of(node: Node) -> str | None:
+    """A node's own category: a part's, or an outside function's type
+    (``edge-function``, ``rpc``, ``cron``), what a question about one names
+    it by. What it is listed and counted under is ``listed_under``."""
+    if isinstance(node, FunctionNode):
+        return node.type
+    return getattr(node, "category", None)
+
+
+def listed_under(node: Node) -> tuple[str, ...]:
+    """Every category ``node`` is listed and counted under: its own, and
+    ``cron`` too for a function of another type that runs on a schedule
+    (``FunctionNode.cron``)."""
+    own = category_of(node)
+    if isinstance(node, FunctionNode) and node.cron and own != CRON:
+        return (node.type, CRON)
+    return (own,) if own else ()
+
+
+def counted_as(node: Node) -> str:
+    """The one word an outside system's node goes by (its badge): a
+    function's type, anything else's kind."""
+    return category_of(node) or node.kind.value
+
+
+def counts_as(node: Node) -> tuple[str, ...]:
+    """Every count an outside system's node is in: what it is listed under,
+    or its kind."""
+    return listed_under(node) or (node.kind.value,)
 
 
 class State(StrEnum):

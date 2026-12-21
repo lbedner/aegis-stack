@@ -16,13 +16,13 @@ from uuid import uuid4
 
 from app.core import runtime
 from app.core.config import settings
+from app.core.redis_streams import decoded
 from app.core.runtime import Instance, RuntimeUnavailableError
 from app.services.system.errors import scripts
 from app.services.system.errors.client import repository, unavailable_reason
 from app.services.system.errors.models import ErrorOccurrence
 from app.services.system.errors.normalize import memory_error
 from app.services.system.errors.store import ErrorStore, StoreUnavailableError
-from app.services.system.redis_keys import decoded
 
 from .source import SourceReader
 

@@ -22,7 +22,7 @@ from app.components.worker.task_history import get_task_records
 from app.core.config import settings
 from app.services.load_test.worker.models import LoadTestConfiguration
 from app.core.key_family import KeyFamily
-from app.services.system.redis_keys import decoded
+from app.core.redis_streams import decoded
 
 PREFIX = "load_test:worker"
 RECENT_KEY = f"{PREFIX}:recent"

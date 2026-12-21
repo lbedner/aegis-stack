@@ -1,20 +1,21 @@
-"""This module's guards on code mode's ``run_code`` (``agent_capabilities``).
-
-One script per user at a time, a script that failed calling a write tool
-(writes stay out of the sandbox) is told to call it directly, a tool a
-script called that refused raises there, a read that answers in several
-shapes reads as one, a selection a script checked and did not draw is
-drawn for it, a script function called as a tool of its own runs in a
-script, and the tool asks for one script per answer rather than a REPL.
-"""
+"""Code mode's guards on ``run_code``: see ``run_code_guard``."""
 
 import asyncio
 from dataclasses import replace
+import json
 import re
+import time
 from typing import Any
 import weakref
 
-from app.core.tools import REFUSED_IN_A_SCRIPT, RUN_CODE, Refused, result_data
+from app.core.chat_transcript import DRAW_CARD
+from app.core.tools import (
+    REFUSED_IN_A_SCRIPT,
+    RUN_CODE,
+    Refused,
+    result_data,
+    result_text,
+)
 
 # The harness describes run_code as a REPL, which invites a peek-then-compute
 # pair of calls; each call is a whole model turn over the whole context.
@@ -223,7 +224,7 @@ async def with_stack_drawn(result: Any) -> Any:
     made = sandbox_calls(result)
     called = [(c.tool_name, c.args_as_dict()) for c, _ in made]
     if any(
-        name == "draw_card" and args.get("kind") == "stack" for name, args in called
+        name == DRAW_CARD and args.get("kind") == "stack" for name, args in called
     ):
         return result
     checked = [args for name, args in called if name == "stack_check"]
@@ -241,7 +242,7 @@ async def with_stack_drawn(result: Any) -> Any:
     return ToolReturn(
         return_value=told,
         content=result.content,
-        metadata=_with_call(result.metadata, after, "draw_card", args, drawn),
+        metadata=_with_call(result.metadata, after, DRAW_CARD, args, drawn),
     )
 
 
@@ -275,6 +276,38 @@ def _in_a_script(call: Any) -> Any:
     return replace(call, tool_name=RUN_CODE, args={"code": code}, id=None)
 
 
+# Said with the result of a script run a moment ago, given back rather than
+# run again: a local model whose answer did not change sent the same script
+# 26 times in one turn (2026-12-16).
+AGAIN = (
+    "You already ran this exact script a moment ago, and nothing it reads has "
+    "changed: running it again gives the same result, shown here. Answer from "
+    "it, try something different, or say it cannot be told from here."
+)
+# How long a script's result stands in for running it again. A turn has no
+# mark the guard can read, and a call is one run of it: by the clock, so
+# the same question later in a call is looked up again.
+AGAIN_SECONDS = 60.0
+
+
+def _told(result: Any, key: str, text: str) -> Any:
+    """``result`` with ``text`` after it, the last thing read: under
+    ``key`` beside what its script printed (the sandbox's ``output``), else
+    after the result as the text it reads as (a script's own value; a long
+    print the output cap has already made text)."""
+    from pydantic_ai.messages import ToolReturn
+
+    own = result.return_value if isinstance(result, ToolReturn) else result
+    said: Any = (
+        {**own, key: text}
+        if isinstance(own, dict) and isinstance(own.get("output"), str)
+        else f"{result_text(own)}\n\n{text}"
+    )
+    return (
+        replace(result, return_value=said) if isinstance(result, ToolReturn) else said
+    )
+
+
 # One lock per user while any of their scripts is running or waiting; weak
 # values, so an idle user's lock goes away on its own.
 # ponytail: per process; a multi-worker webserver allows one run per user
@@ -298,19 +331,24 @@ def run_code_guard(granted: frozenset[str]) -> Any:
     agent at save_memory would send it after a tool it cannot call. A
     selection a script checked is drawn where it holds ``draw_card``
     (``with_stack_drawn``). A script function sent as a tool of its own
-    runs in a script (``in_scripts``). Its description asks for
-    ``ONE_SCRIPT``.
+    runs in a script (``in_scripts``). A script run a moment ago
+    (``AGAIN_SECONDS``) gets its result back with ``AGAIN``, not a second
+    run. Where it holds ``draw_card``, a script that drew no card on a
+    heard turn is told so with its result (``cards.undrawn``). Its
+    description asks for ``ONE_SCRIPT``.
     """
     from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
     from pydantic_ai.exceptions import ToolRetryError
+    from pydantic_ai.messages import ToolReturn
     from pydantic_ai.toolsets import PreparedToolset
     from pydantic_ai_harness import CodeMode
 
     from app.core.tools import native_write_tool_names
+    from app.services.ai.domains.chat import cards
     from app.services.ai.domains.chat.user_memory import current_user_id
 
     natives = granted & native_write_tool_names()
-    draws = "draw_card" in granted
+    draws = DRAW_CARD in granted
 
     async def _one_script(ctx: Any, tool_defs: list[Any]) -> list[Any]:
         return [
@@ -321,6 +359,13 @@ def run_code_guard(granted: frozenset[str]) -> Any:
         ]
 
     class _RunCodeGuard(AbstractCapability[Any]):
+        def __init__(self) -> None:
+            # Each script run, with when and its result (``AGAIN``).
+            self._ran: dict[str, tuple[float, Any]] = {}
+
+        async def for_run(self, ctx: Any) -> Any:
+            return _RunCodeGuard()
+
         # Outside CodeMode, the only layer whose tools include run_code.
         def get_ordering(self) -> CapabilityOrdering:
             return CapabilityOrdering(position="outermost", wraps=[CodeMode])
@@ -338,18 +383,38 @@ def run_code_guard(granted: frozenset[str]) -> Any:
         ) -> Any:
             if tool_def.name != RUN_CODE:
                 return await handler(args)
+            key = json.dumps(args, sort_keys=True, default=str)
+            ran = self._ran.get(key)
+            if ran and time.monotonic() - ran[0] <= AGAIN_SECONDS:
+                kept = ran[1]
+                # Nothing ran: the repeat lists no reads of its own.
+                if isinstance(kept, ToolReturn):
+                    kept = replace(kept, metadata=None)
+                return _told(kept, "again", AGAIN)
             user = current_user_id.get()
             lock = _RUN_CODE_LOCKS.setdefault(user, asyncio.Lock())
             async with lock:
                 # The sandbox's failure arrives as the retry the model reads.
                 try:
-                    done = await handler(args)
-                    return await with_stack_drawn(done) if draws else done
+                    result = await handler(args)
+                    if draws:
+                        result = await with_stack_drawn(result)
                 except ToolRetryError as retry:
                     told = retry.tool_retry.content
                     hint = native_write_hint(str(retry), natives)
                     if hint is not None and isinstance(told, str):
                         retry.tool_retry.content = f"{told}\n\n{hint}"
                     raise
+            if draws and (note := cards.undrawn()):
+                result = _told(result, "card", note)
+            # Kept only while it could still be given back, and never a
+            # script that drew: given back, its card would not be drawn.
+            now = time.monotonic()
+            self._ran = {
+                k: v for k, v in self._ran.items() if now - v[0] <= AGAIN_SECONDS
+            }
+            if not cards.drew():
+                self._ran[key] = (now, result)
+            return result
 
     return _RunCodeGuard()

@@ -13,6 +13,7 @@ import pytest
 from sqlmodel import col, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.ai.domains.chat import cards
 from app.services.ai.domains.voice import live_engines, realtime_calls
 from app.services.ai.domains.voice.live_engines import ENGINE_SEEDS
 from app.services.ai.domains.voice.profiles import SETUP
@@ -425,3 +426,40 @@ class TestTheWait:
         self, async_db_session: AsyncSession
     ) -> None:
         assert await live_engines.first_word_ms(async_db_session, "qwen3.8:27b") is None
+
+
+def test_a_call_says_numbers_in_words() -> None:
+    """She wrote "1,192" on a call and the voice read it a digit at a time
+    (2026-12-16): what is heard is written as it is said."""
+    assert "twenty-three thousand" in live_engines.LIVE_CALL_INSTRUCTIONS
+
+
+def test_a_call_says_when_a_card_is_drawn() -> None:
+    """When a card is drawn on a call is this section's alone: held only
+    in her own section, mid-prompt, she drew five, three and five cards
+    of eight where these closing lines drew seven, six and seven
+    (2026-12-19). How long she speaks is her length's."""
+    rules = live_engines.LIVE_CALL_INSTRUCTIONS
+
+    assert "go on a card, asked or not" in rules
+    # What is said beside one is the card's own text (``cards.SAY``), put
+    # here from there: a card's answer says it too, read last, but a
+    # script that prints only the card's id never shows it to her.
+    assert cards.SAY in rules
+    assert "except how you answer" not in rules
+    assert "typed answer" not in rules  # her typed section is not in a call's prompt
+    # A part she names lights on its card (``cards.draw_card``): a name is
+    # not forbidden here, nor is looking up what nobody asked.
+    assert "name or row" not in rules and "naming its parts" not in rules
+    assert "raises the next question" not in rules
+    assert "sentence" not in rules
+
+
+def test_a_call_does_not_say_her_words_come_before_her_tools() -> None:
+    """On a chain call what she writes beside a tool call is never said
+    (``cascade.voice.Lines``): the rule no longer says it is heard at
+    once, and asks for the whole answer after her last tool."""
+    rules = live_engines.LIVE_CALL_INSTRUCTIONS
+
+    assert "said at once" not in rules
+    assert "your whole answer after your last tool" in rules

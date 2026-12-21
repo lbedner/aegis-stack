@@ -339,6 +339,7 @@ class TestTheStage:
         link = one(client.get(f"{OVERSEER.path}/drawer").text, "a[data-build-stack]")
         assert link.get("href") == f"{STAGE}?opening=build"
 
+    @pytest.mark.queryspy(threshold=3)  # two pages in turn: 2 by design
     def test_opened_to_build_a_stack_it_says_so(self, client: TestClient) -> None:
         """Overseer's way to build a stack (BM-05): the stage the call opens
         on it from; an opening the server has no line for is dropped."""

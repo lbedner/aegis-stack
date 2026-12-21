@@ -34,6 +34,7 @@ from pydantic_ai.models.function import (
 import pytest
 
 from app.core import steps
+from app.core.speech_server import SpeechServerError
 from app.services.ai.domains.voice.cascade import call, connection, voice
 from app.services.ai.domains.voice.cascade.call import CascadeRealtimeModel
 from app.services.ai.domains.voice.models import AudioFormat
@@ -251,6 +252,21 @@ async def test_a_failed_hearing_is_told_once_and_the_call_goes_on() -> None:
                         pass
 
     assert told == ["speaches stopped: your words cannot be heard"]
+
+
+async def test_a_failure_that_says_why_is_told_in_its_own_words() -> None:
+    """The hearing server was fetching its model (2026-12-16) and the caller
+    was told it had stopped: the server's own reason is the one to give."""
+    why = "speaches is downloading its model: nothing is heard until it has"
+
+    async def fails() -> None:
+        raise SpeechServerError(why)
+
+    told: list[str] = []
+    with voice.notices.watching(told.append):
+        await voice.Outage("It stopped", "Could not be heard").guard(fails())
+
+    assert told == [why]
 
 
 async def test_a_voice_that_stops_is_told_once_and_the_call_goes_on() -> None:

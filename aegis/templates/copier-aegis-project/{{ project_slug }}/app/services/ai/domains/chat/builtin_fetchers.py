@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.db import get_async_session
+from app.core.ontology import outside
 from app.core.ontology.shared import twin
 from app.core.ontology.summary import summary, text
 from app.services.ai.domains.chat import queries
@@ -74,9 +75,9 @@ async def app_map(ctx: FetchContext) -> str | None:
 
 
 async def whole_app() -> str:
-    """The app as an admin's map has it: its parts, its tables and the
-    aggregates read from them."""
-    parts = (text(summary(await twin())), listed(), mapped())
+    """The app as an admin's map has it: its parts, its tables, the
+    aggregates read from them and the outside systems it reads."""
+    parts = (text(summary(await outside.laid(await twin()))), listed(), mapped())
     return "\n\n".join(part for part in parts if part)
 
 

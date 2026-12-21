@@ -7,8 +7,6 @@ from app.cli import storage_cli
 from app.core.storage import content_key
 from tests._cli import invoke
 
-pytestmark = pytest.mark.usefixtures("files")
-
 
 def _missing(monkeypatch: pytest.MonkeyPatch, keys: list[str]) -> None:
     """The check's answer; the shared test database holds other tests' rows."""

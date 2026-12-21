@@ -25,8 +25,8 @@ KNOWLEDGE = "Knowledge"
 
 class EngineUse(BaseModel):
     """One thing that runs on an engine: ``engine`` is the engine's id (its
-    ``inference[...]`` name, or the speech, hearing or embeddings server's
-    slug)."""
+    ``inference[...]`` name, or the speech, mlx-audio, hearing or
+    embeddings server's slug)."""
 
     model_config = FIGURES
 

@@ -49,9 +49,11 @@ and the agent's tool attachments decide what those scripts can call.
   (pandas, numpy) do not. Models occasionally reach for an unsupported
   feature; the resulting error is fed back and the model rewrites the
   script within the same turn.
-- The per-turn tool-call budget is raised for code-mode agents (16 rather
-  than chat's 4) because the working loop is script, observe, script. Pass
-  `tool_calls_limit` to `build_chat_agent` to override either default.
+- A code-mode turn is capped at 16 scripts and the answer after them,
+  counted as the model's own moves, because the working loop is script,
+  observe, script; the lookups a script makes are not counted. Chat keeps
+  its 4 tool calls. Pass `tool_calls_limit` to `build_chat_agent` to cap
+  either by tool calls instead.
 - Each script is held to `AI_CODE_MODE_MAX_SECONDS` (10 s) and
   `AI_CODE_MODE_MAX_MEMORY_BYTES` (64 MiB), tighter than Monty's own 30 s
   and 256 MiB because the sandbox shares the webserver process. A user runs

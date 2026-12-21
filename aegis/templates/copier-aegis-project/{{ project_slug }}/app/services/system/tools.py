@@ -15,26 +15,14 @@ from starlette.datastructures import QueryParams
 from app.core import replays, runtime
 from app.core import storage as storage_seam
 from app.core.audit import audit_emitter
-from app.core.ontology import PartNode, graph
-from app.core.ontology.model import (
-    STRUCTURE_KINDS,
-    Kind,
-    Node,
-    SystemModel,
-    kind_named,
-)
-from app.core.ontology.observed import running
-from app.core.ontology.summary import summary
-from app.core.parts import Category
 from app.core.tools import current_agent_slug, register_tool
 from app.services.system import (
     aggregate_reads,  # noqa: F401 - registers ``aggregate``
+    cuts,
     kept_requests,
     live_status,
-    pattern_findings,
-    patterns,
+    ontology_reads,  # noqa: F401 - registers ``ontology``
     plugin_directory,
-    source_read,
     stack_menu,  # noqa: F401 - registers the stack tools
     ui_errors,
     ui_logs,
@@ -45,12 +33,8 @@ from app.services.system.node_now import (
     check_of,
     checks,
     containers_now,
-    now_of,
 )
-from app.services.system.ontology_view import hidden, view_of
 from app.services.system.tool_models import (
-    AppSummary,
-    BriefNode,
     BucketLevel,
     Buckets,
     ComponentHealth,
@@ -60,25 +44,13 @@ from app.services.system.tool_models import (
     Issues,
     LogEntry,
     Logs,
-    Matches,
-    NodeAnswer,
-    NodeAnswers,
     OneRequest,
-    Paths,
     QueryRows,
     RecentRequests,
-    RouteWalk,
-    SourceRead,
 )
 
 # The most log lines one call returns, newest first.
 MAX_LINES = 500
-# The most a listing tool returns (an ``ontology`` call's nodes and edges,
-# requests, plugins, a bucket's files); each says when there were more.
-MAX_NODES = 100
-# Said with routes found: a match names a route, the walk is how it is
-# handled (one was answered from its match, 2026-12-14).
-WALK_A_ROUTE = 'How one is handled: ontology(route="GET /path/"), its every hop.'
 
 
 def _tree(component: ComponentStatus) -> HealthTree:
@@ -198,7 +170,7 @@ async def logs(
     )
     found = await ui_logs.recent(pages, query)
     return Logs(
-        lines=[_line(row) for row in found["lines"][: min(limit, MAX_LINES)]],
+        lines=[_line(row) for row in found["lines"][: cuts.held(limit, MAX_LINES)]],
         note=found["note"],
     )
 
@@ -231,142 +203,17 @@ async def requests(
     through, each with the service and piece it is in. The server's last
     requests, kept a day."""
     if request_id is None:
-        found = await kept_requests.recent(route, MAX_NODES)
-        return RecentRequests(requests=found, kept=replays.KEEP)
+        found = await kept_requests.recent(route)
+        return RecentRequests(
+            requests=found[: cuts.MAX_NODES],
+            total=len(found),
+            kept=replays.KEEP,
+            note=cuts.cut(None, len(found), cuts.MAX_NODES, cuts.NEWEST),
+        )
     one = await kept_requests.find(request_id)
     if one is None:
         raise ValueError(f"No request {request_id!r} kept; list them with no id.")
     return OneRequest(request=one)
-
-
-def _findings(node: Node) -> list[pattern_findings.Finding]:
-    """What every pattern finds in a part's code, as the map shows it
-    (read from source once a process, so off the event loop)."""
-    if not isinstance(node, PartNode):
-        return []
-    return [
-        f
-        for report in patterns.own_reports().values()
-        for f in pattern_findings.findings(report)
-        if f.subject == node.id
-    ]
-
-
-async def _node(
-    model: SystemModel, node_id: str, depth: int, note: str | None, live: bool
-) -> NodeAnswer:
-    """One node's answer (``ontology``'s ``node``): with what is true of it
-    now and what its code breaks only where ``live``."""
-    here, near, edges = graph.neighbors(model, node_id, depth)
-    now, findings = (
-        await asyncio.gather(now_of(here), asyncio.to_thread(_findings, here))
-        if live
-        else (None, [])
-    )
-    return NodeAnswer(
-        node=here,
-        now=now,
-        findings=findings,
-        edges=edges[:MAX_NODES],
-        neighbors=[BriefNode.of(n) for n in near[:MAX_NODES]],
-        total={"edges": len(edges), "neighbors": len(near)},
-        note=note,
-    )
-
-
-async def ontology(
-    kind: str | None = None,
-    category: str | None = None,
-    text: str | None = None,
-    node: str | list[str] | None = None,
-    to: str | None = None,
-    depth: int = 1,
-    route: str | None = None,
-    source: str | None = None,
-) -> AppSummary | Matches | NodeAnswer | NodeAnswers | Paths | RouteWalk | SourceRead:
-    """What this app is, read from its code: its tables and the changes to
-    them (a guest sees only its components and services, what each could
-    be built as, and how they connect; an admin also sees parts, routes,
-    jobs, the worker's queues (``node="queue:<name>"``: its tasks, its
-    container and its live state, in one call) and tasks, tools and Redis
-    keys:
-    ``kind="keys"``, every key family the app keeps there, what each holds
-    and its type). No
-    arguments: a summary (the app, counts by kind, its tables by owner with
-    their links, the changes to them, and an admin's parts and scheduled
-    jobs). ``kind``,
-    ``category`` or ``text``: matching nodes. ``node`` (an id like
-    ``object:user``): it, its edges and neighbours ``depth`` steps out,
-    and for a part what is true of it now (its health check, the errors it
-    owns, what each of its containers uses: memory in MB against its
-    limit, CPU, restarts; the AI service's spend by window, and when they
-    were read),
-    what its code breaks of the service standard (``findings``: each
-    rule, how bad, why, the file:line that shows it, what to do), and on
-    the node what else it could be (``options``: each one's choices, the
-    default, this stack's choice and what each choice means; ``chosen`` is
-    what the stack was generated with, so the AI providers chosen are the
-    ones installed, while the model in use is picked at runtime); a list
-    of ids: each one's answer, in one call (``nodes``); with ``to``, the
-    paths between the two. ``route`` (``GET /api/v1/...``,
-    an admin's): every hop it can take, read from the code without sending
-    it, each at its file and line, and where the walk stops. An edge's
-    ``mode`` is whether the caller waits on it (``sync``) or hands it to
-    the queue (``async``), not how either is written: only a hand-off
-    carries one, every other call waits. ``source`` (an admin's: a node's
-    ``module``, or it and a name in it, ``app.x.jobs.JOBS``): that name's
-    definition as the code says it now, or what the module defines."""
-    if source:
-        return await source_read.of(source)
-    if route:
-        return await source_read.route_walk(route, MAX_NODES)
-    whole = await running()
-    model, kinds, only = await view_of(whole)
-    live = kinds != STRUCTURE_KINDS
-    note = "Partial: built outside the webserver." if whole.partial else None
-    if kinds is not None:
-        asked = [
-            *([node] if isinstance(node, str) else node or []),
-            *filter(None, [to]),
-        ]
-        if refused := hidden(asked, kinds):
-            raise ValueError(f"{', '.join(refused)}: {only}")
-        note = " ".join(filter(None, (note, only)))
-    if isinstance(node, list):
-        if to:
-            raise ValueError("Paths run from one node: name one with `to`.")
-        read = (_node(model, n, depth, note, live) for n in node)
-        return NodeAnswers(nodes=list(await asyncio.gather(*read)))
-    if node and to:
-        return Paths(paths=graph.paths(model, node, to), note=note)
-    if node:
-        return await _node(model, node, depth, note, live)
-    if kind is not None:
-        kind = kind_named(kind)
-    if category is not None and category not in set(Category):
-        known = ", ".join(Category)
-        raise ValueError(
-            f"No category {category!r}; known: {known} (a kind goes in `kind`)"
-        )
-    if kind or category or text:
-        matches = [
-            n
-            for n in model.nodes
-            if (kind is None or n.kind == kind)
-            and (category is None or getattr(n, "category", None) == category)
-            and (text is None or text.lower() in n.id.lower())
-        ]
-        listed = [BriefNode.of(n) for n in matches[:MAX_NODES]]
-        if kind == Kind.ROUTE and matches:
-            note = " ".join(filter(None, (note, WALK_A_ROUTE)))
-        return Matches(nodes=listed, total=len(matches), note=note)
-    found = summary(model)
-    # A reader who may not see parts (``domain``) is not told of them.
-    named = {
-        "parts": tuple(BriefNode.of(p, "category") for p in found.parts) or None,
-        "jobs": tuple(BriefNode.of(j, "schedule") for j in found.jobs) or None,
-    }
-    return AppSummary.model_validate({**dict(found), **named, "note": note})
 
 
 async def plugins(text: str | None = None) -> plugin_directory.PluginsAnswer:
@@ -377,7 +224,7 @@ async def plugins(text: str | None = None) -> plugin_directory.PluginsAnswer:
     commands that add it, its downloads, stars, repository and release.
     The first hundred are listed and ``directory_total`` says how many
     match; ``text`` narrows them. Nothing is installed from here."""
-    return await plugin_directory.plugins_now(text, limit=MAX_NODES)
+    return await plugin_directory.plugins_now(text, limit=cuts.MAX_NODES)
 
 
 async def query(sql: str) -> QueryRows:
@@ -418,7 +265,7 @@ async def storage(bucket: str | None = None, prefix: str = "") -> Buckets | Buck
         raise ValueError("Files are kept on the filesystem here, not in a bucket.")
     if bucket is None:
         return Buckets(buckets=[b["name"] for b in await store.buckets()])
-    level = await store.browse(bucket, prefix, MAX_NODES)
+    level = await store.browse(bucket, prefix, cuts.MAX_NODES)
     return BucketLevel(bucket=bucket, prefix=prefix, **level)
 
 
@@ -461,16 +308,6 @@ register_tool(
     effect="read",
     doing="Reading the logs",
     admin=True,
-)
-register_tool(
-    "ontology",
-    ontology,
-    description=(
-        "What the app is: its tables and the changes to them; for an admin "
-        "also its parts, routes, jobs and tools, how they connect, and their source"
-    ),
-    effect="read",
-    doing="Looking up how the parts connect",
 )
 if importlib.util.find_spec("app.services.system.db_query"):
     register_tool(

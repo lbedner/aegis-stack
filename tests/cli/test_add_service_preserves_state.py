@@ -103,6 +103,6 @@ class TestAddServicePreservesPriorServiceState:
         assert "INSIGHT_GITHUB_OWNER" in after, (
             "add-service auth dropped INSIGHT_GITHUB_OWNER from config.py"
         )
-        assert "INSIGHT_COLLECTION_GITHUB_HOURS" in after, (
-            "add-service auth dropped INSIGHT_COLLECTION_GITHUB_HOURS from config.py"
+        assert "INSIGHT_GITHUB_REPO" in after, (
+            "add-service auth dropped INSIGHT_GITHUB_REPO from config.py"
         )

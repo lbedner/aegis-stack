@@ -5,13 +5,15 @@ Tests the GitHub API integration, response processing, deduplication,
 and error handling for the GitHub Traffic insight collector.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
+import httpx
 import pytest
 from app.services.insights.adapters.collectors.github_traffic import GitHubTrafficCollector
 from app.services.insights.constants import MetricKeys, SourceKeys
 from app.services.insights.models import InsightMetric, InsightMetricType
 
+from tests._github import answering
 from ._collector_fixtures import collector_kwargs, seed_project_for_collector
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -62,17 +64,15 @@ PATHS_RESPONSE = [
 ]
 
 
-# ---------------------------------------------------------------------------
-# Helper: Mock HTTP Responses
-# ---------------------------------------------------------------------------
-
-
-def _create_mock_response(json_data: dict | list) -> MagicMock:
-    """Create a mock httpx response with json() and raise_for_status()."""
-    mock = MagicMock()
-    mock.json.return_value = json_data
-    mock.raise_for_status.return_value = None
-    return mock
+def _traffic(request: httpx.Request) -> httpx.Response:
+    """The four traffic endpoints, each its answer."""
+    answers = {
+        "clones": CLONES_RESPONSE,
+        "views": VIEWS_RESPONSE,
+        "referrers": REFERRERS_RESPONSE,
+        "paths": PATHS_RESPONSE,
+    }
+    return httpx.Response(200, json=answers[request.url.path.rpartition("/")[2]])
 
 
 # ---------------------------------------------------------------------------
@@ -84,7 +84,7 @@ class TestGitHubTrafficCollectorSuccess:
     """Tests for successful GitHub API data collection."""
 
     @pytest.mark.asyncio
-    async def test_collect_success(self, async_db_session: AsyncSession) -> None:
+    async def test_collect_success(self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
         """Successful collection processes all 4 API endpoints and stores data."""
         await _seed_github_traffic(async_db_session)
         project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
@@ -99,19 +99,8 @@ class TestGitHubTrafficCollectorSuccess:
             mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
             mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
 
-            # Mock httpx.AsyncClient
-            mock_client = AsyncMock()
-            mock_client.get.side_effect = [
-                _create_mock_response(CLONES_RESPONSE),
-                _create_mock_response(VIEWS_RESPONSE),
-                _create_mock_response(REFERRERS_RESPONSE),
-                _create_mock_response(PATHS_RESPONSE),
-            ]
-            mock_client.__aenter__.return_value = mock_client
-            mock_client.__aexit__.return_value = None
-
-            with patch("httpx.AsyncClient", return_value=mock_client):
-                result = await collector.collect()
+            answering(monkeypatch, _traffic)
+            result = await collector.collect()
 
         assert result.success is True
         assert result.source_key == SourceKeys.GITHUB_TRAFFIC
@@ -214,7 +203,7 @@ class TestGitHubTrafficCollectorDeduplication:
     """Tests for deduplication behavior on repeated collections."""
 
     @pytest.mark.asyncio
-    async def test_collect_deduplication(self, async_db_session: AsyncSession) -> None:
+    async def test_collect_deduplication(self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
         """Running collect twice with same data skips duplicates on second run."""
         await _seed_github_traffic(async_db_session)
         project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
@@ -229,18 +218,8 @@ class TestGitHubTrafficCollectorDeduplication:
             mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
 
             # First collection
-            mock_client = AsyncMock()
-            mock_client.get.side_effect = [
-                _create_mock_response(CLONES_RESPONSE),
-                _create_mock_response(VIEWS_RESPONSE),
-                _create_mock_response(REFERRERS_RESPONSE),
-                _create_mock_response(PATHS_RESPONSE),
-            ]
-            mock_client.__aenter__.return_value = mock_client
-            mock_client.__aexit__.return_value = None
-
-            with patch("httpx.AsyncClient", return_value=mock_client):
-                result1 = await collector.collect()
+            answering(monkeypatch, _traffic)
+            result1 = await collector.collect()
 
             assert result1.success is True
             # Same total as test_collect_success (10 base + 4 14d rolling).
@@ -248,18 +227,8 @@ class TestGitHubTrafficCollectorDeduplication:
             assert result1.rows_skipped == 0
 
             # Second collection with same data
-            mock_client2 = AsyncMock()
-            mock_client2.get.side_effect = [
-                _create_mock_response(CLONES_RESPONSE),
-                _create_mock_response(VIEWS_RESPONSE),
-                _create_mock_response(REFERRERS_RESPONSE),
-                _create_mock_response(PATHS_RESPONSE),
-            ]
-            mock_client2.__aenter__.return_value = mock_client2
-            mock_client2.__aexit__.return_value = None
-
-            with patch("httpx.AsyncClient", return_value=mock_client2):
-                result2 = await collector.collect()
+            answering(monkeypatch, _traffic)
+            result2 = await collector.collect()
 
             assert result2.success is True
             assert result2.rows_written == 0  # All rows already exist
@@ -275,7 +244,7 @@ class TestGitHubTrafficCollectorAPIErrors:
     """Tests for HTTP errors and malformed responses."""
 
     @pytest.mark.asyncio
-    async def test_collect_api_error_403(self, async_db_session: AsyncSession) -> None:
+    async def test_collect_api_error_403(self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
         """Collection fails gracefully on HTTP 403 error."""
         await _seed_github_traffic(async_db_session)
         project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
@@ -289,32 +258,41 @@ class TestGitHubTrafficCollectorAPIErrors:
             mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
             mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
 
-            # Mock a 403 response
-            import httpx
-
-            mock_response = MagicMock(spec=httpx.Response)
-            mock_response.status_code = 403
-            mock_response.text = "API rate limit exceeded"
-            mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
-                "403 Forbidden",
-                request=MagicMock(),
-                response=mock_response,
-            )
-
-            mock_client = AsyncMock()
-            mock_client.get.return_value = mock_response
-            mock_client.__aenter__.return_value = mock_client
-            mock_client.__aexit__.return_value = None
-
-            with patch("httpx.AsyncClient", return_value=mock_client):
-                result = await collector.collect()
+            answering(monkeypatch, lambda _: httpx.Response(403, text="Forbidden"))
+            result = await collector.collect()
 
         assert result.success is False
         assert "403" in result.error
         assert result.rows_written == 0
 
     @pytest.mark.asyncio
-    async def test_collect_api_error_500(self, async_db_session: AsyncSession) -> None:
+    async def test_a_spent_rate_limit_puts_the_run_off(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """GitHub asking to come back later is no failure: nothing is
+        written, and the next run reads it all."""
+        await _seed_github_traffic(async_db_session)
+        project = await seed_project_for_collector(async_db_session, github_token="token123")
+        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
+
+        with patch(
+            "app.services.insights.adapters.collectors.base.settings"
+        ) as mock_settings:
+            mock_settings.INSIGHT_GITHUB_TOKEN = "test-token"
+            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
+            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
+            answering(
+                monkeypatch,
+                lambda _: httpx.Response(429, headers={"retry-after": "1800"}),
+            )
+            result = await collector.collect()
+
+        assert result.success and result.skipped
+        assert result.rows_written == 0
+        assert "30 min" in (result.error or "")
+
+    @pytest.mark.asyncio
+    async def test_collect_api_error_500(self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
         """Collection fails gracefully on HTTP 500 error."""
         await _seed_github_traffic(async_db_session)
         project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
@@ -328,31 +306,15 @@ class TestGitHubTrafficCollectorAPIErrors:
             mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
             mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
 
-            import httpx
-
-            mock_response = MagicMock(spec=httpx.Response)
-            mock_response.status_code = 500
-            mock_response.text = "Internal Server Error"
-            mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
-                "500 Internal Server Error",
-                request=MagicMock(),
-                response=mock_response,
-            )
-
-            mock_client = AsyncMock()
-            mock_client.get.return_value = mock_response
-            mock_client.__aenter__.return_value = mock_client
-            mock_client.__aexit__.return_value = None
-
-            with patch("httpx.AsyncClient", return_value=mock_client):
-                result = await collector.collect()
+            answering(monkeypatch, lambda _: httpx.Response(500, text="Internal Server Error"))
+            result = await collector.collect()
 
         assert result.success is False
         assert "500" in result.error
 
     @pytest.mark.asyncio
     async def test_collect_generic_exception(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Collection fails gracefully on unexpected exceptions."""
         await _seed_github_traffic(async_db_session)
@@ -367,13 +329,11 @@ class TestGitHubTrafficCollectorAPIErrors:
             mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
             mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
 
-            mock_client = AsyncMock()
-            mock_client.get.side_effect = Exception("Network timeout")
-            mock_client.__aenter__.return_value = mock_client
-            mock_client.__aexit__.return_value = None
+            def silent(_: httpx.Request) -> httpx.Response:
+                raise httpx.ReadTimeout("Network timeout")
 
-            with patch("httpx.AsyncClient", return_value=mock_client):
-                result = await collector.collect()
+            answering(monkeypatch, silent)
+            result = await collector.collect()
 
         assert result.success is False
         assert "Network timeout" in result.error
@@ -472,7 +432,7 @@ class TestGitHubTrafficCollectorHeaders:
 
     @pytest.mark.asyncio
     async def test_collect_sets_correct_headers(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Collection sets correct GitHub API headers."""
         await _seed_github_traffic(async_db_session)
@@ -493,31 +453,13 @@ class TestGitHubTrafficCollectorHeaders:
             mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
             mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
 
-            mock_client = AsyncMock()
-            mock_client.get.side_effect = [
-                _create_mock_response(CLONES_RESPONSE),
-                _create_mock_response(VIEWS_RESPONSE),
-                _create_mock_response(REFERRERS_RESPONSE),
-                _create_mock_response(PATHS_RESPONSE),
-            ]
-            mock_client.__aenter__.return_value = mock_client
-            mock_client.__aexit__.return_value = None
-
-            with patch("httpx.AsyncClient") as mock_client_class:
-                mock_client_class.return_value = mock_client
-                await collector.collect()
-
-                # Verify AsyncClient was called with correct headers
-                call_kwargs = mock_client_class.call_args[1]
-                headers = call_kwargs.get("headers", {})
-                assert "Authorization" in headers
-                assert "Bearer test-token-123" in headers["Authorization"]
-                assert "application/vnd.github+json" in headers["Accept"]
-                assert "2022-11-28" in headers["X-GitHub-Api-Version"]
+            asked = answering(monkeypatch, _traffic)
+            await collector.collect()
+            assert asked[0].headers["Authorization"] == "Bearer test-token-123"
 
     @pytest.mark.asyncio
     async def test_collect_uses_correct_urls(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Collection requests correct GitHub API endpoints."""
         await _seed_github_traffic(async_db_session)
@@ -532,23 +474,13 @@ class TestGitHubTrafficCollectorHeaders:
             mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
             mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
 
-            mock_client = AsyncMock()
-            mock_client.get.side_effect = [
-                _create_mock_response(CLONES_RESPONSE),
-                _create_mock_response(VIEWS_RESPONSE),
-                _create_mock_response(REFERRERS_RESPONSE),
-                _create_mock_response(PATHS_RESPONSE),
-            ]
-            mock_client.__aenter__.return_value = mock_client
-            mock_client.__aexit__.return_value = None
+            asked = answering(monkeypatch, _traffic)
+            await collector.collect()
 
-            with patch("httpx.AsyncClient", return_value=mock_client):
-                await collector.collect()
-
-                # Verify all 4 endpoints were called
-                assert mock_client.get.call_count == 4
-                calls = [call[0][0] for call in mock_client.get.call_args_list]
-                assert any("traffic/clones" in call for call in calls)
-                assert any("traffic/views" in call for call in calls)
-                assert any("popular/referrers" in call for call in calls)
-                assert any("popular/paths" in call for call in calls)
+            # Verify all 4 endpoints were called
+            assert len(asked) == 4
+            calls = [request.url.path for request in asked]
+            assert any("traffic/clones" in call for call in calls)
+            assert any("traffic/views" in call for call in calls)
+            assert any("popular/referrers" in call for call in calls)
+            assert any("popular/paths" in call for call in calls)

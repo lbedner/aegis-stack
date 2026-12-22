@@ -570,16 +570,13 @@ class Settings(
     INSIGHT_GITHUB_TOKEN: str | None = None  # PAT with 'repo' scope
     INSIGHT_GITHUB_OWNER: Annotated[str, Configurable("service_insights", "GitHub user or organization whose repository is tracked")] = ""
     INSIGHT_GITHUB_REPO: Annotated[str, Configurable("service_insights", "GitHub repository tracked")] = ""
-    INSIGHT_COLLECTION_GITHUB_HOURS: int = 6
 {% endif %}
 {% if insights_pypi %}
     INSIGHT_PYPI_PACKAGE: Annotated[str, Configurable("service_insights", "PyPI package whose downloads are tracked")] = ""
-    INSIGHT_COLLECTION_PYPI_HOURS: int = 24
 {% endif %}
 {% if insights_plausible %}
     INSIGHT_PLAUSIBLE_API_KEY: str | None = None
     INSIGHT_PLAUSIBLE_SITES: str = ""  # Comma-separated site IDs
-    INSIGHT_COLLECTION_PLAUSIBLE_HOURS: int = 24
 {% endif %}
 
     # Editorial metadata for the Overview project hero — read by

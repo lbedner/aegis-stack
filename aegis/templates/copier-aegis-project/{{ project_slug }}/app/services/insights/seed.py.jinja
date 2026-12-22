@@ -18,7 +18,7 @@ DEFAULT_SOURCES: list[dict] = [
     {
         "key": SourceKeys.GITHUB_TRAFFIC,
         "display_name": "GitHub Traffic",
-        "collection_interval_hours": 6,
+        "collection_interval_hours": 24,
         "requires_auth": True,
         "enabled": {% if insights_github %}True{% else %}False{% endif %},
     },
@@ -116,7 +116,8 @@ def seed_insight_tables(session: Session) -> None:
     """
     Seed insight_source and insight_metric_type tables.
 
-    Idempotent: skips rows that already exist (matched by key).
+    Idempotent: keeps rows that already exist (matched by key), their
+    interval brought up to date.
     """
     # Seed sources
     for source_data in DEFAULT_SOURCES:
@@ -125,6 +126,10 @@ def seed_insight_tables(session: Session) -> None:
         ).first()
         if existing is None:
             session.add(InsightSource(**source_data))
+        else:  # the schedule is the code's, not a choice kept in the row
+            existing.collection_interval_hours = source_data[
+                "collection_interval_hours"
+            ]
 
     session.flush()  # Ensure source IDs are available for metric types
 

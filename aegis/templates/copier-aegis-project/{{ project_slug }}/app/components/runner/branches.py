@@ -14,15 +14,15 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-import httpx
+from app.core.github import GitHub
 
 # What git is given for one step (a fetch that waits on a prompt or a dead
 # network would otherwise hold the runner for good).
 GIT_SECONDS = 60.0
 
 
-# Where a branch is pushed, and the API a pull request is opened through
-# (``GITHUB_TRANSPORT`` answers for it in a test).
+# Where a branch is pushed (its pull request is opened through
+# ``app.core.github``).
 GITHUB_GIT = "https://github.com/{slug}.git"
 
 
@@ -106,12 +106,11 @@ def push(path: Path, slug: str, branch: str, token: str) -> None:
 
 
 async def pull_request(
-    github: httpx.AsyncClient, slug: str, branch: str, title: str, body: str
+    github: GitHub, slug: str, branch: str, title: str, body: str
 ) -> str:
     """The link of the pull request opened for ``branch`` on ``slug``'s
     default branch, or of the one open for it already."""
-    repo = await github.get(f"/repos/{slug}")
-    repo.raise_for_status()
+    repo = await github.read(f"/repos/{slug}")
     made = await github.post(
         f"/repos/{slug}/pulls",
         json={
@@ -123,11 +122,10 @@ async def pull_request(
     )
     if made.status_code == 422:  # one is open for it already
         owner = slug.split("/")[0]
-        found = await github.get(
+        found = await github.read(
             f"/repos/{slug}/pulls",
             params={"head": f"{owner}:{branch}", "state": "open"},
         )
-        found.raise_for_status()
         if found.json():
             return str(found.json()[0]["html_url"])
     made.raise_for_status()

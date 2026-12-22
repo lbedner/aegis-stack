@@ -5,20 +5,14 @@ Collects clones, views, referrers, and popular paths from the GitHub Traffic API
 GitHub retains only 14 days of data — this collector persists it before expiry.
 """
 
-import logging
-from datetime import datetime
 from typing import Any
 
 import httpx
-from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.github import GitHub, RateLimitedError
 from app.services.insights.constants import MetricKeys, Periods, SourceKeys
 from app.services.insights.schemas import PopularPathEntry, PopularPathsMetadata, ReferrerEntry
-from .base import BaseCollector, CollectionResult
-
-logger = logging.getLogger(__name__)
-
-GITHUB_API = "https://api.github.com"
+from .base import BaseCollector, CollectionResult, parse_github_date, today
 
 
 class GitHubTrafficCollector(BaseCollector):
@@ -35,27 +29,17 @@ class GitHubTrafficCollector(BaseCollector):
             return github
         token, owner, repo = github
 
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        }
-        base_url = f"{GITHUB_API}/repos/{owner}/{repo}"
+        traffic = f"/repos/{owner}/{repo}/traffic"
 
         rows_written = 0
         rows_skipped = 0
 
         try:
-            async with httpx.AsyncClient(headers=headers, timeout=30.0) as client:
-                clones_resp = await client.get(f"{base_url}/traffic/clones")
-                views_resp = await client.get(f"{base_url}/traffic/views")
-                referrers_resp = await client.get(
-                    f"{base_url}/traffic/popular/referrers"
-                )
-                paths_resp = await client.get(f"{base_url}/traffic/popular/paths")
-
-                for resp in [clones_resp, views_resp, referrers_resp, paths_resp]:
-                    resp.raise_for_status()
+            async with GitHub(token) as api:
+                clones_resp = await api.read(f"{traffic}/clones")
+                views_resp = await api.read(f"{traffic}/views")
+                referrers_resp = await api.read(f"{traffic}/popular/referrers")
+                paths_resp = await api.read(f"{traffic}/popular/paths")
 
                 clones_data = clones_resp.json()
                 views_data = views_resp.json()
@@ -88,6 +72,8 @@ class GitHubTrafficCollector(BaseCollector):
             await self.db.commit()
             return self._success(rows_written, rows_skipped)
 
+        except RateLimitedError as e:  # all four are read before a row is written
+            return self._paused(str(e))
         except httpx.HTTPStatusError as e:
             return self._error(
                 f"GitHub API error: {e.response.status_code} {e.response.text[:200]}",
@@ -106,7 +92,7 @@ class GitHubTrafficCollector(BaseCollector):
         skipped = 0
 
         for entry in data.get("clones", []):
-            date = _parse_github_date(entry["timestamp"])
+            date = parse_github_date(entry["timestamp"])
 
             _, created = await self.upsert_metric(
                 metric_type=clones_type,
@@ -137,7 +123,7 @@ class GitHubTrafficCollector(BaseCollector):
         skipped = 0
 
         for entry in data.get("views", []):
-            date = _parse_github_date(entry["timestamp"])
+            date = parse_github_date(entry["timestamp"])
 
             _, created = await self.upsert_metric(
                 metric_type=views_type,
@@ -179,14 +165,13 @@ class GitHubTrafficCollector(BaseCollector):
             MetricKeys.VIEWS_14D: views_data.get("count", 0),
             MetricKeys.VIEWS_14D_UNIQUE: views_data.get("uniques", 0),
         }
-        today = _today()
         written = 0
         skipped = 0
         for key, value in rolling_values.items():
             mt = await self.get_metric_type(key)
             _, created = await self.upsert_metric(
                 metric_type=mt,
-                date=today,
+                date=today(),
                 value=float(value),
                 period=Periods.DAILY,
             )
@@ -206,10 +191,9 @@ class GitHubTrafficCollector(BaseCollector):
             )
             referrer_map[entry["referrer"]] = validated.model_dump()
 
-        today = _today()
         _, created = await self.upsert_metric(
             metric_type=referrers_type,
-            date=today,
+            date=today(),
             value=float(len(data)),
             period=Periods.DAILY,
             metadata=referrer_map,
@@ -235,24 +219,12 @@ class GitHubTrafficCollector(BaseCollector):
             ]
         )
 
-        today = _today()
         _, created = await self.upsert_metric(
             metric_type=paths_type,
-            date=today,
+            date=today(),
             value=float(len(data)),
             period=Periods.DAILY,
             metadata=paths.model_dump(),
         )
 
         return (1, 0) if created else (0, 1)
-
-
-def _parse_github_date(timestamp: str) -> datetime:
-    """Parse GitHub API timestamp (ISO 8601) to date-only datetime."""
-    dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-    return dt.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
-
-
-def _today() -> datetime:
-    """Get today as a midnight datetime (no timezone)."""
-    return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)

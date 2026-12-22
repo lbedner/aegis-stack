@@ -1,0 +1,123 @@
+{%- if (include_insights and insights_github) or include_oauth or include_runner -%}
+"""The app's one connection to GitHub's REST API: where it is, the headers
+every call sends, its pages, what has not changed since last time, and
+waiting when GitHub says to slow down. Whose token it is belongs to the
+caller. A test answers for GitHub through ``TRANSPORT``.
+"""
+
+from asyncio import sleep
+from collections.abc import AsyncIterator
+from math import ceil
+import time
+from typing import Any
+
+import httpx
+
+from app.core.log import logger
+
+API = "https://api.github.com"
+ACCEPT = "application/vnd.github+json"
+# The longest one client waits out rate limits, its calls together. A spent
+# hourly quota takes longer to come back: ``RateLimitedError``, for the next run.
+PATIENCE_SECONDS = 60.0
+# GitHub's advice for a limit that does not say when it ends.
+UNSAID_SECONDS = 60.0
+TRANSPORT: httpx.AsyncBaseTransport | None = None
+
+
+class RateLimitedError(httpx.HTTPStatusError):
+    """GitHub will not answer for a while: a pause, not a refusal."""
+
+    def __init__(self, response: httpx.Response, seconds: float) -> None:
+        super().__init__(
+            f"GitHub's rate limit is spent for another {ceil(seconds / 60)} min",
+            request=response.request,
+            response=response,
+        )
+
+
+def headers(token: str, *, accept: str = ACCEPT) -> dict[str, str]:
+    """What every call sends."""
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": accept,
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def _limited_for(response: httpx.Response) -> float | None:
+    """How long GitHub asks to be left alone: a 429, or a 403 that says so
+    (its quota spent, or ``Retry-After``). None for any other answer, a
+    403 that is a refusal among them."""
+    told = response.headers.get("retry-after", "")
+    spent = response.headers.get("x-ratelimit-remaining") == "0"
+    if response.status_code != 429 and not (
+        response.status_code == 403 and (told or spent)
+    ):
+        return None
+    if told.isdecimal():
+        return max(float(told), 1.0)
+    reset = response.headers.get("x-ratelimit-reset", "")
+    if spent and reset.isdecimal():
+        return max(float(reset) - time.time(), 1.0)
+    return UNSAID_SECONDS
+
+
+class GitHub(httpx.AsyncClient):
+    """GitHub, sent ``token``: paths are its API's (``/repos/...``). A
+    rate-limited call is sent again once GitHub allows it; past
+    ``patience`` seconds of waiting in all, ``RateLimitedError``."""
+
+    def __init__(
+        self,
+        token: str,
+        *,
+        accept: str = ACCEPT,
+        timeout: float | httpx.Timeout = 30.0,
+        patience: float = PATIENCE_SECONDS,
+    ) -> None:
+        super().__init__(
+            base_url=API,
+            headers=headers(token, accept=accept),
+            timeout=timeout,
+            transport=TRANSPORT,
+        )
+        self._patience = patience
+
+    async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        while True:
+            response = await super().send(request, **kwargs)
+            wait = _limited_for(response)
+            if wait is None:
+                return response
+            if wait > self._patience:
+                raise RateLimitedError(response, wait)
+            logger.warning(
+                "GitHub rate limit: waiting", seconds=wait, path=request.url.path
+            )
+            self._patience -= wait
+            await sleep(wait)
+
+    async def read(
+        self, path: str, params: dict[str, Any] | None = None, etag: str | None = None
+    ) -> httpx.Response:
+        """``path``'s answer; a failed one raises. With the ``etag`` of an
+        earlier answer (its ``ETag`` header), a 304 where nothing changed
+        since, which costs no quota."""
+        since = {"If-None-Match": etag} if etag else None
+        response = await self.get(path, params=params, headers=since)
+        if response.status_code != httpx.codes.NOT_MODIFIED:
+            response.raise_for_status()
+        return response
+
+    async def pages(
+        self, path: str, params: dict[str, Any] | None = None, etag: str | None = None
+    ) -> AsyncIterator[httpx.Response]:
+        """Each page of a list, as GitHub links them. ``etag`` is the first
+        page's: unchanged, its 304 is all there is."""
+        page = await self.read(path, params, etag)
+        yield page
+        while following := page.links.get("next", {}).get("url"):
+            page = await self.read(following)
+            yield page
+{%- endif %}

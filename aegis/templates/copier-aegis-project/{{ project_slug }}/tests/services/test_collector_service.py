@@ -201,6 +201,10 @@ class TestCheckRecords:
     @pytest.mark.asyncio
     async def test_detects_new_record(self, async_db_session: AsyncSession) -> None:
         """_check_records creates a milestone event when ATH is detected."""
+        # The records checked are GitHub's: none in a stack without it.
+        pytest.importorskip(
+            "app.services.insights.adapters.collectors.github_traffic"
+        )
         source = await _seed_source(async_db_session)
         mt = await _seed_metric_type(async_db_session, source, MetricKeys.CLONES)
         project = await seed_project_for_collector(async_db_session)
@@ -332,3 +336,31 @@ def _make_mock_collector_cls(success: bool = True) -> type:
             )
 
     return MockCollector
+
+
+def test_a_sources_interval_follows_the_schedule() -> None:
+    """A stack seeded when traffic was expected every 6 hours showed it
+    stale each day: seeding again, at start, corrects the row."""
+    from sqlalchemy import create_engine
+    from sqlmodel import Session, SQLModel, select
+
+    from app.services.insights.seed import seed_insight_tables
+
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            InsightSource(
+                key=SourceKeys.GITHUB_TRAFFIC,
+                display_name="GitHub Traffic",
+                collection_interval_hours=6,
+                enabled=False,
+            )
+        )
+        session.commit()
+        seed_insight_tables(session)
+        traffic = session.exec(
+            select(InsightSource).where(InsightSource.key == SourceKeys.GITHUB_TRAFFIC)
+        ).one()
+        assert traffic.collection_interval_hours == 24
+        assert traffic.enabled is False

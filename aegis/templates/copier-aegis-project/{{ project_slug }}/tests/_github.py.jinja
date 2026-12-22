@@ -1,0 +1,25 @@
+{%- if (include_insights and insights_github) or include_oauth or include_runner -%}
+"""GitHub's API answered from a test, wherever the app calls it
+(``app.core.github``)."""
+
+from collections.abc import Callable
+
+import httpx
+import pytest
+
+from app.core import github
+
+
+def answering(
+    monkeypatch: pytest.MonkeyPatch, answer: Callable[[httpx.Request], httpx.Response]
+) -> list[httpx.Request]:
+    """GitHub answers with ``answer`` from here on; what it was asked."""
+    sent: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return answer(request)
+
+    monkeypatch.setattr(github, "TRANSPORT", httpx.MockTransport(handle))
+    return sent
+{%- endif %}

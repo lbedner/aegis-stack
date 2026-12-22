@@ -19,6 +19,7 @@ import pytest
 from app.components.runner import branches, client, hooks, protocol
 from app.components.runner.client import Runner, run_once
 from app.components.runner.protocol import CLAIM, Answer, ClaimedRun
+from tests._github import answering
 from tests._runner import PULL
 
 PROMPT = "Then Dana asked:\n\nCan the CSV export ship this week?"
@@ -738,7 +739,7 @@ def _on_github(
             )
         return httpx.Response(200, json={"default_branch": "main"})
 
-    monkeypatch.setattr(client, "GITHUB_TRANSPORT", httpx.MockTransport(handle))
+    answering(monkeypatch, handle)
     monkeypatch.setenv(protocol.GITHUB_TOKEN_ENV, "ghp_test")
     return sent
 

@@ -21,6 +21,7 @@ my-app meetings look-over [ID...]        # Read calls over again for moments (--
 # Pages her card shows between answers
 my-app meetings pages list               # The pages, and what each meeting and the default shows
 my-app meetings pages add "Top bugs" -t "Login loops"   # Make a page (edit <id> --title, remove <id>)
+my-app meetings pages add "Projects" -t "Top 5 projects?" --ask --every 600   # Her answer, asked again after 10 minutes
 my-app meetings pages show 1 2 -s 20     # The default shows these in turn (-m <id>: one meeting)
 my-app meetings pages stop -m 7          # Meeting 7 shows none (no -m: no default)
 my-app meetings pages reset -m 7         # Meeting 7 shows the default again

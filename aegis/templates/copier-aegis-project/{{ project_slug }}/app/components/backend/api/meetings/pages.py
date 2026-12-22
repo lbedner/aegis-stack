@@ -11,16 +11,12 @@ from app.services.meetings.service import (
     PAGE_SECONDS,
     MeetingPage,
     MeetingPageChoice,
+    PageIn,
     PagesService,
 )
 
 router = APIRouter(prefix="/meetings/pages", tags=["meetings"])
 Pages = Depends(get_pages_service)
-
-
-class PageIn(BaseModel):
-    title: str
-    text: str = ""
 
 
 class ChoiceIn(BaseModel):
@@ -39,7 +35,7 @@ async def pages(svc: PagesService = Pages) -> list[MeetingPage]:
 @router.post("", response_model=MeetingPage, status_code=status.HTTP_201_CREATED)
 async def add(body: PageIn, svc: PagesService = Pages) -> MeetingPage:
     with as_http():
-        return await svc.add(body.title, body.text)
+        return await svc.add(body)
 
 
 @router.get("/choice", response_model=MeetingPageChoice | None)
@@ -68,7 +64,7 @@ async def clear(meeting_id: int | None = None, svc: PagesService = Pages) -> Res
 @router.put("/{page_id}", response_model=MeetingPage)
 async def edit(page_id: int, body: PageIn, svc: PagesService = Pages) -> MeetingPage:
     with as_http():
-        return await svc.edit(page_id, body.title, body.text)
+        return await svc.edit(page_id, body)
 
 
 @router.delete("/{page_id}", status_code=status.HTTP_204_NO_CONTENT)

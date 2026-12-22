@@ -22,7 +22,7 @@ Overseer > Services > Meetings does the same across every owner:
 - **Calendar** - every agent's month.
 - **Series** and **People** - what keeps coming up, and each person's guide.
 - **Agents** - each agent's sign-in, picture, switches and default owner.
-- **Pages** - the pages her card shows between answers, as a list: New page and each row's Edit open the form in a dialog, Remove is on the row. Show pages picks which every meeting shows by default, or one meeting of its own.
+- **Pages** - the pages her card shows between answers, as a list: New page and each row's Edit open the form in a dialog, Remove is on the row. Ticked "Ask her this", a page is her answer to its text. Show pages picks which every meeting shows by default, or one meeting of its own.
 - **Container** and **Logs** - the service's container and its logs.
 - **Settings** - the join announcement, joining from the calendar, auto actions, and where audio is kept.
 

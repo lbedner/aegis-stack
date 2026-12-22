@@ -46,7 +46,7 @@ import signal
 import threading
 import time
 from types import FrameType
-from typing import NamedTuple, TypeVar
+from typing import Any, NamedTuple, TypeVar
 import weakref
 
 from app.core.log import logger
@@ -164,13 +164,13 @@ def once(build: Callable[[], R]) -> Callable[[], R]:
 
 # Work in flight that no one waits for, held so none is collected first;
 # and of it, what must finish before the process ends (``finish``).
-_background: set[asyncio.Task[None]] = set()
-_finishing: set[asyncio.Task[None]] = set()
+_background: set[asyncio.Task[Any]] = set()
+_finishing: set[asyncio.Task[Any]] = set()
 
 
 def background(
-    work: Coroutine[object, object, None], *, finish: bool = False
-) -> asyncio.Task[None]:
+    work: Coroutine[object, object, object], *, finish: bool = False
+) -> asyncio.Task[Any]:
     """Run ``work`` without waiting for it. The loop keeps only a weak
     reference to a task, so it is held here until it ends; a failure is
     logged, never left as "exception was never retrieved". ``finish``:
@@ -202,7 +202,7 @@ async def drain(timeout: float) -> None:
         await asyncio.wait(tasks, timeout=timeout)
 
 
-def _ended(task: asyncio.Task[None]) -> None:
+def _ended(task: asyncio.Task[Any]) -> None:
     _background.discard(task)
     _finishing.discard(task)
     if not task.cancelled() and (error := task.exception()) is not None:

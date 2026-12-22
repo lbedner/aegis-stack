@@ -6,16 +6,18 @@ is the meeting's, one per meeting, whoever made it."""
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.formatting import spoken_key
+from app.core.formatting import format_span, spoken_key
 from app.services.meetings.domains.actions.live import ASKED
 from app.services.meetings.domains.pages import queries
 from app.services.meetings.domains.pages.queries import chosen_pages
 from app.services.meetings.models import (
+    LEAST_ASK_SECONDS,
     LEAST_PAGE_SECONDS,
     MOST_TITLE_CHARS,
     PAGE_SECONDS,
     MeetingPage,
     MeetingPageChoice,
+    PageIn,
 )
 from app.services.meetings.service import MeetingsService
 
@@ -68,21 +70,29 @@ class PagesService:
             raise PageNotFoundError(f"Page {page_id} not found")
         return found[0]
 
-    async def add(self, title: str, text: str) -> MeetingPage:
-        page = MeetingPage(
-            owner_user_id=self.owner_user_id,
-            title=await self._title(title),
-            text=text.strip(),
-        )
-        self.db.add(page)
+    async def add(self, page: PageIn) -> MeetingPage:
+        """``page``, made the owner's."""
+        kept = MeetingPage(owner_user_id=self.owner_user_id, title=page.title)
+        await self._take(kept, page)
+        self.db.add(kept)
         await self.db.commit()
-        return page
+        return kept
 
-    async def edit(self, page_id: int, title: str, text: str) -> MeetingPage:
-        page = await self.get(page_id)
-        page.title, page.text = await self._title(title, page_id), text.strip()
+    async def edit(self, page_id: int, page: PageIn) -> MeetingPage:
+        """The page as ``add`` would make it now."""
+        kept = await self.get(page_id)
+        await self._take(kept, page)
         await self.db.commit()
-        return page
+        return kept
+
+    async def _take(self, kept: MeetingPage, page: PageIn) -> None:
+        """What ``page`` says, its title checked, on ``kept``."""
+        title = await self._title(page.title, kept.id)
+        kept.sqlmodel_update(
+            page.model_dump() | {"title": title, "text": page.text.strip()}
+        )
+        if kept.every_seconds:
+            kept.every_seconds = max(kept.every_seconds, LEAST_ASK_SECONDS)
 
     async def remove(self, page_id: int) -> None:
         """The page, and its place in every choice it was in."""
@@ -145,6 +155,15 @@ def pages_named(pages: list[MeetingPage], titles: list[str]) -> list[int]:
     if missing := [t for t in titles if spoken_key(t) not in by_title]:
         raise PageNotFoundError(f"No page called {', '.join(missing)}")
     return [by_title[spoken_key(t)] for t in titles]  # type: ignore[misc]
+
+
+def page_kind(page: MeetingPage) -> str:
+    """What a page is: text, or a question and how often it is asked."""
+    if not page.asks:
+        return "Text"
+    if not page.every_seconds:
+        return "Question"
+    return f"Question, every {format_span(page.every_seconds)}"
 
 
 def choice_line(choice: MeetingPageChoice, pages: list[MeetingPage]) -> str:

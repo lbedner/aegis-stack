@@ -32,7 +32,6 @@ from contextlib import contextmanager
 import json
 import math
 from pathlib import Path
-import re
 from typing import Any
 
 from playwright.async_api import Page
@@ -44,7 +43,7 @@ from app.core import steps
 from app.core.log import logger
 from app.services.meetings.domains.accounts.queries import image_named
 from app.services.meetings.domains.bot import pages as paging
-from app.services.meetings.domains.bot.voice import sentences
+from app.services.meetings.domains.bot.voice import brief, sentences
 from app.services.meetings.domains.moments.detectors import (
     FILLERS,
     GREETINGS,
@@ -80,12 +79,6 @@ NOT_FOUND = "Couldn't find that."
 # How long an answer back stays up once it has played, while nothing else is
 # asked: live, most of it plays as she makes it, before it is back at all.
 LINGER_SECONDS = 8.0
-# What the agent says before an answer, which is not the answer: the trail
-# keeps the first sentence that is (``gist``).
-LEAD_IN = re.compile(
-    r"^(let me|sure|okay|ok|alright|all right|one moment|give me|i'll|i will)\b",
-    re.IGNORECASE,
-)
 
 
 class Start(BaseModel):
@@ -187,15 +180,6 @@ class Pill(BaseModel):
     mark: str
 
 
-def brief(answer: str) -> tuple[str, str]:
-    """An answer in brief: its first sentence past what is said before it
-    (``LEAD_IN``: "Let me check...", "Sure, ..."), and the one after; its
-    first alone where it is all lead-in."""
-    said = sentences(answer)
-    real = [s for s in said if not LEAD_IN.match(s)] or said[:1]
-    return (real[0] if real else "", real[1] if len(real) > 1 else "")
-
-
 def status_of(captions: bool, going: list[Going]) -> str:
     """What the bot is doing, from what it knows: answering a question a
     runner has taken or saying one's answer (``going``: the call's runs
@@ -216,7 +200,7 @@ class Card:
     next, and its last answers), what it is doing for each (``heard``)
     and the card it drew for each (``drew``); a run done stays its focus
     until it has been said. With nothing to show, the meeting's page
-    (``pages``: the last read of them, in turn). Redrawn only when that
+    (``pages``: them in turn). Redrawn only when that
     changes."""
 
     def __init__(
@@ -224,10 +208,10 @@ class Card:
         call: Any,
         captions: bool,
         name: str = "",
-        pages: paging.Read | None = None,
+        pages: paging.Turns | None = None,
     ) -> None:
         self.call, self.captions, self.name = call, captions, name
-        self.pages = paging.Turns(pages or (lambda: None))
+        self.pages = pages or paging.Turns(lambda: None)
         self.shown: tuple[str, Focus | None, tuple[Pill, ...], paging.Page | None] = (
             LISTENING,
             None,

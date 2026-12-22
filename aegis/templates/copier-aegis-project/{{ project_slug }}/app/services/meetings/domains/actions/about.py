@@ -18,8 +18,8 @@ if TYPE_CHECKING:
 
 
 def asks_about() -> bool:
-    """Whether a line can be asked what it is about: where the stack has
-    Illiana."""
+    """Whether the stack has Illiana to ask: what a line is about, or a
+    page (``ask_ai.for_a_page``)."""
     return optional(ASK_ILLIANA, "about") is not None
 
 

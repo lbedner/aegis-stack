@@ -333,24 +333,26 @@ class MeetPage(Steps):
 
     async def show(self, **update: Any) -> None:
         """Redraw the card its camera shows (``card.show``). A card she drew
-        is pictured once, aside (``_picture``): the call is not held up for
-        it, and its brief shows until the picture is in."""
+        is pictured aside (``picture``): the call is not held up for it, and
+        its brief shows until the picture is in."""
         focus = update.get("focus")
         if focus and (drawn := focus.get("card")) and drawn not in self._pictured:
             self._pictured.add(drawn)
-            background(self._picture(drawn))
+            background(self.picture(drawn))
         await card.show(self.page, **update)
 
-    async def _picture(self, card_id: str) -> None:
+    async def picture(self, card_id: str) -> bool:
         """Her card ``card_id`` pictured at her panel's size (``tile``), and
-        handed to the page once, by its id."""
+        handed to the page once, by its id; whether it was."""
         browser = self.page.context.browser
         if browser is None:  # a page not opened by the bot (a test's)
-            return
+            return False
         panel = await self.page.evaluate("() => window.__meetingCard.panel()")
         shot = await tile.picture(browser, card_id, panel["width"], panel["scale"])
-        if shot is not None:
-            await card.show(self.page, drawn={"id": card_id, "picture": shot})
+        if shot is None:
+            return False
+        await card.show(self.page, drawn={"id": card_id, "picture": shot})
+        return True
 
     async def unmute(self) -> None:
         """The mic open, until ``hush``: a moment later the first time (Meet

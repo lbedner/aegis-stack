@@ -65,8 +65,8 @@ The pages the bot's card shows between answers, the caller's own, under `/api/v1
 | Route | What it does |
 |-------|--------------|
 | `GET .../pages` | The pages, oldest first |
-| `POST .../pages` | Make one (`{"title", "text"}`); `422` without a title |
-| `PUT .../pages/{id}` | Change its title and text |
+| `POST .../pages` | Make one (`{"title", "text"}`); `"asks": true` makes the text a question she answers, asked again after `every_seconds` (at least 60; `0`: each time round); `422` without a title |
+| `PUT .../pages/{id}` | Replace it, with the same body |
 | `DELETE .../pages/{id}` | Remove it, from every choice it was in |
 | `GET .../pages/choice?meeting_id=` | What the meeting (or the default) chose, or `null` |
 | `PUT .../pages/choice?meeting_id=` | Choose its pages in turn (`{"page_ids", "seconds"}`); none: it shows none; `404` for a page or meeting not the caller's |

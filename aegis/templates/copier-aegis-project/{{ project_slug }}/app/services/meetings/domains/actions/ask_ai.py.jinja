@@ -7,7 +7,8 @@ question put to her by name (``addressed``) is answered unasked. In a
 call with her live voice (``actions.live``), the answer to a line put to
 her by name is made through it, heard in the call as she makes it. Asked
 of any line (``about``), she says what its speaker is talking about
-(``actions.about``)."""
+(``actions.about``). A page on her tile that asks (``bot.pages``) is
+answered aside too (``for_a_page``)."""
 
 from typing import Any
 
@@ -114,13 +115,36 @@ async def about(
     """What ``line`` is about (``ABOUT_IT``), or the ``part`` it names (a
     node id: ``ABOUT_PART``), from what was said ``before`` and ``after``
     it: her words, and the card she drew of the part it names."""
-    from app.core.chat_transcript import last_drawn
-
     asked = ABOUT_PART.format(part=part) if part else ABOUT_IT
     prompt = (
         f"The meeting around it:\n{turns(before)}\n>>> {turns([line])}\n"
         f"{turns(after)}\n\n{asked}"
     )
+    return await _aside(prompt, owner_user_id, admin)
+
+
+# What a page of hers that asks (``MeetingPage.asks``) puts to her.
+FOR_A_PAGE = (
+    "Answer this for a page on your card in a meeting: the room reads it, "
+    "nobody hears you. Look it up with your tools as it is now, change "
+    "nothing, and draw the answer as one card of a few rows (draw_card): it "
+    "shows small, and it is the page. Then say the answer in one or two "
+    "short sentences, shown where no card is. The question:\n\n{question}"
+)
+
+
+async def for_a_page(question: str, owner_user_id: int | None) -> LineAbout:
+    """Her answer to a page that asks ``question``, as the meeting's owner."""
+    return await _aside(FOR_A_PAGE.format(question=question), owner_user_id)
+
+
+async def _aside(
+    prompt: str, owner_user_id: int | None, admin: bool | None = None
+) -> LineAbout:
+    """A turn of hers not said in the call: her words, and the card she
+    drew."""
+    from app.core.chat_transcript import last_drawn
+
     said = await _her_turn(prompt, owner_user_id, admin=admin)
     trace = (said.metadata or {}).get("tool_trace", [])
     return LineAbout(summary=said.content, card_id=last_drawn(trace))

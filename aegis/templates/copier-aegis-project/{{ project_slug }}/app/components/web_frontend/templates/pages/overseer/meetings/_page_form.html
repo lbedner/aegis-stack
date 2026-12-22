@@ -1,12 +1,17 @@
-{# A page made or edited (dialog body): its title over its text. A 422
+{# A page made or edited (dialog body): its title over its text, or where
+   the stack has her to answer (``answers``), over her answer to it. A 422
    re-renders it with ``errors``, what was typed kept. #}
 {% from "components/macros/layout.html" import dialog_title %}
-{% from "components/macros/form.html" import field, form_footer, text_input, textarea %}
+{% from "components/macros/form.html" import checkbox, field, form_footer, number_input, text_input, textarea %}
 {% from "components/macros/feedback.html" import error_banner %}
 {{ dialog_title("Edit page" if editing else "New page", subtitle="Shown on her card in a call between answers.") }}
 <form data-write {{ hx_dialog_post(url) }} class="space-y-4">
   {{ error_banner(errors) }}
-  {% call field("Title") %}{{ text_input("title", title, required=True, autofocus=True, attrs='maxlength="80"') }}{% endcall %}
-  {% call field("Text") %}{{ textarea("text", text, rows=8) }}{% endcall %}
+  {% call field("Title") %}{{ text_input("title", page.title, required=True, autofocus=True, attrs='maxlength="80"') }}{% endcall %}
+  {% call field("Text") %}{{ textarea("text", page.text, rows=8) }}{% endcall %}
+  {% if answers or page.asks %}
+  {{ checkbox("asks", page.asks, "Ask her this: the page is her answer") }}
+  {% call field("Ask again after (seconds, at least 60; 0: each time round)") %}{{ number_input("every_seconds", page.every_seconds, min=0, required=True) }}{% endcall %}
+  {% endif %}
   {{ form_footer("Save" if editing else "Create") }}
 </form>

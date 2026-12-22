@@ -30,7 +30,14 @@
   canvas.height = H * SCALE;
   let picture = null, widest = 0;
   // Each card she drew, by its id, once its picture has loaded (``drawn``).
-  const drawnCards = new Map();
+  // The least lately shown goes past ``MOST_PICTURES``: her pages draw a new
+  // one every round, for as long as the call lasts.
+  const drawnCards = new Map(), MOST_PICTURES = 20;
+  function pictured(id) {
+    const image = drawnCards.get(id);
+    if (image && drawnCards.delete(id)) drawnCards.set(id, image);
+    return image;
+  }
   // Frames a second, steady whether or not the card changed: at two, and
   // in bursts, Meet left a change half drawn (the old card's ghost) or not
   // drawn at all. Each is drawn again: a canvas not drawn on sends nothing
@@ -157,7 +164,7 @@
     const focus = card.focus, width = W - M * 2;
     const steps = focus.steps ? ` · step ${focus.steps}` : '';
     // One line of question over a card: the room is the card's.
-    const drawnCard = drawnCards.get(focus.card);
+    const drawnCard = pictured(focus.card);
     const y = heading(g, `${card.status}${steps}`, 'QUESTION', focus.question, drawnCard ? 1 : 2);
 
     if (drawnCard) {
@@ -187,12 +194,18 @@
   }
 
   // A page of hers while she listens (``page``): the tile is the page's
-  // alone, not her name or state. Its title, then its text on a panel
+  // alone, not her name or state. Its title, then the card she drew for it,
+  // or its text on a panel
   // down to the foot, left of the host's corner, each of its lines
   // wrapped and the rest cut where it runs out.
   function paged(g) {
     const page = card.page, pad = 14, step = 23;
     const top = title(g, page.title, M + 30, 28, 1) - 10;
+    const drawnCard = pictured(page.card);
+    if (drawnCard) {
+      cardPanel(g, drawnCard, top);
+      return;
+    }
     if (!page.text) return;
     const h = H - M - 8 - top;
     g.fillStyle = PANEL;
@@ -355,7 +368,10 @@
         picture = null;
         load(shown.image, (image) => { picture = image; });
       }
-      if (drawn) load(drawn.picture, (image) => drawnCards.set(drawn.id, image));
+      if (drawn) load(drawn.picture, (image) => {
+        drawnCards.set(drawn.id, image);
+        if (drawnCards.size > MOST_PICTURES) drawnCards.delete(drawnCards.keys().next().value);
+      });
       draw();
     },
     async speak(audio) {
@@ -380,7 +396,7 @@
     },
     picture() { return canvas.toDataURL(); },
     // Whether the card she drew is up on the panel (its picture loaded).
-    panelShown() { return drawnCards.has(card.focus?.card); },
+    panelShown() { return drawnCards.has((card.focus ?? card.page)?.card); },
     // What a card she draws is pictured at: the panel's inside, its scale.
     panel() { return {width: PANEL_W - CARD_PAD * 2, scale: SCALE}; },
     typing() { return Boolean(keys?.on); },

@@ -26,10 +26,11 @@
   {% if pages %}
   {{ data_table([
     {"key": "title", "label": "Title"},
+    {"key": "kind", "label": "Kind"},
     {"key": "text", "label": "Text", "wrap": True},
   ], pages, row_id="meeting-page", actions=actions) }}
   {% else %}
-  {{ empty_state("No pages yet", "Each is a title over its text, shown on her card in a call between answers.") }}
+  {{ empty_state("No pages yet", "Each is a title over its text, or over her answer to it, shown on her card in a call between answers.") }}
   {% endif %}
   {% endcall %}
   {% call card("Shown") %}

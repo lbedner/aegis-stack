@@ -76,7 +76,7 @@ async def hearing_events(window: str | None = None) -> StreamingResponse:
 
 
 @router.post(text_page.SELECTION_PATH)
-async def select_model(model: Annotated[str, Form()]) -> Response:
+async def select_model(model: Annotated[str, Form()] = "") -> Response:
     """Select ``model`` for a restart engine (Splash), as ``llm use`` does:
     its host side starts it there; a refusal is said here."""
     if not switchable(inference_engine_class()):
@@ -105,7 +105,7 @@ async def confirm_remove(request: Request, model: str) -> Response:
 @router.post("/{action}")
 async def move_model(
     action: str,
-    model: Annotated[str, Form()],
+    model: Annotated[str, Form()] = "",
 ) -> Response:
     """Start loading or unloading ``model``; one action per model at a time."""
     if action not in MODEL_ACTIONS:

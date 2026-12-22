@@ -149,7 +149,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
             "up: typed routes, automatic OpenAPI docs, health checks, and a "
             "test suite already covering all of it."
         ),
-        pyproject_deps=["fastapi==0.116.1", "uvicorn==0.35.0"],
+        pyproject_deps=["fastapi==0.144.0", "uvicorn==0.35.0"],
         docker_services=["webserver"],
         template_files=["app/components/backend/"],
         # backend is a CORE component; never cleaned up.
@@ -882,7 +882,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
             "FastMCP. A client sees only the tools granted in MCP_TOOLS, and "
             "never a write; every call is recorded with the client that made it."
         ),
-        pyproject_deps=["fastmcp>=3.2,<3.4"],
+        pyproject_deps=["fastmcp>=3.4.10,<4"],
         marker_path="app/components/mcp",
         # The activity record; generated only with a database, see
         # get_services_needing_migrations().

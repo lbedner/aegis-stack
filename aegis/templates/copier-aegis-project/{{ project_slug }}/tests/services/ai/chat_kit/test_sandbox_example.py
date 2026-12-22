@@ -22,7 +22,7 @@ from app.services.system.tools import errors
 def test_the_example_passes_the_sandbox_type_check() -> None:
     tool = Tool(errors, takes_ctx=False).tool_def
     read = replace(tool, return_schema=as_answered(tool.return_schema)[0])
-    stubs = CodeModeToolset._build_type_check_stubs({"errors": read})
+    stubs = CodeModeToolset._build_type_check_stubs({"errors": read}, ())
     with (
         pydantic_monty.Monty() as monty,
         monty.checkout(type_check=True, type_check_stubs=stubs) as session,

@@ -135,6 +135,18 @@
 - **aegis no longer installs Pillow.** Nothing in it uses Pillow, and 13.0.0
   has GHSA-rr9w-vmjp-9cg9 with no fixed version yet. A documents stack still
   has it, for OCR, which never reaches the function at fault (`ImageMath`).
+- **Generated apps move past the advisories in what they pinned.** FastAPI
+  0.116.1 to 0.144.0, which brings Starlette 1.x, with `python-multipart`,
+  `python-jose`, `fastmcp` and `pydantic-ai-harness`. CI now audits generated
+  stacks as well as the CLI. For your own code, after an update:
+  - `app.routes` holds an included router as one entry: read routes through
+    `app.core.app_routes.api_routes`.
+  - `Depends(get_async_db)` still closes before the response is sent. A
+    `yield` dependency of your own now closes after it, unless declared
+    `Depends(..., scope="function")`. Declare it so when it takes the
+    session and writes after its `yield`: the session is closed by then.
+  - A required form field left blank is refused as missing before your
+    handler runs; default it to `""` to answer it yourself.
 
 ### Fixed
 

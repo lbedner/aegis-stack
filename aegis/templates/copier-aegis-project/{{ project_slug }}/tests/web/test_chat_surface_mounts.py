@@ -219,6 +219,12 @@ def test_a_paste_is_kept_only_past_the_gate_and_within_the_cap(
     assert kept == []
     assert client.post("/chat/pastes", data={"text": "a page"}).status_code == 200
     assert kept == ["a page"]
+    # As the composer sends it (multipart), larger than Starlette's own 1 MB.
+    book = "x" * (2 * 1024 * 1024)
+    assert client.post("/chat/pastes", files={"text": (None, book)}).is_success
+    assert kept == ["a page", book]
+    over = client.post("/chat/pastes", files={"text": (None, too_big)})
+    assert over.status_code == 413
 
 
 def test_another_users_or_projects_conversation_is_absent(client: TestClient) -> None:

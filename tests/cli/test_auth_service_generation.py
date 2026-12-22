@@ -135,9 +135,9 @@ class TestAuthServiceGeneration:
         pyproject_content = pyproject_path.read_text()
 
         # Core auth dependencies
-        assert "python-jose[cryptography]==3.3.0" in pyproject_content
+        assert "python-jose[cryptography]==3.5.0" in pyproject_content
         assert "bcrypt>=4.0.0" in pyproject_content
-        assert "python-multipart==0.0.9" in pyproject_content
+        assert "python-multipart==0.0.37" in pyproject_content
 
         # Database dependencies (auto-included)
         assert "sqlmodel>=0.0.14" in pyproject_content

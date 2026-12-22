@@ -307,7 +307,7 @@ SERVICES: dict[str, ServiceSpec] = {
         # migrations) and ``email-validator`` (User.email is EmailStr).
         # Order matches the legacy render for byte-parity.
         pyproject_deps=[
-            "python-jose[cryptography]==3.3.0",
+            "python-jose[cryptography]==3.5.0",
             "bcrypt>=4.0.0,<6",
             # Order matches the legacy pyproject.toml.jinja template's
             # block order so the plugin-renderer / legacy parity test

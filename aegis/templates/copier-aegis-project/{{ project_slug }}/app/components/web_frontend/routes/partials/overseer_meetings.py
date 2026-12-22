@@ -94,7 +94,7 @@ PAGES = "pages/overseer/meetings/_pages.html"
 @router.post("")
 async def send(
     svc: Mine,
-    url: Annotated[str, Form()],
+    url: Annotated[str, Form()] = "",
     bot_name: Annotated[str, Form()] = "",
     agent: Annotated[str, Form()] = "",
 ) -> Response:
@@ -249,7 +249,7 @@ async def pages_reset(svc: Pages, meeting_id: int | None = None) -> HTMLResponse
 async def page_add(
     request: Request,
     svc: Pages,
-    title: Annotated[str, Form()],
+    title: Annotated[str, Form()] = "",
     text: Annotated[str, Form()] = "",
 ) -> Response:
     return await _modal_write(
@@ -264,7 +264,7 @@ async def page_edit(
     request: Request,
     page_id: int,
     svc: Pages,
-    title: Annotated[str, Form()],
+    title: Annotated[str, Form()] = "",
     text: Annotated[str, Form()] = "",
 ) -> Response:
     url = f"{PAGES_URL}/{page_id}"

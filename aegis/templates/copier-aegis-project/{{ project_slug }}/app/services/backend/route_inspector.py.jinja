@@ -10,6 +10,7 @@ from fastapi.routing import APIRoute
 
 __all__ = ["RouteMetadata", "FastAPIRouteInspector"]
 
+from app.core.app_routes import api_routes
 from app.core.log import logger
 from app.core.route_auth import route_requires_auth
 from app.services.backend.models import RouteInfo, RouteMetadata
@@ -33,24 +34,23 @@ class FastAPIRouteInspector:
             routes_data = []
             
             # Extract route information
-            for route in self.app.routes:
-                if isinstance(route, APIRoute):
-                    route_info = RouteInfo(
-                        path=route.path,
-                        methods=sorted(list(route.methods)),
-                        name=route.name,
-                        summary=getattr(route, "summary", "") or None,
-                        description=getattr(route, "description", "") or None,
-                        tags=getattr(route, "tags", []) or [],
-                        deprecated=bool(getattr(route, "deprecated", False)),
-                        path_params=self._extract_path_params(route.path),
-                        dependencies=self._extract_dependency_names(route),
-                        requires_auth=route_requires_auth(route),
-                        response_model=(
-                            str(route.response_model) if route.response_model else None
-                        ),
-                    )
-                    routes_data.append(route_info)
+            for route in api_routes(self.app.routes):
+                route_info = RouteInfo(
+                    path=route.path,
+                    methods=sorted(list(route.methods)),
+                    name=route.name,
+                    summary=getattr(route, "summary", "") or None,
+                    description=getattr(route, "description", "") or None,
+                    tags=getattr(route, "tags", []) or [],
+                    deprecated=bool(getattr(route, "deprecated", False)),
+                    path_params=self._extract_path_params(route.path),
+                    dependencies=self._extract_dependency_names(route),
+                    requires_auth=route_requires_auth(route),
+                    response_model=(
+                        str(route.response_model) if route.response_model else None
+                    ),
+                )
+                routes_data.append(route_info)
             
             # Calculate statistics
             total_routes = len(routes_data)

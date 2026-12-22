@@ -353,8 +353,9 @@ All services are wired in `app/components/backend/api/deps.py`. Each dependency 
 ```python
 # app/components/backend/api/deps.py
 
-async def get_async_db() -> AsyncGenerator[AsyncSession]:
-    """Scoped async session. Auto-commits on success, rolls back on exception."""
+async def get_async_db(...) -> AsyncSession:
+    """The request's session. Commits when the handler returns, before the
+    response is sent; rolls back on exception."""
 
 async def get_user_service(db: AsyncSession = Depends(get_async_db)) -> UserService:
     """UserService bound to a request-scoped session."""

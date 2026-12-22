@@ -175,6 +175,51 @@ jobs:
           "tests/cli/test_stack_validation.py::test_stack_full_validation[${{ matrix.stack }}]"
           -v -m slow --tb=short
 
+  # What a generated app installs, checked for published advisories (ci.yml
+  # audits only this CLI). ``everything`` has no MCP, so a stack with it runs
+  # beside. Nightly too: an advisory comes out without a change here.
+  audit:
+    needs: changes
+    if: needs.changes.outputs.stack == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [everything, mcp_finance]
+    name: audit (${{ matrix.stack }})
+    steps:
+      - *get-repo
+      - *unpack-repo
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Generate ${{ matrix.stack }}
+        run: uv sync --python 3.11 --all-extras && scripts/generate_stack.sh ${{ matrix.stack }} "$RUNNER_TEMP/stacks"
+
+      - name: Audit what it installs
+        # Each ignored advisory, and why it cannot be fixed here:
+        #   PYSEC-2026-1325      ecdsa, under python-jose: no fixed version;
+        #                        its signing is unused, cryptography does it
+        #   PYSEC-2026-4298      python-jose: no fixed version
+        #   GHSA-rr9w-vmjp-9cg9  pillow, for OCR: no fixed version; the
+        #                        function at fault (ImageMath) is unused
+        #   PYSEC-2026-4114, GHSA-3jp2-3mrg-2vxc
+        #                        oauthlib: fixed in 4.0, and flet 0.28 needs <4
+        run: |
+          cd "$RUNNER_TEMP"/stacks/*/
+          uv sync --all-extras
+          uv run pip-audit \
+            --ignore-vuln PYSEC-2026-1325 \
+            --ignore-vuln PYSEC-2026-4298 \
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9 \
+            --ignore-vuln PYSEC-2026-4114 \
+            --ignore-vuln GHSA-3jp2-3mrg-2vxc
+
   # The non-parametrized slow tests: the representative end-to-end pipeline
   # (worker stack + CLI smoke) and the validation performance benchmarks.
   validate-extras:

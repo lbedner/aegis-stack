@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from starlette.routing import BaseRoute
 
+from app.core.app_routes import api_routes
 from app.core.route_auth import route_requires_auth, route_uses_dependency
 from app.services.load_test.api.models import RouteInfo
 
@@ -52,9 +53,7 @@ def describe_routes(
 ) -> list[RouteInfo]:
     """``list_routes`` over a route list rather than an app."""
     results: list[RouteInfo] = []
-    for route in routes:
-        if not isinstance(route, APIRoute):
-            continue
+    for route in api_routes(routes):
         if route.path in _EXCLUDED_PATHS or route.path.startswith(_EXCLUDED_PREFIXES):
             continue
         requires_auth = _route_requires_auth(route, auth_dependency)

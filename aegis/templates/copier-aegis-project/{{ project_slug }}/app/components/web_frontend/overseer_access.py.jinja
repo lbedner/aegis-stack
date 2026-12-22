@@ -9,8 +9,8 @@ anything else (a partial, a stream) is 401. Signed in but not an admin, a
 page renders the refusal, which says how to get in, and anything else is a
 plain 403. The user lookup is the request's own (``get_optional_user``),
 shared with the route's, so it costs no query; the session it opens closes
-when the handler returns, before a stream's body is sent (FastAPI 0.116,
-pinned in pyproject), so a stream holds no connection.
+when the handler returns, before a stream's body is sent (``get_async_db``),
+so a stream holds no connection.
 
 Without auth, Overseer is open to read: whoever reaches the app may use
 it, like any route a stack serves without auth. Its writes (every method

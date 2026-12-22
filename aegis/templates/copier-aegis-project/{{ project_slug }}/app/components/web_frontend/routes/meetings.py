@@ -207,7 +207,7 @@ async def meetings(request: Request, svc: Service) -> Response:
 async def join(
     request: Request,
     svc: Service,
-    url: Annotated[str, Form()],
+    url: Annotated[str, Form()] = "",
     bot_name: Annotated[str, Form()] = "",
     agent: Annotated[str, Form()] = "",
 ) -> Response:
@@ -293,7 +293,7 @@ def meeting_routes(
         svc: scoped,  # type: ignore[valid-type]
         meeting_id: int,
         moment_id: int,
-        action: Annotated[str, Form()],
+        action: Annotated[str, Form()] = "",
     ) -> HTMLResponse:
         """Ask an action of something heard in the call."""
         with as_http():

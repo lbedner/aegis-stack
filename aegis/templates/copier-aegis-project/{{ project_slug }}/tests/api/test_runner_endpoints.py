@@ -5,7 +5,6 @@ runner tokens."""
 from importlib.util import find_spec
 
 from fastapi import FastAPI
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -13,6 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.components.runner import hooks, protocol, runs, tokens
 from app.components.runner.models import RunnerToken
 from app.components.runner.protocol import CLAIM, FINISH, RUNS
+from app.core.app_routes import api_routes
 from app.core.tokens import digest
 from tests._runner import asked, signed, step
 
@@ -24,7 +24,7 @@ def test_the_app_serves_runs_where_the_runner_and_its_hooks_post(
 ) -> None:
     """The routes are built from the paths the runner and its agent's hooks
     post to, so the two cannot drift into a 404."""
-    served = {route.path for route in app.routes if isinstance(route, APIRoute)}
+    served = {route.path for route in api_routes(app.routes)}
 
     assert {CLAIM, FINISH, hooks.PATH} <= served
 

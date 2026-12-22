@@ -35,6 +35,7 @@ from starlette.types import ASGIApp
 import structlog
 
 from app.core import edges, replays
+from app.core.app_routes import served_path
 from app.core.concurrency import background
 from app.core.log import logger
 
@@ -203,10 +204,7 @@ def _route_pattern(request: Request) -> str:
     """Return the parametrized path (``/users/{id}``) for the request,
     or a stable ``__unmatched__`` sentinel when no FastAPI route matched.
     """
-    route = request.scope.get("route")
-    if route is not None and hasattr(route, "path"):
-        return route.path
-    return _UNMATCHED_ROUTE
+    return served_path(request.scope) or _UNMATCHED_ROUTE
 
 
 class PerformanceMiddleware(BaseHTTPMiddleware):

@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import urlparse
 {% endif %}
 
+from fastapi import Depends
 from sqlalchemy import create_engine, event
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -463,7 +464,7 @@ def init_database() -> None:
 
 
 # ---------------------------------------------------------------------
-# FastAPI-flavored session generators
+# FastAPI session dependencies
 #
 # These live with the engine factories rather than under
 # ``app/components/backend/api/deps.py`` so per-service deps modules
@@ -471,28 +472,28 @@ def init_database() -> None:
 # the api shim — the api shim imports BACK from the per-service deps,
 # which would otherwise be a circular import.
 #
-# The functions are plain generators; FastAPI consumers wire them via
-# ``Depends(get_async_db)`` at the call site.
+# Each session is scoped to the handler, so it closes before the response is
+# sent: FastAPI's default is after, and an open stream would hold a connection.
 # ---------------------------------------------------------------------
 
 
-def get_db() -> Generator[Session]:
-    """Yield a synchronous SQLModel session, closing it on exit."""
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+def _handler_session() -> Generator[Session]:
+    with db_session(autocommit=False) as session:
+        yield session
 
 
-async def get_async_db() -> AsyncGenerator[AsyncSession]:
-    """Yield an async SQLModel session, committing on success and rolling
-    back on any exception."""
-    async with AsyncSessionLocal() as session:
-        try:
-            yield session
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
-        await _purge_released(session)
+def get_db(session: Session = Depends(_handler_session, scope="function")) -> Session:
+    """The request's synchronous session, closed when its handler returns."""
+    return session
+
+
+async def _handler_async_session() -> AsyncGenerator[AsyncSession]:
+    async with get_async_session() as session:
+        yield session
+
+
+async def get_async_db(
+    session: AsyncSession = Depends(_handler_async_session, scope="function"),
+) -> AsyncSession:
+    """The request's one session: committed when its handler returns."""
+    return session

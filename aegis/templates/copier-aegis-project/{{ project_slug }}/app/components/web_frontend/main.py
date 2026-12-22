@@ -11,7 +11,7 @@ Route modules import from those: full-page handlers live in
 import importlib.util
 
 from fastapi import APIRouter, FastAPI
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, iter_route_contexts
 
 CHANGES = "app.components.web_frontend.routes.partials.changes"
 # The queue as a list, and its cards that decide many rows at once.
@@ -68,9 +68,9 @@ def create_web_frontend_app() -> APIRouter:
     if importlib.util.find_spec(SITE) is not None:
         site = importlib.import_module(SITE)
         router.include_router(site.router, include_in_schema=False)
-    for route in router.routes:
-        if isinstance(route, APIRoute):
-            route.tags = ["overseer" if "/overseer" in route.path else "web"]
+    for route in iter_route_contexts(router.routes):
+        if isinstance(own := route.original_route, APIRoute):
+            own.tags = ["overseer" if "/overseer" in route.path else "web"]
 
     return router
 

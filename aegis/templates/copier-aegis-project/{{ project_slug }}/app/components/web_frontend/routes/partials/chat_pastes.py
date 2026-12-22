@@ -13,9 +13,10 @@ router does, where there is a database to keep the index in.
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from sqlmodel.ext.asyncio.session import AsyncSession
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.components.web_frontend import chat_surface as chat
 from app.components.web_frontend.chat_attachments import paste_chips
@@ -38,17 +39,20 @@ def add_paste_routes(router: APIRouter, mount: ChatSurface) -> None:
         bound: Mount,
         refusal: Annotated[str | None, Depends(chat.gatekeeper(mount))],
         db: Annotated[AsyncSession, Depends(get_async_db)],
-        text: Annotated[str, Form()] = "",
+        request: Request,
     ) -> Response:
         """Keep a pasted wall of text; the marker that stands in for it. A
         refusal (the gate's, or past the size a file may be) leaves the
         composer to put the text in as text."""
         if refusal:
             return JSONResponse({"error": refusal}, status_code=403)
+        try:  # read here: a ``Form`` field stops at 1 MB
+            form = await request.form(max_part_size=MAX_ATTACHMENT_BYTES)
+        except StarletteHTTPException:
+            return Response(status_code=413)
+        text = str(form.get("text", ""))
         if not text.strip():
             return Response(status_code=422)
-        if len(text.encode()) > MAX_ATTACHMENT_BYTES:
-            return Response(status_code=413)
         paste = await store_paste(db, bound.user, text)
         return JSONResponse({"marker": paste.marker})
 

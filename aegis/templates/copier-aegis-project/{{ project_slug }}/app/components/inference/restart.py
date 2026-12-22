@@ -6,7 +6,8 @@ The container never reaches into the host. This process reads the stored
 selection on each beat (``llm use``, the API and Overseer all write it,
 ``set_active_model``), and where it names this engine's model, one other
 than it serves and one the installed engine can serve (``cannot_serve``),
-stops the engine and starts it on that one; ``llm reset`` brings back its
+stops the engine and starts it on that one, downloaded first where the
+engine has a library (``librarian``); ``llm reset`` brings back its
 ``.env`` model (``env_model``). A model that will not start falls back to
 the last one that did. It says for the container which release is
 installed (``RELEASE``), so a model it is too old for is refused where it
@@ -21,6 +22,8 @@ from contextlib import suppress
 import signal
 from typing import TYPE_CHECKING
 
+import anyio
+
 from app.components.inference.engine import (
     RELEASE,
     SELECTED,
@@ -28,6 +31,8 @@ from app.components.inference.engine import (
     BaseInferenceEngine,
     host_file,
 )
+from app.components.inference.librarian import Librarian
+from app.core.concurrency import stop_process
 from app.core.discovery import present
 from app.core.log import logger
 
@@ -45,6 +50,12 @@ STORE = "app.services.ai.models.llm"
 
 Command = Callable[[str], list[str]]
 Wanted = Callable[[], Awaitable[str]]
+
+
+def switchable(engine: type[BaseInferenceEngine]) -> bool:
+    """Whether selecting a model is how ``engine`` is moved to it: a restart
+    engine, where the app stores a selection."""
+    return engine.RESTARTS and present(STORE)
 
 
 class CannotServeError(RuntimeError):
@@ -74,7 +85,7 @@ def selection(engine: type[BaseInferenceEngine]) -> Wanted:
 
     if not present(STORE):
         return env
-    kept = host_file(engine.NAME, SELECTED)
+    kept = anyio.Path(host_file(engine.NAME, SELECTED))
     failing = False
 
     async def read() -> str:
@@ -88,14 +99,14 @@ def selection(engine: type[BaseInferenceEngine]) -> Wanted:
             if not failing:
                 logger.warning(f"{engine.LABEL}: no selection to read ({exc})")
             failing = True
-            return engine.said(SELECTED) or engine.env_model()
+            return await engine.said(SELECTED) or engine.env_model()
         if failing:
             logger.info(f"{engine.LABEL}: the selection reads again")
         failing = False
         if found == engine.env_model():
-            kept.unlink(missing_ok=True)
-        elif found != engine.said(SELECTED):
-            kept.write_text(found)
+            await kept.unlink(missing_ok=True)
+        elif found != await engine.said(SELECTED):
+            await kept.write_text(found)
         return found
 
     return read
@@ -128,7 +139,7 @@ class Follower:
             raise ValueError(f"{engine.LABEL} loads models by name: no restart")
         self.engine, self.command = engine, command
         self.wanted = wanted or selection(engine)
-        self.starting = host_file(engine.NAME, STARTING)
+        self.starting = anyio.Path(host_file(engine.NAME, STARTING))
         self.process: Process | None = None
         self.model = ""  # what it was started on
         self.good = ""  # the last model it answered on
@@ -136,6 +147,9 @@ class Follower:
         # The last selection it could not serve or start on: not tried again
         # until another is selected.
         self.refused = ""
+        # Its models' download and removal, beside it; a selection not on
+        # the machine is downloaded first (``follow`` gives it one).
+        self.librarian: Librarian | None = None
 
     @property
     def running(self) -> bool:
@@ -145,7 +159,7 @@ class Follower:
         """Say the installed release, and start on what it can serve
         (``servable``)."""
         said = await self.engine.installed_version()
-        host_file(self.engine.NAME, RELEASE).write_text(said or "")
+        await anyio.Path(host_file(self.engine.NAME, RELEASE)).write_text(said or "")
         await self._run(await servable(self.engine, self.wanted))
 
     async def step(self) -> None:
@@ -156,37 +170,39 @@ class Follower:
             return
         if not self.answered and (await self.engine().get_server_status()).available:
             self.answered, self.good = True, self.model
-            self.starting.unlink(missing_ok=True)
+            await self.starting.unlink(missing_ok=True)
             await _sync_catalog()
         wanted = await self.wanted()
         if wanted == self.model:
             self.refused = ""
         if wanted in (self.model, self.refused):
+            if self.librarian:  # selected again, it is tried again
+                self.librarian.bringing = ""
             return
         if refused := await self.engine.cannot_serve(wanted):
             logger.warning(f"{self.engine.LABEL} stays on {self.model}: {refused}")
             self.refused = wanted
             return
+        if self.librarian and not await self.librarian.brought(wanted):
+            return
         await self.stop()
         await self._run(wanted)
 
+    async def needed(self) -> set[str]:
+        """The models it runs on or may start next: this one, the one it
+        falls back to and the selection."""
+        back = self.good or self.engine.env_model()
+        return {self.model, back, await self.wanted()} - {""}
+
     async def stop(self) -> None:
         """The engine stopped, given time to let its port go."""
-        process = self.process
-        if process is None or not self.running:
-            return
-        process.terminate()
-        try:
-            async with asyncio.timeout(STOP_SECONDS):
-                await process.wait()
-        except TimeoutError:
-            process.kill()
-            await process.wait()
+        if self.process is not None:
+            await stop_process(self.process, STOP_SECONDS)
 
     async def _run(self, model: str) -> None:
         argv = self.command(model)
         logger.info(f"{self.engine.LABEL} on {model}: {' '.join(argv)}")
-        self.starting.write_text(model)
+        await self.starting.write_text(model)
         self.process = await asyncio.create_subprocess_exec(*argv)
         self.model, self.refused, self.answered = model, "", False
 
@@ -224,19 +240,32 @@ async def follow(engine: type[BaseInferenceEngine], command: Command) -> None:
     selection; ``CannotServeError`` where the installed engine can serve
     nothing asked of it."""
     follower = Follower(engine, command)
+    library: asyncio.Task[None] | None = None
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
     # Left to its default, SIGTERM ends this before the cleanup below.
     loop.add_signal_handler(signal.SIGTERM, stopped.set)
     try:
         await follower.start()
+        if engine.library():
+            follower.librarian = Librarian(
+                engine, lambda: follower.model, follower.needed
+            )
+            library = asyncio.create_task(follower.librarian.run())
         while True:
             with suppress(TimeoutError):
                 await asyncio.wait_for(stopped.wait(), BEAT_SECONDS)
             if stopped.is_set():
                 return
-            await follower.step()
+            try:
+                await follower.step()
+            except Exception as exc:  # noqa: BLE001 - logged; it keeps serving
+                logger.warning(f"{engine.LABEL}: {exc}")
     finally:
         loop.remove_signal_handler(signal.SIGTERM)
+        if library:
+            library.cancel()
+            with suppress(asyncio.CancelledError):
+                await library
         await follower.stop()
-        follower.starting.unlink(missing_ok=True)
+        await follower.starting.unlink(missing_ok=True)

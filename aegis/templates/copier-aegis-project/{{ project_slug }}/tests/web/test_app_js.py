@@ -441,6 +441,66 @@ def test_a_row_opened_stays_open_when_its_table_re_sends_itself() -> None:
     assert run(ROWS_HARNESS, APP_JS=APP_JS) == [True, False, False]
 
 
+RESENT_HARNESS = (
+    STUBS
+    + """
+require(APP_JS);
+const box = (names) => ({ scrollTop: 0, scrollLeft: 0, matches: (sel) => sel === '[data-keeps-scroll]',
+  closest: () => ({ id: 'held' }), contains: () => false,
+  querySelectorAll: () => names.map((name) => ({ cells: [{ textContent: name }] })) });
+const resent = (names) => {
+  const again = box(names);
+  fire('htmx:load', { detail: { elt: { querySelectorAll: (sel) =>
+    (sel === '[data-keeps-scroll]' ? [again] : []) } } });
+  return again.scrollTop;
+};
+const read = box(['a', 'b']);
+read.scrollTop = 40;
+fire('scroll', { target: read });
+console.log(JSON.stringify([resent(['b', 'a']), resent(['c', 'd'])]));
+"""
+)
+
+
+def test_a_table_sent_again_stays_where_it_was_scrolled_to() -> None:
+    """In any order; one of other rows (a new search) starts at its top."""
+    assert run(RESENT_HARNESS, APP_JS=APP_JS) == [40, 0]
+
+
+MENU_HARNESS = (
+    STUBS
+    + """
+require(APP_JS);
+const menu = (key, open) => ({ dataset: { dropdown: key }, open, lastElementChild: { style: {} },
+  matches: () => true, parentElement: null, setAttribute() { this.open = true; } });
+const resent = () => {
+  const again = [menu('a', false), menu('b', false), menu('', false)];
+  fire('htmx:load', { detail: { elt: { querySelectorAll: (sel) =>
+    (sel === 'details[data-dropdown]' ? again : []) } } });
+  return again.map((m) => m.open);
+};
+global.document.documentElement = { clientWidth: 400 };
+const drawn = (m) => Object.assign(m.lastElementChild, { classList: { contains: () => true },
+  getBoundingClientRect: () => ({ top: 0, bottom: 9, left: 20, right: 90 }) }) && m;
+window.innerHeight = 800;
+const opened = drawn(menu('b', true));
+opened.getBoundingClientRect = () => ({ top: 0 });
+fire('toggle', { target: opened });
+const reopened = resent();
+opened.open = false;
+fire('toggle', { target: opened });
+console.log(JSON.stringify([reopened, resent()]));
+"""
+)
+
+
+def test_an_open_menu_stays_open_when_its_table_re_sends_itself() -> None:
+    """A download's progress redraws its table: the row menu that was open
+    is open again, by its key; one that was closed stays closed."""
+    shut = [False, False, False]
+    assert run(MENU_HARNESS, APP_JS=APP_JS) == [[False, True, False], shut]
+
+
 MARK_HARNESS = (
     STUBS
     + """

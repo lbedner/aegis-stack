@@ -81,12 +81,34 @@ In docker, the `llamacpp` service is a router too:
 
 ### Switching models
 
-Each engine says how it moves to another model (`RESTARTS` on its class). Ollama and llama.cpp load one by name; Splash serves the one it was started on, so it is started again. Either way it is the one selection the app answers with, set by `my-app llm use <model>`, `POST /api/v1/llm/current` (`{"model_id": "<model>"}`), or Overseer: a load engine's Inference > Models tab loads one, and a restart engine's Overview takes the next model by name. `llm reset` (or Reset to .env) goes back to the `.env` model.
+Each engine says how it moves to another model (`RESTARTS` on its class). Ollama and llama.cpp load one by name; Splash serves the one it was started on, so it is started again. Either way it is the one selection the app answers with, set by `my-app llm use <model>`, `POST /api/v1/llm/current` (`{"model_id": "<model>"}`), or Overseer: a load engine's Inference > Models tab loads one, and a restart engine's has Use on each model [on the machine](#finding-and-downloading-models). `llm reset` goes back to the `.env` model.
 
 - **Ollama and llama.cpp** load the model on the next turn; `llm sync --source local` adds one pulled since to the catalog.
-- **Splash** follows the selection from its host side: `make splash` (and `make serve`, which starts it) reads it every few seconds, and when it names a Splash model other than the one serving, stops Splash and starts it on that one, downloading it first. The container never reaches into the host. While it loads, a turn says so ("loading", from `.splash.starting`, which the host side keeps until the model answers); once it answers, the catalog syncs it. A selection is `SPLASH_MODEL` unless one is stored, and outranks it.
+- **Splash** follows the selection from its host side: `make splash` (and `make serve`, which starts it) reads it every few seconds, and when it names a Splash model other than the one serving, stops Splash and starts it on that one. One that is not on the machine is [downloaded](#finding-and-downloading-models) first, while Splash keeps serving the last; where the download fails or is cancelled, it stays on that. The container never reaches into the host. While it loads, a turn says so ("loading", from `.splash.starting`, which the host side keeps until the model answers); once it answers, the catalog syncs it. A selection is `SPLASH_MODEL` unless one is stored, and outranks it.
 - **A model the installed Splash is too old for is refused where it is selected**, catalogued or not, naming the release it needs: the host side writes the installed release to `.splash.version` for the container to check. `make splash` and `make serve` start on `SPLASH_MODEL` where the selection is too new, and refuse only when both are. After upgrading Splash, restart `make splash`. One that fails to start falls back to the model that last served, else `SPLASH_MODEL`, and is not tried again until it is selected anew.
 - **While the database is down** (`make serve` starts Splash before it), the selection last read stands, kept in `.splash.selected`.
+
+### Finding and downloading models
+
+An engine with a model library (`library()` on its class; Splash has one) finds, downloads and removes models apart from the one it serves:
+
+| | Overseer (Inference > Splash > Models) | CLI | API |
+|---|---|---|---|
+| What is on the machine | On this machine | `inference models` | `GET /api/v1/inference/models` |
+| Find one | Get a model: Splash's own suggestions, or a search of Hugging Face, with when each was released and updated | `inference search <words>` | `GET /api/v1/inference/models/search?q=` |
+| Download it | Download, with its progress | `inference download <model>` | `POST /api/v1/inference/models/fetch/<model>` |
+| Stop that | Cancel | `inference cancel <model>` | `POST /api/v1/inference/models/cancel/<model>` |
+| Serve it | Use | `llm use <model>` | `POST /api/v1/llm/current` |
+| Delete it | Remove | `inference remove <model>` | `POST /api/v1/inference/models/remove/<model>` |
+
+On Overseer, a row's actions are in the menu at its end, a heading sorts its table, and the models to get filter by publisher and by what fits this machine.
+
+- **The model serving keeps serving** while another downloads, one at a time. Nothing switches until you use it, which then only loads it.
+- **It happens on the host**, in the process `make splash` runs: it keeps what it has in `.splash.library`, and takes what the app asks from `.splash.ask`. With that process stopped there is no library, and the page says so.
+- **Refused before it starts**: a download the disk has no room for (Splash's installer checks), one the installed Splash is too old for, and removing the model being served, selected, or fallen back to. One that needs more memory than the machine has is marked, not refused.
+- **Splash's own installer does the work**, so a model comes with the draft Splash speeds it up with, and removing one keeps files another uses. A search finds MLX builds; the suggestions have GGUF ones too.
+
+Ollama and llama.cpp have no library here: their Models tab lists what the server has, and `ollama pull` or a `.gguf` in `--models-dir` adds one.
 
 ### Switching engines
 

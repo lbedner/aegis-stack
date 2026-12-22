@@ -114,7 +114,9 @@ def test_each_model_moves_through_the_inference_api(
 
     html = _get(signed_in)
 
-    unload = one(html, f"[data-hearing-action=unload][data-model='{PARAKEET}']")
+    unload = one(
+        html, f"[role=menu] [data-hearing-action=unload][data-model='{PARAKEET}']"
+    )
     assert unload.get("hx-post") == hearing_page.MOVE.format(
         action="unload", model=PARAKEET
     )

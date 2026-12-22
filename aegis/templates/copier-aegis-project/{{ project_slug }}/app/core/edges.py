@@ -88,6 +88,8 @@ _SHARED = f"{ownership.SHARED}:"  # the app's shared code, by its parts' prefix
 _seen: dict[Key, Seen] = {}
 _hosts: set[str] = set()
 _flushed = 0.0
+# The loop that writes them: the cache's connections are one loop's.
+_loop: asyncio.AbstractEventLoop | None = None
 # The other processes' hops as last read: they change once a flush.
 _remote: tuple[float, dict[Key, Seen]] = (0.0, {})
 
@@ -226,13 +228,18 @@ def outside(host: str) -> str:
 
 def _flush_soon(now: float) -> None:
     """Write this process's counts out, at most every ``FLUSH_SECONDS``,
-    from a loop where there is one (a sync thread's wait for the next)."""
-    global _flushed
+    from the first loop to count one (a sync thread's, and a thread's own
+    loop's, wait for its next), or the next once that has closed."""
+    global _flushed, _loop
     if now - _flushed < FLUSH_SECONDS:
         return
     try:
-        asyncio.get_running_loop()
+        running = asyncio.get_running_loop()
     except RuntimeError:
+        return
+    if _loop is None or _loop.is_closed():
+        _loop = running
+    if running is not _loop:
         return
     _flushed = now
     background(flush())
@@ -286,10 +293,10 @@ def _merged(snapshots: Any) -> dict[Key, Seen]:
 
 def reset() -> None:
     """Forget this process's hops and the others' as read (a test's start)."""
-    global _flushed, _remote
+    global _flushed, _loop, _remote
     _seen.clear()
     _hosts.clear()
-    _flushed = 0.0
+    _flushed, _loop = 0.0, None
     _remote = (0.0, {})
 
 

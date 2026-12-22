@@ -395,9 +395,9 @@ EXAMPLES: dict[str, dict[str, str]] = {
     "table": {
         "data_table": """
             {% set columns = [
-              {"key": "queue", "label": "Queue"},
+              {"key": "queue", "label": "Queue", "sort": True},
               {"key": "state", "label": "State", "kind": "status"},
-              {"key": "waiting", "label": "Waiting", "kind": "int", "align": "right"},
+              {"key": "waiting", "label": "Waiting", "kind": "int", "align": "right", "sort": True, "first": "descending"},
             ] %}
             {{ data_table(columns, [
               {"queue": "system", "state": {"label": "Healthy", "tone": "ok"}, "waiting": 3},
@@ -408,6 +408,16 @@ EXAMPLES: dict[str, dict[str, str]] = {
               {{ table_row([{"key": "queue", "label": "Queue"}, {"key": "waiting", "label": "Waiting", "kind": "int", "align": "right"}],
                            {"queue": "system", "waiting": 3}) }}
             </tbody></table>""",
+        "sort_arrows": """
+            <table><tr><th aria-sort="descending">
+              <button type="button" class="rows-sort caps">Waiting{{ sort_arrows() }}</button>
+            </th></tr></table>""",
+        "dense_cell": """
+            <table class="text-xs"><tr><td class="{{ dense_cell() }}">system</td></tr></table>""",
+        "dense_heading": """
+            <table class="text-xxs"><tr><th class="{{ dense_heading() }}">Queue</th></tr></table>""",
+        "dense_head": """
+            <table class="text-xxs"><thead class="{{ dense_head() }}"><tr><th>Queue</th></tr></thead></table>""",
         "pager": """
             {{ pager({"start": 26, "end": 50, "total": 80, "prev": "?page=1", "next": "?page=3"}, "#jobs") }}""",
     },

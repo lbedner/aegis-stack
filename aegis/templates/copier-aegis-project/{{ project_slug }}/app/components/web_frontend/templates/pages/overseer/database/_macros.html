@@ -12,6 +12,7 @@
    which ``export_menu`` exports. #}
 {% from "components/macros/icons.html" import icon %}
 {% from "components/macros/layout.html" import dropdown, highlighted, menu_heading, menu_item %}
+{% from "components/macros/table.html" import sort_arrows %}
 {% from "pages/overseer/_macros.html" import cell_copy, opens_rows, row_cell %}
 
 {% macro rows_off_note(reason) %}
@@ -34,10 +35,9 @@
 {%- endmacro %}
 
 {% macro rows_table(found, body, key=None, empty="No rows.", links=None, sorts=None) %}
-{% set arrows %}{{ icon("arrow-up", "rows-sort-up w-3 h-3", 2) }}{{ icon("arrow-down", "rows-sort-down w-3 h-3", 2) }}{% endset %}
 <table data-rows class="w-full text-xs font-mono">
   <thead class="sticky top-0 bg-aegis-bg">
-    <tr>{% for column in found.columns %}{% set order = sorts.get(column) if sorts else none %}<th data-column="{{ column }}"{% if order and order.sort %} aria-sort="{{ order.sort }}"{% endif %} class="px-3 py-1.5 text-left font-normal text-aegis-muted whitespace-nowrap">{% if order %}<a href="{{ order.url }}" {{ hx_replace(order.url, "#database-rows") }} class="rows-sort">{{ column }}{{ arrows }}</a>{% else %}<button type="button" data-sort-rows class="rows-sort">{{ column }}{{ arrows }}</button>{% endif %}{% if column == key %}<span class="ml-1 text-aegis-teal" title="The key the pages run on">⌗</span>{% endif %}</th>{% endfor %}</tr>
+    <tr>{% for column in found.columns %}{% set order = sorts.get(column) if sorts else none %}<th data-column="{{ column }}"{% if order and order.sort %} aria-sort="{{ order.sort }}"{% endif %} class="px-3 py-1.5 text-left font-normal text-aegis-muted whitespace-nowrap">{% if order %}<a href="{{ order.url }}" {{ hx_replace(order.url, "#database-rows") }} class="rows-sort">{{ column }}{{ sort_arrows() }}</a>{% else %}<button type="button" data-sort-rows class="rows-sort">{{ column }}{{ sort_arrows() }}</button>{% endif %}{% if column == key %}<span class="ml-1 text-aegis-teal" title="The key the pages run on">⌗</span>{% endif %}</th>{% endfor %}</tr>
   </thead>
   <tbody id="{{ body }}" {{ opens_rows() }}>
     {% for row in found.rows %}

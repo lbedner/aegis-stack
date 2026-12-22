@@ -1,6 +1,9 @@
-/* A table's rows (``rows_table``, pages/overseer/database/_macros.html),
-   sorted and exported in the browser. A header button sorts the rows shown
-   by its column, numbers as numbers, again for the other way (a header the
+/* A table's rows (``rows_table``, pages/overseer/database/_macros.html, and
+   a ``data_table`` whose columns say ``sort``), sorted and exported in the
+   browser. A header button sorts the rows shown by its column, numbers as
+   numbers, again for the other way (``data-sort-rows`` names the first way
+   where it is not up); a cell that reads otherwise than it sorts says what
+   to sort by (``data-sort``), a blank one last either way (a header the
    server orders by, an indexed column on Rows, is a link instead, ordering
    the whole table). Export takes the rows shown as the page shows them (a
    long cell cut, a secret hidden): CSV or JSON downloaded, or copied, as
@@ -62,12 +65,34 @@ function rowsOf(body) {
 function sortBody(body, index, desc) {
   const groups = [];
   [...body.children].forEach((tr) => {
-    if (tr.classList.contains('log-row')) groups.push([tr]);
+    if (tr.dataset.links === undefined) groups.push([tr]);
     else if (groups.length) groups[groups.length - 1].push(tr);
   });
-  const keyed = groups.map((group) => [group[0].cells[index]?.textContent.trim() ?? '', group]);
-  keyed.sort((a, b) => compare(a[0], b[0]) * (desc ? -1 : 1));
+  const keyed = groups.map((group) => {
+    const cell = group[0].cells[index];
+    return [cell?.dataset.sort ?? cell?.textContent.trim() ?? '', group];
+  });
+  const blank = ([, group]) => group[0].cells[index]?.dataset.sort === '';
+  keyed.sort((a, b) => blank(a) - blank(b) || compare(a[0], b[0]) * (desc ? -1 : 1));
   body.append(...keyed.flatMap(([, group]) => group));
+}
+function sortBy(th, order) {
+  [...th.parentElement.cells].forEach((cell) => {
+    cell.removeAttribute('aria-sort');
+  });
+  th.setAttribute('aria-sort', order);
+  sortBody(th.closest('table').tBodies[0], th.cellIndex, order === 'descending');
+}
+// The order picked in a ``data_table`` (``data-keeps-sort``), by the id it
+// is under: one sent again (a live table, another search) comes back in it.
+const picked = {};
+const sortKey = (table) => table.closest('[id]')?.id;
+function restoreSorts() {
+  document.querySelectorAll('table[data-keeps-sort]').forEach((table) => {
+    const kept = picked[sortKey(table)];
+    const th = kept && [...table.tHead.rows[0].cells].find((cell) => cell.textContent.trim() === kept.column);
+    if (th && th.getAttribute('aria-sort') !== kept.order) sortBy(th, kept.order);
+  });
 }
 
 function save(name, text, type) {
@@ -93,13 +118,16 @@ if (typeof document !== 'undefined') {
     const header = event.target.closest('[data-sort-rows]');
     if (!header) return;
     const th = header.closest('th');
-    const desc = th.getAttribute('aria-sort') === 'ascending';
-    [...th.parentElement.cells].forEach((cell) => {
-      cell.removeAttribute('aria-sort');
-    });
-    th.setAttribute('aria-sort', desc ? 'descending' : 'ascending');
-    sortBody(th.closest('table').tBodies[0], th.cellIndex, desc);
+    const now = th.getAttribute('aria-sort');
+    const other = now === 'ascending' ? 'descending' : 'ascending';
+    const order = now ? other : header.dataset.sortRows || 'ascending';
+    sortBy(th, order);
+    const table = th.closest('table');
+    if (table.matches('[data-keeps-sort]')) picked[sortKey(table)] = { column: th.textContent.trim(), order };
   });
+  // Before the swap paints, then once it settles (as app.js's restoreView).
+  document.addEventListener('htmx:afterSwap', restoreSorts);
+  document.addEventListener('htmx:load', restoreSorts);
   document.addEventListener('click', (event) => {
     const button = event.target.closest('[data-export]');
     if (!button) return;

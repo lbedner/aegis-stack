@@ -1,29 +1,28 @@
-{# The Models table, rendered on the page and pushed again by its stream. A
-   button answers at once (``data-api-done``); the row shows the rest. #}
-{% from "components/macros/layout.html" import card %}
+{# The Models table, rendered on the page and pushed again by its stream. An
+   entry answers at once (``data-api-done``); the row shows the rest. #}
+{% from "components/macros/layout.html" import dropdown %}
 {% from "components/macros/table.html" import data_table %}
-{% from "components/macros/form.html" import action %}
+{% from "pages/overseer/inference/_move.html" import move_item %}
+{% from "components/macros/feedback.html" import error_banner %}
 {% macro row_actions(row) -%}
-<span class="flex items-center justify-end">
-  {% if row.moving %}
-  {% elif row.loaded %}
-  {{ action("Unload", 'hx-post="' ~ partials ~ '/unload" hx-swap="none" hx-disabled-elt="this" data-api-done="Unloading" data-write', "warn", vals={"model": row.model}) }}
-  {% else %}
-  {{ action("Load", 'hx-post="' ~ partials ~ '/load" hx-swap="none" hx-disabled-elt="this" data-api-done="Loading" data-write', "primary", vals={"model": row.model}) }}
-  {% endif %}
-</span>
+{% call dropdown(options=True, key=row.model) %}{{ move_item(row, partials) }}{% endcall %}
 {%- endmacro %}
+{% if library is defined %}
+{% include "pages/overseer/inference/_library_held.html" %}
+{% else %}
 <div class="space-y-4">
   {% include "pages/overseer/inference/_unreachable.html" %}
-  {% call card(None, id="inference-models") %}
+  {{ error_banner(library_off) }}
+  <section id="inference-models">
     {{ data_table([
-      {"key": "model", "label": "Model"},
-      {"key": "build", "label": "Build"},
-      {"key": "context", "label": "Context", "align": "right"},
+      {"key": "model", "label": "Model", "sort": True},
+      {"key": "build", "label": "Build", "sort": True},
+      {"key": "context", "label": "Context", "align": "right", "sort": "tokens", "first": "descending"},
       {"key": "can", "label": "Can"},
-      {"key": "size", "label": "Size", "align": "right"},
-      {"key": "modified", "label": "Modified"},
-      {"key": "state", "label": "State", "kind": "status"},
-    ], models, actions=row_actions if can_move else none, empty="No models installed. Add one with " ~ engine.ADD_MODEL ~ ".") }}
-  {% endcall %}
+      {"key": "size", "label": "Size", "align": "right", "sort": "bytes", "first": "descending"},
+      {"key": "modified", "label": "Modified", "sort": "modified_at", "first": "descending"},
+      {"key": "state", "label": "State", "kind": "status", "sort": True},
+    ], models, actions=row_actions if can_move else none, empty="No models installed. Add one with " ~ engine.ADD_MODEL ~ ".", dense=True) }}
+  </section>
 </div>
+{% endif %}

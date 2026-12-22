@@ -171,6 +171,8 @@ async def section_context(db: Any, query: Any) -> dict[str, Any]:
                 "vendor": label(m.vendor),
                 "context": m.context_window or None,
                 "input": dollars(m.input_price),
+                "input_price": m.input_price,
+                "output_price": m.output_price,
                 "output": dollars(m.output_price),
                 "released": m.released_on,
             }

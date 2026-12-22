@@ -26,7 +26,9 @@ from app.components.inference.engine import (
     ModelDetails,
     RunningModel,
 )
+from app.components.inference.library import MODEL_ID, ModelLibrary
 from app.components.inference.metrics import Series
+from app.components.inference.splash_library import SplashLibrary
 from app.core.config import settings
 from app.core.constants import CONTAINER_HOST
 
@@ -101,7 +103,7 @@ class SplashEngine(BaseInferenceEngine):
     LABEL = "Splash"
     DEFAULT_URL = f"http://localhost:{PORT}"
     START = " ".join(serve_command("<owner/repo[:variant]>", PORT))
-    ADD_MODEL = "its --model, downloaded at the first start (make splash)"
+    ADD_MODEL = "inference download <owner/repo>"
     NEEDS: ClassVar[dict[str, str]] = {"glimmer-1.5": "1.9.0"}
     UPGRADE = f"brew upgrade {TAP}"
     RESTARTS = True
@@ -178,9 +180,13 @@ class SplashEngine(BaseInferenceEngine):
         return said.decode().removeprefix("Splash").strip() or None
 
     @classmethod
+    def library(cls) -> ModelLibrary:
+        return SplashLibrary()
+
+    @classmethod
     def starts_on(cls, model: str) -> bool:
-        """A Hugging Face ``owner/repo[:variant]``, downloaded at its start."""
-        return "/" in model
+        """A Hugging Face ``owner/repo[:variant]``, downloaded first."""
+        return MODEL_ID.fullmatch(model) is not None
 
     async def _read(self) -> tuple[dict[str, Any], dict[str, Any]]:
         """``/v1/models`` and ``/status``, read together."""

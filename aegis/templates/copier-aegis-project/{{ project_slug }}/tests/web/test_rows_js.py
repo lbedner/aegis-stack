@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from app.core.untrusted import FORMULA, defused
-from tests.web.node import call, run
+from tests.web.node import EVENTS, call, run
 
 ROWS_JS = Path("app/components/web_frontend/static/js/rows.js")
 # The server's rule, as the page hands it to rows.js (``data-formula``).
@@ -73,11 +73,64 @@ def test_a_sorted_row_keeps_its_keys_line_under_it() -> None:
     """The line of where a row's keys lead moves with its row."""
     script = """
 const c = require(ROWS_JS);
-const row = (v) => ({ classList: { contains: (n) => n === 'log-row' }, cells: [{ textContent: v }], v });
-const links = (v) => ({ classList: { contains: () => false }, cells: [], v });
+const row = (v) => ({ dataset: {}, cells: [{ textContent: v, dataset: {} }], v });
+const links = (v) => ({ dataset: { links: "" }, cells: [], v });
 const order = [];
 const body = { children: [row('10'), links('10 keys'), row('9'), row('-2')], append: (...rows) => order.push(...rows.map((r) => r.v)) };
 c.sortBody(body, 0, false);
 console.log(JSON.stringify(order));
 """
     assert run(script, ROWS_JS=ROWS_JS) == ["-2", "9", "10", "10 keys"]
+
+
+# A ``data_table`` of one sorted column, "Size", as rows.js sees it.
+TABLE = (
+    EVENTS
+    + """
+global.document = { addEventListener: on, querySelectorAll: () => tables };
+const table = (shown, first) => {
+  const attrs = {};
+  const body = { children: shown.map(([text, sort]) => (
+    { dataset: {}, cells: [{ textContent: text, dataset: sort === undefined ? {} : { sort } }] })),
+    append(...rows) { this.children = rows; } };
+  const it = { matches: () => true, closest: () => ({ id: 'offers' }), tBodies: [body] };
+  const th = { cellIndex: 0, textContent: ' Size ', closest: () => it,
+    getAttribute: (k) => attrs[k] ?? null, setAttribute: (k, v) => { attrs[k] = v; },
+    removeAttribute: (k) => { delete attrs[k]; } };
+  th.parentElement = { cells: [th] };
+  it.tHead = { rows: [th.parentElement] };
+  const button = { dataset: { sortRows: first }, closest: () => th };
+  it.press = () => fire('click', { target: { closest: (sel) => (sel === '[data-sort-rows]' ? button : null) } });
+  it.shown = () => body.children.map((tr) => tr.cells[0].textContent);
+  return it;
+};
+let tables = [];
+require(ROWS_JS);
+"""
+)
+
+
+def test_a_column_sorts_by_what_it_holds_not_how_it_reads() -> None:
+    """9.8 GB is under 10.2 GB and 900 MB under both; the largest is first
+    where the column says so, and a blank is last either way."""
+    script = """
+const sizes = table([['9.8 GB', '9800'], ['-', ''], ['900 MB', '900'], ['10.2 GB', '10200']], 'descending');
+sizes.press(); const once = sizes.shown();
+sizes.press(); console.log(JSON.stringify([once, sizes.shown()]));
+"""
+    assert run(TABLE + script, ROWS_JS=ROWS_JS) == [
+        ["10.2 GB", "9.8 GB", "900 MB", "-"],
+        ["900 MB", "9.8 GB", "10.2 GB", "-"],
+    ]
+
+
+def test_a_table_sent_again_keeps_the_order_picked() -> None:
+    """A download's progress, or another search, redraws the table."""
+    script = """
+table([['b'], ['a']], '').press();
+const again = table([['c'], ['a'], ['b']], '');
+tables = [again];
+fire('htmx:load', {});
+console.log(JSON.stringify(again.shown()));
+"""
+    assert run(TABLE + script, ROWS_JS=ROWS_JS) == ["a", "b", "c"]

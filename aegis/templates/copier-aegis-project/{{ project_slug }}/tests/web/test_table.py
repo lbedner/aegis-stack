@@ -52,6 +52,59 @@ class TestDataTable:
             "Amount",
         ]
 
+    def test_a_column_that_sorts_has_a_button_and_its_cells_their_value(self) -> None:
+        """``sort`` names the field holding what the cell shows, where the
+        text would sort wrong; a number or a date is its own."""
+        html = render(
+            [
+                {"key": "name", "label": "Name", "sort": True},
+                {
+                    "key": "size",
+                    "label": "Size",
+                    "sort": "bytes",
+                    "first": "descending",
+                },
+                {"key": "uses", "label": "Uses", "kind": "int", "sort": True},
+                {"key": "about", "label": "About"},
+            ],
+            [{"name": "a", "size": "1 KB", "bytes": 1024, "uses": 1200}],
+        )
+        heads = [text(b) for b in select(html, "th button[data-sort-rows]")]
+        assert heads == ["Name", "Size", "Uses"]
+        size = one(html, "th:nth-child(2) button")
+        assert size.get("data-sort-rows") == "descending"
+        cells = [td.get("data-sort") for td in select(html, "tbody td")]
+        assert cells == [None, "1024", "1200", None]
+        one(html, "table[data-keeps-sort]")
+
+    def test_a_dense_table_is_flat_on_the_canvas_under_its_header(self) -> None:
+        """As Logs and Voice > Models are: tight rows scrolling under a
+        header that stays, no card to bleed out of."""
+        html = render(COLUMNS, [Row(date(2026, 7, 15), "Coffee", -450)], dense=True)
+        scroller = one(html, "[data-scroll]")
+        assert "-mx-5" not in (scroller.get("class") or "").split()
+        assert "sticky" in (one(html, "thead").get("class") or "").split()
+        cell = select(html, "td")[0]
+        assert {"px-3", "py-1"} <= set((cell.get("class") or "").split())
+
+    def test_a_blank_cell_of_a_sorted_column_says_it_is_blank(self) -> None:
+        """Drawn as a dash, it would sort as one: first, not last."""
+        columns = [{"key": "released", "label": "Released", "sort": True}]
+        rows = [{"released": None}, {"released": "-"}, {"released": "2026-12-19"}]
+        cells = select(render(columns, rows), "td")
+        assert [c.get("data-sort") for c in cells] == ["", "", None]
+
+    def test_a_table_with_nothing_to_sort_has_plain_headings(self) -> None:
+        html = render(COLUMNS, [Row(date(2026, 7, 15), "Coffee", -450)])
+        none(html, "th button")
+        none(html, "table[data-keeps-sort]")
+
+    def test_a_row_says_what_the_filters_over_it_match(self) -> None:
+        html = render(
+            [{"key": "name", "label": "Name"}], [{"name": "a", "facets": {"by": "me"}}]
+        )
+        one(html, 'tr[data-facet-by="me"]')
+
     def test_cells_are_formatted_by_kind(self) -> None:
         html = render(COLUMNS, [Row(date(2026, 7, 15), "Coffee", -450)])
         cells = [text(td) for td in select(html, "tbody td")]

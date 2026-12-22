@@ -25,7 +25,12 @@
    more than one field), for a cell no kind covers; ``header`` is a macro
    rendering the column's heading in place of ``label`` (a select-all
    checkbox, say); ``align`` is ``left``
-   (default) or ``right``. Rows are objects or dicts; a blank value
+   (default) or ``right``; ``sort`` makes the heading a button that sorts
+   the rows shown (rows.js), by the cell or by the row's field it names (the
+   bytes behind "1.2 GB"), kept when the table is sent again, ``first`` the
+   way its first click goes (``ascending``). A dict row's ``facets`` are what
+   the filters over the table match it on (``data-facets``, app.js): a value
+   each, without spaces. Rows are objects or dicts; a blank value
    renders as a dash. Zero rows render ``empty_state`` instead.
 
    ``row_id`` names each ``<tr>`` (``row_id ~ "-" ~ row.id``) so an action
@@ -37,7 +42,7 @@
    start where the row says ``open``; a row that says ``flat`` has nothing
    to unfold (a row of its own among rows that hold others). #}
 {% from "components/macros/feedback.html" import empty_state %}
-{% from "components/macros/icons.html" import file_icon %}
+{% from "components/macros/icons.html" import file_icon, icon %}
 {% from "components/macros/layout.html" import avatar, badge %}
 
 {# A key, a rule, a path: monospace, wrapping anywhere so a long one
@@ -47,7 +52,7 @@
 {# A cell's muted second line (a link's, a status's ``sub``). #}
 {% macro _sub(value) %}{% if value.sub %}<div data-sub class="text-xs text-aegis-muted">{{ value.sub }}</div>{% endif %}{% endmacro %}
 
-{% macro _cell(row, col) -%}
+{% macro _cell(row, col, mark_size="sm") -%}
 {%- set value = row[col.key] if row is mapping or col.key is number else row|attr(col.key) -%}
 {%- if value is not defined or value is none or value == "" -%}
 -
@@ -64,7 +69,7 @@
 {{ "{:,}".format(value) }}
 {%- elif col.kind == "avatar" -%}
 {%- set icon_url = row["icon_url"] if row is mapping and "icon_url" in row else row|attr("icon_url") -%}
-<span class="inline-flex items-center gap-2">{{ avatar(value, icon_url if icon_url is string else None) }}<span>{{ value }}</span></span>
+<span class="inline-flex items-center gap-2">{{ avatar(value, icon_url if icon_url is string else None, mark_size) }}<span>{{ value }}</span></span>
 {%- elif col.kind == "code" -%}
 {{ _code(value) }}
 {%- elif col.kind == "file" -%}
@@ -73,7 +78,7 @@
 {%- set link -%}{% if value.url %}<a href="{{ value.url }}" {{ hx_replace(value.url, col.target or "#app-content") }} class="text-aegis-text hover:text-aegis-teal">{{ value.label }}</a>{% else %}{{ value.label }}{% endif %}{%- endset -%}
 {%- if col.mark -%}
 {%- set icon_url = row["icon_url"] if row is mapping and "icon_url" in row else row|attr("icon_url") -%}
-{%- set mark = avatar(value.label, icon_url if icon_url is string else None) -%}
+{%- set mark = avatar(value.label, icon_url if icon_url is string else None, mark_size) -%}
 {#- A second line stays under the label, beside the mark. -#}
 {%- if value.sub -%}
 <div class="flex items-start gap-2">{{ mark }}<div class="min-w-0">{{ link }}{{ _sub(value) }}</div></div>
@@ -96,10 +101,28 @@ text-aegis-text
 {%- endif -%}
 {%- endmacro %}
 
+{# What a cell of a ``sort`` column sorts by, where its text would not do:
+   a blank one's dash is nothing. #}
+{% macro _sorts(row, col) %}
+{%- set field = col.sort if col.sort is string else col.key -%}
+{%- set value = row[field] if row is mapping else row|attr(field) -%}
+{%- if value is none or value is undefined or value in ("", "-") %}data-sort=""
+{%- elif col.sort is string or col.kind in ("int", "money", "date") %}data-sort="{{ value }}"{% endif -%}
+{% endmacro %}
+
+{# A sorted heading's arrows, the one in force shown (``.rows-sort``). #}
+{% macro sort_arrows() %}{{ icon("arrow-up", "rows-sort-up w-3 h-3", 2) }}{{ icon("arrow-down", "rows-sort-down w-3 h-3", 2) }}{% endmacro %}
+
+{# Dense rows' classes, here and in the Overseer's lists (``rows_head``,
+   ``row_cell``): a cell, a heading, and the header kept over them. #}
+{% macro dense_cell() %}px-3 py-1{% endmacro %}
+{% macro dense_heading() %}px-3 py-1.5 font-medium{% endmacro %}
+{% macro dense_head() %}sticky top-0 z-10 bg-aegis-bg{% endmacro %}
+
 {# One row. ``id`` lets an action swap this row back by itself; ``oob``
    marks it as an out-of-band answer (pattern 2); ``actions`` is a macro
    (a call block's ``caller``) rendering the trailing actions cell. #}
-{% macro table_row(columns, row, id=None, oob=False, actions=None, expandable=False, flat=False) %}
+{% macro table_row(columns, row, id=None, oob=False, actions=None, expandable=False, flat=False, dense=False) %}
 {# A row swapped out of band travels wrapped: a bare <tr> at the top
    of a response bound for anything but a table is thrown away by the
    HTML parser, and its cells spill into whatever was being swapped — a
@@ -110,7 +133,7 @@ text-aegis-text
    one set of columns); either flag rides on the row itself. #}
 {% set heading = row is mapping and row.get("group") %}
 {% set indented = row is mapping and row.get("child") %}
-<tr {% if id %}id="{{ id }}"{% endif %} {% if oob %}hx-swap-oob="outerHTML"{% endif %} {% if expandable %}@click="open = !open"{% endif %} {% if heading %}data-group{% endif %} class="group hover:bg-aegis-border/20 transition-colors{{ ' cursor-pointer' if expandable }}{{ ' font-semibold bg-aegis-border/10' if heading }}">
+<tr {% if id %}id="{{ id }}"{% endif %} {% if oob %}hx-swap-oob="outerHTML"{% endif %} {% if expandable %}@click="open = !open"{% endif %} {% if heading %}data-group{% endif %} {% if row is mapping %}{% for name, value in (row.get("facets") or {}).items() %}data-facet-{{ name }}="{{ value }}" {% endfor %}{% endif %}class="group hover:bg-aegis-border/20 transition-colors{{ ' cursor-pointer' if expandable }}{{ ' font-semibold bg-aegis-border/10' if heading }}">
   {% if expandable %}
   <td class="pl-5 pr-0 py-2 w-4">
     <button type="button" @click.stop="open = !open" aria-expanded="false" :aria-expanded="open.toString()" aria-label="Details"
@@ -120,25 +143,28 @@ text-aegis-text
   <td></td>
   {% endif %}
   {% for col in columns %}
-  <td class="{{ 'pl-10 pr-5' if indented and loop.first else 'px-5' }} py-2 {{ 'whitespace-normal' if col.wrap else 'whitespace-nowrap' }} {{ 'text-right tabular-nums' if col.align == 'right' else 'text-left' }} {{ _tone(row, col) }}">{{ _cell(row, col) }}</td>
+  <td {% if col.sort %}{{ _sorts(row, col) }} {% endif %}class="{{ dense_cell() if dense else 'pl-10 pr-5 py-2' if indented and loop.first else 'px-5 py-2' }} {{ 'whitespace-normal' if col.wrap else 'whitespace-nowrap' }} {{ 'text-right tabular-nums' if col.align == 'right' else 'text-left' }} {{ _tone(row, col) }}">{{ _cell(row, col, "xs" if dense else "sm") }}</td>
   {% endfor %}
-  {% if actions %}<td class="px-2 py-2 text-right">{{ actions(row) }}</td>{% endif %}
+  {% if actions %}<td class="px-2 {{ 'py-0.5' if dense else 'py-2' }} text-right">{{ actions(row) }}</td>{% endif %}
 </tr>
 {% if oob %}</template>{% endif %}
 {% endmacro %}
 
 {# ``flush`` is the card bleed: on by default, because a table spans its
-   card; off where the caller already bleeds (a drawn card's table). #}
-{% macro data_table(columns, rows, empty="Nothing here yet", row_id=None, detail=None, actions=None, flush=True) %}
+   card; off where the caller already bleeds (a drawn card's table).
+   ``dense`` is a list to see much of at once, as Logs is: tight rows flat
+   on the canvas, in no card, scrolling under their header where what holds
+   the table bounds it (a flex column). #}
+{% macro data_table(columns, rows, empty="Nothing here yet", row_id=None, detail=None, actions=None, flush=True, dense=False) %}
 {% set actions = actions or (caller if caller is defined else None) %}
 {% if rows %}
-<div class="overflow-x-auto{{ " -mx-5" if flush }}">
-  <table class="w-full text-sm">
-    <thead>
+<div {% if dense %}data-scroll data-keeps-scroll class="min-h-0 overflow-auto border-t border-aegis-border"{% else %}class="overflow-x-auto{{ " -mx-5" if flush }}"{% endif %}>
+  <table {% if columns|selectattr("sort", "defined")|list %}data-keeps-sort {% endif %}class="w-full {{ 'text-xs' if dense else 'text-sm' }}">
+    <thead{% if dense %} class="{{ dense_head() }}"{% endif %}>
       <tr class="text-xxs text-aegis-muted caps border-b border-aegis-border">
         {% if detail %}<th scope="col"><span class="sr-only">Details</span></th>{% endif %}
         {% for col in columns %}
-        <th scope="col" class="px-5 py-2 font-medium {{ 'text-right' if col.align == 'right' else 'text-left' }}">{{ col.header() if col.header else col.label }}</th>
+        <th scope="col" class="{{ dense_heading() if dense else 'px-5 py-2 font-medium' }} {{ 'text-right' if col.align == 'right' else 'text-left' }}">{% if col.sort %}<button type="button" data-sort-rows="{{ col.first or '' }}" class="rows-sort caps">{{ col.label }}{{ sort_arrows() }}</button>{% else %}{{ col.header() if col.header else col.label }}{% endif %}</th>
         {% endfor %}
         {% if actions %}<th scope="col"><span class="sr-only">Actions</span></th>{% endif %}
       </tr>
@@ -147,7 +173,7 @@ text-aegis-text
     {% for row in rows %}
     {% set flat = row is mapping and row.get("flat") %}
     <tbody x-data="{ open: {{ 'true' if row is mapping and row.get('open') else 'false' }} }" class="border-b border-aegis-border/60 last:border-0">
-      {{ table_row(columns, row, id=(row_id ~ "-" ~ (row["id"] if row is mapping else row.id)) if row_id else None, actions=actions, expandable=not flat, flat=flat) }}
+      {{ table_row(columns, row, id=(row_id ~ "-" ~ (row["id"] if row is mapping else row.id)) if row_id else None, actions=actions, expandable=not flat, flat=flat, dense=dense) }}
       {% if not flat %}
       <tr data-detail x-show="open" x-cloak>
         <td colspan="{{ columns|length + 1 + (1 if actions else 0) }}" class="px-5 pb-4 pt-2 bg-aegis-border/10">{{ detail(row) }}</td>
@@ -158,7 +184,7 @@ text-aegis-text
     {% else %}
     <tbody class="divide-y divide-aegis-border/60">
       {% for row in rows %}
-      {{ table_row(columns, row, id=(row_id ~ "-" ~ (row["id"] if row is mapping else row.id)) if row_id else None, actions=actions) }}
+      {{ table_row(columns, row, id=(row_id ~ "-" ~ (row["id"] if row is mapping else row.id)) if row_id else None, actions=actions, dense=dense) }}
       {% endfor %}
     </tbody>
     {% endif %}

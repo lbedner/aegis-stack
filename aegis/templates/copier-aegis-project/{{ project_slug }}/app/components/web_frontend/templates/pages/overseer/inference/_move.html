@@ -1,0 +1,12 @@
+{# Load or Unload for a model the engine has (a ``model_rows`` row), an
+   entry in its row's menu, posted to the page's own action; the row shows
+   the rest. #}
+{% from "components/macros/layout.html" import menu_item %}
+{% macro move_item(row, partials) %}
+{% if row.moving %}
+{% elif row.loaded %}
+{{ menu_item("Unload", hx_post(partials ~ "/unload", 'hx-disabled-elt="this" data-api-done="Unloading" data-write'), vals={"model": row.model}) }}
+{% else %}
+{{ menu_item("Load", hx_post(partials ~ "/load", 'hx-disabled-elt="this" data-api-done="Loading" data-write'), vals={"model": row.model}) }}
+{% endif %}
+{% endmacro %}

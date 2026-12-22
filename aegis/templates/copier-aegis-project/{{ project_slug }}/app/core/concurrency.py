@@ -2,8 +2,8 @@
 CPU work off the event loop (``cpu_bound``), work not waited for
 (``background``), a stream that ends as the server starts shutting
 down (``until_closing``), one whose silences are named
-(``announce_waiting``), and one with what is told meanwhile
-(``interleave``).
+(``announce_waiting``), one with what is told meanwhile
+(``interleave``), and a subprocess stopped (``stop_process``).
 
 The slow thing in this stack is rarely the server and rarely the event
 loop. It is a ``for`` loop over items that do not depend on each other,
@@ -414,3 +414,16 @@ def _emptied(queue: asyncio.Queue[U]) -> list[U]:
     while not queue.empty():
         left.append(queue.get_nowait())
     return left
+
+
+async def stop_process(process: asyncio.subprocess.Process, seconds: float) -> None:
+    """End ``process``: asked to, then killed once ``seconds`` have passed."""
+    if process.returncode is not None:
+        return
+    process.terminate()
+    try:
+        async with asyncio.timeout(seconds):
+            await process.wait()
+    except TimeoutError:
+        process.kill()
+        await process.wait()

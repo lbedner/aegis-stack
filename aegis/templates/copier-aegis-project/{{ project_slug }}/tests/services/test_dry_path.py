@@ -313,14 +313,7 @@ def test_code_beside_a_providers_keys_calls_it(
 
 
 def _route(app: FastAPI, method: str, path: str) -> APIRoute:
-    found = next(
-        (
-            r
-            for r in app.routes
-            if isinstance(r, APIRoute) and r.path == path and method in r.methods
-        ),
-        None,
-    )
+    found = dry_path.find(app.routes, f"{method} {path}")
     if found is None:
         pytest.skip(f"no {method} {path} in this stack")
     return found

@@ -11,6 +11,7 @@ import pytest
 from app.components.web_frontend import overseer_sections
 from app.components.web_frontend.overseer_nav import build_navigation
 from app.components.web_frontend.overseer_sections import _optional_pages
+from app.core.app_routes import api_routes
 from app.core.overseer_pages import include_partials
 from tests.web.overseer import reported_only
 
@@ -48,7 +49,7 @@ def _with_page(
 def _partials_mounted() -> set[str]:
     router = APIRouter()
     include_partials(router)
-    return {route.path for route in router.routes}  # type: ignore[attr-defined]
+    return {route.path for route in api_routes(router.routes)}
 
 
 def test_a_services_page_is_listed_under_it(

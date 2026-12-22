@@ -161,7 +161,7 @@ def test_code_mode_config_caps_run_code_output_only(
     _build(_config(code_mode=True, tool_names=("lookup",)))
 
     limits = _caps_by_type(recording_agent)["ToolOutputLimits"]
-    assert limits.tool_filter == ["run_code"]
+    assert limits.tools == ["run_code"]
 
 
 def test_tool_granted_config_caps_all_tool_output_without_code_mode(
@@ -172,7 +172,7 @@ def test_tool_granted_config_caps_all_tool_output_without_code_mode(
     _build(_config(tool_names=("lookup",)))
 
     caps = _caps_by_type(recording_agent)
-    assert caps["ToolOutputLimits"].tool_filter == "all"
+    assert caps["ToolOutputLimits"].tools == "all"
     assert "CodeMode" not in caps
 
 

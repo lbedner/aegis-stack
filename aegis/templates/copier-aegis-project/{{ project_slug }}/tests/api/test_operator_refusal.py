@@ -20,6 +20,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 import pytest
 
+from app.core.app_routes import api_routes
 from app.core.config import settings
 from app.core.route_auth import route_uses_dependency
 from app.services.shared.deps import (
@@ -27,6 +28,7 @@ from app.services.shared.deps import (
     get_admin_actor,
     refusal_at,
 )
+from tests._routes import filled_path
 
 NO_AUTH = find_spec("app.services.auth") is None
 without_auth = pytest.mark.skipif(not NO_AUTH, reason="with auth: admins only")
@@ -68,14 +70,10 @@ def operator_calls(app: FastAPI) -> list[tuple[str, str]]:
     parameters filled in."""
     wanted = _operator_deps()
     found = []
-    for route in app.routes:
-        if not isinstance(route, APIRoute) or not (methods := _writes(route, wanted)):
+    for route in api_routes(app.routes):
+        if not (methods := _writes(route, wanted)):
             continue
-        path = route.path
-        for name in route.param_convertors:
-            path = path.replace("{" + name + ":path}", "x").replace(
-                "{" + name + "}", "1"
-            )
+        path = filled_path(route)
         found.extend((method, path) for method in sorted(methods))
     return found
 

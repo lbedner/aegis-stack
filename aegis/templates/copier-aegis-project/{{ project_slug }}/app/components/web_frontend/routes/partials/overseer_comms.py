@@ -27,7 +27,7 @@ async def _unready(key: str) -> Response | None:
 
 
 @router.post("/test-email")
-async def test_email(to: Annotated[str, Form()]) -> Response:
+async def test_email(to: Annotated[str, Form()] = "") -> Response:
     if refused := await _unready("email"):
         return refused
     try:
@@ -40,7 +40,7 @@ async def test_email(to: Annotated[str, Form()]) -> Response:
 
 
 @router.post("/test-sms")
-async def test_sms(to: Annotated[str, Form()]) -> Response:
+async def test_sms(to: Annotated[str, Form()] = "") -> Response:
     if refused := await _unready("sms"):
         return refused
     try:
@@ -72,7 +72,7 @@ async def new_domain(request: Request) -> Response:
 @router.post("/domains", response_class=HTMLResponse)
 async def add_domain(
     request: Request,
-    domain: Annotated[str, Form()],
+    domain: Annotated[str, Form()] = "",
 ) -> Response:
     """Add the domain to Resend (or find it, if it is there) and show the
     DNS records it needs."""

@@ -100,8 +100,8 @@ async def delete_objects(
 
 @router.post("/upload")
 async def upload(
-    bucket: Annotated[str, Form()],
     file: UploadFile,
+    bucket: Annotated[str, Form()] = "",
     prefix: Annotated[str, Form()] = "",
 ) -> Response:
     """Store the file in the open folder, then show that folder again."""

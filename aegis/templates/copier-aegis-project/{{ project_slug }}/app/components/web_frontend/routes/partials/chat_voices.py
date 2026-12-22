@@ -155,7 +155,7 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
     @router.post("/voices/calls", response_class=HTMLResponse)
     async def pick_for_calls(
         request: Request,
-        model_id: Annotated[str, Form()],
+        model_id: Annotated[str, Form()] = "",
         db: AsyncSession = Depends(get_async_db),
     ) -> Response:
         """What a live call runs on, the active voice's engine; a refused
@@ -175,7 +175,7 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
     @router.post("/voices/hears", response_class=HTMLResponse)
     async def hear_with(
         request: Request,
-        model_id: Annotated[str, Form()],
+        model_id: Annotated[str, Form()] = "",
         db: AsyncSession = Depends(get_async_db),
     ) -> Response:
         """What hears the caller on a chained call: the call setup's model,

@@ -11,8 +11,9 @@ display, and the caller still clips what the model reads. Old turns stay in
 the table but scroll out of the model's window.
 
 Commit policy: this store ADDS + FLUSHES but never commits. The request's
-session dependency (``get_async_db``) commits once the streamed response
-finishes; leaving the commit to the caller also keeps transactional test
+session dependency (``get_async_db``) commits when the handler returns,
+before a stream is sent, so what is stored while streaming needs a session of
+its own; leaving the commit to the caller also keeps transactional test
 fixtures isolated (a mid-fixture commit would fight their rollback).
 """
 

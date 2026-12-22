@@ -6,7 +6,7 @@ database) the overview is what its settings use. Beside it, how every
 voice says terms (``pronunciation_list``): read on every stack, changed
 where there is a database to keep the change."""
 
-from collections.abc import AsyncIterator
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -30,15 +30,16 @@ CHANGE = [Depends(get_admin_actor)]
 KEEPS_PROFILES = hasattr(ai, "design")
 
 
-async def _session() -> AsyncIterator[Any]:
-    """The database, where the stack keeps voice profiles; else None."""
-    if not KEEPS_PROFILES:
-        yield None
-        return
+async def _no_session() -> None:
+    return None
+
+
+# The database, where the stack keeps voice profiles; else None.
+_session: Callable[..., Any] = _no_session
+if KEEPS_PROFILES:
     from app.core.db import get_async_db
 
-    async for session in get_async_db():
-        yield session
+    _session = get_async_db
 
 
 @router.get("/overview", response_model=VoiceOverview)

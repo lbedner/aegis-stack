@@ -28,6 +28,7 @@ from starlette.responses import StreamingResponse
 from starlette.routing import BaseRoute
 
 from app.core import source_index
+from app.core.app_routes import api_routes
 from app.core.concurrency import once
 from app.core.log import logger
 from app.core.route_auth import route_requires_auth
@@ -255,7 +256,7 @@ def statement_count(func: Any) -> int:
 
 
 def label(route: APIRoute) -> str:
-    methods = ",".join(sorted(m for m in route.methods if m != "HEAD"))
+    methods = ",".join(sorted(m for m in route.methods or () if m != "HEAD"))
     return f"{methods} {route.path}"
 
 
@@ -311,7 +312,7 @@ def _thin_route(route: APIRoute) -> bool:
 def routes(source: Iterable[BaseRoute]) -> list[tuple[str, APIRoute]]:
     """The routes the API publishes: everything in the OpenAPI schema."""
     return [
-        (label(r), r) for r in source if isinstance(r, APIRoute) and r.include_in_schema
+        (label(r), r) for r in api_routes(source) if r.include_in_schema
     ]
 
 

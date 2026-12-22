@@ -279,7 +279,7 @@ def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:
         @operator.post("/models", response_class=HTMLResponse)
         async def pick_model(
             request: Request,
-            model_id: Annotated[str, Form()],
+            model_id: Annotated[str, Form()] = "",
             q: Annotated[str, Form()] = "",
         ) -> Response:
             """A pick sets the chat model and updates the dialog in place

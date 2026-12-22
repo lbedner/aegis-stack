@@ -17,6 +17,7 @@ import inspect
 import threading
 from typing import Any
 
+from fastapi.routing import iter_route_contexts
 from starlette.applications import Starlette
 from starlette.routing import Route
 import yaml
@@ -207,8 +208,8 @@ def _routes(app: Starlette, placed: Placed) -> list[RouteNode]:
             path=route.path,
             **placed(route.endpoint),
         )
-        for route in app.routes
-        if isinstance(route, Route)
+        for route in iter_route_contexts(app.routes)
+        if isinstance(route.original_route, Route)
         for method in sorted(route.methods or ())
     }
     return list(found.values())

@@ -366,7 +366,7 @@ def agent_capabilities(config: AgentConfig) -> list[Any]:
                 # Explicit, not Monty's 30 s / 256 MiB: the sandbox shares
                 # the webserver process with every other request.
                 resource_limits={
-                    "max_duration_secs": settings.AI_CODE_MODE_MAX_SECONDS,
+                    "max_duration_seconds": settings.AI_CODE_MODE_MAX_SECONDS,
                     "max_memory": settings.AI_CODE_MODE_MAX_MEMORY_BYTES,
                 },
             )
@@ -430,7 +430,7 @@ def _tool_output_limits(*, code_mode: bool = False) -> Any:
                 action=Truncate(max_chars=TOOL_OUTPUT_CHAR_LIMIT),
             )
         ],
-        tool_filter=[RUN_CODE] if code_mode else "all",
+        tools=[RUN_CODE] if code_mode else "all",
     )
 
 

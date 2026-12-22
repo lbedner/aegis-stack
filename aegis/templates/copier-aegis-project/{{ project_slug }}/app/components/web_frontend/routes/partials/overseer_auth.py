@@ -99,8 +99,8 @@ def _messages(exc: ValidationError) -> list[str]:
 @router.post("/users", response_class=HTMLResponse)
 async def create_user(
     request: Request,
-    email: Annotated[str, Form()],
-    password: Annotated[str, Form()],
+    email: Annotated[str, Form()] = "",
+    password: Annotated[str, Form()] = "",
     full_name: Annotated[str, Form()] = "",
     user: User | None = Depends(get_optional_user),
     user_service: UserService = Depends(get_user_service),

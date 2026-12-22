@@ -10,6 +10,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 import pytest
 
+from app.core.app_routes import api_routes
 from app.services.shared.deps import Actor, get_admin_actor, get_owner_user_id
 from app.services.system.patterns import dependency_names
 from tests.services.rag.fakes import FakeIndex, fake_paths_of
@@ -22,11 +23,7 @@ ADMIN_READS = {"/api/v1/rag/knowable"}
 
 
 def _routes(app: FastAPI) -> list[APIRoute]:
-    return [
-        r
-        for r in app.routes
-        if isinstance(r, APIRoute) and r.path.startswith("/api/v1/rag")
-    ]
+    return [r for r in api_routes(app.routes) if r.path.startswith("/api/v1/rag")]
 
 
 def test_every_rag_route_asks_who_is_calling(app: FastAPI) -> None:

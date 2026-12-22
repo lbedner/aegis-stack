@@ -19,6 +19,7 @@ from fastapi.routing import APIRoute
 from starlette.routing import BaseRoute
 
 from app.core import exposure, secrets, source_index
+from app.core.app_routes import api_routes
 from app.core.ontology import calls
 from app.core.ontology.model import Mode
 from app.core.source_index import Index, within
@@ -70,8 +71,8 @@ def find(routes: Iterable[BaseRoute], key: str) -> APIRoute | None:
     return next(
         (
             r
-            for r in routes
-            if isinstance(r, APIRoute) and r.path == path and method in r.methods
+            for r in api_routes(routes)
+            if r.path == path and method in r.methods
         ),
         None,
     )

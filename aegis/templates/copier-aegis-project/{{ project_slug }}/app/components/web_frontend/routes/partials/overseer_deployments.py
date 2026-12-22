@@ -233,7 +233,7 @@ async def _save(
 
 
 def _record_fields(
-    host: Annotated[str, Form()],
+    host: Annotated[str, Form()] = "",
     type_: Annotated[str, Form(alias="type")] = "A",
     value: Annotated[str, Form()] = "",
     ttl: Annotated[str, Form()] = "",

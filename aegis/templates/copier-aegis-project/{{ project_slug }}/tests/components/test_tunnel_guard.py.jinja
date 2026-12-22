@@ -108,12 +108,13 @@ class TestRegistration:
 def test_the_guarded_path_is_the_real_webhook_route() -> None:
     """The guard and the startup hook name the route once; this catches the
     router moving it."""
+    from app.core.app_routes import api_routes
     from app.integrations.main import create_integrated_app
 
     routes = {
         (route.path, method)
-        for route in create_integrated_app().routes
-        for method in getattr(route, "methods", None) or ()
+        for route in api_routes(create_integrated_app().routes)
+        for method in route.methods or ()
     }
 
     assert (PLAID_WEBHOOK_PATH, "POST") in routes

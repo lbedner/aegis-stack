@@ -30,6 +30,7 @@ import httpx
 from app.components.backend.api.auth.sessions import refused_sign_in, sign_in
 from app.core.db import get_async_db
 from app.core.formatting import site_path
+from app.core.github import GitHub
 from app.core.time import utcnow
 from app.services.auth.deps import get_refresh_service, get_user_service
 from app.core.log import logger
@@ -93,7 +94,6 @@ def _build_oauth(keys: dict[str, str | None]) -> OAuth:
         client_secret=keys.get("GITHUB_OAUTH_CLIENT_SECRET"),
         access_token_url="https://github.com/login/oauth/access_token",
         authorize_url="https://github.com/login/oauth/authorize",
-        api_base_url="https://api.github.com/",
         # ``read:user`` exposes the profile; ``user:email`` is separate
         # and needed to fetch the primary + verified email, which
         # GitHub does not always include in the profile payload.
@@ -238,25 +238,14 @@ async def github_callback(
 
     # Fetch profile + primary email (both hit api.github.com).
     try:
-        async with httpx.AsyncClient(
-            headers={
-                "Authorization": f"Bearer {token['access_token']}",
-                "Accept": "application/vnd.github+json",
-            },
-            timeout=_OAUTH_HTTP_TIMEOUT,
-        ) as client:
-            profile_resp = await client.get("https://api.github.com/user")
-            emails_resp = await client.get("https://api.github.com/user/emails")
-    except httpx.TimeoutException as exc:
-        logger.warning("GitHub profile/email fetch timed out: %s", exc)
-        return RedirectResponse(url="/login?oauth_error=1", status_code=302)
-
-    if profile_resp.status_code != 200 or emails_resp.status_code != 200:
-        logger.warning(
-            "GitHub profile/email fetch failed: profile=%d emails=%d",
-            profile_resp.status_code,
-            emails_resp.status_code,
-        )
+        # Someone waits on this page: no waiting out a rate limit.
+        async with GitHub(
+            token["access_token"], timeout=_OAUTH_HTTP_TIMEOUT, patience=0
+        ) as api:
+            profile_resp = await api.read("/user")
+            emails_resp = await api.read("/user/emails")
+    except httpx.HTTPError as exc:  # refused, unanswered or rate limited
+        logger.warning("GitHub profile/email fetch failed: %r", exc)
         return RedirectResponse(url="/login?oauth_error=1", status_code=302)
 
     profile = profile_resp.json()

@@ -9,9 +9,6 @@ All Insights configuration is done through environment variables in your `.env` 
 INSIGHT_GITHUB_TOKEN=ghp_your_personal_access_token
 INSIGHT_GITHUB_OWNER=your-username
 INSIGHT_GITHUB_REPO=your-repo
-
-# Collection interval (hours)
-INSIGHT_COLLECTION_GITHUB_HOURS=6
 ```
 
 ### Token requirements
@@ -23,9 +20,6 @@ The GitHub token needs `repo` scope for traffic data access. Stars data requires
 ```bash
 # Required for PyPI collector
 INSIGHT_PYPI_PACKAGE=your-package-name
-
-# Collection interval (hours)
-INSIGHT_COLLECTION_PYPI_HOURS=24
 ```
 
 No API key needed - PyPI data is queried from the public ClickHouse endpoint.
@@ -36,9 +30,6 @@ No API key needed - PyPI data is queried from the public ClickHouse endpoint.
 # Required for Plausible collector
 INSIGHT_PLAUSIBLE_API_KEY=your_plausible_api_key
 INSIGHT_PLAUSIBLE_SITES=your-site.com
-
-# Collection interval (hours)
-INSIGHT_COLLECTION_PLAUSIBLE_HOURS=1
 ```
 
 ### Multiple sites
@@ -63,20 +54,22 @@ my-app insights reddit add https://reddit.com/r/subreddit/comments/id/title
 
 ## Collection Intervals
 
-Each source has a configurable collection interval. The scheduler runs collections automatically.
+The scheduler runs each source's collection (`app/services/insights/scheduled_jobs.py`).
 
-| Source | Default | Env Variable | Notes |
-|--------|---------|-------------|-------|
-| GitHub Traffic | 6h | `INSIGHT_COLLECTION_GITHUB_HOURS` | Must run within 14 days or data is lost |
-| GitHub Stars | 24h | Fixed | Stars don't change frequently |
-| GitHub Events | 24h | Fixed | ClickHouse data updates daily |
-| PyPI | 24h | `INSIGHT_COLLECTION_PYPI_HOURS` | ClickHouse has ~2 day lag |
-| Plausible | 24h | `INSIGHT_COLLECTION_PLAUSIBLE_HOURS` | Lower intervals (1h) useful for near-real-time data |
-| Reddit | On-demand | N/A | Manual via CLI |
+| Source | Runs | Notes |
+|--------|------|-------|
+| GitHub Traffic | Daily, 12:00 | Must run within 14 days or data is lost |
+| GitHub Stars | Daily, 12:00 | Only new stars are read |
+| GitHub Events | Daily, 12:00 | ClickHouse data updates daily |
+| PyPI | Daily, 18:00 | ClickHouse has ~2 day lag |
+| Plausible | Hourly | |
+| Reddit | On-demand | Manual via CLI |
+
+When GitHub's rate limit is spent, a run waits up to a minute for it and is otherwise put off: what it already wrote is kept, and the next run reads the rest.
 
 ### Staleness detection
 
-Sources are considered stale after 3x their configured interval. A stale source triggers a warning badge on the Insights card in Overseer.
+Sources are considered stale after 3x their collection interval. A stale source triggers a warning badge on the Insights card in Overseer.
 
 ## Scheduler Setup
 

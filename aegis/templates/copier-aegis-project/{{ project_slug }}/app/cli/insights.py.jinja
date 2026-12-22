@@ -140,6 +140,8 @@ def _print_collection_result(result: "CollectionResult") -> None:
               written=result.rows_written,
               skipped=result.rows_skipped),
         )
+        if result.error:  # put off part way: the next run reads the rest
+            theme.warn(f"  {result.error}")
         if result.records_broken:
             theme.warn(
                 t("insights.collect_records", records=", ".join(result.records_broken)),

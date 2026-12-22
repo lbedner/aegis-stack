@@ -34,6 +34,7 @@ from uuid import uuid4
 
 import httpx
 
+from app.core.github import GitHub
 from app.core.log import logger
 
 from . import branches, hooks, transcript
@@ -80,8 +81,6 @@ INTERRUPT_SECONDS = 10.0
 QUIET_SECONDS = 1200.0
 # Where what an agent's session says goes: posted to its run (``run_once``).
 Tell = Callable[[list[Line]], Awaitable[None]]
-GITHUB_API = "https://api.github.com"
-GITHUB_TRANSPORT: httpx.AsyncBaseTransport | None = None
 NO_GITHUB_TOKEN = (
     f"No {GITHUB_TOKEN_ENV} where this runner runs: it pushes with a GitHub "
     "token for the repository (Contents and Pull requests, read and write)."
@@ -155,7 +154,12 @@ async def run_once(
         worktrees=str(runner.home) if runner.home else None,
         timeout=runner.timeout_seconds,
     )
-    async with _client(runner.url.rstrip("/"), runner.token, transport) as api:
+    async with httpx.AsyncClient(
+        base_url=runner.url.rstrip("/"),
+        headers={"Authorization": f"Bearer {runner.token}"},
+        transport=transport,
+        timeout=30.0,
+    ) as api:
         claimed = await api.post(CLAIM, json=asking.model_dump())
         claimed.raise_for_status()
         if claimed.status_code == 204:
@@ -216,18 +220,6 @@ def _marked(answer: Answer) -> Answer:
     return answer.model_copy(update={"result": said.rstrip(), "unanswered": True})
 
 
-def _client(
-    url: str, token: str, transport: httpx.AsyncBaseTransport | None
-) -> httpx.AsyncClient:
-    """An API at ``url``, sent ``token``."""
-    return httpx.AsyncClient(
-        base_url=url,
-        headers={"Authorization": f"Bearer {token}"},
-        transport=transport,
-        timeout=30.0,
-    )
-
-
 async def _pushed(runner: Runner, run: ClaimedRun) -> Answer:
     """The run's branch pushed from the worktree this runner keeps for it,
     and its pull request opened (or the one already open): its link. The
@@ -258,7 +250,7 @@ async def _pushed(runner: Runner, run: ClaimedRun) -> Answer:
     title, _, body = said.partition("\n")
     branches.push(path, slug, branch, token)
     try:
-        async with _client(GITHUB_API, token, GITHUB_TRANSPORT) as github:
+        async with GitHub(token) as github:
             about = "\n\n".join(filter(None, (body.strip(), run.prompt.strip())))
             url = await branches.pull_request(
                 github, slug, branch, title.strip(), about

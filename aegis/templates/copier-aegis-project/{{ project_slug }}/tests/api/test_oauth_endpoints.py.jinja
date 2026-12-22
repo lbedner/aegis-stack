@@ -9,6 +9,7 @@ fragile and tightly coupled to library internals; the per-path logic
 is what would actually break.
 """
 
+import httpx
 import pytest
 from app.core.client_session import REFRESH_COOKIE, cookie_name
 from app.core.config import settings
@@ -161,6 +162,50 @@ class TestDisabledAccountOAuth:
         )
         assert response.headers["location"] == "/login?error=disabled"
         assert "set-cookie" not in response.headers
+
+
+@pytest.mark.parametrize(
+    ("answer", "lands"),
+    [
+        (httpx.Response(200, json=[]), "/login?oauth_error=no_email"),
+        (httpx.Response(429, headers={"retry-after": "5"}), "/login?oauth_error=1"),
+        (httpx.Response(401), "/login?oauth_error=1"),
+        (httpx.ConnectError("no route"), "/login?oauth_error=1"),
+    ],
+)
+async def test_a_github_that_does_not_answer_lands_back_at_login(
+    monkeypatch: pytest.MonkeyPatch, answer: httpx.Response | Exception, lands: str
+) -> None:
+    """GitHub is asked who signed in with their own token; one that is rate
+    limited or out of reach is a login page, not a wait or a 500."""
+    from unittest.mock import AsyncMock
+
+    from starlette.requests import Request
+
+    from app.components.backend.api.auth import oauth
+    from app.core import github
+    from tests._github import answering
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if isinstance(answer, Exception):
+            raise answer
+        if request.url.path == "/user":
+            return httpx.Response(
+                answer.status_code, json={"id": 1}, headers={"retry-after": "5"}
+            )
+        return answer
+
+    client = AsyncMock()
+    client.authorize_access_token.return_value = {"access_token": "theirs"}
+    monkeypatch.setattr(oauth, "_oauth_client", AsyncMock(return_value=client))
+    asked = answering(monkeypatch, handle)
+    monkeypatch.setattr(github, "sleep", AsyncMock(side_effect=AssertionError))
+
+    response = await oauth.github_callback(
+        Request({"type": "http", "headers": []}), AsyncMock(), AsyncMock()
+    )
+    assert response.headers["location"] == lands
+    assert asked[0].headers["authorization"] == "Bearer theirs"
 
 
 class TestOAuthRetiresTheSessionItReplaces:

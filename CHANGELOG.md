@@ -96,6 +96,15 @@
 
 ### Changed
 
+- **The app calls GitHub from one place.** `app/core/github.py` holds the
+  address, headers, paging, unchanged answers (`ETag`) and waiting out a
+  rate limit, for insights, GitHub sign-in and the runner's pull requests;
+  a stack with none of them has no such file. A spent rate limit no longer
+  fails an insights run: what it wrote is kept and the next run reads the
+  rest. (#1917)
+- **Insights' `INSIGHT_COLLECTION_*_HOURS` settings are gone.** Nothing read
+  them; the schedule is the scheduler's. An `.env` that still sets one
+  starts as before. (#1917)
 - **The twin's tools say when a list is cut.** `ontology` takes a `limit`
   (100, raised by the caller up to 2000) and its `text` matches word by
   word over a node's id and description; several nodes in one ask answer
@@ -162,6 +171,14 @@
 
 ### Fixed
 
+- **GitHub sign-in survives GitHub being out of reach.** Any failed call but
+  a timeout was a 500; it is the login page with its error now.
+- **A star keeps its profile.** One whose profile GitHub did not answer for
+  was saved without it and never read again; now the next run reads it.
+- **GitHub Traffic no longer shows as stale every day.** It runs daily and
+  was expected every 6 hours; a stack corrects its row when it starts.
+- **Removing auth from a stack with social sign-in leaves one that starts.**
+  Auth's options stayed on, and with them an import of a deleted module.
 - **A disabled or deleted person's MCP tokens stop working.** They were
   still answered, though the person could no longer sign in.
 - **Links the app gives out follow the port it is served on.** An unset

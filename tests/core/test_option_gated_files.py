@@ -15,6 +15,7 @@ import inspect
 from typing import Any
 
 import pytest
+from jinja2 import Environment, FileSystemLoader
 
 from aegis.constants import AnswerKeys, StorageBackends
 from aegis.core import post_gen_tasks
@@ -24,6 +25,7 @@ from aegis.core.component_files import (
     get_all_owned_paths,
     get_component_files,
     get_copier_defaults,
+    get_template_path,
 )
 from aegis.core.components import COMPONENTS
 from aegis.core.services import SERVICES
@@ -142,3 +144,52 @@ def test_a_persisted_ai_adds_its_tables_and_a_memory_one_does_not() -> None:
 
     assert not memory & gated
     assert "app/services/ai/models/agents/__init__.py" in sqlite & gated
+
+
+@pytest.mark.parametrize(
+    "rel", ["app/core/github.py", "tests/_github.py", "tests/core/test_github.py"]
+)
+@pytest.mark.parametrize(
+    ("answers", "ships"),
+    [
+        ({}, False),
+        # On by default, so alone it says nothing: insights is what asks it.
+        ({AnswerKeys.INSIGHTS_GITHUB: True}, False),
+        ({AnswerKeys.INSIGHTS: True, AnswerKeys.INSIGHTS_GITHUB: False}, False),
+        ({AnswerKeys.INSIGHTS: True, AnswerKeys.INSIGHTS_GITHUB: True}, True),
+        ({AnswerKeys.AUTH: True, AnswerKeys.AUTH_OAUTH: True}, True),
+        ({AnswerKeys.include_key("runner"): True}, True),
+    ],
+)
+def test_the_github_client_ships_where_something_calls_github(
+    rel: str, answers: dict[str, Any], ships: bool
+) -> None:
+    """Three parts share it, so no spec owns it: its own gate decides, and
+    an empty render is no file (``sweep_empty_stubs``)."""
+    assert rel not in get_all_owned_paths()
+    rendered = _render(f"{rel}.jinja", answers)
+    assert bool(rendered.strip()) is ships
+
+
+def _render(rel: str, answers: dict[str, Any]) -> str:
+    env = Environment(loader=FileSystemLoader(str(get_template_path())))
+    template = env.get_template(f"{{{{ project_slug }}}}/{rel}")
+    return template.render({**get_copier_defaults(), **answers})
+
+
+def test_removing_auth_takes_its_options_with_it() -> None:
+    """Left on, ``include_oauth`` kept the router's import of a module the
+    removal had deleted: the app did not start."""
+    had = {
+        AnswerKeys.AUTH: True,
+        AnswerKeys.AUTH_LEVEL: "org",
+        AnswerKeys.AUTH_RBAC: True,
+        AnswerKeys.AUTH_ORG: True,
+        AnswerKeys.AUTH_OAUTH: True,
+        AnswerKeys.AUTH_GUEST: True,
+    }
+    left = {**had, AnswerKeys.AUTH: False, **SERVICES["auth"].reset_answers_on_remove}
+    router = "app/components/backend/api/routing.py.jinja"
+    assert "api.auth" in _render(router, had)
+    assert "api.auth" not in _render(router, left)
+    assert not [key for key, value in left.items() if value is True]

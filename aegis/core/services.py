@@ -316,6 +316,15 @@ SERVICES: dict[str, ServiceSpec] = {
             "alembic==1.16.5",
             "email-validator==2.2.0",
         ],
+        # Options of a service that is gone would keep what they gate: the
+        # router's import of a sign-in module that was deleted.
+        reset_answers_on_remove={
+            AnswerKeys.AUTH_LEVEL: "basic",
+            AnswerKeys.AUTH_RBAC: False,
+            AnswerKeys.AUTH_ORG: False,
+            AnswerKeys.AUTH_OAUTH: False,
+            AnswerKeys.AUTH_GUEST: False,
+        },
         template_files=[
             "app/components/backend/api/auth/",
             "app/models/user.py",
@@ -1124,14 +1133,10 @@ SERVICES: dict[str, ServiceSpec] = {
                 "app/services/insights",
                 "app/components/backend/api/insights.py",
                 "app/cli/insights.py",
-                "tests/services/test_insights_collectors.py",
                 "tests/services/test_insight_service.py",
                 "tests/services/test_insights_jobs.py",
                 "tests/services/test_query_service.py",
                 "tests/services/test_collector_service.py",
-                "tests/services/test_collector_github_traffic.py",
-                "tests/services/test_collector_github_events.py",
-                "tests/services/test_collector_github_stars.py",
                 "tests/services/test_collector_pypi.py",
                 "tests/services/test_collector_plausible.py",
                 "tests/services/test_collector_reddit.py",
@@ -1148,6 +1153,19 @@ SERVICES: dict[str, ServiceSpec] = {
                 "app/core/graphql.py",
                 "tests/core/test_graphql_client.py",
             ],
+            extras={
+                # The GitHub source: its collectors read through
+                # ``app/core/github.py``, which a stack without it lacks.
+                "insights_github": [
+                    "app/services/insights/adapters/collectors/github_events.py",
+                    "app/services/insights/adapters/collectors/github_stars.py",
+                    "app/services/insights/adapters/collectors/github_traffic.py",
+                    "tests/services/test_insights_collectors.py",
+                    "tests/services/test_collector_github_events.py",
+                    "tests/services/test_collector_github_stars.py",
+                    "tests/services/test_collector_github_traffic.py",
+                ],
+            },
         ),
     ),
     "payment": ServiceSpec(

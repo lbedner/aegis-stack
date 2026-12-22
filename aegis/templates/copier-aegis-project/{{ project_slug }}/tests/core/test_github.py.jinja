@@ -1,0 +1,150 @@
+{%- if (include_insights and insights_github) or include_oauth or include_runner -%}
+"""The app's one connection to GitHub (``app.core.github``), against a
+GitHub that answers from the test."""
+
+import time
+
+import httpx
+import pytest
+
+from app.core import github
+from tests._github import answering
+
+
+@pytest.fixture
+def slept(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The waits, taken at once."""
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(github, "sleep", wait)
+    return waits
+
+
+async def test_a_call_says_who_asks_and_which_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = answering(monkeypatch, lambda _: httpx.Response(200, json={}))
+    async with github.GitHub("t1") as api:
+        await api.read("/user")
+    (mine,) = sent
+    assert str(mine.url) == "https://api.github.com/user"
+    assert mine.headers["authorization"] == "Bearer t1"
+    assert mine.headers["accept"] == "application/vnd.github+json"
+    assert mine.headers["x-github-api-version"]
+
+
+async def test_a_list_is_read_to_its_last_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each page as GitHub links it, what was asked kept in its links."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params.get("page", 1))
+        link = f'<{github.API}/repos/a/b/issues?state=all&page={page + 1}>; rel="next"'
+        return httpx.Response(
+            200, json=[page], headers={"link": link} if page < 3 else {}
+        )
+
+    sent = answering(monkeypatch, answer)
+    async with github.GitHub("t1") as api:
+        read = [
+            row
+            async for page in api.pages("/repos/a/b/issues", {"state": "all"})
+            for row in page.json()
+        ]
+    assert read == [1, 2, 3]
+    assert [r.url.params["state"] for r in sent] == ["all"] * 3
+
+
+async def test_what_has_not_changed_is_not_sent_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first page asked with its last ETag: a 304 is the whole list."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("if-none-match") == '"v1"':
+            return httpx.Response(304)
+        return httpx.Response(200, json=[1], headers={"etag": '"v1"'})
+
+    answering(monkeypatch, answer)
+    async with github.GitHub("t1") as api:
+        (first,) = [p async for p in api.pages("/repos/a/b/issues")]
+        etag = first.headers["etag"]
+        (again,) = [p async for p in api.pages("/repos/a/b/issues", etag=etag)]
+    assert first.json() == [1]
+    assert again.status_code == httpx.codes.NOT_MODIFIED
+
+
+@pytest.mark.parametrize(
+    ("status", "headers"),
+    [
+        (429, {"retry-after": "7"}),
+        (403, {"retry-after": "7"}),  # too fast, with quota left
+        (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "now+7"}),
+    ],
+)
+async def test_a_short_rate_limit_is_waited_out(
+    monkeypatch: pytest.MonkeyPatch,
+    slept: list[float],
+    status: int,
+    headers: dict[str, str],
+) -> None:
+    reset = {
+        k: v.replace("now+7", str(int(time.time()) + 7)) for k, v in headers.items()
+    }
+    left = [httpx.Response(status, headers=reset), httpx.Response(200, json=[1])]
+    answering(monkeypatch, lambda _: left.pop(0))
+    async with github.GitHub("t1") as api:
+        assert (await api.read("/user")).json() == [1]
+    assert slept == [pytest.approx(7, abs=1.5)]
+
+
+async def test_a_long_rate_limit_is_said_not_slept_through(
+    monkeypatch: pytest.MonkeyPatch, slept: list[float]
+) -> None:
+    """A spent hour, and short ones that add up past the client's patience,
+    one call's or several's."""
+    answering(
+        monkeypatch, lambda _: httpx.Response(429, headers={"retry-after": "1800"})
+    )
+    async with github.GitHub("t1") as api:
+        with pytest.raises(github.RateLimitedError, match="30 min"):
+            await api.read("/user")
+    assert slept == []
+    left = [httpx.Response(429, headers={"retry-after": "25"}), httpx.Response(200)] * 3
+    answering(monkeypatch, lambda _: left.pop(0))
+    async with github.GitHub("t1") as api:
+        await api.read("/user")
+        await api.read("/user")
+        with pytest.raises(github.RateLimitedError, match="another 1 min"):
+            await api.read("/user")
+    assert slept == [25, 25]
+
+
+async def test_a_limit_of_no_seconds_is_not_asked_forever(
+    monkeypatch: pytest.MonkeyPatch, slept: list[float]
+) -> None:
+    sent = answering(
+        monkeypatch, lambda _: httpx.Response(429, headers={"retry-after": "0"})
+    )
+    async with github.GitHub("t1", patience=2) as api:
+        with pytest.raises(github.RateLimitedError):
+            await api.read("/user")
+    assert len(sent) == 3
+
+
+async def test_a_refusal_is_no_rate_limit(
+    monkeypatch: pytest.MonkeyPatch, slept: list[float]
+) -> None:
+    """A 403 with quota left is a token without the permission."""
+    answering(
+        monkeypatch,
+        lambda _: httpx.Response(403, headers={"x-ratelimit-remaining": "4999"}),
+    )
+    async with github.GitHub("t1") as api:
+        with pytest.raises(httpx.HTTPStatusError) as refused:
+            await api.read("/user")
+    assert not isinstance(refused.value, github.RateLimitedError)
+    assert slept == []
+{%- endif %}

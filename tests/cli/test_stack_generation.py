@@ -506,6 +506,7 @@ STACK_COMBINATIONS = [
             "app/services/auth/",
             "app/core/db.py",
             "app/core/encryption.py",
+            "app/core/github.py",
             "app/components/scheduler/",
         ],
         expected_docker_services=["webserver", "scheduler"],

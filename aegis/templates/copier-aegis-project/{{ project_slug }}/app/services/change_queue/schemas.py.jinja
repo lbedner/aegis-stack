@@ -164,6 +164,15 @@ class NotFiled(Refused):
     change_types: dict[str, ChangeTypeContract] | None = absent()
 
 
+# Told with every change filed, the last thing she reads before she answers:
+# "Both statements are attached", she said of two cards nobody had approved
+# (2026-12-23).
+WAITS = (
+    "Nothing has changed yet: its card is in the app, waiting for them. Say it "
+    "is ready to approve, never that it is done, and draw no card for it."
+)
+
+
 class Proposed(BaseModel):
     """A pending change, as its card will show it."""
 
@@ -174,6 +183,7 @@ class Proposed(BaseModel):
     title: str
     status: str
     display: list[ChangeDisplayRow]
+    say: str = WAITS
 
 
 class BatchRow(BaseModel):
@@ -195,6 +205,7 @@ class ProposedBatch(BaseModel):
     title: str
     count: int
     items: list[BatchRow]
+    say: str = WAITS
 
 
 class FiledCard(BaseModel):

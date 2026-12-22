@@ -1,7 +1,7 @@
 """A brand's logo by its domain, from the upstream favicon service: the
 one fetcher finance (payee marks) and the AI catalog (provider marks)
-share. Never fails a caller: a miss, an error or no network all come
-back as None for that domain."""
+share. Never fails a caller: a miss comes back as None for that domain,
+and one nothing answered for is left out."""
 
 import base64
 
@@ -33,9 +33,9 @@ async def test_fetch_icons_returns_base64_or_none_per_domain() -> None:
     }
 
 
-async def test_no_network_is_a_miss_not_an_error() -> None:
+async def test_no_network_is_no_answer_not_a_miss_nor_an_error() -> None:
     def down(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no route to host")
 
     icons = await fetch_icons(["anthropic.com"], transport=httpx.MockTransport(down))
-    assert icons == {"anthropic.com": None}
+    assert icons == {}

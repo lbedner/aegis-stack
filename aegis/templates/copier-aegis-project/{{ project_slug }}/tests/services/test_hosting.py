@@ -9,7 +9,6 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.core.brand_icons import favicon_url
 from app.core.config import settings
 from app.services.system import hosting
 
@@ -105,7 +104,7 @@ async def test_local_wears_the_host_os_mark(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("HOST_OS_URL", "https://archlinux.org/")
     found = await hosting.running_on(transport=_cloud({}))
     assert found["name"] == "Local"
-    assert found["logo"] == favicon_url("archlinux.org")
+    assert found["logo"] == hosting.mark("archlinux.org")
     assert ("OS", "Arch Linux") in found["facts"]
 
 
@@ -173,9 +172,16 @@ def test_every_provider_says_what_aegis_can_do_there() -> None:
     assert hetzner["current"] and "Provision" in hetzner["can"]
     assert hetzner["command"] == "aegis deploy-provision --provider hetzner"
     assert hetzner["token"] == "HCLOUD_TOKEN"
-    assert hetzner["logo"] and "hetzner.com" in hetzner["logo"]
+    assert hetzner["logo"] == hosting.mark("hetzner.com")
     assert not cards[1]["current"] and cards[3]["logo"] is None
     droplet = cards[1]
     assert "Provision" in droplet["can"]
     assert droplet["command"] == "aegis deploy-provision --provider digitalocean"
     assert droplet["token"] == "DIGITALOCEAN_TOKEN"
+
+
+def test_every_provider_with_a_domain_ships_its_mark() -> None:
+    """Drawn from the app, not fetched: a page with no network has it."""
+    missing = [p.key for p in hosting.PROVIDERS if p.domain and not p.logo]
+    assert missing == []
+    assert hosting.mark("nowhere.invalid") is None

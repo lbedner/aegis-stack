@@ -22,6 +22,7 @@ from pydantic_ai.messages import (
     RealtimeTurnCompleteEvent,
     SpeechPart,
     SpeechPartDelta,
+    SystemPromptPart,
     ToolReturnPart,
 )
 from pydantic_ai.models import ModelRequestParameters
@@ -36,30 +37,12 @@ import pytest
 from app.core import steps
 from app.core.speech_server import SpeechServerError
 from app.services.ai.domains.voice.cascade import call, connection, voice
-from app.services.ai.domains.voice.cascade.call import CascadeRealtimeModel
+from app.services.ai.domains.voice.cascade.call import CascadeRealtimeModel, for_call
 from app.services.ai.domains.voice.models import AudioFormat
 from app.services.ai.domains.voice.tts import realtime
-from tests._cascade import ear, said, turn
+from tests._cascade import ask, chain, ear, hear, said, say
 
-ANSWER = "Your checking has 42 dollars. Anything else?"
-
-
-async def _hear(pcm: bytes) -> str:
-    return "What is in checking?"
-
-
-async def _say(sentence: str) -> bytes:
-    return sentence.encode()
-
-
-def _model(brain: Any, say: Any = _say, hear: Any = _hear) -> CascadeRealtimeModel:
-    return CascadeRealtimeModel(
-        FunctionModel(stream_function=brain), hear=hear, say=say, ear=ear
-    )
-
-
-async def _ask(session: Any) -> None:
-    await session.send(BinaryContent(turn(), media_type="audio/pcm"))
+ANSWER = "Your checking has 42 dollars. Nothing else moved."
 
 
 async def _brain(
@@ -78,7 +61,7 @@ async def _brain(
             yield aside
         yield {0: DeltaToolCall("balance", "{}", tool_call_id="call-1")}
         return
-    for piece in ("Your checking has 42 ", "dollars. Anything ", "else?"):
+    for piece in ("Your checking has 42 ", "dollars. Nothing ", "else moved."):
         yield piece
 
 
@@ -93,10 +76,10 @@ async def test_a_spoken_turn_is_answered_and_said_back() -> None:
         return "$42"
 
     said: list[bytes] = []
-    realtime = agent.realtime(_model(_brain), instructions="Be brief.")
+    realtime = agent.realtime(chain(_brain), instructions="Be brief.")
     async with realtime.session() as session:
         assert session.audio_input_sample_rate == 16_000
-        await _ask(session)
+        await ask(session)
         async for event in session:
             if isinstance(event, RealtimeTurnCompleteEvent):
                 break
@@ -107,7 +90,7 @@ async def test_a_spoken_turn_is_answered_and_said_back() -> None:
         history = session.all_messages()
 
     assert looked_up == ["checking"]
-    assert b"".join(said) == b"Your checking has 42 dollars.Anything else?"
+    assert b"".join(said) == b"Your checking has 42 dollars.Nothing else moved."
     spoken = [
         part.transcript
         for message in history
@@ -129,9 +112,9 @@ async def test_each_sentences_words_come_before_its_voice() -> None:
         return "$42"
 
     order: list[str] = []
-    realtime = agent.realtime(_model(_brain), instructions="Be brief.")
+    realtime = agent.realtime(chain(_brain), instructions="Be brief.")
     async with realtime.session() as session:
-        await _ask(session)
+        await ask(session)
         async for event in session:
             if isinstance(event, RealtimeTurnCompleteEvent):
                 break
@@ -161,12 +144,12 @@ async def test_speaking_over_the_answer_cuts_it_off() -> None:
     async def answers(
         messages: list[ModelMessage], info: AgentInfo
     ) -> AsyncIterator[str]:
-        for piece in ("Your checking has 42 dollars. ", "Anything else?"):
+        for piece in ("Your checking has 42 dollars. ", "Nothing else moved."):
             yield piece
 
     kinds: list[str] = []
-    async with Agent().realtime(_model(answers, slow)).session() as session:
-        await _ask(session)
+    async with Agent().realtime(chain(answers, slow)).session() as session:
+        await ask(session)
         async for event in session:
             kinds.append(type(event).__name__)
             if isinstance(event, PartDeltaEvent) and isinstance(
@@ -184,8 +167,8 @@ async def test_a_turn_is_one_user_part_holding_its_words() -> None:
     """Speech start, its end and its transcript are one item: no empty
     part for the speech before the words arrive."""
     ended: list[str | None] = []
-    async with Agent().realtime(_model(_brain)).session() as session:
-        await _ask(session)
+    async with Agent().realtime(chain(_brain)).session() as session:
+        await ask(session)
         async for event in session:
             if isinstance(event, PartEndEvent) and isinstance(event.part, SpeechPart):
                 if event.part.speaker == "user":
@@ -237,15 +220,15 @@ async def test_a_failed_hearing_is_told_once_and_the_call_goes_on() -> None:
     model = CascadeRealtimeModel(
         FunctionModel(stream_function=_brain),
         hear=deaf,
-        say=_say,
+        say=say,
         ear=ear,
         deaf="speaches stopped: your words cannot be heard",
     )
     told: list[str] = []
     with voice.notices.watching(told.append):
         async with Agent().realtime(model).session() as session:
-            await _ask(session)
-            await _ask(session)
+            await ask(session)
+            await ask(session)
             with contextlib.suppress(TimeoutError):  # still on, not ended
                 async with asyncio.timeout(1):
                     async for _ in session:
@@ -282,7 +265,7 @@ async def test_a_voice_that_stops_is_told_once_and_the_call_goes_on() -> None:
 
     model = CascadeRealtimeModel(
         FunctionModel(stream_function=_brain),
-        hear=_hear,
+        hear=hear,
         say=stops,
         ear=ear,
         down="mlx-audio stopped: Illiana Qwen cannot speak",
@@ -297,7 +280,7 @@ async def test_a_voice_that_stops_is_told_once_and_the_call_goes_on() -> None:
 
     with voice.notices.watching(told.append):
         async with agent.realtime(model).session() as session:
-            await _ask(session)
+            await ask(session)
             async with asyncio.timeout(5):
                 async for event in session:
                     if isinstance(event, RealtimeTurnCompleteEvent):
@@ -339,7 +322,7 @@ async def test_a_failed_answer_ends_the_call_with_its_error() -> None:
         raise RuntimeError("context window exceeded")
         yield ""
 
-    async with Agent().realtime(_model(refused)).session() as session:
+    async with Agent().realtime(chain(refused)).session() as session:
         await session.send("Greet them.")
         with pytest.raises(RuntimeError, match="context window"):
             async with asyncio.timeout(5):
@@ -353,7 +336,7 @@ async def test_the_model_says_the_opening_its_cue_asks_for() -> None:
     engine's does; that read of her prompt is what warms the cache."""
     asked: list[list[str]] = []
     said: list[str] = []
-    model = _model(_asking(asked, answer="Welcome back. Still on the budget?"))
+    model = chain(_asking(asked, answer="Welcome back. Still on the budget?"))
     async with Agent().realtime(model).session() as session:
         await session.send("Pick up where you were.")
         async for event in session:
@@ -383,7 +366,7 @@ async def _staged(model: CascadeRealtimeModel) -> list[Any]:
 
     with connection.stages.watching(told.append):
         async with agent.realtime(model).session() as session:
-            await _ask(session)
+            await ask(session)
             async with asyncio.timeout(5):
                 async for event in session:
                     if isinstance(event, RealtimeTurnCompleteEvent):
@@ -396,7 +379,7 @@ async def test_each_stage_of_a_turn_is_told_as_it_starts() -> None:
     say which part was slow: the model was reading a 20k-token prompt
     (2026-11-21). Hearing, then the model reading the call, once per
     request (again after the tool's result)."""
-    told = await _staged(_model(_brain))
+    told = await _staged(chain(_brain))
 
     assert told == [connection.HEARING, connection.READING, connection.READING]
 
@@ -411,7 +394,7 @@ async def test_the_model_thinking_is_a_stage_of_its_own() -> None:
         yield {0: DeltaThinkingPart(content="They want the balance.")}
         yield "You have 42 dollars."
 
-    told = await _staged(_model(thinking))
+    told = await _staged(chain(thinking))
 
     assert told == [connection.HEARING, connection.READING, steps.THINKING]
 
@@ -422,11 +405,11 @@ async def test_a_turn_with_no_words_ends_its_steps() -> None:
     async def nothing(pcm: bytes) -> str:
         return ""
 
-    model = _model(_brain, hear=nothing)
+    model = chain(_brain, hear=nothing)
     told: list[Any] = []
     with connection.stages.watching(told.append):
         async with Agent().realtime(model).session() as session:
-            await _ask(session)
+            await ask(session)
             async with asyncio.timeout(5):
                 while None not in told:
                     await asyncio.sleep(0.01)
@@ -440,9 +423,9 @@ async def test_a_question_asked_during_the_openings_read_says_it_waits() -> None
     gate = asyncio.Event()
     told: list[Any] = []
     with connection.stages.watching(told.append):
-        async with Agent().realtime(_model(_asking([], gate))).session() as session:
+        async with Agent().realtime(chain(_asking([], gate))).session() as session:
             await session.send("Greet them.")
-            await _ask(session)
+            await ask(session)
             async with asyncio.timeout(5):
                 while connection.WARMING not in told:
                     await asyncio.sleep(0.01)
@@ -471,13 +454,13 @@ async def test_a_question_waits_for_the_opening_so_it_reads_from_its_cache() -> 
     once that has played."""
     gate = asyncio.Event()
     asked: list[list[str]] = []
-    model = _model(_asking(asked, gate), _saying(30))
+    model = chain(_asking(asked, gate), _saying(30))
     async with Agent().realtime(model).session() as session:
         await session.send("Greet them.")
         async with asyncio.timeout(5):
             while not asked:
                 await asyncio.sleep(0.01)
-            await _ask(session)
+            await ask(session)
             await asyncio.sleep(0.1)
             assert len(asked) == 1
             gate.set()
@@ -519,17 +502,17 @@ async def test_an_answer_not_yet_said_gives_way_to_more_words() -> None:
     said nothing yet is dropped unheard when they speak again, and its
     question asked again with what they add, as one."""
     asked: list[list[str]] = []
-    model = _model(
+    model = chain(
         _asking(asked, asyncio.Event()),
         hear=_hearing("Can you show me", "the spending chart?"),
     )
     kinds: list[str] = []
     async with Agent().realtime(model).session() as session:
-        await _ask(session)
+        await ask(session)
         async with asyncio.timeout(5):
             while not asked:
                 await asyncio.sleep(0.01)
-            await _ask(session)
+            await ask(session)
             async for event in session:
                 kinds.append(type(event).__name__)
                 if isinstance(event, RealtimeTurnCompleteEvent):
@@ -557,8 +540,8 @@ async def test_speaking_over_an_answer_written_but_not_yet_said_cuts_it_off() ->
     still plays: told to stop, she talked on to the end of it, the reply
     no longer in flight to cut (Splash, 2026-12-06). What is not yet heard
     is dropped all the same."""
-    async with Agent().realtime(_model(_asking([]), _saying(30))).session() as session:
-        await _ask(session)
+    async with Agent().realtime(chain(_asking([]), _saying(30))).session() as session:
+        await ask(session)
         async with asyncio.timeout(5):  # never told, it waits here
             async for event in session:
                 if isinstance(event, RealtimeTurnCompleteEvent):
@@ -569,8 +552,8 @@ async def test_speaking_over_an_answer_written_but_not_yet_said_cuts_it_off() ->
 
 async def test_an_answer_heard_to_its_end_is_not_cut_off() -> None:
     kinds: list[str] = []
-    async with Agent().realtime(_model(_asking([]))).session() as session:
-        await _ask(session)
+    async with Agent().realtime(chain(_asking([]))).session() as session:
+        await ask(session)
         async with asyncio.timeout(5):
             async for event in session:
                 kinds.append(type(event).__name__)
@@ -578,7 +561,7 @@ async def test_an_answer_heard_to_its_end_is_not_cut_off() -> None:
                     if kinds.count("RealtimeTurnCompleteEvent") == 2:
                         break
                     await asyncio.sleep(0.05)  # said: its audio is a moment long
-                    await _ask(session)
+                    await ask(session)
 
     assert "RealtimeResponseInterruptedEvent" not in kinds
 
@@ -597,7 +580,7 @@ async def test_words_told_beside_the_call_wait_for_what_she_is_saying() -> None:
         async for piece in _asking(asked)(messages, info):
             yield piece
 
-    async with Agent().realtime(_model(brain, _saying(0.6))).session() as session:
+    async with Agent().realtime(chain(brain, _saying(0.6))).session() as session:
         await session.send("Greet them.")
         async with asyncio.timeout(5):
             async for event in session:
@@ -620,7 +603,7 @@ async def test_words_told_join_what_the_caller_says_over_her() -> None:
         await asyncio.sleep(0.8)  # past where what she was saying would end
         return "What is in checking?"
 
-    model = _model(_asking(asked), _saying(0.6), hear)
+    model = chain(_asking(asked), _saying(0.6), hear)
     async with Agent().realtime(model).session() as session:
         await session.send("Greet them.")
         async with asyncio.timeout(5):
@@ -630,7 +613,7 @@ async def test_words_told_join_what_the_caller_says_over_her() -> None:
                         break
                     session.enqueue("They approved the change.")
                     await asyncio.sleep(0.1)
-                    await _ask(session)
+                    await ask(session)
 
     assert asked[1][-1] == "They approved the change. What is in checking?"
 
@@ -641,7 +624,7 @@ async def test_an_answer_cut_off_before_it_starts_still_owes_its_question() -> N
     next, and the question was never answered). Nor is it told as cut off,
     with nothing of it said."""
     conn = connection.CascadeConnection(
-        _model(_brain), [], None, ModelRequestParameters()
+        chain(_brain), [], None, ModelRequestParameters()
     )
     conn._voice.spoke = True  # the answer before this one was said
     conn._unasked, conn._owed = ["What is in checking?"], True
@@ -657,13 +640,13 @@ async def test_a_turn_of_only_um_waits_for_the_words_after_it() -> None:
     """ "Um" and "Hm." were each answered ("No rush, take your time")
     while the caller gathered the question (2026-11-22)."""
     asked: list[list[str]] = []
-    model = _model(_asking(asked), hear=_hearing("Um.", "Hm, show me checking."))
+    model = chain(_asking(asked), hear=_hearing("Um.", "Hm, show me checking."))
     async with Agent().realtime(model).session() as session:
-        await _ask(session)
+        await ask(session)
         async with asyncio.timeout(5):
             await asyncio.sleep(0.1)
             assert asked == []
-            await _ask(session)
+            await ask(session)
             async for event in session:
                 if isinstance(event, RealtimeTurnCompleteEvent):
                     break
@@ -703,8 +686,8 @@ async def test_a_script_function_called_as_a_tool_runs_in_a_script() -> None:
             tools=resolve_tools(config.tool_names),
             capabilities=agent_capabilities(config),
         )
-        async with agent.realtime(_model(brain)).session() as session:
-            await _ask(session)
+        async with agent.realtime(chain(brain)).session() as session:
+            await ask(session)
             async for event in session:
                 if isinstance(event, RealtimeTurnCompleteEvent):
                     break
@@ -739,8 +722,8 @@ async def test_she_says_nothing_after_hanging_up() -> None:
 
     said: list[bytes] = []
     agent = Agent(tools=[end_call])
-    async with agent.realtime(_model(brain)).session() as session:
-        await _ask(session)
+    async with agent.realtime(chain(brain)).session() as session:
+        await ask(session)
         async with asyncio.timeout(1):  # the turn ends, kept whole
             async for event in session:
                 if isinstance(event, RealtimeTurnCompleteEvent):
@@ -776,8 +759,8 @@ async def test_words_written_beside_a_tool_call_are_not_said() -> None:
         return "$42"
 
     said: list[bytes] = []
-    async with agent.realtime(_model(brain)).session() as session:
-        await _ask(session)
+    async with agent.realtime(chain(brain)).session() as session:
+        await ask(session)
         async for event in session:
             if isinstance(event, RealtimeTurnCompleteEvent):
                 break
@@ -786,7 +769,7 @@ async def test_words_written_beside_a_tool_call_are_not_said() -> None:
             ):
                 said.append(event.delta.audio_chunk or b"")
 
-    assert b"".join(said) == b"Your checking has 42 dollars.Anything else?"
+    assert b"".join(said) == b"Your checking has 42 dollars.Nothing else moved."
     assert "Let me look that up" not in str(read[-1])
 
 
@@ -819,12 +802,12 @@ async def test_she_cannot_hang_up_before_the_caller_is_heard() -> None:
 
     ended: list[Any] = []
     agent = Agent(tools=[end_call])
-    async with agent.realtime(_model(brain)).session() as session:
+    async with agent.realtime(chain(brain)).session() as session:
         # Refused twice: a refusal spends no retries.
         for cue in ("Greet them.", "Say goodbye."):
             await session.send(cue)
             await heard_from(session)
-        await _ask(session)
+        await ask(session)
         await heard_from(session)
 
     assert [part.outcome for part in ended] == ["failed", "failed", "success"]
@@ -836,3 +819,69 @@ async def test_she_cannot_hang_up_before_the_caller_is_heard() -> None:
         if isinstance(part, ToolReturnPart)
     ]
     assert returned == ["failed", "failed"]
+
+
+@pytest.mark.parametrize("rules_last", [False, True])
+async def test_her_prompt_is_read_once_and_last_by_a_local_model(
+    rules_last: bool,
+) -> None:
+    """Every request of a call, the one after a tool too, carries her prompt
+    once. A local model follows what a prompt closes on, and the tools' text
+    (three times her prompt) closed it: there her prompt goes after it."""
+    read: list[str] = []
+
+    async def brain(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[Any]:
+        standing = [
+            part.content
+            for message in messages
+            for part in message.parts
+            if isinstance(part, SystemPromptPart)
+        ]
+        read.append("\n".join([*standing, info.instructions or ""]))
+        async for piece in _brain(messages, info):
+            yield piece
+
+    agent = Agent(system_prompt="I'm Illiana. HER RULES")
+
+    @agent.instructions
+    def tools_text() -> str:
+        return "TOOLS TEXT"
+
+    @agent.tool_plain
+    def balance() -> str:
+        """The checking balance."""
+        return "$42"
+
+    realtime = agent.realtime(
+        chain(brain, rules_last=rules_last), instructions="THREAD SO FAR"
+    )
+    async with realtime.session() as session:
+        await ask(session)
+        async for event in session:
+            if isinstance(event, RealtimeTurnCompleteEvent):
+                break
+
+    assert len(read) == 2
+    for text in read:
+        assert text.count("HER RULES") == 1
+        order = sorted(("HER RULES", "THREAD SO FAR", "TOOLS TEXT"), key=text.index)
+        last = ["TOOLS TEXT", "THREAD SO FAR", "HER RULES"]
+        assert order == (last if rules_last else last[::-1])
+        # Read last, "I'm Illiana" is the line before the caller's words.
+        assert ("You are Illiana." in text) is rules_last
+
+
+async def test_a_local_brain_reads_her_rules_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hosted one keeps them first, where its provider caches them."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
+    ai = SimpleNamespace(stt=None, tts=None)
+    local = await for_call(ai, "ollama:qwen3.8:27b", user_id=None)
+    hosted = await for_call(ai, "openai:gpt-5.5", user_id=None)
+
+    assert local.rules_last and not hosted.rules_last

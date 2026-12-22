@@ -7,6 +7,7 @@ never waits on the network (DB hit serves, miss schedules a background
 fill and returns nothing).
 """
 
+import asyncio
 from datetime import timedelta
 
 import pytest
@@ -126,6 +127,23 @@ class TestIconStore:
             icons = await merchant_icon.icons_for_names(db, ["Netflix", "Unknowable"])
         assert icons == {"Netflix": "xyz789"}
         assert calls == []
+
+    async def test_an_unanswered_key_is_asked_again_later_not_every_page(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def no_network(domains: list[str]) -> dict[str, str | None]:
+            return {}
+
+        monkeypatch.setattr(merchant_icon, "fetch_icons", no_network)
+        monkeypatch.setattr(merchant_icon, "_UNANSWERED_RETRY_SECONDS", 0.02)
+        merchant_icon._IN_FLIGHT.add("offline.com")
+
+        await merchant_icon._fill_icons(["offline.com"])
+
+        assert "offline.com" not in merchant_icon._CACHE
+        assert merchant_icon._IN_FLIGHT == {"offline.com"}
+        await asyncio.sleep(0.05)
+        assert merchant_icon._IN_FLIGHT == set()
 
     async def test_fill_refreshes_an_expired_negative_row(
         self, monkeypatch: pytest.MonkeyPatch

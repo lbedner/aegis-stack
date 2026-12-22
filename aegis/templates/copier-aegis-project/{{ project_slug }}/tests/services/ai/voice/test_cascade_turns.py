@@ -111,3 +111,19 @@ def test_a_model_file_already_fetched_is_not_fetched_again(tmp_path: Path) -> No
     (tmp_path / "silero_vad.onnx").write_bytes(b"kept")
 
     assert turns.fetched(turns.SILERO, tmp_path).read_bytes() == b"kept"
+
+
+def test_the_image_is_built_with_every_model_a_call_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new container's first call downloaded them, so it was silent with
+    no network."""
+    got: list[str] = []
+    monkeypatch.setattr(turns, "fetched", lambda url, folder: got.append(url))
+
+    turns.fetch_models(tmp_path)
+
+    assert got == [turns.SILERO, turns.SMART_TURN]
+    built = (Path(__file__).parents[4] / "Dockerfile").read_text()
+    assert "turns.fetch_models(" in built
+    assert f"/root/{turns.CACHE.relative_to(Path.home())}/" in built

@@ -77,6 +77,7 @@ from app.core.model_registry import import_all_models  # noqa: E402
 import_all_models()
 
 from tests._files import forget  # noqa: E402
+from tests._offline import refused  # noqa: E402
 
 # ``--shard K/N`` for CI's parallel test jobs; importing the hooks registers them.
 from tests._shard import pytest_addoption, pytest_collection_modifyitems  # noqa: E402, F401
@@ -235,6 +236,59 @@ def card_tools() -> Generator[None, None, None]:
         unregister_tool(name)
 
 
+@pytest.fixture(autouse=True)
+def _offline() -> Generator[None]:
+    """Every test runs with the network off, and fails if the app reached
+    for an outside host in it (``tests/_offline.py``)."""
+    with refused() as asked:
+        yield
+    assert asked == [], f"reached for the internet: {sorted(set(asked))}"
+
+
+{% if include_payment and payment_provider == "stripe" -%}
+@pytest.fixture(autouse=True)
+def _stripe_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The app's health asks Stripe for the account's balance, and its
+    checkout page for the prices: in a test both are answered, with nothing
+    for sale, so neither calls anybody."""
+    import stripe
+
+    async def nothing(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(data=[], has_more=False)
+
+    monkeypatch.setattr(stripe.Balance, "retrieve_async", nothing)
+    monkeypatch.setattr(stripe.Price, "list_async", nothing)
+
+
+{% endif -%}
+{% if include_finance -%}
+@pytest.fixture(autouse=True)
+def _no_icon_fetches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Payee icons come from memory and the table only: the background
+    fill would reach the favicon service. An empty cache per test keeps one
+    test's seeded icon out of the next."""
+    from app.services.finance.domains.ledger import merchant_icon
+
+    monkeypatch.setattr(merchant_icon, "_CACHE", {})
+    monkeypatch.setattr(merchant_icon, "_schedule_fill", lambda domains: None)
+
+
+{% endif -%}
+{% if include_ai and ai_backend != "memory" and include_inference -%}
+@pytest.fixture(autouse=True)
+def _no_text_engine_at_boot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app started in a test registers no local models: the engine that
+    answered would be the dev machine's, and each model new to the test's
+    catalog is looked up on Hugging Face."""
+    from app.components.backend.startup import llm_catalog
+
+    async def none(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(models_added=0)
+
+    monkeypatch.setattr(llm_catalog, "sync_llm_catalog", none)
+
+
+{% endif -%}
 @pytest.fixture(autouse=True)
 def _fresh_system_status_cache():
     """No test sees another test's cached system-status walk."""

@@ -96,8 +96,7 @@ if IN_A_MEETING:
         length_section(SEEDED, DEFAULT_CALL_LENGTH),
         _tools(),
     ]
-    PAIRS["no-cards"] = ("go in a card under it, asked or not", "Do not draw cards")
-    KNOWN["meeting"] = {"length", "in-full", "no-cards"}
+    KNOWN["meeting"] = {"length", "in-full"}
 
 
 def test_the_tools_text_is_read() -> None:

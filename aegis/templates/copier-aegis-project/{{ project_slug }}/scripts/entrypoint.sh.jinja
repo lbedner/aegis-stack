@@ -26,10 +26,13 @@ if [ -f /.dockerenv ] || [ -f /run/.containerenv ] \
     # ``uv run`` parent holding memory, no lock check on every start, and
     # docker's SIGTERM reaches the program itself. In dev the source is
     # mounted from the host, so one sync first lands a dependency added
-    # there (``uv add``) - it runs and exits.
+    # there (``uv add``) - it runs and exits. Not the project itself: it is
+    # built from the network, and runs from the mount anyway. A sync that
+    # cannot reach a missing dependency still starts what the image has.
     RUN=()
     if [ "$APP_ENV" = "dev" ]; then
-        uv sync --frozen --quiet
+        uv sync --frozen --quiet --no-install-project --inexact \
+            || echo "Dependencies not synced: starting on the image's"
     fi
 else
     echo "Running in local environment, UV will use project defaults"

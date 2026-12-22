@@ -133,6 +133,7 @@ class TestInTreeRegistry:
             "ai_sentiment",
             "ai_voice",
             "ai_evals",
+            "ai_one_shape_prompts",
             "payment",
             "payment_auth_link",
             "insights",

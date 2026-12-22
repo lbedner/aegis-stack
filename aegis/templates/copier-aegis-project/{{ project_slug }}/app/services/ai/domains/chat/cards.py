@@ -295,6 +295,8 @@ _staged: ContextVar[list[dict[str, Any]] | None] = ContextVar(
 
 
 _heard: ContextVar[bool] = ContextVar("cards_heard", default=False)
+# Every card this stage has drawn: ``_staged`` is emptied as each is moved.
+_ever: ContextVar[list[str] | None] = ContextVar("cards_ever", default=None)
 
 # What is said beside a card on a turn that is heard (a call): the card's
 # own answer there, the last thing she reads before she speaks, and a line
@@ -315,19 +317,30 @@ def card_stage(heard: bool = False) -> Iterator[list[dict[str, Any]]]:
     the stream moves them onto the script that drew them. ``heard``: the
     turn is said aloud to someone who sees its cards, so a card drawn in it
     answers what to say beside it (``SAY``)."""
-    staged: list[dict[str, Any]] = []
-    token, was = _staged.set(staged), _heard.set(heard)
+    drawn: list[dict[str, Any]] = []
+    token, was, ever = _staged.set(drawn), _heard.set(heard), _ever.set([])
     try:
-        yield staged
+        yield drawn
     finally:
         _staged.reset(token)
         _heard.reset(was)
+        _ever.reset(ever)
 
 
-# Said with the result of a script that drew no card on a heard turn: one
-# first answer in four on a call read its figures in one script, drew
-# nothing and read them out (2026-12-20). Which figures go on a card is the
-# call's rule (``live_engines``); this only reminds her of it.
+def staged(card_id: str) -> None:
+    """A card drawn on this stage, to be moved onto its script."""
+    if (now := _staged.get()) is not None and (ever := _ever.get()) is not None:
+        now.append({"kind": MARKER, "id": card_id})
+        ever.append(card_id)
+
+
+def up() -> int | None:
+    """How many cards this stage has drawn; None where no one sees them."""
+    return len(_ever.get() or ()) if _heard.get() else None
+
+
+# Said with the result of a script that drew no card on a heard turn
+# (2026-12-20): a reminder of the call's rule (``live_engines``), not one.
 UNDRAWN = (
     "This script drew no card. If your answer needs one and none is up, draw "
     "it with draw_card before you speak."
@@ -431,9 +444,8 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
 
     Kinds, and the payload each takes:
     """
-    staged = _staged.get()
     conversation_id = current_conversation_id.get()
-    if staged is None or not conversation_id:
+    if _staged.get() is None or not conversation_id:
         return Refused(error="No conversation turn is active; nothing was drawn.")
     declared = lookup((kind or "").strip())
     if declared is None:
@@ -466,7 +478,7 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
     )
     async with get_async_session() as session:
         session.add(card)
-    staged.append({"kind": MARKER, "id": card.id})
+    staged(card.id)
     steps.drew(card.id)
     told = data if isinstance(data, stack_card.StackCard) else None
     say = SAY if _heard.get() else None

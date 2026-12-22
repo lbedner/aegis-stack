@@ -27,11 +27,21 @@ import httpx
 import yaml
 
 from app.core import exposure
-from app.core.brand_icons import domain_of, favicon_url
+from app.core.brand_icons import domain_of, shipped
 
 METADATA = "http://169.254.169.254"
 PROBE_SECONDS = 0.5  # a link-local answer is instant; off a cloud, nothing is
 DEPLOY_CONFIG = Path(".aegis/deploy.yml")
+# Each provider's and system's mark, by its domain (its favicon), shipped so
+# a page draws it with no network.
+MARKS = Path(__file__).with_name("marks")
+
+
+def mark(domain: str | None) -> str | None:
+    """The shipped mark of ``domain`` as an image's address (its bytes, so
+    either frontend draws it); None where none is shipped."""
+    path = MARKS / f"{domain}.png"
+    return f"data:image/png;base64,{shipped(path)}" if path.is_file() else None
 
 
 @dataclass(frozen=True)
@@ -57,8 +67,8 @@ class Provider:
 
     @property
     def logo(self) -> str | None:
-        """Its mark (``domain``'s favicon); None draws its initial."""
-        return favicon_url(self.domain) if self.domain else None
+        """Its mark; None draws its initial."""
+        return mark(self.domain)
 
 
 PROVIDERS = tuple(
@@ -210,8 +220,7 @@ async def _detect(transport: httpx.AsyncBaseTransport | None) -> dict[str, Any]:
         return _where(None, "Self-hosted", [], None)
     # The machine running Docker, as make serve names it (a fact it stamps,
     # not a setting anyone configures).
-    domain = domain_of(os.environ.get("HOST_OS_URL"))
-    logo = favicon_url(domain) if domain else None
+    logo = mark(domain_of(os.environ.get("HOST_OS_URL")))
     return _where(None, "Local", [("OS", os.environ.get("HOST_OS"))], None, logo)
 
 

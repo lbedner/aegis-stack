@@ -27,7 +27,7 @@ from app.services.ai.domains.chat.agent_loader import (
 )
 from app.services.ai.domains.chat.agent_registry import grant_new, seed_agent
 from app.services.ai.domains.chat.builtin_fetchers import APP_MAP
-from app.services.ai.domains.chat.prompts import SPOKEN_SECTION
+from app.services.ai.domains.chat.prompts import NO_GRANTS, voice_of
 from app.services.ai.domains.chat.sentiment import (
     SENTIMENT_AGENT_SLUG,
     SENTIMENT_MAX_TOKENS,
@@ -110,32 +110,14 @@ def default_agent_definition(
     }
 
 
-# No grant of its own: what an agent that extends another leaves empty to
-# inherit, and what a batch agent goes without.
-NO_GRANTS: dict[str, Any] = {
-    "context_modules": [],
-    "knowledge_base_ids": [],
-    "tools": [],
-}
 # What a batch agent (sentiment, summarizer, reviewer, the eval judge)
 # leaves off the chat's seed: no memory, knowledge, tools or code.
 NO_CHAT_GRANTS: dict[str, Any] = NO_GRANTS | {"code_mode": False}
 
 
 def voice_agent_definition() -> dict[str, Any]:
-    """The seed row for the default agent heard on a call: it EXTENDS her,
-    so her prompt, tools, modules and knowledge come from her row when it
-    is resolved, and an edit there reaches both. The spoken section, the
-    model, the sampling, code mode and its lengths are this row's own; its
-    grants are left empty on purpose, to be inherited."""
-    return default_agent_definition() | {
-        "slug": VOICE_AGENT_SLUG,
-        "name": "Assistant (voice)",
-        "description": "The default agent, answering aloud on a call",
-        "extends": DEFAULT_AGENT_SLUG,
-        "system_prompt": SPOKEN_SECTION,
-        **NO_GRANTS,
-    }
+    """The seed row for the default agent heard on a call (``voice_of``)."""
+    return voice_of(default_agent_definition(), VOICE_AGENT_SLUG, "Assistant (voice)")
 
 
 def sentiment_agent_definition() -> dict[str, Any]:

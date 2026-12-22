@@ -313,6 +313,79 @@ AGENTS_MIGRATION = ServiceMigrationSpec(
     + _LEGACY_PROMPT_FIX,
 )
 
+# The persona, the finance assistant and each voice agent took one shape
+# (``prompts.persona``), which a row seeded before it never reads. A prompt
+# nobody has edited (the newest of its history is its seed, and is what the
+# row holds) takes the one its code has now, and the chart that prompt tells
+# her to draw (the finance assistant's, new to it: a grant taken off any
+# other stays off); an edited one is a person's and stays, as does one older
+# than prompt history, which cannot say. A revision of its own,
+# as no model changed with it: a later reword that must reach installs is
+# another. Fixtures are read only when a row is to move, so a fresh project
+# and a replay of old revisions never ask the app.
+# ponytail: an edited prompt left behind is only logged; mark it on the
+# agent's drawer if people miss it.
+_ONE_SHAPE_PROMPTS = """    bind = op.get_bind()
+    tables = set(sa.inspect(bind).get_table_names())
+    rows = (
+        bind.execute(
+            sa.text(
+                "SELECT a.id, a.slug, a.system_prompt, c.source, "
+                "c.system_prompt AS kept FROM agent a "
+                "LEFT JOIN agent_prompt_change c ON c.agent_id = a.id "
+                "WHERE NOT EXISTS (SELECT 1 FROM agent_prompt_change later "
+                "WHERE later.agent_id = a.id AND later.id > c.id)"
+            )
+        ).all()
+        if {"agent", "agent_prompt_change"} <= tables
+        else []
+    )
+    if rows:
+        from app.services.ai.fixtures import agent_definitions
+
+        now = {d["slug"]: d for d in agent_definitions()}
+        for row in rows:
+            seed = now.get(row.slug)
+            if seed is None or seed["system_prompt"] == row.system_prompt:
+                continue
+            if row.source != "seed" or row.kept != row.system_prompt:
+                why = "was edited" if row.source else "has no history to go by"
+                print(f"Agent {row.slug}: its prompt {why}, so it is kept.")
+                continue
+            moved = {"id": row.id, "prompt": seed["system_prompt"]}
+            bind.execute(
+                sa.text(
+                    "UPDATE agent SET system_prompt = :prompt, "
+                    "updated_at = CURRENT_TIMESTAMP WHERE id = :id"
+                ),
+                moved,
+            )
+            bind.execute(
+                sa.text(
+                    "INSERT INTO agent_prompt_change "
+                    "(agent_id, system_prompt, source, note, created_at) VALUES "
+                    "(:id, :prompt, 'seed', 'One shape for every agent', "
+                    "CURRENT_TIMESTAMP)"
+                ),
+                moved,
+            )
+            if row.slug == "finance-assistant" and "draw_card" in seed["tools"]:
+                bind.execute(
+                    sa.text(
+                        "INSERT INTO agent_tool (agent_id, tool_id) "
+                        "SELECT :id, t.id FROM tool t WHERE t.name = 'draw_card' "
+                        "AND NOT EXISTS (SELECT 1 FROM agent_tool held "
+                        "WHERE held.agent_id = :id AND held.tool_id = t.id)"
+                    ),
+                    {"id": row.id},
+                )"""
+
+AGENT_PROMPTS_MIGRATION = ServiceMigrationSpec(
+    service_name="ai_one_shape_prompts",
+    description="Prompts nobody edited take the one shape every agent has",
+    data_body=_ONE_SHAPE_PROMPTS,
+)
+
 KNOWLEDGE_MIGRATION = ServiceMigrationSpec(
     service_name="ai_knowledge",
     description="Knowledge base metadata (agent-scoped RAG collections)",
@@ -1509,6 +1582,9 @@ def get_services_needing_migrations(context: dict[str, Any]) -> list[str]:
     # Eval runs, kept
     if ai_persistent and on(AnswerKeys.AI_EVALS):
         services.append("ai_evals")
+    # Rows only: after every table the AI service makes.
+    if ai_persistent:
+        services.append("ai_one_shape_prompts")
 
     # Insights and payment services (always need database)
     if on(AnswerKeys.INSIGHTS):

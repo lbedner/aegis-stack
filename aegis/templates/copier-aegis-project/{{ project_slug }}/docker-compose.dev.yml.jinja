@@ -252,6 +252,8 @@ services:
     on macOS) the watcher misses files created after it started, so classes
     used only in a new template never compile. Polling rescans the content
     globs on every rebuild, which is what CHOKIDAR_USEPOLLING below backs up.
+    npm asks its registry at every install (and for its own updates), so it
+    installs only when something is missing: a start needs no network.
     tailwind_watch.sh runs the watcher and restarts it when it exits or stops
     rebuilding; it passes --watch=always --poll itself. #}
     image: node:22-alpine
@@ -262,10 +264,11 @@ services:
     environment:
       CHOKIDAR_USEPOLLING: "true"
       CHOKIDAR_INTERVAL: "1000"
+      NPM_CONFIG_UPDATE_NOTIFIER: "false"
     entrypoint: sh
     command:
       - -c
-      - npm install --no-audit --no-fund --silent && exec sh /code/app/components/web_frontend/tailwind_watch.sh
+      - (npm ls >/dev/null 2>&1 || npm install --no-audit --no-fund --silent) && exec sh /code/app/components/web_frontend/tailwind_watch.sh
     profiles:
       - dev
 

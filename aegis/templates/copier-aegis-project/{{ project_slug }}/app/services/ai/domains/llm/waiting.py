@@ -119,15 +119,26 @@ class _Teed(httpx.AsyncByteStream):
         await self._inner.aclose()
 
 
+# A server on this machine takes a connection at once or not at all: now and
+# then one from a container hangs (one in four hundred to Splash, 2026-12-22,
+# and it ended a call). It is given up on this soon and opened again; nothing
+# was asked on it, so no prompt is read twice.
+CONNECT_SECONDS = 1.0
+CONNECT_RETRIES = 3
+
+
 class PrefillTee(httpx.AsyncBaseTransport):
-    """The transport a progress-reporting server's client sends through: each
+    """The transport the local servers' client sends through: each
     response streams as it came, and while a turn watches, what it says of
-    its reading lands on that turn's ``Prefill``."""
+    its reading lands on that turn's ``Prefill``. A connection that does not
+    open is tried again (``CONNECT_SECONDS``)."""
 
     def __init__(self, inner: httpx.AsyncBaseTransport | None = None) -> None:
-        self._inner = inner or httpx.AsyncHTTPTransport()
+        self._inner = inner or httpx.AsyncHTTPTransport(retries=CONNECT_RETRIES)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        limits = request.extensions.get("timeout", {})
+        request.extensions["timeout"] = {**limits, "connect": CONNECT_SECONDS}
         response = await self._inner.handle_async_request(request)
         seen = _prefill.get()
         if seen is not None and isinstance(response.stream, httpx.AsyncByteStream):

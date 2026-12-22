@@ -16,10 +16,11 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 
-from pydantic_ai.messages import ModelMessage, RealtimeSessionErrorEvent
+from pydantic_ai.messages import ModelMessage, ModelRequest, RealtimeSessionErrorEvent
 from pydantic_ai.toolsets import FunctionToolset
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.chat_transcript import DRAW_CARD
 from app.core.log import logger
 from app.services.ai.domains.chat.cards import card_stage
 from app.services.ai.domains.chat.chat_kit import ChatMessage, to_model_history
@@ -33,10 +34,12 @@ from app.services.ai.domains.voice.call_turns import (
 )
 from app.services.ai.domains.voice.call_turns import TurnLog, end_call, save_turn
 from app.services.ai.domains.voice.cascade import call as cascade
+from app.services.ai.domains.voice.cascade.unsaid import Check
 from app.services.ai.domains.voice.live_engines import is_gpt_live
 from app.services.ai.domains.voice.session_settings import session_settings
 from app.services.ai.domains.voice.spoken import pronunciation_instructions
 from app.services.ai.models import AIProvider, MessageRole
+from app.services.ai.models.answer_length import DEFAULT_CALL_LENGTH
 
 # How long a dropped call stays one to pick up: a call within this of the
 # cut resumes it; after, it is a new call. The conversation is the memory;
@@ -74,20 +77,6 @@ def resumed(conversation: Any, now: datetime | None = None) -> str | None:
     if (now or datetime.now(UTC)) - at > RESUME_WINDOW:
         return None
     return meta.get("asked") or None
-
-
-async def call_instructions(agent: Any, history: str) -> str:
-    """What a call tells the model: the agent's whole prompt, then the
-    conversation. A realtime session sends the agent's instructions and
-    never its system prompt, so the prompt is read back off the agent: the
-    very prompt a typed turn sends."""
-    parts = await agent.system_prompt_parts()
-    return _and_history("\n\n".join(part.content for part in parts), history)
-
-
-def _and_history(text: str, history: str) -> str:
-    """``text``, then the conversation so far, when there is one."""
-    return f"{text}\n\n{history}" if history else text
 
 
 # What GPT-Live takes as past turns: OpenAI refuses a seed
@@ -174,7 +163,7 @@ async def realtime_for(
     # at the call length; its backend, which writes what the voice says,
     # takes the call's section. Told nothing, it answered as typed, and the
     # voice read that out (2026-11-30).
-    config = config.heard().led_by(instructions if live else spoken)
+    config = config.on_a_call().led_by(instructions if live else spoken)
     if live:
         spoken = f"{spoken}\n\n{config.answer_section}"
     seeded = _seed_size(conversation) if live else 0
@@ -194,12 +183,25 @@ async def realtime_for(
         # the manners, it made answers up (2026-11-16). The summary rides in
         # its instructions; the latest turns as past turns (``_seeded``).
         past = _seeded(setup, seeded)
-        spoken = _and_history(spoken, setup.history_summary)
+        if past:
+            # Past turns are taken to open with her prompt: without it here,
+            # a call into a thread would be sent none.
+            past = [ModelRequest(parts=await agent.system_prompt_parts()), *past]
+        spoken = "\n\n".join(filter(None, (spoken, setup.history_summary)))
     realtime = agent.realtime(
-        await cascade.for_call(ai, model, user_id=user_id)
+        await cascade.for_call(
+            ai,
+            model,
+            user_id=user_id,
+            check=Check(
+                brief=config.call_length == DEFAULT_CALL_LENGTH,
+                draws=DRAW_CARD in config.tool_names,
+            ),
+        )
         if chained
         else gpt_live.for_call(model),
-        instructions=await call_instructions(agent, history),
+        # Her prompt is the agent's own, which opens the session.
+        instructions=history or None,
         model_settings=session_settings(
             model, voice, max_output_tokens, spoken, chained, steering
         ),

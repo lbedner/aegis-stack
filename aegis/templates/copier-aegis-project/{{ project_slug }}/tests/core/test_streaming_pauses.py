@@ -9,6 +9,7 @@ while it lasts: a stream that is answering has nothing to explain.
 import asyncio
 from collections.abc import AsyncIterator
 import contextvars
+from typing import Any
 
 import pytest
 
@@ -24,6 +25,24 @@ async def _quiet(delay: float, *items: str) -> AsyncIterator[str]:
 
 async def _all(source: AsyncIterator[object]) -> list[object]:
     return [item async for item in source]
+
+
+async def _waits(count: int, **how: Any) -> list[Waiting]:
+    """The first ``count`` pauses of a stream that stays quiet until they
+    are read, however slow the machine."""
+    read = asyncio.Event()
+
+    async def source() -> AsyncIterator[str]:
+        await read.wait()
+        yield "hi"
+
+    waits: list[Waiting] = []
+    async for item in announce_waiting(source(), every=0.05, **how):
+        if isinstance(item, Waiting):
+            waits.append(item)
+        if len(waits) == count:
+            read.set()
+    return waits[:count]
 
 
 class TestASilentStreamSaysSo:
@@ -95,12 +114,8 @@ class TestAPauseCanSayWhy:
             asked += 1
             return "loading"
 
-        out = await _all(
-            announce_waiting(_quiet(0.3, "hi"), every=0.05, explain=explain)
-        )
+        waits = await _waits(2, explain=explain)
 
-        waits = [f for f in out if isinstance(f, Waiting)]
-        assert len(waits) > 1
         assert asked == 1
         assert all(w.reason == "loading" for w in waits)
 
@@ -113,17 +128,9 @@ class TestAPauseCanSayWhy:
         async def explain() -> str:
             return "thinking"
 
-        out = await _all(
-            announce_waiting(
-                _quiet(0.3, "hi"),
-                every=0.05,
-                explain=explain,
-                live=lambda: next(reads, None),
-            )
-        )
+        waits = await _waits(3, explain=explain, live=lambda: next(reads, None))
 
-        reasons = [f.reason for f in out if isinstance(f, Waiting)]
-        assert reasons[:3] == ["read 1", "read 2", "thinking"]
+        assert [w.reason for w in waits] == ["read 1", "read 2", "thinking"]
 
     async def test_an_explainer_that_fails_does_not_fail_the_turn(self) -> None:
         async def explain() -> str:

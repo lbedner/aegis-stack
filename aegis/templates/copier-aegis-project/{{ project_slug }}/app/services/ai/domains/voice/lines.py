@@ -1,6 +1,6 @@
 """What the app tells a voice model in so many words, by name: a live
 call's cues (how it opens, into the quiet, a picture shown, the time
-limit, its end), how a speech model reads a line, and the form delivery
+limit, an answer sent back, its end), how a speech model reads a line, and the form delivery
 and the pronunciation list are put in.
 
 Each is a row (``models/voice/line``). A new table starts with the seeds
@@ -88,6 +88,18 @@ SEEDED: dict[str, str] = {
     "end_call_unheard": (
         "They have not said anything yet, so the call goes on. Say nothing "
         "more until they speak."
+    ),
+    # An answer sent back before it is said (``cascade.unsaid``): figures
+    # read out with no card up, and one that runs past the brief length.
+    "undrawn": (
+        "(Not said aloud, and not from the caller: that answer reads figures "
+        "out with no card up. Draw them now, in one run_code script with "
+        "draw_card, then answer.)"
+    ),
+    "too_long": (
+        "(Not said aloud, and not from the caller: that was too long to listen "
+        "to. Say it again in one or two short sentences, under 35 words, with "
+        "one figure at most.)"
     ),
     # The form a voice's delivery is put in (``delivery.compose``): OpenAI's
     # voices read "Voice Affect / Tone / Pacing" as instructions, and Gemini

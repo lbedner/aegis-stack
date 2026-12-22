@@ -36,6 +36,7 @@ def comms(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
 
 def _email_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    _domains(monkeypatch)
     monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test")
     monkeypatch.setattr(settings, "RESEND_FROM_EMAIL", "ops@example.com")
 

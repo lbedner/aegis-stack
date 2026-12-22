@@ -14,6 +14,21 @@ ENDS = re.compile(r"(?<=[.!?])\s+|\n+")
 # question (2026-11-22). Held, they lead the words that come next.
 FILLERS = frozenset({"ah", "er", "erm", "hm", "hmm", "mm", "uh", "uhm", "um"})
 
+# How an answer closes on an offer of more, which the length rule forbids
+# (``answer_length``) and a local model made on most answers all the same.
+_OFFER = re.compile(
+    r"(?:do you )?want me to\b|would you like me to\b|shall i\b|let me know if\b"
+    r"|anything else\b",
+    re.IGNORECASE,
+)
+
+
+def without_offer(text: str) -> str:
+    """``text`` without the offer it closes on ("Want me to dig in?"); one
+    that is all it says is a question, and stays."""
+    *said, last = ENDS.split(text.strip())
+    return " ".join(said) if said and _OFFER.match(last) else text
+
 
 def filler(words: str) -> bool:
     """Only sounds of thinking ("Um", "Hm."), no words (``FILLERS``)."""

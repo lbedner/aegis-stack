@@ -9,8 +9,8 @@ at shutdown, it records itself as left. It writes the
 row only through the service's ``transition`` and ``heartbeat``. Each step
 opens its own short session, so an hour-long call holds no database
 connection. What it hears goes to whoever the captions say was talking
-(``audio.Hearing``). Its camera shows its card, saying what it is doing,
-and it says who it is in the chat; it speaks (``voice``) only to answer.
+(``audio.Hearing``). Its camera shows its card; it says who it is in the
+chat, and speaks (``voice``) only to answer.
 """
 
 import asyncio
@@ -35,6 +35,7 @@ from app.services.meetings.domains.bot.answers import Answers
 from app.services.meetings.domains.bot.audio import Hearing
 from app.services.meetings.domains.bot.dispatch import start_meeting
 from app.services.meetings.domains.bot.meet import CallState, MeetPage, open_meet
+from app.services.meetings.domains.bot.pages import Turns, asker
 from app.services.meetings.domains.bot.row import heartbeat, keep_steps, transition
 from app.services.meetings.domains.bot.transcript import BEAT_SECONDS, Transcript
 from app.services.meetings.domains.bot.voice import live, live_engine_of, voice_of
@@ -159,8 +160,7 @@ async def _move(
 
 
 async def _step(meeting_id: int, to: MeetingStatus, from_: MeetingStatus) -> None:
-    """The next step, or the end of the run when the row moved elsewhere
-    (a leave request: it leaves; a failure: it stays failed)."""
+    """The next step, or the run's end when the row moved elsewhere."""
     if not await _move(meeting_id, to, (from_,)):
         raise _RunEnded(MeetingStatus.LEFT)
 
@@ -239,6 +239,7 @@ async def _stay(
             if not await pulse.still_wanted():
                 return
             saying = answering.saying()
+            shown.pages.watched = alone_since is None  # someone is there
             await shown.update(
                 pulse.going,
                 saying,
@@ -304,8 +305,7 @@ def announcement(name: str) -> str:
 
 @contextlib.asynccontextmanager
 async def alive(pulse: _Pulse) -> AsyncIterator[None]:
-    """The run's heartbeat while it is alive, however long a step takes
-    (her voice opening under load outlasted the stale window: swept)."""
+    """The run's heartbeat while it is alive, however long a step takes."""
 
     async def beat() -> None:
         while True:
@@ -376,7 +376,8 @@ async def _in_call(
         logger.warning("No captions in this call", meeting_id=meeting_id)
     # In the chat only: said aloud, it cut into the call as it joined.
     await call.say(announcement(meeting.bot_name))
-    shown = card.Card(call, captions, meeting.bot_name, lambda: pulse.pages)
+    pages = Turns(lambda: pulse.pages, asker(call, meeting.owner_user_id))
+    shown = card.Card(call, captions, meeting.bot_name, pages)
     await shown.update([], set(), [])
 
     def moved(captions: list[Caption]) -> None:
@@ -404,14 +405,14 @@ async def _in_call(
                 await _stay(call, pulse, transcript, hearing, shown, answering)
             finally:
                 answering.close()
+                pages.close()
     await call.show(status=card.LEAVING, focus=None, pills=[], page=None)
     await call.leave()
 
 
 async def _after(meeting_id: int) -> None:
-    """Once the bot is out: the notes, the questions cleaned up, how to work
-    with each person and what the meeting's series keeps coming back to,
-    where the stack has a model to write them."""
+    """Once the bot is out: the notes, the questions cleaned up, each
+    person's guide and the series, where the stack has a model for them."""
     if (write := notes_writer()) is not None:
         await write(meeting_id)
     if (clean := cleaner()) is not None:

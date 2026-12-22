@@ -262,12 +262,14 @@ NOT_IN_A_CALL = "Pages are shown in a call: there is no meeting to show them in"
 
 
 class PageBrief(BaseModel):
-    """A page there is to show."""
+    """A page there is to show; one that ``asks`` shows your answer to its
+    text, looked up afresh, not the text."""
 
     model_config = FIGURES
 
     title: str
     text: str
+    asks: bool
 
 
 class PagesRead(BaseModel):
@@ -307,7 +309,7 @@ async def meeting_pages(
                 return Refused(error=str(exc))
             choice = await svc.choose(meeting, ids, seconds)
     return PagesRead(
-        pages=[PageBrief(title=p.title, text=p.text) for p in every],
+        pages=[PageBrief(title=p.title, text=p.text, asks=p.asks) for p in every],
         showing=[
             p.title for p in chosen_pages(choice.page_ids if choice else [], every)
         ],

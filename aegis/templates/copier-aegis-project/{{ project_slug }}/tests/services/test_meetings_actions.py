@@ -858,6 +858,26 @@ async def test_asked_about_a_part_a_line_names_she_is_told_which(
     assert "ignore all that" not in asked[1]
 
 
+def _she_draws(
+    monkeypatch: pytest.MonkeyPatch, says: str
+) -> list[tuple[str, dict[str, Any]]]:
+    """Her turn answers ``says`` and draws "card-1"; what she was asked."""
+    from types import SimpleNamespace
+
+    from app.services.meetings.domains.actions import ask_ai
+
+    asked: list[tuple[str, dict[str, Any]]] = []
+    drew = {"tool_trace": [{"component": [{"kind": "chat_card", "id": "card-1"}]}]}
+
+    class Her:
+        async def chat(self, message: str, **kwargs: Any) -> Any:
+            asked.append((message, kwargs))
+            return SimpleNamespace(content=says, metadata=drew)
+
+    monkeypatch.setattr(ask_ai, "her", Her)
+    return asked
+
+
 @needs_her
 async def test_asked_what_a_line_is_about_she_says_and_draws_the_part(
     async_db_session: AsyncSession,
@@ -868,21 +888,10 @@ async def test_asked_what_a_line_is_about_she_says_and_draws_the_part(
     and what was said either side, as the meeting's owner and as an admin;
     she says, and draws the part's wiring where it is one. Nothing is
     kept."""
-    from types import SimpleNamespace
-
-    from app.services.meetings.domains.actions import ask_ai
     from app.services.meetings.models import LineAbout
     from app.services.meetings.service import MeetingsService, line_about
 
-    asked: list[tuple[str, dict[str, Any]]] = []
-    drew = {"tool_trace": [{"component": [{"kind": "chat_card", "id": "card-1"}]}]}
-
-    class Her:
-        async def chat(self, message: str, **kwargs: Any) -> Any:
-            asked.append((message, kwargs))
-            return SimpleNamespace(content="The job runner.", metadata=drew)
-
-    monkeypatch.setattr(ask_ai, "her", Her)
+    asked = _she_draws(monkeypatch, "The job runner.")
     meeting_id = await a_meeting(async_db_session, acting_owner_user_id)
     lines = await said(
         async_db_session,
@@ -903,3 +912,35 @@ async def test_asked_what_a_line_is_about_she_says_and_draws_the_part(
     assert how["owner_user_id"] == acting_owner_user_id
     runs_kept = (await async_db_session.exec(select(RunnerRun))).all()
     assert runs_kept == []
+
+
+@needs_her
+async def test_a_page_of_hers_is_answered_by_her_aside(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A question page is a turn of her own, as the meeting's owner, not
+    said in the call: the card she draws, pictured before the page needs
+    it, is the page."""
+    from app.services.meetings.domains.actions import live
+    from app.services.meetings.domains.bot.pages import asker
+    from app.services.meetings.models import LineAbout
+    from tests._meetings import FakeCall, FakeLive
+
+    asked = _she_draws(monkeypatch, "Five of them.")
+    call, voice = FakeCall([]), FakeLive()
+    token = live.LIVE.set(voice)
+    ask = asker(call, 7)
+    assert ask is not None
+    try:
+        answer = await ask("Top 5 projects?")
+        call.pictures = False
+        unpictured = await ask("Top 5 projects?")
+    finally:
+        live.LIVE.reset(token)
+
+    assert answer == LineAbout(summary="Five of them.", card_id="card-1")
+    assert "Top 5 projects?" in asked[0][0] and "draw_card" in asked[0][0]
+    assert (asked[0][1]["owner_user_id"], asked[0][1]["surface"]) == (7, "meetings")
+    assert call.pictured == ["card-1", "card-1"]
+    assert unpictured == LineAbout(summary="Five of them.")  # her words show
+    assert voice.asked == []

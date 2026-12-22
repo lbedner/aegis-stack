@@ -21,7 +21,8 @@ async def test_an_owner_makes_pages_and_chooses_which_a_meeting_shows(
     bugs = authenticated_client.post(PAGES, json={"title": "Top bugs", "text": "x"})
     goals = authenticated_client.post(PAGES, json={"title": "Goals"}).json()
     edited = authenticated_client.put(
-        f"{PAGES}/{goals['id']}", json={"title": "Goals", "text": "Ship"}
+        f"{PAGES}/{goals['id']}",
+        json={"title": "Goals", "text": "Ship", "asks": True, "every_seconds": 300},
     )
     ids = [bugs.json()["id"], goals["id"]]
     chosen = authenticated_client.put(
@@ -37,6 +38,8 @@ async def test_an_owner_makes_pages_and_chooses_which_a_meeting_shows(
 
     assert bugs.status_code == 201, bugs.text
     assert edited.json()["text"] == "Ship"
+    assert (edited.json()["asks"], edited.json()["every_seconds"]) == (True, 300)
+    assert (bugs.json()["asks"], bugs.json()["every_seconds"]) == (False, 0)
     assert chosen.status_code == 200, chosen.text
     assert (default.json()["meeting_id"], default.json()["seconds"]) == (None, 30)
     assert read.json()["page_ids"] == ids

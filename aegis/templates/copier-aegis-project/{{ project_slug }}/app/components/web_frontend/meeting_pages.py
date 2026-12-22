@@ -12,6 +12,7 @@ from app.services.meetings.service import (
     MeetingsService,
     PagesService,
     choice_line,
+    page_kind,
 )
 
 # The meetings a choice of its own is offered for: the latest.
@@ -24,7 +25,10 @@ async def pages_context(db: AsyncSession) -> dict[str, Any]:
     pages, choices = await svc.pages(), await svc.choices()
     shown = await svc.in_choices(choices)
     return {
-        "pages": pages,
+        "pages": [
+            {"id": p.id, "title": p.title, "kind": page_kind(p), "text": p.text}
+            for p in pages
+        ],
         "choices": [
             {"line": choice_line(c, shown), "meeting_id": c.meeting_id} for c in choices
         ],

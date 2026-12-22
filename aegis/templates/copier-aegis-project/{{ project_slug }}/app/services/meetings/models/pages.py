@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import JSON, Column, Index, Text
+from sqlalchemy import JSON, Column, Index, Text, false
 from sqlmodel import Field, SQLModel
 
 from app.core.time import utcnow
@@ -17,12 +17,17 @@ from app.services.meetings.models.base import _OWNER_FK
 # the least it may be: a page swapped sooner cannot be read.
 PAGE_SECONDS = 15
 LEAST_PAGE_SECONDS = 5
+# The least between two asks of one page: each is a turn of her model, and a
+# page held still, or in a short round, would have her at it without end.
+LEAST_ASK_SECONDS = 60
 MOST_TITLE_CHARS = 80
 
 
 class MeetingPage(SQLModel, table=True):
-    """A page her tile can show: a title over its text, the same in every
-    meeting that shows it."""
+    """A page her tile can show, the same in every meeting that shows it: a
+    title over its text, or over her answer where the text is a question
+    she is asked (``asks``; a page of only a title asks that), again each
+    time round or after ``every_seconds``."""
 
     __tablename__ = "meeting_page"
     __table_args__ = (Index("ix_meeting_page_owner", "owner_user_id"),)
@@ -36,7 +41,18 @@ class MeetingPage(SQLModel, table=True):
     )
     title: str = Field(max_length=MOST_TITLE_CHARS)
     text: str = Field(default="", sa_type=Text)
+    asks: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    every_seconds: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class PageIn(BaseModel):
+    """A page as the API and Overseer's form send it (``MeetingPage``)."""
+
+    title: str = ""
+    text: str = ""
+    asks: bool = False
+    every_seconds: int = Field(default=0, ge=0)
 
 
 class MeetingPageChoice(SQLModel, table=True):

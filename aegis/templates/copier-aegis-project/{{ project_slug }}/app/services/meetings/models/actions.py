@@ -83,9 +83,9 @@ class Going(BaseModel):
 
 
 class LineAbout(BaseModel):
-    """What a line of a call is about, as Illiana says it to the one who
-    asked: her few words, and the card she drew of the part it names (its
-    wiring), where it names one."""
+    """What Illiana says aside, not in the call: what a line of it is about,
+    to the one who asked (and the card she drew of the part it names), or
+    her answer to a page of hers that asks (and the card she drew of it)."""
 
     model_config = FIGURES
 

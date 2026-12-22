@@ -3,6 +3,10 @@ once and tied to no meeting, and which of them a meeting shows, its own
 choice else its owner's default, else the one made with no owner (from
 the terminal or Overseer)."""
 
+import asyncio
+from typing import Any
+from unittest.mock import AsyncMock
+
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -14,7 +18,14 @@ from app.services.meetings.domains.pages.service import (
     PageTitleError,
     pages_named,
 )
-from app.services.meetings.models import LEAST_PAGE_SECONDS, MeetingPage, PagesShown
+from app.services.meetings.models import (
+    LEAST_ASK_SECONDS,
+    LEAST_PAGE_SECONDS,
+    LineAbout,
+    MeetingPage,
+    PageIn,
+    PagesShown,
+)
 from tests._meetings import a_meeting
 
 
@@ -34,9 +45,11 @@ async def test_a_meeting_shows_its_own_pages_else_a_default(
         PagesService(async_db_session, 1),
         PagesService(async_db_session, None),
     )
-    bugs = await mine.add("Top bugs", "Login loops, slow search")
-    goals = await mine.add("Goals", "Ship pages")
-    standup = await anyone.add("Standup", "Yesterday, today, blockers")
+    bugs = await mine.add(PageIn(title="Top bugs", text="Login loops, slow search"))
+    goals = await mine.add(PageIn(title="Goals", text="Ship pages"))
+    standup = await anyone.add(
+        PageIn(title="Standup", text="Yesterday, today, blockers")
+    )
     chose, other = (
         await a_meeting(async_db_session, 1),
         await a_meeting(async_db_session, 1),
@@ -67,7 +80,10 @@ async def test_a_removed_page_leaves_every_meeting_that_showed_it(
     async_db_session: AsyncSession,
 ) -> None:
     svc = PagesService(async_db_session, 1)
-    bugs, goals = await svc.add("Top bugs", ""), await svc.add("Goals", "")
+    bugs, goals = (
+        await svc.add(PageIn(title="Top bugs", text="")),
+        await svc.add(PageIn(title="Goals", text="")),
+    )
     meeting = await a_meeting(async_db_session, 1)
     await svc.choose(meeting, [bugs.id, goals.id])  # type: ignore[list-item]
 
@@ -88,22 +104,24 @@ async def test_pages_are_chosen_by_title_and_only_ones_own(
     there to choose. A page swapped sooner than it can be read is held for
     the least."""
     svc = PagesService(async_db_session, 1)
-    bugs = await svc.add("  Top bugs ", "")
-    theirs = await PagesService(async_db_session, 2).add("Their page", "")
+    bugs = await svc.add(PageIn(title="  Top bugs ", text=""))
+    theirs = await PagesService(async_db_session, 2).add(
+        PageIn(title="Their page", text="")
+    )
     meeting = await a_meeting(async_db_session, 1)
 
     assert pages_named(await svc.pages(), ["top  BUGS"]) == [bugs.id]
     with pytest.raises(PageNotFoundError):
         pages_named(await svc.pages(), ["Nothing like it"])
     with pytest.raises(PageTitleError):
-        await svc.add("TOP BUGS", "again")
+        await svc.add(PageIn(title="TOP BUGS", text="again"))
     with pytest.raises(PageNotFoundError):
         await svc.choose(meeting, [theirs.id])  # type: ignore[list-item]
     with pytest.raises(PageTitleError):
-        await svc.add("   ", "text")
+        await svc.add(PageIn(title="   ", text="text"))
     chosen = await svc.choose(meeting, [bugs.id], seconds=1)  # type: ignore[list-item]
     assert chosen.seconds == LEAST_PAGE_SECONDS
-    edited = await svc.edit(bugs.id, "Bugs", "Fewer")  # type: ignore[arg-type]
+    edited = await svc.edit(bugs.id, PageIn(title="Bugs", text="Fewer"))  # type: ignore[arg-type]
     assert (edited.title, edited.text) == ("Bugs", "Fewer")
 
 
@@ -118,8 +136,8 @@ async def test_a_meetings_choice_is_the_meetings_whoever_made_it(
         PagesService(async_db_session, None),
         PagesService(async_db_session, 1),
     )
-    standup = await anyone.add("Standup", "")
-    bugs = await mine.add("Top bugs", "")
+    standup = await anyone.add(PageIn(title="Standup", text=""))
+    bugs = await mine.add(PageIn(title="Top bugs", text=""))
     meeting = await a_meeting(async_db_session, 1)
 
     await anyone.choose(meeting, [standup.id])  # type: ignore[list-item]
@@ -164,7 +182,8 @@ async def test_a_question_takes_her_tile_and_her_page_comes_back() -> None:
 
     call = FakeCall([])
     top = _shown("Top bugs")
-    shown = card.Card(call, captions=True, name="Notes", pages=lambda: top)
+    turns = pages.Turns(lambda: top)
+    shown = card.Card(call, captions=True, name="Notes", pages=turns)
 
     await shown.update([], set(), [])
     paged = call.cards[-1]
@@ -175,3 +194,330 @@ async def test_a_question_takes_her_tile_and_her_page_comes_back() -> None:
     assert paged["focus"] is None and paged["page"]["title"] == "Top bugs"
     assert asked["focus"]["question"] == "Is Redis up?" and asked["page"] is None
     assert call.cards[-1]["page"]["title"] == "Top bugs"
+
+
+@pytest.mark.parametrize(
+    ("asked", "kept"), [(0, 0), (5, LEAST_ASK_SECONDS), (600, 600)]
+)
+async def test_a_question_is_asked_no_more_than_once_a_minute(
+    async_db_session: AsyncSession, asked: int, kept: int
+) -> None:
+    """What is kept is what she does; 0 is each time round."""
+    page = await PagesService(async_db_session, None).add(
+        PageIn(title="a", asks=True, every_seconds=asked)
+    )
+
+    assert page.every_seconds == kept
+
+
+def _drew(card_id: str) -> LineAbout:
+    return LineAbout(summary="Five projects.", card_id=card_id)
+
+
+def _with_question(**question: Any) -> PagesShown:
+    """Two pages, the second a question."""
+    asks = MeetingPage(title="Projects", text="Top 5 projects?", asks=True, **question)
+    return PagesShown(
+        pages=[MeetingPage(title="Goals", text="Ship"), asks], seconds=100
+    )
+
+
+def _turns(read: pages.Read, ask: Any) -> pages.Turns:
+    """Pages someone is there to see."""
+    turns = pages.Turns(read, ask)
+    turns.watched = True
+    return turns
+
+
+async def _at(turns: pages.Turns, at: float) -> pages.Page:
+    """Her page at ``at``, once what it asked for is back."""
+    turns.now(at)
+    if turns.asking is not None:
+        await asyncio.wait({turns.asking[1]})
+    page = turns.now(at)
+    assert page is not None
+    return page
+
+
+async def test_a_question_page_is_answered_before_its_turn_and_again_each_round() -> (
+    None
+):
+    """She is asked shortly before the page's turn, not as it comes up (the
+    swap waits for nothing) nor long before it, and again the next time
+    round."""
+    ask = AsyncMock(side_effect=[_drew("card-1"), _drew("card-2")])
+    shown = _with_question()
+    turns = _turns(lambda: shown, ask)
+
+    await _at(turns, 0)
+    ask.assert_not_awaited()  # its turn is a while off
+    before = await _at(turns, 100 - pages.AHEAD_SECONDS)
+    assert before.title == "Goals"
+    ask.assert_awaited_once_with("Top 5 projects?")
+    first = await _at(turns, 100)
+    await _at(turns, 199)
+    assert (first.title, first.card, ask.await_count) == ("Projects", "card-1", 1)
+    await _at(turns, 300 - pages.AHEAD_SECONDS)
+    again = await _at(turns, 300)
+    assert (again.card, ask.await_count) == ("card-2", 2)
+
+
+async def test_a_question_page_is_asked_again_on_its_own_interval() -> None:
+    """One whose answer changes slowly keeps its answer for its interval,
+    however often it comes round."""
+    ask = AsyncMock(return_value=_drew("card-1"))
+    shown = _with_question(every_seconds=600)
+    turns = _turns(lambda: shown, ask)
+    for at in range(0, 600, 5):
+        await _at(turns, at)
+    assert ask.await_count == 1
+    for at in range(600, 700, 5):
+        await _at(turns, at)
+    assert ask.await_count == 2
+
+
+@pytest.mark.parametrize("seconds", [5, 600])
+async def test_a_page_held_still_is_asked_once_a_minute(seconds: int) -> None:
+    """Alone, it has no turns: how long each page shows says nothing of it."""
+    ask = AsyncMock(return_value=_drew("card-1"))
+    held = PagesShown(pages=_with_question(every_seconds=60).pages[1:], seconds=seconds)
+    turns = _turns(lambda: held, ask)
+
+    for at in range(0, 600, 5):
+        await _at(turns, at)
+
+    assert ask.await_count == 600 // LEAST_ASK_SECONDS
+
+
+async def test_a_new_interval_counts_from_the_last_answer() -> None:
+    """Changed during the call, not once the old one is out; the answer it
+    has stays up."""
+    ask = AsyncMock(side_effect=[_drew("card-1"), _drew("card-2")])
+    read = [
+        PagesShown(
+            pages=[MeetingPage(id=7, title="a", asks=True, every_seconds=every)],
+            seconds=10,
+        )
+        for every in (3600, 60)
+    ]
+    turns = _turns(lambda: read[0], ask)
+    await _at(turns, 0)
+    assert (await _at(turns, 120)).card == "card-1"
+
+    read.pop(0)
+    page = turns.now(125)
+
+    assert page is not None and page.card == "card-1"
+    assert (await _at(turns, 185)).card == "card-2"
+
+
+async def test_every_page_gets_its_question_however_long_she_takes() -> None:
+    """An answer that outlasts a few turns ends as the same pages come round
+    again: the one that waited longest is asked, not they each time."""
+    asked: list[tuple[str, asyncio.Future[LineAbout]]] = []
+
+    async def ask(question: str) -> LineAbout:
+        asked.append((question, asyncio.get_running_loop().create_future()))
+        return await asked[-1][1]
+
+    shown = PagesShown(
+        pages=[MeetingPage(title=t, asks=True) for t in "abcd"], seconds=15
+    )
+    turns, since = _turns(lambda: shown, ask), 0
+    for at in range(0, 600, 2):
+        going = len(asked)
+        turns.now(at)
+        await asyncio.sleep(0)
+        if len(asked) > going:
+            since = at
+        if at - since == 28 and not asked[-1][1].done():
+            asked[-1][1].set_result(_drew("card-1"))
+            assert turns.asking is not None
+            await asyncio.wait({turns.asking[1]})
+    turns.close()
+
+    times = [[q for q, _ in asked].count(title) for title in "abcd"]
+    assert min(times) >= 4 and max(times) - min(times) <= 1, times
+
+
+async def test_an_answer_that_fails_keeps_the_last_and_the_pages_move_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Failed, or too long about it, a page keeps the answer it had, or
+    says it has none under its title, and the next page has its turn."""
+    failure = RuntimeError("no model")
+    nothing = LineAbout(summary=" ")
+    ask = AsyncMock(side_effect=[failure, _drew("card-1"), nothing])
+    shown = _with_question()
+    turns = _turns(lambda: shown, ask)
+
+    await _at(turns, 0)
+    await _at(turns, 50)
+    failed = await _at(turns, 100)
+    assert (failed.title, failed.text, failed.card) == (
+        "Projects",
+        pages.NO_ANSWER,
+        None,
+    )
+    assert (await _at(turns, 250)).title == "Goals"  # and it is asked again
+    assert (await _at(turns, 300)).card == "card-1"
+    await _at(turns, 450)
+    assert (await _at(turns, 500)).card == "card-1"
+    assert ask.await_count == 3
+
+    async def never(_question: str) -> LineAbout:
+        await asyncio.sleep(3600)
+        raise AssertionError
+
+    monkeypatch.setattr(pages, "ANSWER_SECONDS", 0.01)
+    slow = _turns(lambda: shown, never)
+    await _at(slow, 0)
+    await _at(slow, 50)
+    assert (await _at(slow, 100)).text == pages.NO_ANSWER
+
+
+async def test_a_page_never_shown_is_never_asked() -> None:
+    """The pages went before its turn came, or it was only ever text."""
+    ask = AsyncMock(return_value=_drew("card-1"))
+    read: list[PagesShown | None] = [_with_question()]
+    turns = _turns(lambda: read[0], ask)
+
+    await _at(turns, 0)
+    read[0] = _shown("Goals")
+    for at in range(5, 200, 5):
+        await _at(turns, at)
+
+    ask.assert_not_awaited()
+
+
+async def test_answering_a_page_is_no_question_put_to_her() -> None:
+    """What she does for a page is not a step of a question waited on, and
+    the tile never says one was heard."""
+    from app.core import steps
+    from tests._meetings import FakeCall
+
+    async def ask(_question: str) -> LineAbout:
+        steps.heard("read_logs")
+        steps.drew("card-1")
+        return LineAbout(summary="Let me check. All well. Nothing is failing.")
+
+    call = FakeCall([])
+    shown = PagesShown(
+        pages=[MeetingPage(title="How are things?", asks=True)], seconds=10
+    )
+    turns = _turns(lambda: shown, ask)
+    tile = card.Card(call, captions=True, name="Notes", pages=turns)
+    with tile.watching(lambda: 7, lambda: None):
+        await tile.update([], set(), [])
+        assert turns.asking is not None
+        await turns.asking[1]
+        await tile.update([], set(), [])
+
+    assert (tile.steps, tile.drawn, tile.looked) == ({}, {}, set())
+    assert {c["status"] for c in call.cards} == {card.LISTENING}
+    assert [c["page"]["text"] for c in call.cards] == [
+        pages.LOOKING,
+        "All well.\nNothing is failing.",
+    ]
+
+
+async def test_the_head_start_holds_however_late_the_looks_come() -> None:
+    """Looked at every couple of seconds, never on the second: each round is
+    asked as long before its turn as the first, not later each time until
+    the answer lands on a page already up."""
+    ask = AsyncMock(return_value=_drew("card-1"))
+    shown = PagesShown(
+        pages=[
+            *(MeetingPage(title=t, text=t) for t in "abc"),
+            MeetingPage(title="Projects", asks=True),
+        ],
+        seconds=15,
+    )
+    turns, asked_at = _turns(lambda: shown, ask), []
+    at = 0.0
+    while at < 1800:
+        before = ask.await_count
+        await _at(turns, at)
+        if ask.await_count > before:
+            asked_at.append(at)
+        at += 2.05
+
+    leads = [45 - at % 60 for at in asked_at]
+    assert len(leads) == 30 and min(leads) > 45 - 2.1
+
+
+async def test_a_failure_is_asked_again_the_next_round_not_after_its_interval() -> None:
+    ask = AsyncMock(side_effect=[RuntimeError("no model"), _drew("card-1")])
+    slow = _with_question(every_seconds=3600)
+    turns = _turns(lambda: slow, ask)
+
+    for at in range(0, 500, 5):
+        await _at(turns, at)
+
+    assert ask.await_count == 2
+    assert (await _at(turns, 500)).card == "card-1"
+
+
+async def test_nothing_is_asked_with_nobody_there_to_see_it() -> None:
+    """Waiting for the others, or left alone, her pages turn unasked."""
+    ask = AsyncMock(return_value=_drew("card-1"))
+    shown = _with_question()
+    turns = _turns(lambda: shown, ask)
+    turns.watched = False
+
+    for at in range(0, 300, 5):
+        await _at(turns, at)
+    ask.assert_not_awaited()
+
+    turns.watched = True
+    await _at(turns, 300)
+    ask.assert_awaited_once()
+
+
+async def test_an_answer_for_pages_gone_is_stopped_and_the_new_one_asked() -> None:
+    """Another page chosen while one is being answered: that one is not
+    waited for, and leaving stops whichever is."""
+
+    async def never(_question: str) -> LineAbout:
+        await asyncio.sleep(3600)
+        raise AssertionError
+
+    ask = AsyncMock(side_effect=never)
+    read: list[PagesShown] = [
+        PagesShown(pages=[MeetingPage(title=t, asks=True)], seconds=10) for t in "ab"
+    ]
+    turns = _turns(lambda: read[0], ask)
+    turns.now(0)
+    assert turns.asking is not None
+    first = turns.asking[1]
+    await asyncio.sleep(0)
+
+    read.pop(0)
+    turns.now(1)
+    await asyncio.wait({first})
+    turns.now(2)
+    second = turns.asking[1]
+    await asyncio.sleep(0)
+    turns.close()
+    await asyncio.wait({second})
+
+    assert first.cancelled() and second.cancelled()
+    assert [call.args for call in ask.await_args_list] == [("a",), ("b",)]
+
+
+async def test_a_page_taken_off_and_put_back_is_asked_afresh() -> None:
+    """Its last answer is as old as its time away, and her tile may have let
+    that card's picture go: what is not shown is not remembered."""
+    ask = AsyncMock(side_effect=[_drew("card-1"), _drew("card-2")])
+    asks = PagesShown(
+        pages=[MeetingPage(title="a", asks=True, every_seconds=3600)], seconds=10
+    )
+    read = [asks]
+    turns = _turns(lambda: read[0], ask)
+    assert (await _at(turns, 0)).card == "card-1"
+
+    read[0] = PagesShown(pages=[MeetingPage(title="b", text="b")], seconds=10)
+    turns.now(100)
+    read[0] = asks
+
+    assert (await _at(turns, 200)).card == "card-2"

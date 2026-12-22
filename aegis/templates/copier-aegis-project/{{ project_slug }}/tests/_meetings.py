@@ -192,6 +192,9 @@ class FakeCall(Steps):
         self.on_audio: Callable[[str], None] | None = None
         # What its camera showed (each change) and what it said aloud.
         self.cards: list[dict[str, Any]] = []
+        self.camera = True
+        self.pictures = True  # a card she drew can be pictured
+        self.pictured: list[str] = []  # the cards it was handed ahead
         self.spoken: list[bytes] = []
         self.mic_open = False
         self.until = float("-inf")  # when what it said has played
@@ -225,6 +228,10 @@ class FakeCall(Steps):
 
     async def show(self, **update: Any) -> None:
         self.cards.append(update)
+
+    async def picture(self, card_id: str) -> bool:
+        self.pictured.append(card_id)
+        return self.pictures
 
     async def speak(self, audio: bytes) -> None:
         self.spoken.append(audio)

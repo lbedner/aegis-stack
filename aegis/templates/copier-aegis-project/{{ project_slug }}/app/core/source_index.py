@@ -396,7 +396,7 @@ def resolve(modules: Index, module: str, name: str) -> Symbol | None:
     return None
 
 
-def _meaning(modules: Index, module: str, chain: Chain) -> Symbol | None:
+def meaning(modules: Index, module: str, chain: Chain) -> Symbol | None:
     """What ``chain`` means in ``module``: ``store.put`` through its module."""
     found = resolve(modules, module, chain[0])
     if len(chain) == 2:
@@ -466,7 +466,7 @@ def symbol_at(
         return None
     if hit.module:
         return hit.module, ((hit.module, None) if hit.module in modules else None)
-    return ".".join(hit.chain), _meaning(modules, name, hit.chain)
+    return ".".join(hit.chain), meaning(modules, name, hit.chain)
 
 
 def _may_name(module: Module, chain: Chain, word: str) -> bool:
@@ -490,7 +490,7 @@ def references(modules: Index, symbol: Symbol) -> list[Place]:
         for chain, lines in found.uses.items():
             if (
                 _may_name(found, chain, word)
-                and _meaning(modules, found.name, chain) == symbol
+                and meaning(modules, found.name, chain) == symbol
             ):
                 places.update(found.place(line) for line in lines)
     if (start := definition(modules, symbol)) and member is not None:

@@ -5,6 +5,7 @@ aloud; what it says is in the chat either way."""
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+import re
 from typing import Any
 
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -49,12 +50,29 @@ async def spoken(text: str, voice: Any | None) -> bytes | None:
     return result.audio
 
 
+# What the agent says before an answer, which is not the answer: the trail
+# keeps the first sentence that is (``brief``).
+LEAD_IN = re.compile(
+    r"^(let me|sure|okay|ok|alright|all right|one moment|give me|i'll|i will)\b",
+    re.IGNORECASE,
+)
+
+
 def sentences(text: str) -> list[str]:
     """``text`` as it is said aloud, a sentence at a time (none for blank
     text): written for a chat, its markdown is made plain first (the AI
     service's ``to_spoken``), lists and all, where the stack has it."""
     plain = getattr(optional(AI), "to_spoken", lambda said: said)(text)
     return [s for s in SENTENCES.split(plain.strip()) if s.strip()]
+
+
+def brief(answer: str) -> tuple[str, str]:
+    """An answer in brief: its first sentence past what is said before it
+    (``LEAD_IN``: "Let me check...", "Sure, ..."), and the one after; its
+    first alone where it is all lead-in."""
+    said = sentences(answer)
+    real = [s for s in said if not LEAD_IN.match(s)] or said[:1]
+    return (real[0] if real else "", real[1] if len(real) > 1 else "")
 
 
 async def live_engine_of(session: AsyncSession, voice: Any | None) -> Any | None:

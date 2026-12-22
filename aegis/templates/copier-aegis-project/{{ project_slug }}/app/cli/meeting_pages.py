@@ -13,10 +13,12 @@ from app.core.db import get_async_session
 from app.services.meetings.service import (
     PAGE_SECONDS,
     MeetingNotFoundError,
+    PageIn,
     PageNotFoundError,
     PagesService,
     PageTitleError,
     choice_line,
+    page_kind,
 )
 
 app = typer.Typer(help="The pages her tile shows in a call between answers.")
@@ -25,6 +27,16 @@ console = theme.console()
 Meeting = Annotated[
     int | None,
     typer.Option("--meeting", "-m", help="A meeting's id; none: the default"),
+]
+Text = Annotated[
+    str, typer.Option("--text", "-t", help="What it says, or asks with --ask")
+]
+Ask = Annotated[bool, typer.Option("--ask", help="Its text is a question for her")]
+Every = Annotated[
+    int,
+    typer.Option(
+        "--every", min=0, help="Seconds until asked again, 60 or more; 0: each round"
+    ),
 ]
 
 
@@ -36,10 +48,10 @@ async def list_pages() -> None:
         pages, choices = await svc.pages(), await svc.choices()
         shown = await svc.in_choices(choices)
     table = Table(title="Pages")
-    for column in ("ID", "Title", "Text"):
+    for column in ("ID", "Title", "Kind", "Text"):
         table.add_column(column)
     for page in pages:
-        table.add_row(str(page.id), page.title, page.text)
+        table.add_row(str(page.id), page.title, page_kind(page), page.text)
     console.print(table)
     for choice in choices:
         console.print(choice_line(choice, shown))
@@ -48,30 +60,36 @@ async def list_pages() -> None:
 @app.command()
 async def add(
     title: str = typer.Argument(..., help="What the page is called"),
-    text: str = typer.Option("", "--text", "-t", help="What it says"),
+    text: Text = "",
+    ask: Ask = False,
+    every: Every = 0,
 ) -> None:
-    """Make a page."""
+    """Make a page: text, or with --ask, her answer to it."""
+    page = PageIn(title=title, text=text, asks=ask, every_seconds=every)
     async with get_async_session() as session:
         try:
-            page = await PagesService(session, None).add(title, text)
+            made = await PagesService(session, None).add(page)
         except PageTitleError as exc:
             theme.fail(str(exc))
-    theme.good(f"Page {page.id}: {page.title}")
+    theme.good(f"Page {made.id}: {made.title}")
 
 
 @app.command()
 async def edit(
     page_id: int = typer.Argument(..., help="The page's id"),
     title: str = typer.Option(..., "--title", help="What the page is called"),
-    text: str = typer.Option("", "--text", "-t", help="What it says"),
+    text: Text = "",
+    ask: Ask = False,
+    every: Every = 0,
 ) -> None:
-    """Change a page's title and text."""
+    """Change a page: what is not given is as in ``add``."""
+    page = PageIn(title=title, text=text, asks=ask, every_seconds=every)
     async with get_async_session() as session:
         try:
-            page = await PagesService(session, None).edit(page_id, title, text)
+            made = await PagesService(session, None).edit(page_id, page)
         except (PageNotFoundError, PageTitleError) as exc:
             theme.fail(str(exc))
-    theme.good(f"Page {page.id}: {page.title}")
+    theme.good(f"Page {made.id}: {made.title}")
 
 
 @app.command()

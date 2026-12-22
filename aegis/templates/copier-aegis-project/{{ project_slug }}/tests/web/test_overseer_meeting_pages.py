@@ -9,7 +9,7 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.web_frontend import overseer_meetings
-from app.services.meetings.service import PagesService
+from app.services.meetings.service import PageIn, PagesService, asks_about
 from app.services.system.models import ComponentStatus
 from tests._meetings import a_meeting
 from tests.web.dom import location, one, select, table_text, text, triggers
@@ -55,9 +55,18 @@ async def test_pages_are_a_list_made_and_edited_in_the_modal(
     assert one(editing, "input[name=title]").get("value") == "Goals"
     _saved(
         overseer.post(
-            f"{PARTIALS}/{goals}", data={"title": "Goals", "text": "Ship"}, headers=HX
+            f"{PARTIALS}/{goals}",
+            data={"title": "Goals", "text": "Ship", "asks": "on", "every_seconds": 300},
+            headers=HX,
         )
     )
+    asking = overseer.get(f"{PARTIALS}/{goals}/edit").text
+    assert one(asking, "input[name=every_seconds]").get("value") == "300"
+    assert one(asking, "input[name=asks]").get("checked") is not None
+    new = overseer.get(f"{PARTIALS}/new").text  # offered where she can answer
+    assert len(select(new, "input[name=asks]")) == asks_about()
+    kinds = [r["Kind"] for r in table_text(page_html(overseer, PAGES))]
+    assert kinds == ["Text", "Question, every 5m"]
     assert "Ship" in text(one(page_html(overseer, PAGES), f"#meeting-page-{goals}"))
     for refused in (
         overseer.post(PARTIALS, data={"title": " ", "text": "kept"}, headers=HX),
@@ -77,7 +86,10 @@ async def test_which_pages_a_meeting_shows_is_chosen_in_the_modal(
 ) -> None:
     meeting = await a_meeting(async_db_session)
     svc = PagesService(async_db_session, None)
-    bugs, goals = (await svc.add("Top bugs", "")).id, (await svc.add("Goals", "")).id
+    bugs, goals = (
+        (await svc.add(PageIn(title="Top bugs", text=""))).id,
+        (await svc.add(PageIn(title="Goals", text=""))).id,
+    )
     opener = one(page_html(overseer, PAGES), "[data-pages-choose]")
     form = one(overseer.get(opener.get("hx-get")).text, "form")
     assert form.get("hx-post") == f"{PARTIALS}/choice"

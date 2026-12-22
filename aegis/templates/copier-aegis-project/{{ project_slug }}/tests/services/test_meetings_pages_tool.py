@@ -10,6 +10,7 @@ from app.core.tools import Refused, acting_as, result_data
 from app.services.meetings import tools
 from app.services.meetings.domains.actions.live import asking
 from app.services.meetings.domains.pages.service import PagesService
+from app.services.meetings.models import PageIn
 from tests._meetings import asked_a_question
 from tests._session import opens
 
@@ -24,8 +25,8 @@ async def test_in_a_call_she_shows_pages_by_title_and_stops_them(
     async_db_session: AsyncSession,
 ) -> None:
     svc = PagesService(async_db_session, 1)
-    await svc.add("Top bugs", "Login loops")
-    await svc.add("Goals", "Ship pages")
+    await svc.add(PageIn(title="Top bugs", text="Login loops"))
+    await svc.add(PageIn(title="Goals", text="Ship pages"))
     meeting, moment = await asked_a_question(async_db_session, 1)
 
     with acting_as(1, "assistant"), asking(moment):

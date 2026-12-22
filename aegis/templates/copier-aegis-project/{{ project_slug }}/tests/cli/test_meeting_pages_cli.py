@@ -8,7 +8,7 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.cli import meeting_pages as cli
-from app.services.meetings.service import PagesService, choice_line
+from app.services.meetings.service import PagesService, choice_line, page_kind
 from tests._meetings import a_meeting
 from tests._session import opens
 
@@ -25,9 +25,13 @@ async def test_pages_are_made_shown_and_stopped_from_the_terminal(
     meeting = await a_meeting(async_db_session)
     svc = PagesService(async_db_session, None)
 
-    await cli.add("Top bugs", text="Login loops")
-    await cli.add("Goals", text="")
+    await cli.add("Top bugs", text="Login loops", ask=False, every=0)
+    await cli.add("Goals", text="", ask=True, every=600)
     bugs, goals = [p.id for p in await svc.pages()]
+    assert [page_kind(p) for p in await svc.pages()] == [
+        "Text",
+        "Question, every 10m",
+    ]
     await cli.show([bugs], meeting=None, seconds=15)  # type: ignore[list-item]
     await cli.show([bugs, goals], meeting=meeting, seconds=20)  # type: ignore[list-item]
     lines = [choice_line(c, await svc.pages()) for c in await svc.choices()]

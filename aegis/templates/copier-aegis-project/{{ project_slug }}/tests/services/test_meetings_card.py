@@ -478,6 +478,26 @@ async def test_a_card_she_drew_is_drawn_in_the_panel(page: Page) -> None:
     assert drawn != in_words and corner
 
 
+async def test_a_page_of_hers_is_the_card_she_drew_for_it(page: Page) -> None:
+    """A page she answered with a card is that card, once its picture is
+    in; handed many, the tile keeps the ones it shows."""
+    shown = {"title": "Projects", "text": "Five projects.", "card": "c1"}
+    await card.show(page, status=card.LISTENING, page=shown)
+    in_words = await page.evaluate("() => window.__meetingCard.picture()")
+
+    picture = "data:image/png;base64," + base64.b64encode(PIXEL_PNG).decode()
+    for n in range(1, 30):
+        await card.show(page, drawn={"id": f"c{n}", "picture": picture})
+        await card.show(page, page=shown | {"card": f"c{n}"})
+        await page.wait_for_function("() => window.__meetingCard.panelShown()")
+    drawn = await page.evaluate("() => window.__meetingCard.picture()")
+    corner = await page.evaluate("() => window.__meetingCard.cornerClear()")
+    await card.show(page, page=shown)
+
+    assert drawn != in_words and corner
+    assert not await page.evaluate("() => window.__meetingCard.panelShown()")
+
+
 async def test_a_page_of_hers_is_drawn_and_cut_left_of_the_hosts_corner(
     page: Page,
 ) -> None:

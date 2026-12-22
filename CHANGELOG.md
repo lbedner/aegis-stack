@@ -9,6 +9,18 @@
 
 ### Added
 
+- **Overseer shows what the API does not offer.** A service function a page
+  uses and no API route names is a finding of the parts pattern
+  (`parts.api-parity`), on Overseer > Patterns and on the map, where the
+  function is defined. Advice only: it blocks no pull request.
+- **A page on Illiana's meeting tile can be a question she answers.** Its
+  text is asked of her shortly before the page's turn, with the tools she
+  has in a call, and the card she draws is the page; asked again each time
+  round, or after the seconds the page sets, at most once a minute. A failed
+  answer keeps the last one. `meetings pages add --ask --every`, `asks` and
+  `every_seconds` on `/api/v1/meetings/pages`, and a box in Overseer's page
+  form. New columns `meeting_page.asks` and `meeting_page.every_seconds`.
+  (#2427)
 - **An agent signs in over MCP with the URL alone.** With auth, the htmx
   frontend and a database, a client pointed at `/mcp` registers itself and
   sends the person to the app's own login and an Allow page (read, or read

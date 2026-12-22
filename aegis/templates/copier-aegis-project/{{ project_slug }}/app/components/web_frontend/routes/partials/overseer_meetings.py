@@ -48,7 +48,9 @@ from app.services.meetings.service import (
     AgentImageError,
     GuideRecord,
     MeetingNotFoundError,
+    MeetingPage,
     MeetingsService,
+    PageIn,
     PageNotFoundError,
     PagesService,
     PageTitleError,
@@ -56,6 +58,7 @@ from app.services.meetings.service import (
     SeriesRecord,
     SeriesService,
     Switch,
+    asks_about,
     clear_image,
     entry_of,
     meeting_threads,
@@ -202,6 +205,7 @@ PAGE_REFUSALS = (PageTitleError, PageNotFoundError, MeetingNotFoundError)
 PAGE_FORM = "pages/overseer/meetings/_page_form.html"
 CHOOSE_FORM = "pages/overseer/meetings/_pages_choose.html"
 PAGES_URL = f"{PREFIX}/pages"
+PageForm = Annotated[PageIn, Form()]
 
 
 @router.get("/pages/new", response_class=HTMLResponse)
@@ -218,7 +222,7 @@ async def pages_choose_form(request: Request, svc: Pages) -> Response:
 async def page_edit_form(request: Request, page_id: int, svc: Pages) -> Response:
     with as_http():
         page = await svc.get(page_id)
-    return _page_form(request, f"{PAGES_URL}/{page_id}", page.title, page.text)
+    return _page_form(request, f"{PAGES_URL}/{page_id}", page)
 
 
 @router.post("/pages/choice", response_class=HTMLResponse)
@@ -249,12 +253,11 @@ async def pages_reset(svc: Pages, meeting_id: int | None = None) -> HTMLResponse
 async def page_add(
     request: Request,
     svc: Pages,
-    title: Annotated[str, Form()] = "",
-    text: Annotated[str, Form()] = "",
+    page: PageForm,
 ) -> Response:
     return await _modal_write(
-        svc.add(title, text),
-        lambda error: _page_form(request, PAGES_URL, title, text, error),
+        svc.add(page),
+        lambda error: _page_form(request, PAGES_URL, page, error),
         "Page added",
     )
 
@@ -264,13 +267,12 @@ async def page_edit(
     request: Request,
     page_id: int,
     svc: Pages,
-    title: Annotated[str, Form()] = "",
-    text: Annotated[str, Form()] = "",
+    page: PageForm,
 ) -> Response:
     url = f"{PAGES_URL}/{page_id}"
     return await _modal_write(
-        svc.edit(page_id, title, text),
-        lambda error: _page_form(request, url, title, text, error),
+        svc.edit(page_id, page),
+        lambda error: _page_form(request, url, page, error),
         "Page saved",
     )
 
@@ -283,15 +285,19 @@ async def page_remove(page_id: int, svc: Pages) -> HTMLResponse:
 def _page_form(
     request: Request,
     url: str,
-    title: str = "",
-    text: str = "",
+    page: PageIn | MeetingPage | None = None,
     error: str | None = None,
 ) -> Response:
     """A page's form in the one modal: new, or editing the one ``url``
     names."""
-    editing = url != PAGES_URL
     return _modal(
-        request, PAGE_FORM, error, url=url, editing=editing, title=title, text=text
+        request,
+        PAGE_FORM,
+        error,
+        url=url,
+        editing=url != PAGES_URL,
+        page=page or PageIn(),
+        answers=asks_about(),
     )
 
 

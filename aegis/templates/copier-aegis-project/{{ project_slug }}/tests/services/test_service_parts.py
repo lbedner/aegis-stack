@@ -240,6 +240,75 @@ def test_a_way_in_reaches_its_own_service_through_its_facade(project: Path) -> N
     ]
 
 
+def test_what_a_page_uses_and_no_route_offers_is_flagged(project: Path) -> None:
+    """A function or a method (an inherited one too) a frontend uses and
+    the API does not is pointed at where it is defined; one a route uses too, one no page uses,
+    a field of a method's name, one that only words what was read, and a route's wiring are not."""
+    _write(
+        project,
+        "app/services/notes/domains/tags.py",
+        """
+        from app.services.notes.domains.kept import Kept
+
+        class Tags(Kept):
+            async def add(self): ...
+            async def rename(self): ...
+            async def prune(self): ...
+            async def total(self): ...
+
+        async def tally(session): ...
+        async def merge(session): ...
+        def worded(tag): ...
+        """,
+    )
+    _write(project, "app/services/notes/domains/__init__.py")
+    _write(
+        project,
+        "app/services/notes/domains/kept.py",
+        "class Kept:\n    async def count(self): ...\n",
+    )
+    _write(
+        project,
+        "app/services/notes/service.py",
+        "from app.services.notes.domains.tags import Tags, merge, tally, worded\n",
+    )
+    _write(project, "app/services/notes/deps.py", "async def get_tags(): ...\n")
+    _write(
+        project,
+        "app/components/web_frontend/notes.py",
+        """
+        from app.services.notes import service
+        from app.services.notes.deps import get_tags
+        from app.services.notes.service import Tags, tally, worded
+
+        async def page(tags: Tags):
+            await tags.add()
+            await Tags().rename()
+            await tags.count()
+            print(tags.total)
+            await service.merge(None)
+        """,
+    )
+    _write(
+        project,
+        ROUTER,
+        """
+        from app.services.notes.service import Tags, tally
+
+        async def add(tags: Tags):
+            await tags.add()
+        """,
+    )
+    assert _broken(project)["api-parity"] == ["service:notes"]
+    assert _evidence(project, "api-parity") == [
+        "app/services/notes/domains/kept.py:2",
+        "app/services/notes/domains/tags.py:6",
+        "app/services/notes/domains/tags.py:11",
+    ]
+    found = pattern_findings.findings(_report(project))
+    assert not any(f.blocking for f in found if f.check == "parts.api-parity")
+
+
 def _lines(count: int) -> str:
     return "x = 1\n" * count
 

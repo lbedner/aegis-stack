@@ -150,6 +150,13 @@ not what it is called:
 Its router lives apart, in `app/components/backend/api/<name>`, and leaves the
 database to the service. At least one test imports the service.
 
+What a page uses of a service, the API offers too, so another frontend could
+take the page's place. A page still calls the service directly; the parts
+pattern's `api-parity` rule lists each function a page uses and no API route
+names, on Overseer > Patterns and on the map. It is advice and fails no check:
+a route may offer the same through another function. It reads services only, not
+what a page uses of a component directly.
+
 A service grows into that layout in three steps, and stops at whichever one
 still fits: a small service keeps its logic in `service.py`; a larger one puts
 each subsystem in a package under `domains/`, and what it talks to (a

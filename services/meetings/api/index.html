@@ -7425,11 +7425,11 @@
 </tr>
 <tr>
 <td><code>POST .../pages</code></td>
-<td>Make one (<code>{"title", "text"}</code>); <code>422</code> without a title</td>
+<td>Make one (<code>{"title", "text"}</code>); <code>"asks": true</code> makes the text a question she answers, asked again after <code>every_seconds</code> (at least 60; <code>0</code>: each time round); <code>422</code> without a title</td>
 </tr>
 <tr>
 <td><code>PUT .../pages/{id}</code></td>
-<td>Change its title and text</td>
+<td>Replace it, with the same body</td>
 </tr>
 <tr>
 <td><code>DELETE .../pages/{id}</code></td>

@@ -7611,6 +7611,12 @@ not what it is called:</p>
 </table>
 <p>Its router lives apart, in <code>app/components/backend/api/&lt;name&gt;</code>, and leaves the
 database to the service. At least one test imports the service.</p>
+<p>What a page uses of a service, the API offers too, so another frontend could
+take the page's place. A page still calls the service directly; the parts
+pattern's <code>api-parity</code> rule lists each function a page uses and no API route
+names, on Overseer &gt; Patterns and on the map. It is advice and fails no check:
+a route may offer the same through another function. It reads services only, not
+what a page uses of a component directly.</p>
 <p>A service grows into that layout in three steps, and stops at whichever one
 still fits: a small service keeps its logic in <code>service.py</code>; a larger one puts
 each subsystem in a package under <code>domains/</code>, and what it talks to (a

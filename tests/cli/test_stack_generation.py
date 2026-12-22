@@ -556,6 +556,23 @@ STACK_COMBINATIONS = [
         expected_pyproject_deps=["fastapi", "flet", "sqlmodel", "alembic"],
     ),
     StackCombination(
+        name="tracker",
+        # No auth: read with the pasted token. ``everything`` carries it with
+        # sign-in, a scheduler and a worker.
+        components=["database", "htmx"],
+        services=["tracker[github]"],
+        description="Tracker service (sources, milestones, items) + database",
+        expected_files=[
+            "app/services/tracker/",
+            "app/core/github.py",
+            "app/components/backend/api/tracker/",
+            "app/cli/tracker.py",
+            "alembic/versions/001_tracker.py",
+        ],
+        expected_docker_services=["webserver"],
+        expected_pyproject_deps=["fastapi", "flet", "sqlmodel", "alembic"],
+    ),
+    StackCombination(
         name="meetings",
         # The service on its own: no auth (every meeting unowned). It brings
         # the browser component the bot joins through.
@@ -789,6 +806,7 @@ STACK_COMBINATIONS = [
             "documents",
             "finance",
             "research",
+            "tracker",
             "meetings",
         ],
         description="Kitchen sink: every service + all processing infra",
@@ -804,6 +822,7 @@ STACK_COMBINATIONS = [
             "app/services/documents/",
             "app/services/finance/",
             "app/services/research/",
+            "app/services/tracker/",
             "app/services/meetings/",
             "app/core/db.py",
             "app/components/scheduler/",

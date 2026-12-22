@@ -304,6 +304,12 @@ consent → callback → cookie set → 303 to `/`. No view code to write.
   `DELETE /api/v1/auth/oauth/connections/{provider}`, list and
   unlink linked identities. The disconnect route refuses to remove
   the last sign-in method to avoid lock-out.
+- `GET /api/v1/auth/oauth/github/connect` and `GET` or `DELETE
+  /api/v1/auth/oauth/github/connection`, connect a GitHub account for the
+  app to read as that person, see whether one is, and drop it. Its own step:
+  signing in with GitHub keeps no token. It needs the `secrets` component,
+  which keeps the token encrypted. See the
+  [tracker service](../tracker/index.md#reading-github).
 
 ### Configure each provider
 

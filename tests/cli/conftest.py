@@ -170,6 +170,7 @@ NAMED_PROJECT_SPECS: dict[str, ProjectTemplateSpec] = {
             "blog",
             "comms",
             "research",
+            "tracker",
             "meetings",
         ),
     ),

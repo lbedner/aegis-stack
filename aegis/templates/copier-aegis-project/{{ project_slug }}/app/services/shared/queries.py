@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from datetime import date, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.core.time import as_stored
+
+if TYPE_CHECKING:
+    from sqlmodel.ext.asyncio.session import AsyncSession
 
 
 def day_of(value: date | str) -> str:
@@ -58,3 +62,29 @@ def visible_to(column: Any, owner_user_id: int | None) -> list[Any]:
     if owner_user_id is None:
         return []
     return [column.is_(None) | (column == owner_user_id)]
+
+
+# Rows per statement: far under the ~32k bind parameters Postgres and
+# SQLite allow, at fifteen parameters a row.
+BATCH = 1_000
+
+
+def chunks(rows: Sequence[Any]) -> Iterator[Sequence[Any]]:
+    """``rows``, ``BATCH`` at a time."""
+    for start in range(0, len(rows), BATCH):
+        yield rows[start : start + BATCH]
+
+
+def upsert(
+    db: "AsyncSession", model: Any, rows: Sequence[dict[str, Any]], keys: list[str]
+) -> Any:
+    """Insert ``rows``, each with the same columns; one whose ``keys`` exist
+    takes every other value."""
+    # Here, not at the top: a stack without a database has this module too.
+    from app.core.db import insert
+
+    statement = insert(db, model).values(list(rows))
+    return statement.on_conflict_do_update(
+        index_elements=keys,
+        set_={name: statement.excluded[name] for name in rows[0] if name not in keys},
+    )

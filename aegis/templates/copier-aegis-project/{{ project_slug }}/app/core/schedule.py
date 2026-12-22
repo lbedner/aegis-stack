@@ -12,6 +12,7 @@ scheduler.
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from structlog.contextvars import bound_contextvars
@@ -33,9 +34,8 @@ LONG_RUNNING = 60 * 60
 QUEUED = present("app.components.worker")
 # An item stays claimed this long: one still waiting in the queue is not
 # queued twice, one whose task failed is queued again by a later sweep.
-# ponytail: one hold for every sweep; a field per job once one runs more
-# often than this.
 _CLAIM_SECONDS = 15 * 60
+_UNITS = ("weeks", "days", "hours", "minutes", "seconds")
 
 
 class SweepFailedError(Exception):
@@ -79,6 +79,16 @@ class ServiceJob:
     app_service: str | None = None
     at_start: bool = False
     each: Callable[[Any], Awaitable[Any]] | None = None
+
+    @property
+    def hold(self) -> int:
+        """How long a sweep's item stays claimed: under the interval it runs
+        at, or a claim would outlive it and the next run skip the item."""
+        kind, every = self.trigger.get("trigger"), _CLAIM_SECONDS
+        if kind == "interval":
+            units = {k: v for k, v in self.trigger.items() if k in _UNITS}
+            every = int(timedelta(**units).total_seconds() * 2 / 3)
+        return min(every, _CLAIM_SECONDS)
 
     async def run(self) -> Any:
         """Execute with the discovered owner, restoring context even on
@@ -135,7 +145,7 @@ class ServiceJob:
         for item in items:
             key = f"schedule:{self.id}:{item}"
             queued += await enqueue_once(
-                key, _CLAIM_SECONDS, self.each_task_name, QueueName.SYSTEM, item
+                key, self.hold, self.each_task_name, QueueName.SYSTEM, item
             )
         return queued
 

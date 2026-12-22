@@ -23,19 +23,18 @@ together.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 import httpx
+from app.components.backend.api.auth import oauth_connect
+from app.components.backend.api.auth.oauth_clients import oauth_client, safe_next
+from app.components.backend.api.auth.oauth_connect import OAUTH_CONNECTS, connected
 from app.components.backend.api.auth.sessions import refused_sign_in, sign_in
-from app.core.db import get_async_db
-from app.core.formatting import site_path
-from app.core.github import GitHub
+from app.core.db import get_async_db, release_lock
+from app.core.github import GitHub, forget_connected
 from app.core.time import utcnow
 from app.services.auth.deps import get_refresh_service, get_user_service
 from app.core.log import logger
-from app.core import secrets
-from app.core.secrets import Secret
 from app.core.security import REFRESH_COOKIE
 from app.models.user import OAuthProvider, User, UserOAuthIdentity
 from app.services.auth.deps import get_current_active_user
@@ -44,7 +43,7 @@ from app.services.auth.service import (
     RegistrationClosedError,
     UserService,
 )
-from authlib.integrations.starlette_client import OAuth, OAuthError
+from authlib.integrations.starlette_client import OAuthError
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel
@@ -52,16 +51,8 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 
-# What sign-in with GitHub and Google reads (``app.core.secrets``); the
-# client IDs are public, the secrets are not.
-SECRETS = (
-    Secret("GITHUB_OAUTH_CLIENT_ID", owner="Sign-in (OAuth)", label="GitHub client ID", secret=False),
-    Secret("GITHUB_OAUTH_CLIENT_SECRET", owner="Sign-in (OAuth)", label="GitHub client secret"),
-    Secret("GOOGLE_OAUTH_CLIENT_ID", owner="Sign-in (OAuth)", label="Google client ID", secret=False),
-    Secret("GOOGLE_OAUTH_CLIENT_SECRET", owner="Sign-in (OAuth)", label="Google client secret"),
-)
-
 router = APIRouter(prefix="/auth/oauth", tags=["auth"])
+router.include_router(oauth_connect.router)
 
 
 # Bound on every external HTTP call to a provider. The OAuth flow is
@@ -70,78 +61,6 @@ router = APIRouter(prefix="/auth/oauth", tags=["auth"])
 # normal latency. Tune per deployment via ``OAUTH_HTTP_TIMEOUT`` if
 # providers in your region are slow.
 _OAUTH_HTTP_TIMEOUT = httpx.Timeout(10.0)
-
-
-# Each provider's display name and the two keys it needs.
-_PROVIDERS = {
-    "github": ("GitHub", "GITHUB_OAUTH_CLIENT_ID", "GITHUB_OAUTH_CLIENT_SECRET"),
-    "google": ("Google", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"),
-}
-
-
-def _build_oauth(keys: dict[str, str | None]) -> OAuth:
-    """Build a fresh Authlib OAuth registry from the keys in effect.
-
-    Rebuilt on each ``/start`` and ``/callback`` rather than cached at
-    import, so a client ID or secret changed in ``.env`` or saved in the
-    secrets store is picked up without an app restart. The registry is a
-    couple of dict allocations, cheap on a low-QPS path.
-    """
-    oauth = OAuth()
-    oauth.register(
-        name="github",
-        client_id=keys.get("GITHUB_OAUTH_CLIENT_ID"),
-        client_secret=keys.get("GITHUB_OAUTH_CLIENT_SECRET"),
-        access_token_url="https://github.com/login/oauth/access_token",
-        authorize_url="https://github.com/login/oauth/authorize",
-        # ``read:user`` exposes the profile; ``user:email`` is separate
-        # and needed to fetch the primary + verified email, which
-        # GitHub does not always include in the profile payload.
-        client_kwargs={"scope": "read:user user:email"},
-    )
-    oauth.register(
-        name="google",
-        client_id=keys.get("GOOGLE_OAUTH_CLIENT_ID"),
-        client_secret=keys.get("GOOGLE_OAUTH_CLIENT_SECRET"),
-        # Google ships a discovery document. Authlib reads it to
-        # populate authorize_url, access_token_url, jwks_uri, etc. -
-        # so we don't hand-copy the endpoints (which Google
-        # occasionally rotates).
-        server_metadata_url=(
-            "https://accounts.google.com/.well-known/openid-configuration"
-        ),
-        client_kwargs={"scope": "openid email profile"},
-    )
-    return oauth
-
-
-def _require_provider_configured(
-    provider: str, client_id: str, client_secret: str
-) -> None:
-    """Guard for routes — fail cleanly when an OAuth provider isn't set up."""
-    if not (client_id and client_secret):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"{provider} OAuth is not configured on this server.",
-        )
-
-
-async def _oauth_client(provider: str) -> Any:
-    """The provider's Authlib client from the keys in effect (``.env``, then
-    the secrets store), or a 503 when it is not set up."""
-    label, id_name, secret_name = _PROVIDERS[provider]
-    keys = await secrets.get_many(id_name, secret_name)
-    _require_provider_configured(label, keys[id_name] or "", keys[secret_name] or "")
-    return getattr(_build_oauth(keys), provider)
-
-
-def _safe_next(candidate: str | None) -> str:
-    """Same-origin guard for the post-OAuth ``next`` redirect target.
-
-    Rejects anything that could redirect off-site (protocol-relative
-    URLs, escaped backslashes, etc.).
-    """
-    return site_path(candidate, "")
 
 
 # The refresh cookie is SameSite=Strict, so the provider's redirect back to
@@ -179,7 +98,7 @@ async def _finalize_oauth_signin(
     no cookies: the provider vouched for who they are, not that they may
     still come in. This tail covers every provider.
     """
-    nxt = _safe_next(request.session.pop("oauth_next", ""))
+    nxt = safe_next(request.session.pop("oauth_next", ""))
     if not user.is_active:
         return refused_sign_in("/login", "disabled", nxt)
     await user_service.update_user(
@@ -212,8 +131,10 @@ async def github_start(
     callback can redirect the user back to the page they were trying
     to reach before getting bounced to /login.
     """
-    client = await _oauth_client("github")
-    nxt = _safe_next(next)
+    client = await oauth_client("github")
+    # A connection begun and left at GitHub is not what this trip is for.
+    request.session.pop(OAUTH_CONNECTS, None)
+    nxt = safe_next(next)
     if nxt:
         request.session["oauth_next"] = nxt
     await _remember_session(request, refresh_service)
@@ -227,8 +148,14 @@ async def github_callback(
     user_service: UserService = Depends(get_user_service),
     refresh_service: RefreshService = Depends(get_refresh_service),
 ) -> RedirectResponse:
-    """Exchange the code for a token and sign the user in."""
-    client = await _oauth_client("github")
+    """Exchange the code for a token and sign the user in, or, back from
+    ``/github/connect``, keep it as theirs."""
+    client = await oauth_client("github")
+    if (connects := request.session.pop(OAUTH_CONNECTS, None)) is not None:
+        user = await user_service.get_user_by_id(connects)
+        # GitHub is asked next, then the token kept over another connection.
+        await release_lock(user_service.db)
+        return await connected(request, client, user)
 
     try:
         token: dict[str, Any] = await client.authorize_access_token(request)
@@ -296,8 +223,8 @@ async def google_start(
 ) -> RedirectResponse:
     """Kick off the Google authorization flow. Same ``next``-stashing
     pattern as GitHub — keeps the post-login landing consistent."""
-    client = await _oauth_client("google")
-    nxt = _safe_next(next)
+    client = await oauth_client("google")
+    nxt = safe_next(next)
     if nxt:
         request.session["oauth_next"] = nxt
     await _remember_session(request, refresh_service)
@@ -312,7 +239,7 @@ async def google_callback(
     refresh_service: RefreshService = Depends(get_refresh_service),
 ) -> RedirectResponse:
     """Exchange the code, parse the OIDC userinfo, link/create the user."""
-    client = await _oauth_client("google")
+    client = await oauth_client("google")
 
     try:
         token: dict[str, Any] = await client.authorize_access_token(request)
@@ -427,5 +354,7 @@ async def disconnect(
 
     await db.delete(target)
     await db.commit()
+    if provider is OAuthProvider.GITHUB:
+        await forget_connected(current_user.id, current_user.email)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 {%- endif %}

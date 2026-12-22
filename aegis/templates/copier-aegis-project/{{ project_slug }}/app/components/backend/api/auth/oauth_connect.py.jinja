@@ -1,0 +1,102 @@
+{% if include_oauth -%}
+"""Connecting a GitHub account: its own step, never part of signing in. The
+token is kept (``app.core.github``) for what the app reads as that person;
+signing in keeps none. Mounted by ``oauth``, whose callback GitHub sends
+both kinds of trip back to.
+"""
+
+from typing import Any
+
+from authlib.integrations.starlette_client import OAuthError
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import RedirectResponse, Response
+import httpx
+from pydantic import BaseModel
+
+from app.components.backend.api.auth.oauth_clients import (
+    GITHUB_SCOPE,
+    oauth_client,
+    safe_next,
+)
+from app.core import secrets
+from app.core.github import connected_token, forget_connected, keep_connected
+from app.core.log import logger
+from app.models.user import User
+from app.services.auth.deps import get_current_active_user
+
+router = APIRouter()
+
+# In the session while someone is at GitHub connecting: who they are here.
+OAUTH_CONNECTS = "oauth_connects"
+# Any token reads public repos. GitHub's one scope that reads private ones
+# writes them too, so it is asked for only when wanted (``?private=1``).
+_PRIVATE_SCOPE = f"{GITHUB_SCOPE} repo"
+
+
+class GitHubConnection(BaseModel):
+    connected: bool
+
+
+@router.get("/github/connect")
+async def github_connect(
+    request: Request,
+    next: str = "",
+    private: bool = False,
+    current_user: User = Depends(get_current_active_user),
+) -> RedirectResponse:
+    """Connect the caller's GitHub account, for the app to read as them:
+    public repos, or with ``private`` theirs too. Lands on ``next`` with
+    ``?github=connected`` or ``refused``."""
+    if not secrets.writable():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Connecting GitHub keeps a token: add the secrets component "
+            "(aegis add secrets), or paste one in .env.",
+        )
+    client = await oauth_client("github")
+    request.session["oauth_next"] = safe_next(next)
+    request.session[OAUTH_CONNECTS] = current_user.id
+    scope = {"scope": _PRIVATE_SCOPE} if private else {}
+    redirect_uri = str(request.url_for("github_callback"))
+    return await client.authorize_redirect(request, redirect_uri, **scope)
+
+
+async def connected(
+    request: Request, client: Any, user: User | None
+) -> RedirectResponse:
+    """Back from GitHub to connect ``user``: the token kept, or not."""
+    kept = "refused"
+    try:
+        token = await client.authorize_access_token(request)
+        if user is not None and user.is_active:
+            await keep_connected(user.id, token["access_token"], user.email)
+            kept = "connected"
+    except (OAuthError, httpx.HTTPError, secrets.SecretRejectedError) as exc:
+        logger.warning("GitHub was not connected: %r", exc)
+    back = httpx.URL(safe_next(request.session.pop("oauth_next", "")) or "/app")
+    return RedirectResponse(
+        url=str(back.copy_set_param("github", kept)),
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.get("/github/connection", response_model=GitHubConnection)
+async def github_connection(
+    current_user: User = Depends(get_current_active_user),
+) -> GitHubConnection:
+    """Whether the caller has a GitHub account connected."""
+    return GitHubConnection(connected=await connected_token(current_user.id) is not None)
+
+
+@router.delete(
+    "/github/connection",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
+async def github_disconnect(
+    current_user: User = Depends(get_current_active_user),
+) -> Response:
+    """Drop the connected account's token; signing in with GitHub stays."""
+    await forget_connected(current_user.id, current_user.email)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+{%- endif %}

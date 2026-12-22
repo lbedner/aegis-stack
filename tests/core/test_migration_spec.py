@@ -139,6 +139,7 @@ class TestInTreeRegistry:
             "blog",
             "documents",
             "research",
+            "tracker",
             "meetings",
             "finance",
             "finance_auth_link",

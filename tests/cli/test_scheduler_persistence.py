@@ -53,6 +53,7 @@ class TestSchedulerPersistenceTracking:
                 False,  # comms
                 False,  # insights
                 False,  # research
+                False,  # tracker
                 False,  # blog service
                 False,  # finance service
                 False,  # documents service
@@ -95,6 +96,7 @@ class TestSchedulerPersistenceTracking:
                 False,  # comms
                 False,  # insights
                 False,  # research
+                False,  # tracker
                 False,  # blog service
                 False,  # finance service
                 False,  # documents service
@@ -137,6 +139,7 @@ class TestSchedulerPersistenceTracking:
                 False,  # comms
                 False,  # insights
                 False,  # research
+                False,  # tracker
                 False,  # blog service
                 False,  # finance service
                 False,  # documents service
@@ -181,6 +184,7 @@ class TestSchedulerPersistenceTracking:
                 False,  # comms
                 False,  # insights
                 False,  # research
+                False,  # tracker
                 False,  # blog service
                 False,  # finance service
                 False,  # documents service
@@ -226,6 +230,7 @@ class TestSchedulerPersistenceTracking:
                 False,  # comms
                 False,  # insights
                 False,  # research
+                False,  # tracker
                 False,  # blog service
                 False,  # finance service
                 False,  # documents service
@@ -276,6 +281,7 @@ class TestSchedulerPersistenceTracking:
                 False,  # comms
                 False,  # insights
                 False,  # research
+                False,  # tracker
                 False,  # blog service
                 False,  # finance service
                 False,  # documents service
@@ -324,6 +330,7 @@ class TestSchedulerPersistenceTracking:
                 False,  # comms
                 False,  # insights
                 False,  # research
+                False,  # tracker
                 False,  # blog service
                 False,  # finance service
                 False,  # documents service
@@ -502,6 +509,7 @@ class TestSchedulerPersistenceLogic:
                 False,  # comms
                 False,  # insights
                 False,  # research
+                False,  # tracker
                 False,  # blog service
                 False,  # finance service
                 False,  # documents service
@@ -546,6 +554,7 @@ class TestSchedulerPersistenceLogic:
                     False,  # comms
                     False,  # insights
                     False,  # research
+                    False,  # tracker
                     False,  # blog service
                     False,  # finance service
                     False,  # documents service

@@ -43,7 +43,7 @@ OWNERS = (
     "app.services.comms.adapters.resend.messages",
     "app.services.comms.adapters.twilio.client",
     "app.services.payment.adapters.providers.stripe",
-    "app.components.backend.api.auth.oauth",
+    "app.components.backend.api.auth.oauth_clients",
     "app.services.ops.adapters.porkbun_keys",
     "app.services.rag.config",
     "app.components.storage.s3",
@@ -55,12 +55,12 @@ OWNERS = (
     "app.services.insights.adapters.collectors.base",
     "app.services.meetings.domains.bot.login",
     "app.services.mail.pull",
+    "app.core.github",
+    "app.services.tracker.adapters.github",
 )
-# Shorter than this, the last four characters are most of the value.
-HINT_MIN_LENGTH = 12
+HINT_MIN_LENGTH = 12  # shorter, the last four are most of the value
 
-# Where a value came from: ``.env`` and the environment, or the store's name.
-ENV = "env"
+ENV = "env"  # where a value came from: this, or the store's name
 # How a source reads to a person; another store reads as its own name.
 SOURCE_LABELS = {ENV: ".env", "database": "Saved here"}
 

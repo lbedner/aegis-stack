@@ -9,16 +9,19 @@ servers'; those servers' actions are the inference API's
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, HTTPException
-from fastapi.responses import Response, StreamingResponse
+from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
+from app.components.inference import inference_engine_class
 from app.components.inference.engine import MODEL_ACTIONS
+from app.components.inference.restart import switchable
 from app.components.web_frontend import overseer_inference as inference_page
 from app.components.web_frontend import overseer_inference_hearing as hearing_page
+from app.components.web_frontend import overseer_inference_library as library_page
 from app.components.web_frontend import overseer_inference_speech as speech_page
 from app.components.web_frontend import overseer_inference_text as text_page
 from app.components.web_frontend.overseer_live import event_stream
-from app.components.web_frontend.rendering import toast_response
+from app.components.web_frontend.rendering import dialog, toast_response
 from app.core import series
 
 router = APIRouter(prefix=text_page.PARTIALS)
@@ -72,29 +75,31 @@ async def hearing_events(window: str | None = None) -> StreamingResponse:
     return event_stream(hearing_page.hearing_events(seconds))
 
 
-def switchable() -> None:
-    """404 where there is no engine to switch or selection to store."""
-    if not text_page.switchable():
-        raise HTTPException(status_code=404)
-
-
-@router.post(text_page.SELECTION_PATH, dependencies=[Depends(switchable)])
+@router.post(text_page.SELECTION_PATH)
 async def select_model(model: Annotated[str, Form()]) -> Response:
     """Select ``model`` for a restart engine (Splash), as ``llm use`` does:
     its host side starts it there; a refusal is said here."""
+    if not switchable(inference_engine_class()):
+        raise HTTPException(status_code=404)
     from app.services.ai.service import set_active_model
 
     result = await set_active_model(model.strip())
     return toast_response(result.message, "ok" if result.success else "error")
 
 
-@router.delete(text_page.SELECTION_PATH, dependencies=[Depends(switchable)])
-async def reset_model() -> Response:
-    """Back to the engine's .env model, as ``llm reset`` does."""
-    from app.services.ai.service import clear_active_model
-
-    await clear_active_model()
-    return toast_response("Back to the .env model")
+@router.get(library_page.CONFIRM, response_class=HTMLResponse)
+async def confirm_remove(request: Request, model: str) -> Response:
+    """Confirm deleting a model of the engine's library from its machine."""
+    return dialog(
+        request,
+        "pages/overseer/_confirm.html",
+        title=f"Remove {model}?",
+        body="Its files are deleted from the disk. Using it again downloads it.",
+        method="post",
+        url=library_page.API.format(action="remove", model=model),
+        label="Remove",
+        done=f"Removing {model}",
+    )
 
 
 @router.post("/{action}")

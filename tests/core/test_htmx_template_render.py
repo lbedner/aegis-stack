@@ -458,10 +458,15 @@ class TestWebFrontendScaffolding:
             "table.html": {
                 "_cell",
                 "_code",
+                "_sorts",
                 "_sub",
                 "_tone",
                 "data_table",
+                "dense_cell",
+                "dense_head",
+                "dense_heading",
                 "pager",
+                "sort_arrows",
                 "table_row",
             },
             # Telling the user what happened, including the out-of-band

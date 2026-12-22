@@ -226,7 +226,7 @@
      its white underline does not win. */
   .tab { @apply text-sm pb-2 -mb-px border-b-2 border-transparent whitespace-nowrap transition-colors text-aegis-muted hover:text-aegis-text; }
   .tab:is([aria-current="page"], [aria-selected="true"]):not(.tab-disabled):not([disabled]) { @apply text-aegis-text border-aegis-teal; }
-  /* A table's rows' headers (rows_table): each sorts them, the one sorted
+  /* A table's rows' headers (rows_table, data_table): each sorts them, the one sorted
      marked by its arrow (rows.js; on Rows, the server's order). */
   .rows-sort { @apply inline-flex items-center gap-1 hover:text-aegis-text; }
   .rows-sort-up, .rows-sort-down { @apply hidden text-aegis-teal; }

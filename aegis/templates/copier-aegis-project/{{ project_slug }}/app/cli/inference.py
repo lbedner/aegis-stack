@@ -7,6 +7,10 @@ Inference and the inference API:
   ``/metrics``), by concern; with ``--all``, every series it gave.
 - ``inference model load|unload MODEL`` - the text engine's model warmed
   into memory before a call needs it, or freed.
+- ``inference models`` - the models on the text engine's machine, and those it
+  suggests; ``inference search QUERY`` finds more on Hugging Face.
+- ``inference download|cancel|remove MODEL`` - one of them, while the engine
+  keeps serving (``llm use MODEL`` then switches to it).
 - ``inference speech`` - what it reports, and its voices by accent and gender.
 - ``inference speak "a line" -v af_heart`` - the line said, into an MP3.
 - ``inference speech-model unload|reload`` - its model out of memory, or back.
@@ -39,7 +43,16 @@ from urllib.parse import urlsplit
 import typer
 
 from app.cli import theme
-from app.components.inference import get_inference_engine, metrics, overview, restart
+from app.components.inference import (
+    get_inference_engine,
+    inference_engine_class,
+    library,
+    metrics,
+    overview,
+    restart,
+)
+from app.components.inference.engine import BaseInferenceEngine
+from app.components.inference.library import Action, LibraryError, Offer, Shelf
 from app.components.inference.llamacpp import (
     LlamaCppEngine,
     mtp_preset,
@@ -50,6 +63,7 @@ from app.components.inference.ollama_library import pulled_here
 from app.components.inference.splash import TAP, SplashEngine, serve_command
 from app.core import hearing_server, mlx_audio_server, speech_server
 from app.core.config import settings
+from app.core.formatting import format_bytes, format_date
 
 app = typer.Typer(
     name="inference",
@@ -112,6 +126,122 @@ async def text_model(
     if not moved:
         theme.fail(f"{engine.LABEL} could not {action} {model}")
     theme.good(f"{engine.LABEL}: {model} {action}ed")
+
+
+async def _shelf(engine: type[BaseInferenceEngine]) -> Shelf:
+    """What ``engine``'s library has; exits saying why where it has none."""
+    try:
+        library.of(engine)
+    except LibraryError as exc:
+        theme.fail(str(exc))
+    if (shelf := await library.read(engine)) is None:
+        theme.fail(library.not_running(engine))
+    return shelf
+
+
+def _offered(offers: list[Offer], shelf: Shelf) -> None:
+    for offer in offers:
+        size = format_bytes(offer.size) if offer.size else "size unknown"
+        have = shelf.has(offer.model)
+        note = "on this machine" if have else shelf.short_of(offer)
+        dates = [
+            f"{label} {format_date(at)}"
+            for label, at in (("released", offer.released), ("updated", offer.updated))
+            if at
+        ]
+        said = ", ".join(filter(None, (size, offer.about, *dates, note)))
+        typer.echo(f"  {offer.model}: {said}")
+
+
+@app.command()
+async def models() -> None:
+    """The models on the text engine's machine, and those it suggests."""
+    engine = inference_engine_class()
+    shelf = await _shelf(engine)
+    theme.good(f"{engine.LABEL}: {format_bytes(shelf.free)} free")
+    for m in shelf.held:
+        serving = " (serving)" if m.model == shelf.serving else ""
+        typer.echo(f"  {m.model}: {format_bytes(m.size)}{serving}")
+    if shelf.fetching:
+        said = hearing_server.progress(shelf.fetching)
+        typer.echo(f"  {shelf.fetching.model}: downloading, {said}")
+    if shelf.suggested:
+        typer.echo("Suggested:")
+        _offered(shelf.suggested, shelf)
+
+
+@app.command()
+async def search(
+    query: Annotated[str, typer.Argument(help="A model's name, or part of it.")],
+) -> None:
+    """Search Hugging Face for models the text engine reads."""
+    engine = inference_engine_class()
+    shelf = await _shelf(engine)
+    try:
+        found = await library.search(engine, query)
+    except LibraryError as exc:
+        theme.fail(str(exc))
+    if not found:
+        theme.warn("No models match")
+    _offered(found, shelf)
+
+
+async def _ask(action: Action, model: str) -> Shelf:
+    """Ask it of the library, and hand back what that held before."""
+    engine = inference_engine_class()
+    before = await _shelf(engine)
+    try:
+        await library.ask(engine, action, model)
+    except LibraryError as exc:
+        theme.fail(str(exc))
+    return before
+
+
+WATCH_SECONDS = 1.0  # between looks at a download
+GONE_LOOKS = 3  # with nothing downloading: it was cancelled
+START_LOOKS = 30  # before it is said to have started
+Wanted = Annotated[str, typer.Argument(help="owner/repo, as search shows it.")]
+
+
+@app.command()
+async def download(model: Wanted) -> None:
+    """Download a model; the one serving keeps serving. Stopping this
+    leaves it downloading (``inference cancel``)."""
+    engine = inference_engine_class()
+    before = await _ask("fetch", model)
+    last, quiet = "", 0
+    while quiet < (GONE_LOOKS if last else START_LOOKS):
+        await asyncio.sleep(WATCH_SECONDS)
+        shelf = await _shelf(engine)
+        failed = shelf.failed if shelf.failed != before.failed else None
+        if failed and (failed.model, failed.action) == (model, "fetch"):
+            theme.fail(failed.why)
+        if shelf.has(model):
+            use = f"llm use {model}"
+            if not restart.switchable(engine):
+                use = f"{engine.MODEL_SETTING}={model} in .env"
+            theme.good(f"{model} is on this machine: {use}")
+            return
+        said = hearing_server.progress(shelf.fetching) if shelf.fetching else ""
+        quiet = 0 if said else quiet + 1
+        if said and said != last:
+            typer.echo(said)
+            last = said
+    theme.fail(f"{model} was cancelled")
+
+
+@app.command()
+async def cancel(model: Wanted) -> None:
+    """Stop a model's download."""
+    await _ask("cancel", model)
+    theme.good(f"Cancelling {model}")
+
+
+@app.command()
+async def remove(model: Wanted) -> None:
+    """Delete a model from the machine; never the one serving."""
+    await _ask("remove", model)
+    theme.good(f"Removing {model}")
 
 
 def _url(server: ModuleType = speech_server) -> str:

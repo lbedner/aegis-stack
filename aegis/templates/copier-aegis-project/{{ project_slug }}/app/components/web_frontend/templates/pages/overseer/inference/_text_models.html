@@ -1,3 +1,7 @@
 {# Every installed model; load warms one into memory, unload frees it.
-   Live: a load shows as it happens. #}
+   Live: a load shows as it happens. An engine with a library has the
+   models to get under it. #}
 {% include "pages/overseer/inference/_live.html" %}
+{% if offers is defined %}
+{% include "pages/overseer/inference/_library_offers.html" %}
+{% endif %}

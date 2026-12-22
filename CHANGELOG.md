@@ -20,6 +20,21 @@
   only with `ChatSurface(builds_stacks=True)`, so an app's own chat no longer
   shows it to its admins. The button has its icon back, and the message box
   is as tall as the buttons beside it and keeps its placeholder on one line.
+- **Find, download and remove models from Overseer.** Splash's Models tab
+  lists the models on the machine to use or remove, and under it the
+  ones to get: Splash's suggestions, or a search of Hugging Face with
+  each one's release and update dates, marked with what fits the machine.
+  A row's actions are in one menu at its end, here and in every model
+  table on the Inference pages, which stays open as a live table redraws.
+  Those tables and AI > Catalog are dense, flat on the canvas as Logs is
+  (`data_table(dense=True)`), and sort by their headings; a model shows
+  the logo of the lab that made it. The models to get filter by publisher
+  and by what fits, in the page: a `data_table` column takes `sort`, and
+  a row its `facets`. A download runs on the host while the current model
+  keeps serving. Also `inference models`, `search`, `download`,
+  `cancel` and `remove`, and `/api/v1/inference/models`. It replaces the
+  Overview's `owner/repo` box; engines declare a library (`library()`).
+  (#2431)
 - **Splash follows the selected model.** `llm use`, the API and Overseer's
   Inference page select a Splash model (`owner/repo[:variant]`) before it is
   downloaded; `make splash` restarts Splash on it within a few seconds and
@@ -115,6 +130,12 @@
   needs (Authentication to the Database). On a call the card fills the
   stage with its command pinned to the bottom, the map the room above it.
 
+### Security
+
+- **aegis no longer installs Pillow.** Nothing in it uses Pillow, and 13.0.0
+  has GHSA-rr9w-vmjp-9cg9 with no fixed version yet. A documents stack still
+  has it, for OCR, which never reaches the function at fault (`ImageMath`).
+
 ### Fixed
 
 - **A disabled or deleted person's MCP tokens stop working.** They were
@@ -125,6 +146,10 @@
 - **Signing up instead of in still goes where you were headed.** The two
   pages' links to each other, and a refused sign-up, dropped the `?next=`
   page.
+- **Splash's host process no longer logs "Background task failed" as it
+  starts.** The counts of calls between parts were written to Redis from
+  the catalog sync's own event loop, on a connection that belongs to
+  another. (#2431)
 - **A speech server that is down says which, and what to do.** A call
   showed a generic "stopped" toast when the server that speaks did not
   answer; it now says "No <name> server answered at <url>. Start it, or

@@ -5,7 +5,7 @@ embeddings), up and down. Shared by the inference
 component's tests and the Overseer Inference page's, so it ships with the
 component, not with either frontend."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import pytest
 
+from app.components.inference import library
 from app.components.inference.engine import (
     BaseInferenceEngine,
     InferenceModel,
@@ -22,7 +23,17 @@ from app.components.inference.engine import (
     ModelDetails,
     RunningModel,
 )
+from app.components.inference.library import (
+    Fetching,
+    Held,
+    LibraryError,
+    ModelLibrary,
+    Offer,
+    Shelf,
+)
 from app.components.inference.ollama import OllamaEngine
+from app.components.inference.splash_library import SplashLibrary
+from app.core import discovery
 from app.core.embeddings_server import EmbeddingsServerReading
 from app.core.hearing_server import HearingServerReading
 from app.core.speech_server import SpeechServerReading
@@ -288,3 +299,68 @@ def pulled(
     else:
         manifest.write_text(text)
     return blob
+
+
+def shelved(
+    monkeypatch: pytest.MonkeyPatch, shelf: Shelf | None
+) -> list[tuple[str, str]]:
+    """The app's engine one with a model library, whose host side says
+    ``shelf`` (None: it is not running); what was asked of it."""
+
+    class Shelved(FakeClient):
+        RESTARTS = True
+
+        @classmethod
+        def library(cls) -> ModelLibrary:
+            return SplashLibrary()
+
+    serve(monkeypatch, Shelved)
+    asked: list[tuple[str, str]] = []
+
+    async def labs(models: Iterable[str]) -> dict[str, str]:
+        return {m: "maker" for m in models if m.startswith("owner/H")}
+
+    async def read(engine: type[BaseInferenceEngine]) -> Shelf | None:
+        return shelf
+
+    async def ask(engine: type[BaseInferenceEngine], action: str, model: str) -> None:
+        if shelf is not None and model == shelf.serving:
+            raise LibraryError(f"serving {model}")
+        asked.append((action, model))
+
+    async def search(engine: type[BaseInferenceEngine], query: str) -> list[Offer]:
+        if query == "down":
+            raise LibraryError("Hugging Face did not answer")
+        found = Offer(model="owner/Found-4bit", name="Found-4bit", size=5 * 10**9)
+        dates = {"released": datetime(2026, 12, 19), "updated": datetime(2026, 12, 20)}
+        return [found.model_copy(update=dates)]
+
+    monkeypatch.setattr(library, "read", read)
+    monkeypatch.setattr(library, "labs", labs)
+    page = discovery.optional("app.components.web_frontend.overseer_inference_library")
+    if page is not None:
+        monkeypatch.setattr(page, "_logos", {})
+    monkeypatch.setattr(library, "ask", ask)
+    monkeypatch.setattr(library, "search", search)
+    return asked
+
+
+GB = 10**9
+SHELF = Shelf(
+    held=[
+        Held(model="qwen2.5:7b", size=20 * GB),
+        Held(model="owner/Here-4bit", size=10 * GB),
+    ],
+    suggested=[
+        Offer(model="owner/Fits-4bit", name="Fits", size=9 * GB, about="Fast"),
+        Offer(model="owner/Big-4bit", name="Big", size=9 * GB, memory=96 * GB),
+        Offer(model="owner/Huge-4bit", name="Huge", size=900 * GB),
+        Offer(model="owner/Here-4bit", name="Here", size=10 * GB),
+    ],
+    serving="qwen2.5:7b",
+    memory=48 * GB,
+    free=100 * GB,
+)
+ARRIVING = SHELF.model_copy(
+    update={"fetching": Fetching(model="owner/Next-4bit", arrived=GB, of=9 * GB)}
+)

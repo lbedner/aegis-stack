@@ -1,6 +1,7 @@
 """What the running app does (``app.core.edges``): each hop between parts,
 counted where it happens, the caller read from the code on the stack."""
 
+import asyncio
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -248,3 +249,27 @@ def test_a_request_is_the_server_serving_the_part_its_route_is_code_of(
     )
     TestClient(app).get("/notes")
     assert _seen()[(edges.SERVER, "service:notes")] == 1
+
+
+async def test_counts_are_written_only_from_the_loop_they_were_first_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cache's connections are one loop's: a thread's own (the catalog
+    sync's) leaves its counts for that one's next flush."""
+    wrote: list[asyncio.AbstractEventLoop] = []
+
+    async def flush() -> None:
+        wrote.append(asyncio.get_running_loop())
+
+    monkeypatch.setattr(edges, "flush", flush)
+
+    async def counted(now: float) -> None:
+        edges._flush_soon(now)
+        await asyncio.sleep(0)
+
+    first = edges.FLUSH_SECONDS + 1
+    await counted(first)
+    await asyncio.to_thread(asyncio.run, counted(first * 2))
+    assert wrote == [asyncio.get_running_loop()]
+    await counted(first * 2)
+    assert len(wrote) == 2

@@ -151,11 +151,11 @@ async def test_back_on_a_model_it_served_it_stops_saying_it_is_starting(
     monkeypatch.setattr(SplashEngine, "get_server_status", answers)
     monkeypatch.setattr(restart, "_sync_catalog", synced)
     follower.good = follower.model  # served before this start
-    assert follower.starting.exists()
+    assert await follower.starting.exists()
 
     await follower.step()
 
-    assert not follower.starting.exists()
+    assert not await follower.starting.exists()
 
 
 async def test_a_selection_that_does_not_read_is_the_last_one_that_did(
@@ -276,5 +276,58 @@ async def test_a_turn_waits_on_it_as_loading_only_while_it_restarts(
     nowhere = SplashEngine("http://127.0.0.1:9")
     assert await nowhere.waiting_reason("owner/First-4bit") == "loading"
 
-    follower.starting.unlink()
+    await follower.starting.unlink()
     assert await nowhere.waiting_reason("owner/First-4bit") is None
+
+
+async def test_a_selection_not_on_the_machine_is_downloaded_while_it_serves(
+    follower: restart.Follower,
+) -> None:
+    """Splash is stopped only once the model is here. One that did not come
+    leaves it serving, until it is on the machine after all."""
+    follower.answered = True
+    follower.good = follower.model
+    serving, asked = follower.process, []
+    says = iter([False, None, None, None, True])
+
+    class Fetches:
+        bringing = ""
+
+        async def brought(self, model: str) -> bool | None:
+            asked.append(model)
+            return next(says)
+
+    follower.librarian = Fetches()
+
+    async def wanted() -> str:
+        return "owner/Second-4bit"
+
+    follower.wanted = wanted
+    for _ in range(4):
+        await follower.step()
+    assert follower.process is serving and follower.running
+    assert await follower.needed() == {"owner/First-4bit", "owner/Second-4bit"}
+
+    await follower.step()
+    assert follower.model == "owner/Second-4bit"
+    assert asked == ["owner/Second-4bit"] * 5
+
+
+async def test_back_on_the_model_serving_forgets_a_failed_download(
+    follower: restart.Follower,
+) -> None:
+    """So selecting it again tries again."""
+    follower.answered = True
+
+    class Failed:
+        bringing = "owner/Second-4bit"
+
+    follower.librarian = librarian = Failed()
+    await follower.step()
+    assert librarian.bringing == ""
+
+
+def test_only_a_models_name_is_one_to_start_on() -> None:
+    assert SplashEngine.starts_on("owner/Repo-GGUF:Q4")
+    assert not SplashEngine.starts_on("owner/repo/more")
+    assert not SplashEngine.starts_on("--model/x y")

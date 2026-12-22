@@ -10,15 +10,19 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from pathlib import Path
 import re
-from typing import Any, ClassVar, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 from urllib.parse import urlsplit
 
+import anyio
 import httpx
 from pydantic import BaseModel, ConfigDict, computed_field, field_validator
 
 from app.components.inference.activity import get_inference_activity
 from app.components.inference.metrics import EngineMetrics, Series
 from app.core.log import logger
+
+if TYPE_CHECKING:
+    from app.components.inference.library import ModelLibrary
 
 # What a caller may ask of a model: warm it into memory, or free it.
 MODEL_ACTIONS = ("load", "unload")
@@ -223,16 +227,16 @@ class BaseInferenceEngine(ABC):
     async def installed_version(cls) -> str | None:
         """The release installed, as its host side last said it
         (``RELEASE``); None where it cannot say."""
-        return cls.said(RELEASE)
+        return await cls.said(RELEASE)
 
     @classmethod
-    def said(cls, kind: str) -> str | None:
+    async def said(cls, kind: str) -> str | None:
         """What its host side last said of ``kind`` (``host_file``)."""
         try:
-            said = host_file(cls.NAME, kind).read_text().strip()
+            said = await anyio.Path(host_file(cls.NAME, kind)).read_text()
         except OSError:
             return None
-        return said or None
+        return said.strip() or None
 
     @classmethod
     def env_model(cls) -> str:
@@ -240,6 +244,12 @@ class BaseInferenceEngine(ABC):
         from app.core.config import settings
 
         return getattr(settings, cls.MODEL_SETTING)
+
+    @classmethod
+    def library(cls) -> "ModelLibrary | None":
+        """How its models are listed, downloaded and removed on its machine
+        (``library``); None for an engine that has no such thing here."""
+        return None
 
     @classmethod
     def starts_on(cls, model: str) -> bool:
@@ -355,7 +365,7 @@ class BaseInferenceEngine(ABC):
             async with self._client() as client:
                 warm = await self._holds(client, model)
         except (httpx.HTTPError, ValueError):
-            return "loading" if self.said(STARTING) else None
+            return "loading" if await self.said(STARTING) else None
         return "thinking" if warm else "loading"
 
     async def move(self, action: str, model_name: str) -> bool:

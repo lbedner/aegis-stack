@@ -1,9 +1,10 @@
 {# The model catalog: search it, narrow it to what this install can call,
    and open a model in the drawer (where it can be made the active one). #}
-{% from "components/macros/layout.html" import card, drawer_sync %}
+{% from "components/macros/layout.html" import drawer_sync %}
 {% from "components/macros/table.html" import data_table %}
 {% from "components/macros/form.html" import checklist, search_input %}
-<div class="flex flex-wrap items-center gap-4 mb-4">
+<div class="overseer-fill flex flex-col">
+<div class="flex shrink-0 flex-wrap items-center gap-4 mb-4">
   <form {{ hx_replace(catalog_url, "#overseer-main") }}
         hx-trigger="keyup changed delay:250ms from:input[name=q], search, change from:input[name=vendor] delay:400ms"
         class="flex flex-wrap items-center gap-3">
@@ -15,17 +16,18 @@
   {% with chips_label = "Models" %}{% include "pages/overseer/_chips.html" %}{% endwith %}
   {% with chips = released_chips, chips_label = "Released" %}{% include "pages/overseer/_chips.html" %}{% endwith %}
 </div>
-{% call card(None, id="ai-catalog") %}
+<section id="ai-catalog" class="flex min-h-0 flex-1 flex-col">
   {{ data_table([
-    {"key": "model", "label": "Model", "kind": "link", "target": "#overseer-main", "mark": True},
-    {"key": "id", "label": "ID", "kind": "code"},
-    {"key": "kind", "label": "Kind"},
-    {"key": "vendor", "label": "Vendor"},
-    {"key": "context", "label": "Context", "kind": "int", "align": "right"},
-    {"key": "input", "label": "In / 1M", "align": "right"},
-    {"key": "output", "label": "Out / 1M", "align": "right"},
-    {"key": "released", "label": "Released"},
-  ], rows, empty="No models match") }}
-  {% if rows|length >= limit %}<p class="text-xxs text-aegis-muted px-1">The first {{ limit }}; search to narrow.</p>{% endif %}
-{% endcall %}
+    {"key": "model", "label": "Model", "kind": "link", "target": "#overseer-main", "mark": True, "sort": True},
+    {"key": "id", "label": "ID", "kind": "code", "sort": True},
+    {"key": "kind", "label": "Kind", "sort": True},
+    {"key": "vendor", "label": "Vendor", "sort": True},
+    {"key": "context", "label": "Context", "kind": "int", "align": "right", "sort": True, "first": "descending"},
+    {"key": "input", "label": "In / 1M", "align": "right", "sort": "input_price"},
+    {"key": "output", "label": "Out / 1M", "align": "right", "sort": "output_price"},
+    {"key": "released", "label": "Released", "sort": True, "first": "descending"},
+  ], rows, empty="No models match", dense=True) }}
+  {% if rows|length >= limit %}<p class="text-xxs text-aegis-muted px-1">The first {{ limit }}, sorted among themselves; search to narrow.</p>{% endif %}
+</section>
+</div>
 {{ drawer_sync(open_drawer, drawer_param) }}

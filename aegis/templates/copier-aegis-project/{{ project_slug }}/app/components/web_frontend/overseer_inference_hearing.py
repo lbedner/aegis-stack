@@ -28,9 +28,9 @@ MOVE = HEARING_API + "/{action}/{model}"
 # A model's state (in memory, or not: None where the server does not say),
 # and the action that moves it with its button's tone.
 STATES = {
-    True: ("In memory", "ok", "unload", "warn"),
-    False: ("On disk", "muted", "load", "primary"),
-    None: ("Held", "muted", None, None),
+    True: ("In memory", "ok", "unload"),
+    False: ("On disk", "muted", "load"),
+    None: ("Held", "muted", None),
 }
 
 
@@ -39,16 +39,15 @@ def _models(reading: HearingServerReading) -> list[dict[str, Any]]:
     still arriving, how far it is, and nothing to move until it has."""
     rows = []
     for model in dict.fromkeys([*reading.models, *reading.fetching]):
-        label, tone, action, button = STATES[reading.in_memory(model)]
+        label, tone, action = STATES[reading.in_memory(model)]
         if fetch := reading.fetching.get(model):
             label = f"Downloading: {hearing_server.progress(fetch)}"
-            tone, action, button = "warn", None, None
+            tone, action = "warn", None
         rows.append(
             {
                 "model": model,
                 "state": status_cell(label, tone),
                 "action": action,
-                "tone": button,
                 "url": action and MOVE.format(action=action, model=model),
             }
         )

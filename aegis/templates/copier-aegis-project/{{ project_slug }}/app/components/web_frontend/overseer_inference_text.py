@@ -21,18 +21,21 @@ from app.components.inference import (
     metrics,
     sampler,
 )
+from app.components.inference import library as model_library
 from app.components.inference import overview as engines
 from app.components.inference.activity import get_inference_activity
 from app.components.inference.engine import BaseInferenceEngine, InferenceServerStatus
 from app.components.inference.formatting import format_quantization
+from app.components.inference.library import Shelf
 from app.components.inference.metrics import EngineMetrics
-from app.components.inference.restart import STORE
+from app.components.inference.restart import switchable
 from app.core import discovery, series
 from app.core.concurrency import background
-from app.core.formatting import format_duration_ms, format_relative_time
+from app.core.formatting import format_bytes, format_duration_ms, format_relative_time
 from app.core.log import logger
 from app.core.model_picker import format_context_window
 
+from . import overseer_inference_library as library_page
 from .overseer_live import LiveBlock, ServerPage
 from .overseer_nav import SectionRequest
 from .rendering import status_cell
@@ -186,9 +189,12 @@ def model_rows(server: InferenceServerStatus) -> list[dict[str, Any]]:
             "model": m.name,
             "build": _build(m.details),
             "context": format_context_window(m.details.context_length) or "-",
+            "tokens": m.details.context_length,
             "can": ", ".join(c for c in CAPABILITIES if c in (m.capabilities or ()))
             or "-",
             "size": f"{m.size_gb:.1f} GB" if m.size else "-",
+            "bytes": m.size,
+            "modified_at": m.modified_at,
             "modified": format_relative_time(m.modified_at),
             "state": _state(m.name, warm),
             "loaded": m.name in warm,
@@ -207,14 +213,56 @@ def _reach(server: InferenceServerStatus, base_url: str) -> dict[str, Any]:
 
 
 async def models_view() -> dict[str, Any]:
+    """The Models table, as its stream sends it."""
+    view = await _models_view(await library_shelf())
+    await library_page.mark(view.get("library", []))
+    return view
+
+
+async def _models_view(shelf: Shelf | None) -> dict[str, Any]:
     """The Models table's context: the server as it is now, plus what this
-    process has in flight."""
+    process has in flight; an engine with a library (``inference.library``)
+    has its machine's models in place of the ones it serves."""
     server, base_url = await series.reading(sampler.SAMPLER)
-    return _reach(server, base_url) | {
+    engine, served = inference_engine_class(), model_rows(server)
+    view = {
+        "engine": engine,
         "partials": PARTIALS,
-        "models": model_rows(server),
         "can_move": server.can_load_unload,
     }
+    if shelf is None:
+        off = [model_library.not_running(engine)] if engine.library() else []
+        return view | _reach(server, base_url) | {"models": served, "library_off": off}
+    return view | {
+        "library": library_page.held_rows(shelf, served),
+        "library_errors": library_page.errors(shelf),
+        "library_free": format_bytes(shelf.free),
+        "usable": switchable(engine),
+        "selection_path": SELECTION_PATH,
+        "confirm_path": library_page.CONFIRM,
+    }
+
+
+async def library_shelf() -> Shelf | None:
+    """The engine's library as its host side last said it, where it has one
+    that is running. Read each time, never kept: a small file here, whose
+    age is how one that stopped is told."""
+    engine = inference_engine_class()
+    return await model_library.read(engine) if engine.library() else None
+
+
+async def _models(req: SectionRequest) -> dict[str, Any]:
+    """The Models tab: the live table, and under it the models to get."""
+    shelf = await library_shelf()
+    view: dict[str, Any] = await _models_view(shelf) | {"live_block": MODELS_LIVE}
+    if shelf is None:
+        return view
+    query = req.query.get("q", "").strip()
+    offers = await library_page.offers_view(
+        inference_engine_class(), shelf, query, req.query
+    )
+    await library_page.mark([*view["library"], *offers["offers"]])
+    return view | offers | {"library_url": req.path, "fills": True}
 
 
 async def _turns(engine: str) -> Sequence[Any]:
@@ -306,19 +354,7 @@ async def context(tab: str, req: SectionRequest) -> dict[str, Any]:
     if tab == "activity":
         return await activity_view() | {"live_block": ACTIVITY_LIVE}
     if tab == "models":
-        return await models_view() | {"live_block": MODELS_LIVE}
+        return await _models(req)
     if tab == PERFORMANCE[0]:
         return await _performance(req)
-    return await overview_view() | {"live_block": OVERVIEW_LIVE} | _switch()
-
-
-def switchable() -> bool:
-    """Whether the engine is switched here: a restart engine, where the app
-    stores a selection; a load engine's Models tab loads one instead."""
-    return inference_engine_class().RESTARTS and discovery.present(STORE)
-
-
-def _switch() -> dict[str, Any]:
-    if not switchable():
-        return {}
-    return {"selection_url": f"{PARTIALS}{SELECTION_PATH}"}
+    return await overview_view() | {"live_block": OVERVIEW_LIVE}

@@ -8,11 +8,19 @@ calls the same clients.
 """
 
 from types import ModuleType
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import Response
 
-from app.components.inference import get_inference_engine, overview
+from app.components.inference import (
+    get_inference_engine,
+    inference_engine_class,
+    library,
+    overview,
+)
+from app.components.inference.engine import BaseInferenceEngine
+from app.components.inference.library import Action, LibraryError, Offer, Shelf
 from app.components.inference.metrics import NONE, EngineMetrics
 from app.components.inference.overview import InferenceOverview
 from app.core import hearing_server, speech_server
@@ -83,6 +91,59 @@ async def move_model(action: str, model: str) -> None:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, f"{engine.LABEL} could not {action} {model}"
         )
+
+
+def _library() -> type[BaseInferenceEngine]:
+    """The text engine; 404 where it has no model library."""
+    engine = inference_engine_class()
+    try:
+        library.of(engine)
+    except library.NoLibraryError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+    return engine
+
+
+Kept = Annotated[type[BaseInferenceEngine], Depends(_library)]
+
+
+@router.get(
+    "/models",
+    response_model=Shelf,
+    dependencies=[Depends(get_admin_reader)],
+)
+async def models(engine: Kept) -> Shelf:
+    """The models on the text engine's machine, the one it serves, a
+    download under way, and the models it suggests."""
+    if (shelf := await library.read(engine)) is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, library.not_running(engine))
+    return shelf
+
+
+@router.get(
+    "/models/search",
+    response_model=list[Offer],
+    dependencies=[Depends(get_admin_reader)],
+)
+async def search_models(q: str, engine: Kept) -> list[Offer]:
+    """Hugging Face's models for ``q`` in a build the text engine reads."""
+    try:
+        return await library.search(engine, q)
+    except LibraryError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from None
+
+
+@router.post(
+    "/models/{action}/{model:path}",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(get_admin_actor)],
+)
+async def ask_library(action: Action, model: str, engine: Kept) -> None:
+    """Download ``model`` (``fetch``), ``cancel`` that, or ``remove`` it:
+    asked of the engine's host side, and ``GET /models`` says how it goes."""
+    try:
+        await library.ask(engine, action, model)
+    except LibraryError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
 
 
 @router.get(

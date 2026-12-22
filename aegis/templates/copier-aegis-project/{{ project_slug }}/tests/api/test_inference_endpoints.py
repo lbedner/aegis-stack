@@ -14,10 +14,12 @@ from tests._fake_ollama import (
     HEARING_READY,
     PARAKEET,
     RUNNING,
+    SHELF,
     SPEECH_READY,
     hearing,
     metered,
     serve,
+    shelved,
     speaking,
 )
 
@@ -241,3 +243,44 @@ def test_a_move_the_engine_refuses_is_a_502(
     assert (
         admin.post(f"/api/v1/inference/model/delete/{RUNNING.name}").status_code == 404
     )
+
+
+MODELS_API = "/api/v1/inference/models"
+
+
+def test_the_library_is_what_the_host_side_says(
+    admin: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shelved(monkeypatch, SHELF)
+    assert admin.get(MODELS_API).json()["serving"] == SHELF.serving
+    [found] = admin.get(f"{MODELS_API}/search", params={"q": "found"}).json()
+    assert found["model"] == "owner/Found-4bit"
+    down = admin.get(f"{MODELS_API}/search", params={"q": "down"})
+    assert down.status_code == 502
+
+    shelved(monkeypatch, None)
+    assert admin.get(MODELS_API).status_code == 409
+
+
+def test_a_model_is_asked_for_and_a_refusal_said(
+    admin: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = shelved(monkeypatch, SHELF)
+
+    assert admin.post(f"{MODELS_API}/fetch/owner/Next:Q4").status_code == 202
+    refused = admin.post(f"{MODELS_API}/remove/{SHELF.serving}")
+
+    assert asked == [("fetch", "owner/Next:Q4")]
+    assert (refused.status_code, refused.json()["detail"]) == (
+        409,
+        f"serving {SHELF.serving}",
+    )
+    assert admin.post(f"{MODELS_API}/grow/owner/Next").status_code == 422
+
+
+def test_an_engine_without_a_library_says_how_it_takes_a_model(
+    admin: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve(monkeypatch)
+    answer = admin.get(MODELS_API)
+    assert answer.status_code == 404 and "ollama pull" in answer.json()["detail"]

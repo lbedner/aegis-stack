@@ -158,6 +158,17 @@ class TestDropdown:
         details = one(html, "details[data-dropdown]")
         one(details, "summary + [role=menu]")
 
+    def test_a_row_with_nothing_to_offer_has_no_options(self) -> None:
+        none(render("{% call dropdown(options=True) %} {% endcall %}"), "details")
+
+    def test_a_menu_in_a_live_table_is_kept_by_its_key(self) -> None:
+        html = render(
+            '{% call dropdown(options=True, key="a/b") %}'
+            '{{ menu_item("Use", "", vals={"model": "a/b"}) }}{% endcall %}'
+        )
+        assert one(html, "details").get("data-dropdown") == "a/b"
+        assert one(html, "button").get("hx-vals") == '{"model": "a/b"}'
+
 
 class TestConfirm:
     def test_no_template_asks_with_the_browser_s_popup(self) -> None:

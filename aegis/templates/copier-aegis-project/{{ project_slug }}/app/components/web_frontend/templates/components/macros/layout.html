@@ -443,12 +443,13 @@
 
 {# One entry in a dropdown() menu: a button, its htmx verb in ``attrs``
    (``hx-get``/``hx-post``/``hx-delete`` plus target and swap), or a link
-   to ``url`` (``attrs`` adding ``download``, say). The menu closes on the
+   to ``url`` (``attrs`` adding ``download``, say); ``vals`` a dict for
+   ``hx-vals``, as ``action`` takes it. The menu closes on the
    click (app.js), so a dialog never opens under it. ``hint``: a muted line
    under the label, what choosing it costs. #}
-{% macro menu_item(label, attrs="", danger=False, hint=None, url=None) %}
+{% macro menu_item(label, attrs="", danger=False, hint=None, url=None, vals=None) %}
 {%- set tag = "a" if url else "button" %}
-<li><{{ tag }} {% if url %}href="{{ url }}" {{ attrs|safe }}{% else %}type="button" {{ attrs|button_attrs|safe }}{% endif %}
+<li><{{ tag }} {% if url %}href="{{ url }}" {{ attrs|safe }}{% else %}type="button" {{ attrs|button_attrs|safe }}{% endif %}{% if vals is not none %} hx-vals='{{ vals|tojson }}'{% endif %}
             class="block w-full text-left px-3 py-1.5 text-sm {{ 'text-error' if danger else 'text-aegis-text' }} hover:bg-aegis-border/30 rounded transition-colors">{{ label }}{% if hint %}<span data-hint class="block text-xs text-aegis-muted">{{ hint }}</span>{% endif %}</{{ tag }}></li>
 {% endmacro %}
 
@@ -457,12 +458,16 @@
    would run off the bottom of the window, and keeps it on a phone's
    screen, and closes it on a click off it. ``options`` is a row's or a
    drawer's rarer actions behind a bare "..." (a data_table's
-   ``actions``), out of sight until wanted. ``tone``/``size`` make the
+   ``actions``), out of sight until wanted, and not there at all with
+   none; ``key`` names the row in a table that re-sends itself, so app.js
+   keeps the menu open across it. ``tone``/``size`` make the
    summary a ``button_classes`` button (a page's main action: Settings'
    Connect); ``panel`` makes it a panel of controls instead of a list of
    actions (the account filter's checkboxes), sized by those classes. #}
-{% macro dropdown(label="…", align="right", options=False, tone=None, size=None, panel=None) %}
-<details data-dropdown class="relative{{ ' inline-block text-left' if options }}">
+{% macro dropdown(label="…", align="right", options=False, tone=None, size=None, panel=None, key=None) %}
+{%- set entries = caller() %}
+{%- if entries|trim or not options %}
+<details data-dropdown{% if key %}="{{ key }}"{% endif %} class="relative{{ ' inline-block text-left' if options }}">
   {% if options %}
   <summary aria-label="Options" class="list-none cursor-pointer select-none px-2 py-0.5 rounded text-aegis-muted hover:text-aegis-text hover:bg-aegis-border/30">{{ label }}</summary>
   {% elif tone or size %}
@@ -478,9 +483,10 @@
   {% endif %}
   {%- set tag = "div" if panel else "ul" %}
   <{{ tag }}{% if not panel %} role="menu"{% endif %} class="absolute {{ 'right-0' if align == 'right' else 'left-0' }} top-full mt-1 z-30 max-w-[calc(100vw-2rem)] floating {{ panel or 'min-w-[11rem] p-1' }}">
-    {{ caller() }}
+    {{ entries }}
   </{{ tag }}>
 </details>
+{%- endif %}
 {% endmacro %}
 
 

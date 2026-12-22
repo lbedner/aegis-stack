@@ -1,0 +1,30 @@
+{# The models on the engine's machine, live (overseer_inference_library.held_rows). #}
+{% from "components/macros/layout.html" import dropdown, menu_item %}
+{% from "components/macros/table.html" import data_table %}
+{% from "pages/overseer/inference/_move.html" import move_item %}
+{% from "components/macros/feedback.html" import error_banner %}
+{% from "pages/overseer/_macros.html" import subheading %}
+{% macro row_actions(row) -%}
+{% call dropdown(options=True, key=row.model) %}
+  {% if row.cancel %}
+  {{ menu_item("Cancel", hx_post(row.cancel, 'data-write hx-disabled-elt="this" data-api-done="Cancelling the download"')) }}
+  {% elif row.serving %}
+  {% if can_move and row.loaded is defined %}{{ move_item(row, partials) }}{% endif %}
+  {% else %}
+  {% if usable %}{{ menu_item("Use", hx_post(partials ~ selection_path, 'data-write hx-disabled-elt="this"'), vals={"model": row.model}) }}{% endif %}
+  {% if not row.in_use %}{{ menu_item("Remove", hx_dialog(partials ~ confirm_path ~ "?model=" ~ row.model|urlencode, "data-write"), danger=True) }}{% endif %}
+  {% endif %}
+{% endcall %}
+{%- endmacro %}
+{{ error_banner(library_errors) }}
+<section id="inference-library" class="flex max-h-[30dvh] flex-col">
+  <div class="flex items-baseline justify-between gap-3">
+    {{ subheading("On this machine", first=True) }}
+    <p class="text-xs text-aegis-muted">{{ library_free }} free on its disk</p>
+  </div>
+  {{ data_table([
+    {"key": "model", "label": "Model", "kind": "avatar", "sort": True},
+    {"key": "size", "label": "Size", "align": "right", "sort": "bytes", "first": "descending"},
+    {"key": "state", "label": "State", "kind": "status", "sort": True},
+  ], library, actions=row_actions, empty="No models yet. Download one below.", dense=True) }}
+</section>

@@ -12,13 +12,16 @@ import pytest
 from app.core import hearing_server, speech_server
 from tests._cli import invoke
 from tests._fake_ollama import (
+    ARRIVING,
     HEARING_READY,
     PARAKEET,
     RUNNING,
+    SHELF,
     SPEECH_READY,
     hearing,
     metered,
     serve,
+    shelved,
     speaking,
 )
 from tests._speech_server import HALFWAY, HALFWAY_SAID, WHISPER
@@ -603,3 +606,81 @@ def test_model_says_when_the_engine_refuses(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert result.exit_code != 0
     assert "could not load" in result.output
+
+
+def test_models_are_those_here_and_the_ones_it_suggests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shelved(monkeypatch, ARRIVING)
+
+    said = invoke(["inference", "models"]).output
+
+    assert "qwen2.5:7b: 18.6 GB (serving)" in said
+    assert "owner/Next-4bit: downloading, 953.7 MB of 8.4 GB" in said
+    assert "owner/Huge-4bit" in said and "May not fit the disk" in said
+
+
+def test_search_finds_models_or_says_why_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    shelved(monkeypatch, SHELF)
+    found = invoke(["inference", "search", "found"]).output
+    assert "owner/Found-4bit" in found
+    assert "released Dec 19, 2026, updated Dec 20, 2026" in found
+    down = invoke(["inference", "search", "down"])
+    assert down.exit_code == 1 and "did not answer" in down.output
+
+
+def test_a_download_is_watched_until_it_is_here(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.cli import inference
+    from app.components.inference import library
+    from app.components.inference.library import Held
+
+    asked = shelved(monkeypatch, SHELF)
+    here = SHELF.model_copy(update={"held": [Held(model="owner/Next-4bit", size=9)]})
+    shelves = iter([SHELF, ARRIVING, here])
+
+    async def read(engine: object) -> object:
+        return next(shelves)
+
+    monkeypatch.setattr(library, "read", read)
+    monkeypatch.setattr(inference, "WATCH_SECONDS", 0)
+
+    result = invoke(["inference", "download", "owner/Next-4bit"])
+
+    assert result.exit_code == 0 and asked == [("fetch", "owner/Next-4bit")]
+    assert "953.7 MB of 8.4 GB" in result.output and "on this machine" in result.output
+
+
+def test_the_library_says_what_it_will_not_do(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = shelved(monkeypatch, SHELF)
+    assert invoke(["inference", "remove", SHELF.serving]).exit_code == 1
+    assert invoke(["inference", "remove", "owner/Here-4bit"]).exit_code == 0
+    assert asked == [("remove", "owner/Here-4bit")]
+
+    shelved(monkeypatch, None)
+    assert "not running" in invoke(["inference", "models"]).output
+
+
+def test_a_download_cancelled_elsewhere_ends_the_watch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another model's failed removal is not this download's."""
+    from app.cli import inference
+    from app.components.inference import library
+    from app.components.inference.library import Failed
+
+    shelved(monkeypatch, SHELF)
+    other = Failed(model="owner/Other", action="remove", why="not this one")
+    shelves = iter([SHELF, ARRIVING.model_copy(update={"failed": other})])
+
+    async def read(engine: object) -> object:
+        return next(shelves, SHELF)
+
+    monkeypatch.setattr(library, "read", read)
+    monkeypatch.setattr(inference, "WATCH_SECONDS", 0)
+
+    result = invoke(["inference", "download", "owner/Next-4bit"])
+
+    assert result.exit_code == 1 and "was cancelled" in result.output
+    assert "not this one" not in result.output

@@ -187,7 +187,9 @@ document.addEventListener('click', (event) => {
 function unpin(holder) {
   if (pinned && holder.contains(pinned)) pinned.removeAttribute('open');
 }
-document.addEventListener('scroll', (event) => unpin(event.target), true);
+document.addEventListener('scroll', (event) => {
+  if (!keepScroll(event.target)) unpin(event.target);
+}, true);
 window.addEventListener('resize', () => unpin(document));
 
 // An approval batch's "skip all" for a group of the same change ticks the
@@ -326,6 +328,60 @@ function restoreRows(root) {
     if (openRows[row.dataset.row]) row.setAttribute('data-open', '');
   }
 }
+// The menu open in a row (``data-dropdown="key"``) stays open the same way:
+// a download's progress re-sends its table as it moves.
+let openMenu = '';
+document.addEventListener('toggle', ({ target }) => {
+  const key = target.matches?.('details[data-dropdown]') && target.dataset.dropdown;
+  if (!key) return;
+  if (target.open) openMenu = key;
+  else if (openMenu === key) openMenu = '';
+}, true);
+function restoreMenu(root) {
+  if (!openMenu) return;
+  for (const menu of root.querySelectorAll('details[data-dropdown]')) {
+    if (menu.dataset.dropdown === openMenu) menu.setAttribute('open', '');
+  }
+}
+// A box of rows (``data-keeps-scroll``, a dense ``data_table``), by the id
+// it is under, stays where it was scrolled to when the same rows are sent
+// again, in any order; others (a new search) start at the top.
+const scrolls = {};
+const boxId = (box) => box.closest('[id]')?.id;
+const rowNames = (box) => [...box.querySelectorAll('tbody tr')]
+  .map((tr) => tr.cells[0]?.textContent.trim()).sort().join('\n');
+// Whether a scroll was only ``restoreScroll`` putting a box back.
+function keepScroll(box) {
+  if (!box.matches?.('[data-keeps-scroll]')) return false;
+  const { scrollTop: top, scrollLeft: left } = box;
+  const kept = scrolls[boxId(box)];
+  if (kept?.box === box && kept.top === top && kept.left === left) return true;
+  scrolls[boxId(box)] = { box, top, left };
+  return false;
+}
+function restoreScroll(root) {
+  for (const box of root.querySelectorAll('[data-keeps-scroll]')) {
+    const kept = scrolls[boxId(box)];
+    if (!kept || kept.box === box || rowNames(kept.box) !== rowNames(box)) continue;
+    box.scrollTop = kept.top;
+    box.scrollLeft = kept.left;
+    scrolls[boxId(box)] = { box, top: box.scrollTop, left: box.scrollLeft };
+  }
+}
+// The control in such a box that has the keyboard (a heading's sort, a row's
+// menu, an entry in it) has it again in the box sent in its place.
+let focused = null;
+const controlName = (el) => `${el.closest('[data-dropdown]')?.dataset.dropdown}|${el.textContent.trim()}`;
+document.addEventListener('focusin', ({ target }) => {
+  const box = target.closest('[data-keeps-scroll]');
+  focused = box && { box, id: boxId(box), name: controlName(target) };
+});
+document.addEventListener('pointerdown', () => { focused = null; }, true);
+function restoreFocus() {
+  if (!focused || focused.box.isConnected || document.activeElement !== document.body) return;
+  const again = document.getElementById(focused.id)?.querySelectorAll('[data-keeps-scroll] :is(a, button, summary)');
+  [...(again || [])].find((el) => controlName(el) === focused.name)?.focus({ preventScroll: true });
+}
 // A box that follows what it holds (``data-follow="name"``, a run's session
 // over SSE) stays at its newest as it grows, unless the reader scrolled up
 // to read: where they were is kept by name across the swaps that redraw it.
@@ -353,6 +409,9 @@ function restoreView(root) {
   restoreTabs(root);
   restoreFolds(root);
   restoreRows(root);
+  restoreScroll(root);
+  restoreMenu(root);
+  restoreFocus();
   restoreFollow(root);
 }
 document.body.addEventListener('htmx:load', (event) => restoreView(event.detail.elt));

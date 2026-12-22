@@ -36,7 +36,7 @@ from tests._fake_ollama import (
     serve,
     speaking,
 )
-from tests.web.dom import chart_json, one, select, stat, table_text, text, triggers
+from tests.web.dom import chart_json, one, select, stat, table_text, text
 from tests.web.overseer import frame_html, sent_events, sign_in, status_with
 
 PAGE = "/overseer/components/inference"
@@ -353,7 +353,7 @@ def test_a_loaded_model_offers_unload_and_an_idle_one_load(
 def test_the_row_buttons_post_to_the_actions(signed_in: TestClient) -> None:
     """A mangled attribute leaves htmx posting to the page itself (a 404)."""
     buttons = select(
-        _get(signed_in, TEXT, "models"), "#inference-models button[hx-post]"
+        _get(signed_in, TEXT, "models"), "#inference-models [role=menu] button[hx-post]"
     )
     assert {b.get("hx-post") for b in buttons} == {
         f"{text_page.PARTIALS}/load",
@@ -369,7 +369,7 @@ def test_an_engine_that_cannot_move_its_model_offers_no_buttons(
     fixed = SERVING.model_copy(update={"can_load_unload": False})
     monkeypatch.setattr(FakeClient, "status", fixed)
     page = _get(signed_in, TEXT, "models")
-    assert select(page, "#inference-models button[hx-post]") == []
+    assert select(page, "#inference-models :is(button[hx-post], details)") == []
     assert "Loaded" in _rows(page)["qwen2.5:7b"]
 
 
@@ -774,52 +774,3 @@ async def test_the_activity_stream_sends_what_moved() -> None:
 
     [sent] = [e for e in events if e.startswith(f"event: {text_page.ACTIVITY_EVENT}")]
     assert "llama3.1:8b" in sent
-
-
-def _restarting(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
-    """The app's engine one that serves the model it is started on (Splash),
-    and what the page asked the selection for (None: reset)."""
-    pytest.importorskip("app.services.ai.models.llm")  # what stores one
-    from app.services.ai import service as ai
-
-    class Restarting(FakeClient):
-        RESTARTS = True
-
-    serve(monkeypatch, Restarting)
-    asked: list[str | None] = []
-
-    async def use(model_id: str, force: bool = False) -> object:
-        asked.append(model_id)
-        refused = "needs a newer Splash" if "Newer" in model_id else None
-        return type("Set", (), {"success": not refused, "message": refused or "Set"})
-
-    async def reset() -> bool:
-        asked.append(None)
-        return True
-
-    monkeypatch.setattr(ai, "set_active_model", use)
-    monkeypatch.setattr(ai, "clear_active_model", reset)
-    return asked
-
-
-def test_a_restart_engine_is_switched_from_its_page(
-    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Splash serves the model it was started on: its Overview takes the
-    next one (its host side restarts it there), says a refusal where it was
-    asked, and resets to its .env model. An engine that loads by name has
-    no such form: its Models tab loads one."""
-    assert not select(_get(signed_in, TEXT), "[data-switch-model]")
-    selection = f"{text_page.PARTIALS}{text_page.SELECTION_PATH}"
-    assert signed_in.delete(selection).status_code == 404
-    asked = _restarting(monkeypatch)
-
-    form = one(_get(signed_in, TEXT), "form[data-switch-model]")
-    switched = signed_in.post(form.get("hx-post"), data={"model": "owner/Next-4bit"})
-    refused = signed_in.post(form.get("hx-post"), data={"model": "owner/Newer-4bit"})
-    reset_url = one(_get(signed_in, TEXT), "[data-reset-model]").get("hx-delete")
-    reset = signed_in.delete(reset_url)
-
-    assert asked == ["owner/Next-4bit", "owner/Newer-4bit", None]
-    assert switched.status_code == refused.status_code == reset.status_code == 200
-    assert "needs a newer Splash" in str(triggers(refused))

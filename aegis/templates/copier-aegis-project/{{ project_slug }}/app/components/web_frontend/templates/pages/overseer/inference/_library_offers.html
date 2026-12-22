@@ -1,0 +1,44 @@
+{# The models to get (overseer_inference_library.offers_view): outside the
+   live block, so a stream never clears what is typed. #}
+{% from "components/macros/layout.html" import dropdown, menu_item %}
+{% from "components/macros/table.html" import data_table %}
+{% from "components/macros/form.html" import checklist, search_input %}
+{% from "components/macros/feedback.html" import error_banner %}
+{% from "pages/overseer/_macros.html" import subheading %}
+{% macro row_actions(row) -%}
+{% call dropdown(options=True) %}
+  {% if row.download %}{{ menu_item("Download", hx_post(row.download, 'data-write hx-disabled-elt="this" data-api-done="Download started"')) }}{% endif %}
+{% endcall %}
+{%- endmacro %}
+<section id="inference-offers" class="mt-5 flex min-h-0 flex-1 flex-col">
+  <div class="flex items-baseline justify-between gap-3">
+    {{ subheading("Get a model", first=True) }}
+    <p class="text-xs text-aegis-muted">{{ "Found on Hugging Face" if q else "Suggested for " ~ engine.LABEL }}. {{ engine.LABEL }} keeps serving while one downloads.</p>
+  </div>
+  <div class="mb-3 flex shrink-0 flex-wrap items-center gap-3">
+    <form {{ hx_replace(library_url, "#overseer-main") }} hx-trigger="submit, keyup changed delay:500ms from:input[name=q], search">
+      <input type="hidden" name="tab" value="models">
+      {{ search_input("q", q, placeholder="Search Hugging Face") }}
+    </form>
+    {% if offers %}
+    <form class="flex flex-wrap items-center gap-3" data-facets="#inference-offers tbody" x-on:submit.prevent>
+      {# A checklist outlives a swap, so each search has its own. #}
+      {{ checklist("offers-by-" ~ q_id, "by", "By", by_options) }}
+      {{ checklist("offers-fits-" ~ q_id, "fits", "This machine", fits_options) }}
+    </form>
+    {% endif %}
+  </div>
+  {{ error_banner(offer_errors) }}
+  {% set said = [
+    {"key": "by", "label": "By", "sort": True},
+    {"key": "downloads", "label": "Downloads", "kind": "int", "align": "right", "sort": True, "first": "descending"},
+    {"key": "released", "label": "Released", "sort": "released_at", "first": "descending"},
+    {"key": "updated", "label": "Updated", "sort": "updated_at", "first": "descending"},
+  ] if q else [{"key": "model", "label": "Repository", "kind": "code", "sort": True}, {"key": "about", "label": "About", "sort": True}] %}
+  {{ data_table([
+    {"key": "name", "label": "Model", "kind": "avatar", "sort": True},
+  ] + said + [
+    {"key": "size", "label": "Size", "align": "right", "sort": "bytes", "first": "descending"},
+    {"key": "fits", "label": "This machine", "kind": "status", "sort": True},
+  ], offers, actions=row_actions, empty="No models match", dense=True) }}
+</section>

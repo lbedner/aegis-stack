@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-23
+
 ### Added
 
 - **Agents read the tracker.** One `tracker` tool: where things stand, what is

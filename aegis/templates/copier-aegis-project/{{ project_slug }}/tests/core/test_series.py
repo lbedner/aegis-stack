@@ -371,3 +371,18 @@ async def test_changes_are_the_named_samplers_read_anew_kept_at_full_pace() -> N
     assert await series.watched("speech")
     assert not await series.watched("containers")
     await waiting.aclose()
+
+
+async def test_with_no_store_what_happened_is_not_recorded_and_nothing_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``ai chat`` from a shell with Redis down records after the model has
+    answered: the answer must not fail for want of the point."""
+
+    class _Down:
+        async def push(self, values: object, **_: object) -> None:
+            raise ConnectionError("no redis")
+
+    monkeypatch.setattr(series, "get_store", lambda: _Down())
+
+    await series.record({"llm:qwen3:latency": 1.4})

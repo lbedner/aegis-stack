@@ -7,6 +7,21 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **A new stack starts on a current small model.** Ollama and llama.cpp
+  default to Qwen3.5 4B, in place of `llama3.2:3b` and Qwen3 1.7B. A project
+  keeps the model its `.env` names; one that runs llama.cpp in docker and sets
+  no `LLAMACPP_MODEL` downloads the new one at its next start.
+
+### Fixed
+
+- **`init` and commands run before the stack is up no longer fail for want of
+  Redis.** `llm sync` crashed forgetting cached prices, so a new project got no
+  model catalog; `finance seed-demo` printed tracebacks; and recording usage,
+  `secrets set`, reading a secret and `insights collect` failed the same way.
+  Each now logs a warning and carries on.
+
 ## [0.23.0] - 2026-12-23
 
 ### Added

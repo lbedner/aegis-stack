@@ -747,7 +747,7 @@ volumes:
   docker-proxy:
 {%- endif %}
 {%- if ollama_mode == "docker" and inference_engine == "llamacpp" %}
-{%- set _llamacpp_model = "${LLAMACPP_MODEL:-ggml-org/Qwen3-1.7B-GGUF}" %}
+{%- set _llamacpp_model = "${LLAMACPP_MODEL:-ggml-org/Qwen3.5-4B-GGUF}" %}
 
 configs:
   llamacpp-presets:

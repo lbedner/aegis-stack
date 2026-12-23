@@ -33,7 +33,7 @@ import statistics
 import time
 from typing import Any
 
-from app.core.cache import CACHE_ERRORS, get_cache
+from app.core.cache import CACHE_ERRORS, get_cache, unless_down
 from app.core.log import logger
 from app.core.series_store import get_store
 
@@ -233,7 +233,7 @@ async def record(values: dict[str, float]) -> None:
         sampler, rest = name.split(":", 1)
         by_sampler.setdefault(sampler, {})[rest] = value
     for sampler, kept in by_sampler.items():
-        await _keep(sampler, kept)
+        await unless_down(_keep(sampler, kept), "Points not recorded")
 
 
 async def _keep(sampler: str, values: dict[str, float]) -> None:

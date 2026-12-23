@@ -223,7 +223,7 @@ def _create_local_llm(config: AIServiceConfig, settings: Any):
     from langchain_openai import ChatOpenAI
 
     return ChatOpenAI(
-        model=config.model or "llama3.2",
+        model=config.model,
         temperature=config.temperature,
         max_tokens=config.max_tokens,
         api_key="local",  # neither needs auth but the client needs something

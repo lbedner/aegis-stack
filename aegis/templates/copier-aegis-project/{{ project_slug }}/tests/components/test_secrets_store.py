@@ -223,3 +223,27 @@ async def test_health_warns_only_for_a_needed_key_that_is_missing(
     assert status.status is ComponentStatusType.WARNING
     assert "TEST_NEEDED_KEY" in status.message
     assert (status.metadata["needed"], status.metadata["needed_set"]) == (1, 0)
+
+
+async def test_with_no_cache_a_secret_is_still_written_and_read(
+    store: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``secrets set`` and a command reading one, from a shell with Redis
+    down: the row is the record, the cache only saves a query."""
+
+    class _Down:
+        async def get(self, key: str) -> None:
+            raise ConnectionError("no redis")
+
+        async def set(self, key: str, value: object, ttl: int) -> None:
+            raise ConnectionError("no redis")
+
+        async def invalidate(self, key: str) -> None:
+            raise ConnectionError("no redis")
+
+    monkeypatch.setattr(store_module, "get_cache", lambda: _Down())
+
+    await secrets.put("TEST_API_KEY", KEY, actor="ops")
+    assert await secrets.get("TEST_API_KEY") == KEY
+    await secrets.delete("TEST_API_KEY", actor="ops")
+    assert await secrets.get("TEST_API_KEY") is None

@@ -204,3 +204,18 @@ class TestItHandsBackPlainValues:
 
         assert isinstance(price, dict)
         assert set(price) == set(RATE_FIELDS)
+
+
+async def test_with_no_cache_a_sync_has_nothing_to_forget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``init`` syncs the catalog before Redis is up: forgetting the prices
+    it cannot reach says so and never fails the sync."""
+
+    class _Down:
+        async def invalidate_prefix(self, prefix: str) -> int:
+            raise ConnectionError("no redis")
+
+    monkeypatch.setattr("app.core.cache.get_cache", lambda: _Down())
+
+    await queries.invalidate_price_cache()

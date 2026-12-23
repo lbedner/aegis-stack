@@ -35,7 +35,7 @@ from sqlalchemy import Engine, event
 from sqlalchemy.sql.util import find_tables
 
 from app.core import edges, frames, series
-from app.core.cache import get_cache
+from app.core.cache import get_cache, unless_down
 from app.core.concurrency import background
 from app.core.config import settings
 from app.core.log import logger
@@ -59,6 +59,8 @@ DATABASE_LAYER = ("app/core/db.py", "app/core/db_activity.py")
 # last look (a process that stopped).
 HELD = "db_held:"
 SHOWN_AFTER = 1.0
+# Logged where no cache takes this process's holders: nobody else can read them.
+NOT_SHARED = "Database holders not shared"
 SWEEP = 1.0
 KEEP_HELD = 5
 # This container (Docker names it by its id): which one to restart.
@@ -173,7 +175,7 @@ def _record(kind: str, seconds: float | None) -> None:
         asyncio.get_running_loop()
     except RuntimeError:  # no loop to write from: the log line is the record
         return
-    background(store(entry))
+    background(unless_down(store(entry), "Database activity not kept"))
 
 
 def describe(
@@ -286,10 +288,10 @@ def _publish() -> None:
         if now - entry["at"] >= SHOWN_AFTER
     ]
     if shown:
-        background(get_cache().set(key, shown, KEEP_HELD))
+        background(unless_down(get_cache().set(key, shown, KEEP_HELD), NOT_SHARED))
         _published = True
     elif _published:
-        background(get_cache().invalidate(key))
+        background(unless_down(get_cache().invalidate(key), NOT_SHARED))
         _published = False
 
 

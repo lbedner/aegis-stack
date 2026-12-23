@@ -174,11 +174,14 @@ class CollectorService:
                 # Invalidate the dashboard / API bulk cache so consumers see
                 # fresh data without waiting for the TTL to expire. Mirrors
                 # the keys used by app/components/backend/api/insights.py.
-                from app.core.cache import cache
-                await cache.invalidate(all_insights_key())
+                from app.core.cache import cache, unless_down
+                stale = "Insights cache not cleared"
+                await unless_down(cache.invalidate(all_insights_key()), stale)
                 {% if insights_per_user -%}
                 if self.project_id is not None:
-                    await cache.invalidate(project_insights_key(self.project_id))
+                    await unless_down(
+                        cache.invalidate(project_insights_key(self.project_id)), stale
+                    )
                 {%- endif %}
 
                 # Check for new records

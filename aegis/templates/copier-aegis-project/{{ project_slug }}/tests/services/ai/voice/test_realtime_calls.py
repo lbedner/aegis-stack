@@ -31,6 +31,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.backend.api.ai.service import ai_service
+from app.core import time
 from app.services.ai.domains.spend import calls
 from app.services.ai.domains.spend import recording as usage_recording
 from app.services.ai.domains.voice.call_turns import END_CALL, TurnLog, save_turn
@@ -275,8 +276,10 @@ class TestACallKnowsWhoSheIs:
         _, told = await _built(monkeypatch, history="User: hi\nAssistant: hello")
         _, first = await _built(monkeypatch)
 
-        assert told["instructions"] == "User: hi\nAssistant: hello"
-        assert first["instructions"] is None
+        # The date too: with none, "last month" was a guess (2026-12-23).
+        today = f"Today is {time.today():%A}, {time.today().isoformat()}."
+        assert told["instructions"] == f"User: hi\nAssistant: hello\n\n{today}"
+        assert first["instructions"] == today
 
     @pytest.mark.asyncio
     async def test_a_call_is_built_the_way_a_typed_turn_is(

@@ -40,6 +40,7 @@ from app.services.ai.domains.voice.session_settings import session_settings
 from app.services.ai.domains.voice.spoken import pronunciation_instructions
 from app.services.ai.models import AIProvider, MessageRole
 from app.services.ai.models.answer_length import DEFAULT_CALL_LENGTH
+from app.services.ai.service.prompt import today_line
 
 # How long a dropped call stays one to pick up: a call within this of the
 # cut resumes it; after, it is a new call. The conversation is the memory;
@@ -200,8 +201,10 @@ async def realtime_for(
         )
         if chained
         else gpt_live.for_call(model),
-        # Her prompt is the agent's own, which opens the session.
-        instructions=history or None,
+        # Her prompt is the agent's own, which opens the session. A typed
+        # question carries the date; a call has none beside it, and "last
+        # month" was read as this one (2026-12-23).
+        instructions="\n\n".join(filter(None, (history, today_line()))),
         model_settings=session_settings(
             model, voice, max_output_tokens, spoken, chained, steering
         ),

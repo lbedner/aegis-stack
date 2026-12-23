@@ -230,6 +230,11 @@
 
 ### Fixed
 
+- **Illiana knows today's date.** Typed or on a call, nothing told her, so
+  "last month" was sometimes answered with this month's figures.
+- **She files a change only when asked.** The example questions in a prompt
+  were taken as things already said, so a question could end in a change to
+  approve. Prompts nobody edited take the new rule by migration.
 - **The meeting bot no longer says it is listening before it can hear.** Its
   tile reads "Starting up" until Meet's captions are on, which now takes a few
   seconds rather than fifteen.

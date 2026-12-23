@@ -21,7 +21,9 @@ import app.services.ai.service.chat as chat_module
 import app.services.ai.service.turn as turn_module
 {%- endif %}
 from app.services.ai.domains.chat.agent_loader import DEFAULT_AGENT_SLUG, AgentConfig
+from app.services.ai.models import AIProvider, Conversation, MessageRole
 from app.services.ai.service import AIService, langchain_turn
+from app.services.ai.service.prompt import today_line
 
 PIECES = ("Hel", "lo ", "there")
 
@@ -251,4 +253,16 @@ class TestLangChainStreaming:
         )
         assert saved is not None
         assert saved.messages[-1].content == "Hello there"
+
+    def test_the_question_carries_the_date(
+        self, harness: tuple[AIService, MagicMock]
+    ) -> None:
+        """Told no date, a model asked about "last month" guesses it."""
+        service, _recorder = harness
+        thread = Conversation(id="c1", provider=AIProvider.OPENAI, model="test")
+        thread.add_message(MessageRole.USER, "hello")
+
+        told = service._build_langchain_messages(thread, "Her prompt.")
+
+        assert told[-1] == ("human", f"{today_line()}\n\nhello")
 {%- endif %}

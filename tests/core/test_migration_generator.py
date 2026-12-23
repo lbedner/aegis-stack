@@ -47,6 +47,7 @@ class TestGetServicesNeedingMigrations:
             "ai_sentiment",
             "ai_one_shape_prompts",
             "ai_asks_prompts",
+            "ai_unasked_prompts",
             "change_queue",
         ]
 
@@ -68,6 +69,7 @@ class TestGetServicesNeedingMigrations:
             "ai_sentiment",
             "ai_one_shape_prompts",
             "ai_asks_prompts",
+            "ai_unasked_prompts",
             "change_queue",
         ]
 
@@ -468,6 +470,7 @@ class TestGetServicesNeedingMigrationsVoice:
             "ai_voice",
             "ai_one_shape_prompts",
             "ai_asks_prompts",
+            "ai_unasked_prompts",
             "change_queue",
         ]
 

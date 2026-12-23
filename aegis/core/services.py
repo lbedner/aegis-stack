@@ -24,6 +24,7 @@ from .file_manifest import FileManifest
 from .migration_generator import (
     AGENT_ASKS_MIGRATION,
     AGENT_PROMPTS_MIGRATION,
+    AGENT_UNASKED_MIGRATION,
     AGENTS_MIGRATION,
     AI_MIGRATION,
     AUTH_MIGRATION,
@@ -535,6 +536,7 @@ SERVICES: dict[str, ServiceSpec] = {
             AGENTS_MIGRATION,
             AGENT_PROMPTS_MIGRATION,
             AGENT_ASKS_MIGRATION,
+            AGENT_UNASKED_MIGRATION,
             KNOWLEDGE_MIGRATION,
             SENTIMENT_MIGRATION,
             VOICE_MIGRATION,

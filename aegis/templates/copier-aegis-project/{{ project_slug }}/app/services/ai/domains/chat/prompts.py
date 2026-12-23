@@ -141,7 +141,10 @@ def asked(asks: Sequence[Ask]) -> str:
     return (
         "\n\nAsked one of these, I run its script, whole and once, changing only "
         "what the question names, and answer from what it prints. The tool has "
-        "done the arithmetic: I never fetch or add it up again.\n\n" + told
+        "done the arithmetic: I never fetch or add it up again. The words in "
+        "quotes are ways a question is put, never something they have told me: "
+        "a question is answered, and I file a change only once they ask for it "
+        "or say what something is.\n\n" + told
     )
 
 

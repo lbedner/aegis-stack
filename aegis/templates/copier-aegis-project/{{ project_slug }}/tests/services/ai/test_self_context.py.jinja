@@ -146,7 +146,7 @@ class TestWhatAReplyDid:
         conversation.add_message(MessageRole.USER, "and then?")
         after = _build(conversation, budget=50_000)
 
-        history = before.rsplit("\n\nUser: and now?", 1)[0]
+        history = before.rsplit("\n\nToday is ", 1)[0]
         assert "Assistant steps" in history
         assert after.startswith(history)
 

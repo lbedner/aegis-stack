@@ -91,11 +91,8 @@ BUDGET: dict[str, int] = {
     "cli/finance.py.jinja": 551,
     "components/backend/api/orgs/router.py.jinja": 534,
     "services/system/health_db_postgres.py.jinja": 503,
-    # 503 and 501, a line or three past the cap each: a turn's limits and
-    # whether its cards are seen ride ``stream_chat``'s one signature, and
-    # a changed reading is announced where it is kept. Each was within two
-    # lines of the cap before; the split either asks for is its own job.
-    "services/ai/service/streaming.py.jinja": 503,
+    # 501, one line past the cap: a changed reading is announced where it is
+    # kept. It was within two lines of the cap before; the split is its own job.
     "core/series.py": 501,
     "services/load_test_workloads.py": 456,
     "components/backend/api/payment/router.py.jinja": 428,

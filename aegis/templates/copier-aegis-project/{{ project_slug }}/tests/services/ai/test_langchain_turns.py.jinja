@@ -16,14 +16,20 @@ from unittest.mock import AsyncMock, MagicMock
 from langchain_core.messages import AIMessageChunk, ToolMessage
 import pytest
 
+{% if ai_backend != "memory" -%}
+from app.core.chat_transcript import last_drawn
+{% endif -%}
+from app.services.ai.domains.chat.agent_loader import DEFAULT_AGENT_SLUG, AgentConfig
+{%- if ai_backend != "memory" %}
+from app.services.ai.domains.chat.cards import SAY, draw_card, stored_card
+{%- endif %}
+from app.services.ai.models import AIProvider, Conversation, MessageRole
+from app.services.ai.service import AIService, langchain_turn
 import app.services.ai.service.chat as chat_module
+from app.services.ai.service.prompt import today_line
 {%- if ai_backend != "memory" %}
 import app.services.ai.service.turn as turn_module
 {%- endif %}
-from app.services.ai.domains.chat.agent_loader import DEFAULT_AGENT_SLUG, AgentConfig
-from app.services.ai.models import AIProvider, Conversation, MessageRole
-from app.services.ai.service import AIService, langchain_turn
-from app.services.ai.service.prompt import today_line
 
 PIECES = ("Hel", "lo ", "there")
 
@@ -139,6 +145,130 @@ class TestGrantedToolsRun:
         assert asked == ["x"]
         # What it said before calling the tool is commentary, not the answer.
         assert message.content == "Found X"
+{%- if ai_backend != "memory" %}
+
+    async def test_a_drawn_card_reaches_the_saved_message(
+        self, harness: tuple[AIService, MagicMock], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A LangChain turn opens ``card_stage`` and attaches drawn cards to
+        the turn's trace, so the card shows live and when reopened."""
+        service, _ = harness
+        tool_reply: dict[str, Any] = {}
+        payload = {
+            "title": "Groceries",
+            "measure": "Spent",
+            "rows": [
+                {"date": "2026-04-01", "value": 61_250},
+                {"date": "2026-05-01", "value": 58_900},
+            ],
+        }
+
+        class _CardDrawingLLM:
+            def bind_tools(self, tools: Any) -> "_CardDrawingLLM":
+                return self
+
+            async def astream(self, history: Any) -> AsyncIterator[AIMessageChunk]:
+                answered = [m for m in history if isinstance(m, ToolMessage)]
+                if answered:
+                    tool_reply.update(json.loads(answered[0].content))
+                    yield AIMessageChunk(content="Groceries dipped in May.")
+                    return
+                yield AIMessageChunk(
+                    content="Drawing chart. ",
+                    tool_call_chunks=[
+                        {
+                            "name": "draw_card",
+                            "args": json.dumps({"kind": "trend", "payload": payload}),
+                            "id": "c1",
+                            "index": 0,
+                        }
+                    ],
+                )
+
+        llm, tools = langchain_turn.bound(_CardDrawingLLM(), [draw_card])
+        monkeypatch.setattr(
+            AIService, "_prepare_llm_and_messages", _prepared(llm, tools)
+        )
+
+        chunks = [
+            chunk
+            async for chunk in service.stream_chat("chart groceries", stream_delta=True)
+        ]
+
+        assert "error" not in tool_reply
+        assert tool_reply["kind"] == "trend"
+        card_id = tool_reply["id"]
+        final = chunks[-1]
+        assert final.is_final
+        assert final.content == "Groceries dipped in May."
+        assert last_drawn(final.metadata.get("tool_trace") or []) == card_id
+
+        saved = await service.conversation_manager.get_conversation(
+            final.conversation_id
+        )
+        assert saved is not None
+        assert (
+            last_drawn(saved.messages[-1].metadata.get("tool_trace") or []) == card_id
+        )
+        row = await stored_card(card_id)
+        assert row is not None
+        assert (row.conversation_id, row.kind) == (final.conversation_id, "trend")
+
+    async def test_heard_and_shown_turn_carries_the_card_say_guidance(
+        self, harness: tuple[AIService, MagicMock], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``card_stage(heard and shown)`` passes ``heard and shown`` on
+        LangChain turns as on Pydantic AI turns."""
+        service, _ = harness
+        tool_reply: dict[str, Any] = {}
+        payload = {
+            "title": "Groceries",
+            "measure": "Spent",
+            "rows": [
+                {"date": "2026-04-01", "value": 61_250},
+                {"date": "2026-05-01", "value": 58_900},
+            ],
+        }
+
+        class _CardDrawingLLM:
+            def bind_tools(self, tools: Any) -> "_CardDrawingLLM":
+                return self
+
+            async def astream(self, history: Any) -> AsyncIterator[AIMessageChunk]:
+                answered = [m for m in history if isinstance(m, ToolMessage)]
+                if answered:
+                    tool_reply.update(json.loads(answered[0].content))
+                    yield AIMessageChunk(content="Groceries dipped in May.")
+                    return
+                yield AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {
+                            "name": "draw_card",
+                            "args": json.dumps({"kind": "trend", "payload": payload}),
+                            "id": "c1",
+                            "index": 0,
+                        }
+                    ],
+                )
+
+        llm, tools = langchain_turn.bound(_CardDrawingLLM(), [draw_card])
+        monkeypatch.setattr(
+            AIService, "_prepare_llm_and_messages", _prepared(llm, tools)
+        )
+
+        chunks = [
+            chunk
+            async for chunk in service.stream_chat(
+                "chart groceries", stream_delta=True, heard=True, shown=True
+            )
+        ]
+
+        assert tool_reply.get("say") == SAY
+        assert (
+            last_drawn(chunks[-1].metadata.get("tool_trace") or []) == tool_reply["id"]
+        )
+{%- endif %}
 
 
 class TestLangChainChat:

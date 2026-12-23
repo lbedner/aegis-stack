@@ -40,6 +40,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.runner.models import CLAIMED, DONE
 from app.core import steps
+from app.core.appearance import PALETTE
 from app.core.log import logger
 from app.services.meetings.domains.accounts.queries import image_named
 from app.services.meetings.domains.bot import pages as paging
@@ -63,6 +64,7 @@ from app.services.meetings.models import (
 )
 
 LISTENING = "Listening"
+STARTING = "Starting up"
 NO_CAPTIONS = "Can't see captions"
 QUESTION_HEARD = "Question heard"
 ANSWERING = "Answering"
@@ -79,7 +81,7 @@ NEXT, ANSWERED, FAILED_PILL = "next", "answered", "failed"
 NOT_FOUND = "Couldn't find that."
 # How long an answer back stays up once it has played, while nothing else is
 # asked: live, most of it plays as she makes it, before it is back at all.
-LINGER_SECONDS = 8.0
+LINGER_SECONDS = 16.0
 
 
 class Start(BaseModel):
@@ -214,7 +216,7 @@ class Card:
         self.call, self.captions, self.name = call, captions, name
         self.pages = pages or paging.Turns(lambda: None)
         self.shown: tuple[str, Focus | None, tuple[Pill, ...], TilePage | None] = (
-            LISTENING,
+            STARTING,  # what the page opens on (``script``)
             None,
             (),
             None,
@@ -391,6 +393,8 @@ def initials(name: str) -> str:
 # Defines ``window.__meetingCard`` and answers getUserMedia before the
 # page's own scripts run (``card.js``, ``__START__`` the card as it joins).
 CARD = (Path(__file__).parent / "card.js").read_text()
+# Drawn in the app's dark theme, as its pages are.
+CARD = CARD.replace("__THEME__", json.dumps(PALETTE["dark"]))
 # The chat's working sounds (``window.workingSound``), where the stack has
 # the web frontend that keeps them; without, the card is quiet while it works.
 TAPS = Path(__file__).parents[4] / "components/web_frontend/static/js/taps.js"
@@ -403,8 +407,9 @@ def script(start: Start) -> str:
     loaded."""
     card = start.model_dump(exclude={"image"}) | {
         "initials": initials(start.name),
-        "status": LISTENING,
+        "status": STARTING,  # until the call says captions are on
         "listening": LISTENING,
+        "starting": STARTING,
         "focus": None,
         "pills": [],
     }

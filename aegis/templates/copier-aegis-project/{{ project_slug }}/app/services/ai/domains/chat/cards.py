@@ -254,6 +254,11 @@ def staged(card_id: str) -> None:
         ever.append(card_id)
 
 
+def on_stage() -> bool:
+    """Whether this turn has somewhere to put a card."""
+    return _staged.get() is not None
+
+
 def up() -> int | None:
     """How many cards this stage has drawn; None where no one sees them."""
     return len(_ever.get() or ()) if _heard.get() else None
@@ -368,7 +373,7 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
     Kinds, and the payload each takes:
     """
     conversation_id = current_conversation_id.get()
-    if _staged.get() is None or not conversation_id:
+    if not on_stage() or not conversation_id:
         return Refused(error="No conversation turn is active; nothing was drawn.")
     declared = lookup((kind or "").strip())
     if declared is None:
@@ -400,18 +405,30 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
             data = await declared.prepare(data)
         except ValueError as exc:
             return Refused(error=f"{declared.name} card: {exc}")
-    card = ChatCard(
-        conversation_id=conversation_id,
-        kind=declared.name,
-        payload=data.model_dump(mode="json"),
-    )
     async with get_async_session() as session:
-        session.add(card)
-    staged(card.id)
-    steps.drew(card.id)
+        card = keep(
+            session, conversation_id, declared.name, data.model_dump(mode="json")
+        )
     told = data if declared.lookup else None
+    return put_up(declared.name, card.id, told)
+
+
+def keep(
+    session: AsyncSession, conversation_id: str, kind: str, payload: dict[str, Any]
+) -> ChatCard:
+    """A card added to its conversation, under an id of its own."""
+    card = ChatCard(conversation_id=conversation_id, kind=kind, payload=payload)
+    session.add(card)
+    return card
+
+
+def put_up(kind: str, card_id: str, told: stack_card.StackCard | None = None) -> Drawn:
+    """A kept card under this answer (and, on a call, up for who is on
+    it)."""
+    staged(card_id)
+    steps.drew(card_id)
     say = SAY if _heard.get() else None
-    return Drawn(kind=declared.name, id=card.id, card=told, say=say)
+    return Drawn(kind=kind, id=card_id, card=told, say=say)
 
 
 _ABOUT = draw_card.__doc__ or ""

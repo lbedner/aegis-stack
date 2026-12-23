@@ -100,6 +100,7 @@ CAPTIONS_SHORTCUT = "c"
 CHAT_SHORTCUT = "Control+Alt+c"
 # How long a shortcut has to show what it does.
 SHORTCUT_WAIT_MS = 2000
+CAPTIONS_TRIES = 3
 BUTTONS_KEPT = 2000
 # How long the bot keeps trying to post in the chat: a prompt can come a
 # moment after it is let in.
@@ -185,7 +186,6 @@ class MeetPage(Steps):
         super().__init__()
         self.page = page
         self.camera = camera  # its card shown from the lobby on
-        self._pressed: set[str] = set()  # the shortcuts tried, once a call
         self.spoken = False  # whether it has said anything yet
         self.open_mic = False  # open until ``hush``
         self.until = float("-inf")  # when what it says has played (loop time)
@@ -217,15 +217,17 @@ class MeetPage(Steps):
         shortcut: str = "",
         shows: str = "",
         state: Literal["attached", "visible"] = "visible",
+        keep_miss: bool = True,
     ) -> bool:
         """``step``'s control clicked by its label, else Meet's ``shortcut``
-        pressed (once a call) where it has one, worked if ``shows`` comes
-        up (``state``: on the page, or visible too); kept as how it went."""
+        pressed where it has one, worked if ``shows`` comes up (``state``: on
+        the page, or visible too); kept as how it went, a miss only where
+        ``keep_miss`` (not where another try follows). A shortcut toggles:
+        callers look for ``shows`` before each try."""
         if await self._click_if_visible(selector):
             self.took(step, LABEL)
             return True
-        if shortcut and step not in self._pressed:
-            self._pressed.add(step)
+        if shortcut:
             # Nothing focused: a key pressed in the chat's box is typed there.
             await self.page.evaluate("document.activeElement?.blur()")
             await self.page.keyboard.press(shortcut)
@@ -238,7 +240,8 @@ class MeetPage(Steps):
             else:
                 self.took(step, SHORTCUT, await self._buttons())
                 return True
-        await self._missed(step)
+        if keep_miss:
+            await self._missed(step)
         return False
 
     async def _missed(self, step: str) -> None:
@@ -342,13 +345,15 @@ class MeetPage(Steps):
         await card.show(self.page, **update)
 
     async def picture(self, card_id: str) -> bool:
-        """Her card ``card_id`` pictured at her panel's size (``tile``), and
+        """Her card ``card_id`` pictured at her tile's shape (``tile``), and
         handed to the page once, by its id; whether it was."""
         browser = self.page.context.browser
         if browser is None:  # a page not opened by the bot (a test's)
             return False
         panel = await self.page.evaluate("() => window.__meetingCard.panel()")
-        shot = await tile.picture(browser, card_id, panel["width"], panel["scale"])
+        shot = await tile.picture(
+            browser, card_id, panel["width"], panel["height"], panel["scale"]
+        )
         if shot is None:
             return False
         await card.show(self.page, drawn={"id": card_id, "picture": shot})
@@ -402,22 +407,37 @@ class MeetPage(Steps):
     async def turn_on_captions(self, wait_ms: int = 0) -> bool:
         """Captions on in the bot's own view (nobody else's), or already on
         (Meet keeps an account's on from its last call); False when Meet
-        offers none yet, waited for up to ``wait_ms`` (Meet draws them a
-        while after letting it in)."""
+        did not turn them on. On its way in (``wait_ms``), tried a few
+        times, its button waited for that long once: Meet ignores its
+        shortcut for a moment after letting it in."""
+        tries = CAPTIONS_TRIES if wait_ms else 1
+        for left in reversed(range(tries)):
+            if await self._turn_on_captions(wait_ms, keep_miss=not left):
+                return True
+            wait_ms = 0  # waited for once; after that, only its shortcut
+        return False
+
+    async def _turn_on_captions(self, wait_ms: int, keep_miss: bool) -> bool:
         await self._answer_prompts()
         if wait_ms:
             offered = self.page.locator(CAPTIONS_BUTTON).or_(
                 self.page.locator(CAPTIONS_REGION)
             )
             with contextlib.suppress(PlaywrightTimeoutError):
-                await offered.first.wait_for(timeout=wait_ms)
+                # Attached: the region has no size until someone speaks.
+                await offered.first.wait_for(state="attached", timeout=wait_ms)
         # On once Meet has added the region: with nobody speaking yet it
         # has no size, so it is never visible until someone does.
         if await self._there(CAPTIONS_REGION):
             self.took(CAPTIONS, ALREADY)
             return True
         return await self._work(
-            CAPTIONS, CAPTIONS_BUTTON, CAPTIONS_SHORTCUT, CAPTIONS_REGION, "attached"
+            CAPTIONS,
+            CAPTIONS_BUTTON,
+            CAPTIONS_SHORTCUT,
+            CAPTIONS_REGION,
+            "attached",
+            keep_miss,
         )
 
 

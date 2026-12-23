@@ -12,17 +12,21 @@
 // own picture there. Drawn at twice the size (``SCALE``), for a sharp
 // picture once Meet has compressed it.
 (() => {
-  const W = 640, H = 360, TEAL = '#17CCBF', DARK = '#0f172a', LIGHT = '#f8fafc';
-  const MUTED = '#94a3b8', PANEL = '#18223a', AMBER = '#F5A623', RED = '#E23E3E';
+  // What a card she draws is laid out smaller by, and so drawn larger.
+  const ZOOM = 1.25;
+  const THEME = __THEME__;
+  const W = 640, H = 360, TEAL = THEME.primary, DARK = THEME['base-200'];
+  const LIGHT = THEME['base-content'], MUTED = THEME.neutral, PANEL = THEME['base-100'];
+  const BORDER = THEME['base-300'], AMBER = THEME.warning, RED = THEME.error;
   const SCALE = 2;
   // Kept clear of the edges: Meet crops a tile to fit, and lays its own
   // controls over the bot's preview at the bottom.
   const EDGE = 36, M = 24;
   // The corner Meet lays the host's own picture over: nothing drawn there.
   const PIP_W = 170, PIP_H = 100;
-  // The panel under the question, left of that corner; a card she drew is
-  // drawn inside it (``CARD_PAD``), pictured at that width (``panel``).
-  const PANEL_W = W - M * 2 - PIP_W - 12, CARD_PAD = 8;
+  const SAFE = 0.84;
+  // The panel under the question, left of that corner.
+  const PANEL_W = W - M * 2 - PIP_W - 12;
   const card = __START__;
   // The bot's card is the page's own, never a frame's; a preview is drawn
   // where it is put.
@@ -47,7 +51,7 @@
   // initials until its card first changed. An unchanged card costs the
   // encoder next to nothing.
   const FPS = 10;
-  const BEAT = 400;  // ms between the Listening dots
+  const BEAT = 400;  // ms between the status dots
 
   function avatar(g, cx, cy, r) {
     g.save();
@@ -70,20 +74,17 @@
 
   function idle(g) {
     const cx = W / 2;
-    avatar(g, cx, 112, 84);
+    avatar(g, cx, 144, 84);
     g.textAlign = 'center';
-    g.fillStyle = LIGHT;
-    g.font = '600 32px sans-serif';
-    g.fillText(card.name, cx, 240);
     g.fillStyle = TEAL;
     g.font = '24px sans-serif';
-    g.fillText(card.status, cx, 276);
-    if (card.status === card.listening) {
+    g.fillText(card.status, cx, 272);
+    if (card.status === card.listening || card.status === card.starting) {
       // Dots after the word, a beat apart: something is happening on her
       // end. Drawn from where the word ends, so it never shifts.
       g.textAlign = 'left';
       const dots = Math.floor(performance.now() / BEAT) % 4;
-      g.fillText('.'.repeat(dots), cx + g.measureText(card.status).width / 2, 276);
+      g.fillText('.'.repeat(dots), cx + g.measureText(card.status).width / 2, 272);
     }
   }
 
@@ -128,6 +129,15 @@
     g.fill();
   }
 
+  // A card as the app's pages have them: a panel with its border.
+  function box(g, x, y, w, h) {
+    g.fillStyle = PANEL;
+    rounded(g, x, y, w, h, 8);
+    g.strokeStyle = BORDER;
+    g.lineWidth = 1;
+    g.stroke();
+  }
+
   // The agent small at the top left with its state, a label under it
   // (``kind``), and the headline under that, in at most ``most`` lines;
   // where the next line goes.
@@ -135,13 +145,9 @@
     const r = 13;
     avatar(g, M + r, M + r, r);
     g.textAlign = 'left';
-    g.fillStyle = LIGHT;
-    g.font = '600 15px sans-serif';
-    write(g, card.name, M + r * 2 + 10, M + 18);
-    const named = M + r * 2 + 10 + g.measureText(card.name).width + 10;
     g.fillStyle = TEAL;
     g.font = '14px sans-serif';
-    write(g, state, named, M + 18);
+    write(g, state, M + r * 2 + 10, M + 18);
 
     g.fillStyle = MUTED;
     g.font = '600 11px sans-serif';
@@ -164,14 +170,15 @@
   // panel), the others as pills along the foot.
   function working(g) {
     const focus = card.focus, width = W - M * 2;
-    const steps = focus.steps ? ` · step ${focus.steps}` : '';
-    // One line of question over a card: the room is the card's.
     const drawnCard = pictured(focus.card);
-    const y = heading(g, `${card.status}${steps}`, 'QUESTION', focus.question, drawnCard ? 1 : 2);
-
     if (drawnCard) {
-      cardPanel(g, drawnCard, y - 10);
-    } else if (focus.verdict) {
+      cardPanel(g, drawnCard);
+      return;
+    }
+    const steps = focus.steps ? ` · step ${focus.steps}` : '';
+    const y = heading(g, `${card.status}${steps}`, 'QUESTION', focus.question, 2);
+
+    if (focus.verdict) {
       panel(g, focus, y - 10);
     } else {
       // What it is doing, then what it is saying meanwhile, in its words.
@@ -202,20 +209,19 @@
   // wrapped and the rest cut where it runs out.
   function paged(g) {
     const page = card.page, pad = 14, step = 23;
+    const drawnCard = pictured(page.card);
+    if (drawnCard) {
+      cardPanel(g, drawnCard);
+      return;
+    }
     const top = title(g, page.title, M + 30, 28, 1) - 10;
     if (page.board) {
       boardPanel(g, page.board);
       return;
     }
-    const drawnCard = pictured(page.card);
-    if (drawnCard) {
-      cardPanel(g, drawnCard, top);
-      return;
-    }
     if (!page.text) return;
     const h = H - M - 8 - top;
-    g.fillStyle = PANEL;
-    rounded(g, M, top, PANEL_W, h, 10);
+    box(g, M, top, PANEL_W, h);
     g.fillStyle = LIGHT;
     g.font = '17px sans-serif';
     let y = top + pad + 15, left = Math.floor((h - pad) / step);
@@ -235,6 +241,7 @@
     g.textAlign = 'center';
     board.stats.forEach((stat, i) => {
       const x = M + col * (i + 0.5);
+      box(g, x - col / 2 + 4, 70, col - 8, 128);
       g.fillStyle = stat.alarm ? RED : LIGHT;
       g.font = '700 76px sans-serif';
       g.fillText(String(stat.value), x, 140);
@@ -276,8 +283,7 @@
     g.font = '14px sans-serif';
     const detail = focus.detail ? lines(g, focus.detail, w - pad * 2, 2) : [];
     const h = pad + verdict.length * 22 + (detail.length ? 6 + detail.length * 19 : 0) + 8;
-    g.fillStyle = PANEL;
-    rounded(g, M, top, w, h, 10);
+    box(g, M, top, w, h);
     let y = top + pad + 15;
     g.fillStyle = LIGHT;
     g.font = '600 17px sans-serif';
@@ -288,16 +294,13 @@
     for (const line of detail) y = write(g, line, M + pad, y) + 19;
   }
 
-  // The card she drew, as big as fits between the question and the foot,
-  // left of the host's corner, centred on the panel.
-  function cardPanel(g, drawnCard, top) {
-    const w = PANEL_W, h = H - M - 33 - top, pad = CARD_PAD;
-    g.fillStyle = PANEL;
-    rounded(g, M, top, w, h, 10);
-    const scale = Math.min((w - pad * 2) / drawnCard.width, (h - pad * 2) / drawnCard.height);
+  // The card she drew, the tile's alone and as big as fits: a chart or
+  // table is read while she talks through it.
+  function cardPanel(g, drawnCard) {
+    const scale = Math.min(W / drawnCard.width, H / drawnCard.height);
     const dw = drawnCard.width * scale, dh = drawnCard.height * scale;
-    g.drawImage(drawnCard, M + (w - dw) / 2, top + (h - dh) / 2, dw, dh);
-    widest = Math.max(widest, M + (w + dw) / 2);
+    g.drawImage(drawnCard, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    widest = Math.max(widest, (W + dw) / 2);
   }
 
   // The other requests, a pill each along the foot: up next, then earlier
@@ -322,8 +325,7 @@
         if (room < 50) break;
         const text = lines(g, pill.question, room, 1)[0] || '';
         const w = 16 + g.measureText(mark + text).width;
-        g.fillStyle = PANEL;
-        rounded(g, x, base - 17, w, 24, 6);
+        box(g, x, base - 17, w, 24);
         g.fillStyle = pill.mark === 'answered' ? TEAL : MUTED;
         write(g, mark, x + 8, base);
         g.fillStyle = LIGHT;
@@ -341,6 +343,10 @@
     g.fillRect(0, 0, W, H);
     g.textBaseline = 'alphabetic';
     widest = 0;
+    // Meet fills each viewer's window with the tile and cuts what hangs
+    // over, so every screen keeps to the middle of it.
+    g.translate(W * (1 - SAFE) / 2, H * (1 - SAFE) / 2);
+    g.scale(SAFE, SAFE);
     (card.focus ? working : card.page ? paged : idle)(g);
   }
 
@@ -349,7 +355,7 @@
     const g = canvas.getContext('2d');
     const x = (W - M - PIP_W) * SCALE, y = (H - M - PIP_H) * SCALE;
     const seen = g.getImageData(x, y, canvas.width - x, canvas.height - y).data;
-    const dark = [15, 23, 42];
+    const dark = [1, 3, 5].map((at) => parseInt(DARK.slice(at, at + 2), 16));
     for (let i = 0; i < seen.length; i += 4) {
       if (seen[i] !== dark[0] || seen[i + 1] !== dark[1] || seen[i + 2] !== dark[2]) return false;
     }
@@ -450,8 +456,8 @@
     picture() { return canvas.toDataURL(); },
     // Whether the card she drew is up on the panel (its picture loaded).
     panelShown() { return drawnCards.has((card.focus ?? card.page)?.card); },
-    // What a card she draws is pictured at: the panel's inside, its scale.
-    panel() { return {width: PANEL_W - CARD_PAD * 2, scale: SCALE}; },
+    // What a card she draws is pictured at: the tile's shape, its scale.
+    panel() { return {width: W / ZOOM, height: H / ZOOM, scale: SCALE * ZOOM * SAFE}; },
     typing() { return Boolean(keys?.on); },
     // How far right the last drawing's text reached: never past the card.
     widest() { return widest; },

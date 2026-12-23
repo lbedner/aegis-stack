@@ -34,6 +34,15 @@ Disconnecting (`DELETE /api/v1/auth/oauth/github/connection`) goes back to the p
 !!! warning "Private repos through a connected account"
     Connecting asks for no more than sign-in does, which reads public repos. For private ones add `?private=1`: GitHub's only scope that reads them, `repo`, can also write to them. The tracker only reads. A fine-grained token is the narrower choice.
 
+## Agents
+
+With the AI service on a database, the default agent reads the tracker with one tool,
+`tracker`, and is told when to by the **Tracker** context module, edited like
+any other. Asked nothing it says where things stand (open milestones and
+bugs); it takes a milestone by number or name, one issue by number, or a
+label, assignee, words or state. It is an admin's, and is served over MCP
+too. `aggregate("tracker.items")` counts items by source and milestone.
+
 ## API
 
 The tracker is the app's, so reading it is an admin's and changing it an operator's.

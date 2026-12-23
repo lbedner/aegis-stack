@@ -820,6 +820,8 @@ SERVICES: dict[str, ServiceSpec] = {
                     "app/services/ai/domains/chat/queries.py",
                     "app/services/ai/domains/chat/cards.py",
                     "app/services/ai/domains/chat/path_card.py",
+                    "app/services/ai/domains/chat/redraw.py",
+                    "app/services/ai/queries.py",
                     "app/services/ai/domains/chat/stack_card.py",
                     "app/services/ai/domains/chat/agent_registry.py",
                     # Who runs on each local engine (Overseer > Inference).
@@ -1850,6 +1852,7 @@ SERVICES: dict[str, ServiceSpec] = {
                 "app/components/backend/api/tracker",
                 "app/cli/tracker.py",
                 "tests/services/test_tracker_service.py",
+                "tests/services/test_tracker_tool.py",
                 "tests/services/test_tracker_sync.py",
                 "tests/api/test_tracker_endpoints.py",
                 "tests/cli/test_tracker_cli.py",

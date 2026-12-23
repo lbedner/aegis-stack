@@ -81,9 +81,9 @@ WAIT_FOR_OTHERS_SECONDS = 900.0
 # look. A page that says the call ended, or the bot was removed, is over
 # at once.
 GONE_SECONDS = 10.0
-# How long it waits on its way in for Meet to offer captions: Meet draws
-# them seconds after letting it in, and what is said meanwhile is lost.
-CAPTIONS_WAIT_MS = 15_000
+# How long each try on its way in waits for Meet's captions button before
+# its shortcut: what is said meanwhile is lost, and the button seldom comes.
+CAPTIONS_WAIT_MS = 3_000
 
 
 class _RunEnded(Exception):  # noqa: N818 - control flow, not an error
@@ -218,8 +218,8 @@ async def _stay(
                 await asyncio.sleep(POLL_SECONDS)
                 continue
             gone_since = None
-            # Meet can draw its captions button after the bot is in: looked
-            # for again on the beat, not on every look.
+            # Captions still off: button or shortcut tried again on the
+            # beat, not on every look.
             if not shown.captions and loop.time() - captions_tried >= BEAT_SECONDS:
                 captions_tried = loop.time()
                 shown.captions = await call.turn_on_captions()

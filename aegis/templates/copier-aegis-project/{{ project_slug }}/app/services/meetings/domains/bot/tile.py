@@ -30,17 +30,17 @@ async def card_page(card_id: str) -> str | None:
 
 
 async def picture(
-    browser: Browser, card_id: str, width: int, scale: float
+    browser: Browser, card_id: str, width: int, height: int, scale: float
 ) -> str | None:
     """The card ``card_id`` as a PNG data URL, as its page draws it laid
-    out ``width`` wide at ``scale`` (her panel's: ``card.js``'s ``panel``):
-    at her panel's own size, its text is drawn at its size, not shrunk to
-    fit. None for a card that is gone, or a stack without her cards."""
+    out ``width`` by ``height`` at ``scale`` (``card.js``'s ``panel``): in
+    her tile's shape, so it fills it, its text drawn at its size, not
+    shrunk to fit. None for a card that is gone, or a stack without her cards."""
     page = await card_page(card_id)
     if page is None:
         return None
     window = await browser.new_context(
-        viewport={"width": width, "height": 600}, device_scale_factor=scale
+        viewport={"width": width, "height": height}, device_scale_factor=scale
     )
     try:
         tab = await window.new_page()

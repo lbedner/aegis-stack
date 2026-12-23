@@ -2,7 +2,6 @@
 voice its microphone carries. The page half runs in the browser
 container, so those tests skip where none is up."""
 
-import base64
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import io
@@ -16,6 +15,7 @@ import wave
 from playwright.async_api import Page
 import pytest
 
+from app.core.appearance import PALETTE
 from app.components.runner.models import ASKED, CLAIMED, DONE, FAILED
 from app.services.meetings.domains.bot import card
 from app.services.meetings.domains.bot.meet import BROWSER_ARGS
@@ -25,7 +25,6 @@ from app.services.meetings.models import (
     TilePage,
 )
 from tests._browser import live_browser
-from tests._meetings import PIXEL_PNG
 
 _ids = count(1)
 
@@ -393,6 +392,7 @@ async def _pictures_over_a_while(page: Page) -> set[str]:
 async def test_listening_her_dots_keep_going(page: Page) -> None:
     """Listening, dots run on after the word: something is happening on
     her end though nothing has been asked of her."""
+    await card.show(page, status=card.LISTENING)
     assert len(await _pictures_over_a_while(page)) > 1
 
 
@@ -461,22 +461,32 @@ async def test_answering_it_presents_one_request_and_keeps_the_corner_clear(
     assert back == idle
 
 
-async def test_a_card_she_drew_is_drawn_in_the_panel(page: Page) -> None:
-    """Her card's picture takes the panel her answer's brief would, kept
-    clear of the host's corner."""
+# A card's picture with something in it, the shape of a full tile.
+SOLID = """() => {
+  const c = document.createElement('canvas');
+  c.width = 592; c.height = 312;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  return c.toDataURL();
+}"""
+
+
+async def test_a_card_she_drew_takes_the_whole_tile(page: Page) -> None:
+    """A chart or table is read while she talks through it: nothing else is
+    on the tile, and it reaches under the host's corner."""
     focus = card.Focus(question="Top three tickets?", status=card.SAYING, card="c1")
     brief = focus.model_copy(update={"verdict": "These three."}).model_dump()
     await card.show(page, status=card.ANSWERING, focus=brief, pills=[])
     in_words = await page.evaluate("() => window.__meetingCard.picture()")
 
     # Its picture is handed over once, by its id, apart from the focus.
-    picture = "data:image/png;base64," + base64.b64encode(PIXEL_PNG).decode()
+    picture = await page.evaluate(SOLID)
     await card.show(page, drawn={"id": "c1", "picture": picture})
     await page.wait_for_function("() => window.__meetingCard.panelShown()")
     drawn = await page.evaluate("() => window.__meetingCard.picture()")
     corner = await page.evaluate("() => window.__meetingCard.cornerClear()")
 
-    assert drawn != in_words and corner
+    assert drawn != in_words and not corner
 
 
 async def test_a_page_of_hers_is_the_card_she_drew_for_it(page: Page) -> None:
@@ -486,7 +496,7 @@ async def test_a_page_of_hers_is_the_card_she_drew_for_it(page: Page) -> None:
     await card.show(page, status=card.LISTENING, page=shown)
     in_words = await page.evaluate("() => window.__meetingCard.picture()")
 
-    picture = "data:image/png;base64," + base64.b64encode(PIXEL_PNG).decode()
+    picture = await page.evaluate(SOLID)
     for n in range(1, 30):
         await card.show(page, drawn={"id": f"c{n}", "picture": picture})
         await card.show(page, page=shown | {"card": f"c{n}"})
@@ -495,7 +505,7 @@ async def test_a_page_of_hers_is_the_card_she_drew_for_it(page: Page) -> None:
     corner = await page.evaluate("() => window.__meetingCard.cornerClear()")
     await card.show(page, page=shown)
 
-    assert drawn != in_words and corner
+    assert drawn != in_words and not corner
     assert not await page.evaluate("() => window.__meetingCard.panelShown()")
 
 
@@ -597,3 +607,57 @@ async def test_a_preview_draws_the_page_on_its_own(page: Page) -> None:
     assert await canvas.is_visible()
     blank = "() => document.querySelector('canvas').toDataURL().length < 5000"
     assert not await page.evaluate(blank)
+
+
+def test_she_is_not_listening_until_the_call_says_so() -> None:
+    """On her way in captions are not on yet: nothing said would reach her."""
+    script = card.script(card.Start(name="Notes"))
+
+    assert f'"status": "{card.STARTING}"' in script
+
+
+async def test_starting_up_her_dots_keep_going(page: Page) -> None:
+    """Waiting on captions shows as something happening, not a stuck tile."""
+    assert len(await _pictures_over_a_while(page)) > 1
+
+
+async def test_captions_on_take_the_tile_from_starting_up_to_listening() -> None:
+    """The page starts on "Starting up": a card that took it to be saying
+    "Listening" already sent no change, and it stayed there."""
+    call, shown = _card()
+
+    await shown.update([], set(), [])
+
+    assert [c["status"] for c in call.cards if "status" in c] == [card.LISTENING]
+
+
+async def test_her_tile_wears_the_app_theme(page: Page) -> None:
+    """The tile is the app's own dark theme (``palette.json``), not colours
+    of its own."""
+    await page.set_content(card.preview_document(TilePage(title="Goals", text="Ship")))
+
+    corner = await page.evaluate(
+        "() => [...document.querySelector('canvas').getContext('2d')"
+        ".getImageData(2, 2, 1, 1).data]"
+    )
+    dark = PALETTE["dark"]["base-200"]
+    assert corner[:3] == [int(dark[i : i + 2], 16) for i in (1, 3, 5)]
+
+
+async def test_nothing_is_drawn_where_meet_crops(page: Page) -> None:
+    """Meet fills a viewer's window with her tile, cutting its edges: every
+    screen keeps a margin of bare background for it to cut."""
+    long = "A title long enough to run the whole width of the tile " * 3
+    await page.set_content(card.preview_document(TilePage(title=long, text=long)))
+
+    assert not await page.evaluate(
+        """() => {
+          const c = document.querySelector('canvas'), g = c.getContext('2d');
+          const bare = g.getImageData(0, 0, 1, 1).data;
+          const x = c.width * 0.07, y = c.height * 0.07;
+          const edges = [[0, 0, c.width, y], [0, c.height - y, c.width, y],
+                         [0, 0, x, c.height], [c.width - x, 0, x, c.height]];
+          return edges.some((edge) => g.getImageData(...edge).data.some(
+            (v, i) => v !== bare[i % 4]));
+        }"""
+    )

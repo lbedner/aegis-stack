@@ -9,6 +9,19 @@
 
 ### Added
 
+- **Agents read the tracker.** One `tracker` tool: where things stand, what is
+  left in a milestone by number or name, one issue, or a filtered list; an
+  aggregate of open and closed items; and a **Tracker** context module for the
+  default agent. Also served over MCP. (#1920)
+- **A card she drew can be shown again.** One `drawn_cards` tool lists the
+  cards of the conversation (a meeting call is one) and puts one back up as it
+  was saved, without looking its figures up again. (#2418)
+- **An `add-agent-tool` skill**, in the repository and in generated projects:
+  one tool per area, a full answer per call, example questions in the
+  docstring.
+- **Illiana's meeting tile is drawn in the app's own dark theme**, and every
+  screen keeps a margin, so Meet cropping it to a viewer's window cuts only
+  background.
 - **A bugs board on a meeting tile.** A page can be a board instead of text:
   open, new and closed bugs against the week before, in numbers readable
   across a room, over eight weeks of new and closed bars. Drawn from the
@@ -217,6 +230,12 @@
 
 ### Fixed
 
+- **The meeting bot no longer says it is listening before it can hear.** Its
+  tile reads "Starting up" until Meet's captions are on, which now takes a few
+  seconds rather than fifteen.
+- **A chart or table on the meeting tile can be read.** It takes the whole
+  tile and stays twice as long, a chart's legend gives each figure, and a long table shows its first eight rows and how many more there
+  are, without the columns that repeat.
 - **Older AI projects update cleanly when carrying agent model pins to
   `llm_id`.** `_AGENT_MODEL_CARRY_OVER` (and the context-module carry-over
   beside it) now wait until the target column and table exist before copying

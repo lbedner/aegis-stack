@@ -51,9 +51,10 @@ async def milestones(
 
 
 def _names(column: ColumnElement, name: str) -> ColumnElement[bool]:
-    """Whether a JSON list of names holds ``name``, read as its text so
-    SQLite and Postgres ask alike."""
-    return cast(column, String).contains(json.dumps(name), autoescape=True)
+    """Whether a JSON list of names holds ``name``, whatever its case, read
+    as its text so SQLite and Postgres ask alike."""
+    held = func.lower(cast(column, String))
+    return held.contains(json.dumps(name).lower(), autoescape=True)
 
 
 async def items(
@@ -62,6 +63,7 @@ async def items(
     source_id: int | None = None,
     state: State | None = None,
     milestone: str | None = None,
+    number: int | None = None,
     label: str | None = None,
     assignee: str | None = None,
     text: str | None = None,
@@ -79,6 +81,8 @@ async def items(
         query = query.where(TrackerItem.state == state)
     if milestone is not None:
         query = query.where(TrackerItem.milestone_key == milestone)
+    if number is not None:
+        query = query.where(TrackerItem.key == str(number))
     if label is not None:
         query = query.where(_names(col(TrackerItem.labels), label))
     if assignee is not None:
@@ -117,27 +121,55 @@ async def tracker_counts(
     )
 
 
+async def item_counts(
+    db: AsyncSession, since: datetime | None = None
+) -> list[tuple[str, str | None, str | None, str, int]]:
+    """``(location, milestone key, milestone title, state, count)`` of the
+    items opened since ``since``, pull requests left out."""
+    at = (
+        TrackerSource.location,
+        TrackerItem.milestone_key,
+        TrackerMilestone.title,
+        TrackerItem.state,
+    )
+    query = (
+        select(*at, func.count())
+        .join(TrackerSource, col(TrackerSource.id) == TrackerItem.source_id)
+        .outerjoin(
+            TrackerMilestone,
+            (col(TrackerMilestone.source_id) == TrackerItem.source_id)
+            & (col(TrackerMilestone.key) == TrackerItem.milestone_key),
+        )
+        .where(col(TrackerItem.pull_request).is_(False))
+        .group_by(*at)
+    )
+    if since is not None:
+        query = query.where(col(TrackerItem.opened_at) >= since)
+    return list((await db.exec(query)).all())
+
+
 # GitHub's own label for one, and how far back ``bug_weeks`` looks.
 BUG_LABEL = "bug"
 BUG_WEEKS = 8
 _WEEK = timedelta(weeks=1)
 
 
-async def bug_weeks(db: AsyncSession) -> BugWeeks:
-    """``BugWeeks`` over every source. A week is the seven days up to now,
-    or before those. Two reads."""
+async def bug_weeks(db: AsyncSession, source_id: int | None = None) -> BugWeeks:
+    """``BugWeeks`` over every source, or one. A week is the seven days up
+    to now, or before those. Two reads."""
     now = utcnow()
     closed_at = col(TrackerItem.closed_at)
-    found = (
-        await db.exec(
-            select(TrackerItem.opened_at, TrackerItem.closed_at).where(
-                col(TrackerItem.pull_request).is_(False),
-                _names(col(TrackerItem.labels), BUG_LABEL),
-                or_(closed_at.is_(None), closed_at >= now - _WEEK * BUG_WEEKS),
-            )
-        )
-    ).all()
-    synced = (await db.exec(select(func.max(TrackerSource.synced_at)))).one()
+    query = select(TrackerItem.opened_at, TrackerItem.closed_at).where(
+        col(TrackerItem.pull_request).is_(False),
+        _names(col(TrackerItem.labels), BUG_LABEL),
+        or_(closed_at.is_(None), closed_at >= now - _WEEK * BUG_WEEKS),
+    )
+    read_at = select(func.max(TrackerSource.synced_at))
+    if source_id is not None:
+        query = query.where(TrackerItem.source_id == source_id)
+        read_at = read_at.where(TrackerSource.id == source_id)
+    found = (await db.exec(query)).all()
+    synced = (await db.exec(read_at)).one()
 
     def weekly(moments: list[datetime | None]) -> list[int]:
         ago = [(now - m) // _WEEK for m in moments if m is not None]

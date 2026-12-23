@@ -58,9 +58,8 @@ from app.core.config import settings
 from app.core.log import logger
 {% endif %}
 from app.services.ai.domains.chat.prompts import (
-{%- if ai_backend != "memory" %}
+    SPOKEN_SECTION,
     extended,
-{%- endif %}
     get_default_system_prompt,
     length_section,
 )
@@ -87,8 +86,7 @@ class AgentConfig:
 
     ``model_id`` of ``None`` means "use the service's active model", so
     the default agent tracks the project's configured provider/model. A
-    pinned model runs on ``provider``, the one its catalog row says serves
-    it.
+    pinned model runs on ``provider``, the one its catalog row names.
     """
 
     slug: str
@@ -104,6 +102,7 @@ class AgentConfig:
     # How long it answers (``prompts.length_section``), typed and on a call.
     answer_section: str = ""
     call_section: str = ""
+    call_length: str = DEFAULT_CALL_LENGTH
     manners: str | None = None
     # The agent this one extends (``_to_config``), None for most.
     extends: str | None = None
@@ -118,6 +117,13 @@ class AgentConfig:
     def heard(self) -> "AgentConfig":
         """This agent answering at its call length: what it says is heard."""
         return replace(self, answer_section=self.call_section)
+
+    def on_a_call(self) -> "AgentConfig":
+        """This agent on a live call: ``heard``, and answering as every
+        voice does; one that extends another says how itself (``voice_of``)."""
+        typed, prompt = not self.extends, self.system_prompt
+        said = extended(prompt, SPOKEN_SECTION) if typed else prompt
+        return replace(self.heard(), system_prompt=said)
 
 
 def default_agent_config(lengths: dict[str, str] | None = None) -> AgentConfig:
@@ -256,6 +262,7 @@ def _to_config(
         code_mode=row.code_mode,
         answer_section=length_section(lengths, row.answer_length),
         call_section=length_section(lengths, row.call_length),
+        call_length=row.call_length,
         extends=row.extends,
     )
 

@@ -7,9 +7,11 @@ enough silence ends it whatever Smart Turn says. A turn is heard whole from
 a moment before its first word, so the first syllable is not cut.
 
 Both run on ``onnxruntime`` on the CPU (Silero is 2 MB, Smart Turn 8 MB,
-about 10 ms a judgement), fetched on first use into the cache
-(``fetched``). Smart Turn reads Whisper's features, made in numpy
-(``features``): no torch, no ``transformers``.
+about 10 ms a judgement), kept in the cache: the image is built with them
+there (``fetch_models``), so a call in a new container needs no network,
+and anywhere else each is fetched on first use (``fetched``). Smart Turn
+reads Whisper's features, made in numpy (``features``): no torch, no
+``transformers``.
 """
 
 from collections import deque
@@ -81,6 +83,12 @@ def fetched(url: str, cache_dir: Path) -> Path:
         Path(partial).unlink(missing_ok=True)
         raise
     return path
+
+
+def fetch_models(cache_dir: Path) -> None:
+    """Both model files in ``cache_dir`` (the Dockerfile's step)."""
+    for url in (SILERO, SMART_TURN):
+        fetched(url, cache_dir)
 
 
 _LOADING = threading.Lock()

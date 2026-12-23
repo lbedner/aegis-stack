@@ -10,13 +10,11 @@ homepage wears someone else's mark (llama.cpp's and Splash's are GitHub
 repos) ships its own instead (``SHIPPED``).
 """
 
-import base64
-import functools
 from pathlib import Path
 
 from sqlmodel import Session
 
-from app.core.brand_icons import domain_of, fetch_icons
+from app.core.brand_icons import domain_of, fetch_icons, shipped
 from app.core.log import logger
 from app.services.ai.domains.llm.etl import queries
 from app.services.ai.models import PROVIDERS, AIProvider
@@ -30,30 +28,25 @@ SHIPPED = {
 }
 
 
-@functools.cache
-def _shipped(path: Path) -> str:
-    return base64.b64encode(path.read_bytes()).decode()
-
-
 async def attach_provider_marks(session: Session) -> int:
     """Fill the logo of every provider org that lacks one, and write each
     shipped one; how many changed. An org is found by the provider's key
     or its label."""
     domains: dict[str, str] = {}  # org slug -> homepage domain
-    shipped: dict[str, Path] = {}  # org slug -> the mark the app ships
+    ours: dict[str, Path] = {}  # org slug -> the mark the app ships
     for provider in PROVIDERS:
         slugs = (provider.value, provider_label(provider))
         if provider in SHIPPED:
-            shipped.update(dict.fromkeys(slugs, SHIPPED[provider]))
+            ours.update(dict.fromkeys(slugs, SHIPPED[provider]))
         elif domain := domain_of(provider_homepage(provider)):
             domains.update(dict.fromkeys(slugs, domain))
-    orgs = queries.orgs_to_mark(session, domains, shipped)
+    orgs = queries.orgs_to_mark(session, domains, ours)
     wanted = {domains[o.slug] for o in orgs if o.slug in domains}
     icons = await fetch_icons(wanted) if wanted else {}
     filled = 0
     for org in orgs:
-        if org.slug in shipped:
-            icon: str | None = _shipped(shipped[org.slug])
+        if org.slug in ours:
+            icon: str | None = shipped(ours[org.slug])
         else:
             icon = icons.get(domains[org.slug])
         if icon and icon != org.icon_b64:

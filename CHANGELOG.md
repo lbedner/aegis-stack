@@ -24,6 +24,23 @@
   else with `TRACKER_GITHUB_TOKEN`. Private repos are asked for only with
   `?private=1`. Disconnecting, unlinking GitHub, or disabling or deleting the
   user drops the token. (#1919)
+- **An answer on a chained call is checked before it is said.** One that reads
+  out three figures or more with no card up, or runs long at the brief call
+  length, goes back to the model once and is never heard
+  (`voice/cascade/unsaid.py`). Any agent that can draw a card gets it, and
+  what she is told is a voice line (`undrawn`, `too_long`), edited like the rest.
+  An offer it closes on ("Want me to dig in?") is dropped, never said.
+  A change it files is told as waiting for approval, never as done.
+- **Every agent someone talks to has one shape.** `prompts.persona` lays out who
+  she is, what she knows, which tool she reaches for and how she answers, the
+  last closed by one set of rules (`ANSWERS`); `prompts.voice_of` makes any
+  agent's voice. The finance assistant takes both: she draws cards, and has a
+  voice agent (`finance-voice`) for a page's calls to name.
+  An agent put on a call with no voice agent of its own (a meeting's, a page
+  that names none) answers by the same spoken rules.
+- **A generated app proves it runs offline.** Every test runs with outside
+  hosts refused (`tests/_offline.py`) and fails when the app reached for one,
+  so a new font, logo or update check that needs the internet is caught.
 - **Overseer shows what the API does not offer.** A service function a page
   uses and no API route names is a finding of the parts pattern
   (`parts.api-parity`), on Overseer > Patterns and on the map, where the
@@ -111,6 +128,13 @@
 
 ### Changed
 
+- **A saved prompt nobody edited moves with its code.** An update carries one
+  revision (`ai_one_shape_prompts`) that gives such a row the prompt its code
+  has now; an edited one is kept, and named in the revision's output.
+- **Her prompt is sent once on a call.** Pydantic AI 2.60 opens a call with the
+  agent's system prompt, and the copy in the call's instructions made it twice,
+  on every engine; the minimum is now 2.60. A local model reads it last, after
+  the tools' text.
 - **The app calls GitHub from one place.** `app/core/github.py` holds the
   address, headers, paging, unchanged answers (`ETag`) and waiting out a
   rate limit, for insights, GitHub sign-in and the runner's pull requests;
@@ -192,6 +216,18 @@
   or dropping legacy columns, so replaying an older `ai_agents` revision on a
   scratch database no longer fails with `no such column: llm_id` and no
   pinned `model_id` is dropped before `llm_id` is populated (#2444).
+- **A call no longer ends when a connection to a local model never opens.** It
+  is tried again up to three times, a second each, on llama.cpp, Splash and
+  Ollama alike.
+- **An app starts, and a cascade call works, with no network.** The dev
+  entrypoint no longer rebuilds the project from PyPI at each start, `make
+  serve` starts on the image already here when it cannot build, Tailwind's
+  packages are installed only when missing, the image carries the
+  turn-detection models, provider and OS logos ship with the app, and
+  onnxruntime's usage reports and pydantic-ai's version check are off. A
+  payee's icon asked for offline is no longer kept as a miss for a week.
+- **`run_code` over MCP lists its functions again.** The sandbox library moved
+  them from the tool's description to instructions a client never sees.
 - **GitHub sign-in survives GitHub being out of reach.** Any failed call but
   a timeout was a 500; it is the login page with its error now.
 - **A star keeps its profile.** One whose profile GitHub did not answer for

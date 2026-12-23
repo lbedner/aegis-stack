@@ -3,7 +3,9 @@ registry seeds them, ``load_agent_registry_fixtures``)."""
 
 from typing import Any
 
+from app.core.chat_transcript import DRAW_CARD
 from app.core.tools import load_tools
+from app.services.ai.service import voice_of
 from app.services.finance.domains.detection.analyst.prompts import (
     ANALYST_MAX_TOKENS,
     ANALYST_SYSTEM_PROMPT,
@@ -19,6 +21,7 @@ from app.services.finance.domains.detection.analyst.shared import (
     ANALYST_AGENT_SLUG,
     DEEP_DIVE_AGENT_SLUG,
     FINANCE_CHAT_AGENT_SLUG,
+    FINANCE_VOICE_AGENT_SLUG,
     SNAPSHOT_MODULE_SLUG,
 )
 
@@ -137,6 +140,8 @@ FINANCE_CHAT_TOOL_NAMES = (
     # What each table and change type is, read from the code, instead of
     # a prompt restating the schema.
     "ontology",
+    # The chart under an answer; every agent's answers are told to use it.
+    DRAW_CARD,
 )
 
 
@@ -163,11 +168,21 @@ def finance_chat_agent_definition() -> dict[str, Any]:
     }
 
 
+def finance_voice_agent_definition() -> dict[str, Any]:
+    """The seed row for the finance assistant heard on a call."""
+    return voice_of(
+        finance_chat_agent_definition(),
+        FINANCE_VOICE_AGENT_SLUG,
+        "Finance Assistant (voice)",
+    )
+
+
 def finance_agent_definitions() -> tuple[dict[str, Any], ...]:
     """Every agent the finance service seeds, in seeding order."""
     return (
         analyst_agent_definition(),
         deep_dive_agent_definition(),
         finance_chat_agent_definition(),
+        finance_voice_agent_definition(),
     )
 {% endif %}

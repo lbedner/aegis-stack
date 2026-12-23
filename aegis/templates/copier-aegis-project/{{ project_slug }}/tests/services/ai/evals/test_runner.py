@@ -8,6 +8,7 @@ from app.services.ai.domains.chat.agent_loader import CODE_MODE_OVERRIDE
 from app.services.ai.domains.evals import runner
 from app.services.ai.domains.evals.datasets import parse, shipped
 from app.services.ai.service.turn import HEARS_NOW
+from app.services.system import plugin_directory
 from tests.services.ai.evals._mini import DATASET, answering
 
 
@@ -182,10 +183,16 @@ def test_every_shipped_dataset_loads_and_every_case_is_scripted() -> None:
 @pytest.mark.queryspy(allow_n_plus_one=True)  # one real turn per case
 @pytest.mark.parametrize(("name", "written"), shipped().items())
 async def test_every_shipped_dataset_plays_through_the_real_turn(
-    name: str, written: str
+    name: str, written: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each scripted case through ``AIService.chat``: its tools run, its
-    trace is kept, and every assertion holds. ``make evals-ci``."""
+    trace is kept, and every assertion holds. ``make evals-ci``. The plugin
+    directory one of them reads is answered here, with none listed."""
+
+    async def none(*args: Any, **kwargs: Any) -> tuple[tuple[()], int, None]:
+        return (), 0, None
+
+    monkeypatch.setattr(plugin_directory, "listed", none)
     report = await runner.run_dataset(name, written, scripted=True)
 
     assert not report.failures, [f.error_message for f in report.failures]

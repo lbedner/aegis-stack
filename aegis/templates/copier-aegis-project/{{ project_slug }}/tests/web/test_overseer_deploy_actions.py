@@ -317,7 +317,8 @@ def test_cloud_accounts_show_every_server_in_each_connected_account(
     _accounted(redis)
     none(page_html(TestClient(app), PAGE), "[data-account]")
     account = one(page_html(TestClient(app), ACCOUNTS), "[data-account]")
-    assert hosting.BY_KEY["digitalocean"].domain in one(account, "p img").get("src")
+    mark = hosting.mark(hosting.BY_KEY["digitalocean"].domain)
+    assert one(account, "p img").get("src") == mark
     assert "DigitalOcean: 2 servers, $18.00 a month" in text(account)
     assert "Already in" not in text(account)
     assert "With this one" not in text(account)
@@ -630,7 +631,7 @@ def test_each_picker_wears_its_providers_logos_and_nothing_else_does(
     server = _step(_card(TestClient(app)), "server")
     for p in hosting.PROVISIONABLE:
         item = one(server, f'[data-picker="cloud"] [data-value="{p.key}"]')
-        assert p.domain in one(item, "img").get("src")
+        assert one(item, "img").get("src") == hosting.mark(p.domain)
         # The mark follows a pick, not just the one the page opened on.
         assert f"cloud === '{p.key}'" in item.get("x-bind:aria-current")
     _sold(redis)

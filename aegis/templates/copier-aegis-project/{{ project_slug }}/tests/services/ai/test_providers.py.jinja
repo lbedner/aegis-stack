@@ -482,16 +482,13 @@ class TestLocalServerExtras:
             )
 
     @pytest.mark.parametrize(
-        ("provider", "tees"),
-        [
-            (AIProvider.LLAMACPP, True),
-            (AIProvider.SPLASH, True),
-            (AIProvider.OLLAMA, False),
-        ],
+        "provider", [AIProvider.LLAMACPP, AIProvider.SPLASH, AIProvider.OLLAMA]
     )
-    def test_the_servers_that_report_progress_read_through_the_prefill_tee(
-        self, provider: AIProvider, tees: bool
+    def test_a_local_server_is_asked_through_the_prefill_tee(
+        self, provider: AIProvider
     ) -> None:
+        """Its reading's progress, and a connection that hangs tried again:
+        Ollama's client did neither, and a hang there ended the call."""
         from app.services.ai.domains.llm.model_factory import _local_model
         from app.services.ai.domains.llm.waiting import PrefillTee
 
@@ -500,7 +497,7 @@ class TestLocalServerExtras:
         model = _local_model(config, MagicMock())
 
         transport = model.client._client._transport
-        assert isinstance(transport, PrefillTee) is tees
+        assert isinstance(transport, PrefillTee)
 
 
 def test_llamacpp_models_share_one_client() -> None:

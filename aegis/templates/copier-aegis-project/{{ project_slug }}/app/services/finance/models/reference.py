@@ -108,7 +108,7 @@ class FinanceIcon(SQLModel, table=True):
 
     Global reference data, not user-scoped: a favicon carries nothing about
     who asked for it. ``icon_b64`` NULL is a NEGATIVE entry (the domain is
-    known not to resolve); it suppresses refetching until ``fetched_at``
+    known to have no icon); it suppresses refetching until ``fetched_at``
     ages past the retry window, because most guessed domains never resolve
     and retrying them every render is exactly the cost this table removes.
     """

@@ -12,7 +12,10 @@ import contextvars
 from datetime import UTC, datetime
 import functools
 import json
+from typing import Any
 
+import httpcore
+import httpx
 import pytest
 
 from app.components.backend.api.ai import sse
@@ -302,3 +305,34 @@ async def test_a_quiet_stream_sends_how_long_and_why(
     assert waits and names.index("waiting") < names.index("chunk")
     # The words the bubble shows are the server's.
     assert waits[0] == {"seconds": 0, "reason": "loading", "label": "loading - 0s"}
+
+
+async def test_a_connection_that_never_opened_is_tried_again() -> None:
+    """A container's connection to a server on the host hangs now and then
+    (about one in four hundred, Docker Desktop to Splash, 2026-12-22), and
+    one alone ended a call. Nothing was asked on it, so it is opened again,
+    and given up on sooner than a person waits."""
+    tried: list[float | None] = []
+
+    class Hangs(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> httpcore.AsyncNetworkStream:
+            tried.append(timeout)
+            if len(tried) == 1:
+                raise httpcore.ConnectTimeout
+            return httpcore.AsyncMockStream([b"HTTP/1.1 200 OK\r\n\r\n"])
+
+        async def sleep(self, seconds: float) -> None:
+            return None
+
+    tee = waiting.PrefillTee()
+    tee._inner._pool._network_backend = Hangs()  # type: ignore[attr-defined]
+    async with httpx.AsyncClient(transport=tee, timeout=600) as client:
+        assert (await client.get("http://splash/")).status_code == 200
+    assert tried == [waiting.CONNECT_SECONDS] * 2

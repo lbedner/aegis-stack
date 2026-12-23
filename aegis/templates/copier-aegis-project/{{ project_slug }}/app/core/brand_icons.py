@@ -1,19 +1,18 @@
-"""A brand's logo by its domain: the one fetcher every mark in the app
-comes from (a payee's in finance, a provider's in the AI catalog).
+"""A brand's logo by its domain: the marks the app ships, and the one
+fetcher of the rest (a payee's in finance, a provider's in the AI catalog).
 
-Callers own where the answer is kept and when to ask; this only answers
-"what does the upstream favicon service have for these domains", and it
-never fails a caller. A domain with no usable icon, an upstream error and
-having no network at all each come back as None for that domain: an
-answer worth storing (so a miss is not retried every time), not an
-exception. It never runs inside a request; callers fetch in the
+``fetch_icons`` never fails a caller. A domain answered with no usable icon
+comes back as None, an answer worth storing (so a miss is not retried every
+time); one nothing answered for (no network) is left out, so nothing is
+stored for it. It never runs inside a request; callers fetch in the
 background or at sync time and store the bytes.
 """
 
 import asyncio
 import base64
 from collections.abc import Iterable
-from urllib.parse import urlencode
+import functools
+from pathlib import Path
 
 import httpx
 
@@ -38,34 +37,31 @@ def domain_of(url: str | None) -> str | None:
     return host if ("." in host and " " not in host and len(host) > 3) else None
 
 
-def favicon_url(domain: str) -> str:
-    """The upstream's URL for ``domain``'s icon, for a page to load itself
-    (a short, fixed list of marks, like the hosting providers'), where a
-    long or user-made list is fetched and stored with ``fetch_icons``."""
-    return f"{UPSTREAM}?{urlencode(_params(domain))}"
-
-
-def _params(domain: str) -> dict[str, str | int]:
-    return {"sz": ICON_SIZE, "domain": domain}
+@functools.cache
+def shipped(path: Path) -> str:
+    """The base64 of a mark the app ships, read once."""
+    return base64.b64encode(path.read_bytes()).decode()
 
 
 async def fetch_icons(
     domains: Iterable[str], *, transport: httpx.AsyncBaseTransport | None = None
 ) -> dict[str, str | None]:
-    """``{domain: base64 png or None}``, fetched concurrently. ``transport``
-    is for tests (an ``httpx.MockTransport``)."""
+    """``{domain: base64 png or None}`` for each domain answered for,
+    fetched concurrently. ``transport`` is for tests (an ``httpx.MockTransport``)."""
     wanted = list(dict.fromkeys(domains))
     semaphore = asyncio.Semaphore(CONCURRENCY)
-    results: dict[str, str | None] = dict.fromkeys(wanted)
+    results: dict[str, str | None] = {}
 
     async def one(client: httpx.AsyncClient, domain: str) -> None:
         async with semaphore:
             try:
-                response = await client.get(UPSTREAM, params=_params(domain))
+                response = await client.get(
+                    UPSTREAM, params={"sz": ICON_SIZE, "domain": domain}
+                )
             except httpx.HTTPError:
-                return  # no network, a timeout: a miss for this domain
-        if response.status_code == 200 and response.content:
-            results[domain] = base64.b64encode(response.content).decode()
+                return  # no network, a timeout: no answer
+        found = response.status_code == 200 and response.content
+        results[domain] = base64.b64encode(response.content).decode() if found else None
 
     # follow_redirects: the service answers 301 to its real asset host, and
     # httpx does not follow by default; without it every icon would miss.

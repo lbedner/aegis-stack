@@ -2,9 +2,14 @@
 whole Silero windows, and a VAD that hears any loud window as speech, so
 neither model is downloaded."""
 
+from typing import Any
+
 import numpy as np
+from pydantic_ai.messages import BinaryContent
+from pydantic_ai.models.function import FunctionModel
 
 from app.services.ai.domains.voice.cascade import turns
+from app.services.ai.domains.voice.cascade.call import CascadeRealtimeModel
 
 LOUD, QUIET = 1000, 0
 WINDOW_BYTES = turns.WINDOW * 2  # PCM16
@@ -45,3 +50,27 @@ def said() -> bytes:
 def turn() -> bytes:
     """A spoken turn: speech, then a pause that ends it."""
     return said() + windows(LOUD) + pause()
+
+
+async def hear(pcm: bytes) -> str:
+    """The transcriber stood in for."""
+    return "What is in checking?"
+
+
+async def say(sentence: str) -> bytes:
+    """The voice stood in for: a sentence's own bytes."""
+    return sentence.encode()
+
+
+def chain(
+    brain: Any, say: Any = say, hear: Any = hear, **kept: Any
+) -> CascadeRealtimeModel:
+    """A cascade call whose chat model is ``brain``."""
+    return CascadeRealtimeModel(
+        FunctionModel(stream_function=brain), hear=hear, say=say, ear=ear, **kept
+    )
+
+
+async def ask(session: Any) -> None:
+    """A spoken turn, sent to the call."""
+    await session.send(BinaryContent(turn(), media_type="audio/pcm"))

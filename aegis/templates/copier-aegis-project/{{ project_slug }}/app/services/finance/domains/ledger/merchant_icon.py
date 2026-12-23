@@ -22,12 +22,15 @@ has the icon. Before this, a process restart emptied the in-memory cache
 and the next render paid ~130 sequential-ish upstream round trips inside
 the request (observed: a 946ms overview that spent ~99% on favicons).
 
-A domain that does not resolve is not an error - it is stored as a
-NEGATIVE row (NULL bytes) so it is not retried until the row ages out,
-and the frontend falls back to the initial-letter avatar, the same way an
+A domain answered with no usable icon is not an error - it is stored as a
+NEGATIVE row (NULL bytes) so it is not retried until the row ages out.
+One nothing answered for (no network) is not stored: it is asked again
+after ``_UNANSWERED_RETRY_SECONDS``. Meanwhile
+the frontend falls back to the initial-letter avatar, the same way an
 unmatched merchant degrades everywhere else in this app.
 """
 
+import asyncio
 from datetime import timedelta
 
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -56,6 +59,9 @@ _CACHE_MAX = 4096
 # A stored miss is retried this much later. Brands do gain favicons (a
 # payee's website gets set, a new brand launches), just not per-render.
 _NEGATIVE_RETRY = timedelta(days=7)
+# How long a domain nothing answered for stays in flight, so a page viewed
+# with no network does not ask for every icon again each time.
+_UNANSWERED_RETRY_SECONDS = 600.0
 
 # Domains a background fill is already fetching - a burst of requests over
 # the same cold page must not schedule the same upstream fetch N times.
@@ -182,8 +188,10 @@ async def _fill_icons(domains: list[str]) -> None:
     negative row - in its own session (the requesting session is gone)."""
     from app.core.db import get_async_session
 
+    unanswered: set[str] = set()
     try:
         fetched = await fetch_icons(domains)
+        unanswered = set(domains) - fetched.keys()
         async with get_async_session() as db:
             existing = await queries.icons_by_domains(db, fetched.keys())
             now = utcnow()
@@ -199,4 +207,8 @@ async def _fill_icons(domains: list[str]) -> None:
                     db.add(row)
                 _remember(domain, icon_b64)
     finally:
-        _IN_FLIGHT.difference_update(domains)
+        _IN_FLIGHT.difference_update(set(domains) - unanswered)
+        if unanswered:
+            asyncio.get_running_loop().call_later(
+                _UNANSWERED_RETRY_SECONDS, _IN_FLIGHT.difference_update, unanswered
+            )

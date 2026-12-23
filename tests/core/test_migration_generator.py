@@ -41,7 +41,13 @@ class TestGetServicesNeedingMigrations:
         """Test AI service with sqlite backend needs migrations."""
         context = {"include_auth": False, "include_ai": True, "ai_backend": "sqlite"}
         result = get_services_needing_migrations(context)
-        assert result == ["ai", "ai_agents", "ai_sentiment", "change_queue"]
+        assert result == [
+            "ai",
+            "ai_agents",
+            "ai_sentiment",
+            "ai_one_shape_prompts",
+            "change_queue",
+        ]
 
     def test_ai_with_memory_no_migrations(self) -> None:
         """Test AI service with memory backend does NOT need migrations."""
@@ -59,6 +65,7 @@ class TestGetServicesNeedingMigrations:
             "ai",
             "ai_agents",
             "ai_sentiment",
+            "ai_one_shape_prompts",
             "change_queue",
         ]
 
@@ -457,6 +464,7 @@ class TestGetServicesNeedingMigrationsVoice:
             "ai_agents",
             "ai_sentiment",
             "ai_voice",
+            "ai_one_shape_prompts",
             "change_queue",
         ]
 

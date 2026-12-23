@@ -1,5 +1,5 @@
-"""Her voice on a chain call: each sentence said as it is written, and
-how much of what she has said is still to be heard.
+"""Her voice on a chain call: each sentence of a written answer said in
+turn, and how much of what she has said is still to be heard.
 
 Written is not said: whoever plays the call queues each piece behind the
 last, and a fast model has written a whole answer while its first

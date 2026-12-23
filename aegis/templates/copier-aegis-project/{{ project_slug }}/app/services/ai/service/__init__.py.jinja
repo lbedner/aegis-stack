@@ -58,6 +58,8 @@ if TYPE_CHECKING:
     from app.services.ai.domains.chat.prompts import (
         DEFAULT_SYSTEM_PROMPT,
         build_system_prompt,
+        persona,
+        voice_of,
     )
 {%- if ai_backend != "memory" %}
     from app.services.ai.domains.chat.pastes import (

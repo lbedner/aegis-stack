@@ -22,6 +22,7 @@ from ..i18n import t
 from .component_files import AI_PERSISTENCE, group_on
 from .file_manifest import FileManifest
 from .migration_generator import (
+    AGENT_PROMPTS_MIGRATION,
     AGENTS_MIGRATION,
     AI_MIGRATION,
     AUTH_MIGRATION,
@@ -531,6 +532,7 @@ SERVICES: dict[str, ServiceSpec] = {
         migrations=[
             AI_MIGRATION,
             AGENTS_MIGRATION,
+            AGENT_PROMPTS_MIGRATION,
             KNOWLEDGE_MIGRATION,
             SENTIMENT_MIGRATION,
             VOICE_MIGRATION,
@@ -849,6 +851,7 @@ SERVICES: dict[str, ServiceSpec] = {
                     "app/services/ai/domains/voice/cascade",
                     "tests/services/ai/voice/test_cascade_connection.py",
                     "tests/services/ai/voice/test_cascade_turns.py",
+                    "tests/services/ai/voice/test_cascade_unsaid.py",
                     "tests/_cascade.py",
                     # The knowledge base's records; Chroma itself is files.
                     "app/services/rag/models/knowledge.py",

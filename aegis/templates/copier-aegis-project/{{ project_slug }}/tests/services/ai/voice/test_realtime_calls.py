@@ -12,6 +12,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 
+from pydantic_ai import Agent
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -262,34 +263,20 @@ class TestHangingUp:
 
 
 class TestACallKnowsWhoSheIs:
-    """A realtime session sends the agent's INSTRUCTIONS, never its
-    system_prompt - and her whole prompt is the system prompt. Every live
-    call reached the model with the history and the tool list alone: no
-    call manners, no change types (she said she could not change a payee,
-    2026-10-01), no sandbox rules (she called propose inside run_code)."""
+    """Her whole prompt is the agent's system prompt, which Pydantic AI
+    opens a realtime session with (2.60 on; before it, a call had none of
+    it, 2026-10-01). Read back off the agent into the call's instructions
+    as well, it reached every model twice (2026-12-22)."""
 
     @pytest.mark.asyncio
-    async def test_her_prompt_leads_then_the_conversation(self) -> None:
-        from pydantic_ai import Agent
+    async def test_a_call_is_told_the_conversation_and_not_her_prompt_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _, told = await _built(monkeypatch, history="User: hi\nAssistant: hello")
+        _, first = await _built(monkeypatch)
 
-        from app.services.ai.domains.voice.realtime_calls import call_instructions
-
-        agent = Agent(
-            "test", system_prompt="You are Illiana. `transaction.assign_payee`"
-        )
-        said = await call_instructions(agent, "User: hi\nAssistant: hello")
-
-        assert said.startswith("You are Illiana.")
-        assert "`transaction.assign_payee`" in said
-        assert said.index("You are Illiana.") < said.index("User: hi")
-
-    @pytest.mark.asyncio
-    async def test_a_first_call_is_her_prompt_alone(self) -> None:
-        from pydantic_ai import Agent
-
-        from app.services.ai.domains.voice.realtime_calls import call_instructions
-
-        assert await call_instructions(Agent("test", system_prompt="P"), "") == "P"
+        assert told["instructions"] == "User: hi\nAssistant: hello"
+        assert first["instructions"] is None
 
     @pytest.mark.asyncio
     async def test_a_call_is_built_the_way_a_typed_turn_is(
@@ -477,7 +464,10 @@ class TestACallKnowsWhoSheIs:
         assert told.startswith("Keep it short.")
         assert "Hand off what you cannot answer." in told
         assert "how is the browser built?" not in told
-        asked, answered = realtime["message_history"]
+        opening, asked, answered = realtime["message_history"]
+        # Past turns are taken to carry her prompt: with none, a call into a
+        # thread was sent no prompt at all.
+        assert opening.parts[0].content == realtime["system_prompt"]
         assert asked.parts[0].content == "how is the browser built?"
         assert answered.parts[0].content == "On htmx."
         assert "how is the browser built?" in realtime["instructions"]
@@ -555,7 +545,7 @@ class TestACallKnowsWhoSheIs:
             summary=f"{INTRO}\nThey asked how the browser is built.",
         )
 
-        seeded = [message.parts[0].content for message in realtime["message_history"]]
+        seeded = [message.parts[0].content for message in realtime["message_history"][1:]]
         assert seeded == ["On htmx.", "and the chart?"]
         assert built["seeded"] == 3  # the backend's text leaves them out
         told = realtime["model_settings"]["openai_live_instructions"]
@@ -574,16 +564,16 @@ class TestACallKnowsWhoSheIs:
         built, realtime = await _built(
             monkeypatch, model="openai:gpt-live-1.1", thread=many
         )
-        assert len(realtime["message_history"]) == built["seeded"] == 128
+        assert len(realtime["message_history"][1:]) == built["seeded"] == 128
         assert realtime["message_history"][-1].parts[0].content == "turn 299"
 
         long = [(MessageRole.USER, "x" * 1_000) for _ in range(100)]
         built, realtime = await _built(
             monkeypatch, model="openai:gpt-live-1.1", thread=long
         )
-        sent = sum(len(m.parts[0].content) for m in realtime["message_history"])
+        sent = sum(len(m.parts[0].content) for m in realtime["message_history"][1:])
         assert 0 < sent <= realtime_calls.LIVE_SEED_CHARS
-        assert built["seeded"] == len(realtime["message_history"])
+        assert built["seeded"] == len(realtime["message_history"][1:])
 
     @pytest.mark.asyncio
     async def test_a_seeded_reply_keeps_what_its_turn_did(
@@ -598,7 +588,7 @@ class TestACallKnowsWhoSheIs:
             steps=[{"tool": "lookup", "args": '{"q": "atm"}', "result": "5"}],
         )
 
-        [reply] = realtime["message_history"]
+        _, reply = realtime["message_history"]
         assert reply.parts[0].content.startswith("Assistant steps: lookup(")
         assert reply.parts[0].content.endswith("\nFiled it.")
 
@@ -661,8 +651,10 @@ async def _built(
         built["held"] = conversation.metadata.get(chat.AGENT_KEY)
         configs.append(agent_config)
         agent = SimpleNamespace(
-            system_prompt_parts=_no_parts,
             realtime=lambda model, **kw: {**kw, "model": model},
+            system_prompt_parts=Agent(
+                "test", system_prompt=agent_config.system_prompt
+            ).system_prompt_parts,
         )
         return SimpleNamespace(
             conversation=conversation,
@@ -671,9 +663,6 @@ async def _built(
             history_start=dropped,
             history_summary=summary,
         )
-
-    async def _no_parts() -> list[Any]:
-        return []
 
     async def resolve(slug: str | None = None, **_: Any) -> Any:
         return replace(config, slug=slug) if slug else config
@@ -1382,9 +1371,7 @@ class TestDrivingACall:
 
         async def on_event(event: object) -> None:
             if isinstance(event, FunctionToolCallEvent):  # her script draws
-                staged = cards._staged.get()
-                assert staged is not None
-                staged.append({"kind": cards.MARKER, "id": "c1"})
+                cards.staged("c1")
                 heard.append(cards._heard.get())
 
         async def on_drawn(ids: list[str]) -> None:
@@ -1450,9 +1437,7 @@ class TestDrivingACall:
 
         async def on_event(event: object) -> None:
             if isinstance(event, FunctionToolCallEvent):
-                staged = cards._staged.get()
-                assert staged is not None
-                staged.append({"kind": cards.MARKER, "id": "c1"})
+                cards.staged("c1")
 
         async def on_drawn(ids: list[str]) -> None:
             shown.append(ids)

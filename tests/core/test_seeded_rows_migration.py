@@ -18,6 +18,7 @@ import sqlalchemy as sa
 from pydantic import BaseModel, model_validator
 
 from aegis.core.migration_generator import (
+    AGENT_PROMPTS_MIGRATION,
     AGENTS_MIGRATION,
     AI_MIGRATION,
     LEGACY_SYSTEM_PROMPT,
@@ -98,6 +99,130 @@ class TestALegacyPrompt:
         assert conn.exec_driver_sql("SELECT system_prompt FROM agent").scalar() == (
             "Edited."
         )
+
+
+class TestAPromptNobodyEdited:
+    """A row is the only home of its prompt, so code reworded never reached
+    an install: it takes the new words once, in a revision, where nobody
+    has made them their own."""
+
+    SEEDS = [
+        {"slug": "assistant", "system_prompt": "New.", "tools": ["draw_card"]},
+        {
+            "slug": "finance-assistant",
+            "system_prompt": "New too.",
+            "tools": ["draw_card"],
+        },
+        {"slug": "analyst", "system_prompt": "Newer."},
+        {"slug": "notes", "system_prompt": "New as well."},  # grants nothing
+    ]
+
+    @pytest.fixture
+    def agents(self, conn: sa.Connection) -> sa.Connection:
+        for made in (
+            "CREATE TABLE agent (id INTEGER PRIMARY KEY, slug VARCHAR, "
+            "system_prompt VARCHAR, updated_at TIMESTAMP)",
+            "CREATE TABLE agent_prompt_change (id INTEGER PRIMARY KEY, "
+            "agent_id INTEGER, system_prompt VARCHAR, source VARCHAR, "
+            "note VARCHAR, created_at TIMESTAMP)",
+            "CREATE TABLE tool (id INTEGER PRIMARY KEY, name VARCHAR)",
+            "CREATE TABLE agent_tool (id INTEGER PRIMARY KEY, agent_id INTEGER, "
+            "tool_id INTEGER)",
+            "INSERT INTO tool (id, name) VALUES (1, 'draw_card')",
+        ):
+            conn.exec_driver_sql(made)
+        return conn
+
+    def _agent(self, conn: sa.Connection, slug: str, *history: tuple[str, str]) -> None:
+        """``slug`` holding the last prompt of its ``history`` (what, by whom)."""
+        made = conn.execute(
+            sa.text("INSERT INTO agent (slug, system_prompt) VALUES (:slug, :said)"),
+            {"slug": slug, "said": history[-1][0]},
+        )
+        for said, source in history:
+            conn.execute(
+                sa.text(
+                    "INSERT INTO agent_prompt_change (agent_id, system_prompt, "
+                    "source) VALUES (:id, :said, :source)"
+                ),
+                {"id": made.lastrowid, "said": said, "source": source},
+            )
+
+    def _prompts(self, conn: sa.Connection) -> dict[str, str]:
+        rows = conn.exec_driver_sql("SELECT slug, system_prompt FROM agent")
+        return dict(rows.tuples().all())
+
+    def _count(self, conn: sa.Connection, table: str) -> int:
+        return conn.exec_driver_sql(f"SELECT COUNT(*) FROM {table}").scalar() or 0
+
+    def test_it_takes_the_words_its_code_has_now_once(
+        self, agents: sa.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stub_module(
+            "app.services.ai.fixtures",
+            monkeypatch,
+            agent_definitions=lambda: self.SEEDS,
+        )
+        self._agent(agents, "assistant", ("Old.", "seed"))
+        self._agent(agents, "finance-assistant", ("Old.", "seed"))
+        self._agent(agents, "analyst", ("Old.", "seed"), ("Mine.", "cli"))
+        self._agent(agents, "theirs", ("Theirs.", "seed"))  # no seed of ours
+        self._agent(agents, "notes", ("Old.", "seed"))
+
+        for _ in range(2):
+            run_data_after(agents, AGENT_PROMPTS_MIGRATION.data_body)
+
+        assert self._prompts(agents) == {
+            "assistant": "New.",
+            "finance-assistant": "New too.",
+            "analyst": "Mine.",
+            "theirs": "Theirs.",
+            "notes": "New as well.",
+        }
+        assert self._count(agents, "agent_prompt_change") == 9  # three moves told
+        assert self._count(agents, "agent_tool") == 1  # one chart, new to it, once
+
+    def test_a_row_changed_with_no_word_in_its_history_is_an_edit(
+        self, agents: sa.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stub_module(
+            "app.services.ai.fixtures",
+            monkeypatch,
+            agent_definitions=lambda: self.SEEDS,
+        )
+        self._agent(agents, "assistant", ("Old.", "seed"))
+        agents.exec_driver_sql("UPDATE agent SET system_prompt = 'By hand.'")
+
+        run_data_after(agents, AGENT_PROMPTS_MIGRATION.data_body)
+
+        assert self._prompts(agents) == {"assistant": "By hand."}
+
+    def test_a_row_older_than_prompt_history_is_kept_and_said(
+        self,
+        agents: sa.Connection,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        stub_module(
+            "app.services.ai.fixtures",
+            monkeypatch,
+            agent_definitions=lambda: self.SEEDS,
+        )
+        agents.exec_driver_sql(
+            "INSERT INTO agent (slug, system_prompt) VALUES ('assistant', 'Old.')"
+        )
+
+        run_data_after(agents, AGENT_PROMPTS_MIGRATION.data_body)
+
+        assert self._prompts(agents) == {"assistant": "Old."}
+        assert "assistant: its prompt has no history" in capsys.readouterr().out
+
+    def test_a_new_project_never_asks_the_app(
+        self, conn: sa.Connection, agents: sa.Connection
+    ) -> None:
+        run_data_after(agents, AGENT_PROMPTS_MIGRATION.data_body)
+
+        assert self._prompts(agents) == {}
 
 
 def _table(conn: sa.Connection, name: str, *, rows: int = 0) -> None:

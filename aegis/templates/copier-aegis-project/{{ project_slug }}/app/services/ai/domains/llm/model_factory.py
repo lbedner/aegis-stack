@@ -215,9 +215,10 @@ _REPORTS_PROGRESS = (AIProvider.LLAMACPP, AIProvider.SPLASH)
 
 
 @functools.cache
-def _prefill_client() -> httpx.AsyncClient:
-    """The progress-reporting servers' one client, through ``PrefillTee``:
-    built per turn, a client was never closed (openai's own closes itself;
+def _local_client() -> httpx.AsyncClient:
+    """The local servers' one client, through ``PrefillTee`` (a connection
+    that never opens tried again, a reading's progress kept): built per
+    turn, a client was never closed (openai's own closes itself;
     a plain one does not). ``PrefillTee`` reads the watching turn per
     request."""
     return httpx.AsyncClient(transport=PrefillTee())
@@ -266,9 +267,7 @@ def _local_model(config: AIServiceConfig, settings: Any) -> Any:
         # A retry would queue behind the abandoned request, still reading
         # the same prompt, and start reading it again after.
         max_retries=0,
-        http_client=(
-            _prefill_client() if config.provider in _REPORTS_PROGRESS else None
-        ),
+        http_client=_local_client(),
     )
     # Ollama's OpenAI-compat endpoint silently DROPS the modern
     # ``max_completion_tokens`` field (only ``max_tokens`` maps to

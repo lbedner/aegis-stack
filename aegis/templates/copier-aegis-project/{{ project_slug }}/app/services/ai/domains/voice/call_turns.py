@@ -26,6 +26,7 @@ from pydantic_ai.messages import (
 )
 
 from app.services.ai.domains.chat.cards import attach_cards
+from app.services.ai.domains.voice.cascade.words import without_offer
 from app.services.ai.domains.voice.lines import line
 from app.services.ai.models import MessageRole
 from app.services.ai.service.trace import record_tool_call, record_tool_result
@@ -57,8 +58,19 @@ def as_heard(response: ModelResponse) -> ModelResponse:
     """``response`` as a chain call says it: words written beside a tool
     call are her working, not an answer, so they are dropped (each was
     said, and the caller heard her think it through, 2026-12-13), except
-    her goodbye beside ``end_call``. Kept so, the history she reads holds
-    only what was said."""
+    her goodbye beside ``end_call``; and so is the offer an answer closes on
+    (``without_offer``). Kept so, the history she reads holds only what was
+    said."""
+    if not response.tool_calls:
+        return replace(
+            response,
+            parts=[
+                replace(part, content=without_offer(part.content))
+                if isinstance(part, TextPart)
+                else part
+                for part in response.parts
+            ],
+        )
     if all(call.tool_name == END_CALL for call in response.tool_calls):
         return response
     kept = [part for part in response.parts if not isinstance(part, TextPart)]

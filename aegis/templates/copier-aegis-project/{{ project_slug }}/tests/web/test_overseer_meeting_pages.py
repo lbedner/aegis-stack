@@ -118,3 +118,25 @@ async def test_which_pages_a_meeting_shows_is_chosen_in_the_modal(
     assert [text(c) for c in select(reset.text, "[data-choice]")] == [
         "Default: Top bugs"
     ]
+
+
+async def test_a_bugs_board_is_chosen_in_the_page_modal(
+    overseer: TestClient, async_db_session: AsyncSession
+) -> None:
+    pytest.importorskip("app.services.tracker")
+
+    assert "Bugs board" in overseer.get(f"{PARTIALS}/new").text
+    _saved(overseer.post(PARTIALS, data={"title": "Bugs", "board": "bugs"}, headers=HX))
+
+    pages = await PagesService(async_db_session, None).pages()
+    assert [p.board for p in pages] == ["bugs"]
+
+
+async def test_a_page_is_previewed_from_its_row(
+    overseer: TestClient, async_db_session: AsyncSession
+) -> None:
+    svc = PagesService(async_db_session, None)
+    made = await svc.add(PageIn(title="Goals", text="Ship"))
+
+    modal = overseer.get(f"{PARTIALS}/{made.id}/preview").text
+    assert "Ship" in one(modal, "iframe").get("srcdoc")

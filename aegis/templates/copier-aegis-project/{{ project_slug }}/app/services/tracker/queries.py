@@ -1,12 +1,15 @@
 """Reads of what the tracker keeps."""
 
+from datetime import datetime, timedelta
 import json
 
 from sqlalchemy import ColumnElement, String, cast, func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.time import utcnow
 from app.services.tracker.models import (
+    BugWeeks,
     State,
     TrackerCounts,
     TrackerItem,
@@ -111,4 +114,43 @@ async def tracker_counts(
         open_items=by_state.get("open", 0),
         closed_items=by_state.get("closed", 0),
         last_sync=max((s.synced_at for s in sources if s.synced_at), default=None),
+    )
+
+
+# GitHub's own label for one, and how far back ``bug_weeks`` looks.
+BUG_LABEL = "bug"
+BUG_WEEKS = 8
+_WEEK = timedelta(weeks=1)
+
+
+async def bug_weeks(db: AsyncSession) -> BugWeeks:
+    """``BugWeeks`` over every source. A week is the seven days up to now,
+    or before those. Two reads."""
+    now = utcnow()
+    closed_at = col(TrackerItem.closed_at)
+    found = (
+        await db.exec(
+            select(TrackerItem.opened_at, TrackerItem.closed_at).where(
+                col(TrackerItem.pull_request).is_(False),
+                _names(col(TrackerItem.labels), BUG_LABEL),
+                or_(closed_at.is_(None), closed_at >= now - _WEEK * BUG_WEEKS),
+            )
+        )
+    ).all()
+    synced = (await db.exec(select(func.max(TrackerSource.synced_at)))).one()
+
+    def weekly(moments: list[datetime | None]) -> list[int]:
+        ago = [(now - m) // _WEEK for m in moments if m is not None]
+        return [ago.count(week) for week in reversed(range(BUG_WEEKS))]
+
+    before = now - _WEEK
+    return BugWeeks(
+        open=sum(closed is None for _, closed in found),
+        open_before=sum(
+            (opened is None or opened <= before) and (closed is None or closed > before)
+            for opened, closed in found
+        ),
+        opened=weekly([opened for opened, _ in found]),
+        closed=weekly([closed for _, closed in found]),
+        synced=synced is not None,
     )

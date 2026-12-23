@@ -59,6 +59,7 @@ from app.services.meetings.models import (
     IN_THE_APP,
     BotAccount,
     Going,
+    TilePage,
 )
 
 LISTENING = "Listening"
@@ -212,7 +213,7 @@ class Card:
     ) -> None:
         self.call, self.captions, self.name = call, captions, name
         self.pages = pages or paging.Turns(lambda: None)
-        self.shown: tuple[str, Focus | None, tuple[Pill, ...], paging.Page | None] = (
+        self.shown: tuple[str, Focus | None, tuple[Pill, ...], TilePage | None] = (
             LISTENING,
             None,
             (),
@@ -412,6 +413,18 @@ def script(start: Start) -> str:
         logger.warning("No working sound: this stack has no web frontend's taps.js")
     taps = TAPS.read_text() if sounds and TAPS.exists() else ""
     return taps + CARD.replace("__START__", json.dumps(card))
+
+
+def preview_document(shown: TilePage) -> str:
+    """A page of its own drawing ``shown`` as her tile does (``card.js``),
+    for a preview: no devices, drawn once."""
+    start = {"preview": True, "focus": None, "page": shown.model_dump()}
+    # A title or text must not close the script it is written into.
+    written = json.dumps(start).replace("<", "\\u003c")
+    return (
+        '<!doctype html><meta charset="utf-8"><body style="margin:0">'
+        f"<script>{CARD.replace('__START__', written)}</script></body>"
+    )
 
 
 async def show(page: Page, /, **update: Any) -> None:

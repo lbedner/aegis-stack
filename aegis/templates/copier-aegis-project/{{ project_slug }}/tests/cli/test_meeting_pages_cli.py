@@ -8,7 +8,12 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.cli import meeting_pages as cli
-from app.services.meetings.service import PagesService, choice_line, page_kind
+from app.services.meetings.service import (
+    PageIn,
+    PagesService,
+    choice_line,
+    page_kind,
+)
 from tests._meetings import a_meeting
 from tests._session import opens
 
@@ -25,8 +30,8 @@ async def test_pages_are_made_shown_and_stopped_from_the_terminal(
     meeting = await a_meeting(async_db_session)
     svc = PagesService(async_db_session, None)
 
-    await cli.add("Top bugs", text="Login loops", ask=False, every=0)
-    await cli.add("Goals", text="", ask=True, every=600)
+    await cli.add("Top bugs", text="Login loops", ask=False, every=0, board="")
+    await cli.add("Goals", text="", ask=True, every=600, board="")
     bugs, goals = [p.id for p in await svc.pages()]
     assert [page_kind(p) for p in await svc.pages()] == [
         "Text",
@@ -48,3 +53,28 @@ async def test_pages_are_made_shown_and_stopped_from_the_terminal(
     stopped = await svc.choice(meeting)
     assert stopped is not None and stopped.page_ids == []
     assert choice_line(stopped, []) == f"Meeting {meeting}: no pages"
+
+
+@pytest.mark.queryspy(threshold=3)  # the save's title check, then ours
+async def test_a_bugs_board_is_made_from_the_terminal(
+    async_db_session: AsyncSession,
+) -> None:
+    pytest.importorskip("app.services.tracker")
+
+    await cli.add("Bugs", text="", ask=False, every=0, board="bugs")
+    with pytest.raises(click.exceptions.Exit):
+        await cli.add("Stars", text="", ask=False, every=0, board="stars")
+
+    pages = await PagesService(async_db_session, None).pages()
+    assert [page_kind(p) for p in pages] == ["Bugs board"]
+
+
+async def test_a_page_is_previewed_from_the_terminal(
+    async_db_session: AsyncSession, capsys: pytest.CaptureFixture[str]
+) -> None:
+    svc = PagesService(async_db_session, None)
+    made = await svc.add(PageIn(title="Goals", text="Ship pages"))
+
+    await cli.preview(made.id)  # type: ignore[arg-type]
+
+    assert "Ship pages" in capsys.readouterr().out

@@ -12,9 +12,8 @@
 // own picture there. Drawn at twice the size (``SCALE``), for a sharp
 // picture once Meet has compressed it.
 (() => {
-  if (window.top !== window) return;
   const W = 640, H = 360, TEAL = '#17CCBF', DARK = '#0f172a', LIGHT = '#f8fafc';
-  const MUTED = '#94a3b8', PANEL = '#18223a';
+  const MUTED = '#94a3b8', PANEL = '#18223a', AMBER = '#F5A623', RED = '#E23E3E';
   const SCALE = 2;
   // Kept clear of the edges: Meet crops a tile to fit, and lays its own
   // controls over the bot's preview at the bottom.
@@ -25,6 +24,9 @@
   // drawn inside it (``CARD_PAD``), pictured at that width (``panel``).
   const PANEL_W = W - M * 2 - PIP_W - 12, CARD_PAD = 8;
   const card = __START__;
+  // The bot's card is the page's own, never a frame's; a preview is drawn
+  // where it is put.
+  if (window.top !== window && !card.preview) return;
   const canvas = document.createElement('canvas');
   canvas.width = W * SCALE;
   canvas.height = H * SCALE;
@@ -195,12 +197,16 @@
 
   // A page of hers while she listens (``page``): the tile is the page's
   // alone, not her name or state. Its title, then the card she drew for it,
-  // or its text on a panel
+  // or the board of figures it is (``page.board``), or its text on a panel
   // down to the foot, left of the host's corner, each of its lines
   // wrapped and the rest cut where it runs out.
   function paged(g) {
     const page = card.page, pad = 14, step = 23;
     const top = title(g, page.title, M + 30, 28, 1) - 10;
+    if (page.board) {
+      boardPanel(g, page.board);
+      return;
+    }
     const drawnCard = pictured(page.card);
     if (drawnCard) {
       cardPanel(g, drawnCard, top);
@@ -220,6 +226,45 @@
       if (!wrapped.length) y += step;
       left -= Math.max(wrapped.length, 1);
     }
+  }
+
+  // A board: large numbers across the tile, over the weeks' bars, which
+  // stop left of the host's corner.
+  function boardPanel(g, board) {
+    const col = (W - M * 2) / board.stats.length;
+    g.textAlign = 'center';
+    board.stats.forEach((stat, i) => {
+      const x = M + col * (i + 0.5);
+      g.fillStyle = stat.alarm ? RED : LIGHT;
+      g.font = '700 76px sans-serif';
+      g.fillText(String(stat.value), x, 140);
+      g.fillStyle = MUTED;
+      g.font = '600 18px sans-serif';
+      g.fillText(stat.label.toUpperCase(), x, 168);
+      g.font = '14px sans-serif';
+      g.fillText('was ' + stat.was, x, 190);
+    });
+    g.textAlign = 'left';
+    if (board.note) {
+      g.fillStyle = MUTED;
+      g.font = '17px sans-serif';
+      write(g, board.note, M, 236);
+      return;
+    }
+    // One scale for both rows, so they can be compared.
+    const most = Math.max(1, ...board.rows.flatMap((row) => row.values));
+    const label = 70, tall = 48, step = (PANEL_W - label) / board.rows[0].values.length;
+    board.rows.forEach((row, i) => {
+      const base = 264 + i * (tall + 14);
+      g.fillStyle = MUTED;
+      g.font = '600 13px sans-serif';
+      write(g, row.label.toUpperCase(), M, base);
+      g.fillStyle = i ? TEAL : AMBER;
+      row.values.forEach((value, at) => {
+        const h = Math.max(2, (value / most) * tall);
+        g.fillRect(M + label + step * at, base - h, step - 8, h);
+      });
+    });
   }
 
   // The answer in brief: its verdict, then a line of detail, kept left of
@@ -317,6 +362,14 @@
     const image = new Image();
     image.onload = () => { keep(image); draw(); };
     image.src = src;
+  }
+  // A preview (``card.preview_document``): the canvas on the page, drawn
+  // once; no camera or microphone.
+  if (card.preview) {
+    canvas.style.width = '100%';
+    document.body.append(canvas);
+    draw();
+    return;
   }
   const video = canvas.captureStream(0).getVideoTracks()[0];
   // Sent as detail (a slide, not a face): as motion, the encoder never

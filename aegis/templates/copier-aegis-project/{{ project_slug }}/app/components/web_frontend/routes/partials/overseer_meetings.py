@@ -52,16 +52,18 @@ from app.services.meetings.service import (
     MeetingsService,
     PageIn,
     PageNotFoundError,
+    PageRefusedError,
     PagesService,
-    PageTitleError,
     PeopleService,
     SeriesRecord,
     SeriesService,
     Switch,
     asks_about,
+    board_offered,
     clear_image,
     entry_of,
     meeting_threads,
+    preview_document,
     set_default_owner,
     set_switch,
 )
@@ -201,8 +203,9 @@ async def _agents(svc: MeetingsService, error: str | None = None) -> HTMLRespons
 
 
 # What a page write can be refused for: said in the modal, or the tab.
-PAGE_REFUSALS = (PageTitleError, PageNotFoundError, MeetingNotFoundError)
+PAGE_REFUSALS = (PageRefusedError, PageNotFoundError, MeetingNotFoundError)
 PAGE_FORM = "pages/overseer/meetings/_page_form.html"
+PAGE_PREVIEW = "pages/overseer/meetings/_page_preview.html"
 CHOOSE_FORM = "pages/overseer/meetings/_pages_choose.html"
 PAGES_URL = f"{PREFIX}/pages"
 PageForm = Annotated[PageIn, Form()]
@@ -216,6 +219,14 @@ async def page_new(request: Request) -> Response:
 @router.get("/pages/choice/new", response_class=HTMLResponse)
 async def pages_choose_form(request: Request, svc: Pages) -> Response:
     return await _choose_form(request, svc)
+
+
+@router.get("/pages/{page_id}/preview", response_class=HTMLResponse)
+async def page_preview(request: Request, page_id: int, svc: Pages) -> Response:
+    with as_http():
+        shown = await svc.preview(page_id)
+    tile = preview_document(shown)
+    return _modal(request, PAGE_PREVIEW, None, title=shown.title, tile=tile)
 
 
 @router.get("/pages/{page_id}/edit", response_class=HTMLResponse)
@@ -298,6 +309,7 @@ def _page_form(
         editing=url != PAGES_URL,
         page=page or PageIn(),
         answers=asks_about(),
+        boards=[{"id": k, "name": v} for k, v in board_offered().items()],
     )
 
 

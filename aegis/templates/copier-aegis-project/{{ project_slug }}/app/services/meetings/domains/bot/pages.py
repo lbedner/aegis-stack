@@ -15,18 +15,18 @@ import contextvars
 import math
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
-
 from app.core.concurrency import background
 from app.core.discovery import optional
 from app.core.log import logger
 from app.services.meetings.domains.actions.registry import ASK_ILLIANA
 from app.services.meetings.domains.bot.voice import brief
+from app.services.meetings.domains.pages.boards import board_page
 from app.services.meetings.models import (
     LEAST_ASK_SECONDS,
     LineAbout,
     MeetingPage,
     PagesShown,
+    TilePage,
 )
 
 Read = Callable[[], PagesShown | None]
@@ -39,17 +39,6 @@ AHEAD_SECONDS = 60.0
 ANSWER_SECONDS = 180.0
 LOOKING = "Looking this up"
 NO_ANSWER = "Couldn't answer that"
-
-
-class Page(BaseModel):
-    """The page her tile shows now: its title over the card she drew for
-    it (``card``, its id), or its text."""
-
-    model_config = ConfigDict(frozen=True)
-
-    title: str
-    text: str
-    card: str | None = None
 
 
 def asker(call: Any, owner_user_id: int | None) -> Ask | None:
@@ -88,7 +77,7 @@ class Turns:
         self.asked: dict[Asks, tuple[float, bool]] = {}
         self.answers: dict[Asks, LineAbout] = {}
 
-    def now(self, at: float) -> Page | None:
+    def now(self, at: float) -> TilePage | None:
         """The page at ``at`` (the loop's clock), if the meeting has any."""
         shown = self.read()
         if (key := _key(shown)) != self.key:
@@ -99,11 +88,13 @@ class Turns:
         if self.ask is not None and self.watched:
             self._ask_ahead(self.ask, shown, at)
         page = shown.pages[int((at - self.since) // shown.seconds) % len(shown.pages)]
+        if page.board:
+            return board_page(page, shown.bugs)
         said = LineAbout(summary=page.text)
         if page.asks:
             none_yet = LineAbout(summary=LOOKING if self.ask else NO_ANSWER)
             said = self.answers.get(_asks(page), none_yet)
-        return Page(title=page.title, text=said.summary, card=said.card_id)
+        return TilePage(title=page.title, text=said.summary, card=said.card_id)
 
     def close(self) -> None:
         """She is leaving: an answer still being made is for nobody."""
@@ -184,4 +175,7 @@ def _key(shown: PagesShown | None) -> tuple[object, ...] | None:
     """What makes a change of pages: which, in what order, how long each."""
     if shown is None:
         return None
-    return (shown.seconds, *((p.id, p.title, p.text, p.asks) for p in shown.pages))
+    return (
+        shown.seconds,
+        *((p.id, p.title, p.text, p.asks, p.board) for p in shown.pages),
+    )

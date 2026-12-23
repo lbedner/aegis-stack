@@ -140,3 +140,16 @@ class TrackerCounts(BaseModel):
     open_items: int
     closed_items: int
     last_sync: datetime | None
+
+
+class BugWeeks(BaseModel):
+    """Bugs open now and a week ago, and those opened and closed in each of
+    the last weeks, the oldest first; ``synced``: any source was ever read."""
+
+    model_config = FIGURES
+
+    open: int
+    open_before: int
+    opened: list[int]
+    closed: list[int]
+    synced: bool

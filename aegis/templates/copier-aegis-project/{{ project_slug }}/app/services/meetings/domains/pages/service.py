@@ -8,9 +8,10 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.formatting import format_span, spoken_key
 from app.services.meetings.domains.actions.live import ASKED
-from app.services.meetings.domains.pages import queries
+from app.services.meetings.domains.pages import boards, queries
 from app.services.meetings.domains.pages.queries import chosen_pages
 from app.services.meetings.models import (
+    BOARDS,
     LEAST_ASK_SECONDS,
     LEAST_PAGE_SECONDS,
     MOST_TITLE_CHARS,
@@ -18,16 +19,21 @@ from app.services.meetings.models import (
     MeetingPage,
     MeetingPageChoice,
     PageIn,
+    TilePage,
 )
 from app.services.meetings.service import MeetingsService
+
+# What a question page says where it is not asked.
+ASKED_IN_A_CALL = "Asked when its turn comes in a call"
 
 
 class PageNotFoundError(LookupError):
     """No such page for this owner."""
 
 
-class PageTitleError(ValueError):
-    """A page needs a title, one no other page it can be shown beside has."""
+class PageRefusedError(ValueError):
+    """A page that cannot be kept as sent: no title, one another page it can
+    be shown beside has, or a board there is nothing to draw from."""
 
 
 class PagesService:
@@ -70,6 +76,18 @@ class PagesService:
             raise PageNotFoundError(f"Page {page_id} not found")
         return found[0]
 
+    async def preview(self, page_id: int) -> TilePage:
+        """A page the owner can show, as her tile would draw it now. A
+        question is not asked for it: that is a turn of her model."""
+        found = await queries.pages_of(self.db, self.owner_user_id, [page_id])
+        if not found:
+            raise PageNotFoundError(f"Page {page_id} not found")
+        page = found[0]
+        if page.board:
+            return boards.board_page(page, await boards.bugs_board(self.db))
+        text = ASKED_IN_A_CALL if page.asks else page.text
+        return TilePage(title=page.title, text=text)
+
     async def add(self, page: PageIn) -> MeetingPage:
         """``page``, made the owner's."""
         kept = MeetingPage(owner_user_id=self.owner_user_id, title=page.title)
@@ -87,10 +105,14 @@ class PagesService:
 
     async def _take(self, kept: MeetingPage, page: PageIn) -> None:
         """What ``page`` says, its title checked, on ``kept``."""
+        if page.board and not boards.offered():
+            raise PageRefusedError("This app has no tracker to draw bugs from")
         title = await self._title(page.title, kept.id)
         kept.sqlmodel_update(
             page.model_dump() | {"title": title, "text": page.text.strip()}
         )
+        if kept.board:  # drawn as it is: nothing to ask
+            kept.asks, kept.every_seconds = False, 0
         if kept.every_seconds:
             kept.every_seconds = max(kept.every_seconds, LEAST_ASK_SECONDS)
 
@@ -140,12 +162,12 @@ class PagesService:
         """A page's title as kept: trimmed, never empty, and none of the
         pages it can be shown beside called the same, as it would be said."""
         if not (kept := title.strip()[:MOST_TITLE_CHARS]):
-            raise PageTitleError("A page needs a title")
+            raise PageRefusedError("A page needs a title")
         if any(
             spoken_key(p.title) == spoken_key(kept) and p.id != page_id
             for p in await self.pages()
         ):
-            raise PageTitleError(f"There is a page called {kept} already")
+            raise PageRefusedError(f"There is a page called {kept} already")
         return kept
 
 
@@ -159,6 +181,8 @@ def pages_named(pages: list[MeetingPage], titles: list[str]) -> list[int]:
 
 def page_kind(page: MeetingPage) -> str:
     """What a page is: text, or a question and how often it is asked."""
+    if page.board:
+        return BOARDS[page.board]
     if not page.asks:
         return "Text"
     if not page.every_seconds:

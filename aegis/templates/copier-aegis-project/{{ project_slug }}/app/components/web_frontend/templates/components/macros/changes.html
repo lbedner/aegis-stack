@@ -152,9 +152,10 @@
    shows on the page behind at once. An element of its OWN, hidden and
    childless: put on the section itself, its hx-select and hx-target are
    inherited by the lazy blocks inside it. ``include`` carries a form's
-   fields along (a list's filters). #}
-{% macro redraws_on_decision(url, target, include=None) -%}
-<div hidden data-redraws hx-get="{{ url }}" hx-trigger="{{ change_resolved }} from:body"
+   fields along (a list's filters); ``verb`` is post where the redraw is
+   kept (a chat card). #}
+{% macro redraws_on_decision(url, target, include=None, verb="get") -%}
+<div hidden data-redraws hx-{{ verb }}="{{ url }}" hx-trigger="{{ change_resolved }} from:body"
      hx-target="{{ target }}" hx-select="{{ target }}" hx-swap="outerHTML"{% if include %} hx-include="{{ include }}"{% endif %}></div>
 {%- endmacro %}
 

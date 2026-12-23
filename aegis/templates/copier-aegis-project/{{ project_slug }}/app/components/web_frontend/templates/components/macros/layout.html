@@ -93,9 +93,10 @@
 
 
 {# A thin native progress bar; ``tone`` colours it (see badge). No
-   ``ratio`` is work under way for as long as it takes: a band sweeps it. #}
-{% macro progress(ratio, tone="ok", label=None, size="h-1") %}
-<progress {% if ratio is not none %}value="{{ [1, [0, ratio]|max]|min }}" {% endif %}max="1" {% if label %}aria-label="{{ label }}"{% endif %} data-tone="{{ tone }}" class="aegis-progress toned w-full {{ size }}"></progress>
+   ``ratio`` is work under way for as long as it takes: a band sweeps it.
+   ``was``: the ratio it slides from, for one drawn again. #}
+{% macro progress(ratio, tone="ok", label=None, size="h-1", was=None) %}
+<progress {% if was is not none %}data-slides style="--was: {{ (was * 100)|round(1) }}%" {% endif %}{% if ratio is not none %}value="{{ [1, [0, ratio]|max]|min }}" {% endif %}max="1" {% if label %}aria-label="{{ label }}"{% endif %} data-tone="{{ tone }}" class="aegis-progress toned w-full {{ size }}"></progress>
 {% endmacro %}
 
 

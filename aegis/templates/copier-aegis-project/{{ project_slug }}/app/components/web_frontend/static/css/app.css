@@ -40,6 +40,32 @@
   background: currentColor;
   border-radius: 9999px;
 }
+/* Drawn again with a new value: it slides there from the old one. */
+@media (prefers-reduced-motion: no-preference) {
+  .aegis-progress[data-slides]::-webkit-progress-value {
+    animation: aegis-slide 0.9s ease-out;
+  }
+  .aegis-progress[data-slides]::-moz-progress-bar {
+    animation: aegis-slide 0.9s ease-out;
+  }
+  [data-lands] {
+    animation: aegis-land 0.6s ease-out;
+  }
+}
+@keyframes aegis-slide {
+  from {
+    inline-size: var(--was);
+  }
+}
+@keyframes aegis-land {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  60% {
+    transform: scale(1.25);
+  }
+}
 /* Without a value (progress(none)): a band sweeping the track, still
    where motion is reduced. */
 .aegis-progress:indeterminate {

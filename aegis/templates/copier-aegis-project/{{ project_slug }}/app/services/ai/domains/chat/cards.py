@@ -19,13 +19,14 @@ which is what the settled message draws from.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel, SerializeAsAny, ValidationError
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core import steps
 from app.core.chat_transcript import DRAW_CARD, DRAWN_CARD, card_markers
@@ -61,11 +62,25 @@ class Lookup:
     arguments as the card's; ``said``, what she is told of it. Told to draw
     each check as a card, a local model checked every selection on a call
     and drew none (2026-12-14), and read a case and drew it as a table
-    (2026-12-23): a lookup is drawn, whatever the model."""
+    (2026-12-23): a lookup is drawn, whatever the model. ``also``: reads that
+    come to this card by what they answered, each with the payload that
+    answer makes, or None where it is of no one card."""
 
     tool: str
     said: str
     payload: Callable[[dict[str, Any]], dict[str, Any]] = dict
+    also: Mapping[str, Callable[[Any], dict[str, Any] | None]] = field(
+        default_factory=dict
+    )
+
+    def asked(self, made: Sequence[tuple[str, dict[str, Any], Any]]) -> Any:
+        """The card's payload from a script's calls (name, arguments,
+        answer), the last that names one; None where none does."""
+        named = [self.payload(args) for name, args, _ in made if name == self.tool]
+        named = named or [
+            self.also[name](answer) for name, _, answer in made if name in self.also
+        ]
+        return named[-1] if named else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +91,10 @@ class CardKind:
     she names) keeps what it made, not what she asked: ``stored``, the
     shape a drawn card is kept in and read back through (its schema, for
     the rest). ``lookup``: the read it draws; what it made is what she
-    answers from, so drawing it hands it back, one call for both."""
+    answers from, so drawing it hands it back, one call for both. ``again``:
+    what to ask, from a kept card, to draw it as things stand now, for a
+    kind whose subject moves while it is up (a case, as its papers are
+    approved); the rest stay as drawn."""
 
     name: str
     schema: type[BaseModel]
@@ -85,6 +103,7 @@ class CardKind:
     stored: type[BaseModel]
     prepare: Callable[[Any], Awaitable[BaseModel]] | None = None
     lookup: Lookup | None = None
+    again: Callable[[Any], dict[str, Any]] | None = None
 
 
 _KINDS: dict[str, CardKind] = {}
@@ -98,11 +117,14 @@ def register_kind(
     stored: type[BaseModel] | None = None,
     prepare: Callable[[Any], Awaitable[BaseModel]] | None = None,
     lookup: Lookup | None = None,
+    again: Callable[[Any], dict[str, Any]] | None = None,
 ) -> CardKind:
     """A kind ``draw_card`` offers, drawn by its template. A service adds its
     own from its ``tools.py``, beside the tools it draws from."""
     template = f"partials/chat/cards/{name}.html"
-    kind = CardKind(name, schema, template, rows, stored or schema, prepare, lookup)
+    kind = CardKind(
+        name, schema, template, rows, stored or schema, prepare, lookup, again
+    )
     _KINDS[name] = kind
     _offer()
     return kind
@@ -163,6 +185,28 @@ async def stored_card(card_id: str) -> ChatCard | None:
     open while it checks the conversation locked against itself."""
     async with get_async_session() as session:
         return await session.get(ChatCard, card_id)
+
+
+async def as_it_stands(row: ChatCard) -> BaseModel | None:
+    """What ``row`` would show drawn now (``CardKind.again``); None where its
+    kind stays as drawn, or its subject is gone."""
+    found = kept(row)
+    if found is None or found[0].again is None or found[0].prepare is None:
+        return None
+    kind, card = found
+    try:
+        return await kind.prepare(kind.schema.model_validate(kind.again(card)))
+    except ValueError:
+        return None
+
+
+async def redrawn(session: AsyncSession, card_id: str, now: BaseModel) -> ChatCard:
+    """The card ``card_id``, kept from here on as ``now`` (``as_it_stands``)."""
+    row = await session.get_one(ChatCard, card_id)
+    row.payload = now.model_dump(mode="json")
+    session.add(row)
+    await session.commit()
+    return row
 
 
 # --- the turn ----------------------------------------------------------------

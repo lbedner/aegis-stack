@@ -9,6 +9,7 @@ contexts + the agent row into something the framework can run.
 from datetime import date
 from typing import Any
 
+from app.core import time
 {% if ai_framework == "pydantic-ai" -%}
 from app.core.chat_transcript import steps_line
 {% endif -%}
@@ -86,6 +87,15 @@ def _day_line(on: date) -> str:
     and the first turn after it read the whole history afresh.
     """
     return f"--- {on.isoformat()} ---"
+
+
+def today_line() -> str:
+    """The date, beside the question: nothing else told the model what day
+    it is, and asked about "last month" it guessed from the data. On the
+    clock the tools read (``time.today``), so their dates agree with it.
+    Here, not in the system prompt, so a prompt cache keeps the head."""
+    day = time.today()
+    return f"Today is {day:%A}, {day.isoformat()}."
 
 
 def _history_start(lengths: list[int], budget: int) -> int:
@@ -403,6 +413,7 @@ class PromptMixin(ContextsMixin):
                     # Beside a question only: a call opening on the thread
                     # alone took it for the latest topic.
                     right_now if question else None,
+                    today_line() if question else None,
                     question,
                 ),
             )
@@ -476,7 +487,8 @@ class PromptMixin(ContextsMixin):
             elif msg.role == MessageRole.ASSISTANT:
                 messages.append(("assistant", msg.content))
 
-        if right_now and messages[-1][0] == "human":
-            messages[-1] = ("human", f"{right_now}\n\n{messages[-1][1]}")
+        if messages[-1][0] == "human":
+            beside = (right_now, today_line(), messages[-1][1])
+            messages[-1] = ("human", "\n\n".join(filter(None, beside)))
         return messages
 {% endif %}

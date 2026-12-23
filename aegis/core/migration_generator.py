@@ -394,6 +394,14 @@ AGENT_ASKS_MIGRATION = ServiceMigrationSpec(
     data_body=_CODES_PROMPTS.replace("%(note)s", "The script for each question"),
 )
 
+# The map said how a question is put, and she filed a change on the words of
+# one as if they had been said (2026-12-23). Moved the same way.
+AGENT_UNASKED_MIGRATION = ServiceMigrationSpec(
+    service_name="ai_unasked_prompts",
+    description="Prompts nobody edited take the rule that a question is not filed",
+    data_body=_CODES_PROMPTS.replace("%(note)s", "A question is answered, not filed"),
+)
+
 KNOWLEDGE_MIGRATION = ServiceMigrationSpec(
     service_name="ai_knowledge",
     description="Knowledge base metadata (agent-scoped RAG collections)",
@@ -1592,7 +1600,7 @@ def get_services_needing_migrations(context: dict[str, Any]) -> list[str]:
         services.append("ai_evals")
     # Rows only: after every table the AI service makes.
     if ai_persistent:
-        services += ["ai_one_shape_prompts", "ai_asks_prompts"]
+        services += ["ai_one_shape_prompts", "ai_asks_prompts", "ai_unasked_prompts"]
 
     # Insights and payment services (always need database)
     if on(AnswerKeys.INSIGHTS):

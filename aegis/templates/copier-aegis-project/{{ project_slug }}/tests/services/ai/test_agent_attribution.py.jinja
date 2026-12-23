@@ -29,6 +29,7 @@ from app.services.ai.domains.chat.user_memory import UserContext
 from app.services.ai.domains.llm.timing import TurnClock
 from app.services.ai.models import AIProvider, Conversation, MessageRole
 from app.services.ai.service import AIService
+from app.services.ai.service.prompt import today_line
 import app.services.ai.service.chat as chat_module
 import app.services.ai.service.prompt as prompt_module
 import app.services.ai.service.turn as turn_module
@@ -754,6 +755,7 @@ class TestWhatIsWrongRidesTheMessage:
         assert (
             context.index("Assistant: hello")
             < context.index(COMMS.message)
+            < context.index(today_line())
             < context.index("User: how are you?")
         )
 
@@ -773,6 +775,7 @@ class TestWhatIsWrongRidesTheMessage:
 
         assert context.endswith("Assistant: fine")
         assert COMMS.message not in context
+        assert today_line() not in context
 
 
 class TestHistoryBudget:
@@ -801,7 +804,7 @@ class TestHistoryBudget:
         )
 
         assert len(context) <= 6_000 + len(
-            "\n\nUser: the current question"
+            f"\n\n{today_line()}\n\nUser: the current question"
         )
         # Newest history survives; the oldest essays are the ones dropped.
         assert "answer 8" in context

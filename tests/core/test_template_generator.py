@@ -288,6 +288,7 @@ class TestCopierAnswersTemplate:
             "include_blog",
             "include_insights",
             "include_research",
+            "include_tracker",
             "include_meetings",
         ]
 

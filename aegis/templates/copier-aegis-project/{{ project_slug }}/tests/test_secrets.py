@@ -198,10 +198,13 @@ async def test_a_read_only_backend_refuses_writes_and_says_where() -> None:
 
 
 def test_owners_declare_what_they_read() -> None:
-    """The real declarations: every name is a setting, and none repeats."""
-    names = [s.name for s in secrets.collect()]
+    """The real declarations: none repeats, and every name is a setting but a
+    family that is never offered: only the app writes its values."""
+    found = secrets.collect()
+    names = [s.name for s in found]
     assert len(names) == len(set(names))
-    assert all(name in type(settings).model_fields for name in names)
+    typed = [s.name for s in found if s.offered() or not s.family]
+    assert all(name in type(settings).model_fields for name in typed)
 
 
 # Needed or optional, and verified at the moment of paste.

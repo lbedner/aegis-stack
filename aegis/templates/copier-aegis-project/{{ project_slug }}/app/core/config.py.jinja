@@ -17,6 +17,7 @@ from app.core.settings_base import SettingsBase
 {% if include_browser %}from app.components.browser.settings import BrowserSettings{% endif %}
 {% if include_meetings %}from app.services.meetings.settings import MeetingsSettings{% endif %}
 {% if include_documents %}from app.services.mail.settings import MailSettings{% endif %}
+{% if include_tracker %}from app.services.tracker.settings import TrackerSettings{% endif %}
 {% if include_auth_guest %}from app.services.auth.settings import GuestSettings{% endif %}
 {% if include_worker %}from app.core.queue_workers import DEFAULT_QUEUES, QueueWorker{% endif %}
 {%- for p in _plugins | default([]) %}
@@ -45,7 +46,8 @@ class Settings(
 {%- endif %}{%- if include_browser %}
     BrowserSettings,{%- endif %}{%- if include_meetings %}
     MeetingsSettings,{%- endif %}{%- if include_documents %}
-    MailSettings,{%- endif %}{%- if include_auth_guest %}
+    MailSettings,{%- endif %}{%- if include_tracker %}
+    TrackerSettings,{%- endif %}{%- if include_auth_guest %}
     GuestSettings,{%- endif %}
     SettingsBase,
 ):

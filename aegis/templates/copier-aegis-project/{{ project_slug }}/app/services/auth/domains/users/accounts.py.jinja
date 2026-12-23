@@ -7,6 +7,9 @@ from datetime import datetime, timedelta
 from sqlmodel import delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+{% if include_oauth %}
+from app.core import github
+{% endif %}
 from app.core.config import settings
 from app.core.security import get_password_hash, verify_password
 from app.core.time import utcnow
@@ -169,7 +172,13 @@ class UserService(
 
     async def deactivate_user(self, user_id: int) -> User | None:
         """Deactivate a user account asynchronously."""
-        return await self.update_user(user_id, is_active=False)
+        user = await self.update_user(user_id, is_active=False)
+{%- if include_oauth %}
+        if user is not None:
+            # Nothing goes on reading GitHub as them.
+            await github.forget_connected(user_id, user.email)
+{%- endif %}
+        return user
 
     async def activate_user(self, user_id: int) -> User | None:
         """Activate a user account asynchronously."""

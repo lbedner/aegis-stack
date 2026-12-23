@@ -53,6 +53,7 @@ BUDGET_MB = {
     # at import (``aggregate_reads``), so their models count here too (99 MB
     # on mcp_finance, finance's 20 with it).
     "system": 100,
+    "tracker": 45,
 }
 # Allowed over budget before it fails: the larger of these. Memory varies a
 # few megabytes by platform and Python version.

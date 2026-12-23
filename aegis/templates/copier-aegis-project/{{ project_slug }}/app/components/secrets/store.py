@@ -120,9 +120,10 @@ class DatabaseStore:
                 await db.delete(row)
                 await db.commit()
         await get_cache().invalidate(CACHE_PREFIX + name)
-        await get_audit().emit(
-            "secrets.deleted", actor_email=actor, target_type="secret", detail=name
-        )
+        if row is not None:
+            await get_audit().emit(
+                "secrets.deleted", actor_email=actor, target_type="secret", detail=name
+            )
 
     async def stored(self) -> dict[str, StoredSecret]:
         """Every stored row's hint, setter and time: one query, no decrypt."""

@@ -9,6 +9,21 @@
 
 ### Added
 
+- **Tracker service: GitHub's milestones and issues, kept in the app.** `aegis
+  add-service tracker` keeps each repo's milestones, issues and pull requests
+  in the app's own tables, so a page or an agent reads them without waiting on
+  GitHub. A source is read again every 15 minutes with the scheduler, only for
+  what changed, and a failed sync leaves the last good copy with why. Sources,
+  milestones and items are at `/api/v1/tracker` (an admin's) and in the
+  `tracker` CLI; repos can also be named in `TRACKER_GITHUB_REPOS`. New tables
+  `tracker_source`, `tracker_milestone` and `tracker_item`. (#1918, #1919)
+- **Connect a GitHub account, or paste a token.** With `auth[oauth]` and the
+  secrets component, `/api/v1/auth/oauth/github/connect` keeps the caller's
+  GitHub token, encrypted, for what the app reads as them; signing in with
+  GitHub still keeps none. The tracker reads a source as whoever added it,
+  else with `TRACKER_GITHUB_TOKEN`. Private repos are asked for only with
+  `?private=1`. Disconnecting, unlinking GitHub, or disabling or deleting the
+  user drops the token. (#1919)
 - **Overseer shows what the API does not offer.** A service function a page
   uses and no API route names is a finding of the parts pattern
   (`parts.api-parity`), on Overseer > Patterns and on the map, where the

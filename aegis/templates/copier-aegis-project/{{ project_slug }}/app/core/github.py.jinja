@@ -1,8 +1,10 @@
-{%- if (include_insights and insights_github) or include_oauth or include_runner -%}
+{%- if (include_insights and insights_github) or include_oauth or include_runner or include_tracker -%}
 """The app's one connection to GitHub's REST API: where it is, the headers
 every call sends, its pages, what has not changed since last time, and
 waiting when GitHub says to slow down. Whose token it is belongs to the
-caller. A test answers for GitHub through ``TRANSPORT``.
+caller; a GitHub account someone connected to the app is one it may use
+(``connected_token``), kept encrypted in the secrets store under
+``CONNECTED``. A test answers for GitHub through ``TRANSPORT``.
 """
 
 from asyncio import sleep
@@ -13,7 +15,9 @@ from typing import Any
 
 import httpx
 
+from app.core import secrets
 from app.core.log import logger
+from app.core.secrets import Secret
 
 API = "https://api.github.com"
 ACCEPT = "application/vnd.github+json"
@@ -23,6 +27,18 @@ PATIENCE_SECONDS = 60.0
 # GitHub's advice for a limit that does not say when it ends.
 UNSAID_SECONDS = 60.0
 TRANSPORT: httpx.AsyncBaseTransport | None = None
+# A connected account's token, one a person: ``<this>__<user id>``.
+CONNECTED = "GITHUB_CONNECTED_TOKEN"
+SECRETS = (
+    Secret(
+        CONNECTED,
+        owner="Sign-in (OAuth)",
+        label="A connected GitHub account",
+        family=True,
+        # Connected, never typed: no row of its own.
+        offered=lambda: False,
+    ),
+)
 
 
 class RateLimitedError(httpx.HTTPStatusError):
@@ -120,4 +136,30 @@ class GitHub(httpx.AsyncClient):
         while following := page.links.get("next", {}).get("url"):
             page = await self.read(following)
             yield page
+
+
+async def verify_token(token: str) -> None:
+    """A pasted token's check: GitHub answers 401 for one it does not know."""
+    await secrets.probe(f"{API}/user", headers=headers(token))
+
+
+def _connected_key(user_id: int) -> str:
+    return f"{CONNECTED}__{user_id}"
+
+
+async def connected_token(user_id: int | None) -> str | None:
+    """The token of the GitHub account ``user_id`` connected, if they did."""
+    return None if user_id is None else await secrets.get(_connected_key(user_id))
+
+
+async def keep_connected(user_id: int, token: str, actor: str) -> None:
+    """``token`` as ``user_id``'s connected account's, over any before it."""
+    await secrets.put(_connected_key(user_id), token, actor)
+
+
+async def forget_connected(user_id: int, actor: str) -> None:
+    """Drop ``user_id``'s connected account, if any. Never read first: one
+    that no longer decrypts goes too."""
+    if secrets.writable():
+        await secrets.delete(_connected_key(user_id), actor)
 {%- endif %}

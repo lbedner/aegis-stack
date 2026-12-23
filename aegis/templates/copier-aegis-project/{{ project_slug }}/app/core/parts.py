@@ -515,6 +515,19 @@ PARTS: dict[str, Part] = {
         order=80,
         description="S3 object storage for the files an app keeps, SeaweedFS in dev",
     ),
+    "tracker": Part(
+        kind="service",
+        category=Category.APP,
+        cli="tracker",
+        marker="app/services/tracker",
+        order=65,
+        description="GitHub milestones and issues, kept in the app's own tables",
+        options=(
+            Option(
+                name="providers", mode="multi", choices=("github",), default=("github",)
+            ),
+        ),
+    ),
     "web_frontend": Part(
         kind="component",
         category=Category.APP,

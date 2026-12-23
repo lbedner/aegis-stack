@@ -68,6 +68,7 @@ class ServiceName(StrEnum):
     DOCUMENTS = "documents"
     RESEARCH = "research"
     MEETINGS = "meetings"
+    TRACKER = "tracker"
 
 
 class QueueName(StrEnum):

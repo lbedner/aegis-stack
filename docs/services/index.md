@@ -21,6 +21,7 @@ Services are **business-level functionality** that your application provides to 
 | **[Meetings](https://docs.aegis-stack.io/services/meetings/)** | A bot that joins Google Meet as its own agent: transcript, notes, threads, people, what keeps coming up, joined from its calendar | ![Optional](https://img.shields.io/badge/-optional-blue) ![Experimental](https://img.shields.io/badge/-experimental-orange) |
 | **[Payment](https://docs.aegis-stack.io/services/payment/)** | Stripe checkout, subscriptions, refunds, disputes | ![Optional](https://img.shields.io/badge/-optional-blue) |
 | **[Research](https://docs.aegis-stack.io/services/research/)** | Outside posts and threads, collected by saved searches | ![Optional](https://img.shields.io/badge/-optional-blue) |
+| **[Tracker](https://docs.aegis-stack.io/services/tracker/)** | GitHub milestones and issues, kept in the app's own tables | ![Optional](https://img.shields.io/badge/-optional-blue) |
 <!-- /aegis:services -->
 
 !!! tip "Architectural Guidance"

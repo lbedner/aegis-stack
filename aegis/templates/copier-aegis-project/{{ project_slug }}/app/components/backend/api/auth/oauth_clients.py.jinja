@@ -1,0 +1,95 @@
+{% if include_oauth -%}
+"""The OAuth providers someone signs in with or connects, from the keys in
+effect, and where a trip to one may land."""
+
+from typing import Any
+
+from authlib.integrations.starlette_client import OAuth
+from fastapi import HTTPException, status
+
+from app.core import secrets
+from app.core.formatting import site_path
+from app.core.secrets import Secret
+
+# What sign-in with GitHub and Google reads (``app.core.secrets``); the
+# client IDs are public, the secrets are not.
+SECRETS = (
+    Secret("GITHUB_OAUTH_CLIENT_ID", owner="Sign-in (OAuth)", label="GitHub client ID", secret=False),
+    Secret("GITHUB_OAUTH_CLIENT_SECRET", owner="Sign-in (OAuth)", label="GitHub client secret"),
+    Secret("GOOGLE_OAUTH_CLIENT_ID", owner="Sign-in (OAuth)", label="Google client ID", secret=False),
+    Secret("GOOGLE_OAUTH_CLIENT_SECRET", owner="Sign-in (OAuth)", label="Google client secret"),
+)
+
+# ``read:user`` exposes the profile; ``user:email`` is separate and needed
+# to fetch the primary + verified email, which GitHub does not always include
+# in the profile payload.
+GITHUB_SCOPE = "read:user user:email"
+
+# Each provider's display name and the two keys it needs.
+_PROVIDERS = {
+    "github": ("GitHub", "GITHUB_OAUTH_CLIENT_ID", "GITHUB_OAUTH_CLIENT_SECRET"),
+    "google": ("Google", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"),
+}
+
+
+def _build_oauth(keys: dict[str, str | None]) -> OAuth:
+    """Build a fresh Authlib OAuth registry from the keys in effect.
+
+    Rebuilt on each ``/start`` and ``/callback`` rather than cached at
+    import, so a client ID or secret changed in ``.env`` or saved in the
+    secrets store is picked up without an app restart. The registry is a
+    couple of dict allocations, cheap on a low-QPS path.
+    """
+    oauth = OAuth()
+    oauth.register(
+        name="github",
+        client_id=keys.get("GITHUB_OAUTH_CLIENT_ID"),
+        client_secret=keys.get("GITHUB_OAUTH_CLIENT_SECRET"),
+        access_token_url="https://github.com/login/oauth/access_token",
+        authorize_url="https://github.com/login/oauth/authorize",
+        client_kwargs={"scope": GITHUB_SCOPE},
+    )
+    oauth.register(
+        name="google",
+        client_id=keys.get("GOOGLE_OAUTH_CLIENT_ID"),
+        client_secret=keys.get("GOOGLE_OAUTH_CLIENT_SECRET"),
+        # Google ships a discovery document. Authlib reads it to
+        # populate authorize_url, access_token_url, jwks_uri, etc. -
+        # so we don't hand-copy the endpoints (which Google
+        # occasionally rotates).
+        server_metadata_url=(
+            "https://accounts.google.com/.well-known/openid-configuration"
+        ),
+        client_kwargs={"scope": "openid email profile"},
+    )
+    return oauth
+
+
+def _require_provider_configured(
+    provider: str, client_id: str, client_secret: str
+) -> None:
+    """Guard for routes — fail cleanly when an OAuth provider isn't set up."""
+    if not (client_id and client_secret):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"{provider} OAuth is not configured on this server.",
+        )
+
+
+async def oauth_client(provider: str) -> Any:
+    """The provider's Authlib client from the keys in effect (``.env``, then
+    the secrets store), or a 503 when it is not set up."""
+    label, id_name, secret_name = _PROVIDERS[provider]
+    keys = await secrets.get_many(id_name, secret_name)
+    _require_provider_configured(label, keys[id_name] or "", keys[secret_name] or "")
+    return getattr(_build_oauth(keys), provider)
+
+
+def safe_next(candidate: str | None) -> str:
+    """Same-origin guard for the post-OAuth ``next`` redirect target.
+
+    Rejects anything that could redirect off-site (protocol-relative
+    URLs, escaped backslashes, etc.).
+    """
+    return site_path(candidate, "")
+{%- endif %}

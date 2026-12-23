@@ -198,6 +198,8 @@ nav:
         - Chat: services/finance/chat.md
         - API Reference: services/finance/api.md
         - CLI Commands: services/finance/cli.md
+      - Tracker:
+        - Getting Started: services/tracker/index.md
       - Insights:
         - Getting Started: services/insights/index.md
         - Data Sources: services/insights/data-sources.md

@@ -263,6 +263,19 @@ SERVICES: dict[str, Spec] = {
         required_components=["backend", "database"],
         recommended_components=["scheduler"],
     ),
+    "tracker": Spec(
+        name="tracker",
+        required_components=["backend", "database"],
+        recommended_components=["scheduler", "secrets"],
+        options=[
+            OptionSpec(
+                name="providers",
+                mode=OptionMode.MULTI,
+                choices=["github"],
+                default=["github"],
+            ),
+        ],
+    ),
     "meetings": Spec(
         name="meetings",
         required_components=["backend", "database", "browser", "runner"],

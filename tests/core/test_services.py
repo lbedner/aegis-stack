@@ -7,6 +7,7 @@ services group by category, and service registry operations.
 
 import pytest
 
+from aegis.core.option_spec import parse_options
 from aegis.core.plugins.spec import PartCategory
 from aegis.core.services import (
     SERVICE_GROUPS,
@@ -276,6 +277,18 @@ class TestServicesRegistry:
             "tests/_research.py",
         ):
             assert path in spec.files.primary
+
+    def test_tracker_service_wiring(self):
+        """The tracker mounts its router, owns its tables and its CLI, and
+        takes its provider in brackets, GitHub where none is named."""
+        spec = SERVICES["tracker"]
+
+        assert spec.wiring.routers[0].alias == "tracker_router"
+        assert spec.wiring.deps_providers[0].symbol == "get_tracker_service"
+        assert spec.migrations[0].service_name == "tracker"
+        assert "app/services/tracker" in spec.files.primary
+        for asked in ("tracker", "tracker[github]"):
+            assert parse_options(asked, spec)["providers"] == ["github"]
 
     def test_meetings_service_wiring(self):
         """Meetings owns its tables, its API and CLI, and the startup check

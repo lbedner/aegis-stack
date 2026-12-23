@@ -675,6 +675,11 @@ MEETINGS_MIGRATION = ServiceMigrationSpec(
     data_after=_MEETINGS_SEARCH_INDEX,
 )
 
+TRACKER_MIGRATION = ServiceMigrationSpec(
+    service_name="tracker",
+    description="Tracker: where work is tracked, its milestones, its items",
+)
+
 FINANCE_MIGRATION = ServiceMigrationSpec(
     service_name="finance",
     description="Finance service tables (currencies, fx rates)",
@@ -1514,12 +1519,13 @@ def get_services_needing_migrations(context: dict[str, Any]) -> list[str]:
     if include_payment_on and include_auth_on:
         services.append("payment_auth_link")
 
-    # Blog, documents, research and meetings (always need database)
+    # Blog, documents, research, meetings and tracker (always need database)
     for key, name in (
         (AnswerKeys.BLOG, "blog"),
         (AnswerKeys.DOCUMENTS, "documents"),
         (AnswerKeys.RESEARCH, "research"),
         (AnswerKeys.MEETINGS, "meetings"),
+        (AnswerKeys.TRACKER, "tracker"),
     ):
         if on(key):
             services.append(name)

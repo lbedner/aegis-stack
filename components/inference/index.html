@@ -7604,7 +7604,7 @@
 </tbody>
 </table>
 <p>To serve one model instead, start it by hand, and name the model with <code>--alias</code>, which is how the catalog shows it:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>llama-server<span class="w"> </span>-hf<span class="w"> </span>ggml-org/Qwen3-1.7B-GGUF<span class="w"> </span>--alias<span class="w"> </span>qwen3:1.7b<span class="w"> </span><span class="se">\</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>llama-server<span class="w"> </span>-hf<span class="w"> </span>ggml-org/Qwen3.5-4B-GGUF<span class="w"> </span>--alias<span class="w"> </span>qwen3.5:4b<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span>--jinja<span class="w"> </span>-c<span class="w"> </span><span class="m">32768</span><span class="w"> </span>-np<span class="w"> </span><span class="m">1</span><span class="w"> </span>--metrics<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
 </span></code></pre></div>
 <ul>
@@ -7619,7 +7619,7 @@
 <ul>
 <li>It serves every model in its download cache and in <code>/models/local</code> (the <code>llamacpp-models</code> volume), at <code>LLAMACPP_CONTEXT</code> (default 32768). Overseer &gt; Inference loads and frees each one.</li>
 <li>It holds one model at a time (<code>--models-max 1</code>). The container's 8G holds one small model with its context, so loading another frees the last.</li>
-<li>On its first start it downloads <code>LLAMACPP_MODEL</code> (a Hugging Face <code>repo[:quant]</code>, default <code>ggml-org/Qwen3-1.7B-GGUF</code>) and loads it under that name, which is the <code>AI_MODEL</code> chat starts on.</li>
+<li>On its first start it downloads <code>LLAMACPP_MODEL</code> (a Hugging Face <code>repo[:quant]</code>, default <code>ggml-org/Qwen3.5-4B-GGUF</code>) and loads it under that name, which is the <code>AI_MODEL</code> chat starts on.</li>
 <li>To add a <code>.gguf</code>: <code>docker compose cp &lt;model.gguf&gt; llamacpp:/models/local/</code>, then restart the service.</li>
 </ul>
 <h3 id="switching-models">Switching models</h3>

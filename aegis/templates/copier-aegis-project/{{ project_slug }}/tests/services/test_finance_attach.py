@@ -212,6 +212,20 @@ class TestAttach:
         assert updated.next_expected_date == date(2026, 8, 30)
 
     @pytest.mark.asyncio
+    async def test_an_older_payment_is_not_what_it_costs_now(
+        self, svc: FinanceService
+    ) -> None:
+        account = await _account(svc)
+        bill = await _bill(svc, account)
+        for day, cents in ((date(2026, 7, 30), -2_054), (date(2026, 6, 2), -1_549)):
+            payment = await _payment(svc, account, day=day, cents=cents)
+            bill = await svc.attach_transaction_to_stream(
+                payment.id, bill.id, owner_user_id=1
+            )
+
+        assert bill.last_amount == 2_054
+
+    @pytest.mark.asyncio
     async def test_a_once_bill_completes_instead_of_stepping(
         self, svc: FinanceService
     ) -> None:

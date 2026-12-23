@@ -153,10 +153,12 @@
    childless: put on the section itself, its hx-select and hx-target are
    inherited by the lazy blocks inside it. ``include`` carries a form's
    fields along (a list's filters); ``verb`` is post where the redraw is
-   kept (a chat card). #}
-{% macro redraws_on_decision(url, target, include=None, verb="get") -%}
+   kept, ``select`` what to take from the answer where that is not
+   ``target`` (a chat card). A decision made while one is on its way asks
+   again: the answer replaces this element, and a queued ask with it. #}
+{% macro redraws_on_decision(url, target, include=None, verb="get", select=None) -%}
 <div hidden data-redraws hx-{{ verb }}="{{ url }}" hx-trigger="{{ change_resolved }} from:body"
-     hx-target="{{ target }}" hx-select="{{ target }}" hx-swap="outerHTML"{% if include %} hx-include="{{ include }}"{% endif %}></div>
+     hx-target="{{ target }}" hx-select="{{ select or target }}" hx-swap="outerHTML" hx-sync="this:replace"{% if include %} hx-include="{{ include }}"{% endif %}></div>
 {%- endmacro %}
 
 {# A card as it stands: many rows decided at once (a batch, a kind) or one. #}

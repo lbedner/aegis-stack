@@ -12,6 +12,7 @@ message draws from.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 from pydantic import BaseModel
@@ -29,6 +30,7 @@ from app.services.ai.domains.chat.chart_cards import (
 from app.services.ai.domains.chat.user_memory import memory_user
 from app.services.ai.models.chat_card import ChatCard
 from tests._session import opens
+from tests.services.ai._script import script_result
 
 TREND = {
     "title": "Groceries by month, Apr - Sep 2026",
@@ -38,6 +40,18 @@ TREND = {
         {"date": "2026-05-01", "value": 58_900},
     ],
 }
+
+
+@pytest.fixture
+def own_kinds(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """A kind registered here is gone after, from what is offered too."""
+    monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
+    monkeypatch.setattr(cards, "_KINDS", dict(cards._KINDS))
+    yield
+    monkeypatch.undo()
+    cards._offer()
 
 
 async def _drawn(
@@ -230,9 +244,8 @@ class TestDrawing:
         assert "id" in result
 
     @pytest.mark.asyncio
-    async def test_a_service_adds_a_kind_that_looks_its_own_data_up(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    @pytest.mark.usefixtures("own_kinds")
+    async def test_a_service_adds_a_kind_that_looks_its_own_data_up(self) -> None:
         """Registered beside a service's tools: offered in the tool's
         description, and what it looked up handed back to answer from."""
 
@@ -245,8 +258,6 @@ class TestDrawing:
         async def prepare(ask: Ask) -> Kept:
             return Kept(title=ask.case.title())
 
-        monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
-        monkeypatch.setattr(cards, "_KINDS", dict(cards._KINDS))
         cards.register_kind(
             "folder",
             Ask,
@@ -255,18 +266,15 @@ class TestDrawing:
             prepare=prepare,
             lookup=cards.Lookup("find_folder", "This folder is drawn."),
         )
-        try:
-            offered = f"- folder: {{case: str}} {cards.LOOKS_UP}"
-            assert offered in (draw_card.__doc__ or "")
-            result, _ = await _drawn("folder", {"case": "renewal"})
-            assert result["card"] == {"title": "Renewal"}
-        finally:
-            monkeypatch.undo()
-            cards._offer()
+        offered = f"- folder: {{case: str}} {cards.LOOKS_UP}"
+        assert offered in (draw_card.__doc__ or "")
+        result, _ = await _drawn("folder", {"case": "renewal"})
+        assert result["card"] == {"title": "Renewal"}
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("own_kinds")
     async def test_a_kind_that_follows_its_subject_is_drawn_again(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, async_db_session: AsyncSession
     ) -> None:
         """Up while what it shows changes: kept as it stands now, and as it
         was once its subject is gone."""
@@ -285,31 +293,67 @@ class TestDrawing:
                 raise ValueError("gone")
             return Kept(title=ask.case, done=done[ask.case])
 
-        monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
-        monkeypatch.setattr(cards, "_KINDS", dict(cards._KINDS))
-        try:
-            cards.register_kind(
-                "folder",
-                Ask,
-                rows=0,
-                stored=Kept,
-                prepare=prepare,
-                again=lambda card: {"case": card.title},
-            )
-            result, _ = await _drawn("folder", {"case": "renewal"})
-            row = await cards.stored_card(result["id"])
-            assert row is not None
+        cards.register_kind(
+            "folder",
+            Ask,
+            rows=0,
+            stored=Kept,
+            prepare=prepare,
+            again=lambda card: {"case": card.title},
+        )
+        result, _ = await _drawn("folder", {"case": "renewal"})
+        row = await cards.stored_card(result["id"])
+        assert row is not None
 
-            done["renewal"] = 4
-            now = await cards.as_it_stands(row)
-            assert now is not None
-            again = await cards.redrawn(async_db_session, row.id, now)
-            assert again.payload == {"title": "renewal", "done": 4}
-            del done["renewal"]
-            assert await cards.as_it_stands(again) is None
-        finally:
-            monkeypatch.undo()
-            cards._offer()
+        done["renewal"] = 4
+        now = await cards.as_it_stands(row)
+        assert now is not None
+        again = await cards.redrawn(async_db_session, row.id, now)
+        assert again.payload == {"title": "renewal", "done": 4}
+        del done["renewal"]
+        assert await cards.as_it_stands(again) is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("own_kinds")
+    async def test_a_card_another_read_led_to_says_what_is_on_it(self) -> None:
+        """She never read what it shows: told only that it was drawn, she
+        answered against the card beside her (2026-12-23)."""
+        pytest.importorskip("pydantic_ai")
+        from app.services.ai.domains.chat.chat_kit.run_code_guard import (
+            with_lookup_drawn,
+        )
+
+        class Ask(BaseModel):
+            case: str
+
+        class Kept(BaseModel):
+            title: str
+
+        async def prepare(ask: Ask) -> Kept:
+            return Kept(title=ask.case)
+
+        cards.register_kind(
+            "folder",
+            Ask,
+            rows=0,
+            stored=Kept,
+            prepare=prepare,
+            lookup=cards.Lookup("case", "Drawn.", also={"asks": dict}),
+        )
+        asked = {"case": "renewal"}
+        with memory_user("0", conversation_id="conv-1"), cards.card_stage():
+            read = await with_lookup_drawn(script_result("case", {}, asked))
+            led = await with_lookup_drawn(script_result("asks", asked))
+
+        assert "card" not in read.return_value  # it was just read
+        assert led.return_value["card"] == {"title": "renewal"}
+
+    def test_a_read_of_no_one_card_does_not_hide_the_one_before(self) -> None:
+        lookup = cards.Lookup("case", "", also={"asks": lambda answer: answer})
+
+        assert lookup.asked([("asks", {}, {"case": 3}), ("asks", {}, None)]) == {
+            "case": 3
+        }
 
     def test_a_lookup_is_asked_by_its_own_read_before_another(self) -> None:
         """A read that comes to a card by its answer draws it only where the

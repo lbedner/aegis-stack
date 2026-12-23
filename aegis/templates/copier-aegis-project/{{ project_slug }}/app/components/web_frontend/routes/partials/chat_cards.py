@@ -20,6 +20,7 @@ from app.components.web_frontend import chat_surface as chat
 from app.components.web_frontend.chat_surface import ChatSurface
 from app.components.web_frontend.rendering import dialog, fragment, templates
 from app.components.web_frontend.routes.partials.changes import card_missing
+from app.core.db import get_async_session
 from app.core.graph import UnknownNodeError
 from app.services.ai.service import PathCard, StackCard, cards
 
@@ -36,18 +37,42 @@ def add_card_routes(router: APIRouter, mount: ChatSurface) -> None:
     async def card(
         request: Request, bound: Mount, card_id: str, size: str = ""
     ) -> Response:
+        return await _shown(request, bound, card_id, size)
+
+    @router.post("/cards/{card_id}/again", response_class=HTMLResponse)
+    async def again(
+        request: Request, bound: Mount, card_id: str, size: str = ""
+    ) -> Response:
+        """The card as things stand now, for one that is up (``card_frame``)."""
+        return await _shown(request, bound, card_id, size, again=True)
+
+    async def _shown(
+        request: Request,
+        bound: ChatSurface,
+        card_id: str,
+        size: str,
+        again: bool = False,
+    ) -> Response:
         row = await cards.stored_card(card_id)
         if (
             row is None
             or await chat.find_conversation(bound, row.conversation_id) is None
         ):
             return card_missing(request)
+        was = None
+        # Read before the session that keeps it opens: it reads in its own.
+        if again and (now := await cards.as_it_stands(row)):
+            was = cards.kept(row)
+            async with get_async_session() as session:
+                row = await cards.redrawn(session, row.id, now)
         large = size == "large"
         found = await drawn(row, f"{mount.path}/cards/{row.id}", large)
         if found is None:
             return card_missing(request)
         template, context = found
-        if large:
+        if was:  # what it said a moment ago, to move from
+            context["was"] = was[1].model_dump()
+        if large and not again:
             return dialog(request, template, **context)
         return templates.TemplateResponse(
             request=request, name=template, context=context

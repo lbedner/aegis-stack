@@ -371,6 +371,31 @@ def _advance_copier_tracking(
     )
 
 
+# Where a project's files name the aegis they came from, and what precedes it.
+_VERSION_PINS = {
+    "app/__init__.py": r'(__aegis_version__\s*=\s*["\'])[^"\']*',
+    "docker-compose.dev.yml": r"(image:\s*\S+-deploy-agent:|aegis-stack==)[^\s|]+",
+}
+
+
+def _stamp_version(project_path: Path, version: str) -> bool:
+    """Name ``version`` in every file that pins it, and say whether one moved.
+
+    The merge cannot: both of its renders carry the new version, so an old
+    one reads as the project's own edit and is kept."""
+    moved = False
+    for name, pin in _VERSION_PINS.items():
+        path = project_path / name
+        if not path.exists():
+            continue
+        content = path.read_text(encoding="utf-8")
+        stamped = re.sub(pin, rf"\g<1>{version}", content)
+        if stamped != content:
+            path.write_text(stamped, encoding="utf-8")
+            moved = True
+    return moved
+
+
 def _preview_file_changes(
     project_path: Path,
     answers: dict[str, Any],
@@ -969,18 +994,8 @@ def update_command(
         else:
             tasks_success = _run_postgen(target_path, answers)
 
-        # Update __aegis_version__ directly (Copier doesn't re-render unchanged files)
-        init_file = target_path / "app" / "__init__.py"
-        if init_file.exists():
-            content = init_file.read_text()
-            updated_content = re.sub(
-                r'__aegis_version__\s*=\s*(["\'])[^"\']*\1',
-                f'__aegis_version__ = "{aegis_version}"',
-                content,
-            )
-            if updated_content != content:
-                init_file.write_text(updated_content)
-                typer.echo(t("update.version_updated", version=aegis_version))
+        if _stamp_version(target_path, aegis_version):
+            typer.echo(t("update.version_updated", version=aegis_version))
 
         # Advance the copier tracking keys so a re-run is a no-op. Only on
         # a fully clean update — with conflicts outstanding the baseline

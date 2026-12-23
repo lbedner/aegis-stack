@@ -220,13 +220,16 @@ async def with_lookup_drawn(result: Any) -> Any:
     if not isinstance(result.return_value, dict):
         return result
     made = sandbox_calls(result)
-    called = [(c.tool_name, c.args_as_dict()) for c, _ in made]
-    drew = {args.get("kind") for name, args in called if name == DRAW_CARD}
+    called = [
+        (c.tool_name, c.args_as_dict(), result_data(r.content) if r else None)
+        for c, r in made
+    ]
+    drew = {args.get("kind") for name, args, _ in called if name == DRAW_CARD}
     for kind, lookup in cards.lookups():
-        asked = [args for name, args in called if name == lookup.tool]
-        if kind in drew or not asked:
+        asked = None if kind in drew else lookup.asked(called)
+        if asked is None:
             continue
-        args = {"kind": kind, "payload": lookup.payload(asked[-1])}
+        args = {"kind": kind, "payload": asked}
         drawn = await cards.draw_card(**args)
         if not isinstance(drawn, cards.Drawn):
             continue  # nowhere to draw (no turn, MCP): the read stands

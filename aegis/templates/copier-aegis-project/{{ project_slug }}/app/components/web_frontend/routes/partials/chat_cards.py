@@ -10,6 +10,7 @@ whose kind is gone, or that belongs to another user's conversation says so
 router does, where there is a database to keep cards in.
 """
 
+import re
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
@@ -18,6 +19,7 @@ from fastapi.responses import HTMLResponse, Response
 from app.components.web_frontend import chat_stack_card, overseer_replay
 from app.components.web_frontend import chat_surface as chat
 from app.components.web_frontend.chat_surface import ChatSurface
+from app.components.web_frontend.filters import figure, pct, short_date
 from app.components.web_frontend.rendering import dialog, fragment, templates
 from app.components.web_frontend.routes.partials.changes import card_missing
 from app.core.db import get_async_session
@@ -25,6 +27,14 @@ from app.core.graph import UnknownNodeError
 from app.services.ai.service import PathCard, StackCard, cards
 
 ALONE = "partials/chat/card_alone.html"
+TABLE = "partials/chat/cards/table.html"
+BAR = "partials/chat/cards/bar.html"
+PIE = "partials/chat/cards/pie.html"
+# A name on her tile: without the repository it is in, and no longer than this.
+REPO = re.compile(r"^[\w.-]+/[\w.-]+ ")
+NAME_LENGTH = 36
+# The rows of a table her tile has room to show at a size that reads.
+TILE_ROWS = 8
 
 
 def add_card_routes(router: APIRouter, mount: ChatSurface) -> None:
@@ -139,4 +149,48 @@ async def card_page(card_id: str) -> str | None:
     if found is None:
         return None
     template, context = found
+    if template == TABLE:
+        context["card"] = _tile_table(context["card"])
+    elif template in (BAR, PIE):
+        context["card"] = _tile_labels(context["card"], share=template == PIE)
     return fragment(ALONE, card=fragment(template, **context))
+
+
+def _tile_labels(card: dict[str, Any], share: bool) -> dict[str, Any]:
+    """A chart's labels carrying their figures (a pie's their share too):
+    her tile cannot be hovered to read them."""
+    total = sum(row["value"] for row in card["rows"]) if share else 0
+    rows = []
+    for row in card["rows"]:
+        name = REPO.sub("", short_date(row["label"]))
+        if len(name) > NAME_LENGTH:
+            name = name[: NAME_LENGTH - 1].rstrip() + "\u2026"
+        said = f"{name}: {figure(row['value'], card['unit'])}"
+        if total:
+            said += f" ({pct(row['value'] / total)})"
+        rows.append(row | {"label": said})
+    # Bars lie flat (a pie has no bars to lay): names read along them.
+    return card | {"rows": rows, "horizontal": not share}
+
+
+def _tile_table(card: dict[str, Any]) -> dict[str, Any]:
+    """A table cut to what her tile shows: its first rows, how many are
+    left, and no column of words that only repeats the labels or says the
+    same on every row."""
+    rows = card["rows"]
+    labels = [row["label"] for row in rows]
+    kept = []
+    for i, is_figure in enumerate(card["figures"]):
+        said = [row["values"][i] for row in rows]
+        if is_figure or (said != labels and (len(rows) < 2 or len(set(said)) > 1)):
+            kept.append(i)
+    more = len(rows) - TILE_ROWS
+    return card | {
+        "title": card["title"] + (f" (+{more} more)" if more > 0 else ""),
+        "columns": [card["columns"][0], *(card["columns"][i + 1] for i in kept)],
+        "figures": [card["figures"][i] for i in kept],
+        "rows": [
+            row | {"values": [row["values"][i] for i in kept]}
+            for row in rows[:TILE_ROWS]
+        ],
+    }

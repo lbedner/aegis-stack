@@ -123,6 +123,8 @@ class Transcript:
     def take(self, captions: list[Caption]) -> list[Caption]:
         """What is due to be written, of ``captions`` and those held."""
         now = asyncio.get_running_loop().time()
+        if captions and not self.lines:  # how long Meet took to show any
+            logger.info("First caption", meeting_id=self.meeting_id)
         # Those waited on are looked at again, shown now or not (what Meet
         # shows now over what it showed then).
         for shown in {**self.unsure, **{c.line: c for c in captions}}.values():

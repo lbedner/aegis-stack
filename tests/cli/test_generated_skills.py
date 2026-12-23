@@ -18,6 +18,7 @@ _ROOTED_PATH = re.compile(r"`((?:app|tests|alembic)/[A-Za-z0-9_./-]+)`")
 
 # Skills every stack ships (backend is core).
 _ALWAYS = {
+    "add-agent-tool",
     "add-api-endpoint",
     "add-cli-command",
     "change-the-stack",

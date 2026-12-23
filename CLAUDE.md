@@ -125,6 +125,8 @@ matches the skill's description. Reach for:
 - `create-plugin` - build an Aegis Stack plugin (a separate `aegis-stack-<name>` package)
 - `i18n` - add or translate locale strings (en.py first, parity across locales)
 - `add-cli-command` - add a command to the `aegis` tool CLI
+- `add-agent-tool` - add or change an agent tool in the templates: one tool per
+  area, a full answer per call
 - `release` - cut a version or rc release (bump, gates, TestPyPI, tagging)
 - `template-dev` - modify templates, or backport a change from a generated project
 - `file-issue` - file a bug or gap as a ticket a stranger (or their agent) can

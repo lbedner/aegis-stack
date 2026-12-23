@@ -19,7 +19,7 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.tools import result_data
-from app.services.ai.domains.chat import cards
+from app.services.ai.domains.chat import cards, redraw
 from app.services.ai.domains.chat.cards import attach_cards, card_stage, draw_card
 from app.services.ai.domains.chat.chart_cards import (
     EVERYTHING_ELSE,
@@ -408,3 +408,75 @@ def test_only_a_heard_turn_with_no_card_staged_is_undrawn() -> None:
         assert not cards.drew()
         staged.append({"kind": cards.MARKER, "id": "c1"})
         assert cards.undrawn() is None and cards.drew()
+
+
+class TestDrawnBefore:
+    """A card drawn earlier in the conversation (a call is one) goes back up
+    as it was saved (``drawn_cards``)."""
+
+    @pytest.fixture(autouse=True)
+    def database(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for module in (cards, redraw):
+            monkeypatch.setattr(module, "get_async_session", opens(async_db_session))
+
+    @pytest.mark.queryspy(allow_n_plus_one=True)  # listed twice, by design
+    async def test_this_conversations_cards_are_listed_newest_first(self) -> None:
+        await _drawn("trend", TREND)
+        await _drawn("trend", TREND | {"title": "Bugs by week"})
+
+        with memory_user("0", conversation_id="conv-1"):
+            listed = result_data(await redraw.drawn_cards())
+        with memory_user("0", conversation_id="conv-2"):
+            elsewhere = result_data(await redraw.drawn_cards())
+
+        assert [c["title"] for c in listed["cards"]] == [
+            "Bugs by week",
+            TREND["title"],
+        ]
+        assert elsewhere["cards"] == []
+
+    @pytest.mark.queryspy(allow_n_plus_one=True)  # listed twice, by design
+    async def test_one_is_put_back_up_without_being_drawn_again(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        from app.core.steps import drawing
+
+        first, _ = await _drawn("trend", TREND)
+        await _drawn("trend", TREND | {"title": "Bugs by week"})
+        told: list[str] = []
+
+        with (
+            memory_user("0", conversation_id="conv-1"),
+            card_stage(heard=True) as staged,
+            drawing(told.append),
+        ):
+            shown = result_data(await redraw.drawn_cards("groceries trend"))
+
+        # A copy under its own id, drawn from what was saved.
+        copy = await async_db_session.get(ChatCard, shown["id"])
+        kept = await async_db_session.get(ChatCard, first["id"])
+        assert shown["id"] != first["id"] and shown["say"]
+        assert copy.payload == kept.payload
+        assert staged == [{"kind": "chat_card", "id": copy.id}]
+        assert told == [copy.id]
+        with memory_user("0", conversation_id="conv-1"):
+            listed = result_data(await redraw.drawn_cards())
+        assert len(listed["cards"]) == 2
+
+    async def test_nothing_is_shown_where_no_card_can_be_seen(self) -> None:
+        await _drawn("trend", TREND)
+
+        with memory_user("0", conversation_id="conv-1"):
+            refused = result_data(await redraw.drawn_cards("trend"))
+
+        assert "error" in refused
+
+    async def test_no_match_says_what_there_is(self) -> None:
+        await _drawn("trend", TREND)
+
+        with memory_user("0", conversation_id="conv-1"), card_stage() as staged:
+            refused = result_data(await redraw.drawn_cards("velocity"))
+
+        assert TREND["title"] in refused["error"] and staged == []

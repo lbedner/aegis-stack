@@ -25,6 +25,11 @@ from app.services.meetings.service import (
     meetings_module_definition,
 )
 {% endif %}
+{% if include_tracker %}
+from app.services.tracker.service import DEFAULT_AGENT_MODULES as TRACKER_MODULES
+from app.services.tracker.service import DEFAULT_AGENT_TOOLS as TRACKER_TOOLS
+from app.services.tracker.service import tracker_module_definition
+{% endif %}
 {% if include_documents %}
 from app.services.mail.tools import DEFAULT_AGENT_TOOLS as MAIL_TOOLS
 {% endif %}
@@ -74,6 +79,9 @@ def load_agent_registry_fixtures(session: Session) -> dict[str, int]:
 {%- if include_meetings and ai_framework == "pydantic-ai" %}
             meetings_module_definition(),
 {%- endif %}
+{%- if include_tracker %}
+            tracker_module_definition(),
+{%- endif %}
         ],
         assistant_tools=[
 {%- if include_documents %}
@@ -82,10 +90,16 @@ def load_agent_registry_fixtures(session: Session) -> dict[str, int]:
 {%- if include_meetings and ai_framework == "pydantic-ai" %}
             *MEETINGS_TOOLS,
 {%- endif %}
+{%- if include_tracker %}
+            *TRACKER_TOOLS,
+{%- endif %}
         ],
         assistant_modules=[
 {%- if include_meetings and ai_framework == "pydantic-ai" %}
             *MEETINGS_MODULES,
+{%- endif %}
+{%- if include_tracker %}
+            *TRACKER_MODULES,
 {%- endif %}
         ],
     )

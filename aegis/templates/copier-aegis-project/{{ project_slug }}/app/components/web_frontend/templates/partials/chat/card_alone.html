@@ -4,6 +4,30 @@
    loads it. #}
 {% extends "base.html" %}
 {% block navbar %}{% endblock %}
+{# The card is the whole page, as her tile shows it: a chart takes the room
+   under its title; a table is a line a row, long words cut short. #}
+{% block head_extra %}
+<style>
+  [data-card] { position: fixed; inset: 0; width: auto !important; max-width: none !important;
+                border: 0; border-radius: 0; display: flex; flex-direction: column; }
+  [data-card] div:has(> canvas), [data-card] div:has(> div > canvas) {
+    flex: 1; min-height: 0; height: auto; display: flex; flex-direction: column; }
+  [data-card] [data-fit-whole] { flex: 1; min-height: 0; overflow: hidden; }
+  /* The map is the picture: a command to copy is no use on a tile. */
+  [data-command] { display: none; }
+  [data-card="table"] :is(th, td) { padding-block: 0.2rem; white-space: nowrap; }
+  [data-card="table"] td { max-width: 18rem; overflow: hidden; text-overflow: ellipsis; }
+</style>
+{% endblock %}
 {% block page_body %}
-<main>{{ card|safe }}</main>
+<main data-still>{{ card|safe }}</main>
+{% endblock %}
+{# A map is zoomed down to the room left it, as the dialog's is. #}
+{% block scripts %}
+<script>
+  document.querySelectorAll('[data-fit-whole]').forEach((whole) => {
+    whole.querySelector(':scope > nav')?.remove();  // fitWhole takes the first child
+    window.fitWhole(whole);
+  });
+</script>
 {% endblock %}

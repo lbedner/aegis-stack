@@ -160,6 +160,7 @@ def default_agent_config(lengths: dict[str, str] | None = None) -> AgentConfig:
 {%- if ai_backend != "memory" %}
             "catalog",
             "draw_card",
+            "drawn_cards",  # one drawn earlier, listed or put back up
             # What a picture shared earlier showed (``pastes``).
             "pasted",
 {%- endif %}
@@ -170,8 +171,7 @@ def default_agent_config(lengths: dict[str, str] | None = None) -> AgentConfig:
             "storage",
 {%- endif %}
             "plugins",
-            # The web: a search (with BRAVE_SEARCH_API_KEY set) and a
-            # page read as text, public hosts only.
+            # The web: search (needs BRAVE_SEARCH_API_KEY), public pages.
             "web_search",
             "read_page",
 {%- if include_meetings %}

@@ -135,7 +135,8 @@ function values(data, series) {
 // One line is the theme's teal over a soft fill; several are the ramp,
 // unfilled, with a legend to tell them apart. A line may name its place in
 // the ramp (``color``: a part's colour everywhere).
-function datasets(kind, data) {
+function datasets(kind, data, canvas) {
+  const still = !!canvas?.closest?.('[data-still]'); // pictured: its labels say more
   const tail = token('--n'); // "Other" reads as tail, never as a category
   const many = data.series.length > 1;
   // A line's place in the ramp: its own (``color``), else its order.
@@ -148,7 +149,8 @@ function datasets(kind, data) {
     data: values(data, series),
     backgroundColor:
       kind === 'doughnut'
-        ? data.labels.map((label, j) => (label === 'Other' ? tail : rampColor(j)))
+        ? data.labels.map((label, j) =>
+            label === 'Other' || (still && label.startsWith('Other:')) ? tail : rampColor(j))
         : kind === 'line'
           ? (many ? line(i) : token('--p', 0.15))
           : rampColor(i),
@@ -311,12 +313,13 @@ function build(Chart, canvas) {
   };
   new Chart(canvas, {
     type: kind,
-    data: { labels: timed(data) ? undefined : data.labels, datasets: withHidden(id, datasets(kind, data), data.series) },
+    data: { labels: timed(data) ? undefined : data.labels, datasets: withHidden(id, datasets(kind, data, canvas), data.series) },
     options: {
       responsive: true,
       maintainAspectRatio: false,
       // A stack's bands redraw whole on every frame: hovering animates none.
-      animation: data.style === 'stacked' ? false : undefined,
+      // Nor a chart that is only pictured (``data-still``).
+      animation: data.style === 'stacked' || canvas.closest('[data-still]') ? false : undefined,
       // Every value at the hovered spot, from anywhere over the chart, not
       // only on a line's exact pixel.
       interaction: kind === 'doughnut' ? { mode: 'nearest' } : { mode: 'index', intersect: false },
@@ -407,7 +410,7 @@ function refresh(Chart, script) {
   showEmpty(canvas, data);
   const lines = linesOf(chart);
   if (!sameLines(lines, data.series)) {
-    chart.data.datasets = withHidden(script.id, datasets(canvas.dataset.chart, data), data.series);
+    chart.data.datasets = withHidden(script.id, datasets(canvas.dataset.chart, data, canvas), data.series);
   } else if (timed(data)) {
     // A tick sends only the newest points (series.since): each line keeps
     // the rest back to the window's start, and a byte axis steps by

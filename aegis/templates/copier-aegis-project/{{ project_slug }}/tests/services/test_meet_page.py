@@ -336,6 +336,46 @@ async def test_captions_without_their_button_come_on_by_meets_shortcut(
     assert "Leave call" in (took[("captions", "shortcut")] or "")
 
 
+async def test_a_shortcut_meet_was_not_ready_for_is_pressed_again(
+    meet: MeetPage,
+) -> None:
+    """Meet ignores the key for a moment after letting it in: pressed only
+    once a call, captions then never came on."""
+    await meet.ask_to_join("Notes")
+    await meet.page.evaluate("admit(); window.shortcuts = false")
+    await _without(meet, "Turn on captions")
+    assert not await meet.turn_on_captions()
+
+    await meet.page.evaluate("window.shortcuts = true")
+
+    assert await meet.turn_on_captions()
+
+
+LATE = "setTimeout(() => { window.shortcuts = true }, 1000)"
+
+
+async def test_a_try_that_works_the_second_time_keeps_no_miss(
+    meet: MeetPage,
+) -> None:
+    await meet.ask_to_join("Notes")
+    await meet.page.evaluate(f"admit(); window.shortcuts = false; {LATE}")
+    await _without(meet, "Turn on captions")
+
+    assert await meet.turn_on_captions(wait_ms=100)
+
+    assert ("captions", "missed") not in _took(meet)
+
+
+async def test_a_chat_shortcut_meet_was_not_ready_for_is_pressed_again(
+    meet: MeetPage,
+) -> None:
+    await meet.ask_to_join("Notes")
+    await meet.page.evaluate(f"admit(); window.shortcuts = false; {LATE}")
+    await _without(meet, "Chat with everyone")
+
+    await meet.say("hello")
+
+
 async def test_captions_on_with_nobody_speaking_yet_count_as_on(
     meet: MeetPage,
 ) -> None:

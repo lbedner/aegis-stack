@@ -12,6 +12,11 @@ from app.core.db import insert
 from app.services.tracker import queries
 from app.services.tracker.adapters.base import SourceNameError
 from app.services.tracker.adapters.registry import PROVIDERS, provider_for
+from app.services.tracker.domains.agents import (
+    DEFAULT_AGENT_MODULES,
+    DEFAULT_AGENT_TOOLS,
+    tracker_module_definition,
+)
 from app.services.tracker.domains.sync import (
     SyncFailedError,
     sync_source,
@@ -24,12 +29,14 @@ from app.services.tracker.models import (
     TrackerMilestone,
     TrackerSource,
 )
-from app.services.tracker.queries import bug_weeks
+from app.services.tracker.queries import bug_weeks, item_counts
 
 # What a list holds unless told, and at most.
 ITEMS, MOST_ITEMS = 50, 500
 
 __all__ = [
+    "DEFAULT_AGENT_MODULES",
+    "DEFAULT_AGENT_TOOLS",
     "ITEMS",
     "BugWeeks",
     "MOST_ITEMS",
@@ -44,6 +51,8 @@ __all__ = [
     "TrackerService",
     "TrackerSource",
     "bug_weeks",
+    "item_counts",
+    "tracker_module_definition",
 ]
 
 
@@ -132,6 +141,7 @@ class TrackerService:
         source_id: int | None = None,
         state: State | None = None,
         milestone: str | None = None,
+        number: int | None = None,
         label: str | None = None,
         assignee: str | None = None,
         text: str | None = None,
@@ -144,6 +154,7 @@ class TrackerService:
             source_id=source_id,
             state=state,
             milestone=milestone,
+            number=number,
             label=label,
             assignee=assignee,
             text=text,

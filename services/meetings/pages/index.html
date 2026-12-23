@@ -4227,6 +4227,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#the-bugs-board" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The bugs board
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -7230,6 +7241,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#the-bugs-board" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The bugs board
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -7281,6 +7303,10 @@
 <p>The Flet dashboard (<code>/dashboard</code>) has the same in its Meetings modal.</p>
 <h2 id="search">Search</h2>
 <p>Every word said, and every part of the notes, is searchable from the page, Overseer and the API. It matches words in their other forms ("pricing" finds "priced"), not meaning: a line with any of the words is found, the ones with more of them first. Overseer's chat searches too, with the <code>meetings</code> tool.</p>
+<h2 id="the-bugs-board">The bugs board</h2>
+<p>With the <a href="../../tracker/">tracker service</a>, a page can show how the bugs are going: <code>--board bugs</code>, <code>"board": "bugs"</code>, or <strong>Shows</strong> in Overseer. It draws three large numbers, open, new in the last seven days and closed in them, each over the figure for the week before; open is red when it has risen. Under them are new and closed bars for the last eight weeks.</p>
+<p>A bug is an issue labelled <code>bug</code> in any tracked repo. The figures come from the tracker's own tables, so no model is asked, and a sync during a call changes the tile.</p>
+<p><strong>Preview</strong> on a page's row draws it as her tile would, without a call. A question page is not asked for its preview.</p>
 
 
 

@@ -6023,7 +6023,7 @@
   <span class="md-ellipsis">
     
   
-    Insights
+    Tracker
   
 
     
@@ -6036,6 +6036,92 @@
         
         <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_4_4_6_label" aria-expanded="false">
           <label class="md-nav__title" for="__nav_4_4_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tracker
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tracker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_4_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_4_4_7" id="__nav_4_4_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Insights
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_4_4_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4_4_7">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -7818,6 +7904,12 @@ consent → callback → cookie set → 303 to <code>/</code>. No view code to w
   <code>DELETE /api/v1/auth/oauth/connections/{provider}</code>, list and
   unlink linked identities. The disconnect route refuses to remove
   the last sign-in method to avoid lock-out.</li>
+<li><code>GET /api/v1/auth/oauth/github/connect</code> and <code>GET</code> or <code>DELETE
+  /api/v1/auth/oauth/github/connection</code>, connect a GitHub account for the
+  app to read as that person, see whether one is, and drop it. Its own step:
+  signing in with GitHub keeps no token. It needs the <code>secrets</code> component,
+  which keeps the token encrypted. See the
+  <a href="../tracker/#reading-github">tracker service</a>.</li>
 </ul>
 <h3 id="configure-each-provider">Configure each provider</h3>
 <p>Each provider is enabled independently, leaving its client ID/secret

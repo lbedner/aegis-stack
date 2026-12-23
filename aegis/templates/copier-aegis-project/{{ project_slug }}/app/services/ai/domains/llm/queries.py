@@ -94,9 +94,12 @@ PRICE_CACHE_TTL = 24 * 60 * 60
 async def invalidate_price_cache() -> None:
     """Forget memoized prices in every process. Called after a sync writes
     new ones."""
-    from app.core.cache import get_cache
+    from app.core.cache import get_cache, unless_down
 
-    await get_cache().invalidate_prefix(PRICE_CACHE_PREFIX)
+    # One left over lapses within ``PRICE_CACHE_TTL``.
+    await unless_down(
+        get_cache().invalidate_prefix(PRICE_CACHE_PREFIX), "Prices not forgotten"
+    )
 
 
 # A model's rates by column name (``RATE_FIELDS``); None is "not billed

@@ -4,7 +4,7 @@ locked, are recorded with the process and the app code behind them, for the
 Database pages. Against a real SQLite file: the lock is SQLite's own."""
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Coroutine, Iterator
 from pathlib import Path
 import socket
 import sqlite3
@@ -408,3 +408,50 @@ def test_a_statement_is_a_hop_to_the_database_and_to_its_tables(
     assert seen[("service:finance", "object:notes")].count == 1
     assert seen[("service:finance", "object:gone")].errors == 1
     edges.reset()
+
+
+async def test_with_no_cache_a_holder_is_not_shared_and_nothing_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shell with Redis down (``finance seed-demo`` before the stack is
+    up): the holders are shared in the background, which must not fail."""
+
+    class _Down:
+        async def set(self, key: str, value: object, ttl: int) -> None:
+            raise ConnectionError("no redis")
+
+        async def invalidate(self, key: str) -> None:
+            raise ConnectionError("no redis")
+
+    started: list[Coroutine[object, object, object]] = []
+    monkeypatch.setattr(db_activity, "get_cache", lambda: _Down())
+    monkeypatch.setattr(db_activity, "background", started.append)
+    monkeypatch.setattr(db_activity, "_published", True)
+    held = {"task": None, "thread": 0, "began": "now", "locks": [], "at": 0.0}
+    monkeypatch.setattr(db_activity, "_holding", lambda entry: iter(()))
+
+    monkeypatch.setattr(db_activity, "_open", {"one": held})
+    db_activity._publish()  # someone holds: written
+    monkeypatch.setattr(db_activity, "_open", {})
+    db_activity._publish()  # nobody does: forgotten
+
+    assert len(started) == 2
+    for work in started:
+        await work
+
+
+async def test_with_no_cache_a_record_stays_a_log_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Down:
+        async def push(self, key: str, value: object, keep: int, ttl: int) -> None:
+            raise ConnectionError("no redis")
+
+    started: list[Coroutine[object, object, object]] = []
+    monkeypatch.setattr(db_activity, "get_cache", lambda: _Down())
+    monkeypatch.setattr(db_activity, "background", started.append)
+
+    db_activity._record("slow", 1.0)
+
+    (work,) = started
+    await work

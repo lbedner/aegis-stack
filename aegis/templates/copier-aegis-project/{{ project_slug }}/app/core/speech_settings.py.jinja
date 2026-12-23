@@ -44,7 +44,7 @@ class InferenceEngineSettings(BaseSettings):
     LLAMACPP_MTP_DRAFTS: int = 1
     # The model the compose service's router downloads and loads at start
     # (a Hugging Face repo[:quant]), listed under this name.
-    LLAMACPP_MODEL: str = "ggml-org/Qwen3-1.7B-GGUF"
+    LLAMACPP_MODEL: str = "ggml-org/Qwen3.5-4B-GGUF"
     # The most a reply may think before it answers, in tokens (a chat turn
     # is several replies); -1 leaves it to the model, as llama-server's own.
     LLAMACPP_THINKING_TOKENS: int = 512

@@ -19,7 +19,7 @@ from cryptography.fernet import InvalidToken
 from sqlmodel import col, select
 
 from app.core.audit import get_audit
-from app.core.cache import get_cache
+from app.core.cache import get_cache, unless_down
 from app.core.config import settings
 from app.core.db import get_async_session
 from app.core.encryption import decrypt_secret, encrypt_secret
@@ -67,6 +67,8 @@ def _decrypt(name: str, ciphertext: str) -> str:
             "value moved from another name. Set it again."
         ) from None
 
+UNCACHED = "Secrets: the cache did not answer"
+
 
 class DatabaseStore:
     """Rows in the ``secret`` table, read through the shared cache."""
@@ -80,7 +82,10 @@ class DatabaseStore:
     async def get_many(self, names: list[str]) -> dict[str, str | None]:
         """Cached rows first, then one query for the rest."""
         cache = get_cache()
-        ciphertexts = {name: await cache.get(CACHE_PREFIX + name) for name in names}
+        ciphertexts = {
+            name: await unless_down(cache.get(CACHE_PREFIX + name), UNCACHED)
+            for name in names
+        }
         missing = [name for name, value in ciphertexts.items() if value is None]
         if missing:
             async with get_async_session(read_only=True) as db:
@@ -92,7 +97,10 @@ class DatabaseStore:
             stored = {row.name: row.ciphertext for row in rows}
             for name in missing:
                 ciphertexts[name] = stored.get(name, ABSENT)
-                await cache.set(CACHE_PREFIX + name, ciphertexts[name], CACHE_TTL)
+                await unless_down(
+                    cache.set(CACHE_PREFIX + name, ciphertexts[name], CACHE_TTL),
+                    UNCACHED,
+                )
         return {
             name: _decrypt(name, value) if value else None
             for name, value in ciphertexts.items()
@@ -108,7 +116,8 @@ class DatabaseStore:
             row.set_by, row.set_at = actor, utcnow()
             db.add(row)
             await db.commit()
-        await get_cache().invalidate(CACHE_PREFIX + name)
+        # A value left over lapses within ``CACHE_TTL``.
+        await unless_down(get_cache().invalidate(CACHE_PREFIX + name), UNCACHED)
         await get_audit().emit(
             "secrets.set", actor_email=actor, target_type="secret", detail=name
         )
@@ -119,7 +128,8 @@ class DatabaseStore:
             if row is not None:
                 await db.delete(row)
                 await db.commit()
-        await get_cache().invalidate(CACHE_PREFIX + name)
+        # A value left over lapses within ``CACHE_TTL``.
+        await unless_down(get_cache().invalidate(CACHE_PREFIX + name), UNCACHED)
         if row is not None:
             await get_audit().emit(
                 "secrets.deleted", actor_email=actor, target_type="secret", detail=name

@@ -254,7 +254,7 @@ The cache holds while a turn's prompt starts the way the last one did: the perso
 
 ```bash
 AI_PROVIDER=llamacpp
-AI_MODEL=qwen3:1.7b   # the server's --alias
+AI_MODEL=qwen3.5:4b   # the server's --alias
 ```
 
 ## Splash (Local)

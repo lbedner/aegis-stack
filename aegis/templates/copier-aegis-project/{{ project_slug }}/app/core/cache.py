@@ -43,7 +43,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import pickle
 import time
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar
 
 from app.core.constants import ComponentName
 from app.core.log import logger
@@ -89,6 +89,18 @@ class CacheStats:
         """Hits as a percentage of reads; None before any read."""
         reads = self.hits + self.misses
         return round(100 * self.hits / reads, 1) if reads else None
+
+_T = TypeVar("_T")
+
+
+async def unless_down(work: Awaitable[_T], what: str) -> _T | None:
+    """``work``'s answer, or None and a warning (``what``) where the cache
+    does not answer (``init``, a shell): for what its caller can do without."""
+    try:
+        return await work
+    except CACHE_ERRORS as exc:
+        logger.warning(what, error=str(exc))
+        return None
 
 
 def family(key: str) -> str:

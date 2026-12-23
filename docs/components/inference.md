@@ -60,7 +60,7 @@ make llama
 To serve one model instead, start it by hand, and name the model with `--alias`, which is how the catalog shows it:
 
 ```bash
-llama-server -hf ggml-org/Qwen3-1.7B-GGUF --alias qwen3:1.7b \
+llama-server -hf ggml-org/Qwen3.5-4B-GGUF --alias qwen3.5:4b \
   --jinja -c 32768 -np 1 --metrics --port 8080
 ```
 
@@ -76,7 +76,7 @@ In docker, the `llamacpp` service is a router too:
 
 - It serves every model in its download cache and in `/models/local` (the `llamacpp-models` volume), at `LLAMACPP_CONTEXT` (default 32768). Overseer > Inference loads and frees each one.
 - It holds one model at a time (`--models-max 1`). The container's 8G holds one small model with its context, so loading another frees the last.
-- On its first start it downloads `LLAMACPP_MODEL` (a Hugging Face `repo[:quant]`, default `ggml-org/Qwen3-1.7B-GGUF`) and loads it under that name, which is the `AI_MODEL` chat starts on.
+- On its first start it downloads `LLAMACPP_MODEL` (a Hugging Face `repo[:quant]`, default `ggml-org/Qwen3.5-4B-GGUF`) and loads it under that name, which is the `AI_MODEL` chat starts on.
 - To add a `.gguf`: `docker compose cp <model.gguf> llamacpp:/models/local/`, then restart the service.
 
 ### Switching models

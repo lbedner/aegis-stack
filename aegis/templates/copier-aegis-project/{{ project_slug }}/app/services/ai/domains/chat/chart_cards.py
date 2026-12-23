@@ -148,7 +148,7 @@ class ComparePayload(BaseModel):
 
 
 class TrendPoint(BaseModel):
-    date: str  # YYYY-MM-DD
+    date: str  # YYYY-MM-DD, or a month whole: YYYY-MM
     value: float
 
 

@@ -207,6 +207,36 @@ class TestUpdateCommandGitValidation:
         assert result.success, result.stderr
         assert expected in strip_ansi_codes(result.stdout).lower()
 
+    @pytest.mark.parametrize("dry_run", [True, False])
+    def test_a_version_left_behind_is_put_right_when_already_up_to_date(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+    ) -> None:
+        """An earlier update never moved the deploy agent's: nothing to
+        merge is no reason to leave it."""
+        import aegis.commands.update as upd
+
+        subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
+        (tmp_path / ".copier-answers.yml").write_text(
+            f"_commit: {'a' * 40}\n_template_version: HEAD\n", encoding="utf-8"
+        )
+        pinned = tmp_path / "docker-compose.dev.yml"
+        pinned.write_text("image: app-deploy-agent:0.14.0\n")
+        monkeypatch.setattr(upd, "validate_clean_git_tree", lambda _: (True, ""))
+        monkeypatch.setattr(upd, "resolve_ref_to_commit", lambda *_: "a" * 40)
+
+        result = run_aegis_command(
+            "update",
+            "--project-path",
+            str(tmp_path),
+            "--to-version",
+            "HEAD",
+            *(["--dry-run"] if dry_run else []),
+        )
+
+        assert result.success, result.stderr
+        version = "0.14.0" if dry_run else upd.aegis_version
+        assert pinned.read_text() == f"image: app-deploy-agent:{version}\n"
+
 
 class TestUpdateCommandDryRun:
     """Tests for dry-run mode."""
@@ -1994,6 +2024,8 @@ class TestShortShaTarget:
         self._nothing_resolves(monkeypatch)
         monkeypatch.setattr(upd, "analyze_conflict_files", lambda p: [])
         monkeypatch.setattr(upd, "_run_postgen", lambda p, a: True)
+        pinned = project / "docker-compose.dev.yml"
+        pinned.write_text("image: app-deploy-agent:0.14.0\n")
 
         upd._finish_update(
             project,
@@ -2007,6 +2039,7 @@ class TestShortShaTarget:
 
         answers = yaml.safe_load((project / ".copier-answers.yml").read_text())
         assert answers["_commit"] == self.FULL
+        assert pinned.read_text() == f"image: app-deploy-agent:{upd.aegis_version}\n"
 
     def test_finish_refuses_when_the_commit_cannot_be_resolved(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

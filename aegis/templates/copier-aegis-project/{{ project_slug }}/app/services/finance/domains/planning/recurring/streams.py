@@ -244,7 +244,8 @@ async def attach_transaction_to_stream(
             members[stray.id] = stray
 
     stream.occurrence_count += 1
-    stream.last_amount = abs(txn.amount)
+    if stream.last_date is None or txn.date_ >= stream.last_date:
+        stream.last_amount = abs(txn.amount)
     # And what the bill COSTS, which is the number every surface shows
     # (``stream.amount``, and most streams have no
     # expected_amount). Nothing else will: the nightly detector owns

@@ -320,7 +320,8 @@ def _advance_copier_tracking(
     *,
     target_commit: str | None = None,
 ) -> None:
-    """Stamp ``.copier-answers.yml`` with the version we just applied.
+    """Stamp ``.copier-answers.yml``, and every file that pins the version
+    (``_stamp_version``), with the version we just applied.
 
     Copier's native answer write-back is unreliable for these
     ``{{ project_slug }}``-wrapped projects (we run our own
@@ -333,6 +334,7 @@ def _advance_copier_tracking(
     """
     import yaml
 
+    _stamp_version(project_path, aegis_version)
     answers_file = project_path / AnswerKeys.ANSWERS_FILENAME
     if not answers_file.exists():
         return
@@ -393,6 +395,8 @@ def _stamp_version(project_path: Path, version: str) -> bool:
         if stamped != content:
             path.write_text(stamped, encoding="utf-8")
             moved = True
+    if moved:
+        typer.echo(t("update.version_updated", version=version))
     return moved
 
 
@@ -657,6 +661,9 @@ def update_command(
     ):
         typer.echo("")
         brand.success(t("update.already_at_version"))
+        # One an earlier update left behind is put right all the same.
+        if not dry_run:
+            _stamp_version(target_path, aegis_version)
         return
 
     # Check if already at target commit (for HEAD/branch updates)
@@ -668,6 +675,8 @@ def update_command(
             brand.success(t("update.already_at_commit"))
             typer.echo(t("update.current_commit", commit=current_commit[:8]))
             typer.echo(t("update.target_commit", commit=target_commit[:8]))
+            if not dry_run:
+                _stamp_version(target_path, aegis_version)
             return
 
         # Check for downgrade attempt (not supported by Copier)
@@ -993,9 +1002,6 @@ def update_command(
             )
         else:
             tasks_success = _run_postgen(target_path, answers)
-
-        if _stamp_version(target_path, aegis_version):
-            typer.echo(t("update.version_updated", version=aegis_version))
 
         # Advance the copier tracking keys so a re-run is a no-op. Only on
         # a fully clean update — with conflicts outstanding the baseline

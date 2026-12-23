@@ -186,6 +186,12 @@
 
 ### Fixed
 
+- **Older AI projects update cleanly when carrying agent model pins to
+  `llm_id`.** `_AGENT_MODEL_CARRY_OVER` (and the context-module carry-over
+  beside it) now wait until the target column and table exist before copying
+  or dropping legacy columns, so replaying an older `ai_agents` revision on a
+  scratch database no longer fails with `no such column: llm_id` and no
+  pinned `model_id` is dropped before `llm_id` is populated (#2444).
 - **GitHub sign-in survives GitHub being out of reach.** Any failed call but
   a timeout was a 500; it is the login page with its error now.
 - **A star keeps its profile.** One whose profile GitHub did not answer for

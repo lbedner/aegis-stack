@@ -222,7 +222,8 @@ def _carry_rows(
     bind = op.get_bind()
     postgres = bind.dialect.name == "postgresql"
     schema = {where}
-    if sa.inspect(bind).has_table("{old}", schema=schema):
+    inspector = sa.inspect(bind)
+    if inspector.has_table("{old}", schema=schema) and inspector.has_table("{new}"):
         old = {named}
         cols = "{cols}"
         op.execute(f"INSERT INTO {new} ({{cols}}) SELECT {select} FROM {{old}}{joined}")
@@ -246,7 +247,7 @@ _CONTEXT_MODULE_CARRY_OVER = (
     )
     + """
     inspector = sa.inspect(bind)
-    if inspector.has_table("agent") and "memory_modules" in {
+    if inspector.has_table("agent") and {"memory_modules", "context_modules"} <= {
         c["name"] for c in inspector.get_columns("agent")
     }:
         op.execute("UPDATE agent SET context_modules = memory_modules")
@@ -259,9 +260,12 @@ _CONTEXT_MODULE_CARRY_OVER = (
 # catalog does not list pins nothing: the agent follows the active model.
 _AGENT_MODEL_CARRY_OVER = """
     inspector = sa.inspect(bind)
-    if inspector.has_table("agent") and "model_id" in {
-        c["name"] for c in inspector.get_columns("agent")
-    }:
+    if (
+        inspector.has_table("agent")
+        and inspector.has_table("large_language_model")
+        and {"model_id", "llm_id"}
+        <= {c["name"] for c in inspector.get_columns("agent")}
+    ):
         op.execute(
             "UPDATE agent SET llm_id = (SELECT m.id FROM large_language_model m "
             "WHERE m.model_id = agent.model_id) WHERE model_id IS NOT NULL"

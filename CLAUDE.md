@@ -129,6 +129,8 @@ matches the skill's description. Reach for:
   area, a full answer per call
 - `release` - cut a version or rc release (bump, gates, TestPyPI, tagging)
 - `template-dev` - modify templates, or backport a change from a generated project
+- `refine-tickets` - clean up the open tickets and label each with the parts its
+  fix would change, to work them in parallel
 - `file-issue` - file a bug or gap as a ticket a stranger (or their agent) can
   fix in one PR: title, evidence, and an "Expected" list the fix is built against
 

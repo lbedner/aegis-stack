@@ -158,6 +158,9 @@ def get_component_label(component_name: str) -> str:
         {%- if include_research %}
         "service_research": "Saved searches",
         {%- endif %}
+        {%- if include_tracker %}
+        "service_tracker": "GitHub Issues",
+        {%- endif %}
         {%- if include_meetings %}
         "service_meetings": "Meeting bot",
         {%- endif %}

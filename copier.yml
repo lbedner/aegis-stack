@@ -413,6 +413,11 @@ include_meetings:
   help: "Include meetings service (a bot that joins calls and keeps the transcript)?"
   default: false
 
+include_tracker:
+  type: bool
+  help: "Include tracker service (GitHub milestones and issues, kept in sync)?"
+  default: false
+
 include_insights:
   type: bool
   help: "Include insights service (adoption metrics and analytics)?"

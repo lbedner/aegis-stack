@@ -164,6 +164,24 @@ class TestDisabledAccountOAuth:
         assert "set-cookie" not in response.headers
 
 
+async def _callback(
+    monkeypatch: pytest.MonkeyPatch, exchange, session: dict, users
+) -> str:
+    """Where GitHub's callback lands, its code exchanged by ``exchange``."""
+    from unittest.mock import AsyncMock
+
+    from starlette.requests import Request
+
+    from app.components.backend.api.auth import oauth
+
+    client = AsyncMock()
+    client.authorize_access_token.side_effect = exchange
+    monkeypatch.setattr(oauth, "oauth_client", AsyncMock(return_value=client))
+    request = Request({"type": "http", "headers": [], "session": session})
+    response = await oauth.github_callback(request, users, AsyncMock())
+    return response.headers["location"]
+
+
 @pytest.mark.parametrize(
     ("answer", "lands"),
     [
@@ -180,9 +198,6 @@ async def test_a_github_that_does_not_answer_lands_back_at_login(
     limited or out of reach is a login page, not a wait or a 500."""
     from unittest.mock import AsyncMock
 
-    from starlette.requests import Request
-
-    from app.components.backend.api.auth import oauth
     from app.core import github
     from tests._github import answering
 
@@ -195,16 +210,11 @@ async def test_a_github_that_does_not_answer_lands_back_at_login(
             )
         return answer
 
-    client = AsyncMock()
-    client.authorize_access_token.return_value = {"access_token": "theirs"}
-    monkeypatch.setattr(oauth, "_oauth_client", AsyncMock(return_value=client))
     asked = answering(monkeypatch, handle)
     monkeypatch.setattr(github, "sleep", AsyncMock(side_effect=AssertionError))
 
-    response = await oauth.github_callback(
-        Request({"type": "http", "headers": []}), AsyncMock(), AsyncMock()
-    )
-    assert response.headers["location"] == lands
+    token = [{"access_token": "theirs"}]
+    assert await _callback(monkeypatch, token, {}, AsyncMock()) == lands
     assert asked[0].headers["authorization"] == "Bearer theirs"
 
 
@@ -281,4 +291,126 @@ class TestOAuthRetiresTheSessionItReplaces:
         )
         assert await service.validate(held) is None
 
+
+class TestConnectingGitHub:
+    """A GitHub account connected to be read as: asked for on its own, its
+    token kept, and dropped again (#1919)."""
+
+    @pytest.fixture(autouse=True)
+    def _github(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from tests._secret_settings import use_store
+
+        self.store = use_store(monkeypatch)
+        settings.GITHUB_OAUTH_CLIENT_ID = "app"
+        settings.GITHUB_OAUTH_CLIENT_SECRET = "shh"
+
+    def _token(self, user_id: int) -> str | None:
+        return self.store.values.get(f"GITHUB_CONNECTED_TOKEN__{user_id}")
+
+    async def _back(
+        self, monkeypatch: pytest.MonkeyPatch, user_id: int, db, answer
+    ) -> str:
+        """Where the callback lands someone who left to connect."""
+        from app.services.auth.service import UserService
+        from tests._github import answering
+
+        def exchange(_: object) -> dict[str, str]:
+            # SQLite's one write lock, held while GitHub is asked, would
+            # keep the token from being saved over another connection.
+            assert not db.in_transaction()
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        # Only the token's own check may ask GitHub anything.
+        answering(monkeypatch, lambda _: httpx.Response(500))
+        # A request's session has read nothing yet.
+        db.expunge_all()
+        session = {"oauth_connects": user_id, "oauth_next": "/overseer?tab=sources"}
+        lands = await _callback(monkeypatch, exchange, session, UserService(db))
+        assert session == {}
+        return lands
+
+    @pytest.mark.parametrize("private", [False, True])
+    def test_private_repos_are_asked_for_only_when_wanted(
+        self, authenticated_client: TestClient, private: bool
+    ) -> None:
+        response = authenticated_client.get(
+            "/api/v1/auth/oauth/github/connect",
+            params={"private": private},
+            follow_redirects=False,
+        )
+        asked = httpx.URL(response.headers["location"])
+        assert asked.host == "github.com"
+        assert ("repo" in asked.params["scope"].split()) is private
+
+    def test_only_someone_signed_in_connects(self, client: TestClient) -> None:
+        for call in (
+            client.get("/api/v1/auth/oauth/github/connect", follow_redirects=False),
+            client.get("/api/v1/auth/oauth/github/connection"),
+            client.delete("/api/v1/auth/oauth/github/connection"),
+        ):
+            assert call.status_code == status.HTTP_401_UNAUTHORIZED
+
+    def test_with_nowhere_to_keep_a_token_it_says_so(
+        self, authenticated_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(self.store, "writable", False)
+        response = authenticated_client.get(
+            "/api/v1/auth/oauth/github/connect", follow_redirects=False
+        )
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert "secrets" in response.json()["detail"]
+
+    async def test_back_from_github_the_token_is_kept_as_theirs(
+        self, monkeypatch: pytest.MonkeyPatch, async_db_session, user_factory
+    ) -> None:
+        user = await user_factory()
+        lands = await self._back(
+            monkeypatch, user.id, async_db_session, {"access_token": "theirs"}
+        )
+        assert lands == "/overseer?tab=sources&github=connected"
+        assert self._token(user.id) == "theirs"
+
+    async def test_refused_at_github_nothing_is_kept(
+        self, monkeypatch: pytest.MonkeyPatch, async_db_session, user_factory
+    ) -> None:
+        from authlib.integrations.starlette_client import OAuthError
+
+        user = await user_factory()
+        lands = await self._back(
+            monkeypatch, user.id, async_db_session, OAuthError("access_denied")
+        )
+        assert lands.endswith("github=refused") and self._token(user.id) is None
+
+    def test_a_connection_is_seen_and_dropped(
+        self, authenticated_client: TestClient
+    ) -> None:
+        here = "/api/v1/auth/oauth/github/connection"
+        assert authenticated_client.get(here).json() == {"connected": False}
+        me = authenticated_client.get("/api/v1/auth/me").json()["id"]
+        self.store.values[f"GITHUB_CONNECTED_TOKEN__{me}"] = "theirs"
+        assert authenticated_client.get(here).json() == {"connected": True}
+
+        assert authenticated_client.delete(here).status_code == 204
+        assert self._token(me) is None
+
+    async def test_a_user_who_leaves_leaves_no_token(
+        self, monkeypatch: pytest.MonkeyPatch, async_db_session, user_factory
+    ) -> None:
+        """Disabled or deleted, nothing reads GitHub as them again, even
+        where the token no longer decrypts."""
+        from unittest.mock import AsyncMock
+
+        from app.core.secrets import SecretUnreadableError
+        from app.services.auth.service import UserService
+
+        monkeypatch.setattr(
+            self.store, "get", AsyncMock(side_effect=SecretUnreadableError)
+        )
+        user = await user_factory()
+        for leave in ("deactivate_user", "delete_user", "hard_delete_user"):
+            self.store.values[f"GITHUB_CONNECTED_TOKEN__{user.id}"] = "theirs"
+            assert await getattr(UserService(async_db_session), leave)(user.id)
+            assert self._token(user.id) is None
 {%- endif %}

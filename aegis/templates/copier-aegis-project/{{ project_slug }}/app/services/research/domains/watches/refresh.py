@@ -12,17 +12,14 @@ out; the others still refresh.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 import logging
-from typing import Any
 
 from sqlalchemy import update
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.db import insert
 from app.core.time import utcnow
 from app.services.research.domains.sources.registry import (
     SourceItem,
@@ -37,12 +34,10 @@ from app.services.research.models import (
     ResearchWatch,
 )
 from app.services.research.queries import watches_on
+from app.services.shared.queries import chunks, upsert
 
 logger = logging.getLogger(__name__)
 
-# Rows per statement: far under the ~32k bind parameters Postgres and
-# SQLite allow, at a dozen parameters a row.
-BATCH = 1_000
 # Requests in flight at once, per refresh (searches and thread reads):
 # quick, and polite to a site.
 CONCURRENT_READS = 4
@@ -174,22 +169,6 @@ async def _thread(
     return replies
 
 
-def _upsert(
-    db: AsyncSession, model: Any, chunk: Sequence[dict[str, Any]], keys: list[str]
-) -> Any:
-    """Insert ``chunk``; a row whose ``keys`` exist takes every other value."""
-    upsert = insert(db, model).values(list(chunk))
-    return upsert.on_conflict_do_update(
-        index_elements=keys,
-        set_={name: upsert.excluded[name] for name in chunk[0] if name not in keys},
-    )
-
-
-def _chunks(rows: Sequence[Any]) -> Iterator[Sequence[Any]]:
-    for start in range(0, len(rows), BATCH):
-        yield rows[start : start + BATCH]
-
-
 async def _save(
     db: AsyncSession, source: str, fetched: _Fetched, now: datetime
 ) -> dict[str, int]:
@@ -201,11 +180,11 @@ async def _save(
         for item in fetched.items.values()
     ]
     ids: dict[str, int] = {}
-    for chunk in _chunks(rows):
-        upsert = _upsert(db, ResearchItem, chunk, ["source", "external_id"]).returning(
+    for chunk in chunks(rows):
+        saved = upsert(db, ResearchItem, chunk, ["source", "external_id"]).returning(
             col(ResearchItem.external_id), col(ResearchItem.id)
         )
-        ids |= dict((await db.execute(upsert)).tuples().all())
+        ids |= dict((await db.execute(saved)).tuples().all())
     # A reply found by search whose parent or top is not in this run.
     wanted = sorted(
         {
@@ -215,7 +194,7 @@ async def _save(
             if linked and linked not in ids
         }
     )
-    for chunk in _chunks(wanted):
+    for chunk in chunks(wanted):
         ids |= dict(
             (
                 await db.exec(
@@ -234,7 +213,7 @@ async def _save(
         }
         for item in fetched.items.values()
     ]
-    for chunk in _chunks(links):
+    for chunk in chunks(links):
         await db.execute(update(ResearchItem), list(chunk))
     return ids
 
@@ -248,15 +227,15 @@ async def _snapshot(
         numbers = item.model_dump(include=set(ResearchNumbers.model_fields))
         if any(value is not None for value in numbers.values()):
             rows.append({"item_id": ids[external_id], "as_of": now.date(), **numbers})
-    for chunk in _chunks(rows):
-        await db.execute(_upsert(db, ResearchItemSnapshot, chunk, ["item_id", "as_of"]))
+    for chunk in chunks(rows):
+        await db.execute(upsert(db, ResearchItemSnapshot, chunk, ["item_id", "as_of"]))
 
 
 async def _mark_vanished(db: AsyncSession, root_ids: list[int], now: datetime) -> None:
     """A stored reply its re-read thread no longer holds was deleted at the
     source: everything in those threads not fetched this run. The row and
     its numbers stay; its words and its author go."""
-    for chunk in _chunks(root_ids):
+    for chunk in chunks(root_ids):
         await db.execute(
             update(ResearchItem)
             .where(
@@ -275,5 +254,5 @@ async def _match(db: AsyncSession, pairs: set[tuple[int, int]], now: datetime) -
         {"watch_id": watch_id, "item_id": item_id, "last_matched_at": now}
         for watch_id, item_id in sorted(pairs)
     ]
-    for chunk in _chunks(rows):
-        await db.execute(_upsert(db, ResearchMatch, chunk, ["watch_id", "item_id"]))
+    for chunk in chunks(rows):
+        await db.execute(upsert(db, ResearchMatch, chunk, ["watch_id", "item_id"]))

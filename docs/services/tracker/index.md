@@ -1,0 +1,50 @@
+# Tracker Service
+
+Work tracked elsewhere, kept in the app's own tables: each GitHub repo's milestones, issues and pull requests, in one shape. A page, an agent or an API call reads them at once, and never waits on GitHub.
+
+!!! info "Quick Start"
+    ```bash
+    aegis init my-app --services tracker --components database,scheduler
+    cd my-app
+    # .env: TRACKER_GITHUB_TOKEN=github_pat_...
+    my-app tracker add owner/repo
+    my-app tracker sync
+    my-app tracker items --state open --label bug
+    ```
+
+    The tracker requires the `database` component. With the `scheduler`, every source is read again every 15 minutes; without it, a source syncs when you ask.
+
+## What You Get
+
+- **Sources** - each place work is tracked, a GitHub repo. Add one over the API or with `tracker add`, or name them in `TRACKER_GITHUB_REPOS`.
+- **Milestones** - title, state, due date, and GitHub's own open and closed counts. One deleted on GitHub is removed here.
+- **Items** - each issue with its body, state, labels, assignees, milestone and parent. Pull requests are kept too, marked in `extra`, and listed only when asked for.
+- **Only what changed** - the first sync takes everything; after it, each asks only for what changed since, and an unchanged repo costs a call or two. A very large repo is taken in over several syncs, each carrying on from the last, and a read that fails partway keeps what it read.
+- **The last good copy** - a sync that fails loses nothing already kept, and says why in the source's `error`, which `tracker sources`, the API and the service's health show.
+
+## Reading GitHub
+
+Either way is enough, and each source uses the first it has:
+
+1. **A connected GitHub account.** With `auth[oauth]` and the `secrets` component, a signed-in person opens `/api/v1/auth/oauth/github/connect`. It is separate from signing in with GitHub, which keeps no token. A source is read as whoever added it, until they disconnect or their account here is disabled.
+2. **A pasted token**, `TRACKER_GITHUB_TOKEN`, in `.env` or the secrets store: a fine-grained token with read-only Issues and Metadata.
+
+Disconnecting (`DELETE /api/v1/auth/oauth/github/connection`) goes back to the pasted token.
+
+!!! warning "Private repos through a connected account"
+    Connecting asks for no more than sign-in does, which reads public repos. For private ones add `?private=1`: GitHub's only scope that reads them, `repo`, can also write to them. The tracker only reads. A fine-grained token is the narrower choice.
+
+## API
+
+The tracker is the app's, so reading it is an admin's and changing it an operator's.
+
+| Method | Path | What it does |
+|---|---|---|
+| `GET` | `/api/v1/tracker/sources` | Each source, its last sync and last error |
+| `POST` | `/api/v1/tracker/sources` | Keep a repo in sync (`location`) |
+| `POST` | `/api/v1/tracker/sources/{id}/sync` | Read it again now |
+| `DELETE` | `/api/v1/tracker/sources/{id}` | Stop keeping it and drop what it held here |
+| `GET` | `/api/v1/tracker/milestones` | Milestones (`source_id`, `state`), the soonest due first |
+| `GET` | `/api/v1/tracker/items` | Items (`source_id`, `state`, `milestone`, `label`, `assignee`, `text`, `pull_requests`, `limit`), the last changed first |
+
+The CLI has the same: `tracker sources`, `add`, `remove`, `sync`, `milestones` and `items`.

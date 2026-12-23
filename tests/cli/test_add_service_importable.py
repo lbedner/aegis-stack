@@ -37,6 +37,7 @@ SERVICE_INVOCATIONS: tuple[str, ...] = (
     "finance",
     "documents",
     "research",
+    "tracker",
     "meetings",
 )
 

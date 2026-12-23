@@ -296,6 +296,7 @@ class TestInteractiveServiceSelection:
                 False,  # comms service
                 False,  # insights service
                 False,  # research service
+                False,  # tracker service
                 False,  # blog service
                 False,  # finance service
                 False,  # documents service
@@ -337,6 +338,7 @@ class TestInteractiveServiceSelection:
                 False,  # comms service
                 False,  # insights service
                 False,  # research service
+                False,  # tracker service
                 False,  # blog service
                 False,  # finance service
                 False,  # documents service

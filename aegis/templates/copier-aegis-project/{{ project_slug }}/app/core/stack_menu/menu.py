@@ -533,6 +533,26 @@ MENU: dict[str, Any] = {
             "docs": "https://docs.aegis-stack.io/services/research/",
         },
         {
+            "name": "tracker",
+            "title": "Tracker",
+            "group": "app",
+            "description": "GitHub milestones and issues, kept in the app's own tables",
+            "experimental": False,
+            "requires": ["backend", "database"],
+            "recommends": ["scheduler", "secrets"],
+            "requires_services": [],
+            "conflicts": [],
+            "options": [
+                {
+                    "name": "providers",
+                    "mode": "multi",
+                    "choices": ["github"],
+                    "default": ["github"],
+                }
+            ],
+            "docs": "https://docs.aegis-stack.io/services/tracker/",
+        },
+        {
             "name": "meetings",
             "title": "Meetings",
             "group": "ai",

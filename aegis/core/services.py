@@ -41,6 +41,7 @@ from .migration_generator import (
     PAYMENT_MIGRATION,
     RESEARCH_MIGRATION,
     SENTIMENT_MIGRATION,
+    TRACKER_MIGRATION,
     VOICE_MIGRATION,
 )
 from .option_spec import OptionMode, OptionSpec, multi_values
@@ -404,6 +405,8 @@ SERVICES: dict[str, ServiceSpec] = {
                 # spec; the shared-file engine renders those per answer.
                 "include_oauth": [
                     "app/components/backend/api/auth/oauth.py",
+                    "app/components/backend/api/auth/oauth_clients.py",
+                    "app/components/backend/api/auth/oauth_connect.py",
                     "app/components/frontend/controls/auth/oauth_button.py",
                 ],
                 # Guest sign-in: one shared account, a session per visitor.
@@ -1771,6 +1774,81 @@ SERVICES: dict[str, ServiceSpec] = {
                 "tests/services/test_research_service.py",
                 "tests/api/test_research_endpoints.py",
                 "tests/_research.py",
+            ],
+        ),
+    ),
+    "tracker": ServiceSpec(
+        readme=ReadmeWiring(
+            reach="/api/v1/tracker and the `tracker` CLI",
+            cli_groups=["tracker"],
+            env_groups=["TRACKER SERVICE CONFIGURATION"],
+            first_steps=[
+                "Set TRACKER_GITHUB_TOKEN, then `uv run <project_slug> tracker add owner/repo` and `uv run <project_slug> tracker sync`"
+            ],
+        ),
+        name="tracker",
+        category=PartCategory.APP,
+        order=65,
+        docs_path="services/tracker",
+        marker_path="app/services/tracker",
+        description="GitHub milestones and issues, kept in the app's own tables",
+        long_description=(
+            "Work tracked elsewhere, kept in one shape: each GitHub repo's "
+            "milestones, issues and pull requests, read again every 15 "
+            "minutes and only for what changed, so the app reads its own "
+            "tables and never waits on GitHub. A repo is read with a "
+            "connected GitHub account or a pasted token."
+        ),
+        required_components=[
+            ComponentNames.BACKEND,
+            ComponentNames.DATABASE,
+        ],
+        # Without a scheduler a source syncs only when asked to; without
+        # secrets the token is in .env, and no account can be connected.
+        recommended_components=[ComponentNames.SCHEDULER, ComponentNames.SECRETS],
+        # Bracket-syntax options: tracker[github]. No answer is kept while
+        # there is one: a second provider brings the answer its files are
+        # gated by.
+        options=[
+            OptionSpec(
+                name="providers",
+                mode=OptionMode.MULTI,
+                choices=["github"],
+                default=["github"],
+            ),
+        ],
+        wiring=PluginWiring(
+            routers=[
+                RouterWiring(
+                    module="app.components.backend.api.tracker.router",
+                    symbol="router",
+                    alias="tracker_router",
+                    prefix="/api/v1",
+                ),
+            ],
+            deps_providers=[
+                SymbolWiring(
+                    module="app.services.tracker.deps",
+                    symbol="get_tracker_service",
+                ),
+            ],
+        ),
+        migrations=[TRACKER_MIGRATION],
+        pyproject_deps=["alembic==1.16.5"],
+        template_files=[
+            "app/services/tracker/",
+            "app/components/backend/api/tracker/",
+        ],
+        files=FileManifest(
+            primary=[
+                "app/services/tracker",
+                "app/components/backend/api/tracker",
+                "app/cli/tracker.py",
+                "tests/services/test_tracker_service.py",
+                "tests/services/test_tracker_sync.py",
+                "tests/api/test_tracker_endpoints.py",
+                "tests/cli/test_tracker_cli.py",
+                "tests/_tracker.py",
             ],
         ),
     ),

@@ -122,6 +122,26 @@ async def test_with_a_worker_each_item_is_queued_once(
     ]
 
 
+async def test_a_sweep_that_runs_often_holds_its_items_for_less(
+    monkeypatch: pytest.MonkeyPatch, queued: list[tuple[object, ...]]
+) -> None:
+    """A claim outliving the interval would skip every other run."""
+    held: list[int] = []
+
+    async def note(key: str, ttl: int, *rest: object) -> bool:
+        held.append(ttl)
+        return True
+
+    monkeypatch.setattr(schedule, "QUEUED", True)
+    monkeypatch.setattr("app.components.worker.queue_once.enqueue_once", note)
+
+    sweep = _sweep([], items=("u1",))
+    for minutes in (15, 360):
+        trigger = {"trigger": "interval", "minutes": minutes}
+        await replace(sweep, trigger=trigger).fire()
+    assert held == [10 * 60, 15 * 60]
+
+
 async def test_with_a_worker_a_job_that_is_no_sweep_is_queued_whole(
     monkeypatch: pytest.MonkeyPatch, queued: list[tuple[object, ...]]
 ) -> None:

@@ -132,6 +132,7 @@ jobs:
           - documents_auth
           - documents_worker
           - research
+          - tracker
           - meetings
           - storage
           - browser

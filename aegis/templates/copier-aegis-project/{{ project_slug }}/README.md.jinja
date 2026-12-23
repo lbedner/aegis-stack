@@ -256,6 +256,18 @@ Authenticated users can list and unlink their providers:
 The disconnect route refuses to remove the last sign-in method to
 avoid lock-out — set a password or link another provider first.
 
+**5. Connecting a GitHub account**
+
+Signing in keeps no GitHub token. For the app to read GitHub as someone,
+they connect their account as its own step (needs the secrets component,
+which keeps the token encrypted):
+
+- `GET /api/v1/auth/oauth/github/connect?next=/dashboard`: public repos;
+  add `&private=1` for private ones (GitHub's `repo` scope, which can also
+  write).
+- `GET /api/v1/auth/oauth/github/connection`: whether one is connected.
+- `DELETE /api/v1/auth/oauth/github/connection`: drop its token.
+
 {%- endif %}
 
 ## Project Structure

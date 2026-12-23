@@ -87,6 +87,7 @@ class AnswerKeys:
     DOCUMENTS = "include_documents"
     RESEARCH = "include_research"
     MEETINGS = "include_meetings"
+    TRACKER = "include_tracker"
 
     # Service names (used for selection/lookup)
     SERVICE_AUTH = "auth"

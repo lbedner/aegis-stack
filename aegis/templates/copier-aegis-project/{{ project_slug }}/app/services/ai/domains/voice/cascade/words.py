@@ -21,13 +21,22 @@ _OFFER = re.compile(
     r"|anything else\b",
     re.IGNORECASE,
 )
+# The same hung on the end of what she said ("... - want me to sort them?"):
+# after a dash, never a comma, whose question is the sentence's own ("Before
+# I file it, shall I use July's?").
+_HUNG_OFFER = re.compile(
+    rf"\s+[\u2013\u2014-]+\s+(?:{_OFFER.pattern})[^?]*\?$", re.IGNORECASE
+)
 
 
 def without_offer(text: str) -> str:
     """``text`` without the offer it closes on ("Want me to dig in?"); one
     that is all it says is a question, and stays."""
     *said, last = ENDS.split(text.strip())
-    return " ".join(said) if said and _OFFER.match(last) else text
+    if said and _OFFER.match(last):
+        return " ".join(said)
+    kept, hung = _HUNG_OFFER.subn("", last)
+    return " ".join([*said, f"{kept}."]) if hung and kept else text
 
 
 def filler(words: str) -> bool:

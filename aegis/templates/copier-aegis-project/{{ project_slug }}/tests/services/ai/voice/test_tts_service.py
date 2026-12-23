@@ -286,6 +286,25 @@ class TestTheConfiguredVoiceIsUsed:
         [c async for c in service.synthesize_stream(request)]
         assert (seen[0].speed, seen[0].instructions) == (0.9, "Whisper.")
 
+    async def test_a_stream_is_measured_in_the_format_it_was_asked_for(
+        self, monkeypatch
+    ) -> None:  # noqa: ANN001
+        """A call asks OpenAI for WAV: measured as its MP3, each sentence was
+        kept with no length, and cost nothing."""
+        from app.services.ai.domains.voice.models import AudioFormat, SpeechRequest
+        from app.services.ai.domains.voice.tts import realtime
+
+        service, _ = self._service(monkeypatch, 1.0, None)
+
+        async def _second(request):  # noqa: ANN001, ANN202
+            yield realtime.wav(bytes(2 * realtime.RATE))
+
+        (await service._get_provider()).synthesize_stream = _second
+        request = SpeechRequest(text="Hi", format=AudioFormat.WAV)
+        [c async for c in service.synthesize_stream(request)]
+        recorded = service._record_usage.await_args.kwargs
+        assert recorded["output_duration_seconds"] == 1.0
+
 
 class TestWhatEachSpeaksIn:
     """A stream's response is typed before its first byte: OpenAI's

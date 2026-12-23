@@ -13,7 +13,7 @@ from app.core.formatting import (
     format_duration_ms,
     format_relative_time,
 )
-from app.core.tools import RegisteredTool, get_tool, load_tools
+from app.core.tools import RegisteredTool, get_tool, load_tools_once
 
 NAME = "mcp"
 NONE_SERVED = "No tools served: grant some in MCP_TOOLS"
@@ -81,7 +81,7 @@ def _why_not(name: str) -> str:
 def grant() -> dict[str, list[dict[str, str]]]:
     """``MCP_TOOLS`` split into what a client is served and what it never
     sees, with why: the same rule the server applies (``served_effects``)."""
-    load_tools()
+    load_tools_once()
     effects = served_effects(settings.MCP_TOOLS)
     served: list[dict[str, str]] = []
     dropped: list[dict[str, str]] = []

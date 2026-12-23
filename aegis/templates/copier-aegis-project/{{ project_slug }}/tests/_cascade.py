@@ -2,6 +2,7 @@
 whole Silero windows, and a VAD that hears any loud window as speech, so
 neither model is downloaded."""
 
+from collections.abc import AsyncIterator
 from typing import Any
 
 import numpy as np
@@ -57,9 +58,9 @@ async def hear(pcm: bytes) -> str:
     return "What is in checking?"
 
 
-async def say(sentence: str) -> bytes:
+async def say(sentence: str) -> AsyncIterator[bytes]:
     """The voice stood in for: a sentence's own bytes."""
-    return sentence.encode()
+    yield sentence.encode()
 
 
 def chain(

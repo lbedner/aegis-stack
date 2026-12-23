@@ -23,27 +23,49 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-import re
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import (
-    BaseModel,
-    ValidationError,
-    computed_field,
-    model_validator,
-)
+from pydantic import BaseModel, SerializeAsAny, ValidationError
 
 from app.core import steps
 from app.core.chat_transcript import DRAW_CARD, DRAWN_CARD, card_markers
 from app.core.db import get_async_session
 from app.core.figures import FIGURES, absent, misfit, shape_of
-from app.core.tools import Refused, current_conversation_id, register_tool
+from app.core.tools import (
+    Refused,
+    current_conversation_id,
+    load_tools_once,
+    register_tool,
+)
 from app.services.ai.domains.chat import path_card, stack_card
+from app.services.ai.domains.chat.chart_cards import (
+    ROW_CAP,
+    SLICE_CAP,
+    TABLE_ROWS,
+    BarPayload,
+    ComparePayload,
+    PiePayload,
+    TablePayload,
+    TrendPayload,
+    in_dollars,
+)
 from app.services.ai.models.chat_card import ChatCard
 
 MARKER = DRAWN_CARD
-# Money is integer cents.
-Unit = Literal["money", "count", "percent"]
+
+
+@dataclass(frozen=True, slots=True)
+class Lookup:
+    """The read a kind draws: ``tool``, whose call is drawn as this card
+    where the script drew none of its own; ``payload``, that call's
+    arguments as the card's; ``said``, what she is told of it. Told to draw
+    each check as a card, a local model checked every selection on a call
+    and drew none (2026-12-14), and read a case and drew it as a table
+    (2026-12-23): a lookup is drawn, whatever the model."""
+
+    tool: str
+    said: str
+    payload: Callable[[dict[str, Any]], dict[str, Any]] = dict
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +75,8 @@ class CardKind:
     kind the server fills in (``prepare``: a path staged from the request
     she names) keeps what it made, not what she asked: ``stored``, the
     shape a drawn card is kept in and read back through (its schema, for
-    the rest)."""
+    the rest). ``lookup``: the read it draws; what it made is what she
+    answers from, so drawing it hands it back, one call for both."""
 
     name: str
     schema: type[BaseModel]
@@ -61,6 +84,7 @@ class CardKind:
     rows: int
     stored: type[BaseModel]
     prepare: Callable[[Any], Awaitable[BaseModel]] | None = None
+    lookup: Lookup | None = None
 
 
 _KINDS: dict[str, CardKind] = {}
@@ -73,10 +97,14 @@ def register_kind(
     rows: int,
     stored: type[BaseModel] | None = None,
     prepare: Callable[[Any], Awaitable[BaseModel]] | None = None,
+    lookup: Lookup | None = None,
 ) -> CardKind:
+    """A kind ``draw_card`` offers, drawn by its template. A service adds its
+    own from its ``tools.py``, beside the tools it draws from."""
     template = f"partials/chat/cards/{name}.html"
-    kind = CardKind(name, schema, template, rows, stored or schema, prepare)
+    kind = CardKind(name, schema, template, rows, stored or schema, prepare, lookup)
     _KINDS[name] = kind
+    _offer()
     return kind
 
 
@@ -84,174 +112,23 @@ def kind_names() -> tuple[str, ...]:
     return tuple(sorted(_KINDS))
 
 
+def lookups() -> list[tuple[str, Lookup]]:
+    """Each kind drawn from a read, with that read."""
+    return [(name, kind.lookup) for name, kind in _KINDS.items() if kind.lookup]
+
+
 def lookup(name: str) -> CardKind | None:
+    """The kind called ``name``. A process that only draws a kept card never
+    built an agent, so the services' own kinds are loaded here first."""
+    load_tools_once()
     return _KINDS.get(name)
 
 
-# --- the kinds ---------------------------------------------------------------
-# Ten rows is a top-10, which is what a ranking in a conversation is for;
-# the long tail belongs in the prose, or on the page that already lists it.
-ROW_CAP = 10
-# A table is read through, not ranked (every component and its status runs
-# past ten); fifty still stops short of a dump.
-TABLE_ROWS = 50
-
-
-# A figure as the assistant writes one: "$1,800.00", "-25%", "(12.5)", "3k".
-FIGURE = re.compile(r"^[(+-]?[$€£¥]?[(+-]?\d[\d,]*(\.\d+)?[%kKmM]?\)?$")
-BLANK = {"", "-", "—", "n/a"}
-
-
-class TableRow(BaseModel):
-    label: str
-    values: list[str | int | float]
-
-
-class TablePayload(BaseModel):
-    """``columns`` names EVERY column, the label one first (named only the
-    values, the label column is left unnamed)."""
-
-    title: str
-    columns: list[str]
-    rows: list[TableRow]
-
-    @model_validator(mode="after")
-    def _columns_match_rows(self) -> TablePayload:
-        if self.rows and all(len(r.values) == len(self.columns) for r in self.rows):
-            self.columns = ["", *self.columns]
-        if len(self.columns) < 2:
-            raise ValueError("columns: the label column, then one per value")
-        wanted = len(self.columns) - 1
-        for row in self.rows:
-            if len(row.values) != wanted:
-                raise ValueError(
-                    f"row {row.label!r} has {len(row.values)} values but "
-                    f"{len(self.columns)} columns were named (the first names "
-                    f"the label column, so {wanted} values)"
-                )
-        return self
-
-    @computed_field  # type: ignore[prop-decorator]
-    @property
-    def figures(self) -> list[bool]:
-        """Per value column: all figures (sits right, to compare) or words
-        (reads left and wraps). Blanks do not decide."""
-        columns = zip(*(row.values for row in self.rows), strict=True)
-        return [
-            any(_said(v) for v in column)
-            and all(_figure(v) or not _said(v) for v in column)
-            for column in columns
-        ] or [False] * (len(self.columns) - 1)
-
-
-def _said(value: str | int | float) -> bool:
-    return str(value).strip().casefold() not in BLANK
-
-
-def _figure(value: str | int | float) -> bool:
-    return not isinstance(value, str) or bool(FIGURE.match(value.strip()))
-
-
-def _something(values: list[float]) -> None:
-    """A chart of nothing is said in words, not drawn: an idle worker's
-    task counts, all 0."""
-    if values and all(value == 0 for value in values):
-        raise ValueError("every value is 0, nothing to chart. Say it in words instead")
-
-
-class BarRow(BaseModel):
-    label: str
-    value: float
-
-
-class BarPayload(BaseModel):
-    """A ranking, drawn in the order given. ``measure`` is drawn, not implied."""
-
-    title: str
-    measure: str
-    unit: Unit = "money"
-    rows: list[BarRow]
-
-    @model_validator(mode="after")
-    def _drawn(self) -> BarPayload:
-        _something([row.value for row in self.rows])
-        return self
-
-
-class PiePayload(BaseModel):
-    """Parts of a whole: each row a slice, drawn like the Overview's
-    spending doughnut. Fold the tail into an "Other" row yourself."""
-
-    title: str
-    measure: str
-    unit: Unit = "money"
-    rows: list[BarRow]
-
-    @model_validator(mode="after")
-    def _drawn(self) -> PiePayload:
-        _something([row.value for row in self.rows])
-        return self
-
-
-# The chart palette has eight colours; a ninth slice would repeat one.
-SLICE_CAP = 8
-
-
-class ComparePayload(BaseModel):
-    """A before and an after. No change field: the card works it out, so
-    the assistant is never asked for arithmetic nobody checks."""
-
-    title: str
-    measure: str
-    unit: Unit = "money"
-    before_label: str
-    before: float
-    after_label: str
-    after: float
-
-    @model_validator(mode="after")
-    def _drawn(self) -> ComparePayload:
-        _something([self.before, self.after])
-        return self
-
-
-class TrendPoint(BaseModel):
-    date: str  # YYYY-MM-DD
-    value: float
-
-
-class TrendPayload(BaseModel):
-    """One measure over time, drawn as a line."""
-
-    title: str
-    measure: str
-    unit: Unit = "money"
-    rows: list[TrendPoint]
-
-    @model_validator(mode="after")
-    def _drawn(self) -> TrendPayload:
-        _something([row.value for row in self.rows])
-        return self
-
-
-register_kind("table", TablePayload, rows=TABLE_ROWS)
-register_kind("bar", BarPayload, rows=ROW_CAP)
-register_kind("pie", PiePayload, rows=SLICE_CAP)
-register_kind("compare", ComparePayload, rows=0)
-register_kind("trend", TrendPayload, rows=400)
-register_kind(
-    "path",
-    path_card.PathAsk,
-    rows=0,
-    stored=path_card.PathCard,
-    prepare=path_card.prepare,
-)
-register_kind(
-    "stack",
-    stack_card.StackAsk,
-    rows=0,
-    stored=stack_card.StackCard,
-    prepare=stack_card.prepare,
+# A kind with a ``lookup``: she fetched the same case first and drew it as a
+# table, or fetched it again (2026-12-23).
+LOOKS_UP = (
+    "(looks its data up itself and answers with it in 'card': fetch nothing "
+    "first, and never draw what it covers as a table)"
 )
 
 
@@ -262,7 +139,8 @@ def kinds_help() -> str:
     for name in kind_names():
         kind = _KINDS[name]
         cap = f" (max {kind.rows} rows)" if kind.rows else ""
-        lines.append(f"- {name}{cap}: {shape_of(kind.schema)}")
+        own = f" {LOOKS_UP}" if kind.lookup else ""
+        lines.append(f"- {name}{cap}: {shape_of(kind.schema)}{own}")
     return "\n".join(lines)
 
 
@@ -342,8 +220,9 @@ def up() -> int | None:
 # Said with the result of a script that drew no card on a heard turn
 # (2026-12-20): a reminder of the call's rule (``live_engines``), not one.
 UNDRAWN = (
-    "This script drew no card. If your answer needs one and none is up, draw "
-    "it with draw_card before you speak."
+    "This script drew no card. If your answer needs none, or one is up, answer "
+    "now. If it needs one, draw it from the variables this script set, which "
+    "are still here: fetch nothing again."
 )
 
 
@@ -370,13 +249,14 @@ def attach_cards(entry: dict[str, Any], drawn: list[dict[str, Any]]) -> None:
 
 
 class Drawn(BaseModel):
-    """A card drawn under the answer; a stack's kept card too, as checked."""
+    """A card drawn under the answer; what it holds too, for a kind whose
+    card is the answer (``CardKind.told``)."""
 
     model_config = FIGURES
 
     kind: str
     id: str
-    card: stack_card.StackCard | None = absent()
+    card: SerializeAsAny[BaseModel] | None = absent()
     say: str | None = absent()  # on a call: what to say beside it
 
 
@@ -388,7 +268,8 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
         two figures to hold against each other -> compare
         one measure across many dates -> trend
         three or more, ranked -> bar
-        parts of a whole -> pie
+        parts of a whole -> pie, every part given: past eight the
+          smallest are drawn as one, Everything else
         rows each carrying several values -> table
         one figure, or none -> no card, just say it
         a flow on the map -> path: a request's replay (request_id), a
@@ -436,8 +317,8 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
     Keep a card within its kind's rows (below). One card per answer:
     drawing again replaces the one before, so fix a card by redrawing it.
 
-    Answers its 'kind' and 'id' (a stack its 'card': the command, or the
-    rules it breaks and what is missing; on a call 'say': what to say
+    Answers its 'kind' and 'id' (a kind that looks its data up itself, a
+    stack, its 'card' too: what it found, to answer from; on a call 'say': what to say
     beside it), or an 'error' saying what to fix. An error drew
     nothing: fix what it says and call again before you answer, never
     answer as if the card were there.
@@ -455,6 +336,12 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
         data = declared.schema.model_validate(payload)
     except ValidationError as exc:
         return Refused(error=f"{declared.name} card: {misfit(exc, declared.schema)}")
+    if in_dollars(payload, data):
+        return Refused(
+            error=f"{declared.name} card: money is whole cents, and these "
+            "have a fraction. Pass each *_cents figure as it came, never divided "
+            "by 100, and round() one you worked out from them."
+        )
     held = len(getattr(data, "rows", None) or [])
     if declared.rows and not held:
         return Refused(
@@ -480,21 +367,52 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
         session.add(card)
     staged(card.id)
     steps.drew(card.id)
-    told = data if isinstance(data, stack_card.StackCard) else None
+    told = data if declared.lookup else None
     say = SAY if _heard.get() else None
     return Drawn(kind=declared.name, id=card.id, card=told, say=say)
 
 
-# The model reads the docstring as the tool's description; appended at
-# import, before any wrapping copies it.
-draw_card.__doc__ = (draw_card.__doc__ or "") + kinds_help()
+_ABOUT = draw_card.__doc__ or ""
 
-register_tool(
-    DRAW_CARD,
-    draw_card,
-    description="Draw a chart, ranking, comparison or table under the answer",
-    # It shows what a script computed and changes nothing.
-    effect="read",
-    replace=True,
-    doing="Drawing it",
+
+def _offer() -> None:
+    """``draw_card`` with every kind there is in its description, which the
+    model reads: registered again as each kind joins, before an agent is
+    built from it."""
+    draw_card.__doc__ = _ABOUT + kinds_help()
+    register_tool(
+        DRAW_CARD,
+        draw_card,
+        description="Draw a chart, ranking, comparison or table under the answer",
+        # It shows what a script computed and changes nothing.
+        effect="read",
+        replace=True,
+        doing="Drawing it",
+    )
+
+
+register_kind("table", TablePayload, rows=TABLE_ROWS)
+register_kind("bar", BarPayload, rows=ROW_CAP)
+register_kind("pie", PiePayload, rows=SLICE_CAP)
+register_kind("compare", ComparePayload, rows=0)
+register_kind("trend", TrendPayload, rows=400)
+register_kind(
+    "path",
+    path_card.PathAsk,
+    rows=0,
+    stored=path_card.PathCard,
+    prepare=path_card.prepare,
+)
+register_kind(
+    "stack",
+    stack_card.StackAsk,
+    rows=0,
+    stored=stack_card.StackCard,
+    prepare=stack_card.prepare,
+    lookup=Lookup(
+        "stack_check",
+        "This selection is drawn on a stack card, which carries its command: "
+        "say what changed, never the command.",
+        stack_card.from_check,
+    ),
 )

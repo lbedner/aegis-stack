@@ -7,10 +7,8 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
-import io
 import re
 from typing import Any
-import wave
 
 from pydantic_ai.messages import (
     InstructionPart,
@@ -168,9 +166,9 @@ async def for_call(
         )
         return (await ai.stt.transcribe(audio, user_id=user_id)).text
 
-    async def say(sentence: str) -> bytes:
+    def say(sentence: str) -> AsyncIterator[bytes]:
         line = SpeechRequest(text=sentence, format=AudioFormat.WAV)
-        return pcm_at(OUTPUT_RATE, (await ai.tts.synthesize(line, user_id)).audio)
+        return pcm_at(OUTPUT_RATE, ai.tts.synthesize_stream(line, user_id))
 
     return CascadeRealtimeModel(
         brain,
@@ -203,14 +201,40 @@ def _deaf(settings: Any) -> str:
     return f"{name} stopped: your words cannot be heard"
 
 
-def pcm_at(rate: int, audio: bytes) -> bytes:
-    """A mono WAV's sound as PCM16 at ``rate``, resampled when it is not."""
-    with wave.open(io.BytesIO(audio)) as w:
-        pcm, at = w.readframes(w.getnframes()), w.getframerate()
-    if at == rate:
-        return pcm
-    import numpy as np
+# A chunk's size in a WAV whose length was not known when it began.
+_UNSIZED = 0xFFFFFFFF
 
-    samples = np.frombuffer(pcm, "<i2").astype(np.float32)
-    times = np.arange(round(len(samples) * rate / at)) * at / rate
-    return np.interp(times, np.arange(len(samples)), samples).astype("<i2").tobytes()
+
+async def pcm_at(rate: int, wav: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    """A mono WAV's sound as PCM16 at ``rate``, passed on as it arrives in
+    whole samples; one at another rate is resampled, once it is all in.
+    ValueError where there is no sound to pass on: silence is a voice that
+    is down, and the caller is told."""
+    held, at, left, sounded = b"", 0, 0, False
+    async for chunk in wav:
+        held += chunk
+        if not at:
+            data = held.find(b"data")
+            if data < 0 or len(held) < data + 8:
+                continue  # its header is still coming
+            rated = held.find(b"fmt ") + 12
+            at = int.from_bytes(held[rated : rated + 4], "little")
+            left = int.from_bytes(held[data + 4 : data + 8], "little") or _UNSIZED
+            held = held[data + 8 :]
+        if at == rate:
+            whole = min(len(held) // 2 * 2, left)
+            if whole:
+                yield held[:whole]
+                sounded = True
+            held = held[whole:]
+            if left != _UNSIZED:
+                left -= whole
+    if at and at != rate and (held := held[: min(len(held) // 2 * 2, left)]):
+        import numpy as np
+
+        samples = np.frombuffer(held, "<i2").astype(np.float32)
+        times = np.arange(round(len(samples) * rate / at)) * at / rate
+        yield np.interp(times, np.arange(len(samples)), samples).astype("<i2").tobytes()
+        sounded = True
+    if not sounded:
+        raise ValueError("the voice answered with no WAV sound in it")

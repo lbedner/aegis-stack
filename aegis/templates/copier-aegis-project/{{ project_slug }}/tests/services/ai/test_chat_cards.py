@@ -14,12 +14,18 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import BaseModel
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.tools import result_data
 from app.services.ai.domains.chat import cards
 from app.services.ai.domains.chat.cards import attach_cards, card_stage, draw_card
+from app.services.ai.domains.chat.chart_cards import (
+    EVERYTHING_ELSE,
+    PiePayload,
+    TablePayload,
+)
 from app.services.ai.domains.chat.user_memory import memory_user
 from app.services.ai.models.chat_card import ChatCard
 from tests._session import opens
@@ -168,14 +174,95 @@ class TestDrawing:
         )
         assert "every value is 0" in result["error"]
 
+    def test_a_pie_folds_its_smallest_slices_itself(self) -> None:
+        """Refused at twelve categories, she wrote the same card a second
+        time to fold them: a whole turn of the model for a sum (2026-12-22)."""
+        rows = [{"label": f"Category {n}", "value": n} for n in range(1, 13)]
+        pie = PiePayload(title="Spending", measure="Spent", rows=rows)
+
+        assert [row.label for row in pie.rows[:2]] == ["Category 12", "Category 11"]
+        assert len(pie.rows) == cards.SLICE_CAP
+        assert pie.rows[-1].label == EVERYTHING_ELSE
+        assert sum(row.value for row in pie.rows) == sum(range(1, 13))
+
     @pytest.mark.asyncio
-    async def test_a_pie_is_a_few_slices_not_a_confetti(self) -> None:
-        rows = [{"label": f"Category {n}", "value": n + 1} for n in range(9)]
-        result, staged = await _drawn(
-            "pie", {"title": "Spending", "measure": "Spent", "rows": rows}
-        )
-        assert "at most 8" in result["error"]
+    @pytest.mark.parametrize(
+        ("kind", "figures"),
+        [
+            ("bar", {"rows": [{"label": "House", "value": 533_470.0}]}),
+            (
+                "compare",
+                {
+                    "before_label": "Oct",
+                    "before": 12.5,
+                    "after_label": "Nov",
+                    "after": 9,
+                },
+            ),
+        ],
+    )
+    async def test_money_given_in_dollars_is_not_drawn(
+        self, kind: str, figures: dict[str, Any]
+    ) -> None:
+        """Divided by 100 first, every money card of a call was drawn 100
+        times too small (2026-12-22). A whole number of dollars is a float
+        all the same."""
+        payload = {"title": "Balances", "measure": "Balance", **figures}
+        result, staged = await _drawn(kind, payload)
+
+        assert "never divided by 100" in result["error"]
         assert staged == []
+
+    @pytest.mark.asyncio
+    async def test_a_share_is_a_fraction_all_it_likes(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
+        rows = [{"label": "Rent", "value": 43.1}]
+        payload = {
+            "title": "Share",
+            "measure": "Share",
+            "unit": "percent",
+            "rows": rows,
+        }
+        result, _ = await _drawn("bar", payload)
+
+        assert "id" in result
+
+    @pytest.mark.asyncio
+    async def test_a_service_adds_a_kind_that_looks_its_own_data_up(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Registered beside a service's tools: offered in the tool's
+        description, and what it looked up handed back to answer from."""
+
+        class Ask(BaseModel):
+            case: str
+
+        class Kept(BaseModel):
+            title: str
+
+        async def prepare(ask: Ask) -> Kept:
+            return Kept(title=ask.case.title())
+
+        monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
+        monkeypatch.setattr(cards, "_KINDS", dict(cards._KINDS))
+        cards.register_kind(
+            "folder",
+            Ask,
+            rows=0,
+            stored=Kept,
+            prepare=prepare,
+            lookup=cards.Lookup("find_folder", "This folder is drawn."),
+        )
+        try:
+            offered = f"- folder: {{case: str}} {cards.LOOKS_UP}"
+            assert offered in (draw_card.__doc__ or "")
+            result, _ = await _drawn("folder", {"case": "renewal"})
+            assert result["card"] == {"title": "Renewal"}
+        finally:
+            monkeypatch.undo()
+            cards._offer()
 
     def test_every_kind_is_in_the_tools_own_description(self) -> None:
         for name in cards.kind_names():
@@ -198,12 +285,12 @@ class TestDrawing:
         """Columns naming only the values (the shape a model keeps writing)
         draw with the label column unnamed, not a refusal and a second
         round trip; any other count is still refused."""
-        named = cards.TablePayload(
+        named = TablePayload(
             title="t",
             columns=["Payee", "Spent", "Count"],
             rows=[{"label": "a", "values": [1, 2]}],
         )
-        unnamed = cards.TablePayload(
+        unnamed = TablePayload(
             title="t",
             columns=["Spent", "Count"],
             rows=[{"label": "a", "values": [1, 2]}],
@@ -211,7 +298,7 @@ class TestDrawing:
         assert named.columns == ["Payee", "Spent", "Count"]
         assert unnamed.columns == ["", "Spent", "Count"]
         with pytest.raises(ValueError, match="values"):
-            cards.TablePayload(
+            TablePayload(
                 title="t",
                 columns=["Payee", "Spent"],
                 rows=[{"label": "a", "values": [1, 2, 3]}],

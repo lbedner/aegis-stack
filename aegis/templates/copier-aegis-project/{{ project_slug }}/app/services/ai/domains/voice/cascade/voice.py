@@ -8,7 +8,7 @@ on to the end of it; an approval made then was answered under it.
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 import time
 from typing import Any, TypeVar
 
@@ -23,8 +23,8 @@ from ..tts import realtime
 # What the call says out (Kokoro's).
 OUTPUT_RATE = realtime.RATE
 
-# A sentence into PCM16 at ``OUTPUT_RATE``.
-Say = Callable[[str], Awaitable[bytes]]
+# A sentence into PCM16 at ``OUTPUT_RATE``, in pieces as they are made.
+Say = Callable[[str], AsyncIterator[bytes]]
 # Her voice stopping on a call, to whoever watches it (the relay: a notice
 # on the page), once until it speaks again: its words go on in the
 # transcript, never in another voice and never ending the call.
@@ -60,7 +60,8 @@ class Outage:
 
 
 class Voice:
-    """What one call says: ``say`` makes each sentence's audio, ``tell``
+    """What one call says: ``say`` makes each sentence's audio, played
+    as it is made, ``tell``
     hands the call what was said; ``down`` is what the caller is told when
     it cannot be said."""
 
@@ -79,15 +80,25 @@ class Voice:
         """``sentence`` said, after those ``said`` before it."""
         text = sentence.strip()
         self.spoke = True
-        audio = await self._mute.guard(self._say(text))
-        # Its words ahead of its voice: the page lights a part she names
-        # once the voice queued ahead has played (voice.js ``saying``).
-        self._tell(OutputTranscript((" " if said else "") + text))
-        if audio is not None:
-            seconds = len(audio) / 2 / OUTPUT_RATE  # PCM16
-            self._until = max(time.monotonic(), self._until) + seconds
-            self._tell(AudioDelta(audio))
-        said.append(text)
+        before = len(said)
+
+        def worded() -> None:
+            """Its words, once, ahead of its voice: the page lights a part
+            she names once the voice queued ahead has played (voice.js
+            ``saying``). Heard from here on, cut off or not."""
+            if len(said) == before:
+                self._tell(OutputTranscript((" " if said else "") + text))
+                said.append(text)
+
+        async def play() -> None:
+            async for audio in self._say(text):
+                worded()
+                seconds = len(audio) / 2 / OUTPUT_RATE  # PCM16
+                self._until = max(time.monotonic(), self._until) + seconds
+                self._tell(AudioDelta(audio))
+
+        await self._mute.guard(play())
+        worded()  # her voice down, her words all the same
 
     def left(self) -> float:
         """Seconds of what she has said still to be heard."""

@@ -4,7 +4,10 @@ AI service system prompts.
 Centralized prompt management for Illiana, the Aegis Stack AI assistant.
 """
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 import re
+from textwrap import indent
 from typing import Any
 
 from app.services.ai.models import AIProvider
@@ -118,16 +121,48 @@ for I say in prose.
 """
 
 
-def persona(who: str, *, knows: str, tools: str, answers: str, more: str = "") -> str:
+@dataclass(frozen=True, slots=True)
+class Ask:
+    """A question an agent is asked often, and the one script that answers
+    it, card and all: ``said``, the ways it is put; ``script``, run as it
+    stands but for what the question names."""
+
+    said: str
+    script: str
+
+
+def asked(asks: Sequence[Ask]) -> str:
+    """The map from a question to its script, as the prompt carries it. Told
+    in general to fetch, sum and draw in one script, a local model took two
+    to six; a script to copy is what it follows (2026-12-22)."""
+    if not asks:
+        return ""
+    told = "\n\n".join(f"{a.said}:\n\n{indent(a.script.strip(), '    ')}" for a in asks)
+    return (
+        "\n\nAsked one of these, I run its script, whole and once, changing only "
+        "what the question names, and answer from what it prints. The tool has "
+        "done the arithmetic: I never fetch or add it up again.\n\n" + told
+    )
+
+
+def persona(
+    who: str,
+    *,
+    knows: str,
+    tools: str,
+    answers: str,
+    more: str = "",
+    asks: Sequence[Ask] = (),
+) -> str:
     """A prompt in the one shape of an agent someone talks to: ``who`` she
-    is, what she ``knows``, which of her ``tools`` a question takes, how she
-    ``answers`` (closed by ``ANSWERS``, every agent's), then ``more``, the
+    is, what she ``knows``, which of her ``tools`` a question takes (closed
+    by the script for each she is often asked, ``asks``), how she ``answers`` (closed by ``ANSWERS``, every agent's), then ``more``, the
     sections only this one has. A voice agent's ``SPOKEN_SECTION`` takes the
     place of "How I answer" by its name."""
     laid = (
         who,
         f"## What I know\n{knows.strip()}",
-        f"## Which tool I reach for\n{tools.strip()}",
+        f"## Which tool I reach for\n{tools.strip()}{asked(asks)}",
         f"## How I answer\n{answers.strip()}\n{ANSWERS.strip()}",
         more,
     )

@@ -46,6 +46,7 @@ class TestGetServicesNeedingMigrations:
             "ai_agents",
             "ai_sentiment",
             "ai_one_shape_prompts",
+            "ai_asks_prompts",
             "change_queue",
         ]
 
@@ -66,6 +67,7 @@ class TestGetServicesNeedingMigrations:
             "ai_agents",
             "ai_sentiment",
             "ai_one_shape_prompts",
+            "ai_asks_prompts",
             "change_queue",
         ]
 
@@ -465,6 +467,7 @@ class TestGetServicesNeedingMigrationsVoice:
             "ai_sentiment",
             "ai_voice",
             "ai_one_shape_prompts",
+            "ai_asks_prompts",
             "change_queue",
         ]
 

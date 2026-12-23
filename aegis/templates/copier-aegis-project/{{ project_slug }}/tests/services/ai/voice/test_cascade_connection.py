@@ -16,6 +16,7 @@ from pydantic_ai.messages import (
     FunctionToolResultEvent,
     ModelMessage,
     ModelRequest,
+    ModelResponse,
     PartDeltaEvent,
     PartEndEvent,
     RealtimeResponseInterruptedEvent,
@@ -23,6 +24,7 @@ from pydantic_ai.messages import (
     SpeechPart,
     SpeechPartDelta,
     SystemPromptPart,
+    TextPart,
     ToolReturnPart,
 )
 from pydantic_ai.models import ModelRequestParameters
@@ -36,6 +38,7 @@ import pytest
 
 from app.core import steps
 from app.core.speech_server import SpeechServerError
+from app.services.ai.domains.voice.call_turns import as_heard
 from app.services.ai.domains.voice.cascade import call, connection, voice
 from app.services.ai.domains.voice.cascade.call import CascadeRealtimeModel, for_call
 from app.services.ai.domains.voice.models import AudioFormat
@@ -136,10 +139,10 @@ async def test_speaking_over_the_answer_cuts_it_off() -> None:
     yet is dropped, and the session hears the reply was interrupted."""
     hold = asyncio.Event()
 
-    async def slow(sentence: str) -> bytes:
+    async def slow(sentence: str) -> AsyncIterator[bytes]:
         if sentence != "Your checking has 42 dollars.":
             await hold.wait()
-        return sentence.encode()
+        yield sentence.encode()
 
     async def answers(
         messages: list[ModelMessage], info: AgentInfo
@@ -188,19 +191,19 @@ async def test_it_hears_and_speaks_in_the_voices_own_stt_and_tts() -> None:
         asked.append(("heard", (audio.format, audio.sample_rate, user_id)))
         return SimpleNamespace(text="Hi")
 
-    async def synthesize(line: Any, user_id: str | None = None) -> Any:
+    async def synthesize(line: Any, user_id: str | None = None) -> AsyncIterator[bytes]:
         asked.append(("said", (line.format, user_id)))
-        return SimpleNamespace(audio=realtime.wav(bytes(2 * 12_000), 12_000))
+        yield realtime.wav(bytes(2 * 12_000), 12_000)
 
     ai = SimpleNamespace(
         stt=SimpleNamespace(transcribe=transcribe),
-        tts=SimpleNamespace(synthesize=synthesize),
+        tts=SimpleNamespace(synthesize_stream=synthesize),
     )
     model = await call.for_call(ai, "ollama:qwen3.8:27b", user_id="u1")
 
     assert model.model_name == "qwen3.8:27b"
     assert await model._hear(bytes(320)) == "Hi"
-    said = await model._say("Hello.")
+    said = b"".join([piece async for piece in model._say("Hello.")])
     assert len(said) == 2 * 24_000  # a second, at the call's rate
     assert asked == [
         ("heard", (AudioFormat.WAV, 16_000, "u1")),
@@ -258,10 +261,10 @@ async def test_a_voice_that_stops_is_told_once_and_the_call_goes_on() -> None:
     transcript; the call is not ended, nor said in another voice."""
     lines = iter((b"Your checking has 42 dollars.",))
 
-    async def stops(sentence: str) -> bytes:
+    async def stops(sentence: str) -> AsyncIterator[bytes]:
         if (line := next(lines, None)) is None:
             raise ConnectionError("mlx-audio refused the connection")
-        return line
+        yield line
 
     model = CascadeRealtimeModel(
         FunctionModel(stream_function=_brain),
@@ -529,8 +532,8 @@ async def test_an_answer_not_yet_said_gives_way_to_more_words() -> None:
 def _saying(seconds: float) -> Any:
     """A voice whose every sentence lasts ``seconds``."""
 
-    async def say(sentence: str) -> bytes:
-        return bytes(int(voice.OUTPUT_RATE * seconds) * 2)  # PCM16
+    async def say(sentence: str) -> AsyncIterator[bytes]:
+        yield bytes(int(voice.OUTPUT_RATE * seconds) * 2)  # PCM16
 
     return say
 
@@ -885,3 +888,69 @@ async def test_a_local_brain_reads_her_rules_last(
     hosted = await for_call(ai, "openai:gpt-5.5", user_id=None)
 
     assert local.rules_last and not hosted.rules_last
+
+
+async def test_a_sentence_is_heard_as_it_is_made() -> None:
+    """Each sentence waited for all of its audio, two to six seconds of a
+    local voice's (2026-12-22): its first piece plays while the rest is
+    still being made, its words told once and ahead of it."""
+    told: list[Any] = []
+    at_the_second: list[Any] = []
+
+    async def made(sentence: str) -> AsyncIterator[bytes]:
+        yield bytes(4)
+        at_the_second.extend(told)
+        yield bytes(6)
+
+    said: list[str] = []
+    await voice.Voice(made, told.append).say("Hello.", said)
+
+    kinds = [type(one).__name__ for one in told]
+    assert len(at_the_second) == 2  # her words and the first piece, already out
+    assert kinds == ["OutputTranscript", "AudioDelta", "AudioDelta"]
+    assert said == ["Hello."]
+
+
+@pytest.mark.parametrize("cut", [1, 7, 4096])
+async def test_a_streamed_wav_plays_whole_however_it_is_cut(cut: int) -> None:
+    sound = bytes(range(200))
+    wav = realtime.wav(sound, streamed=True)
+
+    async def arriving() -> AsyncIterator[bytes]:
+        for start in range(0, len(wav), cut):
+            yield wav[start : start + cut]
+
+    pieces = [one async for one in call.pcm_at(realtime.RATE, arriving())]
+
+    assert b"".join(pieces) == sound
+    assert all(len(one) % 2 == 0 for one in pieces)
+
+
+def test_an_answer_is_heard_without_its_markup() -> None:
+    """She wrote a figure in bold and a list in bullets, for the ear
+    (2026-12-22)."""
+    written = ModelResponse(
+        parts=[TextPart("You have **two** left:\n- **Income** proof\n- Statements")]
+    )
+
+    assert as_heard(written).text == "You have two left: Income proof. Statements"
+
+
+async def test_a_voice_that_answers_with_no_sound_is_down() -> None:
+    """An MP3, or nothing: silence, and nobody told she could not speak."""
+
+    async def answered(body: bytes) -> AsyncIterator[bytes]:
+        yield body
+
+    for body in (b"", b"ID3 an mp3", realtime.wav(b"")):
+        with pytest.raises(ValueError, match="no WAV sound"):
+            [one async for one in call.pcm_at(realtime.RATE, answered(body))]
+
+
+async def test_what_follows_the_sound_in_a_wav_is_not_played() -> None:
+    async def answered() -> AsyncIterator[bytes]:
+        yield realtime.wav(bytes(8)) + b"LIST\x04\x00\x00\x00name"
+
+    pieces = [one async for one in call.pcm_at(realtime.RATE, answered())]
+
+    assert b"".join(pieces) == bytes(8)

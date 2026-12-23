@@ -1,0 +1,5 @@
+{# A page as her tile draws it (dialog body): the card's own drawing
+   (``card.js``) in a frame, so it cannot differ from a call's. #}
+{% from "components/macros/layout.html" import dialog_title %}
+{{ dialog_title(title, subtitle="As her tile draws it now.") }}
+<iframe srcdoc="{{ tile }}" title="{{ title }}" class="w-full aspect-video rounded"></iframe>

@@ -23,8 +23,8 @@ from app.services.meetings.domains.calendar.entries import EventNotFoundError
 from app.services.meetings.domains.calendar.owners import NoSuchOwnerError
 from app.services.meetings.domains.pages.service import (
     PageNotFoundError,
+    PageRefusedError,
     PagesService,
-    PageTitleError,
 )
 from app.services.meetings.domains.people.participants import MeetingOwnedError
 from app.services.meetings.domains.people.service import (
@@ -130,7 +130,7 @@ def as_http() -> Iterator[None]:
         AgentNotFoundError,
         AgentImageError,
         NoSuchOwnerError,
-        PageTitleError,
+        PageRefusedError,
     ) as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 

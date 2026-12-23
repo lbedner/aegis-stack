@@ -13,6 +13,7 @@ from app.services.meetings.service import (
     MeetingPageChoice,
     PageIn,
     PagesService,
+    TilePage,
 )
 
 router = APIRouter(prefix="/meetings/pages", tags=["meetings"])
@@ -72,3 +73,10 @@ async def remove(page_id: int, svc: PagesService = Pages) -> Response:
     with as_http():
         await svc.remove(page_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/{page_id}/preview", response_model=TilePage)
+async def preview(page_id: int, svc: PagesService = Pages) -> TilePage:
+    """The page as her tile would draw it now."""
+    with as_http():
+        return await svc.preview(page_id)

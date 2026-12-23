@@ -6,6 +6,7 @@ from typing import Any
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.meetings.domains.pages.boards import bugs_board
 from app.services.meetings.models import (
     Meeting,
     MeetingMoment,
@@ -90,7 +91,8 @@ async def shown(db: AsyncSession, meeting_id: int) -> PagesShown | None:
     """What ``meeting_id`` shows now: its own choice (none, where it chose
     none: stopped), else its owner's default, else the default with no
     owner; its pages in order, those since removed left out. None where
-    that leaves no page. Two reads: the choices, then their pages."""
+    that leaves no page. Two reads (the choices, then their pages), and
+    a board's figures where a page shows them."""
     owner = select(Meeting.owner_user_id).where(Meeting.id == meeting_id)
     defaults = (CHOICE_OWNER == owner.scalar_subquery()) | CHOICE_OWNER.is_(None)
     query = select(MeetingPageChoice).where(
@@ -106,7 +108,10 @@ async def shown(db: AsyncSession, meeting_id: int) -> PagesShown | None:
     if choice is None or not choice.page_ids:
         return None
     if kept := chosen_pages(choice.page_ids, await pages_in(db, choice.page_ids)):
-        return PagesShown(pages=kept, seconds=choice.seconds)
+        bugs = None
+        if any(page.board == "bugs" for page in kept):
+            bugs = await bugs_board(db)
+        return PagesShown(pages=kept, seconds=choice.seconds, bugs=bugs)
     return None
 
 

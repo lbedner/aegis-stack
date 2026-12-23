@@ -9,6 +9,13 @@
 
 ### Added
 
+- **A bugs board on a meeting tile.** A page can be a board instead of text:
+  open, new and closed bugs against the week before, in numbers readable
+  across a room, over eight weeks of new and closed bars. Drawn from the
+  tracker's tables, with no model asked. New column `meeting_page.board`.
+  Any page can be previewed without a call: **Preview** in Overseer,
+  `meetings pages preview` and `GET /api/v1/meetings/pages/{id}/preview`.
+  (#2451)
 - **Tracker service: GitHub's milestones and issues, kept in the app.** `aegis
   add-service tracker` keeps each repo's milestones, issues and pull requests
   in the app's own tables, so a page or an agent reads them without waiting on

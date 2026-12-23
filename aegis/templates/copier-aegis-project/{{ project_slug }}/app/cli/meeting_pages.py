@@ -5,18 +5,20 @@ default, for every meeting that chose none."""
 
 from typing import Annotated
 
+from pydantic import ValidationError
 from rich.table import Table
 import typer
 
 from app.cli import theme
 from app.core.db import get_async_session
 from app.services.meetings.service import (
+    BOARDS,
     PAGE_SECONDS,
     MeetingNotFoundError,
     PageIn,
     PageNotFoundError,
+    PageRefusedError,
     PagesService,
-    PageTitleError,
     choice_line,
     page_kind,
 )
@@ -37,6 +39,10 @@ Every = Annotated[
     typer.Option(
         "--every", min=0, help="Seconds until asked again, 60 or more; 0: each round"
     ),
+]
+BoardOption = Annotated[
+    str,
+    typer.Option("--board", help=f"Draw figures in place of text: {', '.join(BOARDS)}"),
 ]
 
 
@@ -63,13 +69,14 @@ async def add(
     text: Text = "",
     ask: Ask = False,
     every: Every = 0,
+    board: BoardOption = "",
 ) -> None:
-    """Make a page: text, or with --ask, her answer to it."""
-    page = PageIn(title=title, text=text, asks=ask, every_seconds=every)
+    """Make a page: text, with --ask her answer to it, or a board."""
+    page = _page(title, text, ask, every, board)
     async with get_async_session() as session:
         try:
             made = await PagesService(session, None).add(page)
-        except PageTitleError as exc:
+        except PageRefusedError as exc:
             theme.fail(str(exc))
     theme.good(f"Page {made.id}: {made.title}")
 
@@ -81,15 +88,37 @@ async def edit(
     text: Text = "",
     ask: Ask = False,
     every: Every = 0,
+    board: BoardOption = "",
 ) -> None:
     """Change a page: what is not given is as in ``add``."""
-    page = PageIn(title=title, text=text, asks=ask, every_seconds=every)
+    page = _page(title, text, ask, every, board)
     async with get_async_session() as session:
         try:
             made = await PagesService(session, None).edit(page_id, page)
-        except (PageNotFoundError, PageTitleError) as exc:
+        except (PageNotFoundError, PageRefusedError) as exc:
             theme.fail(str(exc))
     theme.good(f"Page {made.id}: {made.title}")
+
+
+@app.command()
+async def preview(page_id: int = typer.Argument(..., help="The page's id")) -> None:
+    """What her tile would draw for a page now."""
+    async with get_async_session() as session:
+        try:
+            shown = await PagesService(session, None).preview(page_id)
+        except PageNotFoundError as exc:
+            theme.fail(str(exc))
+    console.print(shown.title, style="bold")
+    if shown.text:
+        console.print(shown.text)
+    if (board := shown.board) is None:
+        return
+    for stat in board.stats:
+        console.print(f"{stat.label}: {stat.value} (was {stat.was})")
+    for row in board.rows:
+        console.print(f"{row.label} by week: {' '.join(map(str, row.values))}")
+    if board.note:
+        console.print(board.note)
 
 
 @app.command()
@@ -126,6 +155,16 @@ async def reset(meeting: Meeting = None) -> None:
     async with get_async_session() as session:
         await PagesService(session, None).clear(meeting)
     theme.good("Default again" if meeting is not None else "No default")
+
+
+def _page(title: str, text: str, ask: bool, every: int, board: str) -> PageIn:
+    """The options as a page, or the command failed saying which is wrong."""
+    try:
+        return PageIn(
+            title=title, text=text, asks=ask, every_seconds=every, board=board
+        )
+    except ValidationError:
+        theme.fail(f"No board called {board}: there is {', '.join(BOARDS)}")
 
 
 async def _choose(meeting: int | None, page_ids: list[int], seconds: int) -> None:

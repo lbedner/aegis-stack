@@ -17,18 +17,21 @@ from app.services.tracker.domains.sync import (
     sync_source,
 )
 from app.services.tracker.models import (
+    BugWeeks,
     SourceRow,
     State,
     TrackerItem,
     TrackerMilestone,
     TrackerSource,
 )
+from app.services.tracker.queries import bug_weeks
 
 # What a list holds unless told, and at most.
 ITEMS, MOST_ITEMS = 50, 500
 
 __all__ = [
     "ITEMS",
+    "BugWeeks",
     "MOST_ITEMS",
     "SourceConfiguredError",
     "SourceNameError",
@@ -40,6 +43,7 @@ __all__ = [
     "TrackerMilestone",
     "TrackerService",
     "TrackerSource",
+    "bug_weeks",
 ]
 
 

@@ -22,6 +22,7 @@ from app.services.meetings.domains.bot.meet import BROWSER_ARGS
 from app.services.meetings.models import (
     IN_THE_APP,
     Going,
+    TilePage,
 )
 from tests._browser import live_browser
 from tests._meetings import PIXEL_PNG
@@ -572,3 +573,27 @@ async def test_silenced_what_was_playing_stops_and_the_next_plays_at_once(
     after = await card.speak(page, _tone(0.25))
 
     assert after == pytest.approx(0.25, abs=0.05)
+
+
+async def test_a_bugs_board_is_drawn_clear_of_the_hosts_corner(page: Page) -> None:
+    board = {
+        "stats": [{"label": "Open", "value": 15, "was": 2, "alarm": True}],
+        "rows": [{"label": "New", "values": [1] * 8}],
+        "note": "",
+    }
+    before = await page.evaluate("() => window.__meetingCard.picture()")
+
+    await card.show(page, page={"title": "Bugs", "text": "", "board": board})
+
+    assert await page.evaluate("() => window.__meetingCard.picture()") != before
+    assert await page.evaluate("() => window.__meetingCard.cornerClear()")
+
+
+async def test_a_preview_draws_the_page_on_its_own(page: Page) -> None:
+    shown = TilePage(title="Goals", text="Ship pages")
+    await page.set_content(card.preview_document(shown))
+
+    canvas = page.locator("canvas")
+    assert await canvas.is_visible()
+    blank = "() => document.querySelector('canvas').toDataURL().length < 5000"
+    assert not await page.evaluate(blank)

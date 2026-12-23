@@ -26,6 +26,7 @@ from app.services.meetings.service import (
     chosen_pages,
     meeting_link,
     note_points,
+    page_kind,
     pages_named,
     search_meetings,
     series_name,
@@ -263,13 +264,15 @@ NOT_IN_A_CALL = "Pages are shown in a call: there is no meeting to show them in"
 
 class PageBrief(BaseModel):
     """A page there is to show; one that ``asks`` shows your answer to its
-    text, looked up afresh, not the text."""
+    text, looked up afresh, not the text, and a board draws its own
+    figures. ``kind`` says which it is."""
 
     model_config = FIGURES
 
     title: str
     text: str
     asks: bool
+    kind: str
 
 
 class PagesRead(BaseModel):
@@ -309,7 +312,10 @@ async def meeting_pages(
                 return Refused(error=str(exc))
             choice = await svc.choose(meeting, ids, seconds)
     return PagesRead(
-        pages=[PageBrief(title=p.title, text=p.text, asks=p.asks) for p in every],
+        pages=[
+            PageBrief(title=p.title, text=p.text, asks=p.asks, kind=page_kind(p))
+            for p in every
+        ],
         showing=[
             p.title for p in chosen_pages(choice.page_ids if choice else [], every)
         ],

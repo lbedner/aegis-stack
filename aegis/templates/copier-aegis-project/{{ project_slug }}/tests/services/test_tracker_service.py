@@ -1,11 +1,19 @@
 """The tracker service (#1918): work kept in one shape, whatever it came
 from, and read back from the app's own tables."""
 
+from datetime import timedelta
+
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.config import settings
-from app.services.tracker.models import TrackerItem, TrackerMilestone
+from app.core.time import utcnow
+from app.services.tracker.models import (
+    TrackerItem,
+    TrackerMilestone,
+    TrackerSource,
+)
+from app.services.tracker.queries import bug_weeks
 from app.services.tracker.service import (
     SourceConfiguredError,
     SourceNameError,
@@ -121,3 +129,44 @@ async def test_a_repo_the_settings_name_is_not_removed_here(
         await svc.remove_source(source_id)
     # Listed as soon as it is named, scheduler or none.
     assert [s.location for s in await svc.sources()] == ["acme/app", "other/one"]
+
+
+async def test_bug_weeks_count_what_opened_and_closed(
+    async_db_session: AsyncSession,
+) -> None:
+    """Open now and a week ago, and each of the last eight weeks' new and
+    closed, from the items labeled ``bug``; pull requests are left out."""
+    source = TrackerSource(provider="github", location="acme/app", synced_at=utcnow())
+    async_db_session.add(source)
+    await async_db_session.flush()
+    ago = lambda days: None if days is None else utcnow() - timedelta(days=days)  # noqa: E731
+    for key, (opened, closed, labels, pull) in enumerate(
+        [
+            (100, None, ["bug"], False),  # old, still open
+            (10, 2, ["bug"], False),  # open a week ago, closed since
+            (3, None, ["bug", "cli"], False),  # new this week
+            (9, 8, ["bug"], False),  # came and went last week
+            (90, 70, ["bug"], False),  # before the eight weeks
+            (3, None, ["docs"], False),
+            (3, None, ["bug"], True),
+        ]
+    ):
+        async_db_session.add(
+            TrackerItem(
+                source_id=source.id,
+                key=str(key),
+                title=f"Item {key}",
+                state="open" if closed is None else "closed",
+                labels=labels,
+                opened_at=ago(opened),
+                closed_at=ago(closed),
+                pull_request=pull,
+            )
+        )
+    await async_db_session.commit()
+
+    found = await bug_weeks(async_db_session)
+
+    assert (found.open, found.open_before, found.synced) == (2, 2, True)
+    assert found.opened == [0, 0, 0, 0, 0, 0, 2, 1]
+    assert found.closed == [0, 0, 0, 0, 0, 0, 1, 1]

@@ -133,10 +133,16 @@ if TYPE_CHECKING:
         by_kind,
         moments_of,
     )
+    from app.services.meetings.domains.bot.card import (  # noqa: F401
+        preview_document,
+    )
+    from app.services.meetings.domains.pages.boards import (  # noqa: F401
+        offered as board_offered,
+    )
     from app.services.meetings.domains.pages.service import (  # noqa: F401
         PageNotFoundError,
         PagesService,
-        PageTitleError,
+        PageRefusedError,
         choice_line,
         chosen_pages,
         page_kind,
@@ -175,7 +181,9 @@ if TYPE_CHECKING:
         LineAbout,
         MeetingPage,
         MeetingPageChoice,
+        BOARDS,
         PageIn,
+        TilePage,
         MeetingSeries,
         MomentRecord,
         Notes,

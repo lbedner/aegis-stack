@@ -11,11 +11,12 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.meetings.domains.bot import card, pages
+from app.services.meetings.domains.pages import boards
 from app.services.meetings.domains.pages.queries import shown
 from app.services.meetings.domains.pages.service import (
     PageNotFoundError,
+    PageRefusedError,
     PagesService,
-    PageTitleError,
     pages_named,
 )
 from app.services.meetings.models import (
@@ -25,6 +26,7 @@ from app.services.meetings.models import (
     MeetingPage,
     PageIn,
     PagesShown,
+    TilePage,
 )
 from tests._meetings import a_meeting
 
@@ -113,11 +115,11 @@ async def test_pages_are_chosen_by_title_and_only_ones_own(
     assert pages_named(await svc.pages(), ["top  BUGS"]) == [bugs.id]
     with pytest.raises(PageNotFoundError):
         pages_named(await svc.pages(), ["Nothing like it"])
-    with pytest.raises(PageTitleError):
+    with pytest.raises(PageRefusedError):
         await svc.add(PageIn(title="TOP BUGS", text="again"))
     with pytest.raises(PageNotFoundError):
         await svc.choose(meeting, [theirs.id])  # type: ignore[list-item]
-    with pytest.raises(PageTitleError):
+    with pytest.raises(PageRefusedError):
         await svc.add(PageIn(title="   ", text="text"))
     chosen = await svc.choose(meeting, [bugs.id], seconds=1)  # type: ignore[list-item]
     assert chosen.seconds == LEAST_PAGE_SECONDS
@@ -229,7 +231,7 @@ def _turns(read: pages.Read, ask: Any) -> pages.Turns:
     return turns
 
 
-async def _at(turns: pages.Turns, at: float) -> pages.Page:
+async def _at(turns: pages.Turns, at: float) -> TilePage:
     """Her page at ``at``, once what it asked for is back."""
     turns.now(at)
     if turns.asking is not None:
@@ -521,3 +523,70 @@ async def test_a_page_taken_off_and_put_back_is_asked_afresh() -> None:
     read[0] = asks
 
     assert (await _at(turns, 200)).card == "card-2"
+
+
+async def test_a_bugs_board_page_shows_the_trackers_figures(
+    async_db_session: AsyncSession,
+) -> None:
+    """Drawn from the tracker's tables: nothing is asked of her."""
+    pytest.importorskip("app.services.tracker")
+    svc = PagesService(async_db_session, None)
+    made = await svc.add(PageIn(title="Bugs", board="bugs", asks=True))
+    assert made.asks is False
+    meeting = await a_meeting(async_db_session, None)
+    await svc.choose(None, [made.id])  # type: ignore[list-item]
+
+    found = await shown(async_db_session, meeting)
+    assert found is not None and found.bugs is not None
+    page = pages.Turns(lambda: found).now(0.0)
+
+    assert page is not None and page.board == found.bugs
+    assert [s.label for s in page.board.stats] == ["Open", "New", "Closed"]
+    assert page.board.note == "Nothing synced yet"
+
+
+async def test_a_bugs_board_needs_the_tracker(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(boards, "optional", lambda *_: None)
+
+    with pytest.raises(PageRefusedError, match="tracker"):
+        await PagesService(async_db_session, None).add(
+            PageIn(title="Bugs", board="bugs")
+        )
+
+
+async def test_a_board_with_nothing_to_draw_it_says_why(
+    async_db_session: AsyncSession,
+) -> None:
+    """A page kept from before the tracker was removed."""
+    page = MeetingPage(id=1, title="Bugs", board="bugs")
+    found = pages.Turns(lambda: PagesShown(pages=[page], seconds=15)).now(0.0)
+
+    assert found is not None and found.board is None
+    assert found.text == "This app has no tracker"
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # one flow, read back after each step
+async def test_a_page_is_previewed_as_her_tile_draws_it(
+    async_db_session: AsyncSession,
+) -> None:
+    """A question page is not asked for a preview."""
+    svc = PagesService(async_db_session, None)
+    text = await svc.add(PageIn(title="Goals", text="Ship pages"))
+    asked = await svc.add(PageIn(title="Top bugs", asks=True))
+
+    previews = [await svc.preview(p.id) for p in (text, asked)]  # type: ignore[arg-type]
+
+    assert [(p.title, p.text) for p in previews] == [
+        ("Goals", "Ship pages"),
+        ("Top bugs", "Asked when its turn comes in a call"),
+    ]
+    with pytest.raises(PageNotFoundError):
+        await svc.preview(99)
+
+
+def test_a_preview_document_keeps_a_title_inside_its_script() -> None:
+    document = card.preview_document(TilePage(title="</script><b>", text=""))
+
+    assert document.count("</script>") == 1

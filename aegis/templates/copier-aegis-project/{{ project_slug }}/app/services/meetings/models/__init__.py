@@ -90,14 +90,19 @@ from app.services.meetings.models.notes import (
     Position,
 )
 from app.services.meetings.models.pages import (
+    BOARDS,
     LEAST_ASK_SECONDS,
     LEAST_PAGE_SECONDS,
     MOST_TITLE_CHARS,
     PAGE_SECONDS,
+    Board,
+    BoardRow,
+    BoardStat,
     MeetingPage,
     MeetingPageChoice,
     PageIn,
     PagesShown,
+    TilePage,
 )
 from app.services.meetings.models.people import (
     GUIDE_SECTIONS,
@@ -144,6 +149,10 @@ __all__ = [
     "ActionChoice",
     "ActionItem",
     "AgentImage",
+    "BOARDS",
+    "Board",
+    "BoardRow",
+    "BoardStat",
     "BotAccount",
     "CalendarEvent",
     "Caption",
@@ -206,6 +215,7 @@ __all__ = [
     "Theme",
     "ThreadItem",
     "ThreadSection",
+    "TilePage",
     "TranscriptLine",
     "TranscriptRow",
     "UNKNOWN",

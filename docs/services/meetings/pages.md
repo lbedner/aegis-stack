@@ -37,3 +37,11 @@ The Flet dashboard (`/dashboard`) has the same in its Meetings modal.
 ## Search
 
 Every word said, and every part of the notes, is searchable from the page, Overseer and the API. It matches words in their other forms ("pricing" finds "priced"), not meaning: a line with any of the words is found, the ones with more of them first. Overseer's chat searches too, with the `meetings` tool.
+
+## The bugs board
+
+With the [tracker service](../tracker/index.md), a page can show how the bugs are going: `--board bugs`, `"board": "bugs"`, or **Shows** in Overseer. It draws three large numbers, open, new in the last seven days and closed in them, each over the figure for the week before; open is red when it has risen. Under them are new and closed bars for the last eight weeks.
+
+A bug is an issue labelled `bug` in any tracked repo. The figures come from the tracker's own tables, so no model is asked, and a sync during a call changes the tile.
+
+**Preview** on a page's row draws it as her tile would, without a call. A question page is not asked for its preview.

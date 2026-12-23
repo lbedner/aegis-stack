@@ -12,6 +12,7 @@
 {% set redraw = 'hx-target="#overseer-meeting-pages" hx-select="#overseer-meeting-pages" hx-swap="outerHTML"' %}
 {% macro actions(p) -%}
 {% call dropdown(options=True) %}
+  {{ menu_item("Preview", hx_dialog(base ~ "/" ~ p.id ~ "/preview", "data-page-preview")) }}
   {{ menu_item("Edit", hx_dialog(base ~ "/" ~ p.id ~ "/edit", "data-page-edit")) }}
   {{ menu_item("Remove", 'data-write hx-delete="' ~ base ~ '/' ~ p.id ~ '" ' ~ redraw, danger=True) }}
 {% endcall %}

@@ -77,10 +77,8 @@ class Lookup:
         """The card's payload from a script's calls (name, arguments,
         answer), the last that names one; None where none does."""
         named = [self.payload(args) for name, args, _ in made if name == self.tool]
-        named = named or [
-            self.also[name](answer) for name, _, answer in made if name in self.also
-        ]
-        return named[-1] if named else None
+        led = [self.also[name](answer) for name, _, answer in made if name in self.also]
+        return next(reversed(named or [one for one in led if one]), None)
 
 
 @dataclass(frozen=True, slots=True)

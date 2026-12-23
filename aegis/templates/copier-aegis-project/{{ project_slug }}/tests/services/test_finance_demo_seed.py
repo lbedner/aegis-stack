@@ -232,6 +232,21 @@ class TestSeedDemo:
         assert len(values) > 1, "net worth should curve, not flatline"
 
     @pytest.mark.asyncio
+    async def test_what_they_have_put_by_shows_beside_the_house(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        """Charted together, $800 of savings and a $17k brokerage were no
+        bar at all next to a $533k house (2026-12-23)."""
+        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
+        await async_db_session.commit()
+
+        held = {
+            a.account_type: a.current_balance for a in await _accounts(async_db_session)
+        }
+        assert held["savings"] * 10 > held["property"]
+        assert held["brokerage"] * 3 > held["property"]
+
+    @pytest.mark.asyncio
     async def test_second_run_is_a_noop(self, async_db_session: AsyncSession) -> None:
         await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
         await async_db_session.commit()

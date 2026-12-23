@@ -2,7 +2,8 @@
 
 A drawn card rides its answer's trace as a ``chat_card`` marker; the
 settled message places a loader for it (``card_loader``), and this draws
-the kind's template from the card's frozen payload. A card that is gone,
+the kind's template from the card's kept payload (one up while its subject
+changes is drawn, and kept, again: ``cards.CardKind.again``). A card that is gone,
 whose kind is gone, or that belongs to another user's conversation says so
 (``changes.card_missing``, an approval card's own "gone").
 
@@ -63,8 +64,9 @@ def add_card_routes(router: APIRouter, mount: ChatSurface) -> None:
         # Read before the session that keeps it opens: it reads in its own.
         if again and (now := await cards.as_it_stands(row)):
             was = cards.kept(row)
-            async with get_async_session() as session:
-                row = await cards.redrawn(session, row.id, now)
+            if was and was[1] != now:
+                async with get_async_session() as session:
+                    row = await cards.redrawn(session, row.id, now)
         large = size == "large"
         found = await drawn(row, f"{mount.path}/cards/{row.id}", large)
         if found is None:

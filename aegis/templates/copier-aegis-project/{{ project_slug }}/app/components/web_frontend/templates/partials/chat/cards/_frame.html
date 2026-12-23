@@ -18,9 +18,9 @@
     <div class="text-sm font-medium text-aegis-text">{{ title }}</div>
     {% if subtitle %}<div class="text-xs text-aegis-muted mt-0.5">{{ subtitle }}</div>{% endif %}
   </div>
-  {% if again and url and change_resolved %}
+  {% if again and url %}
   {% from "components/macros/changes.html" import redraws_on_decision %}
-  {{ redraws_on_decision(url ~ "/again" ~ ("?size=large" if large else ""), "#dialog-body [data-card]" if large else "#" ~ drawn_id(url), verb="post") }}
+  {{ redraws_on_decision(url ~ "/again" ~ ("?size=large" if large else ""), "closest [data-card]", verb="post", select="[data-card]") }}
   {% endif %}
   {{ caller() }}
 </div>

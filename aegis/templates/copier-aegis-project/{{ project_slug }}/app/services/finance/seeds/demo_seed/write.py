@@ -18,6 +18,7 @@ from app.services.finance.models import (
 from app.services.finance.seeds.demo_household import (
     DEMO_ACCOUNTS,
     DEMO_SECURITIES,
+    DEMO_SHARES_HELD,
 )
 from app.services.finance.seeds.demo_plan import (  # noqa: F401
     _DEFAULT_MONTHS,
@@ -254,7 +255,7 @@ async def _write_investments(
         await service.upsert_security_price(
             security_id=security.id, price_date=anchor, close_price=price
         )
-        total_quantity_e8 = 0
+        total_quantity_e8 = DEMO_SHARES_HELD * _QUANTITY_SCALE
         for index, mark in enumerate(marks):
             buy_date = _day_in_month(mark, 16)
             if buy_date > anchor:

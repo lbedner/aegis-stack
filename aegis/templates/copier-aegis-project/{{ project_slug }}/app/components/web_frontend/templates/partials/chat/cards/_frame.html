@@ -5,8 +5,10 @@
    ``url`` is the card's own address; in the thread the frame opens
    ``url?size=large``, and in the dialog (``large``) it is just the card. #}
 {# ``fit``: as wide as what it holds, up to the answer's width (a table),
-   rather than the fixed width a chart draws into. #}
-{% macro card_frame(kind, title, subtitle, url, large=False, fit=False) %}
+   rather than the fixed width a chart draws into. ``again``: drawn again
+   in place when a change is decided anywhere on the page, for a kind that
+   follows its subject (``cards.CardKind.again``). #}
+{% macro card_frame(kind, title, subtitle, url, large=False, fit=False, again=False) %}
 {% from "components/macros/chat.html" import drawn_id %}
 <div data-card="{{ kind }}" {% if fit %}data-snug{% endif %}
      {% if not large %}id="{{ drawn_id(url) }}" {{ hx_dialog(url ~ "?size=large", "hx-trigger=\"click, keyup[key=='Enter']\"") }}
@@ -16,6 +18,10 @@
     <div class="text-sm font-medium text-aegis-text">{{ title }}</div>
     {% if subtitle %}<div class="text-xs text-aegis-muted mt-0.5">{{ subtitle }}</div>{% endif %}
   </div>
+  {% if again and url and change_resolved %}
+  {% from "components/macros/changes.html" import redraws_on_decision %}
+  {{ redraws_on_decision(url ~ "/again" ~ ("?size=large" if large else ""), "#dialog-body [data-card]" if large else "#" ~ drawn_id(url), verb="post") }}
+  {% endif %}
   {{ caller() }}
 </div>
 {% endmacro %}

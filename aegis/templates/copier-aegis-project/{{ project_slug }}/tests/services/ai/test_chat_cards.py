@@ -264,6 +264,69 @@ class TestDrawing:
             monkeypatch.undo()
             cards._offer()
 
+    @pytest.mark.asyncio
+    async def test_a_kind_that_follows_its_subject_is_drawn_again(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Up while what it shows changes: kept as it stands now, and as it
+        was once its subject is gone."""
+
+        class Ask(BaseModel):
+            case: str
+
+        class Kept(BaseModel):
+            title: str
+            done: int
+
+        done = {"renewal": 3}
+
+        async def prepare(ask: Ask) -> Kept:
+            if ask.case not in done:
+                raise ValueError("gone")
+            return Kept(title=ask.case, done=done[ask.case])
+
+        monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
+        monkeypatch.setattr(cards, "_KINDS", dict(cards._KINDS))
+        try:
+            cards.register_kind(
+                "folder",
+                Ask,
+                rows=0,
+                stored=Kept,
+                prepare=prepare,
+                again=lambda card: {"case": card.title},
+            )
+            result, _ = await _drawn("folder", {"case": "renewal"})
+            row = await cards.stored_card(result["id"])
+            assert row is not None
+
+            done["renewal"] = 4
+            now = await cards.as_it_stands(row)
+            assert now is not None
+            again = await cards.redrawn(async_db_session, row.id, now)
+            assert again.payload == {"title": "renewal", "done": 4}
+            del done["renewal"]
+            assert await cards.as_it_stands(again) is None
+        finally:
+            monkeypatch.undo()
+            cards._offer()
+
+    def test_a_lookup_is_asked_by_its_own_read_before_another(self) -> None:
+        """A read that comes to a card by its answer draws it only where the
+        card's own read was not made."""
+        folder = cards.Lookup(
+            "find_folder",
+            "Drawn.",
+            also={"open_folders": lambda a: {"case": a[0]} if len(a) == 1 else None},
+        )
+        listed = ("open_folders", {}, ["renewal"])
+
+        assert folder.asked([listed]) == {"case": "renewal"}
+        assert folder.asked([("open_folders", {}, ["a", "b"])]) is None
+        assert folder.asked([("elsewhere", {}, None)]) is None
+        found = ("find_folder", {"case": "passport"}, None)
+        assert folder.asked([found, listed]) == {"case": "passport"}
+
     def test_every_kind_is_in_the_tools_own_description(self) -> None:
         for name in cards.kind_names():
             assert f"- {name}" in (draw_card.__doc__ or "")

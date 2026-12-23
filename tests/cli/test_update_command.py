@@ -1796,6 +1796,57 @@ class TestAnswersRecordTheVersionThatRanTheUpdate:
         assert "aegis_version" not in yaml.safe_load(answers.read_text())
 
 
+class TestTheVersionIsStampedWhereItIsWritten:
+    """Both renders of an update carry the new version, so a file still naming
+    the old one reads as the project's own edit and is kept: a deploy agent's
+    image stayed on 0.14.0, which has no ``deploy-agent``, and restarted
+    forever (Steward, 2026-12-22)."""
+
+    def test_the_agents_image_moves_with_the_package(self, tmp_path: Path) -> None:
+        from aegis.commands.update import _stamp_version
+
+        (tmp_path / "app").mkdir()
+        init = tmp_path / "app" / "__init__.py"
+        init.write_text('__aegis_version__ = "0.14.0"\n')
+        compose = tmp_path / "docker-compose.dev.yml"
+        installs = "RUN uv pip install aegis-stack=={} || uv pip install aegis-stack\n"
+        redis = "    image: redis:7-alpine\n"
+        compose.write_text(
+            redis + "    image: app-deploy-agent:0.14.0\n" + installs.format("0.19.1")
+        )
+
+        assert _stamp_version(tmp_path, "0.22.0")
+
+        assert init.read_text() == '__aegis_version__ = "0.22.0"\n'
+        assert compose.read_text() == (
+            redis + "    image: app-deploy-agent:0.22.0\n" + installs.format("0.22.0")
+        )
+        assert not _stamp_version(tmp_path, "0.22.0")
+
+    def test_every_pin_the_template_writes_is_stamped(self, tmp_path: Path) -> None:
+        """A version written somewhere new is one the update would leave."""
+        from aegis.commands.update import _VERSION_PINS, _stamp_version
+
+        root = Path("aegis/templates/copier-aegis-project/{{ project_slug }}")
+        pin = "{{ aegis_version }}"
+        carrying = {
+            p.relative_to(root)
+            .as_posix()
+            .removesuffix(".jinja"): p.read_text().replace("{{ project_slug }}", "app")
+            for p in root.rglob("*.jinja")
+            if pin in p.read_text() and p.name != ".copier-answers.yml.jinja"
+        }
+        assert set(carrying) == set(_VERSION_PINS)
+        for name, text in carrying.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(text.replace(pin, "0.1.0"))
+
+        _stamp_version(tmp_path, "0.22.0")
+
+        for name, text in carrying.items():
+            assert (tmp_path / name).read_text() == text.replace(pin, "0.22.0")
+
+
 class TestDryRunPreviewsFiles:
     """The question a dry run is run for is "what will this do to my files".
 

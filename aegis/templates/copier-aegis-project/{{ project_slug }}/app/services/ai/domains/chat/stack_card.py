@@ -13,6 +13,8 @@ satisfy it, and no command: the card shows where the build stands."""
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel
 
 from app.core import ownership
@@ -37,6 +39,17 @@ class StackAsk(BaseModel):
     blueprint: str | None = None
     python_version: str | None = None
     name: str | None = None  # the project's
+
+
+# What a card drawn for a check that named no project is titled.
+STACK_TITLE = "Your stack"
+
+
+def from_check(args: dict[str, Any]) -> dict[str, Any]:
+    """A ``stack_check``'s arguments, the selection, as this card's; an
+    empty one is refused (``prepare``)."""
+    selection = {key: value for key, value in args.items() if value}
+    return {"title": selection.get("name") or STACK_TITLE, **selection}
 
 
 class StackPart(BaseModel):

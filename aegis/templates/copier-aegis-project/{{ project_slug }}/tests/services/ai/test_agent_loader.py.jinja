@@ -4,7 +4,7 @@
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 {%- if ai_framework == "pydantic-ai" %}
-from typing import Any
+from typing import Any, TypedDict
 {%- endif %}
 
 import pytest
@@ -568,15 +568,25 @@ class TestAWriteCalledFromAScript:
         assert ("`save_memory` is its own tool" in told) is hinted
 
 
+class _Page(TypedDict):
+    found: str
+
+
+class _NoPage(TypedDict):
+    error: str
+
+
 @contextmanager
 def a_script_function(*also: str) -> Iterator[AgentConfig]:
     """A code-mode agent holding one read, ``find_page``, that answers
-    "page about <query>" (and the tools ``also`` names); registered while
-    the block runs."""
+    "page about <query>", or an ``error`` for "nothing" (and the tools
+    ``also`` names); registered while the block runs."""
     from app.core.tools import register_tool, unregister_tool
 
-    async def find_page(query: str) -> dict[str, str]:
+    async def find_page(query: str) -> _Page | _NoPage:
         """Find a page."""
+        if query == "nothing":
+            return {"error": "no page is about nothing"}
         return {"found": f"page about {query}"}
 
     register_tool("find_page", find_page, effect="read", replace=True)
@@ -595,6 +605,28 @@ async def test_a_script_function_called_as_a_tool_runs_in_a_script() -> None:
 
     assert "page about hard cider" in told
     assert "Unknown tool" not in told
+
+
+@pytest.mark.parametrize(
+    ("query", "told_so"),
+    [("cider", "page about cider"), ("nothing", "no page is about nothing")],
+)
+async def test_an_answer_or_an_error_is_an_answer_in_a_script(
+    query: str, told_so: str
+) -> None:
+    """A found case read as an empty ``error`` beside its rows: a script
+    testing for one threw the case away and looked it up again
+    (2026-12-22). What is found has no such key, and an error stops it."""
+    with a_script_function() as config:
+        told = await _answered(
+            config,
+            _run_code_once(
+                f'page = await find_page(query="{query}")\n'
+                'print("thrown away" if "error" in page else page["found"])'
+            ),
+        )
+
+    assert told_so in told and "thrown away" not in told
 
 
 async def test_a_refusal_inside_a_script_stops_it_with_its_reason() -> None:

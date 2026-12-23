@@ -43,6 +43,11 @@ SERVICE_MIGRATION_SIGNATURES: dict[str, tuple[str, ...]] = {
         "agent_prompt_change",
         "note = 'One shape for every agent'",
     ),
+    "ai_asks_prompts": (
+        "row",
+        "agent_prompt_change",
+        "note = 'The script for each question'",
+    ),
     "ai_sentiment": ("table", "sentiment_analysis"),
     "ai_evals": ("table", "eval_run"),
     "ai_voice": ("table", "voice_profile"),

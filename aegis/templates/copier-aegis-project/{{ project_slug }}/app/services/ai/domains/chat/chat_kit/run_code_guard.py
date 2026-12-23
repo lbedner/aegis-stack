@@ -80,18 +80,26 @@ def in_scripts(response: Any, parameters: Any) -> Any:
 _EMPTY: dict[str, Any] = {"array": [], "string": "", "object": {}}
 
 
+def _refuses(schema: dict[str, Any]) -> bool:
+    """Whether an answer's shape is a refusal, ``Refused`` or a service's
+    own: an ``error`` and nothing else."""
+    return list(schema.get("properties", {})) == ["error"]
+
+
 def as_answered(
     schema: dict[str, Any] | None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """``schema`` (a tool's return schema) as a script reads it: without
-    its ``Refused`` branch, and its shapes, where it answers in several,
+    its refusals (``_refuses``), and its shapes, where it answers in several,
     one with every key; and the empty value of each key an answer may
     lack (``_EMPTY``, else None), which the call fills in.
 
     Stubbed as ``Part | Refused`` or ``Buildable | Blocked``, a script's
     ``found["options"]`` failed the sandbox's checker on the shape lacking
     the key, so a script asking a right question never ran (2026-12-14).
-    A refusal raises in the script instead (``one_answer``)."""
+    A refusal raises in the script instead (``one_answer``): merged in, it
+    gave every answer an empty ``error``, and a script testing
+    ``"error" in found`` threw a good one away (2026-12-22)."""
     branches = (schema or {}).get("anyOf")
     if schema is None or not branches:
         return schema, {}
@@ -100,7 +108,7 @@ def as_answered(
     def shape(branch: dict[str, Any]) -> dict[str, Any]:
         return defs.get(branch.get("$ref", "").rpartition("/")[2], branch)
 
-    kept = [b for b in branches if shape(b).get("title") != Refused.__name__]
+    kept = [b for b in branches if not _refuses(shape(b))]
     shapes = [shape(b) for b in kept]
     objects = all(one.get("type") == "object" for one in shapes)
     if not kept or (len(kept) == len(branches) and not objects):
@@ -151,8 +159,8 @@ def _merged(
 def one_answer(sandboxed: frozenset[str]) -> Any:
     """A capability inside code mode: each of the ``sandboxed`` tools is
     typed in a script as one answer (``as_answered``), an answer lacking a
-    key its other shapes have given it empty, and a ``Refused`` it returns
-    is raised there, so the script stops on it and the model reads why. A
+    key its other shapes have given it empty, and a refusal it returns
+    (``_refuses``) is raised there, so the script stops on it and the model reads why. A
     script that ignored a refusal printed "done" over a card never drawn
     (2026-12-13). Direct calls, native or over MCP, still answer as the
     tool does; any script, MCP's too, reads one."""
@@ -187,6 +195,8 @@ def one_answer(sandboxed: frozenset[str]) -> Any:
                 return result
             if isinstance(result, Refused):
                 raise RuntimeError(f"{REFUSED_IN_A_SCRIPT}{result.error}")
+            if isinstance(result, dict) and result.keys() == {"error"}:
+                raise RuntimeError(f"{REFUSED_IN_A_SCRIPT}{result['error']}")
             gap = gaps.get(tool_def.name)
             if not gap:
                 return result
@@ -197,53 +207,37 @@ def one_answer(sandboxed: frozenset[str]) -> Any:
     return _OneAnswer()
 
 
-# What a stack card drawn for a script is titled when the check named no
-# project, and what the script is told of it.
-STACK_TITLE = "Your stack"
-STACK_DRAWN = (
-    "This selection is drawn on a stack card, which carries its command: "
-    "say what changed, never the command."
-)
-
-
-async def with_stack_drawn(result: Any) -> Any:
-    """``result`` (a ``run_code`` return) with the last selection its
-    script checked (``stack_check``) drawn as a stack card, where the script
-    drew none and a card can be drawn, and saying so under ``drawn``.
-
-    Told to draw each check as a card, a local model checked every
-    selection on a Build a stack call and drew none, and asked to show it,
-    said it could not (2026-12-14): a check is drawn, whatever the model."""
+async def with_lookup_drawn(result: Any) -> Any:
+    """``result`` (a ``run_code`` return) with the last read its script made
+    that a card kind draws (``cards.Lookup``: a stack checked, a case looked
+    up) drawn as that card, where the script drew none of the kind and a
+    card can be drawn, and saying so under ``drawn``."""
     from pydantic_ai.messages import ToolReturn
 
-    from app.services.ai.domains.chat.cards import Drawn, draw_card
+    from app.services.ai.domains.chat import cards
     from app.services.ai.service.trace import sandbox_calls
 
     if not isinstance(result.return_value, dict):
         return result
     made = sandbox_calls(result)
     called = [(c.tool_name, c.args_as_dict()) for c, _ in made]
-    if any(
-        name == DRAW_CARD and args.get("kind") == "stack" for name, args in called
-    ):
-        return result
-    checked = [args for name, args in called if name == "stack_check"]
-    if not checked:
-        return result
-    # its arguments are the selection; an empty one draw_card refuses
-    selection = {k: v for k, v in checked[-1].items() if v}
-    title = selection.get("name") or STACK_TITLE
-    args = {"kind": "stack", "payload": {"title": title, **selection}}
-    drawn = await draw_card(**args)
-    if not isinstance(drawn, Drawn):
-        return result  # nowhere to draw (no turn, MCP): the check stands
-    told = {**result.return_value, "drawn": STACK_DRAWN}
-    after = made[-1][0].tool_call_id
-    return ToolReturn(
-        return_value=told,
-        content=result.content,
-        metadata=_with_call(result.metadata, after, DRAW_CARD, args, drawn),
-    )
+    drew = {args.get("kind") for name, args in called if name == DRAW_CARD}
+    for kind, lookup in cards.lookups():
+        asked = [args for name, args in called if name == lookup.tool]
+        if kind in drew or not asked:
+            continue
+        args = {"kind": kind, "payload": lookup.payload(asked[-1])}
+        drawn = await cards.draw_card(**args)
+        if not isinstance(drawn, cards.Drawn):
+            continue  # nowhere to draw (no turn, MCP): the read stands
+        said = " ".join(filter(None, (lookup.said, drawn.say)))
+        after = made[-1][0].tool_call_id
+        return ToolReturn(
+            return_value={**result.return_value, "drawn": said},
+            content=result.content,
+            metadata=_with_call(result.metadata, after, DRAW_CARD, args, drawn),
+        )
+    return result
 
 
 def _with_call(
@@ -328,9 +322,9 @@ def run_code_guard(granted: frozenset[str]) -> Any:
     bound (MCP) share a single lock. And a script that failed calling one
     of the write tools in ``granted`` is told to call it directly
     (``native_write_hint``): only those it holds, as pointing a read-only
-    agent at save_memory would send it after a tool it cannot call. A
-    selection a script checked is drawn where it holds ``draw_card``
-    (``with_stack_drawn``). A script function sent as a tool of its own
+    agent at save_memory would send it after a tool it cannot call. What
+    a card kind draws is drawn when a script reads it, where it holds
+    ``draw_card`` (``with_lookup_drawn``). A script function sent as a tool of its own
     runs in a script (``in_scripts``). A script run a moment ago
     (``AGAIN_SECONDS``) gets its result back with ``AGAIN``, not a second
     run. Where it holds ``draw_card``, a script that drew no card on a
@@ -396,9 +390,9 @@ def run_code_guard(granted: frozenset[str]) -> Any:
             async with lock:
                 # The sandbox's failure arrives as the retry the model reads.
                 try:
-                    result = await handler(args)
+                    result = ran_as = await handler(args)
                     if draws:
-                        result = await with_stack_drawn(result)
+                        result = await with_lookup_drawn(result)
                 except ToolRetryError as retry:
                     told = retry.tool_retry.content
                     hint = native_write_hint(str(retry), natives)
@@ -408,12 +402,13 @@ def run_code_guard(granted: frozenset[str]) -> Any:
             if draws and (note := cards.undrawn()):
                 result = _told(result, "card", note)
             # Kept only while it could still be given back, and never a
-            # script that drew: given back, its card would not be drawn.
+            # script that drew: given back, its card would not be drawn. One
+            # whose lookup was drawn for it has that card up already.
             now = time.monotonic()
             self._ran = {
                 k: v for k, v in self._ran.items() if now - v[0] <= AGAIN_SECONDS
             }
-            if not cards.drew():
+            if result is not ran_as or not cards.drew():
                 self._ran[key] = (now, result)
             return result
 

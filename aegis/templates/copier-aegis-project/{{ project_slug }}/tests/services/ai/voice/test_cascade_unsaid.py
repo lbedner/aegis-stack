@@ -154,7 +154,12 @@ async def test_an_answer_with_nothing_wrong_is_said_at_once(
         (f"{SHORT} Want me to dig into it?", SHORT),
         (f"{SHORT} Would you like me to compare it with May?", SHORT),
         (f"{SHORT} Anything else?", SHORT),
+        # hung on the end of what she said, not a sentence of its own
+        ("Thirteen are unfiled \u2014 want me to sort them?", "Thirteen are unfiled."),
         ("Want me to file both?", "Want me to file both?"),
+        # a question of its own, and a fact, after a comma
+        ("Before I file it, shall I use July's?",) * 2,
+        ("If he moves, let me know if the address changes.",) * 2,
         (f"{SHORT} Which one did you mean?", f"{SHORT} Which one did you mean?"),
     ],
 )

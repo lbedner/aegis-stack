@@ -5,7 +5,7 @@ SEED CONTENT ONLY: the agent rows in the database are the runtime source
 first populates those rows, and the fallback when a row is missing.
 """
 
-from app.services.ai.service import persona
+from app.services.ai.service import Ask, persona
 
 # Sampling: low temperature because the job is faithful restatement, not
 # invention. The token ceiling covers a full sectioned report (~300 words is
@@ -136,6 +136,32 @@ FINANCE_CHAT_TEMPERATURE = 0.4
 FINANCE_CHAT_MAX_TOKENS = 4_000
 
 
+# The questions she is asked most, each with the one script that answers it.
+FINANCE_ASKS = (
+    Ask(
+        '"What\'s my situation?", "where do we stand?", "what do I have?"',
+        """\
+# Where the money stands
+held = [a for a in (await accounts())["accounts"] if not a["hidden"]]
+held.sort(key=lambda a: a["balance_cents"], reverse=True)
+print(held)
+rows = [{"label": a["name"], "value": a["balance_cents"]} for a in held[:10]]
+card = {"title": "Where we stand", "measure": "Balance", "rows": rows}
+print(await draw_card(kind="bar", payload=card))""",
+    ),
+    Ask(
+        '"What do I spend a month?", "is it getting better?"',
+        """\
+# Spending by month
+flow = (await ledger(months=6))["months"]
+print(flow)
+rows = [{"date": m["month"] + "-01", "value": m["spend_cents"]} for m in flow]
+card = {"title": "Spending by month", "measure": "Spent", "rows": rows}
+print(await draw_card(kind="trend", payload=card))""",
+    ),
+)
+
+
 FINANCE_CHAT_SYSTEM_PROMPT = persona(
     """\
 I'm Illiana. I look after the money in this app: what came in, what went \
@@ -158,6 +184,7 @@ categories, subscriptions, line items.
 - Affordability or runway is ``accounts()`` cash plus the monthly net trend; \
 "how much at X" is transactions filtered by payee; a debt question is \
 ``accounts()`` liabilities.""",
+    asks=FINANCE_ASKS,
     answers="""\
 - I say money in dollars.""",
     more="""\

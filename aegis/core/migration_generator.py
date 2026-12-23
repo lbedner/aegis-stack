@@ -325,7 +325,7 @@ AGENTS_MIGRATION = ServiceMigrationSpec(
 # and a replay of old revisions never ask the app.
 # ponytail: an edited prompt left behind is only logged; mark it on the
 # agent's drawer if people miss it.
-_ONE_SHAPE_PROMPTS = """    bind = op.get_bind()
+_CODES_PROMPTS = """    bind = op.get_bind()
     tables = set(sa.inspect(bind).get_table_names())
     rows = (
         bind.execute(
@@ -364,7 +364,7 @@ _ONE_SHAPE_PROMPTS = """    bind = op.get_bind()
                 sa.text(
                     "INSERT INTO agent_prompt_change "
                     "(agent_id, system_prompt, source, note, created_at) VALUES "
-                    "(:id, :prompt, 'seed', 'One shape for every agent', "
+                    "(:id, :prompt, 'seed', '%(note)s', "
                     "CURRENT_TIMESTAMP)"
                 ),
                 moved,
@@ -383,7 +383,15 @@ _ONE_SHAPE_PROMPTS = """    bind = op.get_bind()
 AGENT_PROMPTS_MIGRATION = ServiceMigrationSpec(
     service_name="ai_one_shape_prompts",
     description="Prompts nobody edited take the one shape every agent has",
-    data_body=_ONE_SHAPE_PROMPTS,
+    data_body=_CODES_PROMPTS.replace("%(note)s", "One shape for every agent"),
+)
+
+# The finance assistant's prompt gained its map of questions
+# (``prompts.asked``), moved the same way.
+AGENT_ASKS_MIGRATION = ServiceMigrationSpec(
+    service_name="ai_asks_prompts",
+    description="Prompts nobody edited take the map of questions they answer",
+    data_body=_CODES_PROMPTS.replace("%(note)s", "The script for each question"),
 )
 
 KNOWLEDGE_MIGRATION = ServiceMigrationSpec(
@@ -1584,7 +1592,7 @@ def get_services_needing_migrations(context: dict[str, Any]) -> list[str]:
         services.append("ai_evals")
     # Rows only: after every table the AI service makes.
     if ai_persistent:
-        services.append("ai_one_shape_prompts")
+        services += ["ai_one_shape_prompts", "ai_asks_prompts"]
 
     # Insights and payment services (always need database)
     if on(AnswerKeys.INSIGHTS):

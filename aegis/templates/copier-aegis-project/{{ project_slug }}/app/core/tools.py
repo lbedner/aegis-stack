@@ -355,12 +355,14 @@ def card_tool_names() -> frozenset[str]:
     """Every registered tool whose result names approval cards. A process
     that only draws transcripts (a page, the Flet chat) never built an
     agent, so the registry is loaded here first."""
-    _load_once()
+    load_tools_once()
     return frozenset(t.name for t in _registry.values() if t.cards)
 
 
 @functools.cache
-def _load_once() -> None:
+def load_tools_once() -> None:
+    """``load_tools``, once a process: a caller that only reads the
+    registry, often."""
     load_tools()
 
 

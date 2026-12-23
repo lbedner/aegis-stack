@@ -361,7 +361,8 @@ class TTSService:
             await self._record_usage(
                 input_characters=len(request.text),
                 output_duration_seconds=length.seconds(
-                    bytes(said), speech_format(self.provider_type, self.model)
+                    bytes(said),
+                    request.format or speech_format(self.provider_type, self.model),
                 ),
                 latency_ms=int((time.perf_counter() - start_time) * 1000),
                 user_id=user_id,

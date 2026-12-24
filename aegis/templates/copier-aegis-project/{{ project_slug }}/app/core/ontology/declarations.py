@@ -201,7 +201,8 @@ class _Reader:
 
     def _modules(self, word: str) -> Iterator[Module]:
         """The app's modules whose source names ``word``."""
-        return (m for m in self.index.naming(word) if m.name.split(".")[0] == "app")
+        found = self.index.naming(word, tests=False)
+        return (m for m in found if m.name.split(".")[0] == "app")
 
     def _calls(self, name: str) -> Iterator[tuple[str, ast.Call]]:
         """Each call by ``name`` in the app's modules, with its module."""

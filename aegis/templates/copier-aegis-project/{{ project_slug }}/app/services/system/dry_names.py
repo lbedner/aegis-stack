@@ -174,7 +174,7 @@ class Names:
         return next(
             (
                 (m.name, name)
-                for m in self.index.naming(name)
+                for m in self.index.naming(name, tests=False)
                 if within(m.name, WORKER)
                 and any(f.qualname == name for f in m.functions)
             ),

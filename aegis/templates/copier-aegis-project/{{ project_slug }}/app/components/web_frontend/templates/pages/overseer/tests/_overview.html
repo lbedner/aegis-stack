@@ -1,0 +1,11 @@
+{# Overseer > Tests (overseer_tests): the totals, then each part of the app
+   with its tests, opening to its weak ones. #}
+{% from "components/macros/layout.html" import card, stats_strip %}
+{% from "components/macros/table.html" import data_table %}
+{% from "pages/overseer/_macros.html" import row_todos %}
+<div class="space-y-4">
+  {% if test_parts %}{{ stats_strip(test_figures, id="test-figures") }}{% endif %}
+  {% call card("By part", id="test-parts") %}
+    {{ data_table(test_columns, test_parts, empty="No tests in this build", detail=row_todos) }}
+  {% endcall %}
+</div>

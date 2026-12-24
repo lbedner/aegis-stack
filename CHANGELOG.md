@@ -13,9 +13,12 @@
   and says which repeat another (the same call, or a table written out as
   tests) and which pass whether or not the code works (either outcome taken,
   any of several words, input read back, a constant equal to itself, a mocked
-  Redis). On Overseer's Patterns page, in `<project> patterns` and in
-  `patterns check`; advice only, it never holds a change. `make weak-tests`
-  reads this repository's suite by the same rules.
+  Redis). In `<project> patterns` and `patterns check`, and on Overseer's
+  **Tests** page: each part of the app with its tests, opening to the weak
+  ones, each linked to its line. Illiana and MCP clients read the same: a
+  part's under `tests` in its `ontology` answer, every part's counts as the
+  `system.tests` aggregate. Advice only: it never holds a change.
+  `make weak-tests` reads this repository's suite by the same rules.
 - **Advice from a new rule can be recorded as known debt.** `patterns check
   --update` takes in the advice of a rule `.patterns-baseline.json` holds
   nothing of, so an upgrade that adds a rule does not flag old code on every

@@ -1,6 +1,6 @@
 """``patterns``: the app's patterns and macro catalog as a brief.
 
-The same report the Overseer's Patterns page renders, printed for an
+The same report Overseer's Patterns and Tests pages render, printed for an
 agent (or a person) to read before building: each pattern's steps, its
 rules with their reasons and every violation, the canonical example's
 source, and every instance; then the shared macros with their examples.

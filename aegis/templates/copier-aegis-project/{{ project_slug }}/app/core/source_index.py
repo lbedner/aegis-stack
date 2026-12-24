@@ -4,8 +4,9 @@ top-level names, what it imports, and the lines each name is used on.
 Overseer > Code goes from a name to its definition and lists every line
 that names it; the Server map, the load costs, the Service pattern and
 ``ownership`` read what each module imports, declares (``Declared``) and
-defines, and its docstring's first paragraph. Each file is parsed once per
-change, whoever asks.
+defines, and its docstring's first paragraph. An ``Index`` parses each file
+once per change, whoever asks, and keeps it; what only needs a test's
+imports reads those apart (``imports_of``).
 
 Static and shallow on purpose: a name defined at a module's top level, or
 imported, resolves, directly or through its module (``store.put``); one
@@ -18,7 +19,6 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, fields
 from enum import StrEnum
 from functools import cache, lru_cache
-from importlib.util import resolve_name
 import os
 from pathlib import Path
 from typing import TypeVar
@@ -27,9 +27,12 @@ from app.core.constants import ComponentName, ServiceName
 from app.core.parts import Category
 from app.core.source_functions import (
     Function,
+    Symbol,
     assigned,
     functions,
+    imported,
     registered_tools,
+    target_of,
 )
 
 ROOT = Path(__file__).resolve().parents[2]  # the project's: where ``app`` is
@@ -44,9 +47,6 @@ SKIPPED = frozenset(
     "__pycache__ node_modules site-packages dist build data site backups".split()
 )
 
-# A name's identity: its module (dotted), and the member it names there;
-# None names the module itself.
-Symbol = tuple[str, str | None]
 # A name as written: ``put``, or ``store.put`` through its module.
 Chain = tuple[str, ...]
 # How far a name may be re-exported (imported to be imported again).
@@ -119,25 +119,17 @@ def module_name(path: str) -> str:
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
+def package_of(path: str) -> str:
+    """The package ``path`` is in; an ``__init__.py`` is in its own."""
+    name = module_name(path)
+    return name if path.endswith("__init__.py") else name.rpartition(".")[0]
+
+
 def module_paths(name: str) -> tuple[str, str]:
     """``module_name`` the other way: the files ``app.core.store`` can be,
     a module's own or its package's ``__init__.py``."""
     base = name.replace(".", "/")
     return f"{base}.py", f"{base}/__init__.py"
-
-
-def _target(node: ast.ImportFrom, path: str) -> str:
-    """The module an ``from ... import`` reads from, relative ones resolved
-    against the importing file's package (an ``__init__.py`` its own)."""
-    if not node.level:
-        return node.module or ""
-    package = module_name(path)
-    if not path.endswith("__init__.py"):
-        package = package.rpartition(".")[0]
-    try:
-        return resolve_name("." * node.level + (node.module or ""), package)
-    except ImportError:
-        return ""  # above the project's top package
 
 
 def _spans(nodes: Iterable[ast.AST]) -> Iterator[tuple[Named, Chain]]:
@@ -165,21 +157,7 @@ def _parse(path: str, source: str) -> Module:
                 {t.id: node.lineno for t in targets if isinstance(t, ast.Name)}
             )
     nodes = list(ast.walk(tree))  # walked once, for imports and for names
-    imported: dict[str, Symbol] = {}
-    imports: set[str] = set()
-    for node in nodes:
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                local = alias.asname or alias.name.split(".")[0]
-                imported[local] = (alias.name if alias.asname else local, None)
-                imports.add(alias.name)
-        elif isinstance(node, ast.ImportFrom):
-            source_module = _target(node, path)
-            imports.add(source_module)
-            for alias in node.names:
-                imported[alias.asname or alias.name] = (source_module, alias.name)
-                if alias.name != "*":
-                    imports.add(f"{source_module}.{alias.name}")
+    names, imports = imported(nodes, package_of(path))
     uses: dict[Chain, set[int]] = {}
     for node, chain in _spans(nodes):
         uses.setdefault(chain, set()).add(node.lineno)
@@ -189,9 +167,9 @@ def _parse(path: str, source: str) -> Module:
         name,
         lines,
         defined,
-        imported,
+        names,
         {chain: tuple(sorted(lines)) for chain, lines in uses.items()},
-        frozenset(imports - {""}),
+        imports,
         _declared(tree),
         tuple(functions(tree, lines)),
         " ".join((ast.get_docstring(tree) or "").partition("\n\n")[0].split()),
@@ -218,6 +196,29 @@ def _declared(tree: ast.Module) -> Declared:
     return Declared(
         **{k.lower(): v for k, node in found.items() if node and (v := _value(node))}
     )
+
+
+def changed_at(root: Path, path: str) -> float | None:
+    """When ``path`` last changed; None once it is not there."""
+    try:
+        return (root / path).stat().st_mtime
+    except OSError:
+        return None
+
+
+def imports_of(root: Path, path: str) -> frozenset[str]:
+    """What ``path`` imports, and nothing more of it kept: for the tests,
+    more source than the app, which an ``Index`` would hold for good."""
+    return _imports(root, path, changed_at(root, path))
+
+
+@lru_cache(maxsize=4096)
+def _imports(root: Path, path: str, changed: float | None) -> frozenset[str]:
+    try:
+        tree = ast.parse((root / path).read_text(encoding="utf-8", errors="replace"))
+    except (OSError, SyntaxError, ValueError):
+        return frozenset()
+    return imported(ast.walk(tree), package_of(path))[1]
 
 
 Kept = TypeVar("Kept")
@@ -282,16 +283,10 @@ class Index:
     def __contains__(self, name: object) -> bool:
         return name in self.paths
 
-    def _mtime(self, path: str) -> float | None:
-        try:
-            return (self.root / path).stat().st_mtime
-        except OSError:
-            return None
-
     def _stamp(self, name: str) -> tuple[str, float] | None:
         """A module's file and when it last changed, while it is there."""
         path = self.paths.get(name)
-        mtime = self._mtime(path) if path else None
+        mtime = changed_at(self.root, path) if path else None
         return None if path is None or mtime is None else (path, mtime)
 
     def get(self, name: str) -> Module | None:
@@ -303,10 +298,12 @@ class Index:
         stamp = self._stamp(name)
         return _tree(self.root, *stamp) if stamp else None
 
-    def _texts(self) -> Iterator[tuple[str, str]]:
+    def _texts(self, tests: bool = True) -> Iterator[tuple[str, str]]:
         """Each module's name and source; one gone or unreadable is skipped."""
         for name, path in self.paths.items():
-            if (mtime := self._mtime(path)) is None:
+            if not tests and within(name, "tests"):
+                continue
+            if (mtime := changed_at(self.root, path)) is None:
                 continue
             try:
                 text = _text(self.root, path, mtime)
@@ -341,10 +338,10 @@ class Index:
                 found |= module.imports if module else set()
         return found
 
-    def naming(self, word: str) -> Iterator[Module]:
+    def naming(self, word: str, *, tests: bool = True) -> Iterator[Module]:
         """The modules whose source has ``word`` in it, the only ones a
-        reference to it can be in."""
-        for name, text in self._texts():
+        reference to it can be in; the tests not read unless ``tests``."""
+        for name, text in self._texts(tests):
             if word in text and (module := self.get(name)) is not None:
                 yield module
 
@@ -439,7 +436,7 @@ def _at(
         if isinstance(node, ast.ImportFrom) and node.lineno == line and node.module:
             start = lines[line - 1].find(node.module)
             if start <= col < start + len(node.module):
-                return Hit(module=_target(node, path))
+                return Hit(module=target_of(node, package_of(path)))
     for node, chain in _spans(ast.walk(tree)):
         if node.lineno != line:
             continue
@@ -479,14 +476,14 @@ def _may_name(module: Module, chain: Chain, word: str) -> bool:
     )
 
 
-def references(modules: Index, symbol: Symbol) -> list[Place]:
+def references(modules: Index, symbol: Symbol, *, tests: bool = True) -> list[Place]:
     """Every line naming ``symbol``: its definition, the imports of it, and
     each use, directly or through its module. Only modules whose source
     has its name are read, and each one's names are looked up, not walked."""
     module, member = symbol
     word = member or module.rpartition(".")[2]
     places = set()
-    for found in modules.naming(word):
+    for found in modules.naming(word, tests=tests):
         for chain, lines in found.uses.items():
             if (
                 _may_name(found, chain, word)

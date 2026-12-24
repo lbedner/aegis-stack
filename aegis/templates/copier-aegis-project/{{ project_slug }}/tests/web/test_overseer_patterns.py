@@ -2,7 +2,6 @@
 running app, and the frontend's macros rendered beside their calls."""
 
 from collections.abc import Generator
-from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -11,10 +10,8 @@ import pytest
 
 from app.components.web_frontend import macro_catalog, overseer_patterns
 from app.components.web_frontend.rendering import templates
-from app.services.system import testing_patterns
 from app.services.system.models import ComponentStatus
 from tests._conformance import CONFORMANCE
-from tests._files import write_tree
 from tests.web.dom import one, select, text
 from tests.web.overseer import sign_in, status_with
 
@@ -98,21 +95,6 @@ def test_every_installed_pattern_renders_its_report(
     assert select(html, "#pattern-steps [data-step]")
     assert select(html, "#pattern-rules [data-rule]")
     assert select(html, "#pattern-instances [data-route-group]")
-
-
-def test_the_tests_are_read_again_once_one_is_edited(
-    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Nothing reloads for a test, so the page looks for itself."""
-    monkeypatch.setattr(testing_patterns, "PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(overseer_patterns, "_VIEWS", {})
-    weak = "def test_up(c):\n    assert c.get('/').status_code in [200, 503]\n"
-    write_tree(tmp_path, {"tests/test_up.py": weak})
-    assert "test_up.py" in text(one(_get(client, "test"), "#pattern-rules"))
-
-    write_tree(tmp_path, {"tests/test_up.py": weak.replace("in [200, 503]", "== 200")})
-
-    assert "test_up.py" not in text(one(_get(client, "test"), "#pattern-rules"))
 
 
 class TestMacroCatalog:

@@ -1,0 +1,9 @@
+"""What the app's shared code holds, as figures (``app.core.aggregates``):
+its tests by part{% if include_database %}, and the outside systems the twin reads{% endif %}."""
+
+{% if include_database %}
+from app.services.system.outside_figures import OUTSIDE
+{% endif %}
+from app.services.system.testing_reads import TESTS
+
+AGGREGATES = ({% if include_database %}OUTSIDE, TESTS{% else %}TESTS,{% endif %})

@@ -393,7 +393,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
                 # The outside systems the twin reads: kept in a table.
                 *OUTSIDE_READ_FILES,
                 "tests/core/test_ontology_outside.py",
-                "app/services/system/aggregates.py",
+                "app/services/system/outside_figures.py",
                 "tests/services/test_system_aggregates.py",
                 "app/services/system/db_transactions.py",
                 "tests/services/test_db_transactions.py",

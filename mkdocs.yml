@@ -218,6 +218,7 @@ nav:
       - Server: overseer/server.md
       - Logs and Errors: overseer/logs-and-errors.md
       - Code: overseer/code.md
+      - Tests: overseer/tests.md
       - Resources: overseer/resources.md
       - Patterns: overseer/patterns.md
       - Secrets and Settings: overseer/secrets-and-settings.md

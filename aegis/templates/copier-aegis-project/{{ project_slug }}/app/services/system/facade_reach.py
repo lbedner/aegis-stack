@@ -66,7 +66,8 @@ def _outside(index: Index) -> dict[str, list[Module]]:
     (``app.services.meetings``): one read of the project, not one a folder.
     ponytail: kept for the index's life, as the parts report is."""
     found: dict[str, list[Module]] = {}
-    for m in sorted(index.naming(f"{SERVICE_PACKAGE}."), key=lambda m: m.name):
+    naming = index.naming(f"{SERVICE_PACKAGE}.", tests=False)
+    for m in sorted(naming, key=lambda m: m.name):
         if not within(m.name, "app") or within(m.name, SERVICE_PACKAGE):
             continue
         named = {".".join(n.split(".")[:3]) for n in m.imports}

@@ -39,6 +39,7 @@ from . import (
     overseer_server,
     overseer_settings,
     overseer_storage,
+    overseer_tests,
     overseer_web_frontend,
     overseer_worker,
 )
@@ -188,6 +189,7 @@ STANDALONE = {
     for item in (
         overseer_patterns.ITEM,
         overseer_code.ITEM,
+        overseer_tests.ITEM,
         overseer_logs.ITEM,
         overseer_errors.ITEM,
         overseer_resources.ITEM,
@@ -351,6 +353,9 @@ _PAGES: dict[tuple[str, str], SectionedPage] = {
     ),
     ("code", "code"): SectionedPage(
         "code", overseer_code.SECTIONS, overseer_code.section_context, workspace=True
+    ),
+    ("tests", "tests"): SectionedPage(
+        "tests", overseer_tests.SECTIONS, overseer_tests.section_context
     ),
     ("logs", "logs"): SectionedPage(
         "logs", overseer_logs.SECTIONS, overseer_logs.section_context, workspace=True

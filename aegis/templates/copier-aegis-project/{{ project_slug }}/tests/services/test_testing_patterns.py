@@ -46,6 +46,14 @@ def test_a_file_of_tests_is_an_instance(tmp_path: Path) -> None:
     }
 
 
+def test_a_test_gone_once_listed_is_left_out(tmp_path: Path) -> None:
+    """A checkout under way, or a link to nothing: the rest still show."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_gone.py").symlink_to(tmp_path / "nowhere.py")
+
+    assert len(_report(tmp_path).instances) == 2
+
+
 def test_the_example_is_one_sound_test(tmp_path: Path) -> None:
     """An agent copies it, so it is a test's own lines, not its file's."""
     report = _report(tmp_path)

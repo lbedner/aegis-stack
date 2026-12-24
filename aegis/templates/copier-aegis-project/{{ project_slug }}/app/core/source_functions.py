@@ -1,10 +1,16 @@
 """What a module's functions say, read from its syntax tree for
 ``source_index``: each one's parameters as written, the names it calls and
-how much it does. The Service pattern reads its rule from these."""
+how much it does; and what the module imports. The Service pattern reads its
+rule from these."""
 
 import ast
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from importlib.util import resolve_name
+
+# A name's identity: its module (dotted), and the member it names there;
+# None names the module itself.
+Symbol = tuple[str, str | None]
 
 
 @dataclass(frozen=True)
@@ -212,6 +218,41 @@ def functions(
             yield from functions(child, lines, f"{prefix}{child.name}.")
         elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
             yield _function(child, prefix + child.name, lines)
+
+
+def imported(
+    nodes: Iterable[ast.AST], package: str
+) -> tuple[dict[str, Symbol], frozenset[str]]:
+    """What the imports in ``nodes`` (a tree, walked) of a module in
+    ``package`` name: each local name's symbol, and every module read from
+    with each name taken from one (``source_index.Module.imports``)."""
+    names: dict[str, Symbol] = {}
+    imports: set[str] = set()
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".")[0]
+                names[local] = (alias.name if alias.asname else local, None)
+                imports.add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            module = target_of(node, package)
+            imports.add(module)
+            for alias in node.names:
+                names[alias.asname or alias.name] = (module, alias.name)
+                if alias.name != "*":
+                    imports.add(f"{module}.{alias.name}")
+    return names, frozenset(imports - {""})
+
+
+def target_of(node: ast.ImportFrom, package: str) -> str:
+    """The module an ``from ... import`` reads from, relative ones resolved
+    against the importing file's ``package``."""
+    if not node.level:
+        return node.module or ""
+    try:
+        return resolve_name("." * node.level + (node.module or ""), package)
+    except ImportError:
+        return ""  # above the project's top package
 
 
 def registered_tools(tree: ast.AST) -> frozenset[str]:

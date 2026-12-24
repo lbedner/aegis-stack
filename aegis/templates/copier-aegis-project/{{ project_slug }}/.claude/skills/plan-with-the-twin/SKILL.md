@@ -57,7 +57,9 @@ for that kind of work (`add-api-endpoint`, `add-model-and-migration`, ...).
    ```
 
    A part that already has findings is known debt: the plan must not add to
-   it.
+   it. Its `tests` say how many cover it and which are weak (they repeat
+   another, or pass whether or not the code works), each with what to do: do
+   not copy one, and do not count on one to catch a mistake in the change.
 
 3. **For a route change, walk the route first.** Every hop it can take,
    read from the code without sending it, each at its file and line:

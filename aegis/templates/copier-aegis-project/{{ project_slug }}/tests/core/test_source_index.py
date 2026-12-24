@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from app.core import source_index
+from app.core import ownership, source_index
 from app.core.ontology import calls
-from app.services.system import patterns, service_patterns
+from app.services.system import patterns, service_parts, service_patterns
 from tests._files import write_tree
 
 FILES = {
@@ -106,6 +106,21 @@ def test_a_summary_is_the_whole_first_paragraph(tmp_path: Path) -> None:
         },
     )
     assert source_index.at(tmp_path).get("app.db").summary == "One sentence, wrapped."
+
+
+def test_what_starts_with_the_app_keeps_none_of_its_tests(project: Path) -> None:
+    """They are more source than the app, and what is read is kept for as
+    long as it runs: whose a test is, and the parts report, need its
+    imports alone."""
+    test = "tests/test_auth.py"
+    write_tree(project, {test: "from app.services.auth import service\n"})
+    write_tree(project, {"app/services/notes/jobs.py": "service = 1\nJOBS = []\n"})
+
+    assert ownership.owner(test, source_index.at(project))
+    assert patterns.report(service_parts.PARTS, project).instances
+
+    for kept in (source_index._modules, source_index._texts):
+        assert (project, test) not in kept
 
 
 def test_each_file_is_parsed_once_whoever_reads_it(

@@ -93,7 +93,7 @@ def test_the_map_names_every_figure_by_its_key() -> None:
     import re
 
     from app.core.ontology.summary import outside_reads
-    from app.services.system.aggregates import OutsideFigures, SystemFigures
+    from app.services.system.outside_figures import OutsideFigures, SystemFigures
 
     named = set(re.findall(r"[a-z]+(?:_[a-z]+)*", outside_reads("hq")))
 
@@ -111,7 +111,7 @@ def test_a_script_sees_each_aggregates_figures_by_name() -> None:
     from typing import get_args, get_type_hints
 
     from app.core.tools import get_tool, load_tools
-    from app.services.system.aggregates import OutsideFigures
+    from app.services.system.outside_figures import OutsideFigures
 
     load_tools()
     tool = get_tool("aggregate")

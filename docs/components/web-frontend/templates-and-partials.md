@@ -246,8 +246,6 @@ one there. The same page's Backend group shows the app's patterns detected
 from the running code: routes (`app/services/system/patterns.py`), services
 and their session handling (`app/services/system/service_patterns.py`), each
 service against the service standard (`app/services/system/service_parts.py`),
-the project's own tests, where one repeats another or passes whether or not
-the code works (`app/services/system/testing_patterns.py`, advice only),
 and, with the worker installed, worker tasks on any engine
 (`app/components/worker/patterns.py`). `<project> patterns` prints the same
 report for an agent to read before building.

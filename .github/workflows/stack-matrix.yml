@@ -306,8 +306,8 @@ jobs:
   # breaking a rule that holds a change (enforced, or gated) blocks it
   # (``--strict``), known debt aside; her comment explains it, and posts
   # whether or not the model answers; each new finding on a changed line gets
-  # her own thread (scripts/illiana_threads.py). What the change touches goes
-  # in the job summary. Make "Illiana" a required check to hold the merge on it.
+  # her own thread (scripts/illiana_threads.py), advice on a test aside. What
+  # the change touches goes in the job summary. Make "Illiana" a required check to hold the merge on it.
   conformance:
     name: Illiana
     needs: changes

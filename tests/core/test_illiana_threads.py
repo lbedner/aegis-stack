@@ -86,6 +86,15 @@ def test_each_push_posts_the_new_resolves_the_fixed_and_keeps_the_rest() -> None
     assert [t.key for t in plan.reopen] == ["again"]
 
 
+def test_advice_on_a_test_opens_no_thread() -> None:
+    """main takes no merge with a thread open, and a weak test holds none.
+    Once its rule holds a change, it gets a thread like any other."""
+    advice = _spot(1, "weak", blocking=False)._replace(check="test.one-table")
+    held = _spot(2, "held")._replace(check="test.one-call")
+
+    assert threads.plan([advice, held], {STORE: {1, 2}}, []).post == [held]
+
+
 def test_every_reply_resolve_and_reopen_is_one_request_in_order() -> None:
     todo = threads.Plan(
         post=[],

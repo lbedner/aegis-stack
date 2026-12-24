@@ -28,6 +28,9 @@ HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 MARK = "<!-- illiana-spot: {} -->"
 MARKED = re.compile(r"<!-- illiana-spot: (.+?) -->")
 
+# The rules on a project's own tests (``testing_patterns``, in the template).
+TESTS = "test."
+
 
 class Spot(NamedTuple):
     """One new place, on its template line (None: no line has its text)."""
@@ -90,12 +93,15 @@ def nearest(lines: Sequence[str], text: str, line: int) -> int | None:
 
 def plan(found: list[Spot], shown: dict[str, set[int]], had: list[Thread]) -> Plan:
     """Post each new place the diff shows, once; resolve her open threads
-    whose place is gone; reopen a blocking one resolved while it stands."""
+    whose place is gone; reopen a blocking one resolved while it stands.
+    Advice on a test gets none: main takes no merge with a thread open."""
     keys = {s.key for s in found}
     blocking = {s.key for s in found if s.blocking}
     known = {t.key for t in had}
     post: dict[str, Spot] = {}
     for spot in found:
+        if not spot.blocking and spot.check.startswith(TESTS):
+            continue
         if spot.key not in known and spot.line in shown.get(spot.path, set()):
             post.setdefault(spot.key, spot)
     return Plan(

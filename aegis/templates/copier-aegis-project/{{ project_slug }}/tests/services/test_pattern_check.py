@@ -70,6 +70,28 @@ def test_the_baseline_only_shrinks(tmp_path: Path) -> None:
     assert f"{STORE}:2" in out  # never folded into the known debt
 
 
+def test_advice_the_baseline_never_heard_of_is_known_debt_once(
+    tmp_path: Path,
+) -> None:
+    """A pattern added since the baseline was written: its findings are the
+    project's debt, not each change's. One that holds a change is not let in."""
+    write_tree(tmp_path, {STORE: "a = 1\nb = 2\nc = 3\n"})
+    index = _at(tmp_path)
+    check([_finding(f"{STORE}:1")], index, update=True)
+    advice = _finding(f"{STORE}:2", severity="warn").model_copy(
+        update={"check": "test.one-table"}
+    )
+    held = advice.model_copy(update={"check": "async.off-the-loop", "gated": True})
+
+    check([_finding(f"{STORE}:1"), advice, held], index, update=True)
+
+    assert check([advice], index)[0].startswith("Illiana: clear. 0 advisory; 2 known")
+    assert check([held], index, strict=True)[1] == 1
+    later = advice.model_copy(update={"evidence": (f"{STORE}:2", f"{STORE}:3")})
+    check([_finding(f"{STORE}:1"), later], index, update=True)
+    assert f"{STORE}:3" in check([later], index)[0]
+
+
 def test_advisory_unless_strict_and_strict_only_on_an_error(tmp_path: Path) -> None:
     write_tree(tmp_path, {STORE: READ})
     index = _at(tmp_path)

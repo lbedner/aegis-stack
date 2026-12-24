@@ -1,5 +1,6 @@
 """``patterns review``: Illiana's write-up of a change's new findings."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,20 @@ def test_every_finding_is_listed_whatever_she_says(fresh: list) -> None:  # type
     assert "An invented finding." not in text  # not a finding's rule: not listed
     assert text.index(pattern_review.OPINION) < text.index("The module could be split.")
     assert text.startswith(pattern_review.MARKER)
+
+
+def test_what_blocks_is_told_first(tmp_path: Path) -> None:
+    """Advice past what she is told is only counted; a block never is."""
+    many = range(1, pattern_review.MOST_LISTED + 1)
+    write_tree(tmp_path, {STORE: "".join(f"a{i} = {i}\n" for i in many)})
+    advice = _finding(*(f"{STORE}:{i}" for i in many)).model_copy(
+        update={"severity": "warn", "check": "test.one-table"}
+    )
+    spots = new_spots([advice, _finding(f"{STORE}:7")], source_index.at(tmp_path))
+
+    told = json.loads(pattern_review.facts(spots, ""))["new_findings"]
+
+    assert told[0]["check"] == CHECK
 
 
 async def test_nothing_new_gets_her_seal_and_asks_no_one(

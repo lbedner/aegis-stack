@@ -231,10 +231,12 @@
 </li>
 {% endmacro %}
 
-{# The chat's two verbs, wherever the surface shows: a fresh thread, and
-   the history dialog. #}
-{% macro chat_toolbar(path) %}
+{# The chat's verbs, wherever the surface shows: what waits for a yes
+   (``approvals``, the review list's URL, in the side drawer), a fresh
+   thread, and the history dialog. #}
+{% macro chat_toolbar(path, approvals=None) %}
 <div class="flex items-center gap-2">
+  {% if approvals %}<button type="button" data-approvals {{ hx_drawer(approvals) }} title="Waiting for your approval" class="{{ button_classes('default', 'xs') }} whitespace-nowrap">Approvals</button>{% endif %}
   <button type="button" {{ hx_thread(path ~ "/conversations/new") }} class="{{ button_classes('default', 'xs') }} whitespace-nowrap">New conversation</button>
   <button type="button" {{ hx_dialog(path ~ "/conversations") }} class="{{ button_classes('default', 'xs') }} whitespace-nowrap">History</button>
 </div>

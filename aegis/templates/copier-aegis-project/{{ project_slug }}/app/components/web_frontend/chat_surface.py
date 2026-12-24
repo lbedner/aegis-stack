@@ -96,7 +96,7 @@ class ChatSurface:
     operator_controls: bool = True
     builds_stacks: bool = False  # Build a stack on the stage: Overseer's only
     # Whether its agent proposes changes for someone to approve: the queue
-    # of them beside the thread, left out where its agent only reads.
+    # of them a click away, left out where its agent only reads.
     approvals: bool = True
     # Whether its users may speak a turn and hear one read aloud: paid per
     # use, so a mount whose budget does not count them leaves both out.
@@ -418,6 +418,11 @@ async def message_context(
     }
 
 
+def approvals_url(chat: ChatSurface) -> str | None:
+    """What the chat's Approvals button opens; None where its agent only reads."""
+    return CARDS.PATH if CARDS and chat.approvals else None
+
+
 async def surface_context(chat: ChatSurface) -> dict[str, Any]:
     """The surface, wherever it is mounted: it opens on the most recent
     conversation, blank only when there is none."""
@@ -430,16 +435,11 @@ async def surface_context(chat: ChatSurface) -> dict[str, Any]:
         | _call_context(chat)
         | {
             "section_subtitle": f"Ask {thread['assistant']} anything",
-            # What a turn may carry (``attachments.composer``).
             "composer": composer(),
             "picker": PERSISTED and chat.operator_controls,
             # Voice profiles are rows: the voice chip needs a database.
             "voices": HAS_VOICE and PERSISTED and chat.operator_controls,
             "agent_url": agent_url(chat),
-            # The change queue lives with a persisted AI backend.
-            "approvals": CARDS.PATH if CARDS and chat.approvals else None,
-            # What a decision anywhere on the page sends (``changes.RESOLVED``).
-            "resolved_event": CARDS.RESOLVED if CARDS else None,
         }
     )
 

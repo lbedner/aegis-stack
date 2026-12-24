@@ -33,6 +33,15 @@
   fiftieth of the tallest, it is under the chart's title with its figure; a
   date keeps its place however small.
 - **A monthly chart's axis reads "Oct", not "2026-10".**
+- **What waits for approval no longer takes a line over every conversation.**
+  It is an **Approvals** button in the chat's header, opening in the side
+  drawer. An app's own chat page shows it by passing
+  `chat_surface.approvals_url(mount)` to `chat_toolbar`.
+- **Escape, or a click beside it, closes a drawer or dialog alone**, not the
+  side chat it was opened from; and a batch decided with some of it skipped
+  no longer holds the drawer open as unsaved.
+- **A page opens at its top in an app shell that scrolls inside
+  `#app-content`**, not where the last page was left.
 
 ## [0.23.1] - 2026-12-23
 

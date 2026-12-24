@@ -12,7 +12,7 @@ from fastapi import Depends
 from app.components.backend.api.ai.service import own_user
 from app.services.ai.service import VOICE_AGENT_SLUG
 
-from .chat_surface import ChatSurface
+from .chat_surface import ChatSurface, approvals_url
 from .overseer_access import Viewer, viewer
 from .overseer_ai_common import HAS_EVALS, PARTIALS
 from .rendering import templates
@@ -37,6 +37,7 @@ OVERSEER = ChatSurface(
 )
 # The Overseer shell mounts the chat drawer wherever this is set.
 templates.env.globals["chat_path"] = OVERSEER.path
+templates.env.globals["chat_approvals"] = approvals_url(OVERSEER)
 
 
 def reply_used(meta: dict[str, Any]) -> list[tuple[str, Any]]:

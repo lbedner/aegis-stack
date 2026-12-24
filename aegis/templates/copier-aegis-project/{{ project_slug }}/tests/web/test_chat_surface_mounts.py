@@ -310,18 +310,12 @@ def test_a_mount_may_leave_speech_out(turns: list[dict[str, Any]]) -> None:
     assert client.post("/chat/speech/transcripts").status_code in (404, 405)
 
 
-@pytest.mark.skipif(not chat_surface.PERSISTED, reason="no queue without a database")
-def test_a_mount_whose_agent_only_reads_has_no_approvals(
-    turns: list[dict[str, Any]], client: TestClient
-) -> None:
-    """The queue of proposed changes waiting on someone sits beside the
-    thread, unless the mount says its agent proposes none (``approvals``)."""
-    app = FastAPI()
-    app.include_router(chat_router(replace(MOUNT, approvals=False), allow))
-    reading = TestClient(app, headers={"x-user": "7", "x-project": "3"})
-
-    none(reading.get("/chat/drawer").text, "[data-approvals]")
-    one(client.get("/chat/drawer").text, "[data-approvals]")
+def test_a_mount_whose_agent_only_reads_has_no_approvals() -> None:
+    """The queue of proposed changes waiting on someone is a click away,
+    unless the mount says its agent proposes none (``approvals``)."""
+    waiting = "/partials/changes" if chat_surface.PERSISTED else None
+    assert chat_surface.approvals_url(MOUNT) == waiting
+    assert chat_surface.approvals_url(replace(MOUNT, approvals=False)) is None
 
 
 @pytest.mark.skipif(not chat_surface.HAS_VOICE, reason="no voice, no quiet to count")

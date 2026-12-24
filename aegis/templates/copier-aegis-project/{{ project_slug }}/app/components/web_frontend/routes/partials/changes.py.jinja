@@ -48,8 +48,8 @@ from app.services.change_queue.deps import (
 
 PATH = "/partials/changes"
 router = APIRouter(prefix=PATH)
-# Sent with every decision, so another copy of the queue on the page (the
-# chat's waiting list) redraws.
+# Sent with every decision, so what it changed redraws elsewhere on the page
+# (``redraws_on_decision`` in components/macros/changes.html).
 RESOLVED = "change:resolved"
 # Sent when a card is revised in the dialog, with the card's URL: every copy
 # of that card on the page fetches itself again (``_refresh``).

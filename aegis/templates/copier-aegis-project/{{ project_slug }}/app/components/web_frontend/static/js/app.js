@@ -478,7 +478,11 @@ document.body.addEventListener('htmx:beforeHistorySave', () => {
   leftPath = window.location.pathname;
 });
 document.body.addEventListener('htmx:pushedIntoHistory', () => {
-  if (leftPath !== window.location.pathname && !window.location.hash) window.scrollTo(0, 0);
+  if (leftPath !== window.location.pathname && !window.location.hash) {
+    window.scrollTo(0, 0);
+    // From ``md`` up the app shell's page scrolls inside this, not the window.
+    document.getElementById('app-content')?.scrollTo(0, 0);
+  }
   revealHash();
   markCurrent(document.querySelectorAll('#overseer-nav a[href]'), window.location.pathname);
   // Overseer > Code swaps only its file: the tree's link is the address.
@@ -704,7 +708,11 @@ document.addEventListener('click', (event) => {
   }
   if (!drawer) return;
   const verdict = outsideClick(drawer, event.target);
-  if (verdict === 'close') drawer.close();
+  if (verdict === 'close') {
+    drawer.close();
+    // Over a side chat, its scrim would close that too.
+    if (event.target.matches('[data-scrim]')) event.stopPropagation();
+  }
   if (verdict === 'hold') {
     event.preventDefault();
     event.stopPropagation();
@@ -714,8 +722,9 @@ document.addEventListener('click', (event) => {
 document.addEventListener('keydown', (event) => {
   const drawer = document.getElementById('drawer');
   const modal = document.getElementById('dialog');
-  if (event.key !== 'Escape' || (modal && modal.open)) return; // its cancel, below
-  if (drawer && drawer.open) dismiss(drawer);
+  if (event.key !== 'Escape' || !(modal?.open || drawer?.open)) return;
+  event.stopPropagation(); // the side chat under it stays
+  if (!modal?.open) dismiss(drawer); // the modal's own is its cancel, below
 });
 // A modal's Escape arrives as ``cancel``; what holds it cancels the cancel.
 document.addEventListener('cancel', (event) => {
@@ -738,6 +747,9 @@ document.body.addEventListener('htmx:afterRequest', (event) => {
 document.body.addEventListener('htmx:afterSwap', (event) => {
   const id = event.detail.target?.id;
   if (id === 'drawer-body' || id === 'dialog-body') markClean(event.detail.target.closest('dialog'));
+  // A decided batch replaced the form its ticks were in, so the request's
+  // end (above) finds no panel round it.
+  if (event.detail.elt.matches?.('[data-change-batch]')) markClean(event.detail.elt.closest('dialog'));
 });
 // ``close`` does not bubble; the capture phase still sees it.
 document.addEventListener('close', (event) => {

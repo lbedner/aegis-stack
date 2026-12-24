@@ -9,6 +9,14 @@
 
 ### Added
 
+- **A POST that creates something is tested from its facts.** A route's test
+  class says where it is, what it needs, what it may take and what it refuses;
+  `Creates` (`tests/_creates.py`, with a database) holds the tests: what was
+  sent reads back, a bad body is refused, nobody signed out makes or lists one,
+  nobody else is shown yours. Finance's accounts, bills, goals, envelopes,
+  payees and categories, meeting pages and runner tokens are tested this way.
+  Overseer's **Tests** page counts the tests a class takes from its base, and
+  lists them.
 - **Weak tests are flagged.** A **Test** pattern reads a project's own tests
   and says which repeat another (the same call, or a table written out as
   tests) and which pass whether or not the code works (either outcome taken,
@@ -26,6 +34,8 @@
 
 ### Fixed
 
+- **A project's tests pass with `AUTH_ENABLED=false` in its `.env`.** They read
+  the setting, so every test of whose rows are whose failed there.
 - **Going back from a full-screen call shows the call.** "Back to the chat"
   showed the page as it was before the call, its turns and charts nowhere. A
   turn sent just after hanging up is no longer wiped by the thread reloading.

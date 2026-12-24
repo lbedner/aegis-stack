@@ -5,9 +5,17 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from tests._creates import Creates
 from tests._meetings import a_meeting
 
 PAGES = "/api/v1/meetings/pages"
+
+
+class TestPages(Creates):
+    path = PAGES
+    needs = {"title": "Top bugs"}
+    takes = {"text": "What broke?", "asks": True, "every_seconds": 300}
+    refuses = ({"title": "  "}, {"every_seconds": -1}, {"board": "nope"})
 
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # one flow, read back after each step
@@ -32,7 +40,6 @@ async def test_an_owner_makes_pages_and_chooses_which_a_meeting_shows(
         f"{PAGES}/choice", json={"page_ids": ids[:1], "seconds": 30}
     )
     read = authenticated_client.get(f"{PAGES}/choice", params={"meeting_id": meeting})
-    untitled = authenticated_client.post(PAGES, json={"title": "  "})
     unknown = authenticated_client.put(f"{PAGES}/choice", json={"page_ids": [999]})
     removed = authenticated_client.delete(f"{PAGES}/{bugs.json()['id']}")
 
@@ -43,7 +50,7 @@ async def test_an_owner_makes_pages_and_chooses_which_a_meeting_shows(
     assert chosen.status_code == 200, chosen.text
     assert (default.json()["meeting_id"], default.json()["seconds"]) == (None, 30)
     assert read.json()["page_ids"] == ids
-    assert (untitled.status_code, unknown.status_code) == (422, 404)
+    assert unknown.status_code == 404
     assert removed.status_code == 204
     assert [p["title"] for p in authenticated_client.get(PAGES).json()] == ["Goals"]
     after = authenticated_client.get(f"{PAGES}/choice", params={"meeting_id": meeting})

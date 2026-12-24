@@ -19,17 +19,6 @@ from starlette.middleware.sessions import SessionMiddleware
 
 
 @pytest.fixture(autouse=True)
-def _enable_auth():
-    """Force real auth on for this module."""
-    prior = settings.AUTH_ENABLED
-    settings.AUTH_ENABLED = True
-    try:
-        yield
-    finally:
-        settings.AUTH_ENABLED = prior
-
-
-@pytest.fixture(autouse=True)
 def _clear_oauth_credentials():
     """Default each test to *no* OAuth credentials configured. Tests that
     need providers configured opt in explicitly via ``monkeypatch``."""

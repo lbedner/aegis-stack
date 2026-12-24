@@ -117,15 +117,17 @@ ADVICE = {
 @dataclass
 class Case:
     """One test: a function pytest collects, at a module's top level or in
-    a class (``TestStore.test_put``)."""
+    a class (``TestStore.test_put``). Or a class with a ``base`` to follow
+    for the tests it is handed (``testing_patterns``)."""
 
     name: str
     start: int  # its first decorator's line, or its own
     line: int  # its ``def``'s
     end: int
-    statements: int  # in its body, a docstring not counted
-    documented: bool
-    parametrized: bool
+    statements: int = 0  # in its body, a docstring not counted
+    documented: bool = False
+    parametrized: bool = False
+    base: str = ""  # the class that hands it on
     weak: list[tuple[Weak, int]] = field(default_factory=list)
 
 
@@ -134,6 +136,10 @@ def cases(source: str) -> list[Case]:
     tree = ast.parse(source)
     found = []
     for scope, prefix in _scopes(tree):
+        if isinstance(scope, ast.ClassDef) and scope.bases:
+            start, end = span(scope)
+            base = ast.unparse(scope.bases[0])
+            found.append(Case(scope.name, start, scope.lineno, end, base=base))
         read = [(_case(f, prefix), f) for f in scope.body if _collected(f)]
         for case, func in read:
             case.weak += _alone(func)
@@ -152,8 +158,13 @@ def _scopes(tree: ast.Module) -> Iterator[tuple[ast.Module | ast.ClassDef, str]]
             yield node, f"{node.name}."
 
 
+def is_test(name: str) -> bool:
+    """Whether pytest runs a function called ``name``."""
+    return name.startswith("test")
+
+
 def _collected(node: ast.stmt) -> bool:
-    return isinstance(node, Func) and node.name.startswith("test")
+    return isinstance(node, Func) and is_test(node.name)
 
 
 def _case(func: Func, prefix: str) -> Case:

@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 
 from app.components.backend.middleware.performance import metrics_service
 {%- if include_auth %}
-from app.core.config import settings
 {%- endif %}
 
 
@@ -24,17 +23,6 @@ def _reset_metrics_service():
 
 
 {% if include_auth -%}
-@pytest.fixture(autouse=True)
-def _enable_auth():
-    """Auth on — these tests cover the auth-gated branch."""
-    prior = settings.AUTH_ENABLED
-    settings.AUTH_ENABLED = True
-    try:
-        yield
-    finally:
-        settings.AUTH_ENABLED = prior
-
-
 class TestMetricsEndpointsAuthGated:
     def test_summary_requires_auth(self, client: TestClient) -> None:
         response = client.get("/api/v1/metrics/summary")

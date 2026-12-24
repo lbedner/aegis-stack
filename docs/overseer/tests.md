@@ -22,7 +22,12 @@ a link to each one's line in Code:
 | Repeats a constant's value | `LIMIT == 50` |
 | Mocks Redis | Where the shared fake would keep the data |
 
-It is advice: nothing fails on it. The same findings are in the shell with
+A part also opens to its test classes that take their tests from a base class,
+such as a route whose facts alone are written down (`Creates`): each base with
+the tests it hands on, and a link to each class. Every one of those tests is in
+the counts, under the class that runs it.
+
+The weak tests are advice: nothing fails on them. The same findings are in the shell with
 `<project> patterns check`, which lists only the ones not in
 `.patterns-baseline.json`.
 

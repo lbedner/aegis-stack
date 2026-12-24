@@ -31,15 +31,8 @@ from tests.conftest import DEFAULT_USER_PASSWORD as _PASSWORD
 
 
 @pytest.fixture(autouse=True)
-def _enable_auth():
-    """Force real auth on for this module + reset rate-limiter state per test.
-
-    ``get_current_user_from_token`` returns a synthetic ``dev@localhost.dev``
-    user when ``AUTH_ENABLED`` is False so zero-config dev "just works".
-    Auth tests need real token verification, so we flip it on for the
-    duration of each test and restore afterwards.
-
-    Also clears the in-memory ``login_limiter`` / ``register_limiter``
+def _fresh_limiters() -> None:
+    """Clear the in-memory ``login_limiter`` / ``register_limiter``
     request stores. The TestClient uses a single client IP across the
     whole module, so without a reset the limiter accumulates hits from
     earlier tests and 429s the later ones (cookie tests in particular,
@@ -51,15 +44,9 @@ def _enable_auth():
         register_limiter,
     )
 
-    prior = settings.AUTH_ENABLED
-    settings.AUTH_ENABLED = True
     login_limiter.reset()
     register_limiter.reset()
     password_reset_limiter.reset()
-    try:
-        yield
-    finally:
-        settings.AUTH_ENABLED = prior
 
 
 class TestAuthEndpoints:

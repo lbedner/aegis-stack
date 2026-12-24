@@ -379,12 +379,9 @@ class TestAuthPages:
     """
 
     @pytest.fixture(autouse=True)
-    def _enable_auth(self):
-        """Real auth on, rate limiters reset between tests.
-
-        ``get_current_user_from_token`` returns a synthetic dev user when
-        AUTH_ENABLED is False, and the page routes declare the same limiters
-        the API does. The TestClient uses one client IP for the whole module,
+    def _fresh_limiters(self) -> None:
+        """Rate limiters reset between tests: the page routes declare the
+        ones the API does. The TestClient uses one client IP for the module,
         so without a reset the limiter accumulates hits from earlier tests
         and 429s the later ones.
         """
@@ -392,16 +389,9 @@ class TestAuthPages:
             login_limiter,
             register_limiter,
         )
-        from app.core.config import settings
 
-        prior = settings.AUTH_ENABLED
-        settings.AUTH_ENABLED = True
         login_limiter.reset()
         register_limiter.reset()
-        try:
-            yield
-        finally:
-            settings.AUTH_ENABLED = prior
 
     def test_auth_pages_render(self, async_client_with_db: TestClient) -> None:
         # Basic auth has no email, so no reset or verification pages.

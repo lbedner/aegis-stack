@@ -206,3 +206,22 @@ def test_only_what_pytest_collects_is_a_test() -> None:
         """
     found = [case.name for case in cases(textwrap.dedent(source))]
     assert found == ["test_a", "TestB.test_c"]
+
+
+def test_a_class_handed_tests_says_whose() -> None:
+    """The base may be in another file: who reads the suite follows it."""
+    source = textwrap.dedent("""
+        class TestNotes(Creates):
+            path = "/notes"
+
+            def test_its_own(self):
+                assert notes()
+
+        class Facts(Creates):
+            path = "/facts"
+        """)
+
+    assert [(c.name, c.line, c.base) for c in cases(source)] == [
+        ("TestNotes", 2, "Creates"),
+        ("TestNotes.test_its_own", 5, ""),
+    ]

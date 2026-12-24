@@ -1,8 +1,9 @@
 """Overseer > Tests: the project's own tests by the part of the app each
 covers, and in each part the ones that repeat another or pass whether or
 not the code works (``testing_patterns``): what is wrong, what to do, and
-each at its line. Advice: nothing is held on it. The tests are read from
-their source, never run."""
+each at its line. Advice: nothing is held on it. Then the classes handed
+their tests by a base, and which. The tests are read from their source,
+never run."""
 
 import asyncio
 from typing import Any
@@ -59,15 +60,46 @@ def _todos(held: list[Suite]) -> list[dict[str, Any]]:
     ]
 
 
+def _handed(held: list[Suite]) -> list[dict[str, Any]]:
+    """The classes of ``held`` whose tests a base hands them (``Creates``),
+    in the same list: by base, its tests once, each class at its line."""
+    # By base: its tests, and its classes' places, each once and in order.
+    found: dict[str, tuple[dict[str, None], dict[tuple[str, int], dict[str, Any]]]] = {}
+    for suite in held:
+        for case in suite.cases:
+            if case.base:
+                name, _, test = case.name.rpartition(".")
+                tests, places = found.setdefault(case.base, ({}, {}))
+                tests[test] = None
+                places[suite.file, case.line] = {
+                    "path": suite.file,
+                    "line": case.line,
+                    "note": name,
+                }
+    return [
+        {
+            "action": f"{base} ({len(places)})",
+            "about": " ".join(
+                f"{test.removeprefix('test_').replace('_', ' ').capitalize()}."
+                for test in tests
+            ),
+            "tone": "ok",
+            "places": list(places.values()),
+        }
+        for base, (tests, places) in found.items()
+    ]
+
+
 def _row(owner: Owner | None, held: list[Suite]) -> dict[str, Any]:
     found = counts(held)
     weak = found.weak
+    todo = _todos(held) + _handed(held)
     return {
         **dict(found),
         "part": _part(owner),
         "state": status_cell(f"{weak:,}" if weak else "None", "warn" if weak else "ok"),
-        "todo": _todos(held),
-        "flat": not weak,
+        "todo": todo,
+        "flat": not todo,
     }
 
 

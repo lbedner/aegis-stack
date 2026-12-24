@@ -158,6 +158,17 @@ def site() -> Generator[Any, None, None]:
 
 
 {% endif %}
+{% if include_auth -%}
+@pytest.fixture(autouse=True)
+def _sign_in_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sign-in on, whatever the project's own ``.env`` says: a developer
+    who has it off would see every test of whose rows are whose fail."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AUTH_ENABLED", True)
+
+
+{% endif -%}
 @pytest.fixture
 def sign_in_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Sign-in off (``AUTH_ENABLED=False``), as a local dev build runs: a

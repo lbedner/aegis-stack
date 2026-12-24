@@ -28,12 +28,28 @@ CLI for that.
 - `app/components/backend/api/health.py`: the health surface; wire a check if
   the endpoint fronts a new subsystem.
 - `tests/api/`: add `test_<name>_endpoints.py`.
+{%- if include_database %}
+- `tests/_creates.py`: read, not changed: the tests a POST that creates
+  something gets from its facts.
+{%- endif %}
 
 ## Procedure
 
 1. Write the failing test first in `tests/api/test_<name>_endpoints.py`, driving
    the route through the test client. Confirm it fails for the right reason (the
    route does not exist yet).
+{%- if include_database %} For a POST that creates something, write its facts
+   as a `Creates` class (`tests/_creates.py`), not the tests: they come with it.
+   Write by hand only what this route alone does:
+
+   ```python
+   class TestNotes(Creates):
+       path = "/api/v1/notes"
+       needs = {"title": "Milk"}  # without any one of these it refuses
+       takes = {"text": "Two pints"}  # may be left out; not its default
+       refuses = ({"title": ""},)  # each put over `needs`
+   ```
+{%- endif %}
 2. Define the request and response schemas as Pydantic or SQLModel classes.
 3. Create the router module in `app/components/backend/api/` with an
    `APIRouter()` and the route handlers as async `def`.
@@ -54,5 +70,10 @@ CLI for that.
 - Route handlers are async `def`; a blocking call inside one stalls the event
   loop and slows every request, so use the async client or run blocking work off
   the loop.
+{%- if include_database %}
+- A `Creates` class with no `takes` or `refuses` passes and checks less: give
+  every optional field and every value the route turns away. Set `anyone_makes`
+  or `anyone_reads` only where a caller who is not signed in is meant to.
+{%- endif %}
 - Returning a raw dict instead of the declared response model skips validation
   and drifts the response from its schema.

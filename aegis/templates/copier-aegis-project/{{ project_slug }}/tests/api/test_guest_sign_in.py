@@ -23,11 +23,6 @@ GUEST_SIGN_IN = "/api/v1/auth/guest"
 SESSIONS = "/api/v1/auth/sessions"
 
 
-@pytest.fixture(autouse=True)
-def _auth_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "AUTH_ENABLED", True)
-
-
 def _as_new_visitor(client: TestClient) -> str:
     """A new browser clicks "Continue as guest": its session id."""
     client.cookies.clear()

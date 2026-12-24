@@ -1,11 +1,12 @@
 """The test pattern: the project's own tests, a file at a time, each weak
 one flagged for judgement and never holding a change."""
 
+import os
 from pathlib import Path
 
 from app.core import source_index
 from app.services.system import pattern_check, pattern_findings, patterns
-from app.services.system.testing_patterns import TEST
+from app.services.system.testing_patterns import TEST, suites
 from tests._files import write_tree
 
 SOUND = '''
@@ -79,3 +80,57 @@ def test_the_map_never_waits_on_the_tests() -> None:
     """They are read when asked for: more source than the app itself."""
     assert TEST.key in patterns.installed_patterns()
     assert TEST.key not in patterns.own_reports()
+
+
+HANDS = """
+class Reads:
+    def test_reads_back(self): ...
+
+class Creates(Reads):
+    def test_refuses(self): ...
+    def helper(self): ...
+"""
+HANDED = """
+import unittest
+from tests._creates import Creates
+
+class TestNotes(Creates):
+    path = "/notes"
+
+class TestPages(Creates):
+    def test_refuses(self): ...
+
+class TestOld(unittest.TestCase):
+    def test_it(self): ...
+"""
+
+
+def _names(root: Path) -> list[tuple[str, str]]:
+    ((_, suite),) = suites(root)
+    return [(case.name, case.base) for case in suite.cases]
+
+
+def test_a_class_has_the_tests_its_bases_hand_it(tmp_path: Path) -> None:
+    """Where they are written, however far up; one it overrides is its own,
+    and a library's base says nothing."""
+    write_tree(tmp_path, {"tests/_creates.py": HANDS, "tests/test_notes.py": HANDED})
+
+    assert _names(tmp_path) == [
+        ("TestNotes.test_refuses", "Creates"),
+        ("TestNotes.test_reads_back", "Reads"),
+        ("TestPages.test_reads_back", "Reads"),
+        ("TestPages.test_refuses", ""),
+        ("TestOld.test_it", ""),
+    ]
+
+
+def test_a_base_is_read_again_once_edited(tmp_path: Path) -> None:
+    """Though no file of the tests it hands out changed."""
+    write_tree(tmp_path, {"tests/_creates.py": HANDS, "tests/test_notes.py": HANDED})
+    before = _names(tmp_path)
+
+    base = tmp_path / "tests/_creates.py"
+    base.write_text(HANDS + "    def test_more(self): ...\n")
+    os.utime(base, (1, 1))
+
+    assert len(_names(tmp_path)) == len(before) + 2

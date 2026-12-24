@@ -709,6 +709,7 @@ SERVICES: dict[str, ServiceSpec] = {
                     "app/components/web_frontend/static/js/call-state.js",
                     "tests/js/call_state.test.js",
                     "tests/web/test_call_state.py",
+                    "tests/web/test_voice_js.py",
                     "app/components/web_frontend/routes/partials/overseer_ai_chat.py",
                     "app/components/web_frontend/routes/partials/chat_surface.py",
                     "app/components/web_frontend/routes/partials/chat_cards.py",

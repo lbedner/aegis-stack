@@ -21,6 +21,16 @@
   nothing of, so an upgrade that adds a rule does not flag old code on every
   change. A rule that holds a change is still never let in.
 
+### Fixed
+
+- **Going back from a full-screen call shows the call.** "Back to the chat"
+  showed the page as it was before the call, its turns and charts nowhere. A
+  turn sent just after hanging up is no longer wiped by the thread reloading.
+- **A bar too small to see is named, not drawn as an empty column.** Under a
+  fiftieth of the tallest, it is under the chart's title with its figure; a
+  date keeps its place however small.
+- **A monthly chart's axis reads "Oct", not "2026-10".**
+
 ## [0.23.1] - 2026-12-23
 
 ### Added

@@ -21,6 +21,16 @@ const on = (name, fn) => { (handlers[name] ||= []).push(fn); };
 const fire = (name, event) => (handlers[name] || []).forEach((fn) => fn(event));
 """
 
+# A tab's or the browser's storage (``sessionStorage``, ``localStorage``) over
+# ``store``, which a harness can read or fill itself.
+STORAGE = """
+const storage = (store) => ({
+  getItem: (k) => store[k] ?? null,
+  setItem: (k, v) => { store[k] = v; },
+  removeItem: (k) => { delete store[k]; },
+});
+"""
+
 
 def run(script: str, **modules: Path) -> Any:
     """What ``script`` printed, read as JSON. Each ``NAME=path`` replaces

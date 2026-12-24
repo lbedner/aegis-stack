@@ -8,7 +8,6 @@ chart code; a card that is gone says so quietly (200, never 404).
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from fastapi import FastAPI
@@ -20,7 +19,7 @@ from app.components.web_frontend.overseer_ai_chat import OVERSEER
 from app.services.ai.models import AIProvider, MessageRole
 from app.services.ai.models.chat_card import ChatCard
 from tests.web.cards import CARDS
-from tests.web.dom import none, one, select, text
+from tests.web.dom import chart_data, none, one, select, text
 from tests.web.overseer import AI, VIEWER, sign_in, status_with
 
 
@@ -161,8 +160,7 @@ class TestTheCards:
         html = hx.get(f"{CARDS}/{drawn['trend']}").text
         card = one(html, "[data-card=trend]")
         assert "Groceries by month" in text(card)
-        canvas = one(html, "[data-card=trend] canvas[data-chart=line]")
-        data = json.loads(text(one(html, f"#{canvas.get('data-chart-data')}")))
+        data = chart_data(one(html, "[data-card=trend]"), "line")
         # Cents in the payload, dollars on the chart - its axis is money.
         assert data["series"][0]["values"] == [612.5, 589.0]
         assert len(data["labels"]) == 2
@@ -172,18 +170,52 @@ class TestTheCards:
         chart code: the highest bright teal, the lowest violet, the rest a
         darker teal (Pulse's day-of-week chart)."""
         html = hx.get(f"{CARDS}/{drawn['bar']}").text
-        canvas = one(html, "[data-card=bar] canvas[data-chart=bar]")
-        data = json.loads(text(one(html, f"#{canvas.get('data-chart-data')}")))
+        data = chart_data(one(html, "[data-card=bar]"), "bar")
         assert data["labels"] == ["ShopRite", "Amazon", "Starbucks"]
         (series,) = data["series"]
         assert series["values"] == [400.0, 250.0, 100.0]
         assert series["tones"] == ["high", "mid", "low"]
 
+    async def test_a_bar_too_small_to_see_is_named_instead(
+        self, hx: TestClient, drawn: dict[str, str]
+    ) -> None:
+        """Beside a house, a card and a checking account drew empty columns
+        (2026-12-24): they are named under the title, never dropped in silence."""
+        rows = [
+            {"label": "House", "value": 53_347_000},
+            {"label": "Mortgage", "value": -31_544_500},
+            {"label": "Amex", "value": -678_286},
+            {"label": "Checking", "value": 544_558},
+        ]
+        payload = {"title": "Where we stand", "measure": "Balance", "rows": rows}
+        card = await _store(drawn["conversation"], "bar", payload)
+
+        html = hx.get(f"{CARDS}/{card}").text
+        data = chart_data(one(html, "[data-card=bar]"), "bar")
+
+        assert data["labels"] == ["House", "Mortgage"]
+        assert data["series"][0]["values"] == [533_470.0, -315_445.0]
+        note = "Too small to draw: Amex (-$6,782.86), Checking ($5,445.58)"
+        assert note in text(one(html, "[data-card=bar]"))
+
+    async def test_a_month_too_small_to_see_keeps_its_place(
+        self, hx: TestClient, drawn: dict[str, str]
+    ) -> None:
+        """Taken out, the months either side of it would read as neighbours."""
+        months = {"2026-09": 90_000, "2026-10": 100, "2026-11": 80_000}
+        rows = [{"label": month, "value": value} for month, value in months.items()]
+        payload = {"title": "Travel by month", "measure": "Spent", "rows": rows}
+        card = await _store(drawn["conversation"], "bar", payload)
+
+        html = one(hx.get(f"{CARDS}/{card}").text, "[data-card=bar]")
+
+        assert chart_data(html, "bar")["series"][0]["values"] == [900.0, 1.0, 800.0]
+        assert "Too small to draw" not in text(html)
+
     def test_a_pie_is_a_doughnut(self, hx: TestClient, drawn: dict[str, str]) -> None:
         """Parts of a whole, drawn like the Overview's spending chart."""
         html = hx.get(f"{CARDS}/{drawn['pie']}").text
-        canvas = one(html, "[data-card=pie] canvas[data-chart=doughnut]")
-        data = json.loads(text(one(html, f"#{canvas.get('data-chart-data')}")))
+        data = chart_data(one(html, "[data-card=pie]"), "doughnut")
         assert data["labels"] == ["Long Term Care", "Groceries"]
         assert data["series"][0]["values"] == [6100.0, 3693.54]
 
@@ -210,8 +242,7 @@ class TestTheCards:
         }
         card = await _store(drawn["conversation"], "trend", trend)
         html = hx.get(f"{CARDS}/{card}").text
-        canvas = one(html, "[data-card=trend] canvas[data-chart=line]")
-        data = json.loads(text(one(html, f"#{canvas.get('data-chart-data')}")))
+        data = chart_data(one(html, "[data-card=trend]"), "line")
         assert data["format"] == "percent"
         assert data["series"][0]["values"] == [86.1, 39.4]
 

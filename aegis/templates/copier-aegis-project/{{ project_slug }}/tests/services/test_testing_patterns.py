@@ -1,0 +1,73 @@
+"""The test pattern: the project's own tests, a file at a time, each weak
+one flagged for judgement and never holding a change."""
+
+from pathlib import Path
+
+from app.core import source_index
+from app.services.system import pattern_check, pattern_findings, patterns
+from app.services.system.testing_patterns import TEST
+from tests._files import write_tree
+
+SOUND = '''
+def test_a_month_adds_up(ledger):
+    """What came in, less what went out."""
+    ledger.add(5)
+    ledger.add(-2)
+    assert ledger.total == 3
+'''
+WEAK = """
+@pytest.mark.slow
+def test_health(client):
+    answer = client.get("/health")
+    assert answer.status_code in [200, 503]
+"""
+
+
+def _report(root: Path) -> patterns.Report:
+    write_tree(
+        root,
+        {
+            "tests/api/test_health.py": WEAK,
+            "tests/services/test_ledger.py": SOUND,
+            "tests/services/_ledger.py": "def ledger(): ...",
+            "app/test_page.py": WEAK,
+        },
+    )
+    return patterns.report(TEST, root)
+
+
+def test_a_file_of_tests_is_an_instance(tmp_path: Path) -> None:
+    """Its helpers and the app's own code are not."""
+    report = _report(tmp_path)
+
+    assert {i.label: i.findings for i in report.instances} == {
+        "api/test_health.py": ["one-outcome"],
+        "services/test_ledger.py": [],
+    }
+
+
+def test_the_example_is_one_sound_test(tmp_path: Path) -> None:
+    """An agent copies it, so it is a test's own lines, not its file's."""
+    report = _report(tmp_path)
+
+    assert report.canonical
+    assert patterns.source(TEST.function(report.canonical.target)) == (
+        SOUND.strip(),
+        "tests/services/test_ledger.py",
+    )
+
+
+def test_a_weak_test_is_flagged_and_holds_nothing(tmp_path: Path) -> None:
+    """Its line is said where a change shows it, and even ``strict`` passes."""
+    found = pattern_findings.findings(_report(tmp_path))
+
+    said, code = pattern_check.check(found, source_index.at(tmp_path), strict=True)
+
+    assert "tests/api/test_health.py:5: test.one-outcome" in said
+    assert code == 0
+
+
+def test_the_map_never_waits_on_the_tests() -> None:
+    """They are read when asked for: more source than the app itself."""
+    assert TEST.key in patterns.installed_patterns()
+    assert TEST.key not in patterns.own_reports()

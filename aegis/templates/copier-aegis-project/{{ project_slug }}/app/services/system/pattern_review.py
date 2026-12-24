@@ -110,7 +110,7 @@ def facts(fresh: list[Spot], touched: str) -> str:
     }
     found = [
         {"place": s.at, "check": s.finding.check, "part": s.finding.subject}
-        for s in fresh[:MOST_LISTED]
+        for s in sorted(fresh, key=lambda s: not s.finding.blocking)[:MOST_LISTED]
     ]
     body = {
         "rules": rules,

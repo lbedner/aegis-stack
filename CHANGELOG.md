@@ -7,6 +7,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Weak tests are flagged.** A **Test** pattern reads a project's own tests
+  and says which repeat another (the same call, or a table written out as
+  tests) and which pass whether or not the code works (either outcome taken,
+  any of several words, input read back, a constant equal to itself, a mocked
+  Redis). On Overseer's Patterns page, in `<project> patterns` and in
+  `patterns check`; advice only, it never holds a change. `make weak-tests`
+  reads this repository's suite by the same rules.
+- **Advice from a new rule can be recorded as known debt.** `patterns check
+  --update` takes in the advice of a rule `.patterns-baseline.json` holds
+  nothing of, so an upgrade that adds a rule does not flag old code on every
+  change. A rule that holds a change is still never let in.
+
 ## [0.23.1] - 2026-12-23
 
 ### Added

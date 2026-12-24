@@ -2,6 +2,7 @@
 before building. The same report the Overseer's Patterns page renders."""
 
 import asyncio
+from functools import cache
 import json
 import subprocess
 import sys
@@ -19,7 +20,9 @@ def _run(*args: str) -> str:
     return result.output
 
 
+@cache
 def _json() -> dict[str, Any]:
+    """Read once for the tests that only look at it."""
     return json.loads(_run("--format", "json"))
 
 

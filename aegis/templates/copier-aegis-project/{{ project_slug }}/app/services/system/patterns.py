@@ -32,8 +32,9 @@ from app.core.app_routes import api_routes
 from app.core.concurrency import once
 from app.core.log import logger
 from app.core.route_auth import route_requires_auth
-from app.core.source_functions import Function
+from app.core.source_functions import Function, statements
 from app.core.source_index import Module
+from app.core.source_tests import Case
 
 API_PACKAGE = "app.components.backend.api"
 COMPONENT_PACKAGE = "app.components"
@@ -43,6 +44,9 @@ PROJECT_ROOT = source_index.ROOT
 # should own. From the shipped routes: audited admin actions take four or
 # five, the token and registration handlers ten or more.
 THIN_STATEMENTS = 5
+# Reported only where asked for: the routes' takes the app's routes, and
+# the tests are no part of the running app, and more source than it.
+ASIDE = frozenset({"route", "test"})
 
 Check = Callable[[Any], bool]
 
@@ -117,7 +121,7 @@ class SourceText(NamedTuple):
     line: int = 1
 
     @classmethod
-    def of(cls, function: Function, lines: tuple[str, ...], path: str) -> Self:
+    def of(cls, function: Function | Case, lines: tuple[str, ...], path: str) -> Self:
         """``function``'s own lines of its module's ``lines``, at ``path``."""
         text = "\n".join(lines[function.start - 1 : function.end])
         return cls(text, path, function.start)
@@ -218,11 +222,7 @@ def body(func: Any) -> list[ast.stmt] | None:
     function = tree.body[0]
     if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
         return None
-    statements = function.body
-    first = statements[0] if statements else None
-    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
-        statements = statements[1:]
-    return statements
+    return statements(function)
 
 
 def _logs(statement: ast.stmt) -> bool:
@@ -241,10 +241,10 @@ def thin(func: Any, uses_service: bool) -> bool:
     in a few statements, or is one statement
     (a constant answer, or a single delegation) with no work to hand over.
     Log lines are not counted."""
-    statements = body(func)
-    if statements is None:
+    does = body(func)
+    if does is None:
         return False
-    work = [s for s in statements if not _logs(s)]
+    work = [s for s in does if not _logs(s)]
     return len(work) == 1 or (uses_service and len(work) <= THIN_STATEMENTS)
 
 
@@ -311,9 +311,7 @@ def _thin_route(route: APIRoute) -> bool:
 
 def routes(source: Iterable[BaseRoute]) -> list[tuple[str, APIRoute]]:
     """The routes the API publishes: everything in the OpenAPI schema."""
-    return [
-        (label(r), r) for r in api_routes(source) if r.include_in_schema
-    ]
+    return [(label(r), r) for r in api_routes(source) if r.include_in_schema]
 
 
 def _route_rank(route: APIRoute) -> tuple[bool, bool, bool, int, int]:
@@ -471,13 +469,13 @@ def source(func: Any) -> tuple[str, str]:
 
 def installed_patterns() -> dict[str, Pattern]:
     """Every pattern this project has: routes, services and their parts,
-    and async functions always, worker tasks when the worker component is
-    installed."""
+    async functions and tests always, worker tasks with the worker."""
     from app.services.system.async_patterns import ASYNC
     from app.services.system.service_parts import PARTS
     from app.services.system.service_patterns import SERVICE
+    from app.services.system.testing_patterns import TEST
 
-    found = {"route": ROUTE, "service": SERVICE, "parts": PARTS, "async": ASYNC}
+    found = {p.key: p for p in (ROUTE, SERVICE, PARTS, ASYNC, TEST)}
     try:
         from app.components.worker.patterns import TASK
     except ImportError:  # no worker component in this project
@@ -487,14 +485,14 @@ def installed_patterns() -> dict[str, Pattern]:
 
 @once
 def own_reports() -> dict[str, Report]:
-    """Every installed pattern's report, by key, but the routes' (it takes
-    the app's routes), built once a process: the code changes only by a
-    reload. The map, the system tools and the Patterns page share them; the
-    parts report is ``service_parts.report``'s."""
+    """Every installed pattern's report, by key, but the ``ASIDE`` ones,
+    built once a process: the code changes only by a reload. The map, the
+    system tools and the Patterns page share them; the parts report is
+    ``service_parts.report``'s."""
     from app.services.system import service_parts
 
     return {
         key: service_parts.report() if key == service_parts.PARTS.key else report(p)
         for key, p in installed_patterns().items()
-        if key != ROUTE.key
+        if key not in ASIDE
     }

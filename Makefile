@@ -39,6 +39,10 @@ format: ## Format code with ruff
 typecheck: ## Run type checking with ty
 	@uv run ty check
 
+# Tests that repeat another or pass whether or not the code works (advice)
+weak-tests: ## List weak tests in this suite (advice, never fails)
+	@uv run python scripts/weak_tests.py
+
 # Run all checks (lint + typecheck + fast tests)
 check: lint typecheck test ## Run all checks (fast tests only)
 

@@ -167,15 +167,16 @@ def span(node: ast.stmt) -> tuple[int, int]:
     return start, node.end_lineno or node.lineno
 
 
+def statements(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
+    """What ``node``'s body does, its docstring (or a bare ``...``) aside."""
+    first = node.body[0]
+    said = isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+    return node.body[1:] if said else node.body
+
+
 def _function(
     node: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str, lines: tuple[str, ...]
 ) -> Function:
-    body = node.body
-    docstring = (
-        bool(body)
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-    )
     made: list[ast.Call] = []
     awaited: set[int] = set()
     for n in ast.walk(node):
@@ -195,7 +196,7 @@ def _function(
         isinstance(node, ast.AsyncFunctionDef),
         _params(node, lines),
         frozenset(calls),
-        len(body) - int(docstring),
+        len(statements(node)),
         frozenset(unawaited),
         _written(lines, node.returns),
         _looped(node),

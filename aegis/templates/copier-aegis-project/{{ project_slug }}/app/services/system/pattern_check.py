@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from app.core.source_index import Index
+from app.core.workflow_command import workflow_command
 from app.services.system.errors.fingerprint import digest
 from app.services.system.pattern_findings import Finding, place, text_at
 
@@ -55,14 +56,16 @@ def check(
     env: Mapping[str, str] | None = None,
 ) -> tuple[str, int]:
     """What to print and the exit code. ``update`` writes the baseline:
-    every place when there is none, else only the known ones still there."""
+    every place when there is none, else only the known ones still there,
+    and the advice of a rule it holds nothing of (``_unheard``)."""
     env, baseline = env or {}, index.root / BASELINE
     here, before = _spots(found, index), _known(index)
     fresh = _new(here, before)
     if update:
         keep = Counter(s.key for s in here)
         if baseline.exists():
-            keep -= Counter(s.key for s in fresh)
+            heard = {key.partition(" ")[0] for key in before}
+            keep -= Counter(s.key for s in fresh if not _unheard(s, heard))
         body = {"tool": "patterns", "known": sorted(keep.elements())}
         baseline.write_text(json.dumps(body, indent=2) + "\n")
         return f"{BASELINE}: {keep.total()} known", 0
@@ -156,6 +159,13 @@ def _new(here: list[Spot], before: Counter[str]) -> list[Spot]:
     return [s for s in fresh if not (s.defines and _renamed(s, left))]
 
 
+def _unheard(spot: Spot, heard: set[str]) -> bool:
+    """Advice of a rule the baseline (``heard``) holds nothing of, added
+    since it was written, most often: debt, not a change's. A rule that
+    holds a change is never let in this way."""
+    return not spot.finding.blocking and spot.finding.check not in heard
+
+
 def _renamed(spot: Spot, left: Counter[str]) -> bool:
     """Whether a known entry still left stands for ``spot``: its rule,
     part and file the same. It is used up."""
@@ -175,17 +185,7 @@ def _line(spot: Spot) -> str:
 
 
 def _annotation(spot: Spot) -> str:
-    """A workflow command; its message starts with where, since the log
-    shows only the message for each past GitHub's first ten."""
-    f, at = spot.finding, f"{spot.path}:{spot.line}"
-    where = f"file={_escape(spot.path, True)},line={spot.line}"
+    f = spot.finding
     level = "error" if f.blocking else "warning"
-    title = _escape(f"Illiana: {f.title}", True)
-    return f"::{level} {where},title={title}::" + _escape(
-        f"{at} {f.check}: {f.why} {f.action}"
-    )
-
-
-def _escape(value: str, prop: bool = False) -> str:
-    value = value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    return value.replace(":", "%3A").replace(",", "%2C") if prop else value
+    said = f"{f.check}: {f.why} {f.action}"
+    return workflow_command(level, spot.path, spot.line, f"Illiana: {f.title}", said)

@@ -60,6 +60,50 @@ def test_a_finished_action_reloads_the_same_url_query_and_all() -> None:
     ]
 
 
+OVER_A_SHEET_HARNESS = (
+    STUBS
+    + """
+const spot = (...marks) => ({ closest: (sel) => (marks.includes(sel) ? {} : null), matches: (sel) => marks.includes(sel) });
+const panel = (id) => ({ id, open: false, dataset: {}, contains: () => false, querySelector: () => null,
+                         close() { this.open = false; } });
+const drawer = panel('drawer'), modal = panel('dialog');
+document.getElementById = (id) => ({ drawer, dialog: modal })[id] || null;
+require(APP_JS);
+// Whether the sheet under it (a side chat's own listeners) hears the event.
+const heard = (name, event) => { let on = true; fire(name, { stopPropagation: () => { on = false; }, preventDefault: () => {}, ...event }); return on; };
+const escape = () => heard('keydown', { key: 'Escape', target: spot() });
+const out = { alone: escape() };
+drawer.open = true;
+out.escape = [escape(), drawer.open];
+drawer.open = true;
+out.scrim = [heard('click', { target: spot('[data-scrim]') }), drawer.open];
+drawer.open = true;
+out.page = [heard('click', { target: spot() }), drawer.open];
+modal.open = true;
+out.modal = escape();
+modal.open = false;
+drawer.open = true; drawer.dataset.dirty = '1';
+fire('htmx:afterSwap', { detail: { target: {}, elt: { matches: (sel) => sel === '[data-change-batch]', closest: () => drawer } } });
+out.decided = drawer.dataset.dirty ?? null;
+console.log(JSON.stringify(out));
+"""
+)
+
+
+def test_what_lies_over_a_side_chat_closes_alone() -> None:
+    """Escape, or a click beside it, closes the drawer or the modal and not
+    the side chat it was opened from; a click on the page itself still
+    reaches the page. A decided batch leaves nothing unsaved to hold it."""
+    assert run(OVER_A_SHEET_HARNESS, APP_JS=APP_JS) == {
+        "alone": True,
+        "escape": [False, False],
+        "scrim": [False, False],
+        "page": [True, False],
+        "modal": False,
+        "decided": None,
+    }
+
+
 DISMISS_HARNESS = (
     STUBS
     + """
@@ -531,6 +575,8 @@ TOP_HARNESS = (
     + """
 const scrolled = [];
 window.scrollTo = (x, y) => scrolled.push(window.location.pathname + window.location.search);
+const inner = [];
+document.getElementById = (id) => (id === 'app-content' ? { scrollTo: () => inner.push(window.location.pathname) } : null);
 require(APP_JS);
 const go = (path, search = '', hash = '') => {
   fire('htmx:beforeHistorySave', {});
@@ -542,20 +588,19 @@ go('/overseer/components/database');
 go('/overseer/components/database', '?window=7');
 go('/overseer/resources', '', '#disk');
 go('/overseer/components/server');
-console.log(JSON.stringify(scrolled));
+console.log(JSON.stringify([scrolled, inner]));
 """
 )
 
 
 def test_a_new_page_opens_at_its_top_and_a_control_on_it_keeps_its_place() -> None:
-    """A link swaps only what is right of the sidebar, so the window kept
-    the last page's scroll: a new page now opens at its top. A pager, a
+    """A link swaps only what is right of the sidebar, so the window, and on
+    a wide screen the box the page scrolls in (issue 714), kept the last
+    page's scroll: a new page now opens at its top. A pager, a
     filter or a chart's window changes only the query, and keeps its
     place; an address naming a place on the page (``#disk``) shows it."""
-    assert run(TOP_HARNESS, APP_JS=APP_JS) == [
-        "/overseer/components/database",
-        "/overseer/components/server",
-    ]
+    opened = ["/overseer/components/database", "/overseer/components/server"]
+    assert run(TOP_HARNESS, APP_JS=APP_JS) == [opened, opened]
 
 
 RANGE_HARNESS = (

@@ -5,9 +5,7 @@
    Needs: assistant, chat_path, messages,
    conversation_id, picker (the catalog is there to pick from), voice (how
    a call or a spoken turn is heard, or none), speaks (the microphone for
-   a spoken turn: ``chat_surface.speaks``), approvals (the change queue's
-   review list's URL, or none) and resolved_event (what a decision on a
-   card sends), voices (the voice chip: voice with a
+   a spoken turn: ``chat_surface.speaks``), voices (the voice chip: voice with a
    database, for an operator), calls (live calls: ``offers_calls``),
    operator (a call's engine and cost are shown: the operator's controls),
    agent_url (the answering agent's editor, where the mount has one),
@@ -18,17 +16,6 @@
 {% from "partials/chat/_call.html" import call_bar, mic_states, phone, phone_states with context %}
 <div id="chat" class="flex flex-col h-full"
      data-chat='{{ {"path": chat_path, "composer": composer}|tojson }}'>
-  {% if approvals %}
-  {# Every card still waiting for the user, beside the thread, so a proposal
-     is never lost with the conversation it was made in. #}
-  <details class="mb-3 text-xs" data-approvals>
-    <summary class="cursor-pointer text-aegis-muted hover:text-aegis-text">Waiting for your approval</summary>
-    {# Fetched each time it is opened: most visits never open it. Fetched
-       again, while open, when a card is decided anywhere on the page, so it
-       never offers one already settled in the thread. #}
-    <div hx-get="{{ approvals }}" hx-trigger="toggle[target.open] from:closest details, {{ resolved_event }}[this.closest('details').open] from:body" hx-swap="innerHTML"></div>
-  </details>
-  {% endif %}
   <div class="relative flex-1 min-h-0">
     <div id="chat-scroll" class="h-full overflow-y-auto pr-2">
       <ol id="chat-thread" class="space-y-6 pb-6">

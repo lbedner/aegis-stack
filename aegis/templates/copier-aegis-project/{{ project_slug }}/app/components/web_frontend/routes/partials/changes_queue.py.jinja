@@ -156,7 +156,7 @@ async def review(
 ) -> Response:
     return templates.TemplateResponse(
         request,
-        "partials/changes/review.html",
+        "partials/changes/waiting.html",
         {"cards": await waiting_cards(db, owner)},
     )
 

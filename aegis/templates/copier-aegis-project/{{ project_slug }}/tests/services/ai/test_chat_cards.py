@@ -315,9 +315,10 @@ class TestDrawing:
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("own_kinds")
-    async def test_a_card_another_read_led_to_says_what_is_on_it(self) -> None:
-        """She never read what it shows: told only that it was drawn, she
-        answered against the card beside her (2026-12-23)."""
+    async def test_a_card_a_read_drew_says_what_is_on_it(self) -> None:
+        """Told only that it was drawn, she answered against the card beside
+        her: come to by another read she had not seen it, and a script that
+        made the read printed two fields of it (2026-12-23)."""
         pytest.importorskip("pydantic_ai")
         from app.services.ai.domains.chat.chat_kit.run_code_guard import (
             with_lookup_drawn,
@@ -345,8 +346,8 @@ class TestDrawing:
             read = await with_lookup_drawn(script_result("case", {}, asked))
             led = await with_lookup_drawn(script_result("asks", asked))
 
-        assert "card" not in read.return_value  # it was just read
-        assert led.return_value["card"] == {"title": "renewal"}
+        for result in (read, led):
+            assert result.return_value["card"] == {"title": "renewal"}
 
     def test_a_read_of_no_one_card_does_not_hide_the_one_before(self) -> None:
         lookup = cards.Lookup("case", "", also={"asks": lambda answer: answer})

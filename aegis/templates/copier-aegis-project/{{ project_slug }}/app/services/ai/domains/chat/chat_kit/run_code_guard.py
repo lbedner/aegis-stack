@@ -211,9 +211,9 @@ async def with_lookup_drawn(result: Any) -> Any:
     """``result`` (a ``run_code`` return) with the last read its script made
     that a card kind draws (``cards.Lookup``: a stack checked, a case looked
     up) drawn as that card, where the script drew none of the kind and a
-    card can be drawn, and saying so under ``drawn``. Come to by another
-    read (``Lookup.also``), what the card says is handed over too: she
-    never read it, and answered against the card beside her."""
+    card can be drawn, and saying so under ``drawn``, with what the card
+    says: a script prints a field or two of what it read, or came to the
+    card by another read, and she answered against the card beside her."""
     from pydantic_ai.messages import ToolReturn
 
     from app.services.ai.domains.chat import cards
@@ -238,7 +238,7 @@ async def with_lookup_drawn(result: Any) -> Any:
         said = " ".join(filter(None, (lookup.said, drawn.say)))
         after = made[-1][0].tool_call_id
         answer = {**result.return_value, "drawn": said}
-        if drawn.card and lookup.tool not in {name for name, _, _ in called}:
+        if drawn.card:
             answer["card"] = result_data(drawn.card)
         return ToolReturn(
             return_value=answer,

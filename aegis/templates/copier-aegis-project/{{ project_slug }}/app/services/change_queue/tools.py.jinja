@@ -71,21 +71,22 @@ async def change_types() -> dict[str, ChangeTypeContract]:
 async def _committed(
     work: Callable[[AsyncSession], Awaitable[Answer]],
     *,
-    vocabulary: bool = False,
+    proposing: str | None = None,
 ) -> Answer | NotFiled:
     """Run ``work`` in one committed session. A refusal (a bad payload,
-    another agent's card, no signed-in user) is the tool's error result,
-    with the change-type contracts when the refusal was a proposal."""
+    another agent's card, no signed-in user) is the tool's error result;
+    of a proposal, with the contract of the type ``proposing``, or every
+    type's where there is no such one."""
     async with get_async_session() as session:
         try:
             result = await work(session)
             await session.commit()
         except ValueError as e:
-            contracts = (
-                change_queue.change_type_contracts(admin=await caller_is_admin())
-                if vocabulary
-                else None
-            )
+            contracts = None
+            if proposing is not None:
+                every = await change_types()
+                own = every.get(proposing)
+                contracts = {proposing: own} if own else every
             return NotFiled(error=str(e), change_types=contracts)
     return result
 
@@ -126,7 +127,7 @@ async def propose_many(
             ],
         )
 
-    return await _committed(work, vocabulary=True)
+    return await _committed(work, proposing=change_type)
 
 
 async def propose(change_type: str, payload: dict[str, Any]) -> Proposed | NotFiled:
@@ -159,7 +160,7 @@ async def propose(change_type: str, payload: dict[str, Any]) -> Proposed | NotFi
             display=card.display,
         )
 
-    return await _committed(work, vocabulary=True)
+    return await _committed(work, proposing=change_type)
 
 
 async def pending(about: str | None = None, draw: bool = False) -> Filed | NotFiled:

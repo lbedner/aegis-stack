@@ -129,6 +129,28 @@ def test_a_services_change_types_module_registers_itself(
 
 
 @pytest.mark.asyncio
+async def test_a_type_fills_in_what_the_app_knows(
+    async_db_session: AsyncSession,
+) -> None:
+    """Before the contract is checked: what an agent need not copy."""
+
+    async def signed(
+        db: AsyncSession, payloads: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        return [{"text": "filled in"} | payload for payload in payloads]
+
+    with note_type("test.completed", complete=signed):
+        rows = await change_queue.propose_many(
+            async_db_session,
+            "test.completed",
+            [{}, {"text": "its own"}],
+            owner_user_id=None,
+        )
+
+    assert [row.payload["text"] for row in rows] == ["filled in", "its own"]
+
+
+@pytest.mark.asyncio
 async def test_a_malformed_payload_dies_at_the_door(
     async_db_session: AsyncSession,
 ) -> None:
@@ -663,6 +685,7 @@ async def test_the_chat_tool_proposes_a_registered_type(
 
 
 @pytest.mark.asyncio
+@pytest.mark.queryspy(allow_n_plus_one=True)  # two refusals in turn
 async def test_an_agent_reads_each_contract_from_its_model(
     chat_tools: Any, acting_owner_user_id: int | None
 ) -> None:
@@ -673,10 +696,13 @@ async def test_an_agent_reads_each_contract_from_its_model(
     listed = result_data(await chat_tools.change_types())
     with memory_user("1", owner_user_id=acting_owner_user_id):
         refused = result_data(await chat_tools.propose("no.such.type", {}))
+        misfit = result_data(await chat_tools.propose(NOTE, {}))
 
     assert listed[NOTE]["payload_schema"]["required"] == ["text"]
     assert "unknown change type" in refused["error"]
     assert refused["change_types"][NOTE]["title"] == "Write a note"
+    # A known type's own contract is what puts it right, not every type's.
+    assert set(misfit["change_types"]) == {NOTE}
 
 
 @pytest.mark.asyncio

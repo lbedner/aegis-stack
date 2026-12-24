@@ -52,6 +52,12 @@ class ChangeExecutor:
         [AsyncSession, list[Any], int | None],
         Awaitable[list[list[ChangeDisplayRow]]],
     ]
+    # Fills in what the app knows of payloads an agent left short, before they
+    # are checked: a field copied by hand is a field left behind.
+    complete: (
+        Callable[[AsyncSession, list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]]
+        | None
+    ) = None
     # When an agent should propose it; the payload's own fields (and their
     # ``Field(description=...)``) say what it holds.
     description: str = ""

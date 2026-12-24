@@ -7,6 +7,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- **A change type can fill in what the app already knows.** `ChangeExecutor`
+  takes `complete`: the payloads an agent left short, given back whole before
+  they are checked, so a field it would only copy is not a field it can drop.
+
 ### Changed
 
 - **A new stack starts on a current small model.** Ollama and llama.cpp
@@ -25,6 +31,12 @@
   turns in `service/streaming.py` and attached drawn cards to the turn's tool
   trace with `attach_cards`, so `draw_card` succeeds and the card renders live
   and when the conversation is reopened. (#2448)
+- **A card a lookup drew always says what is on it.** An agent whose script made
+  the read was told only that its card was drawn, and answered against the card
+  when it had printed a field or two. What the card says is now handed over
+  each time.
+- **A refused proposal names only its own type's contract**, not every type's:
+  putting one field right no longer means reading the whole list.
 
 ## [0.23.0] - 2026-12-23
 

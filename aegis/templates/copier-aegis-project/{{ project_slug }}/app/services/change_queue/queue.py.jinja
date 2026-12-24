@@ -77,12 +77,12 @@ async def _file(
 ) -> list[PendingChange]:
     """Validate every payload against the change type's contract, then
     write the rows. Nothing moves here: a malformed proposal dies at the
-    door instead of becoming a card the user cannot safely approve, and a
-    batch with one bad member dies whole."""
+    door, never a card nobody can safely approve, and a batch with it."""
     executor = executor_for(change_type)
     await _for_an_admin(db, executor, owner_user_id)
+    given = await executor.complete(db, payloads) if executor.complete else payloads
     models = []
-    for index, payload in enumerate(payloads):
+    for index, payload in enumerate(given):
         try:
             models.append(
                 executor.payload_model.model_validate(payload, context=FILING)

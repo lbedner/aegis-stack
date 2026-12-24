@@ -4,13 +4,15 @@ its findings are the tests in it that repeat another, or that pass whether
 or not the code works. Every rule is advice: it is shown and said on a
 change, and holds none."""
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from app.core import source_index
 from app.core.log import logger
+from app.core.ownership import Owner, tested
 from app.core.source_tests import ADVICE, TEST_FILES, Advice, Case, Weak, cases
 from app.services.system.patterns import (
     PROJECT_ROOT,
@@ -34,9 +36,9 @@ class Suite:
     cases: tuple[Case, ...]
 
     @property
-    def group(self) -> str:
-        """The part of the tests it is in: ``services/ai``."""
-        return "/".join(self.path.split("/")[:-1][:2]) or TESTS
+    def owner(self) -> Owner | None:
+        """The part it tests (``ownership``); None for no one part's."""
+        return tested(self.root, self.file, source_index.project())
 
     @property
     def file(self) -> str:
@@ -66,29 +68,49 @@ def suites(source: Any = None) -> list[tuple[str, Suite]]:
     return [(suite.path, suite) for suite in _read(root)]
 
 
-def _files(root: Path) -> list[str]:
-    found = source_index.walk(root, TESTS)
-    return sorted(path for path in found if Path(path).match(TEST_FILES))
+# Files of tests by the part each covers; None: no one part's.
+Held = dict[Owner | None, list[Suite]]
 
 
-def edited() -> tuple[int, float]:
-    """How many files of tests there are, and when one last changed: the
-    app's reload, which clears what is read once, does not watch them."""
-    times = [(PROJECT_ROOT / path).stat().st_mtime for path in _files(PROJECT_ROOT)]
-    return len(times), max(times, default=0.0)
+def by_owner() -> Held:
+    """This project's files of tests by the part each covers."""
+    held: Held = {}
+    for _, suite in suites():
+        held.setdefault(suite.owner, []).append(suite)
+    return held
+
+
+def weak_in(held: Iterable[Suite]) -> dict[Weak, list[tuple[Suite, Case, int]]]:
+    """The weak tests of ``held`` by what is wrong with them, each at its
+    line, in the order the advice is told."""
+    found: dict[Weak, list[tuple[Suite, Case, int]]] = {weak: [] for weak in ADVICE}
+    for suite in held:
+        for case in suite.cases:
+            for weak, line in case.weak:
+                found[weak].append((suite, case, line))
+    return {weak: places for weak, places in found.items() if places}
 
 
 def _read(root: Path) -> Iterator[Suite]:
-    """Read from disk rather than the source index, which keeps what it
-    reads: the tests are more source than the app, and asked for rarely."""
-    for path in _files(root):
-        try:
-            found = tuple(cases((root / path).read_text(encoding="utf-8")))
-        except (OSError, SyntaxError, ValueError):
-            logger.warning("A pattern skipped an unreadable module", path=path)
-            continue
-        if found:
-            yield Suite(root, path.removeprefix(f"{TESTS}/"), found)
+    """Read from disk rather than the source index, which keeps all it
+    reads: the tests are more source than the app."""
+    for path in sorted(source_index.walk(root, TESTS)):
+        if Path(path).match(TEST_FILES):
+            suite = _suite(root, path, source_index.changed_at(root, path))
+            if suite.cases:
+                yield suite
+
+
+@lru_cache(maxsize=4096)
+def _suite(root: Path, path: str, changed: float | None) -> Suite:
+    """``path``'s tests, read once a change (``changed``): the app's reload
+    does not watch them. None in a file that cannot be read."""
+    found: tuple[Case, ...] = ()
+    try:
+        found = tuple(cases((root / path).read_text(encoding="utf-8")))
+    except (OSError, SyntaxError, ValueError):
+        logger.warning("A pattern skipped an unreadable module", path=path)
+    return Suite(root, path.removeprefix(f"{TESTS}/"), found)
 
 
 def _example(suite: Suite) -> SourceText:

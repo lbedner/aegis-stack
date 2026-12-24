@@ -110,10 +110,8 @@ def _wired(index: Index, module: str, name: str) -> bool:
     """Whether code outside the tests reaches ``module``'s ``name``."""
     symbol = (module, name)
     start = source_index.definition(index, symbol)
-    return any(
-        place != start and not within(source_index.module_name(place.path), "tests")
-        for place in source_index.references(index, symbol)
-    )
+    places = source_index.references(index, symbol, tests=False)
+    return any(place != start for place in places)
 
 
 @dataclass(eq=False)
@@ -273,6 +271,16 @@ HAS: dict[str, tuple[str, Callable[[Folder], bool]]] = {
 EXPECTED = frozenset({"Facade", "Queries", "Health", "Tests"})
 
 
+def _tested(index: Index) -> set[str]:
+    """What the project's tests import, their helpers' imports too."""
+    return {
+        name
+        for path in index.paths.values()
+        if path.startswith("tests/")
+        for name in source_index.imports_of(index.root, path)
+    }
+
+
 def _imported(tested: Iterable[str], package: str) -> bool:
     return any(within(name, package) for name in tested)
 
@@ -290,7 +298,7 @@ def folders(source: Any = None) -> list[tuple[str, Folder]]:
     its router the API package of its name."""
     if isinstance(source, Path):
         index = source_index.at(source)
-        tested = index.imports_under("tests")
+        tested = _tested(index)
         names = index.packages_in(SERVICE_PACKAGE)
         found = [
             Folder(
@@ -307,7 +315,7 @@ def folders(source: Any = None) -> list[tuple[str, Folder]]:
         return [(f.subject, f) for f in found]
     index = source_index.project()
     nodes = {n.id: n for n in current().nodes}
-    tested = index.imports_under("tests")
+    tested = _tested(index)
     api = [
         (m, node_of(m.name, index, set(nodes))) for m in _modules(index, API_PACKAGE)
     ]

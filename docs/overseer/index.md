@@ -25,6 +25,7 @@ the database's tables, the AI service's spend).
 | [Server](server.md) | Performance, traffic, cache, connections, load tests, routes (send a request from the page) and the app's lifecycle |
 | [Logs and Errors](logs-and-errors.md) | Every container's logs, credited to the service that wrote them, and errors grouped by cause with their stack traces |
 | [Code](code.md) | The app's source, read-only: every stack trace frame links to its line |
+| [Tests](tests.md) | The app's own tests by the part each covers, and the ones that repeat another or pass whether or not the code works |
 | [Resources](resources.md) | CPU, memory, network and disk I/O for the host, this stack and each part, over time |
 | [Patterns](patterns.md) | How this app is built: its routes, tasks and shared UI pieces, for a person or an agent to read before building |
 | [Secrets and Settings](secrets-and-settings.md) | Every credential and setting the app declares, and where each is set |

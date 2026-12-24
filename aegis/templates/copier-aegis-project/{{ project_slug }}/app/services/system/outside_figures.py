@@ -83,13 +83,11 @@ async def outside_systems(session: AsyncSession, days: int | None) -> OutsideFig
     return OutsideFigures.model_validate({"systems": found})
 
 
-AGGREGATES = (
-    Aggregate(
-        "outside",
-        "Each outside system as last read, by its name under `systems`: how"
-        " many it holds of each thing, and who uses what (functions_by_auth:"
-        f" each function type's, by auth; {CRON_IS})",
-        outside_systems,
-        dated=False,
-    ),
+OUTSIDE = Aggregate(
+    "outside",
+    "Each outside system as last read, by its name under `systems`: how"
+    " many it holds of each thing, and who uses what (functions_by_auth:"
+    f" each function type's, by auth; {CRON_IS})",
+    outside_systems,
+    dated=False,
 )

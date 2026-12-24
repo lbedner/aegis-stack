@@ -30,7 +30,7 @@ else the one component; importing several, it is shared (None).
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cache
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import sys
 from typing import Any, Literal
@@ -332,11 +332,16 @@ def _owners(
 
 
 def _tested(parts: list[str], index: source_index.Index) -> Owner | None:
-    module = index.get(source_index.module_name("/".join(parts)))
-    if module is None:
-        return None
+    path = index.paths.get(source_index.module_name("/".join(parts)))
+    return tested(index.root, path, index) if path else None
+
+
+def tested(root: Path, path: str, index: source_index.Index) -> Owner | None:
+    """Whose the test at ``path`` in ``root`` is, by the code it imports:
+    ``owner`` of it, for one that may not be in ``index`` yet."""
+    imports = source_index.imports_of(root, path)
     for kind in (SERVICE, COMPONENT):
-        found = _owners(module.imports, index, kind)
+        found = _owners(imports, index, kind)
         if found:
             return found.pop() if len(found) == 1 else None
     return None

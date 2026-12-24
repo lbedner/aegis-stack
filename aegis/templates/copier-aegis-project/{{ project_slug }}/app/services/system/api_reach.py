@@ -32,7 +32,7 @@ def _named(source: Source, module: Module) -> Iterator[Symbol]:
 def _used(source: Source, packages: tuple[str, ...]) -> set[Symbol]:
     return {
         symbol
-        for module in source.index.naming(f"{SERVICE_PACKAGE}.")
+        for module in source.index.naming(f"{SERVICE_PACKAGE}.", tests=False)
         if any(within(module.name, package) for package in packages)
         for symbol in _named(source, module)
     }

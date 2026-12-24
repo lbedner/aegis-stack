@@ -5,6 +5,7 @@ client."""
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -40,6 +41,8 @@ from app.services.system import (
     ontology_reads,
     ontology_view,
     pattern_findings,
+    testing_patterns,
+    testing_reads,
     tool_models,
     tools,
     ui_errors,
@@ -55,7 +58,9 @@ from app.services.system.models import (
 )
 from app.services.system.node_now import ContainerNow, NodeNow
 from app.services.system.pattern_findings import Finding
+from app.services.system.testing_reads import PartTests
 from tests._ontology import edge_of, model_of
+from tests._suites import SOUND, serve
 
 UNHEALTHY = ComponentStatusType.UNHEALTHY
 # What the registry holds in the webserver, and in any other process.
@@ -538,6 +543,8 @@ def model(monkeypatch: pytest.MonkeyPatch) -> SystemModel:
     # The patterns' reports are built once a process: never from this model.
     monkeypatch.setattr(ontology_reads.patterns, "own_reports", dict)
     monkeypatch.setattr(pattern_findings, "findings", lambda report: [])
+    # Nor this project's tests, but where a test serves its own.
+    monkeypatch.setattr(testing_patterns, "_read", lambda root: iter(()))
     # Read as an admin unless a test binds otherwise: sign-in off.
     monkeypatch.setattr(settings, "AUTH_ENABLED", False)
     return found
@@ -717,6 +724,48 @@ async def test_several_nodes_are_one_call_each_answered_as_alone() -> None:
     ]
     with pytest.raises(ValueError, match="one node"):
         await ontology_reads.ontology(node=asked, to="component:database")
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # calls in turn, one read each
+@pytest.mark.usefixtures("model")
+async def test_a_part_comes_with_its_tests_an_admins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """How many, and the weak ones: what a reader of its health and its
+    findings asks next. A guest is told how the parts fit, and no more."""
+    mine = PartTests(files=1, tests=4, weak=0, faults=())
+    monkeypatch.setattr(testing_reads, "of_part", lambda node, held=None: mine)
+
+    told = result_data(await ontology_reads.ontology(node="service:payment"))
+    assert told["tests"] == mine.model_dump(mode="json")
+    token = current_user_id.set(guest_visitor("s"))
+    try:
+        guest = result_data(await ontology_reads.ontology(node="service:payment"))
+    finally:
+        current_user_id.reset(token)
+    assert "tests" not in guest
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # calls in turn, one read each
+@pytest.mark.usefixtures("model")
+async def test_parts_asked_together_read_the_tests_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not once a part: five asked after a start each parsed them all. What
+    is no part reads none."""
+    serve(monkeypatch, tmp_path, {"tests/test_any.py": SOUND})
+    reads: list[Path] = []
+
+    def suites(root: Path) -> list[Any]:
+        reads.append(root)
+        return []
+
+    monkeypatch.setattr(testing_patterns, "_read", suites)
+    await ontology_reads.ontology(node=["service:payment", "component:database"])
+    assert len(reads) == 1
+
+    await ontology_reads.ontology(node=["object:payment_charge"])
+    assert len(reads) == 1
 
 
 @pytest.mark.usefixtures("status")

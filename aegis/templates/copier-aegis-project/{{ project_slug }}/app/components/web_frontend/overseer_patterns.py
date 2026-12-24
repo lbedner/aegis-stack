@@ -4,7 +4,8 @@ Backend patterns are detected in the running app: routes by
 ``app.services.system.patterns``, worker tasks (when the worker is
 installed) by ``app.components.worker.patterns``. The frontend's are the
 shared macros (``macro_catalog``). One page for a person or an agent to
-read before building.
+read before building. The tests' pattern has a page of its own
+(``overseer_tests``).
 """
 
 import asyncio
@@ -17,20 +18,16 @@ from starlette.routing import BaseRoute
 from app.core.ontology.model import parse_node_id
 from app.core.parts import Category
 from app.core.route_auth import route_requires_auth
-from app.services.system import (
-    patterns,
-    service_parts,
-    testing_patterns,
-    ui_backend,
-)
+from app.services.system import patterns, service_parts, ui_backend
 from app.services.system.models import ComponentStatus
+from app.services.system.testing_patterns import TEST
 
 from . import macro_catalog
 from . import overseer_conformance as conformance
 from .overseer_nav import NavItem, SectionRequest
 from .rendering import status_cell
 
-PATTERNS = patterns.installed_patterns()
+PATTERNS = {k: p for k, p in patterns.installed_patterns().items() if k != TEST.key}
 PATTERN = "pages/overseer/patterns/_pattern.html"
 CATALOG = "pages/overseer/patterns/_catalog.html"
 
@@ -103,11 +100,6 @@ def _function_row(instance: patterns.Instance) -> dict[str, Any]:
     }
 
 
-def _test_row(instance: patterns.Instance) -> dict[str, Any]:
-    suite = instance.target
-    return {"group": suite.group, "name": suite.path, "tests": len(suite.cases)}
-
-
 def _parts_row(instance: patterns.Instance) -> dict[str, Any]:
     """A services folder's parts: the ones it has and, for a service of
     its own, the ones it lacks. Grouped by what it is to the model."""
@@ -127,7 +119,6 @@ ROWS = {
     "service": _function_row,
     "parts": _parts_row,
     "async": _function_row,
-    "test": _test_row,
 }
 
 _STATUS = [
@@ -159,11 +150,6 @@ COLUMNS = {
         {"key": "name", "label": "Part"},
         {"key": "has", "label": "Has"},
         {"key": "missing", "label": "Lacks"},
-        *_STATUS,
-    ],
-    "test": [
-        {"key": "name", "label": "File"},
-        {"key": "tests", "label": "Tests", "kind": "int", "align": "right"},
         *_STATUS,
     ],
 }
@@ -214,27 +200,22 @@ async def section_context(
     return view | {"section_partial": PATTERN}
 
 
-# (section, id of the app's route list) -> (that list, when the tests last
-# changed, its view). Routes and registered tasks only change when the code
-# reloads, which restarts the process, so their report is built once; the
-# tests' again once one is edited.
-_VIEWS: dict[
-    tuple[str, int],
-    tuple[Sequence[BaseRoute], tuple[int, float] | None, dict[str, Any]],
-] = {}
+# (section, id of the app's route list) -> (that list, its view). Routes
+# and registered tasks only change when the code reloads, which restarts
+# the process, so a report is built once per pattern per process.
+_VIEWS: dict[tuple[str, int], tuple[Sequence[BaseRoute], dict[str, Any]]] = {}
 
 
 def _pattern_view(section: str, routes: Sequence[BaseRoute]) -> dict[str, Any]:
-    edited = testing_patterns.edited() if section == testing_patterns.TEST.key else None
     cached = _VIEWS.get((section, id(routes)))
-    if cached is not None and cached[0] is routes and cached[1] == edited:
-        return cached[2]
-    # Only the routes' report reads the routes; most are the map's too.
+    if cached is not None and cached[0] is routes:
+        return cached[1]
+    # Only the routes' report reads the routes; the rest are the map's too.
     report = (
         patterns.report(PATTERNS[section], routes)
-        if section in patterns.ASIDE
+        if section == patterns.ROUTE.key
         else patterns.own_reports()[section]
     )
     view = pattern_view(report)
-    _VIEWS[(section, id(routes))] = (routes, edited, view)
+    _VIEWS[(section, id(routes))] = (routes, view)
     return view

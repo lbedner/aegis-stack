@@ -22,9 +22,16 @@ from app.core.ontology.observed import running
 from app.core.ontology.summary import summary
 from app.core.parts import Category
 from app.core.tools import register_tool
-from app.services.system import cuts, pattern_findings, patterns, source_read
+from app.services.system import (
+    cuts,
+    pattern_findings,
+    patterns,
+    source_read,
+    testing_reads,
+)
 from app.services.system.node_now import NodeNow, now_of
 from app.services.system.ontology_view import hidden, view_of
+from app.services.system.testing_patterns import Held, by_owner
 from app.services.system.tool_models import (
     AppSummary,
     BriefNode,
@@ -64,10 +71,12 @@ async def _node(
     live: bool,
     limit: int,
     built: Built | None = None,
+    suites: Held | None = None,
 ) -> NodeAnswer:
     """One node's answer (``ontology``'s ``node``): with what is true of it
-    now and what its code breaks only where ``live``. ``built`` is the
-    model's index, where several nodes are answered from it."""
+    now, what its code breaks and its tests only where ``live``. ``built`` is the
+    model's index and ``suites`` the app's tests, where several nodes are
+    answered from them."""
     here, near, edges = graph.neighbors(model, node_id, depth, built)
 
     # What it holds goes last: an outside system's thousands of tables cut
@@ -82,9 +91,12 @@ async def _node(
     # read at once started a thread each to find nothing.
     now: NodeNow | None = None
     findings: list[pattern_findings.Finding] = []
+    tests: testing_reads.PartTests | None = None
     if live and isinstance(here, PartNode):
-        now, findings = await asyncio.gather(
-            now_of(here), asyncio.to_thread(_findings, here)
+        now, findings, tests = await asyncio.gather(
+            now_of(here),
+            asyncio.to_thread(_findings, here),
+            asyncio.to_thread(testing_reads.of_part, here, suites),
         )
     elif live:
         now = await now_of(here)
@@ -92,6 +104,7 @@ async def _node(
         node=here,
         now=now,
         findings=findings,
+        tests=tests,
         edges=edges[:limit],
         neighbors=[BriefNode.of(n) for n in near[:limit]],
         total={
@@ -145,8 +158,11 @@ async def ontology(
       errors it owns, its containers' memory against their limits, CPU and
       restarts, the AI service's spend), what its code breaks of the
       service standard (``findings``: rule, why, file:line, what to do),
-      and what else it could be built as (``options``; ``chosen`` is what
-      the stack was generated with).
+      its tests (``tests``: how many, how many are weak, and those by
+      ``faults``: why, what to do, their lines by file; every part's
+      counts are ``aggregate(name="system.tests")``), and what else it
+      could be built as (``options``; ``chosen`` is what the stack was
+      generated with).
       The first 100 edges, what the node holds last, so what reads or
       calls it comes first; ``total`` counts every edge by its kind
       (``calls``, ``contains``, ``link``), and ``note`` says when there
@@ -190,7 +206,9 @@ async def ontology(
         if to:
             raise ValueError("Paths run from one node: name one with `to`.")
         built = graph.index(model)
-        read = (_node(model, n, depth, note, live, limit, built) for n in node)
+        parts = live and any(testing_reads.told_of(n) for n in node)
+        suites = await asyncio.to_thread(by_owner) if parts else None
+        read = (_node(model, n, depth, note, live, limit, built, suites) for n in node)
         answers = list(await asyncio.gather(*read))
         cut = sum(a.total["edges"] > limit for a in answers)
         return NodeAnswers(

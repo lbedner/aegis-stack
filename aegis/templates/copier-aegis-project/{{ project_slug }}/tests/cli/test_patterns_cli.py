@@ -1,5 +1,5 @@
 """``patterns``: the app's patterns and macro catalog, for an agent to read
-before building. The same report the Overseer's Patterns page renders."""
+before building. The same report Overseer's Patterns and Tests pages render."""
 
 import asyncio
 from functools import cache

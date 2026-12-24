@@ -51,9 +51,11 @@ class Weak(StrEnum):
 
 
 class Advice(NamedTuple):
-    """What a weakness is told as: the rule, why it is one, and what to do."""
+    """What a weakness is told as: the rule, what a test that breaks it
+    does, why it is one, and what to do."""
 
     title: str
+    fault: str
     why: str
     action: str
 
@@ -61,36 +63,42 @@ class Advice(NamedTuple):
 ADVICE = {
     Weak.EITHER_WAY: Advice(
         "Holds the code to one outcome",
+        "Passes on success or failure",
         "A test that takes success or failure, or that only checks once the "
         "call has worked, passes when the feature is broken.",
         "Set up the case that should work, and assert that it did",
     ),
     Weak.REPEATS: Advice(
         "One call, one test",
+        "Makes the same call as another test",
         "Tests with the same setup and the same call, their asserts split "
         "between them, run the same code again to look at another field.",
         "Put their asserts in one test that makes the call",
     ),
     Weak.ONE_TABLE: Advice(
         "The same test on other values is a table",
+        "Differs from other tests only in its values",
         "Three or more tests that differ only in their values are one test. "
         "As rows, the next case is a line and a gap in them shows.",
         "Make them the rows of one pytest.mark.parametrize",
     ),
     Weak.ECHO: Advice(
         "Checks what the code worked out",
+        "Reads back what it was given",
         "Building an object and reading back what it was built with tests "
         "the library that made the class, not this project.",
         "Assert a default, a rule or a refusal of the class, or delete it",
     ),
     Weak.ANY_WORD: Advice(
         "Holds a message to one wording",
+        "Accepts any of several words",
         "Any of several words being there is close to no check: one of them "
         "is often in the output whatever happened.",
         "Assert the one text this case should produce",
     ),
     Weak.NAMES_ITSELF: Advice(
         "A constant is not its own test",
+        "Repeats a constant's value",
         "Typing a constant's value again fails when someone changes it on "
         "purpose and at no other time. A value others depend on (a stored "
         "row, a public name) is worth holding: leave that one be.",
@@ -98,6 +106,7 @@ ADVICE = {
     ),
     Weak.MOCKS_REDIS: Advice(
         "Uses the shared fake Redis",
+        "Mocks Redis",
         "A mock takes any call, so the test holds the calls made, not what "
         "Redis would hold after them. The fake keeps the data.",
         "Use FakeRedis (tests/_fake_redis.py) and assert what it holds",

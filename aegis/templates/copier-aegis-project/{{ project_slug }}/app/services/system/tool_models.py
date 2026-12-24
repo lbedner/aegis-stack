@@ -22,6 +22,7 @@ from app.services.system.kept_requests import RequestHops, RequestSummary
 from app.services.system.models import ComponentStatus
 from app.services.system.node_now import Attention, ContainerNow, NodeNow
 from app.services.system.pattern_findings import Finding
+from app.services.system.testing_reads import PartTests
 
 # Only what is not its default, so a call that waits (every call) says
 # nothing of its mode, a hand-off does, and an unset field is not there to
@@ -221,6 +222,7 @@ class NodeAnswer(BaseModel):
     node: Node
     now: NodeNow | None
     findings: list[Finding]
+    tests: PartTests | None = absent()  # a part's, an admin's
     edges: list[Annotated[Edge, SAID]]
     neighbors: list[BriefNode]
     total: dict[str, int]  # before the lists were trimmed

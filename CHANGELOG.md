@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-23
+
 ### Added
 
 - **A change type can fill in what the app already knows.** `ChangeExecutor`

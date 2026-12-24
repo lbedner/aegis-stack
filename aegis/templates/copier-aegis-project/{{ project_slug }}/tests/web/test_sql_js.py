@@ -5,15 +5,18 @@ statement opened once. What it marks as wrong is sql-read.js's
 
 from pathlib import Path
 
-from tests.web.node import run
+from tests.web.node import STORAGE, run
 
 SQL_JS = Path("app/components/web_frontend/static/js/sql.js")
 
-TABS = """
+TABS = (
+    STORAGE
+    + """
 const store = {};
-global.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
+global.localStorage = storage(store);
 const c = require(SQL_JS);
 """
+)
 
 
 def test_the_tabs_start_afresh_and_a_table_opens_one_once() -> None:

@@ -11,12 +11,14 @@ from pathlib import Path
 
 import pytest
 
-from tests.web.node import EVENTS, run
+from tests.web.node import EVENTS, STORAGE, run
 
 AUTH_JS = Path("app/components/web_frontend/static/js/auth.js")
 REFRESH = "/api/v1/auth/refresh"
 
-HARNESS = EVENTS + """
+HARNESS = (
+    EVENTS
+    + """
 global.window = { location: { pathname: '/overseer/components/worker' } };
 global.document = { addEventListener: on };
 const calls = [];
@@ -35,6 +37,7 @@ require(%s);
   console.log(JSON.stringify(calls));
 })();
 """
+)
 
 
 def _stream_errors(count: int) -> list[str]:
@@ -55,7 +58,9 @@ def test_a_burst_of_errors_probes_once() -> None:
     assert _stream_errors(5).count("/api/v1/auth/refresh") == 1
 
 
-BOUNCE_HARNESS = EVENTS + """
+BOUNCE_HARNESS = (
+    EVENTS
+    + """
 global.window = { location: { pathname: PATH } };
 global.document = { addEventListener: on };
 global.fetch = async () => ({ ok: false, status: 401 });
@@ -66,6 +71,7 @@ require(%s);
   console.log(JSON.stringify(String(window.location)));
 })();
 """
+)
 
 
 def _bounced_from(path: str) -> str:
@@ -84,7 +90,10 @@ def test_a_session_past_renewing_signs_in_where_the_page_does() -> None:
     assert _bounced_from("/notes") == "/login?next=%2Fnotes"
 
 
-SIGN_IN_HARNESS = EVENTS + """
+SIGN_IN_HARNESS = (
+    EVENTS
+    + STORAGE
+    + """
 const components = {}, calls = [];
 const stored = STORED;
 global.window = { location: { pathname: PATH, search: SEARCH } };
@@ -93,10 +102,7 @@ global.document = {
   // The page's hidden ``next``: the server has already kept it on the site.
   querySelector: (sel) => (sel === 'input[name=next]' && NEXT ? { value: NEXT } : null),
 };
-global.sessionStorage = {
-  getItem: (k) => (k in stored ? stored[k] : null),
-  setItem: (k, v) => { stored[k] = v; },
-};
+global.sessionStorage = storage(stored);
 global.Alpine = { data: (name, make) => { components[name] = make; } };
 global.fetch = async (path) => { calls.push(path); return { ok: RENEWS, status: RENEWS ? 200 : 401 }; };
 require(%s);
@@ -108,6 +114,7 @@ require(%s);
   console.log(JSON.stringify([where, calls]));
 })();
 """
+)
 
 
 def _signing_in(

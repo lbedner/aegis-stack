@@ -156,7 +156,7 @@ _ONE_OFFS: tuple[tuple[int, int, str, str, int, str], ...] = (
 # and No payee have something in them. Card-side, because recent checking
 # rows travel through the QIF import path and would be normalised there.
 _UNCATEGORIZED: tuple[tuple[int, int, str, int], ...] = (
-    (0, 1, "PAYPAL *UNKNOWN 88213", -4_250),
+    (0, 1, "PAYPAL *UNKNOWN 88213", -4_500),
     (0, 4, "VENMO *J OKAFOR", -6_000),
     (1, 22, "ZELLE *SENT 0921", -12_000),
 )

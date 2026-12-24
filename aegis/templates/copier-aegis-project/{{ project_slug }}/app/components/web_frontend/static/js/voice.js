@@ -574,7 +574,25 @@
     setConversation(id);
     htmx.ajax('GET', phone().dataset.thread + id, { target: chatThread(), swap: 'innerHTML' });
   };
-  const showSaved = (id) => setTimeout(() => showTurns(id), SAVE_MS);
+  // Not over what the reader did meanwhile: an answer being written, or
+  // another conversation opened.
+  const showSaved = (id) => setTimeout(() => {
+    if (conversationId() === id && !chatThread()?.querySelector('[data-stream]')) showTurns(id);
+  }, SAVE_MS);
+  // The stage goes back to the page it came from, and the browser shows that
+  // page as it was before the call: the conversation it leaves on is kept
+  // for that page, which shows it now, and again once a last turn is saved.
+  const STAGED = 'chat-staged';
+  window.addEventListener('pagehide', () => {
+    if (window.chatStage && conversationId()) sessionStorage.setItem(STAGED, conversationId());
+  });
+  window.addEventListener('pageshow', () => {
+    const id = !window.chatStage && sessionStorage.getItem(STAGED);
+    if (!id) return;
+    sessionStorage.removeItem(STAGED);
+    showTurns(id);
+    showSaved(id);
+  });
   const pcm16 = (samples) => {
     const out = new Int16Array(samples.length);
     for (let i = 0; i < samples.length; i++) out[i] = Math.max(-1, Math.min(1, samples[i])) * 0x7fff;

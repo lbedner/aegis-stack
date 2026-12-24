@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_formatting import CHART_FORMATS
-from tests.web.node import call, run
+from tests.web.node import STORAGE, call, run
 
 CHARTS_JS = Path("app/components/web_frontend/static/js/charts.js")
 
@@ -269,10 +269,12 @@ def test_a_bar_measures_from_zero() -> None:
     assert run(ZERO, CHARTS_JS=CHARTS_JS) == {"bar": True, "time": True, "line": False}
 
 
-HIDDEN = """
+HIDDEN = (
+    STORAGE
+    + """
 const c = require(CHARTS_JS);
 const store = {};
-global.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
+global.localStorage = storage(store);
 const series = [{ label: 'Server' }, { label: 'Host in use', dashed: true }];
 const sets = () => series.map((s) => ({ label: s.label }));
 const off = (list) => list.map((set) => Boolean(set.hidden));
@@ -286,6 +288,7 @@ c.remember('chart-cpu-data', 'Server', false);
 const blocked = off(c.withHidden('chart-cpu-data', sets(), series));
 console.log(JSON.stringify({ fresh, kept, other, blocked }));
 """
+)
 
 
 def test_a_legend_toggle_survives_a_redraw() -> None:

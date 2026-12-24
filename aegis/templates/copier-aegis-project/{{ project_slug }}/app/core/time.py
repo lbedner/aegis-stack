@@ -86,9 +86,17 @@ _today = today
 
 
 def short_date(value: date | datetime | str | None, today: date | None = None) -> str:
-    """``Jul 15`` this year, ``Jul 15, 2025`` otherwise. Blank stays blank."""
+    """``Jul 15`` this year, ``Jul 15, 2025`` otherwise; a ``YYYY-MM`` month
+    is ``Jul`` / ``Jul 2025``. Blank stays blank."""
     if not value:
         return ""
+    if isinstance(value, str) and len(value) == 7:
+        try:
+            month = datetime.strptime(value, "%Y-%m").date()
+        except ValueError:
+            return value
+        this_year = month.year == (today or _today()).year
+        return f"{month:%b}" if this_year else f"{month:%b %Y}"
     if isinstance(value, str):
         try:
             value = datetime.fromisoformat(value)

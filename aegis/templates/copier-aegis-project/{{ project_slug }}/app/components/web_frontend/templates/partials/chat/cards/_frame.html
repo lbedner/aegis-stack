@@ -41,14 +41,15 @@
 {# A chart card, one series drawn by the app's own chart code: the frame,
    the values (money arrives in cents and is drawn in dollars), sized to
    where it shows, or a quiet line when the window held nothing. ``tones``
-   colours each mark (the bar card's). One copy for every chart kind. #}
-{% macro card_chart(kind, chart_type, card, card_id, url, large, labels, small="h-48", tones=None) %}
+   colours each mark, and ``note`` follows the measure under the title (the
+   bar card's). One copy for every chart kind. #}
+{% macro card_chart(kind, chart_type, card, card_id, url, large, labels, small="h-48", tones=None, note=None) %}
 {% from "components/macros/layout.html" import chart %}
 {% set values = [] %}
 {% for row in card["rows"] %}{% set _ = values.append(row["value"]|dollars if card["unit"] == "money" else row["value"]) %}{% endfor %}
 {% set series = {"label": card["measure"], "values": values} %}
 {% if tones %}{% set _ = series.update(tones=tones) %}{% endif %}
-{% call card_frame(kind, card["title"], card["measure"], url, large) %}
+{% call card_frame(kind, card["title"], [card["measure"], note]|select|join(" · "), url, large) %}
   {% if card["rows"] %}
   <div class="px-2 py-2">
     {{ chart("card-" ~ card_id ~ ("-large" if large else ""), chart_type,

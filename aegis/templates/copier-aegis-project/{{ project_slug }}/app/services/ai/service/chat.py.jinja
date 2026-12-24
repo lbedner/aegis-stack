@@ -14,12 +14,16 @@ from app.services.ai.domains.chat.attachments import (
     LiftedTurn,
     prepare_turn,
 )
+from app.services.ai.domains.chat.readings import Reading, merge_staged_readings
 from app.services.ai.domains.chat.titles import conversation_title
 {%- if ai_backend != "memory" %}
-from app.services.ai.domains.llm.timing import output_ms, tokens_per_second
+from app.services.ai.domains.llm.timing import TurnClock, output_ms, tokens_per_second
 from app.services.ai.domains.spend.calls import handed_off_call
+from app.services.ai.domains.spend.recording import chat_action
+{%- else %}
+from app.services.ai.domains.llm.timing import TurnClock
 {%- endif %}
-from app.services.ai.models import Conversation, MessageRole
+from app.services.ai.models import Conversation, MessageRole, StreamingMessage
 from app.services.ai.service.base import ConversationError
 from app.services.ai.service.turn import TurnMixin, TurnSetup
 
@@ -273,3 +277,104 @@ class ChatMixin(TurnMixin):
         # Save conversation
         await self.conversation_manager.save_conversation(conversation)
 
+    async def _close_turn(
+        self,
+        setup: TurnSetup,
+        current: AIServiceConfig,
+        *,
+        message_id: str,
+        content: str,
+        tool_trace: list[dict[str, Any]],
+        finish_reason: str | None,
+        turn_clock: TurnClock,
+        user_id: str,
+        staged_readings: list[Reading],
+{%- if ai_backend != "memory" %}
+        stream_usage: dict[str, int],
+{%- endif %}
+    ) -> StreamingMessage:
+        """Keep the reply a turn ended with, price it and save the
+        conversation; returns the turn's final frame."""
+        conversation = setup.conversation
+{%- if ai_backend != "memory" %}
+        agent_config = setup.agent_config
+{%- endif %}
+{%- if ai_rag %}
+        rag_context = setup.rag_context
+{%- endif %}
+        timing = turn_clock.spent()
+        response_time_ms = turn_clock.elapsed_ms
+
+        final_content = content or "No content received"
+        ai_message = conversation.add_message(
+            MessageRole.ASSISTANT, final_content, message_id=message_id
+        )
+
+        # Store conversation metadata
+        ai_message.metadata["conversation_id"] = conversation.id
+        if tool_trace:
+            # Persisted with the message, so a conversation reopened
+            # from history can still expand what each run did.
+            ai_message.metadata["tool_trace"] = tool_trace
+
+{% if ai_rag %}
+        # Add RAG sources to response metadata if RAG was used
+        rag_metadata: dict[str, Any] = {}
+        if rag_context and rag_context.results:
+            ai_message.metadata["rag_sources"] = rag_context.to_metadata()
+            ai_message.metadata["rag_collection"] = rag_context.collection
+            rag_metadata = {
+                "rag_sources": rag_context.to_metadata(),
+                "rag_collection": rag_context.collection,
+            }
+
+{% endif %}
+{%- if ai_backend != "memory" %}
+        # One price lookup: the ledger row's cost is the message's.
+        cost = await self._record_usage(
+            chat_action(agent_config.slug),
+            stream_usage,
+            user_id,
+            duration_ms=response_time_ms,
+            output_ms=output_ms(timing),
+            conversation_id=conversation.id,
+            model=current.model,
+        )
+{%- endif %}
+        # Extractions recorded mid-run outlive the image AND the
+        # thread: they belong to the user, so a new conversation
+        # opens still holding them.
+        await merge_staged_readings(
+            user_id, staged_readings, legacy=conversation.metadata.get("readings")
+        )
+        final_metadata = await reply_metadata(
+            conversation.id,
+            provider=current.provider,
+            model=current.model,
+            response_time_ms=response_time_ms,
+            timing=timing,
+{% if ai_rag %}            rag=rag_metadata,
+{% endif %}                tool_trace=tool_trace,
+            finish_reason=finish_reason,
+{%- if ai_backend != "memory" %}
+            usage=stream_usage,
+            cost=cost,
+            agent_config=agent_config,
+{%- endif %}
+        )
+        # What the final frame reports is what the message keeps, so a
+        # conversation reopened from history shows the same model and
+        # cost the live turn did.
+        ai_message.metadata.update(final_metadata)
+
+        # Finalize conversation (update metadata and save)
+        await self._finalize_conversation(conversation, response_time_ms)
+
+        return StreamingMessage(
+            content=final_content,
+            is_final=True,
+            is_delta=False,
+            message_id=message_id,
+            conversation_id=conversation.id,
+            metadata=final_metadata,
+        )

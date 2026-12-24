@@ -30,13 +30,16 @@ MAX_ROUNDS = 8
 @dataclass(frozen=True)
 class Piece:
     """One chunk of the turn: its text, the tokens it reports, why the
-    model stopped (on the last), or the tool a round called (``tool``)."""
+    model stopped (on the last), or a tool a round called (``tool`` with
+    ``args`` as it starts, and ``result`` when it finishes)."""
 
     text: str = ""
     stop: str | None = None
     usage: dict[str, int] = field(default_factory=dict)
     tool: str | None = None
     args: dict[str, Any] | None = None
+    call_id: str | None = None
+    result: str | None = None
 
 
 def bound(
@@ -96,8 +99,14 @@ async def run(
                 return
             history.append(whole)
             for call in calls:
-                yield Piece(tool=call["name"], args=call.get("args") or {})
+                call_id = call.get("id")
+                yield Piece(
+                    tool=call["name"],
+                    args=call.get("args") or {},
+                    call_id=call_id,
+                )
                 answer = await _answer(tools, call)
+                yield Piece(tool=call["name"], call_id=call_id, result=answer)
                 history.append(ToolMessage(content=answer, tool_call_id=call["id"]))
         logger.warning("Tool rounds ran out", rounds=MAX_ROUNDS)
 

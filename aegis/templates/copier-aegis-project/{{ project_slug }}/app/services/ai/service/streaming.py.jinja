@@ -8,7 +8,6 @@ steps it took and their cost as the chat page does.
 from collections.abc import AsyncIterator
 from typing import Any
 import uuid
-
 {%- if ai_framework == "pydantic-ai" %}
 
 from pydantic_ai.exceptions import ModelRetry, UnexpectedModelBehavior
@@ -23,46 +22,46 @@ from pydantic_ai.messages import (
 from pydantic_ai.run import AgentRunResultEvent
 {%- endif %}
 
-{%- if ai_framework == "pydantic-ai" %}
+{% if ai_framework == "pydantic-ai" -%}
 from app.core.concurrency import interleave
-{%- endif %}
+{% endif -%}
 from app.core.log import logger
+{%- if ai_backend != "memory" and ai_framework == "pydantic-ai" %}
+from app.services.ai.domains.chat.agent_loader import sandboxed_tools
+{%- endif %}
 {%- if ai_framework == "pydantic-ai" %}
 from app.services.ai.domains.chat.attachments import (
     ChatAttachment,
     LiftedTurn,
     build_user_content,
 )
-from app.services.ai.domains.chat.readings import merge_staged_readings, reading_stage
 {%- else %}
 from app.services.ai.domains.chat.attachments import ChatAttachment, LiftedTurn
-from app.services.ai.domains.chat.readings import Reading, merge_staged_readings
 {%- endif %}
-{%- if ai_backend != "memory" and ai_framework == "pydantic-ai" %}
-from app.services.ai.domains.chat.agent_loader import sandboxed_tools
-from app.services.ai.domains.chat.chat_kit.agent import turn_limits
+{%- if ai_backend != "memory" %}
 from app.services.ai.domains.chat.cards import attach_cards, card_stage
+{%- if ai_framework == "pydantic-ai" %}
+from app.services.ai.domains.chat.chat_kit.agent import turn_limits
+{%- endif %}
+{%- endif %}
+from app.services.ai.domains.chat.readings import reading_stage
+{%- if ai_backend != "memory" and ai_framework == "pydantic-ai" %}
 from app.services.ai.domains.chat.user_memory import memory_user
 {%- endif %}
 from app.services.ai.domains.llm.providers import ProviderNotInstalledError
-from app.services.ai.domains.llm.timing import TurnClock, output_ms
-{%- if ai_backend != "memory" %}
-from app.services.ai.domains.spend.recording import chat_action
-{%- endif %}
+from app.services.ai.domains.llm.timing import TurnClock
 from app.services.ai.models import (
     ConversationMessage,
     MessageRole,
     StreamingConversation,
     StreamingMessage,
 )
+{%- if ai_framework == "pydantic-ai" %}
 from app.services.ai.service.base import (
     AIServiceError,
-{%- if ai_framework == "pydantic-ai" %}
     provider_error_for,
-{%- endif %}
 )
-from app.services.ai.service.chat import ChatMixin, reply_metadata
-{%- if ai_framework == "pydantic-ai" %}
+from app.services.ai.service.chat import ChatMixin
 from app.services.ai.service.trace import (
     record_tool_call,
     record_tool_result,
@@ -72,7 +71,9 @@ from app.services.ai.service.trace import (
 )
 {%- else %}
 from app.services.ai.service import langchain_turn
-from app.services.ai.service.trace import tool_notice
+from app.services.ai.service.base import AIServiceError
+from app.services.ai.service.chat import ChatMixin
+from app.services.ai.service.trace import record_call, record_result, tool_notice
 {%- endif %}
 
 
@@ -221,9 +222,6 @@ class StreamingMixin(ChatMixin):
 {%- else %}
             current = self.config
 {%- endif %}
-{% if ai_rag %}
-            rag_context = setup.rag_context
-{% endif %}
             streaming_conv = StreamingConversation(conversation=conversation)
             streaming_conv.reset_stream()
 {%- if ai_framework == "pydantic-ai" %}
@@ -355,133 +353,95 @@ class StreamingMixin(ChatMixin):
 {%- else %}
             # LangChain: what the model calls runs between its rounds, as
             # the caller, each chunk read as a ``Piece`` (``langchain_turn``).
-            staged_readings: list[Reading] = []
-            async for piece in langchain_turn.run(
-                llm,
-                messages,
-                tools,
-                user_id=user_id,
-                owner_user_id=owner_user_id,
-                agent_slug=setup.agent_config.slug,
-                conversation_id=conversation.id,
-                subject=subject,
-                admin=admin,
-            ):
-                finish_reason = piece.stop or finish_reason
 {%- if ai_backend != "memory" %}
-                for key, count in piece.usage.items():
-                    stream_usage[key] += count
+            with (
+                reading_stage() as staged_readings,
+                card_stage(heard and shown) as drawn_cards,
+            ):
+{%- else %}
+            with reading_stage() as staged_readings:
 {%- endif %}
-                if piece.tool:
-                    # What it said before a tool call is commentary.
-                    streaming_conv.accumulated_content = ""
-                    yield tool_notice(
-                        piece.tool,
-                        args=piece.args,
+                async for piece in langchain_turn.run(
+                    llm,
+                    messages,
+                    tools,
+                    user_id=user_id,
+                    owner_user_id=owner_user_id,
+                    agent_slug=setup.agent_config.slug,
+                    conversation_id=conversation.id,
+                    subject=subject,
+                    admin=admin,
+                ):
+                    finish_reason = piece.stop or finish_reason
+{%- if ai_backend != "memory" %}
+                    for key, count in piece.usage.items():
+                        stream_usage[key] += count
+{%- endif %}
+                    if piece.tool and piece.result is not None:
+                        {% if ai_backend != "memory" %}finished = {% endif %}record_result(
+                            tool_trace,
+                            piece.tool,
+                            piece.result,
+                            call_id=piece.call_id,
+                        )
+{%- if ai_backend != "memory" %}
+                        attach_cards(finished, drawn_cards)
+{%- endif %}
+                        continue
+                    if piece.tool:
+                        # What it said before a tool call is commentary.
+                        streaming_conv.accumulated_content = ""
+                        record_call(
+                            tool_trace,
+                            piece.tool,
+                            piece.args,
+                            call_id=piece.call_id,
+                        )
+                        yield tool_notice(
+                            piece.tool,
+                            args=piece.args,
+                            message_id=message_id,
+                            conversation_id=conversation.id,
+                            stream_delta=stream_delta,
+                        )
+                        continue
+                    text_chunk = piece.text
+                    if not text_chunk:
+                        continue
+
+                    # Accumulate content (LangChain always streams deltas)
+                    total_content = streaming_conv.accumulate_content(
+                        text_chunk, is_delta=True
+                    )
+
+                    # Yield streaming message chunk
+                    yield StreamingMessage(
+                        content=text_chunk if stream_delta else total_content,
+                        is_final=False,
+                        is_delta=stream_delta,
                         message_id=message_id,
                         conversation_id=conversation.id,
-                        stream_delta=stream_delta,
+                        metadata={
+                            "provider": current.provider,
+                            "model": current.model,
+                            "stream_delta": stream_delta,
+                        },
                     )
-                    continue
-                text_chunk = piece.text
-                if not text_chunk:
-                    continue
-
-                # Accumulate content (LangChain always streams deltas)
-                total_content = streaming_conv.accumulate_content(
-                    text_chunk, is_delta=True
-                )
-
-                # Yield streaming message chunk
-                yield StreamingMessage(
-                    content=text_chunk if stream_delta else total_content,
-                    is_final=False,
-                    is_delta=stream_delta,
-                    message_id=message_id,
-                    conversation_id=conversation.id,
-                    metadata={
-                        "provider": current.provider,
-                        "model": current.model,
-                        "stream_delta": stream_delta,
-                    },
-                )
 {% endif %}
 
-            timing = turn_clock.spent()
-            response_time_ms = turn_clock.elapsed_ms
-
-            final_content = streaming_conv.accumulated_content or "No content received"
-            ai_message = conversation.add_message(
-                MessageRole.ASSISTANT, final_content, message_id=message_id
-            )
-
-            # Store conversation metadata
-            ai_message.metadata["conversation_id"] = conversation.id
-            if tool_trace:
-                # Persisted with the message, so a conversation reopened
-                # from history can still expand what each run did.
-                ai_message.metadata["tool_trace"] = tool_trace
-
-{% if ai_rag %}
-            # Add RAG sources to response metadata if RAG was used
-            rag_metadata: dict[str, Any] = {}
-            if rag_context and rag_context.results:
-                ai_message.metadata["rag_sources"] = rag_context.to_metadata()
-                ai_message.metadata["rag_collection"] = rag_context.collection
-                rag_metadata = {
-                    "rag_sources": rag_context.to_metadata(),
-                    "rag_collection": rag_context.collection,
-                }
-
-{% endif %}
-{%- if ai_backend != "memory" %}
-            # One price lookup: the ledger row's cost is the message's.
-            cost = await self._record_usage(
-                chat_action(agent_config.slug),
-                stream_usage,
-                user_id,
-                duration_ms=response_time_ms,
-                output_ms=output_ms(timing),
-                conversation_id=conversation.id,
-                model=current.model,
-            )
-{%- endif %}
-            # Extractions recorded mid-run outlive the image AND the
-            # thread: they belong to the user, so a new conversation
-            # opens still holding them.
-            await merge_staged_readings(
-                user_id, staged_readings, legacy=conversation.metadata.get("readings")
-            )
-            final_metadata = await reply_metadata(
-                conversation.id,
-                provider=current.provider,
-                model=current.model,
-                response_time_ms=response_time_ms,
-                timing=timing,
-{% if ai_rag %}                rag=rag_metadata,
-{% endif %}                tool_trace=tool_trace,
-                finish_reason=finish_reason,
-{%- if ai_backend != "memory" %}
-                usage=stream_usage,
-                cost=cost,
-                agent_config=agent_config,
-{%- endif %}
-            )
-            # What the final frame reports is what the message keeps, so a
-            # conversation reopened from history shows the same model and
-            # cost the live turn did.
-            ai_message.metadata.update(final_metadata)
-
-            # Finalize conversation (update metadata and save)
-            await self._finalize_conversation(conversation, response_time_ms)
-
-            yield StreamingMessage(
-                content=final_content,
-                is_final=True,
-                is_delta=False,
+            yield await self._close_turn(
+                setup,
+                current,
                 message_id=message_id,
-                conversation_id=conversation.id,
-                metadata=final_metadata,
+                content=streaming_conv.accumulated_content,
+                tool_trace=tool_trace,
+                finish_reason=finish_reason,
+                turn_clock=turn_clock,
+                user_id=user_id,
+                staged_readings=staged_readings,
+{%- if ai_backend != "memory" %}
+                stream_usage=stream_usage,
+{%- endif %}
             )
 
 {% if ai_framework == "pydantic-ai" %}        except (ModelRetry, UnexpectedModelBehavior) as e:

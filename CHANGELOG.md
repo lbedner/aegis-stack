@@ -21,6 +21,10 @@
   model catalog; `finance seed-demo` printed tracebacks; and recording usage,
   `secrets set`, reading a secret and `insights collect` failed the same way.
   Each now logs a warning and carries on.
+- **LangChain turns can draw cards.** Opened `card_stage` around LangChain
+  turns in `service/streaming.py` and attached drawn cards to the turn's tool
+  trace with `attach_cards`, so `draw_card` succeeds and the card renders live
+  and when the conversation is reopened. (#2448)
 
 ## [0.23.0] - 2026-12-23
 

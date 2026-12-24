@@ -27,6 +27,8 @@ change the auth service internals.
 
 1. Write the failing test first: assert the route returns 401 without
    credentials and succeeds with them. Confirm it fails for the right reason.
+   A POST tested as a `Creates` class (`tests/_creates.py`) has both already:
+   take out its `anyone_makes` and `anyone_reads`, and it fails until protected.
 2. Import the current-user dependency from `app/services/auth/deps.py`.
 3. Attach it to the route with `Depends(...)`, binding the authenticated user to
    a handler parameter.

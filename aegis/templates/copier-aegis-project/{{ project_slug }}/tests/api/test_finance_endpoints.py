@@ -20,10 +20,49 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services import change_queue
-from app.services.finance.models import FinanceCategory
 from app.services.finance.service import FinanceService
 from app.services.finance.utils import current_date
+from tests._creates import Creates
 from tests._session import opens
+
+FINANCE = "/api/v1/finance"
+
+
+class TestAccounts(Creates):
+    path = f"{FINANCE}/accounts"
+    needs = {"name": "Rainy day", "account_type": "savings", "classification": "asset"}
+    takes = {"current_balance": 65_900}
+    refuses = ({"name": ""},)
+
+
+class TestBills(Creates):
+    path = f"{FINANCE}/recurring"
+    needs = {
+        "name": "Rent",
+        "direction": "outflow",
+        "frequency": "monthly",
+        "expected_amount": 185_000,
+        "next_expected_date": "2026-08-01",
+    }
+    takes = {"is_subscription": True}
+    refuses = ({"direction": "sideways"}, {"frequency": "whenever"})
+
+
+class TestPayees(Creates):
+    path = f"{FINANCE}/merchants"
+    needs = {"name": "Aegis Stack"}
+    takes = {"website_url": "aegis-stack.io"}
+    refuses = ({"name": " "},)
+
+
+class TestCategories(Creates):
+    """The routes once resolved no owner, so one person's categories were
+    in everyone's picker."""
+
+    path = f"{FINANCE}/categories"
+    needs = {"name": "Kids:Activities"}
+    refuses = ({"name": "   "},)
+    listed_at = f"{FINANCE}/categories/options"
 
 
 @pytest.mark.asyncio
@@ -2060,55 +2099,6 @@ async def test_preview_splits_out_rows_for_removed_accounts(
 
 
 @pytest.mark.asyncio
-async def test_creating_a_category_returns_it_for_immediate_use(
-    authenticated_client: TestClient,
-    async_db_session: AsyncSession,
-) -> None:
-    """There was no way to make a category anywhere in the UI, so a
-    miscategorized batch could only be fixed by hand into a taxonomy that
-    did not have the right row in it."""
-    response = authenticated_client.post(
-        "/api/v1/finance/categories", json={"name": "Kids:Activities"}
-    )
-
-    assert response.status_code == 201
-    body = response.json()
-    assert body["name"] == "Kids:Activities"
-    assert body["id"]
-
-    options = authenticated_client.get("/api/v1/finance/categories/options").json()
-    assert "Kids:Activities" in {c["name"] for c in options["items"]}
-
-
-@pytest.mark.asyncio
-async def test_the_picker_never_shows_another_users_category(
-    authenticated_client: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
-) -> None:
-    """The routes resolved no owner at all, so in an auth stack one user's
-    categories were every user's picker options and create targets."""
-    if acting_owner_user_id is None:
-        pytest.skip("no auth service: one user, so there is no one else")
-    stranger = 999 if acting_owner_user_id != 999 else 998
-    await FinanceService(async_db_session).get_or_create_category_from_hint(
-        "Someone Else:Private", owner_user_id=stranger
-    )
-    await async_db_session.commit()
-
-    created = authenticated_client.post(
-        "/api/v1/finance/categories", json={"name": "Mine:Private"}
-    ).json()
-    options = authenticated_client.get("/api/v1/finance/categories/options").json()
-
-    names = {c["name"] for c in options["items"]}
-    assert "Mine:Private" in names
-    assert "Someone Else:Private" not in names
-    row = await async_db_session.get(FinanceCategory, created["id"])
-    assert row is not None and row.owner_user_id == acting_owner_user_id
-
-
-@pytest.mark.asyncio
 async def test_a_near_duplicate_returns_the_same_category(
     authenticated_client: TestClient,
     async_db_session: AsyncSession,
@@ -2145,18 +2135,6 @@ async def test_payee_grade_depth_is_folded_back_to_two_levels(
     ).json()
 
     assert body["name"] == "Kids:Activities"
-
-
-@pytest.mark.asyncio
-async def test_an_empty_name_is_refused(
-    authenticated_client: TestClient,
-    async_db_session: AsyncSession,
-) -> None:
-    response = authenticated_client.post(
-        "/api/v1/finance/categories", json={"name": "   "}
-    )
-
-    assert response.status_code == 422
 
 
 async def _brokerage_account(session: AsyncSession, owner_user_id: int | None) -> int:
@@ -2315,8 +2293,25 @@ class TestImportInvestments:
         assert response.status_code == 400
 
 
-class TestGoals:
+class TestGoals(Creates):
     """GL-03: goals API on the account-as-goal shape (tracker #939)."""
+
+    path = f"{FINANCE}/goals"
+    needs = {"name": "Vacation", "target_amount": 300_000}
+    takes = {
+        "target_date": "2027-06-01",
+        "monthly_contribution": 25_000,
+        "priority": 5,
+        "auto_contribute": True,
+    }
+    refuses = (
+        {"name": ""},
+        {"target_amount": 0},
+        {"account_id": 1},
+        {"contribution_kind": "percent_income"},  # of how much?
+        {"target_rule": "months_of_expenses"},  # how many?
+    )
+    id_key = "account_id"
 
     @pytest.mark.asyncio
     async def test_create_virtual_goal_round_trip(
@@ -2556,20 +2551,6 @@ class TestGoals:
         assert surplus["monthly_need"] == 500_000
 
     @pytest.mark.asyncio
-    async def test_percent_without_bps_is_422(
-        self, authenticated_client: TestClient
-    ) -> None:
-        response = authenticated_client.post(
-            "/api/v1/finance/goals",
-            json={
-                "name": "Bad",
-                "target_amount": 100_000,
-                "contribution_kind": "percent_income",
-            },
-        )
-        assert response.status_code in (400, 422)
-
-    @pytest.mark.asyncio
     async def test_goals_figures_survive_the_summary_response_schema(
         self,
         authenticated_client: TestClient,
@@ -2611,24 +2592,15 @@ class TestGoals:
         assert stats["goals_count"] == 1
         assert stats["month_net"] == 1_000_000 - 27_273
 
-    @pytest.mark.asyncio
-    async def test_auto_contribute_can_ride_creation(
-        self, authenticated_client: TestClient
-    ) -> None:
-        body = authenticated_client.post(
-            "/api/v1/finance/goals",
-            json={
-                "name": "Vacation",
-                "target_amount": 300_000,
-                "monthly_contribution": 25_000,
-                "auto_contribute": True,
-            },
-        ).json()
-        assert body["auto_contribute"] is True
 
-
-class TestEnvelopes:
+class TestEnvelopes(Creates):
     """Virtual sub-accounts: credit / spend / auto-credit over the wire."""
+
+    path = f"{FINANCE}/envelopes"
+    needs = {"name": "Allowance"}
+    takes = {"monthly_credit": 4_000, "cadence": "weekly"}
+    refuses = ({"name": ""}, {"monthly_credit": -1})
+    id_key = "account_id"
 
     @pytest.mark.asyncio
     async def test_full_life_of_an_allowance(
@@ -3039,16 +3011,6 @@ class TestDerivedGoalTargets:
         )
         assert back.json()["target_amount"] == 500_000
         assert back.json()["target_factor"] is None
-
-    @pytest.mark.asyncio
-    async def test_a_bad_factor_is_refused(
-        self, authenticated_client: TestClient
-    ) -> None:
-        refused = authenticated_client.post(
-            "/api/v1/finance/goals",
-            json={"name": "Fund", "target_rule": "months_of_expenses"},
-        )
-        assert refused.status_code == 422
 
     @pytest.mark.asyncio
     async def test_the_preview_endpoint_answers_what_the_save_would_store(

@@ -17,19 +17,9 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.config import settings
 from app.core.security import create_access_token
 from app.models.org import ORG_ROLE_OWNER
 from app.services.auth.domains.orgs.memberships import MembershipService
-
-
-@pytest.fixture(autouse=False)
-def _enable_auth():
-    """Enable auth for tests that need real auth checks."""
-    original = settings.AUTH_ENABLED
-    settings.AUTH_ENABLED = True
-    yield
-    settings.AUTH_ENABLED = original
 
 
 def _token_for(user) -> str:
@@ -193,7 +183,6 @@ class TestBulkAddMembersEndpoint:
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
-@pytest.mark.usefixtures("_enable_auth")
 class TestOrgContextIsolation:
     """Test org-scoped access control (AUTH-011)."""
 
@@ -398,7 +387,6 @@ class TestInviteEndpoints:
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
 
-@pytest.mark.usefixtures("_enable_auth")
 class TestMemberDetails:
     """Test GET /orgs/{org_id}/members/details."""
 
@@ -449,7 +437,6 @@ class TestMemberDetails:
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
 
-@pytest.mark.usefixtures("_enable_auth")
 class TestOwnershipTransfer:
     """Test POST /orgs/{org_id}/transfer-ownership."""
 
@@ -547,7 +534,6 @@ class TestOwnershipTransfer:
         assert "yourself" in response.json()["detail"].lower()
 
 
-@pytest.mark.usefixtures("_enable_auth")
 class TestDeleteOrgAdminOverride:
     """A global admin can delete any org; others still need owner (issue #709)."""
 

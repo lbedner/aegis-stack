@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.components.backend.api.ai.service import ai_service
-from app.core.config import settings
 from app.services.ai.models import (
     AIProvider,
     Conversation,
@@ -26,11 +25,6 @@ bearer = pytest.importorskip("tests._bearer").bearer
 MEMBER = bearer("owner2@test.local")
 HAS_VOICE = find_spec("app.components.backend.api.ai.speech") is not None
 HAS_CARDS = find_spec("app.services.ai.domains.chat.cards") is not None
-
-
-@pytest.fixture(autouse=True)
-def _auth_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "AUTH_ENABLED", True)
 
 
 def _theirs() -> Conversation:

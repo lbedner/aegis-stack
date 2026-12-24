@@ -20,6 +20,7 @@ class Source:
         self.index = index
         self._trees: dict[str, ast.Module | None] = {}
         self._found: dict[Symbol, Def | ast.ClassDef | None] = {}
+        self._methods: dict[Symbol, dict[str, Symbol]] = {}
 
     def tree(self, module: str) -> ast.Module | None:
         if module not in self._trees:
@@ -79,13 +80,20 @@ class Source:
         return list(found.items())
 
     def method(self, cls: Symbol, name: str) -> Symbol | None:
-        """``cls``'s method ``name``: its own, else its nearest project
+        """``cls``'s method ``name`` (``methods``)."""
+        return self.methods(cls).get(name)
+
+    def methods(self, cls: Symbol) -> dict[str, Symbol]:
+        """``cls``'s methods by name: its own, else its nearest project
         base's."""
-        for (module, member), _ in self._bases(cls):
-            method = (module, f"{member}.{name}")
-            if isinstance(self.definition(method), Def):
-                return method
-        return None
+        if cls in self._methods:
+            return self._methods[cls]
+        found = self._methods[cls] = {}
+        for (module, member), node in self._bases(cls):
+            for method in node.body:
+                if isinstance(method, Def):
+                    found.setdefault(method.name, (module, f"{member}.{method.name}"))
+        return found
 
     def attribute(self, cls: Symbol, name: str) -> Symbol | None:
         """The project class ``cls`` gives its attribute ``name``: annotated

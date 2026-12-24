@@ -5,7 +5,7 @@ or not the code works. Every rule is advice: it is shown and said on a
 change, and holds none."""
 
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -13,7 +13,16 @@ from typing import Any
 from app.core import source_index
 from app.core.log import logger
 from app.core.ownership import Owner, tested
-from app.core.source_tests import ADVICE, TEST_FILES, Advice, Case, Weak, cases
+from app.core.source_members import Source
+from app.core.source_tests import (
+    ADVICE,
+    TEST_FILES,
+    Advice,
+    Case,
+    Weak,
+    cases,
+    is_test,
+)
 from app.services.system.patterns import (
     PROJECT_ROOT,
     Pattern,
@@ -93,12 +102,29 @@ def weak_in(held: Iterable[Suite]) -> dict[Weak, list[tuple[Suite, Case, int]]]:
 
 def _read(root: Path) -> Iterator[Suite]:
     """Read from disk rather than the source index, which keeps all it
-    reads: the tests are more source than the app."""
-    for path in sorted(source_index.walk(root, TESTS)):
+    reads: the tests are more source than the app. Only a file with a class
+    to follow, and its base's, go through one."""
+    paths = sorted(p for p in source_index.walk(root, TESTS) if p.endswith(".py"))
+    source = Source(source_index.Index(root, paths))
+    for path in paths:
         if Path(path).match(TEST_FILES):
             suite = _suite(root, path, source_index.changed_at(root, path))
-            if suite.cases:
-                yield suite
+            if found := tuple(_followed(suite, source)):
+                yield replace(suite, cases=found)
+
+
+def _followed(suite: Suite, source: Source) -> Iterator[Case]:
+    """``suite``'s tests, a class handed some by its bases having each
+    under its own name, at its own line. A library's base says nothing."""
+    module = source_index.module_name(suite.file)
+    for case in suite.cases:
+        if not case.base:
+            yield case
+            continue
+        for name, (home, member) in source.methods((module, case.name)).items():
+            base = (member or "").rpartition(".")[0]
+            if is_test(name) and (home, base) != (module, case.name):
+                yield replace(case, name=f"{case.name}.{name}", base=base)
 
 
 @lru_cache(maxsize=4096)

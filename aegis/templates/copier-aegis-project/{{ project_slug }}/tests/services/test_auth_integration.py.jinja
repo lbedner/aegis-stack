@@ -13,7 +13,6 @@ rejection, partial-unique-index re-registration, restore conflicts.
 from datetime import UTC, datetime
 
 import pytest
-from app.core.config import settings
 from app.core.security import create_access_token, verify_password, verify_token
 from app.models.user import User, UserCreate
 from app.services.auth.service import get_current_user_from_token
@@ -21,17 +20,6 @@ from app.services.auth.domains.users.accounts import RestoreConflictError, UserS
 from fastapi import HTTPException
 from sqlmodel import Session, select
 from sqlmodel.ext.asyncio.session import AsyncSession
-
-
-@pytest.fixture(autouse=True)
-def _enable_auth():
-    """Force real auth on for this module. See ``test_auth_endpoints.py``."""
-    prior = settings.AUTH_ENABLED
-    settings.AUTH_ENABLED = True
-    try:
-        yield
-    finally:
-        settings.AUTH_ENABLED = prior
 
 
 class TestAuthServiceIntegration:

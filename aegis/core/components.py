@@ -419,6 +419,9 @@ COMPONENTS: dict[str, ComponentSpec] = {
                 ".queryspy-baseline.json",
                 # The one way a test hands the app's session openers its own.
                 "tests/_session.py",
+                # The tests of a route that creates something, and their own.
+                "tests/_creates.py",
+                "tests/test_creates.py",
             ],
             extras={
                 # The Overseer page's test: needs the web frontend too.

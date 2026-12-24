@@ -19,7 +19,6 @@ Mirrors the auth-gating pattern of ``test_metrics_endpoints.py``.
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
@@ -29,7 +28,6 @@ from app.services.load_test.api.models import (
     APILoadTestResult,
 )
 {%- if include_auth %}
-from app.core.config import settings
 {%- endif %}
 
 
@@ -95,16 +93,6 @@ def _fake_store_for_get(item: APILoadTestResult | None) -> MagicMock:
 
 
 {% if include_auth -%}
-@pytest.fixture(autouse=True)
-def _enable_auth():
-    prior = settings.AUTH_ENABLED
-    settings.AUTH_ENABLED = True
-    try:
-        yield
-    finally:
-        settings.AUTH_ENABLED = prior
-
-
 class TestLoadTestAPIEndpointsAuthGated:
     def test_recent_requires_auth(self, client: TestClient) -> None:
         response = client.get("/api/v1/load-tests/api/recent")

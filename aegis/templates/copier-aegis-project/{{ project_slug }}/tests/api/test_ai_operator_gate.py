@@ -31,8 +31,7 @@ ROUTES = [
 
 
 @pytest.fixture(autouse=True)
-def _auth_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "AUTH_ENABLED", True)
+def _one_admin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", ["owner1@test.local"])
 
 

@@ -84,6 +84,28 @@ def test_a_part_opens_to_its_weak_tests(
     assert "tests/test_sign_in.py:3 test_up" in todo
 
 
+def test_a_part_opens_to_the_tests_its_classes_are_handed(
+    client: TestClient, project: Callable[..., None]
+) -> None:
+    """Said once for a base, with each class at its line: ``Creates``'."""
+    classes = "".join(f"class Test{name}(Creates): ...\n" for name in ("Goal", "Bill"))
+    project(
+        {
+            "tests/_creates.py": "class Creates:\n    def test_reads_back(self): ...\n",
+            "tests/test_sign_in.py": "import app.services.auth.service\n"
+            "from tests._creates import Creates\n" + classes,
+        }
+    )
+    html = page_html(client, PAGE)
+
+    said = text(one(html, "[data-detail] [data-todo]"))
+
+    assert _parts(html)[AUTH] == ("1", "2", "None")
+    assert "Creates (2)" in said and "Reads back." in said
+    for place in ("test_sign_in.py:3 TestGoal", "test_sign_in.py:4 TestBill"):
+        assert place in said
+
+
 def test_a_test_is_read_again_once_edited(
     client: TestClient, project: Callable[..., None]
 ) -> None:

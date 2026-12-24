@@ -14,6 +14,7 @@ from app.components.runner.models import RunnerToken
 from app.components.runner.protocol import CLAIM, FINISH, RUNS
 from app.core.app_routes import api_routes
 from app.core.tokens import digest
+from tests._creates import Creates
 from tests._runner import asked, signed, step
 
 TOKENS = "/api/v1/runner/tokens"
@@ -214,6 +215,17 @@ async def test_a_runner_holding_a_token_from_before_the_component_is_let_in(
     )
 
     assert claimed.status_code == 204, claimed.text
+
+
+class TestRunnerTokens(Creates):
+    path = TOKENS
+    needs = {"name": "laptop"}
+    refuses = ({"name": ""},)
+
+    @pytest.fixture
+    def caller(self, token_maker: TestClient) -> TestClient:
+        """Without auth, the operator on the local dev build."""
+        return token_maker
 
 
 async def test_an_owner_makes_lists_and_revokes_runner_tokens(

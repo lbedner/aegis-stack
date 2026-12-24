@@ -149,9 +149,15 @@ async def not_found_handler(request: Request, exc: HTTPException):
 ```python
 # app/components/backend/api/my_api.py
 from fastapi import APIRouter, HTTPException
-from app.services.my_service import get_data, create_item
+from pydantic import BaseModel, Field
+
+from app.services.my_service import Item, create_item, get_data
 
 router = APIRouter()
+
+class NewItem(BaseModel):
+    name: str = Field(min_length=1)
+    colour: str = "white"
 
 @router.get("/items")
 async def list_items():
@@ -159,12 +165,11 @@ async def list_items():
     items = await get_data()
     return {"items": items}
 
-@router.post("/items")
-async def create_item_endpoint(name: str):
+@router.post("/items", status_code=201)
+async def create_item_endpoint(body: NewItem) -> Item:
     """Create a new item."""
     try:
-        item = await create_item(name)
-        return {"item": item}
+        return await create_item(body)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 ```
@@ -188,5 +193,25 @@ def test_list_items(client):
     assert response.status_code == 200
     assert "items" in response.json()
 ```
+{%- if include_database %}
+
+A `POST` that creates something needs only its facts. `Creates`
+(`tests/_creates.py`) holds the tests: what was sent reads back, a bad body is
+refused, and with sign-in, nobody signed out makes or lists one and nobody else
+is shown yours.
+
+```python
+# tests/api/test_my_api.py
+from tests._creates import Creates
+
+
+class TestItems(Creates):
+    path = "/api/items"
+    needs = {"name": "Lamp"}  # without any one of these it refuses
+    takes = {"colour": "red"}  # may be left out
+    refuses = ({"name": ""},)  # each put over needs
+    anyone_makes = anyone_reads = True  # until the route asks for sign-in
+```
+{%- endif %}
 
 The API will automatically include your endpoints in the interactive documentation at `/docs`.

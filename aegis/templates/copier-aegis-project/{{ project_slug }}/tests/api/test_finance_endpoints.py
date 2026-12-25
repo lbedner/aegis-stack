@@ -22,7 +22,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.services import change_queue
 from app.services.finance.service import FinanceService
 from app.services.finance.utils import current_date
-from tests._creates import Creates
+from tests._crud import Creates
 from tests._session import opens
 
 FINANCE = "/api/v1/finance"

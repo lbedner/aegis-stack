@@ -26,6 +26,10 @@ or for work that must finish before the response is sent (keep that inline).
 
 1. Write the failing test first for the task function's behavior, independent of
    the queue. Confirm it fails for the right reason.
+{%- if include_database %} Work that may run again
+   over what it has done is a `Reruns` class (`tests/_services.py`), which holds
+   the test that the second run changes nothing.
+{%- endif %}
 2. Define the task function in `app/components/worker/tasks/`:
 {% if worker_backend == "arq" %}   an async function, registered in a queue module under
    `app/components/worker/queues/`; arq runs it from that queue's function list.

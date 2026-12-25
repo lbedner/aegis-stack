@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from tests._creates import Creates
+from tests._crud import Creates
 from tests._meetings import a_meeting
 
 PAGES = "/api/v1/meetings/pages"

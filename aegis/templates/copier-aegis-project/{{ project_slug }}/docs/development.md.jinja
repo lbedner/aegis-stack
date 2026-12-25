@@ -279,6 +279,57 @@ async def test_process_data():
     result = await process_data("test")
     assert result == "Processed: test"
 ```
+{%- if include_database %}
+
+Two classes in `tests/_services.py` hold the tests a service that takes a
+session would repeat. `Finds` is for a read: it finds what is its owner's (or in
+one budget, or one month: override `places`), nothing from elsewhere, and none
+that is deleted. `Reruns` is for work that may run again (a job, a sync, an
+import): the second run changes nothing.
+
+```python
+# tests/services/test_my_service.py
+from app.services.my_service import queries
+from app.services.my_service.imports import import_items
+from app.services.my_service.models import Item
+from tests._services import Finds, Reruns
+
+
+class TestOpenItems(Finds):
+    async def put(self, db, place):
+        item = Item(owner_user_id=place, name="Lamp")
+        db.add(item)
+        await db.flush()
+        return item
+
+    async def find(self, db, place, row):
+        return [i.id for i in await queries.open_items(db, owner_user_id=place)]
+
+
+class TestImport(Reruns):
+    writes = (Item,)  # every table it writes
+
+    async def run(self, db):
+        await import_items(db)
+```
+
+A job opens its own session, so hand it the test's before running it, with
+`opens` from `tests/_session.py`:
+
+```python
+import pytest
+
+from app.services.my_service import jobs
+from tests._session import opens
+
+
+class TestImportJob(TestImport):
+    async def run(self, db):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(jobs, "get_async_session", opens(db))
+            await jobs.import_job()
+```
+{%- endif %}
 
 ## Deployment
 

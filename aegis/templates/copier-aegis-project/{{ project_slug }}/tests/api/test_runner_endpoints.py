@@ -14,7 +14,7 @@ from app.components.runner.models import RunnerToken
 from app.components.runner.protocol import CLAIM, FINISH, RUNS
 from app.core.app_routes import api_routes
 from app.core.tokens import digest
-from tests._creates import Creates
+from tests._crud import Creates
 from tests._runner import asked, signed, step
 
 TOKENS = "/api/v1/runner/tokens"

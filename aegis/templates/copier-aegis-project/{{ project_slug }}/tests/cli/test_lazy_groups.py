@@ -2,6 +2,8 @@
 a command imports its own group, not every group's; a listing shows them
 all, in the table's order."""
 
+from collections.abc import Iterator
+from importlib.util import find_spec
 import subprocess
 import sys
 
@@ -44,3 +46,30 @@ def test_the_listing_shows_the_groups_this_stack_has_in_order() -> None:
 
 def test_an_unknown_group_is_refused() -> None:
     assert invoke(["no-such-group"]).exit_code != 0
+
+
+def _commands(group: click.Group, ctx: click.Context) -> Iterator[list[str]]:
+    """Each command under ``group``, and each group, as it is typed."""
+    for name in group.list_commands(ctx):
+        found = group.get_command(ctx, name)
+        assert found is not None, name
+        yield [name]
+        if isinstance(found, click.Group):
+            with click.Context(found, parent=ctx) as inner:
+                yield from ([name, *rest] for rest in _commands(found, inner))
+
+
+def test_every_command_answers_help() -> None:
+    group = typer.main.get_command(app)
+    assert isinstance(group, click.Group)
+    with click.Context(group) as ctx:
+        commands = list(_commands(group, ctx))
+
+    asked = {" ".join(c): invoke([*c, "--help"]) for c in commands}
+
+    # One that does not import is left out of the listing, not refused.
+    here = {name for name, (module, _) in GROUPS.items() if find_spec(module)}
+    assert here <= asked.keys()
+    assert [
+        c for c, said in asked.items() if said.exit_code or "Usage" not in said.output
+    ] == []

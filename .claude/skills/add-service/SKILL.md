@@ -176,9 +176,12 @@ Tests (generated-project template tests, under
 
 - `tests/services/<name>/test_<name>_service.py` (or
   `tests/services/test_<name>_service.py` for a small service): unit tests
-  for the service's business logic (write first, TDD).
+  for the service's business logic (write first, TDD). A read of rows is a
+  `Finds` class and work that may run again a `Reruns` one
+  (`tests/_services.py`); what is left to write is the service's own logic.
 - `tests/api/test_<name>_endpoints.py`: only if the service exposes routes. A
-  POST that creates something is a `Creates` class (`tests/_creates.py`).
+  thing made, read, listed, changed, acted on or deleted there is one class, inheriting
+  what it has routes for from `tests/_crud.py` (`Creates`, `Updates`, ...).
 - Template-render test (framework side, optional): if the service's template
   has non-trivial cross-service Jinja branching (e.g. blog's router renders
   differently with auth on/off/rbac), add a

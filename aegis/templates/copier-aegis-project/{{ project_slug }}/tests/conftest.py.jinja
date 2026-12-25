@@ -84,6 +84,9 @@ from app.core.model_registry import import_all_models  # noqa: E402
 
 import_all_models()
 
+# A failed ``assert`` in these says what it compared, as in a test's own file.
+pytest.register_assert_rewrite("tests._crud", "tests._services")
+
 from tests._files import forget  # noqa: E402
 from tests._offline import refused  # noqa: E402
 
@@ -113,7 +116,7 @@ def _known_owner_rows() -> list[Any]:
     from app.models.user import User
 
     return [
-        User(id=n, email=f"owner{n}@test.local", hashed_password="!", is_active=True)
+        User(id=n, email=f"owner{n}@example.com", hashed_password="!", is_active=True)
         for n in KNOWN_OWNER_IDS
     ]
 {%- endif %}
@@ -1186,24 +1189,6 @@ def token_owner() -> int | None:
     return None
 {%- endif %}
 {%- endif %}
-{%- if (include_mcp or include_runner) and include_database %}
-
-
-@pytest.fixture
-{%- if include_auth %}
-def token_maker(authenticated_client: TestClient) -> TestClient:
-    """Who makes a machine's token over the API (MCP's, a runner's): a
-    signed-in person, their own."""
-    return authenticated_client
-{%- else %}
-def token_maker(async_client_with_db: TestClient) -> TestClient:
-    """Who makes a machine's token over the API (MCP's, a runner's): with
-    no one to sign in, the operator, on the local dev build."""
-    from tests._audit import at_localhost
-
-    return at_localhost(async_client_with_db.app)
-{%- endif %}
-{%- endif %}
 @pytest.fixture
 async def authenticated_client(
     async_client_with_db: TestClient,
@@ -1229,6 +1214,32 @@ async def authenticated_client(
     """
     async_client_with_db.headers.update(auth_headers)
     return async_client_with_db
+
+
+@pytest.fixture
+def operator(
+    authenticated_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> TestClient:
+    """Who runs the app: an admin, or, with no one to sign in, whoever is on
+    the local dev build."""
+{%- if include_auth %}
+    from tests._audit import let_into_overseer
+
+    return let_into_overseer(authenticated_client, monkeypatch)
+{%- else %}
+    from tests._audit import at_localhost
+
+    return at_localhost(authenticated_client.app)
+{%- endif %}
+{%- if include_mcp or include_runner %}
+
+
+@pytest.fixture
+def token_maker({% if include_auth %}authenticated_client{% else %}operator{% endif %}: TestClient) -> TestClient:
+    """Who makes a machine's token over the API (MCP's, a runner's): a
+    signed-in person, their own, or, with no one to sign in, the operator."""
+    return {% if include_auth %}authenticated_client{% else %}operator{% endif %}
+{%- endif %}
 {% endif %}
 
 
@@ -1266,6 +1277,7 @@ async def admin_user(async_db_session: AsyncSession):
     # "First user becomes admin" no longer applies: conftest seeds the numbered
     # owners tests refer to before any fixture runs. Say admin outright.
     admin.role = "admin"
+    admin.is_verified = True  # what an operator's change asks for
     async_db_session.add(admin)
     await async_db_session.flush()
     return admin
@@ -1385,7 +1397,7 @@ def authenticated_app_client(client: TestClient) -> TestClient:
     from app.core.security import create_access_token
 
     token = create_access_token(
-        data={"sub": f"owner{APP_CLIENT_OWNER_ID}@test.local"}
+        data={"sub": f"owner{APP_CLIENT_OWNER_ID}@example.com"}
     )
     client.headers.update({"Authorization": f"Bearer {token}"})
     return client

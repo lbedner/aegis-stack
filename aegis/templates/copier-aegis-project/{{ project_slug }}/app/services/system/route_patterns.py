@@ -183,7 +183,7 @@ ROUTE = Pattern(
             evidence=lambda r: [defined_at(r.endpoint)],
             action=(
                 "Say its facts in a test class that inherits Creates "
-                "(tests/_creates.py), its path this route's, written out with "
+                "(tests/_crud.py), its path this route's, written out with "
                 "its parameters' names."
             ),
             asked=lambda: created_at() is not None,

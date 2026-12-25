@@ -9,12 +9,16 @@
 
 ### Added
 
-- **A POST that creates something is tested from its facts.** A route's test
-  class says where it is, what it needs, what it may take and what it refuses;
-  `Creates` (`tests/_creates.py`, with a database) holds the tests: what was
-  sent reads back, a bad body is refused, nobody signed out makes or lists one,
-  nobody else is shown yours. Finance's accounts, bills, goals, envelopes,
-  payees and categories, meeting pages and runner tokens are tested this way.
+- **A thing's routes are tested from its facts.** A test class says where it
+  is, what it needs, what it may take and what it refuses, and inherits what it
+  has routes for: `Creates`, `Reads`, `Lists`, `Updates`, `Deletes`, `Acts`
+  (`tests/_crud.py`, with a database). They hold the tests: what was sent
+  reads back, a filter and a page show what they should, an update changes what
+  it says and no more, an action does what it says, what is deleted is gone, a
+  bad body is refused, and
+  nobody signed out or signed in as someone else gets to yours. Finance's
+  accounts, bills, goals, envelopes, payees and categories, meeting pages and
+  runner tokens are tested as what is created so far.
   Overseer's **Tests** page counts the tests a class takes from its base, and
   lists them. `patterns check --strict` refuses a new POST that answers 201
   with no `Creates` class for its path, so a project's CI blocks one where
@@ -22,6 +26,11 @@
   service added later may bring some of its own. `<project> patterns` and
   Overseer's **Patterns** page say which rules block new breaches; they were
   shown as advisory.
+- **So are a service's reads, and work that runs again.** `Finds` and `Reruns`
+  (`tests/_services.py`, with a database): a read finds what is its
+  owner's (or a budget's, a month's), nothing else's and none deleted; a job, a sync or an import run twice changes
+  nothing the second time.
+- **Every CLI command is tested to answer `--help`,** a new one as it is added.
 - **Weak tests are flagged.** A **Test** pattern reads a project's own tests
   and says which repeat another (the same call, or a table written out as
   tests) and which pass whether or not the code works (either outcome taken,

@@ -91,9 +91,9 @@ def test_a_part_opens_to_the_tests_its_classes_are_handed(
     classes = "".join(f"class Test{name}(Creates): ...\n" for name in ("Goal", "Bill"))
     project(
         {
-            "tests/_creates.py": CREATES,
+            "tests/_crud.py": CREATES,
             "tests/test_sign_in.py": "import app.services.auth.service\n"
-            "from tests._creates import Creates\n" + classes,
+            "from tests._crud import Creates\n" + classes,
         }
     )
     html = page_html(client, PAGE)

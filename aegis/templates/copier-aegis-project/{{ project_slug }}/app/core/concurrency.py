@@ -200,6 +200,7 @@ async def drain(timeout: float) -> None:
         task.cancel()
     if tasks:
         await asyncio.wait(tasks, timeout=timeout)
+        await settle(timeout)  # what they started, as they were cancelled
 
 
 def _ended(task: asyncio.Task[Any]) -> None:

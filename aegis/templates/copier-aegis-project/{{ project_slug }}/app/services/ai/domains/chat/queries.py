@@ -48,13 +48,21 @@ async def messages_for_conversation(
 
 
 async def conversations_with_messages(
-    session: AsyncSession,
+    session: AsyncSession, **said: str | None
 ) -> Sequence[Conversation]:
-    """Every conversation, newest activity first, messages loaded in two
-    queries instead of one per row."""
+    """Conversations, newest activity first, messages loaded in two queries
+    instead of one per row; only those whose ``meta_data`` says what
+    ``said`` does (``user_id``, ``surface``, ``subject``), where given."""
     return (
         await session.exec(
             select(Conversation)
+            .where(
+                *(
+                    Conversation.meta_data[key].as_string() == value  # type: ignore[index]
+                    for key, value in said.items()
+                    if value
+                )
+            )
             .options(selectinload(Conversation.messages))  # type: ignore[arg-type]
             .order_by(Conversation.updated_at.desc())
         )

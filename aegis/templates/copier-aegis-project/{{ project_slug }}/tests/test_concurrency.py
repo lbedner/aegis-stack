@@ -215,6 +215,28 @@ class TestBackground:
 
         assert ended == ["row", "loop cancelled"]
 
+    async def test_drain_waits_for_what_a_cancelled_one_starts_to_finish(
+        self,
+    ) -> None:
+        """Cleaning up as it is cancelled, it may leave a row to delete."""
+        done: list[str] = []
+
+        async def cleanup() -> None:
+            await asyncio.sleep(0.01)
+            done.append("cleaned")
+
+        async def work() -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                concurrency.background(cleanup(), finish=True)
+
+        concurrency.background(work())
+        await asyncio.sleep(0)
+        await concurrency.drain(timeout=1)
+
+        assert done == ["cleaned"]
+
     async def test_settle_waits_only_for_what_must_finish(self) -> None:
         done: list[str] = []
 

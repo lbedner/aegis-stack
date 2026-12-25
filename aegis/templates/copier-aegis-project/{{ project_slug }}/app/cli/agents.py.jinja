@@ -103,7 +103,7 @@ async def _run_test_turn(slug: str, message: str) -> tuple[AgentConfig, str]:
     service = await cli_ai_service()
     reply = await service.chat(message, agent_slug=slug, surface="agents-test")
     if conversation_id := reply.metadata.get("conversation_id"):
-        await service.conversation_manager.delete_conversation(conversation_id)
+        await service.delete_conversation(conversation_id)
     return config, reply.content
 
 

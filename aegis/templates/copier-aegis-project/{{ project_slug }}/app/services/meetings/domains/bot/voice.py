@@ -14,7 +14,11 @@ from app.core.config import settings
 from app.core.discovery import optional
 from app.core.log import logger
 from app.services.meetings.domains.actions.live import IN_A_MEETING, LIVE
-from app.services.meetings.domains.actions.registry import ANSWERS, SURFACE
+from app.services.meetings.domains.actions.registry import (
+    ANSWERS,
+    SURFACE,
+    chat_user,
+)
 from app.services.meetings.domains.moments.detectors import SENTENCES
 from app.services.meetings.domains.moments.service import answerer
 
@@ -111,7 +115,7 @@ async def live(
         engine=engine,
         play=call.stream,
         surface=SURFACE,
-        user_id="default" if owner_user_id is None else str(owner_user_id),
+        user_id=chat_user(owner_user_id),
         owner_user_id=owner_user_id,
         voice=voice,  # the active voice and call setup (``voice_of``)
         instructions=IN_A_MEETING,  # a meeting's manners, not a call with one

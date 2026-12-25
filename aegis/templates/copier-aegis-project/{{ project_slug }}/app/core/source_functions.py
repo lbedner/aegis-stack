@@ -82,9 +82,9 @@ def arguments(call: ast.Call, positional: tuple[str, ...]) -> dict[str, ast.expr
     return given | {k.arg: k.value for k in call.keywords if k.arg}
 
 
-def assigned(body: list[ast.stmt], name: str) -> ast.expr | None:
-    """What ``body`` (a module's or a class's) assigns ``name``."""
-    for node in body:
+def assigned(where: ast.Module | ast.ClassDef | None, name: str) -> ast.expr | None:
+    """What a module or class assigns ``name`` at its top; None of neither."""
+    for node in where.body if where else ():
         if isinstance(node, ast.Assign):
             targets, value = node.targets, node.value
         elif isinstance(node, ast.AnnAssign):

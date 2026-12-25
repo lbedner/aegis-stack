@@ -12,7 +12,7 @@ import pytest
 
 from app.core.app_routes import api_routes
 from app.services.shared.deps import Actor, get_admin_actor, get_owner_user_id
-from app.services.system.patterns import dependency_names
+from app.services.system.route_patterns import dependency_names
 from tests.services.rag.fakes import FakeIndex, fake_paths_of
 
 READS = {"GET", "HEAD"}

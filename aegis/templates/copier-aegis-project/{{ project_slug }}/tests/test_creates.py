@@ -43,6 +43,27 @@ def an_app(broken: str = "") -> FastAPI:
         everyones = broken in ("lists everyone's", "lists to anyone")
         return [n for n in kept if everyones or n["owner"] == whose]
 
+    def its(note_id: int, whose: str) -> Rows:
+        """What is said of a note, to its owner alone."""
+        note = kept[note_id - 1]
+        if note["owner"] != whose and broken != "lists everyone's":
+            raise HTTPException(404)
+        return note.setdefault("comments", [])
+
+    @app.post("/notes/{note_id}/comments", status_code=201)
+    async def say(
+        note_id: int, request: Request, authorization: str | None = Header(None)
+    ) -> Any:
+        said, sent = its(note_id, owner(authorization)), await request.json()
+        if "said" not in sent:
+            raise HTTPException(422)
+        said.append(sent | {"id": len(said) + 1})
+        return said[-1]
+
+    @app.get("/notes/{note_id}/comments")
+    async def heard(note_id: int, authorization: str | None = Header(None)) -> Rows:
+        return its(note_id, owner(authorization))
+
     return app
 
 
@@ -51,6 +72,17 @@ class Notes(Creates):
     needs = {"title": "Milk"}
     takes = {"text": "Two pints"}
     refuses = ({"title": " "},)
+
+
+class Comments(Creates):
+    """Made in a note of the caller's."""
+
+    path = "/notes/{note_id}/comments"
+    needs = {"said": "Buy oat"}
+
+    def within(self, caller: TestClient) -> dict[str, Any]:
+        note = caller.post("/notes", json={"title": "Milk"})
+        return {"note_id": note.json()["id"]}
 
 
 def signed_in(app: FastAPI) -> TestClient:
@@ -65,29 +97,33 @@ ALL = (READS_BACK, NEEDS, SIGNED_OUT, OWN)
 
 
 @pytest.mark.parametrize("check", ALL)
-def test_a_route_that_works_passes(check: Callable[..., None]) -> None:
-    check(Notes(), signed_in(an_app()))
+@pytest.mark.parametrize("facts", [Notes, Comments])
+def test_a_route_that_works_passes(
+    facts: type[Creates], check: Callable[..., None]
+) -> None:
+    check(facts(), signed_in(an_app()))
 
 
 @pytest.mark.parametrize(
-    ("broken", "check"),
+    ("broken", "facts", "check"),
     [
-        ("answers 200", READS_BACK),
-        ("saves nothing", READS_BACK),
-        ("drops a field", READS_BACK),
-        ("needs what may be left out", NEEDS),
-        ("needs nothing", NEEDS),
-        ("takes a blank", NEEDS),
-        ("lets anyone in", SIGNED_OUT),
-        ("lists to anyone", SIGNED_OUT),
-        ("lists everyone's", OWN),
+        ("answers 200", Notes, READS_BACK),
+        ("saves nothing", Notes, READS_BACK),
+        ("drops a field", Notes, READS_BACK),
+        ("needs what may be left out", Notes, NEEDS),
+        ("needs nothing", Notes, NEEDS),
+        ("takes a blank", Notes, NEEDS),
+        ("lets anyone in", Notes, SIGNED_OUT),
+        ("lists to anyone", Notes, SIGNED_OUT),
+        ("lists everyone's", Notes, OWN),
+        ("lists everyone's", Comments, OWN),
     ],
 )
 def test_a_route_broken_this_way_is_caught(
-    broken: str, check: Callable[..., None]
+    broken: str, facts: type[Creates], check: Callable[..., None]
 ) -> None:
     with pytest.raises(AssertionError):
-        check(Notes(), signed_in(an_app(broken)))
+        check(facts(), signed_in(an_app(broken)))
 
 
 @pytest.mark.parametrize("fact", ["anyone_makes", "anyone_reads"])

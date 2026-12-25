@@ -20,15 +20,21 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 import json
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-from app.core.source_index import Index
+from app.core.source_index import Index, module_name
 from app.core.workflow_command import workflow_command
 from app.services.system.errors.fingerprint import digest
-from app.services.system.pattern_findings import Finding, place, text_at
+from app.services.system.pattern_findings import DEFINES, Finding, place, text_at
 
 BASELINE = ".patterns-baseline.json"
-DEFINES = ("def ", "async def ", "class ")
+# The gated rules a baseline that does not say its rules was checked against.
+GATED_BEFORE = (
+    "async.off-the-loop",
+    "service.returns-model",
+    "service.takes-session",
+    "task.fan-out",
+)
 
 
 class Spot(NamedTuple):
@@ -50,6 +56,7 @@ def check(
     found: Iterable[Finding],
     index: Index,
     *,
+    rules: Iterable[str] = (),
     touched: str = "",
     strict: bool = False,
     update: bool = False,
@@ -57,16 +64,23 @@ def check(
 ) -> tuple[str, int]:
     """What to print and the exit code. ``update`` writes the baseline:
     every place when there is none, else only the known ones still there,
-    and the advice of a rule it holds nothing of (``_unheard``)."""
+    and those of a rule it was not checked against (``_heard``), unless
+    enforced; with them ``rules``, the ones it is checked against now."""
     env, baseline = env or {}, index.root / BASELINE
-    here, before = _spots(found, index), _known(index)
-    fresh = _new(here, before)
+    here, kept = _spots(found, index), _baseline(index)
+    fresh = _fresh(here, kept, index)
     if update:
         keep = Counter(s.key for s in here)
-        if baseline.exists():
-            heard = {key.partition(" ")[0] for key in before}
-            keep -= Counter(s.key for s in fresh if not _unheard(s, heard))
-        body = {"tool": "patterns", "known": sorted(keep.elements())}
+        if kept:
+            heard = _heard(kept)
+            keep -= Counter(
+                s.key for s in fresh if s.finding.blocking or s.finding.check in heard
+            )
+        body = {
+            "tool": "patterns",
+            "rules": sorted(rules),
+            "known": sorted(keep.elements()),
+        }
         baseline.write_text(json.dumps(body, indent=2) + "\n")
         return f"{BASELINE}: {keep.total()} known", 0
     blocked = sum(s.finding.blocking for s in fresh)
@@ -74,7 +88,7 @@ def check(
         _annotation(s) if env.get("GITHUB_ACTIONS") else f"{s.at}: {_line(s)}"
         for s in fresh
     ]
-    lines.append(_verdict(blocked, len(fresh) - blocked, before.total()))
+    lines.append(_verdict(blocked, len(fresh) - blocked, _known(kept).total()))
     if into := env.get("PATTERNS_FOUND"):
         _write_found(fresh, Path(into))
     if summary := env.get("GITHUB_STEP_SUMMARY"):
@@ -124,15 +138,40 @@ def breaks(blocked: int) -> str:
 
 
 def new_spots(found: Iterable[Finding], index: Index) -> list[Spot]:
-    """The places ``found`` shows that the baseline does not know."""
-    return _new(_spots(found, index), _known(index))
+    """The places ``found`` shows that the baseline does not know. Those of
+    a gated rule it was not checked against hold no change: they are the
+    project's debt, come to light with the rule."""
+    return _fresh(_spots(found, index), _baseline(index), index)
 
 
-def _known(index: Index) -> Counter[str]:
-    baseline = index.root / BASELINE
-    return Counter(
-        json.loads(baseline.read_text())["known"] if baseline.exists() else []
-    )
+Baseline = dict[str, Any]  # the file as written; empty where there is none
+
+
+def _fresh(here: list[Spot], kept: Baseline, index: Index) -> list[Spot]:
+    fresh = _new(here, _known(kept), index)
+    heard = _heard(kept)
+    return [
+        spot
+        if not kept or spot.finding.check in heard
+        else spot._replace(finding=spot.finding.model_copy(update={"gated": False}))
+        for spot in fresh
+    ]
+
+
+def _baseline(index: Index) -> Baseline:
+    path = index.root / BASELINE
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def _known(kept: Baseline) -> Counter[str]:
+    return Counter(kept.get("known", []))
+
+
+def _heard(kept: Baseline) -> set[str]:
+    """The rules the baseline was checked against, by name; one written
+    before it said so, those it holds something of and those gated then."""
+    said = kept.get("rules", GATED_BEFORE)
+    return {key.partition(" ")[0] for key in _known(kept)} | {*said}
 
 
 def _spots(found: Iterable[Finding], index: Index) -> list[Spot]:
@@ -140,13 +179,18 @@ def _spots(found: Iterable[Finding], index: Index) -> list[Spot]:
     for f in found:
         for path, line in map(place, f.evidence):
             said = text_at(index, path, line)
-            key = f"{f.check} {f.subject} {path} {digest([said])[:12]}"
+            key = f"{f.check} {f.subject} {path} {_said(said)}"
             defines = said.startswith(DEFINES)
             placed.append(Spot(f, path, line, key, defines))
     return placed
 
 
-def _new(here: list[Spot], before: Counter[str]) -> list[Spot]:
+def _said(text: str) -> str:
+    """A line's text, as a key ends with it."""
+    return digest([text])[:12]
+
+
+def _new(here: list[Spot], before: Counter[str], index: Index) -> list[Spot]:
     """The spots ``before`` does not know: by key, then a definition by a
     known entry of its rule, part and file whose text is gone (the same
     function renamed: a rename changes its line, not its debt)."""
@@ -156,23 +200,20 @@ def _new(here: list[Spot], before: Counter[str]) -> list[Spot]:
             left[spot.key] -= 1
         else:
             fresh.append(spot)
-    return [s for s in fresh if not (s.defines and _renamed(s, left))]
+    return [s for s in fresh if not (s.defines and _renamed(s, left, index))]
 
 
-def _unheard(spot: Spot, heard: set[str]) -> bool:
-    """Advice of a rule the baseline (``heard``) holds nothing of, added
-    since it was written, most often: debt, not a change's. A rule that
-    holds a change is never let in this way."""
-    return not spot.finding.blocking and spot.finding.check not in heard
-
-
-def _renamed(spot: Spot, left: Counter[str]) -> bool:
+def _renamed(spot: Spot, left: Counter[str], index: Index) -> bool:
     """Whether a known entry still left stands for ``spot``: its rule,
-    part and file the same. It is used up."""
+    part and file the same, and its own line gone (still there, it was
+    fixed). It is used up."""
     where = spot.key.rpartition(" ")[0]
-    same = next(
-        (k for k, n in left.items() if n and k.rpartition(" ")[0] == where), None
-    )
+    known = [k for k, n in left.items() if n and k.rpartition(" ")[0] == where]
+    if not known:
+        return False
+    module = index.get(module_name(spot.path))
+    there = {_said(line.strip()) for line in module.lines} if module else set()
+    same = next((k for k in known if k.rpartition(" ")[2] not in there), None)
     if same is not None:
         left[same] -= 1
     return same is not None

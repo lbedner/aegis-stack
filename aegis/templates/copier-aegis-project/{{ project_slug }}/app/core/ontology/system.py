@@ -200,7 +200,7 @@ def _moded(edge: Edge) -> Edge:
 
 def _routes(app: Starlette, placed: Placed) -> list[RouteNode]:
     """Every route the app answers, the ones left out of its OpenAPI schema
-    (pages, docs) too: ``patterns.routes`` reads only the schema's."""
+    (pages, docs) too: ``route_patterns.routes`` leaves the pages out."""
     found = {
         f"{method} {route.path}": RouteNode(
             name=f"{method} {route.path}",

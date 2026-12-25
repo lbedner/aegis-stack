@@ -30,7 +30,7 @@
     <li data-rule class="py-3 first:pt-0 last:pb-0 space-y-1.5">
       <div class="flex flex-wrap items-baseline justify-between gap-3">
         <span class="text-sm font-medium text-aegis-text">{{ rule.title }}
-          <span class="ml-2 text-xxs">{{ badge("Enforced", "accent") if rule.enforced else badge("Advisory", "muted") }}</span></span>
+          <span class="ml-2 text-xxs">{{ badge(rule.weight | capitalize, "muted" if rule.weight == "advisory" else "accent") }}</span></span>
         <span data-followed class="text-xs tabular-nums text-aegis-muted">{{ rule.followed }} of {{ rule.applicable }} follow</span>
       </div>
       <p data-why class="text-xs text-aegis-muted">{{ rule.why }}</p>

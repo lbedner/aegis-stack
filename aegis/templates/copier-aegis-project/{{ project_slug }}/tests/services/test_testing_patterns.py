@@ -4,10 +4,13 @@ one flagged for judgement and never holding a change."""
 import os
 from pathlib import Path
 
+import pytest
+
 from app.core import source_index
 from app.services.system import pattern_check, pattern_findings, patterns
-from app.services.system.testing_patterns import TEST, suites
+from app.services.system.testing_patterns import TEST, created_at, suites
 from tests._files import write_tree
+from tests._suites import CREATES, serve
 
 SOUND = '''
 def test_a_month_adds_up(ledger):
@@ -122,6 +125,52 @@ def test_a_class_has_the_tests_its_bases_hand_it(tmp_path: Path) -> None:
         ("TestPages.test_refuses", ""),
         ("TestOld.test_it", ""),
     ]
+
+
+SPECS = """
+from tests._creates import Creates
+from app.core.paths import API
+
+NOTES = f"{API}/notes"
+
+class TestNotes(Creates):
+    path = NOTES
+
+class TestPinned(TestNotes):
+    needs = {}
+
+class TestSame(Creates):
+    path = TestPinned.path
+
+class TestTags(Creates):
+    path = API + "/tags"
+
+class TestOwn(Creates):
+    path = "/api/v1/own"
+    def test_reads_back(self): ...
+
+class TestBuilt(Creates):
+    path = made_up()
+
+class TestPlain:
+    path = "/api/v1/plain"
+    def test_it(self): ...
+"""
+
+
+def test_the_paths_creates_classes_are_for(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """However the path is written, and its own or a base's. One left with
+    none of the tests ``Creates`` hands out is not one."""
+    files = {
+        "tests/_creates.py": CREATES,
+        "app/core/paths.py": 'API = "/api/v1"\n',
+        "tests/test_notes.py": SPECS,
+    }
+    serve(monkeypatch, tmp_path, files)
+
+    assert created_at() == ["/api/v1/notes"] * 3 + ["/api/v1/tags"]
 
 
 def test_a_base_is_read_again_once_edited(tmp_path: Path) -> None:

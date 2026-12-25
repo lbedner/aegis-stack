@@ -7,13 +7,13 @@ the enforced rules at zero violations; an agent can read the same report
 before building. Instances are found, never listed by hand, so the
 catalog cannot drift from the code.
 
-Routes are defined here. A component with a pattern of its own defines
-it beside its code (``app.components.worker.patterns``) with the same
-pieces and the function helpers below.
+Routes are ``route_patterns``'s. A component with a pattern of its own
+defines it beside its code (``app.components.worker.patterns``) with the
+same pieces and the function helpers below.
 """
 
 import ast
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import inspect
 from pathlib import Path
@@ -24,14 +24,10 @@ from typing import Any, NamedTuple, Self, TypeVar
 
 from fastapi.routing import APIRoute
 from pydantic import BaseModel
-from starlette.responses import StreamingResponse
-from starlette.routing import BaseRoute
 
 from app.core import source_index
-from app.core.app_routes import api_routes
 from app.core.concurrency import once
 from app.core.log import logger
-from app.core.route_auth import route_requires_auth
 from app.core.source_functions import Function, statements
 from app.core.source_index import Module
 from app.core.source_tests import Case
@@ -76,6 +72,15 @@ class Rule:
     # instance is, when None), and what to do about it (its title, when "").
     evidence: Callable[[Any], list[str]] | None = None
     action: str = ""
+    # Whether this project can be held to it at all.
+    asked: Callable[[], bool] = lambda: True
+
+    @property
+    def weight(self) -> str:
+        """What breaking it does, as said to a reader."""
+        if self.enforced:
+            return "enforced"
+        return "blocks new ones" if self.gate else "advisory"
 
 
 @dataclass(frozen=True)
@@ -110,6 +115,15 @@ class Pattern:
     subject: Callable[[Any], str] | None = None
     # What is exempt by decision, with why: shown beside the rules.
     exemptions: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def asked(self) -> tuple[Rule, ...]:
+        """The rules this project is held to."""
+        return tuple(rule for rule in self.rules if rule.asked())
+
+    def check(self, rule: str) -> str:
+        """``rule`` as its findings name it."""
+        return f"{self.key}.{rule}"
 
 
 class SourceText(NamedTuple):
@@ -165,7 +179,7 @@ class RuleReport(NamedTuple):
     key: str
     title: str
     why: str
-    enforced: bool
+    weight: str  # ``Rule.weight``
     applicable: int
     violations: list[Instance]
 
@@ -190,7 +204,7 @@ class Report(NamedTuple):
 
     @property
     def enforced(self) -> list[RuleReport]:
-        return [rule for rule in self.rules if rule.enforced]
+        return [rule for rule in self.rules if rule.weight == "enforced"]
 
 
 # Function helpers, shared by every pattern ---------------------------------
@@ -252,150 +266,9 @@ def statement_count(func: Any) -> int:
     return len(body(func) or [])
 
 
-# Routes ---------------------------------------------------------------------
-
-
 def label(route: APIRoute) -> str:
     methods = ",".join(sorted(m for m in route.methods or () if m != "HEAD"))
     return f"{methods} {route.path}"
-
-
-def dependency_names(route: APIRoute) -> set[str]:
-    """Every dependency the route pulls in, however deeply nested."""
-    names: set[str] = set()
-    pending = list(route.dependant.dependencies)
-    while pending:
-        dependant = pending.pop()
-        names.add(getattr(dependant.call, "__name__", ""))
-        pending.extend(dependant.dependencies)
-    return names
-
-
-def _streams(route: APIRoute) -> bool:
-    """True when the route answers with a stream rather than a model."""
-    response_class = getattr(route.response_class, "value", route.response_class)
-    for candidate in (response_class, returns(route.endpoint)):
-        if isinstance(candidate, type) and issubclass(candidate, StreamingResponse):
-            return True
-    return False
-
-
-def _untyped_ok(route: APIRoute) -> bool:
-    """No body to type: 204 No Content, or a stream."""
-    return route.status_code == 204 or _streams(route)
-
-
-def _injects_service(route: APIRoute) -> bool:
-    """A handler dependency hands it a service (which brings the session)."""
-    return any(from_services(returns(d.call)) for d in route.dependant.dependencies)
-
-
-def _uses_service(route: APIRoute) -> bool:
-    """It is handed a service, or its handler's dry path reaches one (a
-    dependency living in a service, auth's current user, is not its own)."""
-    from .dry_path import entry_of, reaches_service  # the walk reads this module
-
-    return _injects_service(route) or reaches_service(
-        entry_of(route.endpoint, label(route))
-    )
-
-
-def _thin_route(route: APIRoute) -> bool:
-    """Thin when it hands off to a service, or to its component's own module
-    outside the API (where that component's CLI shares the work)."""
-    from .dry_path import entry_of, hands_off  # the walk reads this module
-
-    hands = _injects_service(route) or hands_off(entry_of(route.endpoint, label(route)))
-    return thin(route.endpoint, hands)
-
-
-def routes(source: Iterable[BaseRoute]) -> list[tuple[str, APIRoute]]:
-    """The routes the API publishes: everything in the OpenAPI schema."""
-    return [(label(r), r) for r in api_routes(source) if r.include_in_schema]
-
-
-def _route_rank(route: APIRoute) -> tuple[bool, bool, bool, int, int]:
-    """Protected, handed a service, taking a path parameter, in the fewest
-    statements (shortest path on a tie)."""
-    return (
-        route_requires_auth(route),
-        _injects_service(route),
-        "{" in route.path,
-        -statement_count(route.endpoint),
-        -len(route.path),
-    )
-
-
-ROUTE = Pattern(
-    key="route",
-    title="Route",
-    summary=(
-        "An HTTP endpoint in the API package: a tagged router under a versioned "
-        "path, the current user injected when protected, a service injected that "
-        "brings the session and does the work, and a response model as the contract."
-    ),
-    steps=(
-        Step("Request", "Arrives at /api/v1/..."),
-        Step("Router", "Grouped by tag", follows=lambda r: bool(r.tags)),
-        Step(
-            "Current user", "Injected on protected routes", applies=route_requires_auth
-        ),
-        Step(
-            "Service",
-            "Injected with Depends(get_..._service), which brings the session; "
-            "the handler only calls it",
-            follows=_uses_service,
-        ),
-        Step(
-            "Response model",
-            "The typed contract",
-            applies=lambda r: not _untyped_ok(r),
-            follows=lambda r: r.response_model is not None,
-        ),
-    ),
-    rules=(
-        Rule(
-            "api-package",
-            "Lives in the API package",
-            "The OpenAPI schema is the API's contract. Pages and htmx fragments "
-            "are defined elsewhere and set include_in_schema=False.",
-            lambda r: r.endpoint.__module__.startswith(API_PACKAGE),
-            enforced=True,
-        ),
-        Rule(
-            "versioned",
-            "Versioned path",
-            "Clients pin a version under /api/v1; /health is the one unversioned probe.",
-            lambda r: r.path.startswith(("/api/v1/", "/health")),
-        ),
-        Rule(
-            "tagged",
-            "Tagged",
-            "Tags group the API docs, the Server's route list and this catalog.",
-            lambda r: bool(r.tags),
-        ),
-        Rule(
-            "typed",
-            "Typed response",
-            "A response model is the contract clients generate against. Streams "
-            "and 204 No Content have no body to type.",
-            lambda r: r.response_model is not None,
-            exempt=_untyped_ok,
-        ),
-        Rule(
-            "thin",
-            "Thin handler",
-            "The handler takes the request apart and hands it to a service (or its "
-            "component's own module), so the work lives where routes, the CLI, tasks "
-            f"and jobs can all reach it: at most {THIN_STATEMENTS} statements around "
-            "that call, or one statement.",
-            _thin_route,
-        ),
-    ),
-    discover=routes,
-    function=lambda r: r.endpoint,
-    rank=_route_rank,
-)
 
 
 # Reports --------------------------------------------------------------------
@@ -417,13 +290,14 @@ def report(pattern: Pattern, source: Any = ()) -> Report:
     rules and steps. The canonical example is the highest-ranked instance
     that follows every rule and every step: an agent copies the example,
     not the diagram, so the example must be the diagram."""
+    asked = pattern.asked
     listed = [
         Instance(
             name,
             target,
             [
                 rule.key
-                for rule in pattern.rules
+                for rule in asked
                 if not rule.exempt(target) and not rule.check(target)
             ],
             _missed(pattern.steps, target),
@@ -435,11 +309,11 @@ def report(pattern: Pattern, source: Any = ()) -> Report:
             rule.key,
             rule.title,
             rule.why,
-            rule.enforced,
+            rule.weight,
             sum(1 for i in listed if not rule.exempt(i.target)),
             [i for i in listed if rule.key in i.findings],
         )
-        for rule in pattern.rules
+        for rule in asked
     ]
     steps = []
     for step in pattern.steps:
@@ -471,6 +345,7 @@ def installed_patterns() -> dict[str, Pattern]:
     """Every pattern this project has: routes, services and their parts,
     async functions and tests always, worker tasks with the worker."""
     from app.services.system.async_patterns import ASYNC
+    from app.services.system.route_patterns import ROUTE
     from app.services.system.service_parts import PARTS
     from app.services.system.service_patterns import SERVICE
     from app.services.system.testing_patterns import TEST
@@ -481,6 +356,12 @@ def installed_patterns() -> dict[str, Pattern]:
     except ImportError:  # no worker component in this project
         return found
     return found | {"task": TASK}
+
+
+def checks() -> list[str]:
+    """Every rule this project is checked against, named as its findings
+    are (``Finding.check``)."""
+    return [p.check(r.key) for p in installed_patterns().values() for r in p.asked]
 
 
 @once

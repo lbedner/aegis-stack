@@ -713,6 +713,54 @@ VOICE_MIGRATION = ServiceMigrationSpec(
     + _CLONES_TO_CLIPS,
 )
 
+# ``voice_writes`` rows seeded with the vague "Money stays in its own currency."
+# rule caused British voices on local models to read dollar amounts in pounds
+# (#2467). Rows still holding the exact old seeded text take the new wording
+# once; any row somebody edited is kept untouched.
+LEGACY_VOICE_WRITES_WORDING = (
+    "## HOW YOU WORD THINGS\n\nUse {0} English: {0} vocabulary, idiom and "
+    "spelling, the way a person there says it. Money stays in its own currency."
+)
+_VOICE_WRITES_CURRENCY = f"""    bind = op.get_bind()
+    if sa.inspect(bind).has_table("voice_writes"):
+        legacy = {{
+            "american": {LEGACY_VOICE_WRITES_WORDING.format("American")!r},
+            "british": {LEGACY_VOICE_WRITES_WORDING.format("British")!r},
+        }}
+        rows = bind.execute(
+            sa.text(
+                "SELECT key, text FROM voice_writes "
+                "WHERE key IN ('american', 'british')"
+            )
+        ).all()
+        stale = [key for key, text in rows if text == legacy.get(key)]
+        if stale:
+            from app.services.ai.domains.voice.delivery import SEEDED_DIALS
+
+            updates = [
+                {{
+                    "key": key,
+                    "old": legacy[key],
+                    "new": SEEDED_DIALS["writes"][key],
+                }}
+                for key in stale
+                if key in SEEDED_DIALS["writes"]
+            ]
+            if updates:
+                bind.execute(
+                    sa.text(
+                        "UPDATE voice_writes SET text = :new "
+                        "WHERE key = :key AND text = :old"
+                    ),
+                    updates,
+                )"""
+
+VOICE_WRITES_CURRENCY_MIGRATION = ServiceMigrationSpec(
+    service_name="ai_voice_writes_currency",
+    description="Voice writes rows nobody edited clarify that dollars stay dollars",
+    data_body=_VOICE_WRITES_CURRENCY,
+)
+
 EVALS_MIGRATION = ServiceMigrationSpec(
     service_name="ai_evals",
     description="AI eval tables (datasets, runs, their cases, and each case's scores)",
@@ -1601,6 +1649,8 @@ def get_services_needing_migrations(context: dict[str, Any]) -> list[str]:
     # Rows only: after every table the AI service makes.
     if ai_persistent:
         services += ["ai_one_shape_prompts", "ai_asks_prompts", "ai_unasked_prompts"]
+    if ai_persistent and on(AnswerKeys.AI_VOICE):
+        services.append("ai_voice_writes_currency")
 
     # Insights and payment services (always need database)
     if on(AnswerKeys.INSIGHTS):

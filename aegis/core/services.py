@@ -46,6 +46,7 @@ from .migration_generator import (
     SENTIMENT_MIGRATION,
     TRACKER_MIGRATION,
     VOICE_MIGRATION,
+    VOICE_WRITES_CURRENCY_MIGRATION,
 )
 from .option_spec import OptionMode, OptionSpec, multi_values
 from .plugins.spec import (
@@ -540,6 +541,7 @@ SERVICES: dict[str, ServiceSpec] = {
             KNOWLEDGE_MIGRATION,
             SENTIMENT_MIGRATION,
             VOICE_MIGRATION,
+            VOICE_WRITES_CURRENCY_MIGRATION,
             EVALS_MIGRATION,
             # Shared with finance: either one brings the propose/approve queue.
             CHANGE_QUEUE_MIGRATION,

@@ -19,7 +19,7 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.backend.api.ai import speech
-from app.components.web_frontend import chat_calls
+from app.components.web_frontend import chat_calls, chat_surface
 from app.components.web_frontend.overseer_ai_chat import OVERSEER
 from app.components.web_frontend.overseer_ai_common import section_url
 from app.components.web_frontend.routes.partials import chat_voices
@@ -55,6 +55,11 @@ LIVE = "gemini-3.8-live"
 LOCAL = "qwen3.8:27b"
 # A cloud chat model that calls tools, which a call runs on as a cascade too.
 CLOUD = "claude-sonnet-5"
+
+# On LangChain the dialog picks the voice alone.
+calls_only = pytest.mark.skipif(
+    not chat_surface.HAS_CALLS, reason="this install holds no calls"
+)
 
 
 @pytest.fixture
@@ -252,6 +257,7 @@ class TestTheChip:
         assert text(chip) == "Voice: Marin"
         assert chip.get("hx-get") == VOICES
 
+    @calls_only
     def test_with_a_live_engine_it_names_what_calls_run_on(
         self, hx: TestClient, voices: dict[str, VoiceProfile], calls: list[str]
     ) -> None:
@@ -260,6 +266,7 @@ class TestTheChip:
         assert text(chip) == "Calls: Gemini Live"
 
 
+@calls_only
 class TestCalls:
     """What a live call runs on, picked with the voice it speaks in, laid
     out as the parts a call is made of: one model that hears and speaks,
@@ -741,6 +748,7 @@ class TestSpeaksAs:
         assert "OPENAI_API_KEY missing" in text(nova)
         none(nova, "[data-voice-pick]")
 
+    @calls_only
     def test_a_realtime_call_marks_a_voice_on_another_vendor(
         self,
         hx: TestClient,
@@ -863,6 +871,7 @@ class TestCallSettings:
     """How every call behaves, whichever voice speaks: the call setup's
     form, opened from the dialog."""
 
+    @calls_only
     def test_the_dialog_opens_it(
         self, hx: TestClient, voices: dict[str, VoiceProfile]
     ) -> None:

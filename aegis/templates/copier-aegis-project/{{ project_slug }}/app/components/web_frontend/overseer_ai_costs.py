@@ -26,7 +26,7 @@ from app.services.ai.service import (
 )
 
 from . import overseer_ai_costs_views as views
-from .chat_surface import HAS_VOICE
+from .chat_surface import HAS_CALLS, HAS_VOICE
 from .overseer_access import user_names
 from .overseer_ai_common import section_url
 
@@ -36,7 +36,7 @@ TABS = {
     "projections": "Projections",
     "breakdown": "Breakdown",
     "models": "Models",
-    **({"calls": "Calls"} if HAS_VOICE else {}),
+    **({"calls": "Calls"} if HAS_CALLS else {}),
 }
 # Tabs that read one month; Projections reads the last 90 days from today.
 MONTH_TABS = ("overview", "users", "breakdown", "models", "calls")

@@ -279,7 +279,7 @@ def test_a_mount_may_take_calls_without_the_operator_controls(
     drawer = client.get("/chat/drawer").text
     assert 'id="chat-model"' not in drawer and 'id="chat-voice"' not in drawer
     assert client.get("/chat/voices").status_code == 404
-    if chat_surface.HAS_VOICE and chat_surface.PERSISTED:
+    if chat_surface.HAS_CALLS:
         assert 'id="chat-live"' in drawer
         # The engine and its cost are the operator's to see.
         assert "data-call-engine" not in drawer and "data-call-cost" not in drawer
@@ -348,7 +348,7 @@ def test_the_mic_is_told_whether_its_answer_is_heard(
     assert (told["reply"], told["heard"]) == (reply, heard)
 
 
-@pytest.mark.skipif(not chat_surface.HAS_VOICE, reason="no voice, no calls")
+@pytest.mark.skipif(not chat_surface.HAS_CALLS, reason="this install holds no calls")
 def test_a_mount_that_takes_calls_but_does_not_speak_still_runs_its_calls(
     turns: list[dict[str, Any]],
 ) -> None:
@@ -394,8 +394,9 @@ def test_a_bound_mount_gives_its_operators_the_controls_and_no_one_else(
     if chat_surface.HAS_VOICE:
         assert 'id="chat-voice"' in operator.get("/chat/drawer").text
         assert customer.get("/chat/voices").status_code == 404
-        assert 'id="chat-live"' in operator.get("/chat/drawer").text
         assert 'id="chat-live"' not in customer.get("/chat/drawer").text
+    calls = 'id="chat-live"' in operator.get("/chat/drawer").text
+    assert calls is chat_surface.HAS_CALLS
 
 
 def test_a_turn_acts_on_the_page_the_chat_says_it_is_on(
@@ -446,17 +447,17 @@ def test_a_mount_takes_its_calls_on_its_own_socket() -> None:
     """Under the mount's path, outside its page guard (a socket has no
     request for one to read): the call's own guard runs instead."""
     sockets = live_sockets(MOUNT, allow)
-    if not (chat_surface.HAS_VOICE and chat_surface.PERSISTED):
+    if not chat_surface.HAS_CALLS:
         assert sockets is None
         return
     assert sockets is not None
     assert [route.path for route in sockets.routes] == ["/chat/live/ws"]
 
 
-def test_an_install_without_voice_has_no_socket(
+def test_an_install_that_holds_no_calls_has_no_socket(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(chat_surface, "HAS_VOICE", False)
+    monkeypatch.setattr(chat_surface, "HAS_CALLS", False)
     assert live_sockets(MOUNT, allow) is None
 
 
@@ -465,7 +466,7 @@ def test_only_a_mount_that_says_so_offers_to_build_a_stack(
 ) -> None:
     """Building a stack on the stage is Overseer's: an app's own chat, an
     operator's included, leaves the button out."""
-    if not (chat_surface.HAS_VOICE and chat_surface.PERSISTED):
+    if not chat_surface.HAS_CALLS:
         pytest.skip("the button sits with the calls")
     for builds, count in ((False, 0), (True, 1)):
         app = FastAPI()

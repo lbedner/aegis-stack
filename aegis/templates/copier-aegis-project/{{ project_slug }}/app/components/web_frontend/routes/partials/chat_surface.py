@@ -57,8 +57,8 @@ def live_sockets(
     mount: ChatSurface, socket_guard: Callable[..., Any], *, admin: bool = False
 ) -> APIRouter | None:
     """The mount's call socket (``chat_live.live_router``), on an install
-    that can hold a call (voice and a database); None on one that cannot."""
-    if not (chat.HAS_VOICE and chat.PERSISTED):
+    that can hold a call (``chat.HAS_CALLS``); None on one that cannot."""
+    if not chat.HAS_CALLS:
         return None
     from .chat_live import live_router
 
@@ -111,7 +111,7 @@ def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:
         opened on what ``opening`` names (``OPENINGS``: build a stack)."""
         if not chat.offers_calls(bound):
             raise HTTPException(status_code=404)
-        # Shipped with calls alone (ai[voice] and a database), as is this page.
+        # Shipped with calls alone, as is this page.
         from .chat_live_lines import allowed
 
         context = await chat.stage_context(bound, conversation_id)

@@ -12,7 +12,9 @@ An "engine" is the underlying AI framework that powers your chat functionality. 
 - Support streaming responses
 - Run an agent's granted tools: Pydantic AI natively, LangChain by binding them to the model and running what it calls between rounds (`app/services/ai/service/langchain_turn.py`)
 
-The difference is internal implementation, how the engine communicates with the AI models. What matters for *you*, the builder, comes down to the following: Are you going to extend the service? If so, then pick the framework you're used to.
+[Live voice calls](voice.md#live-calls) run on Pydantic AI only: LangChain has no realtime session to hold one. Speech and transcription work on both.
+
+Otherwise the difference is internal implementation, how the engine communicates with the AI models. What matters for *you*, the builder, comes down to the following: Are you going to extend the service? If so, then pick the framework you're used to.
 
 ## Pydantic AI
 

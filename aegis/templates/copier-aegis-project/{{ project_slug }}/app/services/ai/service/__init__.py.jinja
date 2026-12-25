@@ -188,8 +188,10 @@ if TYPE_CHECKING:
         live_engines,
         profiles,
         pronunciations,
-        realtime_calls,
     )
+{%- endif %}
+{%- if ai_voice and ai_backend != "memory" and ai_framework == "pydantic-ai" %}
+    from app.services.ai.domains.voice import realtime_calls
     from app.services.ai.domains.voice.cascade.connection import (
         stages as call_stages,
     )

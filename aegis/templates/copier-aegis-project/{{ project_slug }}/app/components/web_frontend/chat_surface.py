@@ -39,10 +39,11 @@ from app.core.pages import Page
 from .chat_attachments import attachment_url, paste_chips
 from .main import CHANGES
 
-# What this stack has: voice (``ai[voice]``), and a database for the
-# catalog, conversations and every row the surface reads.
+# What this stack has: a database for the catalog, conversations and every row
+# the surface reads, voice (``ai[voice]``), and live calls (both, on Pydantic AI).
 PERSISTED = find_spec("app.services.ai.domains.chat.sentiment") is not None
 HAS_VOICE = find_spec("app.services.ai.domains.voice") is not None
+HAS_CALLS = find_spec(".routes.partials.chat_live", __package__) is not None
 # The Overseer's helpers, where the Overseer ships (it serves logos).
 OVERSEER_COMMON = "app.components.web_frontend.overseer_ai_common"
 
@@ -139,10 +140,9 @@ def speaks(chat: ChatSurface) -> bool:
 
 
 def offers_calls(chat: ChatSurface) -> bool:
-    """Whether the mount takes live calls: voice, a database and the
-    mount's say (``calls``, else the operator's controls)."""
-    allowed = chat.operator_controls if chat.calls is None else chat.calls
-    return HAS_VOICE and PERSISTED and allowed
+    """Whether the mount takes live calls: an install that can hold one
+    and the mount's say (``calls``, else the operator's controls)."""
+    return HAS_CALLS and (chat.operator_controls if chat.calls is None else chat.calls)
 
 
 def builds(chat: ChatSurface) -> bool:

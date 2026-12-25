@@ -130,7 +130,8 @@ NAMED_PROJECT_SPECS: dict[str, ProjectTemplateSpec] = {
         components=("database",), services=("ai[sqlite]",)
     ),
     "ai_langchain": ProjectTemplateSpec(
-        components=("database",), services=("ai[sqlite,langchain,openai]",)
+        components=("database", "htmx"),
+        services=("ai[sqlite,langchain,openai,voice]",),
     ),
     "insights_full": ProjectTemplateSpec(
         components=("database", "scheduler"), services=("insights",)

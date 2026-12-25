@@ -23,6 +23,7 @@ pytest.importorskip(
 from sqlmodel.ext.asyncio.session import AsyncSession  # noqa: E402
 
 from app.components.web_frontend import overseer_ai_voice  # noqa: E402
+from app.components.web_frontend.chat_surface import HAS_CALLS  # noqa: E402
 from app.components.web_frontend.overseer_ai_common import section_url  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.services.ai.domains.voice import (  # noqa: E402
@@ -614,6 +615,7 @@ async def _calls_on(
     monkeypatch.setattr(settings, "VOICE_LIVE_ENGINE", key)
 
 
+@pytest.mark.skipif(not HAS_CALLS, reason="this install holds no calls")
 async def test_the_review_says_what_a_call_speaks_her_in(
     client: TestClient,
     hers: VoiceProfile,

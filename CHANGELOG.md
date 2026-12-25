@@ -88,6 +88,12 @@
   no longer holds the drawer open as unsaved.
 - **A page opens at its top in an app shell that scrolls inside
   `#app-content`**, not where the last page was left.
+- **`ai[langchain,voice]` with a database starts again.** It shipped the live
+  call's path, which imports `pydantic_ai`, a package a LangChain project does
+  not install. With the htmx frontend the app did not start; without it, the
+  project's own tests failed. A live call is a Pydantic AI session, so on
+  LangChain its files stay out and the chat shows no phone. Speech,
+  transcription and voice profiles work as before.
 
 ## [0.23.1] - 2026-12-23
 

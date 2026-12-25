@@ -18,7 +18,7 @@ pytest.importorskip(
 )
 
 from app.components.web_frontend import overseer_ai_costs  # noqa: E402
-from app.components.web_frontend.chat_surface import HAS_VOICE  # noqa: E402
+from app.components.web_frontend.chat_surface import HAS_CALLS  # noqa: E402
 from app.services.ai.domains.spend.schemas import (  # noqa: E402
     ActionSpend,
     CallSpend,
@@ -159,7 +159,7 @@ def test_the_tabs_and_the_month_rides_along(client: TestClient) -> None:
     html = _costs(client, "month=2026-08")
     tabs = {text(a): a for a in select(html, "#ai-cost-tabs a")}
     shown = ["Overview", "Users", "Projections", "Breakdown", "Models"]
-    assert list(tabs) == shown + (["Calls"] if HAS_VOICE else [])
+    assert list(tabs) == shown + (["Calls"] if HAS_CALLS else [])
     assert tabs["Overview"].get("aria-current") == "page"
     assert "month=2026-08" in tabs["Users"].get("href")
     assert "tab=users" in tabs["Users"].get("href")
@@ -288,7 +288,7 @@ def test_each_model_under_the_kind_it_was_used_for(client: TestClient) -> None:
 # --- Calls --------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not HAS_VOICE, reason="live calls need voice")
+@pytest.mark.skipif(not HAS_CALLS, reason="this install holds no calls")
 def test_a_call_costs_itself_plus_its_answers(client: TestClient) -> None:
     rows = _rows(_costs(client, "tab=calls"), "ai-cost-calls")
     assert rows[0][1:6] == ["gpt-live-1", "10.0", "$0.50", "$0.07", "$0.57"]

@@ -17,9 +17,10 @@ from typing import Any
 import pytest
 from jinja2 import Environment, FileSystemLoader
 
-from aegis.constants import AnswerKeys, StorageBackends
+from aegis.constants import AIFrameworks, AnswerKeys, StorageBackends
 from aegis.core import post_gen_tasks
 from aegis.core.component_files import (
+    AI_LIVE_CALLS,
     AI_PERSISTENCE,
     _expand_directories_to_files,
     get_all_owned_paths,
@@ -144,6 +145,48 @@ def test_a_persisted_ai_adds_its_tables_and_a_memory_one_does_not() -> None:
 
     assert not memory & gated
     assert "app/services/ai/models/agents/__init__.py" in sqlite & gated
+
+
+@pytest.mark.parametrize(
+    ("framework", "backend", "voice", "ships"),
+    [
+        (AIFrameworks.PYDANTIC_AI, "sqlite", True, True),
+        (AIFrameworks.PYDANTIC_AI, "postgres", True, True),
+        (AIFrameworks.LANGCHAIN, "sqlite", True, False),
+        (AIFrameworks.LANGCHAIN, "postgres", True, False),
+        (AIFrameworks.PYDANTIC_AI, StorageBackends.MEMORY, True, False),
+        (AIFrameworks.PYDANTIC_AI, "sqlite", False, False),
+    ],
+)
+def test_live_calls_ship_with_pydantic_ai_voice_and_a_database(
+    tmp_path: Any, framework: str, backend: str, voice: bool, ships: bool
+) -> None:
+    """A call is a Pydantic AI session: LangChain does not install the
+    package its path imports, and builds no agent to run one. Init and
+    ``aegis add`` agree."""
+    answers = {
+        **get_copier_defaults(),
+        AnswerKeys.AI: True,
+        AnswerKeys.include_key("htmx"): True,
+        AnswerKeys.AI_FRAMEWORK: framework,
+        AnswerKeys.AI_BACKEND: backend,
+        AnswerKeys.AI_VOICE: voice,
+    }
+    calls = _expand_directories_to_files(SERVICES["ai"].files.extras[AI_LIVE_CALLS])
+    speech = "app/services/ai/domains/voice/tts/service.py"
+    for rel in (*calls, speech):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x = 1\n")
+
+    post_gen_tasks.cleanup_components(tmp_path, answers)
+    added = get_component_files("ai", answers=answers)
+
+    assert {rel for rel in calls if (tmp_path / rel).exists()} == (
+        set(calls) if ships else set()
+    )
+    assert set(calls) & set(added) == (set(calls) if ships else set())
+    assert (tmp_path / speech).exists() is voice
+    assert (speech in added) is voice
 
 
 @pytest.mark.parametrize(

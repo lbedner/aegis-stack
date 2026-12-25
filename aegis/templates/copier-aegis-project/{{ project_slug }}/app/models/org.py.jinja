@@ -3,6 +3,7 @@
 
 from datetime import UTC, datetime, timedelta
 
+from pydantic import EmailStr
 import sqlalchemy as sa
 from sqlmodel import Field, SQLModel
 
@@ -17,7 +18,9 @@ PART_OF = ServiceName.AUTH
 ORG_ROLE_OWNER = "owner"
 ORG_ROLE_ADMIN = "admin"
 ORG_ROLE_MEMBER = "member"
-VALID_ORG_ROLES = {ORG_ROLE_OWNER, ORG_ROLE_ADMIN, ORG_ROLE_MEMBER}
+# Each above the ones before it: nobody gives a role above their own.
+ORG_ROLE_RANK = {ORG_ROLE_MEMBER: 1, ORG_ROLE_ADMIN: 2, ORG_ROLE_OWNER: 3}
+VALID_ORG_ROLES = set(ORG_ROLE_RANK)
 
 # Default invite expiry. Pre-fix invites were valid forever, which
 # turned a leaked invite link into a permanent acceptance bearer.
@@ -137,7 +140,7 @@ class OrgInvite(SQLModel, table=True):
 class InviteCreate(SQLModel):
     """Invite creation request."""
 
-    email: str
+    email: EmailStr
     role: str = "member"
 
 

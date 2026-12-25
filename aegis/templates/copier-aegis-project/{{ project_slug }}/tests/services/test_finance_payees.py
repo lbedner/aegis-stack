@@ -200,6 +200,8 @@ class TestMergeMerchants:
         names = {m.id for m in await svc.list_merchants(owner_user_id=1)}
         assert keep.id in names
         assert drop.id not in names
+        gone = await svc.update_merchant(drop.id, name="Shoprite", owner_user_id=1)
+        assert gone is None, "one no list shows is still there to edit"
 
     @pytest.mark.asyncio
     async def test_a_website_is_inherited_only_when_the_survivor_lacks_one(

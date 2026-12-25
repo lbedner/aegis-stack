@@ -49,6 +49,21 @@
 
 ### Fixed
 
+- **Only an organization's owner can make another.** Adding a member, in bulk or
+  alone, and changing a role now stop at the caller's own role, as invites did,
+  and nobody changes the role of a member above them. A last owner's changes
+  only by transferring the ownership. A pending invite is good only while its
+  sender could still send it.
+- **Bad values that were taken, or failed as a server error, are refused.** An
+  unknown role for a new member, a group of payments named nothing, a payee
+  renamed to one there already is, and a bill added or renamed to one its
+  account already has answered 500; an invite went to an address that is not
+  one; a holding or a security took a blank ticker, and a bill a blank name;
+  renaming a payee or a bill to a blank answered as if it had been done.
+- **A deleted bill, or a payee merged into another, can no longer be edited.**
+  Its id still answered after it was gone from the list. The name of a deleted
+  bill can be used again on its account. A payment's match to one, waiting for
+  approval, says the bill is missing rather than failing once approved.
 - **Fixing one function no longer lets a new breach through beside it.**
   `patterns check` took the new one in the same file for the old one renamed.
 - **A project's tests ignore provider keys in the developer's `.env` or shell.**

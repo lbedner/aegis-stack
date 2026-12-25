@@ -19,16 +19,14 @@ from app.services.finance.domains.planning.recurring import queries
 from app.services.finance.domains.planning.recurring.membership import (
     claimable_strays,
 )
-from app.services.finance.models import (
-    FinanceRecurringStream,
-    FinanceTransaction,
-)
+from app.services.finance.models import FinanceRecurringStream, FinanceTransaction
 from app.services.finance.utils import (
     DEFAULT_CURRENCY,
     FREQUENCY_STEPS,
     current_date,
 )
 from app.services.shared.queries import owner_clause, stored_owner
+from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 _STREAM_DIRECTIONS = frozenset({"inflow", "outflow"})
@@ -67,6 +65,34 @@ def in_account_scope(
     if account_ids is None or stream.account_id is None:
         return True
     return stream.account_id in account_ids
+
+
+async def _free_slot(
+    db: AsyncSession,
+    stream: FinanceRecurringStream,
+    account_id: int | None,
+    payee: str,
+) -> None:
+    """Make way for ``stream`` at a unique key, or say what holds it. The index
+    has no ``deleted_at``: a retired row, which the user cannot see, gives up
+    its key and stays for the record."""
+    if account_id is None:  # never a clash: NULLs are distinct
+        return
+    held = await queries.stream_slot_clash(
+        db,
+        owner_user_id=stream.owner_user_id,
+        account_id=account_id,
+        direction=stream.direction,
+        normalized_payee=payee,
+        exclude_stream_id=stream.id,
+    )
+    if held is None:
+        return
+    if held.deleted_at is None:
+        raise ValueError(f'"{held.name}" already exists on that account.')
+    held.normalized_payee = f"{held.normalized_payee}#retired{held.id}"
+    db.add(held)
+    await db.flush()
 
 
 async def create_recurring_stream(
@@ -113,8 +139,13 @@ async def create_recurring_stream(
         is_subscription=is_subscription,
         is_user_confirmed=True,
     )
-    db.add(stream)
-    await db.flush()
+    try:
+        async with db.begin_nested():
+            db.add(stream)
+    except IntegrityError:  # its account has one of the name
+        await _free_slot(db, stream, account_id, stream.normalized_payee)
+        db.add(stream)
+        await db.flush()
     return stream
 
 
@@ -198,9 +229,7 @@ async def attach_transaction_to_stream(
     charge for the record must not re-arm July's nag.
     """
     stream = await get_recurring(db, stream_id, owner_user_id)
-    if stream is None or stream.deleted_at is not None:
-        # A queued match proposal can outlive its bill; attaching to a
-        # deleted stream would resurrect it as a phantom claim.
+    if stream is None:  # a queued match proposal can outlive its bill
         return None
     txn = await ledger_queries.transaction_by_id(
         db, transaction_id, owner_user_id=owner_user_id
@@ -371,10 +400,13 @@ async def update_recurring(
     stream = await get_recurring(db, stream_id, owner_user_id)
     if stream is None:
         return None
-    if name is not None and name.strip():
-        stream.name = name.strip()
-        if stream.source == "user":
-            stream.normalized_payee = name.strip().upper()
+    name = stream.name if name is None else name.strip()
+    renamed = stream.source == "user" and name != stream.name
+    payee = name.upper() if renamed else stream.normalized_payee
+    slot = (stream.account_id if account_id is None else account_id, payee)
+    if slot != (stream.account_id, stream.normalized_payee):
+        await _free_slot(db, stream, *slot)  # first, or the index says it with a 500
+    stream.name, stream.normalized_payee = name, payee
     if frequency is not None:
         stream.frequency = frequency
     if expected_amount is not None:
@@ -383,45 +415,13 @@ async def update_recurring(
     if next_expected_date is not None:
         stream.next_expected_date = next_expected_date
     elif frequency in FREQUENCY_STEPS and stream.next_expected_date is None:
-        # A cadence with no date to apply it to still projects
-        # nothing, so stating one has to complete the repair. This is
-        # the shape a bill takes when it has been seen ONCE: no gap to
-        # measure, so no cadence and no next date - it sits in Bills
-        # reading "Active" and contributes zero to the forecast.
-        # Stepped from the last occurrence when there is one; the
-        # forecast rolls a past date forward on its own.
+        # A bill seen ONCE has no cadence and no next date: stating the one
+        # gives it both. The forecast rolls a past date forward on its own.
         step = FREQUENCY_STEPS[frequency]
         stream.next_expected_date = step(stream.last_date or current_date())
     if category_id is not None:
         stream.category_id = category_id
-    if account_id is not None and account_id != stream.account_id:
-        # (owner, account, direction, normalized_payee) is unique - it
-        # is the key detection re-finds a stream by. Moving accounts
-        # can land on a bill already there, so check first and refuse
-        # with something the API can turn into a 409 rather than
-        # letting the index raise as a 500.
-        # NOT filtered on deleted_at: the unique index has no such
-        # predicate (only provider_stream_id IS NULL), so a retired
-        # row still occupies the slot. Filtering it out here let the
-        # UPDATE hit the index and surface as a 500.
-        clash = await queries.stream_slot_clash(
-            db,
-            owner_user_id=stream.owner_user_id,
-            account_id=account_id,
-            direction=stream.direction,
-            normalized_payee=stream.normalized_payee,
-            exclude_stream_id=stream.id,
-        )
-        if clash is not None and clash.deleted_at is None:
-            raise ValueError(f'"{clash.name}" already exists on that account.')
-        if clash is not None:
-            # Retired, so refusing would block the move on a row the
-            # user cannot see. Free the key instead of deleting the
-            # history: the ghost stays for the record, it just stops
-            # holding a slot it no longer uses.
-            clash.normalized_payee = f"{clash.normalized_payee}#retired{clash.id}"
-            db.add(clash)
-            await db.flush()
+    if account_id is not None:
         stream.account_id = account_id
     db.add(stream)
     await db.flush()

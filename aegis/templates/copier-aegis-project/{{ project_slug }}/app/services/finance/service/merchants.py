@@ -53,7 +53,7 @@ class MerchantsMixin(FinanceServiceBase):
         self,
         merchant_id: int,
         *,
-        name: str | None = None,
+        name: str | None | Any = _UNSET,
         website_url: str | None | Any = _UNSET,
         default_category_id: int | None | Any = _UNSET,
         owner_user_id: int | None = None,

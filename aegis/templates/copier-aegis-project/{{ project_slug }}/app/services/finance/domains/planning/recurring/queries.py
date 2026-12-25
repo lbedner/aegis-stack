@@ -55,9 +55,12 @@ async def active_streams(
 async def stream_by_id(
     db: AsyncSession, stream_id: int, *, owner_user_id: int | None = None
 ) -> FinanceRecurringStream | None:
+    """The stream, unless it was deleted: gone from the listings, it is not
+    there to edit or delete again."""
     query = select(FinanceRecurringStream).where(FinanceRecurringStream.id == stream_id)
     query = query.where(
-        *owner_filters(FinanceRecurringStream.owner_user_id, owner_user_id)
+        FinanceRecurringStream.deleted_at.is_(None),
+        *owner_filters(FinanceRecurringStream.owner_user_id, owner_user_id),
     )
     return (await db.exec(query)).first()
 
@@ -70,6 +73,7 @@ async def streams_by_ids(
         return {}
     query = select(FinanceRecurringStream).where(
         FinanceRecurringStream.id.in_(stream_ids),
+        FinanceRecurringStream.deleted_at.is_(None),
         *owner_filters(FinanceRecurringStream.owner_user_id, owner_user_id),
     )
     return {row.id: row for row in (await db.exec(query)).all() if row.id is not None}
@@ -217,7 +221,7 @@ async def stream_slot_clash(
     account_id: int,
     direction: str,
     normalized_payee: str,
-    exclude_stream_id: int,
+    exclude_stream_id: int | None,
 ) -> FinanceRecurringStream | None:
     """The stream already occupying the (owner, account, direction,
     payee) unique slot, retired rows included (the index has no

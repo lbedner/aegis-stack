@@ -17,6 +17,7 @@ from fastapi import (
 from pydantic import BaseModel
 
 from app.components.backend.api.finance.base import _NOT_FOUND
+from app.components.backend.api.utils import value_errors_as
 from app.services.finance.deps import get_finance_service
 from app.services.finance.schemas import (
     ProjectionResponse,
@@ -221,16 +222,17 @@ async def create_recurring(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND
             )
-    stream = await service.create_recurring_stream(
-        owner_user_id=owner_user_id,
-        name=body.name,
-        direction=body.direction,
-        frequency=body.frequency,
-        expected_amount=body.expected_amount,
-        next_expected_date=body.next_expected_date,
-        account_id=body.account_id,
-        is_subscription=body.is_subscription,
-    )
+    with value_errors_as(status.HTTP_409_CONFLICT):
+        stream = await service.create_recurring_stream(
+            owner_user_id=owner_user_id,
+            name=body.name,
+            direction=body.direction,
+            frequency=body.frequency,
+            expected_amount=body.expected_amount,
+            next_expected_date=body.next_expected_date,
+            account_id=body.account_id,
+            is_subscription=body.is_subscription,
+        )
     return RecurringStreamResponse.from_row(stream)
 
 
@@ -242,7 +244,8 @@ async def update_recurring(
     owner_user_id: int | None = Depends(get_owner_user_id),
 ) -> RecurringStreamResponse:
     """Edit a stream's declared facts; omitted fields are left alone."""
-    try:
+    # A name or an account another bill has is a conflict to resolve.
+    with value_errors_as(status.HTTP_409_CONFLICT):
         stream = await service.update_recurring(
             stream_id,
             owner_user_id=owner_user_id,
@@ -253,12 +256,6 @@ async def update_recurring(
             category_id=body.category_id,
             account_id=body.account_id,
         )
-    except ValueError as exc:
-        # Moving onto an account that already has this bill - a conflict
-        # the user can resolve, not a server fault.
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
-        ) from exc
     if stream is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
     return RecurringStreamResponse.from_row(stream)

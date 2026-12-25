@@ -24,7 +24,9 @@ from app.services.shared.queries import owner_filters
 
 
 async def merchant_by_id(db: AsyncSession, merchant_id: int) -> FinanceMerchant | None:
-    return await db.get(FinanceMerchant, merchant_id)
+    """The payee, unless it was deleted (merged into another)."""
+    merchant = await db.get(FinanceMerchant, merchant_id)
+    return merchant if merchant and merchant.deleted_at is None else None
 
 
 async def merchants_for_owner(

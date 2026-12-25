@@ -11,6 +11,7 @@ from fastapi import (
     status,
 )
 
+from app.components.backend.api.utils import value_errors_as
 from app.services.finance.deps import get_finance_service
 from app.services.finance.schemas import (
     MerchantAssign,
@@ -129,9 +130,10 @@ async def update_merchant(
     # exclude_unset is load-bearing: it keeps "left it out" (don't touch)
     # separate from "sent null" (clear it).
     fields = body.model_dump(exclude_unset=True)
-    merchant = await service.update_merchant(
-        merchant_id, owner_user_id=owner_user_id, **fields
-    )
+    with value_errors_as(status.HTTP_422_UNPROCESSABLE_ENTITY):
+        merchant = await service.update_merchant(
+            merchant_id, owner_user_id=owner_user_id, **fields
+        )
     if merchant is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Payee not found."
@@ -161,14 +163,10 @@ async def create_merchant(
     """Create a payee by name. Returns the existing one on a duplicate
     name rather than erroring - the picker's "+ Create" is exactly where
     someone retypes a payee they already have."""
-    try:
+    with value_errors_as(status.HTTP_422_UNPROCESSABLE_ENTITY):
         merchant = await service.create_merchant(
             body.name, owner_user_id=owner_user_id, website_url=body.website_url
         )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-        ) from exc
     return MerchantResponse(
         id=merchant.id,
         name=merchant.name,
@@ -250,9 +248,10 @@ async def assign_payee_group(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Provide merchant_id or name.",
             )
-        merchant = await service.create_merchant(
-            body.name, owner_user_id=owner_user_id, website_url=body.website_url
-        )
+        with value_errors_as(status.HTTP_422_UNPROCESSABLE_ENTITY):
+            merchant = await service.create_merchant(
+                body.name, owner_user_id=owner_user_id, website_url=body.website_url
+            )
         merchant_id = merchant.id
     elif body.website_url:
         # Attaching to an existing payee AND supplying an address updates

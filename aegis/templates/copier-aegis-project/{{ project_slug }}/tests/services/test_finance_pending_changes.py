@@ -455,6 +455,22 @@ class TestMatchExecutor:
         assert display["Bill"] == "Unmatched \u2192 Eleanor Nursing Care"
 
     @pytest.mark.asyncio
+    async def test_the_card_says_when_the_bill_was_deleted_since(
+        self, svc: FinanceService, async_db_session: AsyncSession
+    ) -> None:
+        """Approving it would fail: the card says so first."""
+        stream, txn = await self._fixture(svc, async_db_session)
+        row = await change_queue.propose(svc.db, "recurring.match",
+            {"transaction_id": txn.id, "stream_id": stream.id},
+            owner_user_id=1,
+        )
+
+        await svc.delete_recurring(stream.id, owner_user_id=1)
+
+        display = {d.label: d.value for d in await change_queue.describe_change(svc.db, row)}
+        assert display["Bill"] == f"Unmatched \u2192 bill {stream.id} (missing)"
+
+    @pytest.mark.asyncio
     async def test_a_malformed_match_payload_is_refused_at_propose(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:

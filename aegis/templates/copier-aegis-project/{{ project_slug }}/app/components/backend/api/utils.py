@@ -1,6 +1,8 @@
 """Shared API utilities for common error patterns, and the audit every
 admin write action records."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from fastapi import HTTPException, Request, status
@@ -46,6 +48,15 @@ def raise_bad_request(detail: str) -> None:
         status_code=status.HTTP_400_BAD_REQUEST,
         detail=detail,
     )
+
+
+@contextmanager
+def value_errors_as(status_code: int) -> Iterator[None]:
+    """A ValueError inside is the caller's to put right, and says why."""
+    try:
+        yield
+    except ValueError as exc:
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
 
 def validate_role(role: str, valid_roles: set[str]) -> None:

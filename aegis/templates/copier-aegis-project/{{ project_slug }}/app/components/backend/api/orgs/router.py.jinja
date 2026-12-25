@@ -22,8 +22,8 @@ from app.core.config import settings
 from app.core.security import ROLE_ADMIN
 from app.models.org import (
     ORG_ROLE_ADMIN,
-    ORG_ROLE_MEMBER,
     ORG_ROLE_OWNER,
+    ORG_ROLE_RANK,
     VALID_ORG_ROLES,
     BulkAddMembersRequest,
     InviteCreate,
@@ -96,8 +96,21 @@ async def _require_member_access(
 ) -> OrganizationMember | None:
     """Require any membership (owner, admin, or member)."""
     return await _require_org_role(
-        membership_service, org_id, user_id, {ORG_ROLE_OWNER, ORG_ROLE_ADMIN, ORG_ROLE_MEMBER}
+        membership_service, org_id, user_id, VALID_ORG_ROLES
     )
+
+
+def _check_grant(caller: OrganizationMember | None, role: str) -> None:
+    """``role`` is one, and no higher than the caller's own: an admin who
+    could make an owner could make themselves one, or an account of theirs,
+    and so transfer or delete the org."""
+    validate_role(role, VALID_ORG_ROLES)
+    # None only with sign-in off (the dev bypass).
+    if caller is not None and ORG_ROLE_RANK[role] > ORG_ROLE_RANK[caller.role]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Role '{role}' is above your own, '{caller.role}'.",
+        )
 
 
 # =============================================================================
@@ -368,7 +381,8 @@ async def add_member(
     audit: AuditEmitter = Depends(get_audit),
 ) -> MemberResponse:
     """Add a member to organization. Requires admin or owner role."""
-    await _require_admin_access(membership_service, org_id, user.id)
+    caller = await _require_admin_access(membership_service, org_id, user.id)
+    _check_grant(caller, role)
 
     # Check if already a member
     existing = await membership_service.get_member(org_id, user_id)
@@ -396,9 +410,8 @@ async def bulk_add_members(
     audit: AuditEmitter = Depends(get_audit),
 ) -> list[MemberResponse]:
     """Bulk add members to organization. Requires admin or owner role."""
-    await _require_admin_access(membership_service, org_id, user.id)
-
-    validate_role(body.role, VALID_ORG_ROLES)
+    caller = await _require_admin_access(membership_service, org_id, user.id)
+    _check_grant(caller, body.role)
 
     added = await membership_service.bulk_add_members(org_id, body.user_ids, body.role)
     await audit.emit("auth.members_bulk_added", actor_id=user.id, org_id=org_id, detail=f"Added {len(added)} members")
@@ -414,14 +427,25 @@ async def update_member_role(
     membership_service: MembershipService = Depends(get_membership_service),
     audit: AuditEmitter = Depends(get_audit),
 ) -> MemberResponse:
-    """Update a member's role. Requires admin or owner role."""
-    await _require_admin_access(membership_service, org_id, user.id)
+    """Update a member's role, neither it nor the new one above your own.
+    Requires admin or owner role. The last owner's changes by transferring the
+    ownership: without one, nobody could transfer or delete the org."""
+    caller = await _require_admin_access(membership_service, org_id, user.id)
+    _check_grant(caller, role)
 
-    validate_role(role, VALID_ORG_ROLES)
-
-    member = await membership_service.update_member_role(org_id, user_id, role)
+    member = await membership_service.get_member(org_id, user_id)
     if not member:
         raise_not_found("Member")
+    _check_grant(caller, member.role)
+    members = await membership_service.list_org_members(org_id)
+    if role != ORG_ROLE_OWNER and [
+        m.user_id for m in members if m.role == ORG_ROLE_OWNER
+    ] == [user_id]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Transfer the organization's ownership instead",
+        )
+    member = await membership_service.update_member_role(org_id, user_id, role)
     await audit.emit("auth.member_role_updated", actor_id=user.id, org_id=org_id, target_type="user", target_id=user_id, detail=f"Role changed to {role}")
     return MemberResponse.model_validate(member)
 
@@ -473,36 +497,10 @@ async def create_invite(
 ) -> InviteResponse:
     """Invite a user by email. Requires admin or owner role.
 
-    The invited role is capped at the caller's role: owners can invite
-    at any tier, admins can invite admins or members, members can't
-    invite at all (the access check above already rejects them). Pre-
-    fix this was uncapped, so an admin could invite a sock-puppet email
-    at role=owner and then call /transfer-ownership or /delete-org from
-    the controlled inbox.
+    The invited role is capped at the caller's own (``_check_grant``).
     """
-    caller_member = await _require_admin_access(
-        membership_service, org_id, user.id
-    )
-
-    # caller_member is None only when AUTH_ENABLED=False (dev bypass);
-    # skip the cap in that case so local dev iteration isn't gated.
-    if caller_member is not None:
-        rank = {ORG_ROLE_MEMBER: 1, ORG_ROLE_ADMIN: 2, ORG_ROLE_OWNER: 3}
-        caller_rank = rank.get(caller_member.role, 0)
-        target_rank = rank.get(body.role, 0)
-        if target_rank == 0:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid invite role: {body.role}",
-            )
-        if target_rank > caller_rank:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    f"Cannot invite at role '{body.role}' — your role "
-                    f"is '{caller_member.role}'."
-                ),
-            )
+    caller = await _require_admin_access(membership_service, org_id, user.id)
+    _check_grant(caller, body.role)
 
     try:
         invite = await invite_service.create_invite(

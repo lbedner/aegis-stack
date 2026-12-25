@@ -1,5 +1,6 @@
 """The one way a test hands the app's session openers its own session, and
-reads back what landed in it, and flushes a row in a process of its own."""
+reads back what landed in it, and flushes a row in a process of its own; and
+the home of a test's own tables."""
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -8,13 +9,23 @@ import sys
 from typing import Any
 
 import pytest
-from sqlmodel import select
+from sqlalchemy.orm import registry
+from sqlmodel import SQLModel, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 
 # A test that does a thing twice, so the same reads repeat. Said of each test,
 # not its class: what is added to the class is held to the gate.
 in_turn = pytest.mark.queryspy(allow_n_plus_one=True)
+
+
+class Own(SQLModel, registry=registry()):
+    """Tables of a test's own: not the app's, which have an owner and a
+    migration each."""
+
+
+async def make_own_tables(db: AsyncSession) -> None:
+    await (await db.connection()).run_sync(Own.metadata.create_all)
 
 
 def opens(

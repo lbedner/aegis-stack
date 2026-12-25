@@ -10,6 +10,7 @@ from sqlalchemy import CheckConstraint, Column, String, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 from app.core.constants import ServiceName
+from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
 from app.core.visitor import GUEST_EMAIL
 
@@ -175,7 +176,7 @@ class UserBase(SQLModel):
 {% endif %}
 
 
-class User(UserBase, table=True):
+class User(UserBase, SoftDeletes, table=True):
     """User database model."""
 
     # Partial unique index on email — uniqueness only enforced for live

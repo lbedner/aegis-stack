@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
+from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
 from app.services.finance.models.base import (
     _FK,
@@ -122,7 +123,7 @@ class FinanceIcon(SQLModel, table=True):
     fetched_at: datetime = Field(default_factory=utcnow)
 
 
-class FinanceSubject(SQLModel, table=True):
+class FinanceSubject(SoftDeletes, table=True):
     """Whose money a row describes, when it is not the household's own.
 
     Deliberately small. A subject identifies a person, trust, or estate
@@ -152,4 +153,3 @@ class FinanceSubject(SQLModel, table=True):
     note: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime | None = None
-    deleted_at: datetime | None = None

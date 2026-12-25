@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict
 from app.core.ontology.calls import QUEUE_DOORS
 from app.core.ontology.model import Kind, Mode, node_id
 from app.core.ontology.parts import node_of
-from app.core.source_functions import called
+from app.core.source_functions import READS, called
 from app.core.source_index import Index, Module, Symbol
 from app.core.source_members import Def
 
@@ -31,8 +31,8 @@ ENQUEUES = frozenset({"enqueue_task", "enqueue_job"}) | {
 }
 # Called on a task itself: taskiq's, dramatiq's.
 HANDS_OFF = frozenset({"kiq", "send"})
-# A table named in one of these is read, or written (``session.add(post)``).
-READS = frozenset({"select", "select_from", "join", "outerjoin", "get"})
+# A table named in one of these is written (``session.add(post)``), as one in
+# ``READS`` is read.
 WRITES = frozenset({"insert", "update", "delete", "add", "merge"})
 INJECTS = frozenset({"Depends", "Security"})
 UNSEEN = "ORM lazy loads and cascades, text() SQL, middleware and events"

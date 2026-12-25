@@ -30,6 +30,12 @@
   (`tests/_services.py`, with a database): a read finds what is its
   owner's (or a budget's, a month's), nothing else's and none deleted; a job, a sync or an import run twice changes
   nothing the second time.
+- **A read of a table that keeps its deleted rows cannot forget to leave them
+  out, or whose rows it wants.** Such a table inherits `SoftDeletes`, and a
+  query of one starts from `live(Table, owner_user_id)`, or takes
+  `live_filters(Table, owner_user_id)` for a column or a total. A new **Query**
+  pattern reads the app for the ones that do not, and `patterns check --strict`
+  refuses a new one; those a project already has are known debt.
 - **Every CLI command is tested to answer `--help`,** a new one as it is added.
 - **Weak tests are flagged.** A **Test** pattern reads a project's own tests
   and says which repeat another (the same call, or a table written out as

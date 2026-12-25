@@ -39,6 +39,9 @@ class Function:
     # The calls awaited in a loop (a comprehension's too), as written, at
     # their lines: work done one item after another.
     looped: frozenset[tuple[str, int]] = frozenset()
+    # Each call with each class named in what it is given:
+    # ``select(User.id)`` is ``("select", "User")``.
+    given: frozenset[tuple[str, str]] = frozenset()
 
 
 def _written(lines: tuple[str, ...], node: ast.expr | None) -> str | None:
@@ -96,7 +99,7 @@ def assigned(where: ast.Module | ast.ClassDef | None, name: str) -> ast.expr | N
     return None
 
 
-def _spelled(func: ast.expr) -> str | None:
+def spelled(func: ast.expr) -> str | None:
     """A call's name as written, its module or object with it where it is
     a plain name: ``f()`` is ``f``, ``x.f()`` is ``x.f``."""
     if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
@@ -161,8 +164,51 @@ def _looped(node: ast.AST) -> frozenset[tuple[str, int]]:
         for inner in (i for part in _each_pass(loop) for i in ast.walk(part)):
             if isinstance(inner, ast.Await):
                 for call in _awaited(inner.value):
-                    if name := _spelled(call.func):
+                    if name := spelled(call.func):
                         found.add((name, call.lineno))
+    return frozenset(found)
+
+
+# The calls that read the table they are given; ``LIVE``, the ones that leave
+# out its deleted rows and other owners' (``app/services/shared/queries.py``).
+LIVE = frozenset({"live", "live_filters"})
+READS = LIVE | {
+    "select",
+    "select_from",
+    "join",
+    "outerjoin",
+    "aliased",
+    "get",
+    "get_one",
+}
+
+
+def _given(node: ast.AST, calls: list[ast.Call]) -> frozenset[tuple[str, str]]:
+    """Each of ``calls``, all in ``node``, with each class (a name in
+    capitals) in its arguments, or named by an alias there (``n =
+    aliased(Note)``). A join is given what it joins, not its condition, and
+    an outer one (``isouter`` too) no alias: the class may be read beside it."""
+    aliases = {
+        target.id: made.args[0].id
+        for made, targets in (
+            (n.value, n.targets) for n in ast.walk(node) if isinstance(n, ast.Assign)
+        )
+        if isinstance(made, ast.Call) and called(made.func) == "aliased"
+        if made.args and isinstance(made.args[0], ast.Name)
+        for target in targets
+        if isinstance(target, ast.Name)
+    }
+    found = set()
+    for call in calls:
+        name, given = called(call.func), [*call.args, *(k.value for k in call.keywords)]
+        if name in ("join", "outerjoin"):
+            given = call.args[:1]
+            if any(k.arg == "isouter" for k in call.keywords):
+                name = "outerjoin"
+        for n in (n for g in given for n in ast.walk(g) if isinstance(n, ast.Name)):
+            named = n.id if name == "outerjoin" else aliases.get(n.id, n.id)
+            if name and named[:1].isupper():
+                found.add((name, named))
     return frozenset(found)
 
 
@@ -194,7 +240,7 @@ def _function(
     unawaited = {
         name
         for call in made
-        if id(call) not in awaited and (name := _spelled(call.func))
+        if id(call) not in awaited and (name := spelled(call.func))
     }
     return Function(
         qualname,
@@ -206,6 +252,7 @@ def _function(
         frozenset(unawaited),
         _written(lines, node.returns),
         _looped(node),
+        _given(node, made),
     )
 
 

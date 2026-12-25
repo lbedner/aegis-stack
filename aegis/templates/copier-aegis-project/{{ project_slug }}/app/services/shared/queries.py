@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.core.time import as_stored
 
 if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession
+    from sqlmodel.sql.expression import SelectOfScalar
+
+Row = TypeVar("Row")
 
 
 def day_of(value: date | str) -> str:
@@ -62,6 +65,37 @@ def visible_to(column: Any, owner_user_id: int | None) -> list[Any]:
     if owner_user_id is None:
         return []
     return [column.is_(None) | (column == owner_user_id)]
+
+
+def live_filters(
+    model: Any, owner_user_id: int | None, *, with_deleted: bool = False
+) -> list[Any]:
+    """Clauses keeping ``model``'s rows that are ``owner_user_id``'s
+    (``None`` is everyone's, and all there is to ask of a table that is
+    nobody's) and not deleted, for ``.where(*...)``: a column or a total of
+    it, or a table joined to. A whole row starts from ``live``. Where rows
+    with no owner are shared, pass ``None`` and add ``visible_to``."""
+    # Here, not at the top: a stack without a database has this module too.
+    from sqlalchemy import inspect
+
+    from app.core.soft_deletes import SoftDeletes
+
+    clauses = [] if owner_user_id is None else [model.owner_user_id == owner_user_id]
+    if not with_deleted and issubclass(inspect(model).mapper.class_, SoftDeletes):
+        clauses.append(model.deleted_at.is_(None))
+    return clauses
+
+
+def live(
+    model: type[Row], owner_user_id: int | None, *, with_deleted: bool = False
+) -> SelectOfScalar[Row]:
+    """A select of ``model``'s rows that are there and are
+    ``owner_user_id``'s (``live_filters``), to narrow:
+    ``live(Document, owner_user_id).where(Document.id == 3)``."""
+    from sqlmodel import select
+
+    filters = live_filters(model, owner_user_id, with_deleted=with_deleted)
+    return select(model).where(*filters)
 
 
 # Rows per statement: far under the ~32k bind parameters Postgres and

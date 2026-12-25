@@ -7,12 +7,13 @@ same rows, and a deploy keeps them (``domains/evals/datasets.py``)."""
 from datetime import datetime
 
 from sqlalchemy import Column, Text
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
 
+from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
 
 
-class EvalDatasetRecord(SQLModel, table=True):
+class EvalDatasetRecord(SoftDeletes, table=True):
     """One dataset by its name; a deleted one keeps its row (``deleted_at``,
     ``seed_missing``). ``shipped`` is the fingerprint of the shipped file
     it was last seeded from, so one still as seeded follows its file."""
@@ -24,5 +25,4 @@ class EvalDatasetRecord(SQLModel, table=True):
     text: str = Field(sa_column=Column(Text, nullable=False))
     shipped: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
-    deleted_at: datetime | None = None
 {%- endif %}

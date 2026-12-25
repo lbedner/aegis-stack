@@ -33,7 +33,12 @@ for non-database state.
    column or table). Confirm it fails for the right reason. A read of
    rows is a `Finds` class (`tests/_services.py`): say how one is put and found,
    and it holds the tests of which are.
-2. Define or edit the SQLModel class in the service's `models.py`.
+2. Define or edit the SQLModel class in the service's `models.py`. One whose
+   deleted rows are kept inherits `SoftDeletes` (`app/core/soft_deletes.py`),
+   and is read with `live(Table, owner_user_id)`, or with
+   `.where(*live_filters(Table, owner_user_id))` for a column or a total of it
+   (`app/services/shared/queries.py`): both leave out the deleted and anyone
+   else's. `patterns check --strict` refuses a new read that does not.
 3. Keep the class under the service's `models` module or package; the model
    registry imports it, so autogenerate sees it with no further wiring.
 4. Derive the migration from the model with

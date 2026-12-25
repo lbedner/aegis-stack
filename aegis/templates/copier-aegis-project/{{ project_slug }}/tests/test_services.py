@@ -6,17 +6,11 @@ from typing import Any, ClassVar
 
 import pytest
 from sqlalchemy import update
-from sqlalchemy.orm import registry
-from sqlmodel import Field, SQLModel, select
+from sqlmodel import Field, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from tests._services import Finds, Reruns
-from tests._session import in_turn
-
-
-class Own(SQLModel, registry=registry()):
-    """Tables of these tests' own: not the app's, which have an owner and a
-    migration each."""
+from tests._session import Own, in_turn, make_own_tables
 
 
 class Line(Own, table=True):
@@ -79,8 +73,7 @@ AGAIN = "test_run_again_it_changes_nothing"
 
 @pytest.fixture
 async def db(async_db_session: AsyncSession) -> AsyncSession:
-    connection = await async_db_session.connection()
-    await connection.run_sync(Line.metadata.create_all)
+    await make_own_tables(async_db_session)
     return async_db_session
 
 

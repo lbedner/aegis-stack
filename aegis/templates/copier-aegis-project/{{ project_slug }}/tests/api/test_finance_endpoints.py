@@ -22,8 +22,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.services import change_queue
 from app.services.finance.service import FinanceService
 from app.services.finance.utils import current_date
-from tests._crud import Creates
-from tests._session import opens
+from tests._crud import Creates, Deletes, Updates
+from tests._session import in_turn, opens
 
 FINANCE = "/api/v1/finance"
 
@@ -35,7 +35,7 @@ class TestAccounts(Creates):
     refuses = ({"name": ""},)
 
 
-class TestBills(Creates):
+class TestBills(Creates, Updates, Deletes):
     path = f"{FINANCE}/recurring"
     needs = {
         "name": "Rent",
@@ -45,14 +45,53 @@ class TestBills(Creates):
         "next_expected_date": "2026-08-01",
     }
     takes = {"is_subscription": True}
-    refuses = ({"direction": "sideways"}, {"frequency": "whenever"})
+    refuses = ({"name": " "}, {"direction": "sideways"}, {"frequency": "whenever"})
+    changes = {
+        "name": "Rent, new lease",
+        "frequency": "quarterly",
+        "expected_amount": 190_000,
+        "next_expected_date": "2026-09-01",
+    }
+
+    @in_turn
+    def test_an_account_has_one_bill_of_a_name(self, caller: TestClient) -> None:
+        account = caller.post(TestAccounts.path, json=TestAccounts.needs).json()
+        rent = self.needs | {"account_id": account["id"]}
+        first = self._made(caller, self.path, rent)
+        other = self._made(caller, self.path, rent | {"name": "Water"})
+        at = f"{self.path}/{other['id']}"
+
+        again = self.send(caller, self.path, rent)
+        renamed = self.change(caller, at, {"name": "RENT"})
+        caller.delete(f"{self.path}/{first['id']}")
+        after = self.change(caller, at, {"name": "Rent"})
+
+        assert (again.status_code, renamed.status_code) == (409, 409)
+        assert after.json()["name"] == "Rent", "a deleted bill keeps its name"
 
 
-class TestPayees(Creates):
+class TestPayees(Creates, Updates):
     path = f"{FINANCE}/merchants"
     needs = {"name": "Aegis Stack"}
     takes = {"website_url": "aegis-stack.io"}
     refuses = ({"name": " "},)
+    changes = {"name": "Aegis", "website_url": "example.com"}
+
+    @in_turn
+    def test_a_rename_is_to_a_name_of_its_own(self, caller: TestClient) -> None:
+        self._made(caller, self.path, {"name": "Aegis"})
+        at, listed_at, made = self._whole(caller)
+
+        for taken in ("AEGIS", None):
+            assert self.change(caller, at, {"name": taken}).status_code == 422
+        self._tells(self._kept(caller, listed_at, made), self._all)
+
+    def test_a_group_is_not_named_nothing(self, caller: TestClient) -> None:
+        answer = caller.post(
+            f"{FINANCE}/payee-groups/assign", json={"keys": ["VENMO"], "name": " "}
+        )
+
+        assert answer.status_code == 422
 
 
 class TestCategories(Creates):
@@ -63,6 +102,29 @@ class TestCategories(Creates):
     needs = {"name": "Kids:Activities"}
     refuses = ({"name": "   "},)
     listed_at = f"{FINANCE}/categories/options"
+
+
+class TestHoldings(Creates):
+    path = f"{FINANCE}/accounts/{{account_id}}/holdings"
+    needs = {"ticker": "VTI", "quantity": 2.5}
+    takes = {
+        "name": "Total Market",
+        "security_type": "etf",
+        "as_of_date": "2026-07-04",
+        "price": 30_125,
+        "cost_basis": 60_000,
+    }
+    refuses = ({"ticker": " "}, {"quantity": "some"})
+
+    def within(self, caller: TestClient) -> dict[str, int]:
+        account = caller.post(TestAccounts.path, json=TestAccounts.needs)
+        return {"account_id": account.json()["id"]}
+
+
+def test_a_security_has_a_ticker(authenticated_client: TestClient) -> None:
+    answer = authenticated_client.post(f"{FINANCE}/securities", json={"ticker": " "})
+
+    assert answer.status_code == 422
 
 
 @pytest.mark.asyncio

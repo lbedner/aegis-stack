@@ -14,17 +14,128 @@ comment naming the invariant.
 
 from fastapi import status
 from fastapi.testclient import TestClient
+from httpx import Response
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.security import create_access_token
-from app.models.org import ORG_ROLE_OWNER
+from app.models.org import ORG_ROLE_ADMIN, ORG_ROLE_OWNER
 from app.services.auth.domains.orgs.memberships import MembershipService
+from tests._bearer import bearer
+from tests._crud import Body, Creates, Deletes, Updates
+from tests._session import in_turn
 
 
 def _token_for(user) -> str:
     """One-line helper so individual tests stay focused on intent."""
     return create_access_token(data={"sub": user.email})
+
+
+class InAnOrg(Creates):
+    """Made in an org the caller owns."""
+
+    kept_from = status.HTTP_403_FORBIDDEN
+
+    def within(self, caller: TestClient) -> dict[str, int]:
+        org = caller.post("/api/v1/orgs", json={"name": "Lumen", "slug": "lumen"})
+        return {"org_id": org.json()["id"]}
+
+
+class TestMembers(InAnOrg, Updates, Deletes):
+    path = "/api/v1/orgs/{org_id}/members"
+    needs = {"user_id": 7}  # one the suite seeds (``KNOWN_OWNER_IDS``)
+    takes = {"role": ORG_ROLE_ADMIN}
+    refuses = ({"role": "superadmin"},)
+    id_key = "user_id"
+    changes = {"role": "member"}
+    changed_in = "params"
+
+    def send(self, caller: TestClient, at: str, body: Body) -> Response:
+        return caller.post(at, params=body)
+
+    @in_turn
+    def test_the_owner_hands_it_on_rather_than_drops_it(
+        self, caller: TestClient
+    ) -> None:
+        """An org with no owner is nobody's to transfer or delete."""
+        members, _ = self._places(caller)
+        [owner] = caller.get(members).json()
+
+        answer = self.change(caller, f"{members}/{owner['user_id']}", self.changes)
+
+        assert answer.status_code == status.HTTP_403_FORBIDDEN
+        assert caller.get(members).json() == [owner]
+
+    @in_turn
+    def test_one_of_two_owners_can_step_down(self, caller: TestClient) -> None:
+        members, _ = self._places(caller)
+        other = self._made(caller, members, self.needs | {"role": ORG_ROLE_OWNER})
+
+        answer = self.change(caller, f"{members}/{other['user_id']}", self.changes)
+
+        assert answer.status_code == status.HTTP_200_OK
+
+
+class TestInvites(InAnOrg):
+    path = "/api/v1/orgs/{org_id}/invites"
+    needs = {"email": "new.invitee@example.com"}
+    takes = {"role": ORG_ROLE_ADMIN}
+    refuses = ({"role": "superadmin"}, {"email": "nobody"})
+
+
+class TestOnlyAnOwnerMakesAnOwner:
+    """An org's admin who could would make themselves one, or an account of
+    their own, and so transfer or delete the org."""
+
+    @pytest.fixture
+    async def admins(
+        self,
+        async_client_with_db: TestClient,
+        async_db_session: AsyncSession,
+        owner_with_org,
+        user_factory,
+    ) -> tuple[TestClient, str, dict[str, int]]:
+        """An org's admin signed in, where its members are, and who is who."""
+        owner, org = owner_with_org
+        admin, member, stranger = [await user_factory() for _ in range(3)]
+        members = MembershipService(async_db_session)
+        await members.add_member(org.id, admin.id, ORG_ROLE_ADMIN)
+        await members.add_member(org.id, member.id)
+        async_client_with_db.headers.update(bearer(admin.email))
+        who = {"owner": owner, "admin": admin, "member": member, "stranger": stranger}
+        return (
+            async_client_with_db,
+            f"/api/v1/orgs/{org.id}/members",
+            {name: user.id for name, user in who.items()},
+        )
+
+    def test_an_admin_makes_nobody_one(self, admins) -> None:
+        client, members, who = admins
+        owner = {"role": ORG_ROLE_OWNER}
+        asked = [
+            client.post(members, params=owner | {"user_id": who["stranger"]}),
+            client.post(f"{members}/bulk", json=owner | {"user_ids": [who["stranger"]]}),
+            client.patch(f"{members}/{who['admin']}", params=owner),
+            client.patch(f"{members}/{who['member']}", params=owner),
+        ]
+
+        assert [answer.status_code for answer in asked] == [403] * 4
+
+    def test_nor_takes_it_from_the_owner(self, admins) -> None:
+        client, members, who = admins
+
+        answer = client.patch(f"{members}/{who['owner']}", params={"role": "member"})
+
+        assert answer.status_code == status.HTTP_403_FORBIDDEN
+
+    def test_an_admin_still_makes_admins(self, admins) -> None:
+        client, members, who = admins
+
+        answer = client.patch(
+            f"{members}/{who['member']}", params={"role": ORG_ROLE_ADMIN}
+        )
+
+        assert answer.json()["role"] == ORG_ROLE_ADMIN
 
 
 class TestBulkAddMembersEndpoint:

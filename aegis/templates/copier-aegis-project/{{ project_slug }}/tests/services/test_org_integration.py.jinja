@@ -574,7 +574,7 @@ class TestInviteServiceIntegration:
         self,
         async_db_session: AsyncSession,
         user_factory,
-        org_factory,
+        owner_with_org,
     ) -> None:
         """Pending invite is accepted when the user registers.
 
@@ -582,8 +582,7 @@ class TestInviteServiceIntegration:
         identical for the accept to fire, so we pin them via the
         factory.
         """
-        owner = await user_factory()
-        org = await org_factory()
+        owner, org = owner_with_org
         invite_email = "future@test.com"
 
         invite_service = InviteService(async_db_session)
@@ -600,6 +599,32 @@ class TestInviteServiceIntegration:
         member = await membership_service.get_member(org.id, new_user.id)
         assert member is not None
         assert member.role == "member"
+
+    @pytest.mark.parametrize("since", [ORG_ROLE_ADMIN, None])
+    @pytest.mark.asyncio
+    async def test_an_invite_is_worth_what_its_sender_could_still_give(
+        self, async_db_session: AsyncSession, owner_with_org, user_factory, since
+    ) -> None:
+        """An owner who was about to lose the org could invite an address of
+        their own as its owner, and join with it after."""
+        owner, org = owner_with_org
+        invites, members = (
+            InviteService(async_db_session),
+            MembershipService(async_db_session),
+        )
+        joins = await user_factory()
+        invite = await invites.create_invite(
+            org.id, "later@example.com", ORG_ROLE_OWNER, owner.id
+        )
+        if since:
+            await members.update_member_role(org.id, owner.id, since)
+        else:
+            await members.remove_member(org.id, owner.id)
+
+        assert await invites.accept_pending_invites(invite.email, joins.id) == 0
+        with pytest.raises(ValueError):
+            await invites.accept_invite_by_token(invite.token, invite.email, joins.id)
+        assert await members.get_member(org.id, joins.id) is None
 
     @pytest.mark.asyncio
     async def test_duplicate_invite_raises(

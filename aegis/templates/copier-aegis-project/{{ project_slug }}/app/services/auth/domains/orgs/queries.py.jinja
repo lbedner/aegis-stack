@@ -1,0 +1,39 @@
+"""Reads over organizations and who may join them."""
+{% if include_auth_org %}
+
+from sqlalchemy import ColumnElement
+from sqlmodel import and_, select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.core.time import utcnow
+from app.models.org import ORG_ROLE_RANK, OrganizationMember, OrgInvite
+
+
+async def open_invites(
+    db: AsyncSession, which: ColumnElement[bool]
+) -> list[OrgInvite]:
+    """The pending ones of ``which`` that can still be accepted: not expired
+    (a NULL expiry pre-dates the TTL, and is honored), and from someone who
+    could send it today. Demoted or removed since, they would have a way back
+    in through an address of their own."""
+    statement = (
+        select(OrgInvite, OrganizationMember.role)
+        .join(
+            OrganizationMember,
+            and_(
+                OrganizationMember.organization_id == OrgInvite.organization_id,
+                OrganizationMember.user_id == OrgInvite.invited_by,
+            ),
+        )
+        .where(OrgInvite.status == "pending", which)
+    )
+    now = utcnow()
+    return [
+        invite
+        for invite, sender in (await db.exec(statement)).all()
+        if (invite.expires_at is None or invite.expires_at >= now)
+        and ORG_ROLE_RANK[invite.role] <= ORG_ROLE_RANK[sender]
+    ]
+{% else %}
+# Organization reads not included (auth_level != org)
+{% endif %}

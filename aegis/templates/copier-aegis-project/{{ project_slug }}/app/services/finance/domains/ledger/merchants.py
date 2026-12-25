@@ -37,6 +37,17 @@ async def list_merchants(
     return await queries.merchants_for_owner(db, owner_user_id=owner_user_id)
 
 
+def _named(name: str | None) -> tuple[str, str]:
+    """A payee's name as it shows, and the key it is found by."""
+    from app.services.finance.utils import normalize_payee
+
+    display = (name or "").strip()
+    normalized = normalize_payee(display)
+    if not normalized:
+        raise ValueError("A payee needs a name.")
+    return display, normalized
+
+
 async def create_merchant(
     db: AsyncSession,
     name: str,
@@ -49,12 +60,7 @@ async def create_merchant(
     _global) makes a duplicate an error rather than a second row, and a
     picker's "+ Create" is exactly where a user retypes a name they
     already have."""
-    from app.services.finance.utils import normalize_payee
-
-    display = (name or "").strip()
-    normalized = normalize_payee(display)
-    if not normalized:
-        raise ValueError("A payee needs a name.")
+    display, normalized = _named(name)
     existing = await queries.merchant_by_normalized(
         db, normalized=normalized, owner_user_id=owner_user_id
     )
@@ -97,7 +103,7 @@ async def update_merchant(
     db: AsyncSession,
     merchant_id: int,
     *,
-    name: str | None = None,
+    name: str | None | Any = _UNSET,
     website_url: str | None | Any = _UNSET,
     default_category_id: int | None | Any = _UNSET,
     owner_user_id: int | None = None,
@@ -118,17 +124,20 @@ async def update_merchant(
         None,
     ):
         return None
-    if name is not None and name.strip():
-        from app.services.finance.utils import normalize_payee
-
-        merchant.name = name.strip()
+    if name is not _UNSET:
         # The dedup key travels WITH the name. Leaving it stale means
         # the payee is no longer findable under the name it now shows,
         # so the picker's "+ Create" mints a duplicate beside it - the
         # exact mess merge_merchants exists to clean up. (A pure
         # punctuation fix, "Mcdonald S" -> "McDonald's", normalizes to
         # the same key anyway; a real rename does not.)
-        merchant.normalized_name = normalize_payee(merchant.name)
+        display, normalized = _named(name)
+        held = await queries.merchant_by_normalized(
+            db, normalized=normalized, owner_user_id=merchant.owner_user_id
+        )
+        if held is not None and held.id != merchant.id:
+            raise ValueError(f"{held.name} is a payee already: merge the two.")
+        merchant.name, merchant.normalized_name = display, normalized
     if website_url is not _UNSET:
         merchant.website_url = (website_url or "").strip() or None
     if default_category_id is not _UNSET:
@@ -162,7 +171,7 @@ async def merge_merchants(
     the payee you chose to keep.
     """
     target = await queries.merchant_by_id(db, target_id)
-    if target is None or target.deleted_at is not None:
+    if target is None:
         return 0
     losers = [
         m

@@ -13,6 +13,7 @@ from app.models.org import (
     VALID_ORG_ROLES,
     OrgInvite,
 )
+from app.services.auth.domains.orgs import queries
 from app.services.auth.domains.orgs.memberships import MembershipService
 from app.services.auth.domains.users.accounts import UserService
 
@@ -77,24 +78,7 @@ class InviteService:
 
         Returns the number of invites accepted.
         """
-        email = email.lower()
-        statement = select(OrgInvite).where(
-            OrgInvite.email == email,
-            OrgInvite.status == "pending",
-        )
-        result = await self.db.exec(statement)
-        # Drop expired invites from the post-signup sweep too — otherwise
-        # someone invited a year ago, never signed up, and finally
-        # registers would silently join the org as if the TTL didn't exist.
-        # NULL expiry treated as "still valid" for the pre-migration grace
-        # window, matching ``accept_invite_by_token``.
-        now = utcnow()
-        invites = [
-            inv
-            for inv in result.all()
-            if inv.expires_at is None or inv.expires_at >= now
-        ]
-
+        invites = await queries.open_invites(self.db, OrgInvite.email == email.lower())
         if not invites:
             return 0
 
@@ -119,25 +103,10 @@ class InviteService:
         In 'email' mode (default), caller_email must match the invite email.
         In 'token' mode, anyone with a valid token can accept.
         """
-        statement = select(OrgInvite).where(
-            OrgInvite.token == token,
-            OrgInvite.status == "pending",
-        )
-        result = await self.db.exec(statement)
-        invite = result.first()
-
-        if not invite:
+        invites = await queries.open_invites(self.db, OrgInvite.token == token)
+        if not invites:
             raise ValueError("Invalid or expired invite")
-
-        # Reject expired tokens. ``expires_at`` is naive UTC (the rest of
-        # the codebase strips tzinfo at write time), so compare against a
-        # similarly-naive now. NULL ``expires_at`` rows are pre-migration
-        # invites that pre-date the TTL — we still honor them rather than
-        # invalidating outstanding invites during the upgrade window.
-        if invite.expires_at is not None:
-            now = utcnow()
-            if invite.expires_at < now:
-                raise ValueError("Invalid or expired invite")
+        [invite] = invites
 
         # In email mode, verify the caller's email matches
         if settings.INVITE_ACCEPTANCE_MODE == "email":

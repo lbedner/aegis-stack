@@ -5,7 +5,7 @@ sense. The hub module ``executors`` registers these."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.figures import FIGURES
@@ -16,6 +16,7 @@ from app.services.finance.domains.writes.display import (
     live_transactions,
     txn_subject,
 )
+from app.services.finance.schemas.text import NonBlank
 from app.services.shared.queries import stored_owner
 
 
@@ -96,17 +97,10 @@ class AssignPayeePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     transaction_id: TransactionId
-    payee: str = Field(
+    payee: NonBlank = Field(
         description="Who it was really with, by name: reuse a spelling the "
         "ledger rows already carry; a new name is made on first approval."
     )
-
-    @field_validator("payee")
-    @classmethod
-    def _payee_is_not_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("payee must not be blank")
-        return value.strip()
 
 
 class PayeeAssigned(BaseModel):

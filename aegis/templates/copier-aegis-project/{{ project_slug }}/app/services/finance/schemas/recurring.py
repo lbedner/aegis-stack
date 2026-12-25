@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, Field
 
 from app.services.finance.constants import CadenceKey
+from app.services.finance.schemas.text import NonBlank
 
 if TYPE_CHECKING:
     from app.services.finance.models import (
@@ -124,7 +125,7 @@ class RecurringStreamResponse(BaseModel):
 class RecurringStreamCreate(BaseModel):
     """A hand-entered bill (outflow) or income (inflow) stream."""
 
-    name: str
+    name: NonBlank
     direction: Literal["inflow", "outflow"]
     frequency: CadenceKey
     expected_amount: int  # cents (magnitude)
@@ -149,7 +150,7 @@ class RecurringPause(BaseModel):
 class RecurringStreamUpdate(BaseModel):
     """Edits to a stream's declared facts; omitted fields stay as they are."""
 
-    name: str | None = None
+    name: NonBlank | None = None
     frequency: CadenceKey | None = None
     expected_amount: int | None = None  # cents (magnitude)
     next_expected_date: date | None = None

@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
+from app.services.finance.schemas.text import NonBlank
+
 if TYPE_CHECKING:
     from app.services.finance.models import (
         FinanceHolding,
@@ -141,7 +143,7 @@ class TradeListResponse(BaseModel):
 class SecurityCreate(BaseModel):
     """POST body for /securities."""
 
-    ticker: str
+    ticker: NonBlank
     name: str | None = None
     security_type: str | None = None
     currency: str = "usd"
@@ -154,7 +156,7 @@ class HoldingCreate(BaseModel):
     ``price`` is the unit price in minor units (cents, price_scale 2).
     """
 
-    ticker: str
+    ticker: NonBlank
     name: str | None = None
     security_type: str | None = None
     as_of_date: date | None = None

@@ -119,7 +119,7 @@ class RAGServiceConfig(BaseModel):
             # server asked in its place.
             # ponytail: no key for a server asked in OpenAI's place; add
             # a setting for one when a server asks.
-            embedding_key=settings.OLLAMA_API_KEY
+            embedding_key=settings.OLLAMA_API_KEY or None
             if ollama
             else (None if served else settings.OPENAI_API_KEY),
             model_cache_dir=settings.RAG_MODEL_CACHE_DIR,

@@ -42,6 +42,10 @@
 
 - **Fixing one function no longer lets a new breach through beside it.**
   `patterns check` took the new one in the same file for the old one renamed.
+- **A project's tests ignore provider keys in the developer's `.env` or shell.**
+  `tests/conftest.py` clears AI and speech provider API keys before `settings`
+  loads, so a local `GOOGLE_API_KEY` (or other provider key) no longer leaks
+  into tests and triggers offline-guard errors (#2450).
 - **A project's tests pass with `AUTH_ENABLED=false` in its `.env`.** They read
   the setting, so every test of whose rows are whose failed there.
 - **Going back from a full-screen call shows the call.** "Back to the chat"

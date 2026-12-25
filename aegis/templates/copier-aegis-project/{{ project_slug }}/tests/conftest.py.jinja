@@ -13,6 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, AsyncGenerator, Callable, Generator
 
+from tests._provider_keys import PROVIDER_KEY_ENV_VARS
+
 # Before any app import reads settings: a developer .env with a real
 # LOGFIRE_TOKEN must never arm instrumentation (or ship test spans).
 os.environ["LOGFIRE_TOKEN"] = ""
@@ -34,6 +36,12 @@ os.environ["DATABASE_URL"] = (
 # migrations - stamp, upgrade - against the developer's real database.
 os.environ["DATABASE_URL_LOCAL"] = ""
 os.environ["DATABASE_URL_UNPOOLED"] = ""
+
+# Same window for AI and speech provider keys: a developer's ``.env`` or shell
+# environment with real keys must never leak into ``settings`` during tests
+# (for example, ``GOOGLE_API_KEY`` makes ``design.design_view`` fetch Gemini's
+# voice library and trip the offline guard).
+os.environ.update(dict.fromkeys(PROVIDER_KEY_ENV_VARS, ""))
 
 import pytest  # noqa: E402
 from fastapi import FastAPI

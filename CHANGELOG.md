@@ -70,7 +70,12 @@
   takes its session and hands back a model, and the two routes that make a
   voice profile have their `Creates` tests. A function that has to start its
   own unit of work says so with `@unit_of_work` (`app/core/units.py`).
-
+- **A new project's CI installs and lints on the first commit** (#2414). The
+  lock written at generation could pin a release that had no Linux wheel yet, so
+  `uv sync` failed on every runner; `pyproject.toml` now tells uv that Linux
+  x86_64 is required, and it takes the newest release that has one. Formatting
+  the generated code no longer goes through `make`, which Windows does not have:
+  without it the code stayed as rendered, with some 600 lint findings.
 - **Only an organization's owner can make another.** Adding a member, in bulk or
   alone, and changing a role now stop at the caller's own role, as invites did,
   and nobody changes the role of a member above them. A last owner's changes

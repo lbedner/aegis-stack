@@ -34,7 +34,7 @@ from aegis.core.file_manifest import (
 from aegis.core.overseer_url import local_overseer_url
 from aegis.core.project_map import render_project_map
 from aegis.core.services import SERVICES
-from aegis.core.template_cleanup import run_resilient
+from aegis.core.template_cleanup import project_env, run_resilient
 from aegis.i18n import t
 
 from ..cli import brand
@@ -882,39 +882,40 @@ def run_migrations(
 
 def format_code(project_path: Path) -> bool:
     """
-    Auto-format generated code using make fix.
+    Fix and format the generated code with the project's own ruff.
+
+    What ``make fix`` does, without ``make``: Windows has none, and a project
+    left as rendered fails its own CI's ``ruff check .`` on the first commit.
 
     Args:
         project_path: Path to the project directory
 
     Returns:
-        True if formatting succeeded, False otherwise
+        True if nothing is left to fix, False otherwise
     """
     try:
         typer.echo(t("postgen.format_start"))
-
-        # Call make fix to auto-format the generated project
-        # Unset VIRTUAL_ENV to avoid conflicts with parent project's venv
-        env = os.environ.copy()
-        env.pop("VIRTUAL_ENV", None)
 
         # Retried like run_ruff_on_text: under a loaded machine (parallel
         # CI, uv cache-lock contention) the spawn can fail or time out, and
         # skipping here ships an unformatted project — which the add-path
         # shared-file regen then can't reproduce byte-for-byte.
-        result = run_resilient(
-            ["make", "fix"],
-            cwd=project_path,
-            capture_output=True,
-            text=True,
-            timeout=POST_GEN_TIMEOUT_FORMAT,
-            env=env,
-            retries=5,
-            backoff=1.0,
-            retry_on_signal_kill=True,
-        )
+        results = [
+            run_resilient(
+                ["uv", "run", "ruff", *args],
+                cwd=project_path,
+                capture_output=True,
+                text=True,
+                timeout=POST_GEN_TIMEOUT_FORMAT,
+                env=project_env(),
+                retries=5,
+                backoff=1.0,
+                retry_on_signal_kill=True,
+            )
+            for args in (["check", ".", "--fix"], ["format", "."])
+        ]
 
-        if result.returncode == 0:
+        if all(result.returncode == 0 for result in results):
             typer.echo(t("postgen.format_success"))
             return True
         else:

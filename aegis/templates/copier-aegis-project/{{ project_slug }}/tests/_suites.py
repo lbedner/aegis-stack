@@ -14,6 +14,8 @@ WEAK = (
     "def test_up(client):\n"
     "    assert client.get('/').status_code in [200, 503]\n"
 )
+# The base a creating route's tests come from, cut to one test.
+CREATES = "class Creates:\n    def test_reads_back(self): ...\n"
 SOUND = "def test_it():\n    assert made() == 3\n"
 
 

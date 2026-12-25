@@ -11,6 +11,7 @@ import pytest
 from app.components.web_frontend import macro_catalog, overseer_patterns
 from app.components.web_frontend.rendering import templates
 from app.services.system.models import ComponentStatus
+from app.services.system.route_patterns import ROUTE
 from tests._conformance import CONFORMANCE
 from tests.web.dom import one, select, text
 from tests.web.overseer import sign_in, status_with
@@ -77,7 +78,7 @@ class TestRoutePattern:
 
     def test_every_rule_shows_why_and_how_many_follow(self, client: TestClient) -> None:
         rules = select(_get(client), "#pattern-rules [data-rule]")
-        assert len(rules) == 5
+        assert len(rules) == len(ROUTE.asked)
         for rule in rules:
             assert text(one(rule, "[data-why]"))
             assert " of " in text(one(rule, "[data-followed]"))

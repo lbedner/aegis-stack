@@ -97,7 +97,8 @@ class Review(BaseModel):
 
 def fingerprint(fresh: list[Spot], touched: str) -> str:
     """Which findings (and touches) a review covers: the same, no new one."""
-    return digest([*sorted(s.key for s in fresh), touched])[:16]
+    said = sorted(f"{s.key} {s.finding.blocking}" for s in fresh)
+    return digest([*said, touched])[:16]
 
 
 def facts(fresh: list[Spot], touched: str) -> str:

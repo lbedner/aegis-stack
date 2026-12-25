@@ -65,7 +65,7 @@ def _pattern(report: patterns.Report) -> dict[str, Any]:
                 "key": r.key,
                 "title": r.title,
                 "why": r.why,
-                "enforced": r.enforced,
+                "weight": r.weight,
                 "followed": r.followed,
                 "applicable": r.applicable,
                 "violations": [i.label for i in r.violations],
@@ -127,9 +127,8 @@ def _pattern_markdown(p: dict[str, Any]) -> list[str]:
         lines.append(f"1. **{step['label']}**: {step['detail']}{count}")
     lines += ["", "### Rules", ""]
     for rule in p["rules"]:
-        kind = "enforced" if rule["enforced"] else "advisory"
         lines.append(
-            f"- **{rule['title']}** ({kind}, {rule['followed']} of "
+            f"- **{rule['title']}** ({rule['weight']}, {rule['followed']} of "
             f"{rule['applicable']} follow): {rule['why']}"
         )
         lines += [f"  - breaks it: `{label}`" for label in rule["violations"]]
@@ -217,6 +216,7 @@ async def check(
     out, code = pattern_check.check(
         _findings(),
         source_index.project(),
+        rules=patterns.checks(),
         touched=_reach(changed) if summarised else "",
         strict=strict,
         update=update,

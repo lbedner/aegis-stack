@@ -1,9 +1,12 @@
 """``patterns check``: new findings against the known debt."""
 
+import json
 from pathlib import Path
 
+import pytest
+
 from app.core import source_index
-from app.services.system.pattern_check import check
+from app.services.system.pattern_check import BASELINE, check
 from app.services.system.pattern_findings import Finding
 from tests._files import write_tree
 
@@ -62,6 +65,18 @@ def test_known_debt_on_a_function_stays_known_when_it_is_renamed(
     assert f"{STORE}:3" in out and f"{STORE}:1" not in out
 
 
+def test_a_fixed_functions_debt_never_stands_for_a_new_one(tmp_path: Path) -> None:
+    """The fixed one is still in the file, so nothing was renamed."""
+    old, new = "async def old(session=None):\n", "async def new(session=None):\n"
+    write_tree(tmp_path, {STORE: old + "    pass\n"})
+    check([_finding(f"{STORE}:1")], _at(tmp_path), update=True)
+    write_tree(tmp_path, {STORE: old + "    pass\n" + new + "    pass\n"})
+
+    out, code = check([_finding(f"{STORE}:3")], _at(tmp_path), strict=True)
+
+    assert code == 1 and f"{STORE}:3" in out
+
+
 def test_the_baseline_only_shrinks(tmp_path: Path) -> None:
     write_tree(tmp_path, {STORE: "a = 1\nb = 2\n"})
     check([_finding(f"{STORE}:1")], _at(tmp_path), update=True)
@@ -74,22 +89,62 @@ def test_advice_the_baseline_never_heard_of_is_known_debt_once(
     tmp_path: Path,
 ) -> None:
     """A pattern added since the baseline was written: its findings are the
-    project's debt, not each change's. One that holds a change is not let in."""
+    project's debt, not each change's. One that holds a change is not let in,
+    where the baseline was checked against its rule."""
     write_tree(tmp_path, {STORE: "a = 1\nb = 2\nc = 3\n"})
     index = _at(tmp_path)
-    check([_finding(f"{STORE}:1")], index, update=True)
     advice = _finding(f"{STORE}:2", severity="warn").model_copy(
         update={"check": "test.one-table"}
     )
     held = advice.model_copy(update={"check": "async.off-the-loop", "gated": True})
-
-    check([_finding(f"{STORE}:1"), advice, held], index, update=True)
+    check([_finding(f"{STORE}:1")], index, update=True, rules=[held.check])
+    found = [_finding(f"{STORE}:1"), advice, held]
+    check(found, index, update=True, rules=[held.check])
 
     assert check([advice], index)[0].startswith("Illiana: clear. 0 advisory; 2 known")
     assert check([held], index, strict=True)[1] == 1
     later = advice.model_copy(update={"evidence": (f"{STORE}:2", f"{STORE}:3")})
     check([_finding(f"{STORE}:1"), later], index, update=True)
     assert f"{STORE}:3" in check([later], index)[0]
+
+
+@pytest.mark.parametrize(
+    ("said", "rule", "code"),
+    [
+        pytest.param({}, "async.off-the-loop", 1, id="older, and gated then"),
+        pytest.param({}, "route.has-creates", 0, id="older than the rule"),
+        pytest.param({"rules": []}, "async.off-the-loop", 0, id="not checked"),
+        pytest.param({"rules": ["route.x"]}, "route.x", 1, id="checked, and clean"),
+    ],
+)
+def test_a_gated_rule_holds_a_change_once_the_baseline_was_checked_against_it(
+    said: dict[str, list[str]], rule: str, code: int, tmp_path: Path
+) -> None:
+    """A baseline from before it said its rules is taken to know those that
+    were gated then."""
+    write_tree(tmp_path, {STORE: READ})
+    (tmp_path / BASELINE).write_text(json.dumps({"known": []} | said))
+    found = _finding(f"{STORE}:1", severity="warn", gated=True)
+
+    out, got = check(
+        [found.model_copy(update={"check": rule})], _at(tmp_path), strict=True
+    )
+
+    assert got == code and f"{STORE}:1" in out
+
+
+def test_what_a_new_gated_rule_finds_is_told_once_then_known(tmp_path: Path) -> None:
+    """The change that brings the rule (an ``aegis update``, most often) finds
+    the project's debt, not its own."""
+    write_tree(tmp_path, {STORE: "a = 1\nb = 2\n"})
+    (tmp_path / BASELINE).write_text(json.dumps({"known": [], "rules": []}))
+    index, debt = _at(tmp_path), _finding(f"{STORE}:1", severity="warn", gated=True)
+
+    check([debt], index, update=True, rules=[debt.check])
+
+    assert check([debt], index, strict=True)[0].startswith("Illiana: clear. 0")
+    later = debt.model_copy(update={"evidence": (f"{STORE}:1", f"{STORE}:2")})
+    assert check([later], index, strict=True)[1] == 1
 
 
 def test_advisory_unless_strict_and_strict_only_on_an_error(tmp_path: Path) -> None:
@@ -152,15 +207,13 @@ def test_the_new_places_are_written_for_a_reviewer_keyed_as_the_baseline_knows_t
     """``PATTERNS_FOUND`` names a file the new places are written to, each
     with the key the baseline knows it by: what her review threads are
     keyed on (aegis-stack's ``scripts/illiana_threads.py``)."""
-    import json
-
     write_tree(tmp_path, {STORE: READ})
     written = tmp_path / "found.json"
     found = [_finding(f"{STORE}:1"), _finding(f"{STORE}:1", severity="warn")]
 
     check(found, _at(tmp_path), env={"PATTERNS_FOUND": str(written)})
     check(found[:1], _at(tmp_path), update=True)
-    known = json.loads((tmp_path / ".patterns-baseline.json").read_text())["known"]
+    known = json.loads((tmp_path / BASELINE).read_text())["known"]
 
     blocking, advisory = json.loads(written.read_text())["found"]
     assert blocking == {

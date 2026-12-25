@@ -1,7 +1,7 @@
 """Context for the Overseer Patterns page: how this app is built.
 
 Backend patterns are detected in the running app: routes by
-``app.services.system.patterns``, worker tasks (when the worker is
+``app.services.system.route_patterns``, worker tasks (when the worker is
 installed) by ``app.components.worker.patterns``. The frontend's are the
 shared macros (``macro_catalog``). One page for a person or an agent to
 read before building. The tests' pattern has a page of its own
@@ -20,6 +20,7 @@ from app.core.parts import Category
 from app.core.route_auth import route_requires_auth
 from app.services.system import patterns, service_parts, ui_backend
 from app.services.system.models import ComponentStatus
+from app.services.system.route_patterns import ROUTE, dependency_names
 from app.services.system.testing_patterns import TEST
 
 from . import macro_catalog
@@ -73,7 +74,7 @@ def _route_row(instance: patterns.Instance) -> dict[str, Any]:
         "methods": sorted(m for m in route.methods if m != "HEAD"),
         "tags": route.tags,
         "name": route.name,
-        "dependencies": sorted(patterns.dependency_names(route) - {""}),
+        "dependencies": sorted(dependency_names(route) - {""}),
         "auth": status_cell("Auth", "warn") if route_requires_auth(route) else None,
     }
 
@@ -202,7 +203,8 @@ async def section_context(
 
 # (section, id of the app's route list) -> (that list, its view). Routes
 # and registered tasks only change when the code reloads, which restarts
-# the process, so a report is built once per pattern per process.
+# the process, so a report is built once per pattern per process. ponytail:
+# a ``Creates`` class added since shows once it does (``created_at``).
 _VIEWS: dict[tuple[str, int], tuple[Sequence[BaseRoute], dict[str, Any]]] = {}
 
 
@@ -213,7 +215,7 @@ def _pattern_view(section: str, routes: Sequence[BaseRoute]) -> dict[str, Any]:
     # Only the routes' report reads the routes; the rest are the map's too.
     report = (
         patterns.report(PATTERNS[section], routes)
-        if section == patterns.ROUTE.key
+        if section == ROUTE.key
         else patterns.own_reports()[section]
     )
     view = pattern_view(report)

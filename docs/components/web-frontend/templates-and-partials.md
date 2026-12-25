@@ -243,7 +243,7 @@ the comment above it (read from the macro file), a live preview, and the
 call that produced it. The examples live in `web_frontend/macro_catalog.py`;
 a new public macro fails `tests/web/test_overseer_patterns.py` until it has
 one there. The same page's Backend group shows the app's patterns detected
-from the running code: routes (`app/services/system/patterns.py`), services
+from the running code: routes (`app/services/system/route_patterns.py`), services
 and their session handling (`app/services/system/service_patterns.py`), each
 service against the service standard (`app/services/system/service_parts.py`),
 and, with the worker installed, worker tasks on any engine

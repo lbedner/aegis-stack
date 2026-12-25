@@ -62,6 +62,11 @@ CLI for that.
 ## Gates
 
 - `make check`: lint, typecheck, and test.
+{%- if include_database %}
+- `patterns check --strict`: blocks a new POST that answers 201 and has no
+  `Creates` class for its path. A test a route cannot pass is overridden in its
+  class, with the reason; the class stays.
+{%- endif %}
 
 ## Pitfalls
 
@@ -74,6 +79,9 @@ CLI for that.
 - A `Creates` class with no `takes` or `refuses` passes and checks less: give
   every optional field and every value the route turns away. Set `anyone_makes`
   or `anyone_reads` only where a caller who is not signed in is meant to.
+- `path` is the route's own, its parameters by name
+  (`/api/v1/lists/{list_id}/notes`): override `within` to make the list and
+  give its id.
 {%- endif %}
 - Returning a raw dict instead of the declared response model skips validation
   and drifts the response from its schema.

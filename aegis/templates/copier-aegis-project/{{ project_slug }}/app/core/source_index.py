@@ -192,7 +192,7 @@ def _value(node: ast.expr) -> str | None:
 def _declared(tree: ast.Module) -> Declared:
     """What the module's top-level ``FRONTS``, ``PART_OF`` and
     ``CATEGORY`` say."""
-    found = {name: assigned(tree.body, name) for name in DECLARED}
+    found = {name: assigned(tree, name) for name in DECLARED}
     return Declared(
         **{k.lower(): v for k, node in found.items() if node and (v := _value(node))}
     )

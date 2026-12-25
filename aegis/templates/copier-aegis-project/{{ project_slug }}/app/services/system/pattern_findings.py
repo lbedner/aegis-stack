@@ -18,6 +18,9 @@ from app.core.ontology.parts import node_of
 from app.services.system.errors.fingerprint import digest
 from app.services.system.patterns import Report, SourceText, source
 
+# How a line that defines something starts.
+DEFINES = ("def ", "async def ", "class ")
+
 
 class Finding(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -72,7 +75,7 @@ def findings(report: Report) -> list[Finding]:
                 if rule.evidence
                 else [_where(pattern.function(target))]
             )
-            check, about = f"{pattern.key}.{key}", subject(target)
+            check, about = pattern.check(key), subject(target)
             found.append(
                 Finding(
                     check=check,
@@ -97,6 +100,16 @@ def _where(found: Any) -> str:
         else inspect.getsourcelines(found)[1]
     )
     return f"{source(found)[1]}:{line}"
+
+
+def defined_at(function: Callable[..., Any]) -> str:
+    """``path:line`` of its ``def``, below its decorators: their first line
+    is often the same for every route of a file, so known debt told by it
+    could be any of theirs."""
+    function = inspect.unwrap(function)
+    lines, start = inspect.getsourcelines(function)
+    down = (i for i, text in enumerate(lines) if text.lstrip().startswith(DEFINES))
+    return f"{source(function)[1]}:{start + next(down, 0)}"
 
 
 def _owner(function: Callable[[Any], Any]) -> Callable[[Any], str]:

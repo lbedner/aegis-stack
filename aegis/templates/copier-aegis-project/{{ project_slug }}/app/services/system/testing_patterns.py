@@ -13,6 +13,7 @@ from typing import Any
 from app.core import source_index
 from app.core.log import logger
 from app.core.ownership import Owner, tested
+from app.core.source_constants import Constants, UnreadError
 from app.core.source_members import Source
 from app.core.source_tests import (
     ADVICE,
@@ -32,6 +33,8 @@ from app.services.system.patterns import (
 )
 
 TESTS = "tests"
+# The tests of a POST that creates something (``Creates``); with a database.
+CREATES = f"{TESTS}/_creates.py"
 # A test to copy sets something up, acts on it and checks it.
 WHOLE = 3
 
@@ -125,6 +128,29 @@ def _followed(suite: Suite, source: Source) -> Iterator[Case]:
             base = (member or "").rpartition(".")[0]
             if is_test(name) and (home, base) != (module, case.name):
                 yield replace(case, name=f"{case.name}.{name}", base=base)
+
+
+def created_at() -> list[str] | None:
+    """The paths this project's ``Creates`` classes are for; None where it
+    has no ``Creates``."""
+    return _created_at(PROJECT_ROOT)
+
+
+@lru_cache(maxsize=1)
+def _created_at(root: Path) -> list[str] | None:
+    """Read once a process: every route is held to it."""
+    if not (root / CREATES).is_file():
+        return None
+    constants, found = Constants(source_index.at(root)), []
+    for _, suite in suites(root):
+        module = source_index.module_name(suite.file)
+        handed = (c.name.rpartition(".")[0] for c in suite.cases if c.base == "Creates")
+        for cls in dict.fromkeys(handed):
+            try:
+                found.append(str(constants.given((module, cls), "path")))
+            except UnreadError:
+                logger.warning("A Creates class's path is not literal", test=cls)
+    return found
 
 
 @lru_cache(maxsize=4096)

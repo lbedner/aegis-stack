@@ -11,7 +11,7 @@ import pytest
 from app.core.source_tests import ADVICE, Weak
 from app.services.system.models import ComponentStatus
 from app.services.system.ui import get_component_title, registry_key
-from tests._suites import SOUND, WEAK, serve
+from tests._suites import CREATES, SOUND, WEAK, serve
 from tests.web.dom import one, table_text, text
 from tests.web.overseer import page_html, sign_in, status_with
 
@@ -91,7 +91,7 @@ def test_a_part_opens_to_the_tests_its_classes_are_handed(
     classes = "".join(f"class Test{name}(Creates): ...\n" for name in ("Goal", "Bill"))
     project(
         {
-            "tests/_creates.py": "class Creates:\n    def test_reads_back(self): ...\n",
+            "tests/_creates.py": CREATES,
             "tests/test_sign_in.py": "import app.services.auth.service\n"
             "from tests._creates import Creates\n" + classes,
         }

@@ -12,8 +12,9 @@ import inspect
 import sys
 
 from app.core.ontology.model import Mode
+from app.core.source_functions import assigned
 from app.core.source_index import Index, Module, Symbol, resolve, within
-from app.core.source_members import LOCALS, Def, Source, assigned
+from app.core.source_members import LOCALS, Def, Source
 
 SELF = frozenset({"self", "cls"})
 WORKER = "app.components.worker"  # where a task by name is looked for

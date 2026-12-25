@@ -15,6 +15,7 @@ from fastapi import FastAPI
 
 from app.core import source_index
 from app.services.system import pattern_findings, patterns, service_parts
+from app.services.system.route_patterns import ROUTE
 from tests._conformance import CONFORMANCE
 
 pytestmark = CONFORMANCE
@@ -116,6 +117,6 @@ def test_every_name_taken_from_a_facade_is_one_it_offers() -> None:
 
 
 def test_the_shipped_app_breaks_no_enforced_route_rule(app: FastAPI) -> None:
-    report = patterns.report(patterns.ROUTE, app.routes)
+    report = patterns.report(ROUTE, app.routes)
     broken = {r.key: [i.label for i in r.violations] for r in report.enforced}
     assert not any(broken.values()), broken

@@ -11,6 +11,12 @@ found, never listed by hand, so the page cannot drift from the code. A test
 holds the enforced rules at zero violations, and the same report is what an
 agent reads.
 
+A route that creates something (a `POST` that answers `201`) must have a test
+class that inherits [`Creates`](tests.md) for its path. `patterns check --strict`
+refuses a new one without, and a pull request that adds one is blocked once
+[Illiana may block](../services/ai/illiana.md#pull-request-review). The ones
+already there are known debt.
+
 ![Overseer > Patterns: the Route pattern's steps, how many routes follow each, and its rules](../images/overseer/patterns.png)
 
 **Frontend.** The shared macros every page is built from (layout, feedback,

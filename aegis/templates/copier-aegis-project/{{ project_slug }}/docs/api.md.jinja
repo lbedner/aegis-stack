@@ -212,6 +212,10 @@ class TestItems(Creates):
     refuses = ({"name": ""},)  # each put over needs
     anyone_makes = anyone_reads = True  # until the route asks for sign-in
 ```
+
+`patterns check --strict` refuses a new `POST` that answers `201` with no such
+class for its path. CI says so on a pull request, and blocks it once the
+repository variable `ILLIANA_BLOCKS` is `true`.
 {%- endif %}
 
 The API will automatically include your endpoints in the interactive documentation at `/docs`.

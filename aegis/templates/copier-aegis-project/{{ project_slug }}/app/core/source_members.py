@@ -6,6 +6,7 @@ once while a ``Source`` lives: one walk."""
 
 import ast
 
+from app.core.source_functions import assigned
 from app.core.source_index import Index, Symbol, resolve
 
 Def = ast.FunctionDef | ast.AsyncFunctionDef
@@ -95,6 +96,14 @@ class Source:
                     found.setdefault(method.name, (module, f"{member}.{method.name}"))
         return found
 
+    def given(self, cls: Symbol, name: str) -> tuple[str, ast.expr] | None:
+        """What ``cls``'s body sets ``name`` to, its own or else its nearest
+        project base's, and the module saying so."""
+        for (module, _), node in self._bases(cls):
+            if (value := assigned(node, name)) is not None:
+                return module, value
+        return None
+
     def attribute(self, cls: Symbol, name: str) -> Symbol | None:
         """The project class ``cls`` gives its attribute ``name``: annotated
         in the class body, or an annotated ``__init__`` parameter it keeps
@@ -164,17 +173,3 @@ def _on_self(target: ast.expr, name: str) -> bool:
         and isinstance(target.value, ast.Name)
         and target.value.id == "self"
     )
-
-
-def assigned(node: ast.Module | ast.ClassDef | None, name: str) -> ast.expr | None:
-    """The value ``name = ...`` gives it at the top of a module or class."""
-    for statement in node.body if node else ():
-        if isinstance(statement, ast.Assign):
-            targets = statement.targets
-        elif isinstance(statement, ast.AnnAssign):
-            targets = [statement.target]
-        else:
-            continue
-        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
-            return statement.value
-    return None

@@ -16,7 +16,12 @@
   nobody else is shown yours. Finance's accounts, bills, goals, envelopes,
   payees and categories, meeting pages and runner tokens are tested this way.
   Overseer's **Tests** page counts the tests a class takes from its base, and
-  lists them.
+  lists them. `patterns check --strict` refuses a new POST that answers 201
+  with no `Creates` class for its path, so a project's CI blocks one where
+  `ILLIANA_BLOCKS` is set. The ones a project already has are known debt; a
+  service added later may bring some of its own. `<project> patterns` and
+  Overseer's **Patterns** page say which rules block new breaches; they were
+  shown as advisory.
 - **Weak tests are flagged.** A **Test** pattern reads a project's own tests
   and says which repeat another (the same call, or a table written out as
   tests) and which pass whether or not the code works (either outcome taken,
@@ -27,13 +32,16 @@
   part's under `tests` in its `ontology` answer, every part's counts as the
   `system.tests` aggregate. Advice only: it never holds a change.
   `make weak-tests` reads this repository's suite by the same rules.
-- **Advice from a new rule can be recorded as known debt.** `patterns check
-  --update` takes in the advice of a rule `.patterns-baseline.json` holds
-  nothing of, so an upgrade that adds a rule does not flag old code on every
-  change. A rule that holds a change is still never let in.
+- **What a new rule finds can be recorded as known debt.**
+  `.patterns-baseline.json` now says which rules it was checked against. What a
+  rule it was not checked against finds holds no change (an enforced one's
+  still does), and `patterns check --update` takes it in, so an upgrade that
+  adds a rule neither blocks nor flags old code on every change.
 
 ### Fixed
 
+- **Fixing one function no longer lets a new breach through beside it.**
+  `patterns check` took the new one in the same file for the old one renamed.
 - **A project's tests pass with `AUTH_ENABLED=false` in its `.env`.** They read
   the setting, so every test of whose rows are whose failed there.
 - **Going back from a full-screen call shows the call.** "Back to the chat"

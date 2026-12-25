@@ -5,10 +5,9 @@ finds by importing the app (``system``), so a tree that is not running
 reads the same; ``tests/core/test_ontology_declarations.py`` holds the two
 to each other in every stack.
 
-A value is read where the source says it: a literal, a module's top-level
-constant (followed through imports), an enum member, strings joined or
-formatted, or one entry of a constant dict. Anything else (a declaration
-built in a loop) is not read, and the test names it."""
+A value is read where the source says it literally (``source_constants``).
+Anything else (a declaration built in a loop) is not read, and the test
+names it."""
 
 import ast
 from collections.abc import Callable, Iterator
@@ -26,19 +25,15 @@ from app.core.ontology.model import (
     node_id,
 )
 from app.core.secrets import Secret
-from app.core.source_functions import arguments, assigned, called
-from app.core.source_index import Index, Module, resolve
+from app.core.source_constants import Constants, UnreadError
+from app.core.source_functions import arguments, called
+from app.core.source_index import Index, Module
 from app.core.tools import RegisteredTool
 
 Owned = Callable[[str], str | None]  # a module -> the node owning it
 
 # The scheduler's own job, and the module that runs it.
 HEARTBEAT = "app.components.scheduler.heartbeat"
-
-
-class UnreadError(Exception):
-    """A value the source does not say literally: its declaration is not
-    read."""
 
 
 # The fields of each dataclass the twin reads, each its default where it is
@@ -90,9 +85,9 @@ def keys_node(family: KeyFamily, owner: str, module: str) -> KeysNode:
     )
 
 
-class _Reader:
+class _Reader(Constants):
     def __init__(self, index: Index, owned: Owned) -> None:
-        self.index = index
+        super().__init__(index)
         self.owned = owned
 
     # --- what each kind is declared as --------------------------------------
@@ -248,7 +243,7 @@ class _Reader:
         for module in self._modules(constant):
             if constant not in module.defined:
                 continue
-            value = self._assigned(module.name, constant)
+            value = self.assigned(module.name, constant)
             branches = (
                 [value.body, value.orelse] if isinstance(value, ast.IfExp) else [value]
             )
@@ -258,11 +253,6 @@ class _Reader:
                 ):
                     if isinstance(item, ast.Call) and called(item.func) == made_by:
                         yield module.name, item
-
-    def _assigned(self, module: str, name: str) -> ast.expr | None:
-        """What ``module`` assigns ``name`` at its top level."""
-        tree = self.index.tree(module)
-        return assigned(tree.body, name) if tree else None
 
     # --- reading a value ----------------------------------------------------
 
@@ -284,99 +274,11 @@ class _Reader:
                 made[field.name] = field.default
         return made
 
-    def constant(self, module: str, name: str) -> Any:
-        return self.value(module, self._assigned(module, name))
-
-    def value(self, module: str, node: ast.expr | None, default: Any = MISSING) -> Any:
-        """``node`` as the value the source says it is, in ``module``;
-        ``default`` where it is not given. Raises ``UnreadError`` where it is
-        not literal."""
-        if node is None:
-            if default is MISSING:
-                raise UnreadError("not given")
-            return default
-        if isinstance(node, ast.Constant):
-            return node.value
-        if isinstance(node, ast.Tuple | ast.List):
-            return tuple(self.value(module, e) for e in node.elts)
-        if isinstance(node, ast.Dict):
-            if None in node.keys:  # ``**spread``
-                raise UnreadError("a spread dict")
-            return {
-                self.value(module, k): self.value(module, v)
-                for k, v in zip(node.keys, node.values, strict=True)
-            }
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Mult):
-            left, right = self.value(module, node.left), self.value(module, node.right)
-            return left + right if isinstance(node.op, ast.Add) else left * right
-        if isinstance(node, ast.JoinedStr):
-            return "".join(str(self.value(module, p)) for p in node.values)
-        if isinstance(node, ast.FormattedValue):
-            return self.value(module, node.value)
-        if isinstance(node, ast.Subscript):  # ``PROTOCOL["requests"]``
-            return self._entry(module, node)
-        if isinstance(node, ast.Call):
-            return self._formatted(module, node)
-        return self._named(module, node)
-
-    def _entry(self, module: str, node: ast.Subscript) -> Any:
-        """One entry of a constant dict, read alone: the rest of the dict
-        need not be literal."""
-        key = self.value(module, node.slice)
-        where, name = self._symbol(module, node.value)
-        whole = self._assigned(where, name) if "." not in name else None
-        if not isinstance(whole, ast.Dict):
-            raise UnreadError("not a dict")
-        for k, v in zip(whole.keys, whole.values, strict=True):
-            if k is not None and self.value(where, k) == key:
-                return self.value(where, v)
-        raise UnreadError(f"no {key!r}")
-
-    def _formatted(self, module: str, call: ast.Call) -> Any:
-        """``KEY.format(name="*")``, its string and arguments read."""
-        if not isinstance(call.func, ast.Attribute) or call.func.attr != "format":
-            raise UnreadError("a call")
-        text = self.value(module, call.func.value)
-        args = [self.value(module, a) for a in call.args]
-        kwargs = {k.arg: self.value(module, k.value) for k in call.keywords if k.arg}
-        return text.format(*args, **kwargs)
-
-    def _named(self, module: str, node: ast.expr) -> Any:
-        """A top-level constant (``KEY``), one in another module or class
-        (``keys.KEY``, ``ComponentName.CACHE``), followed to its value."""
-        where, name = self._symbol(module, node)
-        if "." in name:  # a class's member
-            return self.value(where, self._member(where, *name.split(".", 1)))
-        return self.constant(where, name)
-
-    def _member(self, module: str, cls: str, member: str) -> ast.expr | None:
-        tree = self.index.tree(module)
-        for node in tree.body if tree else ():
-            if isinstance(node, ast.ClassDef) and node.name == cls:
-                return assigned(node.body, member)
-        return None
-
-    def _symbol(self, module: str, node: ast.expr | None) -> tuple[str, str]:
-        """What a name or ``a.b`` means in ``module``: its module, and the
-        name there (``Class.member`` for a class's)."""
-        found = None
-        if isinstance(node, ast.Name):
-            found = resolve(self.index, module, node.id)
-        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            head = resolve(self.index, module, node.value.id)
-            if head and head[1] is None:  # a module: its member
-                found = resolve(self.index, head[0], node.attr)
-            elif head:
-                found = (head[0], f"{head[1]}.{node.attr}")
-        if found is None or found[1] is None:
-            raise UnreadError("not a name the tree defines")
-        return found[0], found[1]
-
     def defined_in(
         self, module: str, call: ast.Call, positional: tuple[str, ...], arg: str
     ) -> str:
         """The module defining the function ``call`` is given as ``arg``."""
-        return self._symbol(module, arguments(call, positional).get(arg))[0]
+        return self.symbol(module, arguments(call, positional).get(arg))[0]
 
     def table(self, module: str, node: ast.expr | None) -> str | None:
         """The table of the model class ``node`` names: its
@@ -384,9 +286,9 @@ class _Reader:
         None where no class is given."""
         if node is None:
             return None
-        where, cls = self._symbol(module, node)
-        named = self._member(where, cls, "__tablename__")
-        return cls.lower() if named is None else self.value(where, named)
+        where, cls = self.symbol(module, node)
+        named = self.source.given((where, cls), "__tablename__")
+        return cls.lower() if named is None else self.value(*named)
 
     def placed(self, module: str) -> dict[str, str | None]:
         return {"owner": self.owned(module), "module": module}

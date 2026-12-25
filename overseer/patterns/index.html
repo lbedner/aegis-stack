@@ -7178,6 +7178,11 @@ instance found in the running app and where one breaks a rule. Instances are
 found, never listed by hand, so the page cannot drift from the code. A test
 holds the enforced rules at zero violations, and the same report is what an
 agent reads.</p>
+<p>A route that creates something (a <code>POST</code> that answers <code>201</code>) must have a test
+class that inherits <a href="../tests/"><code>Creates</code></a> for its path. <code>patterns check --strict</code>
+refuses a new one without, and a pull request that adds one is blocked once
+<a href="../../services/ai/illiana/#pull-request-review">Illiana may block</a>. The ones
+already there are known debt.</p>
 <p><a class="glightbox" href="../../images/overseer/patterns.png" data-type="image" data-width="100%" data-height="auto" data-desc-position="bottom"><img alt="Overseer &gt; Patterns: the Route pattern's steps, how many routes follow each, and its rules" src="../../images/overseer/patterns.png" /></a></p>
 <p><strong>Frontend.</strong> The shared macros every page is built from (layout, feedback,
 forms, tables), each rendered live with how to call it. A new page reuses

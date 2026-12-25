@@ -29,6 +29,11 @@ class StatusMixin(AIServiceBase):
             user_id, surface=surface, subject=subject
         )
 
+    async def delete_conversation(self, conversation_id: str) -> bool:
+        """Delete a conversation, its messages, and any chat cards it drew
+        (leaving ``llm_usage`` rows intact)."""
+        return await self.conversation_manager.delete_conversation(conversation_id)
+
     async def get_service_status(self) -> dict[str, Any]:
         """How the service is set up (the conversations it holds are the
         caller's read: ``conversation_stats``)."""

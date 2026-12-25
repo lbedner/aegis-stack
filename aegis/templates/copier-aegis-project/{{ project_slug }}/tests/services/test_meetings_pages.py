@@ -590,3 +590,110 @@ def test_a_preview_document_keeps_a_title_inside_its_script() -> None:
     document = card.preview_document(TilePage(title="</script><b>", text=""))
 
     assert document.count("</script>") == 1
+
+
+async def test_asker_forgets_each_page_answer_after_picturing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each answer gets a fresh page_token (no history reused) and is deleted
+    after call.picture finishes, even when the same page is answered twice."""
+    events: list[tuple[str, str]] = []
+    tokens: list[str] = []
+
+    async def fake_answer(
+        question: str, owner_user_id: int | None, *, page_token: str | None = None
+    ) -> LineAbout:
+        assert page_token is not None
+        tokens.append(page_token)
+        events.append(("answer", page_token))
+        return LineAbout(summary=f"ans:{question}", card_id=f"card-{len(tokens)}")
+
+    async def fake_forget(owner_user_id: int | None, token: str) -> int:
+        assert owner_user_id == 7
+        events.append(("forget", token))
+        return 1
+
+    class FakeCall:
+        camera = True
+
+        async def picture(self, card_id: str) -> bool:
+            events.append(("picture", card_id))
+            return True
+
+    def fake_optional(_mod: str, name: str) -> Any:
+        return {"for_a_page": fake_answer, "forget_page_answer": fake_forget}.get(name)
+
+    monkeypatch.setattr(pages, "optional", fake_optional)
+    ask = pages.asker(FakeCall(), 7)
+    assert ask is not None
+
+    first = await ask("Top bugs?")
+    second = await ask("Top bugs?")
+
+    assert first == LineAbout(summary="ans:Top bugs?", card_id="card-1")
+    assert second == LineAbout(summary="ans:Top bugs?", card_id="card-2")
+    assert tokens[0] != tokens[1]
+    assert events == [
+        ("answer", tokens[0]),
+        ("picture", "card-1"),
+        ("forget", tokens[0]),
+        ("answer", tokens[1]),
+        ("picture", "card-2"),
+        ("forget", tokens[1]),
+    ]
+
+
+async def test_asker_forgets_page_answer_on_failure_and_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    forgotten: list[str] = []
+
+    async def failing_answer(
+        _q: str, _owner: int | None, *, page_token: str | None = None
+    ) -> LineAbout:
+        raise RuntimeError("boom")
+
+    async def fake_forget(_owner: int | None, token: str) -> int:
+        forgotten.append(token)
+        return 1
+
+    class FakeCall:
+        camera = True
+
+        async def picture(self, _card_id: str) -> bool:
+            return True
+
+    monkeypatch.setattr(
+        pages,
+        "optional",
+        lambda _m, name: {
+            "for_a_page": failing_answer,
+            "forget_page_answer": fake_forget,
+        }.get(name),
+    )
+    ask = pages.asker(FakeCall(), 7)
+    assert ask is not None
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await ask("Top bugs?")
+    assert len(forgotten) == 1
+
+    async def cancelled_answer(
+        _q: str, _owner: int | None, *, page_token: str | None = None
+    ) -> LineAbout:
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(
+        pages,
+        "optional",
+        lambda _m, name: {
+            "for_a_page": cancelled_answer,
+            "forget_page_answer": fake_forget,
+        }.get(name),
+    )
+    ask_cancelled = pages.asker(FakeCall(), 7)
+    assert ask_cancelled is not None
+
+    with pytest.raises(asyncio.CancelledError):
+        await ask_cancelled("Top bugs?")
+    assert len(forgotten) == 2

@@ -29,6 +29,7 @@ from app.core.time import as_stored, utcnow
 from app.models.conversation import Conversation as ConversationModel
 from app.models.conversation import ConversationMessage as MessageModel
 from app.services.ai.domains.chat import queries
+from app.services.ai.models.chat_card import ChatCard
 {% if ai_framework == "pydantic-ai" -%}
 from app.services.ai.domains.chat.summary import SUMMARY_KEY, merged_summary
 {% endif -%}
@@ -73,8 +74,14 @@ def _to_conversation(conv_db: ConversationModel, messages_db: Any) -> Conversati
 async def delete_conversations(
     session: AsyncSession, conversation_ids: list[str]
 ) -> int:
-    """The conversations named and their messages (first, for the foreign
-    key), in two statements; how many conversations went."""
+    """The conversations named, their messages, and any chat cards they drew
+    (leaving ``llm_usage`` rows intact), in three statements; how many
+    conversations went."""
+    await session.execute(
+        delete(ChatCard).where(
+            ChatCard.conversation_id.in_(conversation_ids)  # type: ignore[union-attr]
+        )
+    )
     await session.execute(
         delete(MessageModel).where(
             MessageModel.conversation_id.in_(conversation_ids)  # type: ignore[union-attr]
@@ -295,18 +302,10 @@ class ConversationManager:
         return False
 {% else %}
         async with get_async_session() as session:
-            conv_db = await session.get(ConversationModel, conversation_id)
-            if not conv_db:
-                return False
-
-            # Delete messages first
-            for msg in await queries.messages_for_conversation(session, conversation_id):
-                await session.delete(msg)
-
-            await session.delete(conv_db)
+            deleted = await delete_conversations(session, [conversation_id])
             await session.commit()
 
-            return True
+            return deleted > 0
 {% endif %}
 
     async def get_conversation_count(self, user_id: str | None = None) -> int:

@@ -10,7 +10,9 @@ of any line (``about``), she says what its speaker is talking about
 (``actions.about``). A page on her tile that asks (``bot.pages``) is
 answered aside too (``for_a_page``)."""
 
+import asyncio
 from typing import Any
+import uuid
 
 from app.core.log import logger
 from app.services.meetings.domains.actions.live import IN_A_MEETING, LIVE
@@ -133,19 +135,59 @@ FOR_A_PAGE = (
 )
 
 
-async def for_a_page(question: str, owner_user_id: int | None) -> LineAbout:
-    """Her answer to a page that asks ``question``, as the meeting's owner."""
-    return await _aside(FOR_A_PAGE.format(question=question), owner_user_id)
+async def for_a_page(
+    question: str,
+    owner_user_id: int | None,
+    *,
+    page_token: str | None = None,
+) -> LineAbout:
+    """Her answer to a page that asks ``question``, as the meeting's owner.
+    Runs in a fresh conversation tagged with ``page_token`` (so earlier answers
+    are never replayed as history) and removes it if the turn fails or is
+    cancelled."""
+    token = page_token or f"page:{uuid.uuid4().hex}"
+    try:
+        return await _aside(
+            FOR_A_PAGE.format(question=question),
+            owner_user_id,
+            subject=token,
+        )
+    except BaseException:
+        try:
+            await asyncio.shield(forget_page_answer(owner_user_id, token))
+        except Exception as exc:
+            logger.warning(
+                f"Could not clean up failed page answer {token}: {exc!r}"
+            )
+        raise
+
+
+async def forget_page_answer(owner_user_id: int | None, token: str) -> int:
+    """Delete the conversation, messages, and chat cards created for a meeting
+    page answer tagged with ``token``, leaving ``llm_usage`` rows intact."""
+    user_id = "default" if owner_user_id is None else str(owner_user_id)
+    service = her()
+    deleted = 0
+    for conv in await service.list_conversations(
+        user_id=user_id, surface=SURFACE, subject=token
+    ):
+        if await service.delete_conversation(conv.id):
+            deleted += 1
+    return deleted
 
 
 async def _aside(
-    prompt: str, owner_user_id: int | None, admin: bool | None = None
+    prompt: str,
+    owner_user_id: int | None,
+    admin: bool | None = None,
+    *,
+    subject: str | None = None,
 ) -> LineAbout:
     """A turn of hers not said in the call: her words, and the card she
     drew."""
     from app.core.chat_transcript import last_drawn
 
-    said = await _her_turn(prompt, owner_user_id, admin=admin)
+    said = await _her_turn(prompt, owner_user_id, admin=admin, subject=subject)
     trace = (said.metadata or {}).get("tool_trace", [])
     return LineAbout(summary=said.content, card_id=last_drawn(trace))
 
@@ -155,6 +197,8 @@ async def _her_turn(
     owner_user_id: int | None,
     instructions: str | None = None,
     admin: bool | None = None,
+    *,
+    subject: str | None = None,
 ) -> Any:
     """A turn of her own agent, as the meeting's owner (its chat ``user_id``
     theirs, else the default), in the meetings' conversations, its manners
@@ -166,6 +210,7 @@ async def _her_turn(
         admin=admin,
         agent_slug=None,
         surface=SURFACE,
+        subject=subject,
         instructions=instructions,
         **owner,
     )

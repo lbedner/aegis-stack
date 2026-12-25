@@ -42,6 +42,8 @@ class Function:
     # Each call with each class named in what it is given:
     # ``select(User.id)`` is ``("select", "User")``.
     given: frozenset[tuple[str, str]] = frozenset()
+    # Its decorators, by the name each calls: ``@a.b(x)`` is ``b``.
+    decorators: frozenset[str] = frozenset()
 
 
 def _written(lines: tuple[str, ...], node: ast.expr | None) -> str | None:
@@ -253,6 +255,15 @@ def _function(
         _written(lines, node.returns),
         _looped(node),
         _given(node, made),
+        frozenset(
+            name
+            for decorator in node.decorator_list
+            if (
+                name := called(
+                    decorator.func if isinstance(decorator, ast.Call) else decorator
+                )
+            )
+        ),
     )
 
 

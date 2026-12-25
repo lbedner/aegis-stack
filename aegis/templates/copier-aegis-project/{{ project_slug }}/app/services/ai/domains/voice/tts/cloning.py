@@ -7,10 +7,14 @@ The clip goes in each request, inline: ``scripts/mlx_audio_host.py`` says why.
 """
 
 import base64
-from typing import Any
 
-from app.core.db import get_async_session
+from pydantic import BaseModel
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.core.db import get_async_session, release_lock
+from app.core.figures import FIGURES
 from app.core.storage import get_storage
+from app.core.units import unit_of_work
 from app.services.ai.models.voice.clip import VoiceClip
 from scripts.mlx_audio_host import INLINE
 
@@ -39,16 +43,31 @@ async def audio(key: str) -> bytes:
     return CLIPS[key]
 
 
-async def reference(name: str) -> dict[str, Any]:
+class ClipReference(BaseModel):
+    """The fields a clip's line is said with, as the request names them."""
+
+    model_config = FIGURES
+
+    ref_audio: str
+    ref_text: str
+    lang_code: str
+
+
+async def reference(db: AsyncSession, name: str) -> ClipReference:
     """The fields a clip's line is said with: its audio inline, the words
     said in it, and its language (``LookupError`` for a clip gone)."""
-    async with get_async_session(read_only=True) as db:
-        clip = await db.get(VoiceClip, clip_of(name))
+    clip = await db.get(VoiceClip, clip_of(name))
     if clip is None:
         raise LookupError(f"No clip {name}")
+    await release_lock(db)  # the audio may come from storage
     data = base64.b64encode(await audio(clip.key)).decode()
-    return {
-        "ref_audio": f"{INLINE}{data}",
-        "ref_text": clip.words,
-        "lang_code": "english",
-    }
+    return ClipReference(
+        ref_audio=f"{INLINE}{data}", ref_text=clip.words, lang_code="english"
+    )
+
+
+@unit_of_work
+async def said_by(name: str) -> ClipReference:
+    """``reference`` for a line said outside any request."""
+    async with get_async_session(read_only=True) as db:
+        return await reference(db, name)

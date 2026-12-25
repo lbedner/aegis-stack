@@ -218,10 +218,12 @@ async def test_a_clips_line_names_no_voice(monkeypatch: pytest.MonkeyPatch) -> N
     pytest.importorskip("app.services.ai.models.voice.clip", reason="no clips kept")
     from app.services.ai.domains.voice.tts import cloning
 
-    async def reference(name: str) -> dict[str, str]:
-        return {"ref_audio": INLINE, "ref_text": "said", "lang_code": "english"}
+    async def said_by(name: str) -> cloning.ClipReference:
+        return cloning.ClipReference(
+            ref_audio=INLINE, ref_text="said", lang_code="english"
+        )
 
-    monkeypatch.setattr(cloning, "reference", reference)
+    monkeypatch.setattr(cloning, "said_by", said_by)
     asked = openai_answering(
         monkeypatch, lambda: httpx.Response(200, content=realtime.wav(PCM))
     )
@@ -255,7 +257,9 @@ def test_a_clip_is_no_voice_on_a_server_that_speaks_none() -> None:
 
 async def test_a_clip_that_is_gone_is_not_said() -> None:
     pytest.importorskip("app.services.ai.models.voice.clip", reason="no clips kept")
+    from app.core.db import get_async_session
     from app.services.ai.domains.voice.tts import cloning
 
-    with pytest.raises(LookupError):
-        await cloning.reference(f"{server.CLIP}999999")
+    async with get_async_session(read_only=True) as db:
+        with pytest.raises(LookupError):
+            await cloning.reference(db, f"{server.CLIP}999999")

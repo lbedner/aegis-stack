@@ -442,7 +442,7 @@ class ServerTTSProvider(OpenAITTSProvider):
         if clip_of(name) is not None:  # said from its clip; Base takes no delivery
             from . import cloning
 
-            return extra | await cloning.reference(name)
+            return extra | (await cloning.said_by(name)).model_dump()
         if server.delivery and request.instructions:
             extra[server.delivery] = request.instructions
         return extra

@@ -11,7 +11,9 @@ task) opens one session and hands it down; a service function takes it
 as a required parameter and never opens its own. On SQLite a second
 session inside a request waits on the first one's write lock and fails
 with "database is locked". Entry points with no caller (``jobs.py``,
-``health.py``, an agent's tool) open the one session and pass it on.
+``health.py``, an agent's tool) open the one session and pass it on. So does
+a function marked ``@unit_of_work`` (``app.core.units``): one reached from
+where no session is held.
 """
 
 from dataclasses import dataclass
@@ -51,6 +53,7 @@ class ServiceFunction(AppFunction):
     typed: bool
     returns: str | None
     tool: bool  # registered: an agent's or an MCP client's
+    marked: bool = False  # ``@unit_of_work``
 
     @property
     def service(self) -> str:
@@ -64,7 +67,12 @@ class ServiceFunction(AppFunction):
     @property
     def entry_point(self) -> bool:
         stem = Path(self.path).stem
-        return self.tool or stem in ENTRY_POINTS or stem.startswith("health_")
+        return (
+            self.tool
+            or self.marked
+            or stem in ENTRY_POINTS
+            or stem.startswith("health_")
+        )
 
 
 def _function(function: Function, module: Module, path: str) -> ServiceFunction | None:
@@ -90,6 +98,7 @@ def _function(function: Function, module: Module, path: str) -> ServiceFunction 
         typed=any("Session" in (p.annotation or "") for p in params),
         returns=function.returns,
         tool=tool,
+        marked="unit_of_work" in function.decorators,
     )
 
 
@@ -150,7 +159,8 @@ SERVICE = Pattern(
             "A second session inside a request waits on the first one's write "
             'lock (SQLite: "database is locked") and splits one unit of work in '
             "two. Entry points with no caller (jobs.py, health.py, an agent's "
-            "tool) open the one session themselves.",
+            "tool, a function marked @unit_of_work) open the one session "
+            "themselves.",
             lambda f: not f.opens,
             exempt=lambda f: f.entry_point,
             gate=True,

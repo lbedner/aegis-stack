@@ -7,8 +7,14 @@ import subprocess
 import sys
 from typing import Any
 
+import pytest
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
+
+
+# A test that does a thing twice, so the same reads repeat. Said of each test,
+# not its class: what is added to the class is held to the gate.
+in_turn = pytest.mark.queryspy(allow_n_plus_one=True)
 
 
 def opens(
@@ -26,8 +32,10 @@ def opens(
 
 
 async def rows_of(db: AsyncSession, model: Any) -> list[Any]:
-    """Every row of ``model`` the session can see."""
-    return list((await db.exec(select(model))).all())
+    """Every row of ``model`` the session can see, as the database has it."""
+    # Or a row the test still holds is handed back as it was.
+    fresh = select(model).execution_options(populate_existing=True)
+    return list((await db.exec(fresh)).all())
 
 
 def flushes_alone(

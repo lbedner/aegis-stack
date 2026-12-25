@@ -29,8 +29,8 @@ CLI for that.
   the endpoint fronts a new subsystem.
 - `tests/api/`: add `test_<name>_endpoints.py`.
 {%- if include_database %}
-- `tests/_creates.py`: read, not changed: the tests a POST that creates
-  something gets from its facts.
+- `tests/_crud.py`: read, not changed: the tests a thing's routes (made,
+  read, listed, changed, acted on, deleted) get from its facts.
 {%- endif %}
 
 ## Procedure
@@ -38,16 +38,20 @@ CLI for that.
 1. Write the failing test first in `tests/api/test_<name>_endpoints.py`, driving
    the route through the test client. Confirm it fails for the right reason (the
    route does not exist yet).
-{%- if include_database %} For a POST that creates something, write its facts
-   as a `Creates` class (`tests/_creates.py`), not the tests: they come with it.
-   Write by hand only what this route alone does:
+{%- if include_database %} For a thing that is made, read, listed, changed or
+   deleted, write its facts in one class that inherits those of `Creates`,
+   `Reads`, `Lists`, `Updates` and `Deletes` (`tests/_crud.py`) it has routes
+   for, not the tests: they come with it. A POST that does something to one
+   (publishes it) is a class of its own, of `Acts`. Write by hand only what this
+   route alone does:
 
    ```python
-   class TestNotes(Creates):
+   class TestNotes(Creates, Updates, Deletes):
        path = "/api/v1/notes"
        needs = {"title": "Milk"}  # without any one of these it refuses
        takes = {"text": "Two pints"}  # may be left out; not its default
        refuses = ({"title": ""},)  # each put over `needs`
+       changes = {"title": "Oat milk"}  # what an update sends
    ```
 {%- endif %}
 2. Define the request and response schemas as Pydantic or SQLModel classes.
@@ -76,9 +80,12 @@ CLI for that.
   loop and slows every request, so use the async client or run blocking work off
   the loop.
 {%- if include_database %}
-- A `Creates` class with no `takes` or `refuses` passes and checks less: give
-  every optional field and every value the route turns away. Set `anyone_makes`
-  or `anyone_reads` only where a caller who is not signed in is meant to.
+- A class with no `takes`, `refuses` or, of a list, `filters` passes and checks
+  less: give every optional field and every value the route turns away. A PUT
+  says `changed_by = "PUT"`. Set `shared` only where it is everyone's who signs
+  in, and `anyone_makes`, `anyone_reads` or `anyone_changes` only where a caller
+  who is not signed in is meant to. Someone else is told 404; a route that says
+  403 states `kept_from = 403`.
 - `path` is the route's own, its parameters by name
   (`/api/v1/lists/{list_id}/notes`): override `within` to make the list and
   give its id.

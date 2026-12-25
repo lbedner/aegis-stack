@@ -32,7 +32,7 @@ ROUTES = [
 
 @pytest.fixture(autouse=True)
 def _one_admin(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", ["owner1@test.local"])
+    monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", ["owner1@example.com"])
 
 
 @pytest.mark.parametrize(("method", "path"), ROUTES)
@@ -40,12 +40,12 @@ def test_a_member_reaches_none_of_it(
     async_client_with_db: TestClient, method: str, path: str
 ) -> None:
     response = async_client_with_db.request(
-        method, path, json={}, headers=bearer("owner2@test.local")
+        method, path, json={}, headers=bearer("owner2@example.com")
     )
     assert response.status_code == 403, (method, path, response.status_code)
 
 
 @pytest.mark.parametrize("path", ["/api/v1/ai/context-modules", "/api/v1/ai/agents"])
 def test_an_admin_still_reads_them(async_client_with_db: TestClient, path: str) -> None:
-    response = async_client_with_db.get(path, headers=bearer("owner1@test.local"))
+    response = async_client_with_db.get(path, headers=bearer("owner1@example.com"))
     assert response.status_code == 200, response.text

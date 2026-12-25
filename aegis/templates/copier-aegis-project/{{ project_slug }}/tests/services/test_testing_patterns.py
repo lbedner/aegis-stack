@@ -95,7 +95,7 @@ class Creates(Reads):
 """
 HANDED = """
 import unittest
-from tests._creates import Creates
+from tests._crud import Creates
 
 class TestNotes(Creates):
     path = "/notes"
@@ -116,7 +116,7 @@ def _names(root: Path) -> list[tuple[str, str]]:
 def test_a_class_has_the_tests_its_bases_hand_it(tmp_path: Path) -> None:
     """Where they are written, however far up; one it overrides is its own,
     and a library's base says nothing."""
-    write_tree(tmp_path, {"tests/_creates.py": HANDS, "tests/test_notes.py": HANDED})
+    write_tree(tmp_path, {"tests/_crud.py": HANDS, "tests/test_notes.py": HANDED})
 
     assert _names(tmp_path) == [
         ("TestNotes.test_refuses", "Creates"),
@@ -128,7 +128,7 @@ def test_a_class_has_the_tests_its_bases_hand_it(tmp_path: Path) -> None:
 
 
 SPECS = """
-from tests._creates import Creates
+from tests._crud import Creates
 from app.core.paths import API
 
 NOTES = f"{API}/notes"
@@ -164,7 +164,7 @@ def test_the_paths_creates_classes_are_for(
     """However the path is written, and its own or a base's. One left with
     none of the tests ``Creates`` hands out is not one."""
     files = {
-        "tests/_creates.py": CREATES,
+        "tests/_crud.py": CREATES,
         "app/core/paths.py": 'API = "/api/v1"\n',
         "tests/test_notes.py": SPECS,
     }
@@ -175,10 +175,10 @@ def test_the_paths_creates_classes_are_for(
 
 def test_a_base_is_read_again_once_edited(tmp_path: Path) -> None:
     """Though no file of the tests it hands out changed."""
-    write_tree(tmp_path, {"tests/_creates.py": HANDS, "tests/test_notes.py": HANDED})
+    write_tree(tmp_path, {"tests/_crud.py": HANDS, "tests/test_notes.py": HANDED})
     before = _names(tmp_path)
 
-    base = tmp_path / "tests/_creates.py"
+    base = tmp_path / "tests/_crud.py"
     base.write_text(HANDS + "    def test_more(self): ...\n")
     os.utime(base, (1, 1))
 

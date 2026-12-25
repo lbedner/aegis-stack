@@ -22,7 +22,7 @@ from app.services.ai.models import (
 
 # Without auth there is no session to read a user from: one user without sign-in.
 bearer = pytest.importorskip("tests._bearer").bearer
-MEMBER = bearer("owner2@test.local")
+MEMBER = bearer("owner2@example.com")
 HAS_VOICE = find_spec("app.components.backend.api.ai.speech") is not None
 HAS_CARDS = find_spec("app.services.ai.domains.chat.cards") is not None
 

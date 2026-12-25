@@ -34,7 +34,7 @@ async def test_a_chat_owner_is_an_admin_by_the_admin_rule(
     """Owners 1 and 2 are the suite's seeded users (``KNOWN_OWNER_IDS``);
     one lookup a call, so one owner a case."""
     monkeypatch.setattr(settings, "AUTH_ENABLED", True)
-    monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", ["owner1@test.local"])
+    monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", ["owner1@example.com"])
     with acting_as(owner, "assistant"):
         assert await caller_is_admin() is admin
 

@@ -93,7 +93,7 @@ class TestCreates:
     tests check is not each author's to remember."""
 
     SPEC = (
-        "from tests._creates import Creates\n"
+        "from tests._crud import Creates\n"
         "class TestNotes(Creates):\n"
         "    path = {path!r}\n"
     )
@@ -117,7 +117,7 @@ class TestCreates:
         tmp_path: Path,
     ) -> None:
         files = {
-            "tests/_creates.py": CREATES,
+            "tests/_crud.py": CREATES,
             "tests/test_notes.py": self.SPEC.format(path=spec),
         }
         serve(monkeypatch, tmp_path, files)
@@ -129,7 +129,7 @@ class TestCreates:
     def test_nothing_else_is_asked_for_one(
         self, method: str, status: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        serve(monkeypatch, tmp_path, {"tests/_creates.py": CREATES})
+        serve(monkeypatch, tmp_path, {"tests/_crud.py": CREATES})
 
         app = _app_with("/api/v1/notes", methods=[method], status_code=status)
 
@@ -144,14 +144,14 @@ class TestCreates:
         assert "has-creates" not in _findings(app)
         assert "route.has-creates" not in patterns.checks()
 
-        serve(monkeypatch, tmp_path, {"tests/_creates.py": CREATES})
+        serve(monkeypatch, tmp_path, {"tests/_crud.py": CREATES})
         assert "route.has-creates" in patterns.checks()
 
     def test_it_blocks_a_new_route_and_points_at_its_def(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """Not at its decorator, whose first line is often every route's."""
-        serve(monkeypatch, tmp_path, {"tests/_creates.py": CREATES})
+        serve(monkeypatch, tmp_path, {"tests/_crud.py": CREATES})
         app = FastAPI()
 
         @app.post(

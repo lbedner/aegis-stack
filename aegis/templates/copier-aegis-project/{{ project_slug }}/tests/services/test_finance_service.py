@@ -616,7 +616,7 @@ class TestFinanceNetWorth:
             from app.models.user import User
 
             async_db_session.add_all(
-                User(id=n, email=f"owner{n}@test.local", hashed_password="!")
+                User(id=n, email=f"owner{n}@example.com", hashed_password="!")
                 for n in (101, 102)
             )
             await async_db_session.flush()

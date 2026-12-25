@@ -34,7 +34,7 @@ from app.services.system.patterns import (
 
 TESTS = "tests"
 # The tests of a POST that creates something (``Creates``); with a database.
-CREATES = f"{TESTS}/_creates.py"
+CREATES = f"{TESTS}/_crud.py"
 # A test to copy sets something up, acts on it and checks it.
 WHOLE = 3
 

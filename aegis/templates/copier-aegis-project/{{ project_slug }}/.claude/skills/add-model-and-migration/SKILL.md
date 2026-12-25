@@ -30,7 +30,9 @@ for non-database state.
 ## Procedure
 
 1. Write the failing test first (the query or behavior that needs the new
-   column or table). Confirm it fails for the right reason.
+   column or table). Confirm it fails for the right reason. A read of
+   rows is a `Finds` class (`tests/_services.py`): say how one is put and found,
+   and it holds the tests of which are.
 2. Define or edit the SQLModel class in the service's `models.py`.
 3. Keep the class under the service's `models` module or package; the model
    registry imports it, so autogenerate sees it with no further wiring.

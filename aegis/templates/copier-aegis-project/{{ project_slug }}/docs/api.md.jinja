@@ -195,26 +195,39 @@ def test_list_items(client):
 ```
 {%- if include_database %}
 
-A `POST` that creates something needs only its facts. `Creates`
-(`tests/_creates.py`) holds the tests: what was sent reads back, a bad body is
-refused, and with sign-in, nobody signed out makes or lists one and nobody else
-is shown yours.
+A thing that is made, read, listed, changed, acted on or deleted needs only its
+facts. The classes in `tests/_crud.py` hold the tests; inherit the ones it has
+routes for:
+
+| Class | What it checks |
+|---|---|
+| `Creates` | What was sent reads back; a bad body is refused |
+| `Reads` | One reads back as sent; there is none at an unknown id |
+| `Lists` | Each filter shows only what has it; each page shows the next |
+| `Updates` | What is said changes and nothing else does; a bad change is refused |
+| `Deletes` | It is gone from the list, and cannot be deleted twice |
+| `Acts` | An action (`POST /items/1/publish`) does what it says; there is none at an unknown id |
+
+With sign-in, each but `Lists` also checks that nobody signed out, and nobody else, gets to
+yours.
 
 ```python
 # tests/api/test_my_api.py
-from tests._creates import Creates
+from tests._crud import Creates, Deletes, Updates
 
 
-class TestItems(Creates):
+class TestItems(Creates, Updates, Deletes):
     path = "/api/items"
     needs = {"name": "Lamp"}  # without any one of these it refuses
     takes = {"colour": "red"}  # may be left out
     refuses = ({"name": ""},)  # each put over needs
-    anyone_makes = anyone_reads = True  # until the route asks for sign-in
+    changes = {"name": "Lantern"}  # what an update sends
+    # Until the routes ask for sign-in:
+    anyone_makes = anyone_reads = anyone_changes = True
 ```
 
-`patterns check --strict` refuses a new `POST` that answers `201` with no such
-class for its path. CI says so on a pull request, and blocks it once the
+`patterns check --strict` refuses a new `POST` that answers `201` with no
+`Creates` class for its path. CI says so on a pull request, and blocks it once the
 repository variable `ILLIANA_BLOCKS` is `true`.
 {%- endif %}
 

@@ -35,7 +35,10 @@ if a worker is present, or `add-api-endpoint` for a synchronous route).
 ## Procedure
 
 1. Write the failing test first for the job function's behavior, independent
-   of the schedule. Confirm it fails for the right reason.
+   of the schedule. Confirm it fails for the right reason. With a
+   database, work that may run again over what it has done is a `Reruns` class,
+   which holds the test that the second run changes nothing (Writing Tests in
+   `docs/development.md`).
 2. Write the job as an `async def` taking no arguments that does one unit of
    work. A job over many items (owners, projects, connections) is a sweep:
    the job returns the items' ids and a second function does one item in a

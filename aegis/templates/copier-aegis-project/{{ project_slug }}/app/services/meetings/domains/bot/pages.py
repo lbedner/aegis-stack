@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 import contextvars
 import math
 from typing import Any
+import uuid
 
 from app.core.concurrency import background
 from app.core.discovery import optional
@@ -46,14 +47,29 @@ def asker(call: Any, owner_user_id: int | None) -> Ask | None:
     meeting's owner, the card she draws handed to the call as a picture.
     None where the stack has no Illiana, or her camera is off."""
     answer = optional(ASK_ILLIANA, "for_a_page")
+    forget = optional(ASK_ILLIANA, "forget_page_answer")
     if answer is None or not call.camera:
         return None
 
     async def ask(question: str) -> LineAbout:
-        said = await answer(question, owner_user_id)
-        if said.card_id is None or await call.picture(said.card_id):
-            return said
-        return LineAbout(summary=said.summary)  # no picture: her words
+        if forget is None:
+            said = await answer(question, owner_user_id)
+            if said.card_id is None or await call.picture(said.card_id):
+                return said
+            return LineAbout(summary=said.summary)  # no picture: her words
+        token = f"page:{uuid.uuid4().hex}"
+        try:
+            said = await answer(question, owner_user_id, page_token=token)
+            if said.card_id is None or await call.picture(said.card_id):
+                return said
+            return LineAbout(summary=said.summary)  # no picture: her words
+        finally:
+            try:
+                await asyncio.shield(forget(owner_user_id, token))
+            except Exception as exc:
+                logger.warning(
+                    f"Could not clean up page answer {token}: {exc!r}"
+                )
 
     return ask
 

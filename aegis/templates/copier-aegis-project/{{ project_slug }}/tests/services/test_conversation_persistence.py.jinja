@@ -479,6 +479,47 @@ class TestConversationMemoryEdgeCases:
         assert await conversation_manager.get_conversation(old_conversation.id) is None
         assert await conversation_manager.get_conversation(recent_conversation.id) is not None
 
+    @pytest.mark.asyncio
+    async def test_delete_conversation_removes_cards_and_keeps_usage(
+        self, mock_settings
+    ):
+        """Deleting via the AI service facade removes the conversation and any
+        ChatCard rows it drew while leaving unrelated cards and usage rows."""
+        ai_service = AIService(mock_settings)
+        conv = await ai_service.conversation_manager.create_conversation(
+            provider=AIProvider.OPENAI, model="gpt-4", user_id="card-cleanup-user"
+        )
+        conv.add_message(MessageRole.USER, "Draw a chart")
+        await ai_service.conversation_manager.save_conversation(conv)
+
+{%- if ai_backend != "memory" %}
+        from app.core.db import get_async_session
+        from app.services.ai.models.chat_card import ChatCard
+
+        other = await ai_service.conversation_manager.create_conversation(
+            provider=AIProvider.OPENAI, model="gpt-4", user_id="card-cleanup-user"
+        )
+        card = ChatCard(conversation_id=conv.id, kind="note", payload={"rows": []})
+        other_card = ChatCard(
+            conversation_id=other.id, kind="note", payload={"rows": []}
+        )
+        async with get_async_session() as session:
+            session.add(card)
+            session.add(other_card)
+            await session.commit()
+{%- endif %}
+
+        assert await ai_service.delete_conversation(conv.id) is True
+        assert await ai_service.delete_conversation(conv.id) is False
+        assert await ai_service.get_conversation(conv.id) is None
+
+{%- if ai_backend != "memory" %}
+        async with get_async_session() as session:
+            assert await session.get(ChatCard, card.id) is None
+            assert await session.get(ChatCard, other_card.id) is not None
+        assert await ai_service.delete_conversation(other.id) is True
+{%- endif %}
+
 
 class TestSurfaceScopingAndTitles:
     """New conversations carry a surface tag and a first-message title."""

@@ -49,6 +49,7 @@
 
 ### Fixed
 
+- **Question-page answers on the meeting tile no longer leave orphaned AI conversations, messages, or `chat_card` rows.** `delete_conversations()` and `ConversationManager.delete_conversation()` now remove associated `ChatCard` rows (exposed via `AIService.delete_conversation()`), and `ask_ai.for_a_page` / `bot.pages.asker` tag each page answer with a fresh subject token and delete it after the card is pictured or if the turn fails or is cancelled, while keeping `llm_usage` rows intact (#2443).
 - **Fixing one function no longer lets a new breach through beside it.**
   `patterns check` took the new one in the same file for the old one renamed.
 - **A project's tests ignore provider keys in the developer's `.env` or shell.**

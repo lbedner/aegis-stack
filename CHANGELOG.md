@@ -55,6 +55,9 @@
 
 ### Changed
 
+- **`change_queue.list_changes` takes `change_type` and `unbatched` instead of
+  `kind`.** Callers can filter by `change_type` alone or combine it with
+  `unbatched=True` (as `waiting_cards` / `_waiting_of` do) (#2438).
 - **The query gate reports loops, not queries that happen to repeat.** Generated
   projects move to queryspy 0.11. Two requests in turn, or two calls on two lines
   of a service, no longer read as an N+1, so a test that opens a page twice needs

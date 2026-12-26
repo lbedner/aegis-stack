@@ -1,5 +1,9 @@
 """Posts out to disk, and posts back in."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from rich.markup import escape
 from rich.table import Table
 import typer
 
@@ -60,6 +64,16 @@ async def _export(path: str, fmt: str, status_filter: str | None) -> None:
 console = theme.console()
 
 
+@contextmanager
+def _refusals(path: object) -> Iterator[None]:
+    """What cannot be read or taken in is said, with where it is."""
+    try:
+        yield
+    except ValueError as exc:
+        console.print(f"[{theme.ERROR}]{escape(f'{path}: {exc}')}[/{theme.ERROR}]")
+        raise typer.Exit(1) from None
+
+
 async def _import(path: str, on_conflict: ImportConflictPolicy) -> None:
     from pathlib import Path
 
@@ -80,33 +94,33 @@ async def _import(path: str, on_conflict: ImportConflictPolicy) -> None:
         raise typer.Exit(1)
 
     posts: list[ImportedPost] = []
-    if source.is_dir():
-        for md_path in sorted(source.rglob("*.md")):
-            text = md_path.read_text(encoding="utf-8")
-            posts.append(markdown_to_post(text, fallback_slug=md_path.stem))
-    elif source.suffix.lower() == ".zip":
-        posts = zip_to_posts(source.read_bytes())
-    elif source.suffix.lower() == ".json":
-        posts = json_to_posts(source.read_text(encoding="utf-8"))
-    elif source.suffix.lower() in (".md", ".markdown"):
-        posts = [
-            markdown_to_post(
-                source.read_text(encoding="utf-8"), fallback_slug=source.stem
+    with _refusals(source):
+        if source.is_dir():
+            for md_path in sorted(source.rglob("*.md")):
+                with _refusals(md_path):
+                    text = md_path.read_text(encoding="utf-8")
+                    posts.append(markdown_to_post(text, fallback_slug=md_path.stem))
+        elif source.suffix.lower() == ".zip":
+            posts = zip_to_posts(source.read_bytes())
+        elif source.suffix.lower() == ".json":
+            posts = json_to_posts(source.read_text(encoding="utf-8"))
+        elif source.suffix.lower() in (".md", ".markdown"):
+            text = source.read_text(encoding="utf-8")
+            posts = [markdown_to_post(text, fallback_slug=source.stem)]
+        else:
+            console.print(
+                f"[{theme.ERROR}]{t('blog.import_bad_type', path=path)}[/{theme.ERROR}]"
             )
-        ]
-    else:
-        console.print(
-            f"[{theme.ERROR}]{t('blog.import_bad_type', path=path)}[/{theme.ERROR}]"
-        )
-        raise typer.Exit(2)
+            raise typer.Exit(2)
 
     if not posts:
         console.print(f"[dim]{t('blog.import_empty')}[/dim]")
         return
 
-    async with get_async_session() as session:
-        service = BlogService(session)
-        result = await service.import_posts(posts, on_conflict=on_conflict)
+    with _refusals(source):
+        async with get_async_session() as session:
+            service = BlogService(session)
+            result = await service.import_posts(posts, on_conflict=on_conflict)
 
     table = Table(title=t("blog.import_summary_title"))
     table.add_column(t("blog.col_kind"), style="dim")

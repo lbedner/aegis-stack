@@ -16,7 +16,7 @@ Provider connectivity and the analyst ride their own copier flags, which
 is why their two includes are the only conditional lines.
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from app.components.backend.api.finance import (
     accounts,
@@ -33,8 +33,9 @@ from app.components.backend.api.finance import (
     recurring,
     register,
 )
+from app.components.backend.api.finance.base import rows_are_the_callers
 
-router = APIRouter(prefix="/finance")
+router = APIRouter(prefix="/finance", dependencies=[Depends(rows_are_the_callers)])
 router.include_router(overview.router, tags=["finance: overview"])
 router.include_router(accounts.router, tags=["finance: accounts"])
 router.include_router(investments.router, tags=["finance: investments"])

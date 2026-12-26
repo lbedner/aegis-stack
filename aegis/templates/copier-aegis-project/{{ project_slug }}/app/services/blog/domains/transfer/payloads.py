@@ -111,6 +111,19 @@ async def _get_post_by_slug_any_status(db: AsyncSession, slug: str) -> BlogPost 
     return result.first()
 
 
+class SlugTakenError(ValueError):
+    """Another post has the address."""
+
+    def __init__(self, slug: str) -> None:
+        super().__init__(f"Post slug already exists: {slug}")
+
+
+async def _save(db: AsyncSession, post: BlogPost, tag_slugs: list[str]) -> None:
+    db.add(post)
+    await db.flush()
+    await set_post_tags(db, post.id, list(tag_slugs))  # type: ignore[arg-type]
+
+
 async def import_posts(
     db: AsyncSession,
     posts: list[ImportedPost],
@@ -121,7 +134,8 @@ async def import_posts(
 
     Runs inside the caller's session. ``ImportConflictPolicy.FAIL``
     raises on the first collision; the surrounding transaction in
-    ``get_async_session`` rolls everything back.
+    ``get_async_session`` rolls everything back. Otherwise a post that fails
+    is undone alone: a savepoint each.
     """
     result = ImportResult()
     now = utcnow()
@@ -136,16 +150,11 @@ async def import_posts(
                     result.skipped += 1
                     continue
                 if on_conflict == ImportConflictPolicy.FAIL:
-                    raise ValueError(f"Post slug already exists: {slug}")
+                    raise SlugTakenError(slug)
                 # OVERWRITE
-                _apply_imported_fields(existing, incoming, now=now)
-                db.add(existing)
-                await db.flush()
-                await set_post_tags(
-                    db,
-                    existing.id,  # type: ignore[arg-type]
-                    list(incoming.tag_slugs),
-                )
+                async with db.begin_nested():
+                    _apply_imported_fields(existing, incoming, now=now)
+                    await _save(db, existing, incoming.tag_slugs)
                 result.updated += 1
                 continue
 
@@ -168,13 +177,8 @@ async def import_posts(
                 # dropped — a foreign origin must not override the local
                 # one; export recomputes it from PUBLIC_BASE_URL.
             )
-            db.add(created)
-            await db.flush()
-            await set_post_tags(
-                db,
-                created.id,  # type: ignore[arg-type]
-                list(incoming.tag_slugs),
-            )
+            async with db.begin_nested():
+                await _save(db, created, incoming.tag_slugs)
             result.created += 1
         except Exception as exc:
             if on_conflict == ImportConflictPolicy.FAIL:

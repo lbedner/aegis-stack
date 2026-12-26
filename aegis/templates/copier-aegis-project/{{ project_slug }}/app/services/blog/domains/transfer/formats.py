@@ -19,6 +19,7 @@ from typing import Any
 import zipfile
 
 import frontmatter
+import yaml
 
 from app.services.blog.constants import BlogPostStatus
 from app.services.blog.domains.posts.slugs import slugify
@@ -117,7 +118,10 @@ def markdown_to_post(text: str, *, fallback_slug: str | None = None) -> Imported
     Lenient: accepts Hugo/Jekyll/Astro aliases for common fields. Unknown
     keys are silently dropped.
     """
-    fm = frontmatter.loads(text)
+    try:
+        fm = frontmatter.loads(text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Unreadable frontmatter: {exc}") from None
     meta = dict(fm.metadata)
 
     title = str(_first(meta, "title") or "").strip()
@@ -188,7 +192,11 @@ def posts_to_zip(posts: list[ExportedPost]) -> bytes:
 def zip_to_posts(data: bytes) -> list[ImportedPost]:
     """Read a zip archive, returning one ``ImportedPost`` per .md entry."""
     posts: list[ImportedPost] = []
-    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"Unreadable zip: {exc}") from None
+    with archive as zf:
         for info in zf.infolist():
             if info.is_dir() or not info.filename.lower().endswith(".md"):
                 continue

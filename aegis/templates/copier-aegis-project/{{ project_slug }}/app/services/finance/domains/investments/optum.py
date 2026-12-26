@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import csv
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import io
 
 from app.services.finance.domains.investments.activity import InvestmentActivity
@@ -27,6 +27,9 @@ _ACTIVITY_MAP: dict[str, tuple[str, str | None, int]] = {
     "PURCHASE DUE TO FUND EXCHANGE": ("buy", "fund_exchange", 1),
     "SALE DUE TO FUND EXCHANGE": ("sell", "fund_exchange", -1),
 }
+
+
+HEADER = "Transaction Date"
 
 
 class UnknownActivityTypeError(ValueError):
@@ -47,18 +50,24 @@ class UnknownActivityTypeError(ValueError):
 
 
 def _to_decimal(text: str) -> Decimal:
-    return Decimal(text.replace("$", "").replace(",", "").strip())
+    try:
+        return Decimal(text.replace("$", "").replace(",", "").strip())
+    except InvalidOperation:
+        raise ValueError(f"{text!r} is not a number.") from None
 
 
 def parse_optum_settled_transactions(text: str) -> list[InvestmentActivity]:
     """Parse the tab-separated "Settled Transactions" export/paste.
 
     Skips the title line, reads the header, then one activity per data row.
+    What it cannot read, a file with no activity included, is a ValueError.
     """
     rows = list(csv.reader(io.StringIO(text), delimiter="\t"))
     header_idx = next(
-        i for i, row in enumerate(rows) if row and row[0].strip() == "Transaction Date"
+        (i for i, row in enumerate(rows) if row and row[0].strip() == HEADER), None
     )
+    if header_idx is None:
+        raise ValueError(f"Not a settled transactions export: no {HEADER!r} column.")
     activities: list[InvestmentActivity] = []
     for row in rows[header_idx + 1 :]:
         if not row or not row[0].strip():
@@ -84,4 +93,6 @@ def parse_optum_settled_transactions(text: str) -> list[InvestmentActivity]:
                 subtype=subtype,
             )
         )
+    if not activities:
+        raise ValueError("The export has no activity in it.")
     return activities

@@ -4,6 +4,7 @@ Tests for BulkInsightsResponse model validation and date coercion.
 
 from datetime import datetime
 
+from app.services.insights.domains.views.events import milestones
 from app.services.insights.schemas import BulkInsightsResponse
 
 
@@ -141,3 +142,23 @@ class TestBulkInsightsResponse:
 
         assert hasattr(bulk, "daily")
         assert bulk.daily["clones"] == []
+
+
+def test_a_milestone_card_shows_the_record_not_a_figure_in_its_label() -> None:
+    """A 14-day record of 12 read "14", and as no higher than the 10 before."""
+    events = [
+        {
+            "date": f"2026-04-{day}T00:00:00",
+            "event_type": "milestone_github",
+            "description": f"{record} (GitHub 14-Day Clones)",
+            "metadata_": {"category": "14d_clones"},
+        }
+        for day, record in ((10, "10"), (11, "12"))
+    ]
+    bulk = BulkInsightsResponse.model_validate(
+        {"daily": {}, "events": {}, "insight_events": events, "sources": [], "latest": {}}
+    )
+
+    (card,) = milestones(bulk)
+
+    assert (card.value, card.date) == ("12", "April 11, 2026")

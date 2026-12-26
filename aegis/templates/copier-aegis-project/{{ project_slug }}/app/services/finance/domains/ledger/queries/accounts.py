@@ -45,6 +45,10 @@ async def institution_by_provider_ref(
     ).first()
 
 
+async def institution_exists(db: AsyncSession, institution_id: int) -> bool:
+    return await db.get(FinanceInstitution, institution_id) is not None
+
+
 async def account_by_id(
     db: AsyncSession, account_id: int, *, owner_user_id: int | None = None
 ) -> FinanceAccount | None:

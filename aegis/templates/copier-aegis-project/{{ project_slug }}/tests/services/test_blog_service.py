@@ -3,6 +3,8 @@
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.blog.domains.transfer import payloads
+from app.services.blog.models import BlogPost
 from app.services.blog.service import BlogService
 from app.services.blog.constants import BlogPostStatus, ImportConflictPolicy
 from app.services.blog.schemas import (
@@ -11,6 +13,7 @@ from app.services.blog.schemas import (
     BlogTagCreate,
     ImportedPost,
 )
+from tests._session import rows_of
 
 
 @pytest.mark.asyncio
@@ -354,3 +357,29 @@ async def test_the_posts_aggregate_counts_each_status_in_the_window(
 
     assert week.by_status == {"published": 1, "draft": 1}
     assert ever.by_status == {"published": 1, "draft": 2}
+
+
+@pytest.mark.asyncio
+async def test_a_post_whose_tags_fail_is_not_half_imported(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reported failed, it is not there: neither made nor overwritten."""
+    service = BlogService(async_db_session)
+    await service.import_posts([ImportedPost(title="Kept", slug="kept", content="v1")])
+
+    async def fails(*_: object) -> None:
+        raise RuntimeError("tags are down")
+
+    monkeypatch.setattr(payloads, "set_post_tags", fails)
+
+    result = await service.import_posts(
+        [
+            ImportedPost(title="Kept", slug="kept", content="v2"),
+            ImportedPost(title="New", slug="new", content="v1"),
+        ],
+        on_conflict=ImportConflictPolicy.OVERWRITE,
+    )
+
+    assert (result.failed, result.created, result.updated) == (2, 0, 0)
+    posts = await rows_of(async_db_session, BlogPost)
+    assert [(post.slug, post.content) for post in posts] == [("kept", "v1")]

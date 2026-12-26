@@ -310,7 +310,8 @@ async def plan_transactions(
         row.category_current_id = existing.category_id
         row.category_new_id = resolved
         row.category_stamps_rule = incoming_exists
-        if incoming_exists and resolved != existing.category_id:
+        # A hint nothing resolves is a category the commit will create.
+        if incoming_exists and (resolved is None or resolved != existing.category_id):
             # The source app is the record of truth for LABELS — except a
             # category the user set BY HAND here. That is the user's own
             # curation; the import must never silently undo it.

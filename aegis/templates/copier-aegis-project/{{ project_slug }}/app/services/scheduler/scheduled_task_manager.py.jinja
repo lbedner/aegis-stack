@@ -51,7 +51,7 @@ class ScheduledTaskManager:
             # Query all jobs ordered by next run time (nulls last)
             result = await session.exec(
                 select(APSchedulerJob).order_by(
-                    APSchedulerJob.next_run_time.desc().nulls_last()  # type: ignore[union-attr]
+                    APSchedulerJob.next_run_time.asc().nulls_last()  # type: ignore[union-attr]
                 )
             )
             jobs = result.all()

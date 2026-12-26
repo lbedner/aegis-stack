@@ -44,11 +44,6 @@ class MerchantsMixin(FinanceServiceBase):
             website_url=website_url,
         )
 
-    async def set_merchant_website(
-        self, merchant_id: int, website_url: str | None
-    ) -> FinanceMerchant | None:
-        return await merchants.set_merchant_website(self.db, merchant_id, website_url)
-
     async def update_merchant(
         self,
         merchant_id: int,
@@ -57,7 +52,7 @@ class MerchantsMixin(FinanceServiceBase):
         website_url: str | None | Any = _UNSET,
         default_category_id: int | None | Any = _UNSET,
         owner_user_id: int | None = None,
-    ) -> FinanceMerchant | None:
+    ) -> FinanceMerchant:
         return await merchants.update_merchant(
             self.db,
             merchant_id,

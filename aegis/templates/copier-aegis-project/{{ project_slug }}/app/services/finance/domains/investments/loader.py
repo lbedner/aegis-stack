@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.domains.investments import queries
+from app.services.finance.domains.ledger import accounts
 from app.services.finance.domains.investments.activity import (
     InvestmentActivity,
     replay_positions,
@@ -75,6 +76,7 @@ async def import_investment_activities(
     # import would be circular.
     from app.services.finance.service import FinanceService
 
+    await accounts.known_account(db, account_id, owner_user_id=owner_user_id)
     tickers = security_tickers or {}
     result = InvestmentImportResult()
     service = FinanceService(db)

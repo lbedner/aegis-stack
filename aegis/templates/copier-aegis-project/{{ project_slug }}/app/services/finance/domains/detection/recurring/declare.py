@@ -31,12 +31,9 @@ from app.services.finance.domains.detection.recurring.detect import (
     _upsert_stream,
     candidate_filters,
 )
-from app.services.finance.domains.detection.recurring.resolve import (
-    _sibling_streams,
-)
-from app.services.finance.models import (
-    FinanceTransaction,
-)
+from app.services.finance.domains.detection.recurring.resolve import _sibling_streams
+from app.services.finance.domains.ledger import categories as ledger_categories
+from app.services.finance.models import FinanceTransaction
 from app.services.finance.utils import current_date
 from app.services.shared.queries import owner_clause, stored_owner
 from pydantic import BaseModel, ConfigDict
@@ -310,6 +307,10 @@ async def declare_recurring(
     - Whatever the members leave behind hands over its curation
       (``_inherited_curation``) and is then hard-deleted once orphaned.
     """
+    chosen_categories = categories or {}
+    await ledger_categories.check_categories(
+        db, list(chosen_categories.values()), owner_user_id=owner_user_id
+    )
     result = DeclareRecurringResult()
     plan = await plan_recurring(
         db,
@@ -321,7 +322,6 @@ async def declare_recurring(
         return result
     store_owner = stored_owner(owner_user_id)
     chosen = names or {}
-    chosen_categories = categories or {}
     chosen_amounts = amounts or {}
     # Local import: the ``service`` facade imports this module, so the step
     # table cannot be reached at module scope.

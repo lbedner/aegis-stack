@@ -7,7 +7,7 @@ analyst snapshot both consume.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import date, timedelta
 
 from app.services.finance.domains.ledger.queries.filters import (
@@ -26,6 +26,7 @@ from sqlalchemy import and_, func
 from sqlmodel import or_, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from app.services.shared.queries import (
+    is_visible_to,
     owner_clause,
     owner_filters,
     visible_to,
@@ -76,8 +77,27 @@ async def category_alias_ids(
     }
 
 
-async def category_by_id(db: AsyncSession, category_id: int) -> FinanceCategory | None:
-    return await db.get(FinanceCategory, category_id)
+async def category_by_id(
+    db: AsyncSession, category_id: int, *, owner_user_id: int | None
+) -> FinanceCategory | None:
+    """The category, if it is the owner's or a shared seed."""
+    category = await db.get(FinanceCategory, category_id)
+    if category is None or not is_visible_to(category, owner_user_id):
+        return None
+    return category
+
+
+async def visible_category_ids(
+    db: AsyncSession, ids: Collection[int], *, owner_user_id: int | None
+) -> set[int]:
+    """Those of ``ids`` that are the owner's categories or shared seeds."""
+    if not ids:
+        return set()
+    query = select(FinanceCategory.id).where(
+        FinanceCategory.id.in_(ids),
+        *visible_to(FinanceCategory.owner_user_id, owner_user_id),
+    )
+    return set((await db.exec(query)).all())
 
 
 async def category_by_slug(
@@ -110,15 +130,17 @@ async def alias_by_normalized(
 
 
 async def category_names_by_id(
-    db: AsyncSession, ids: set[int] | list[int]
+    db: AsyncSession, ids: set[int] | list[int], *, owner_user_id: int | None = None
 ) -> dict[int, str]:
+    """Names by id. Give ``owner_user_id`` for ids that are not from the
+    owner's own rows: another's category then has none."""
     wanted = [i for i in set(ids) if i is not None]
     if not wanted:
         return {}
     rows = (
         await db.exec(select(FinanceCategory).where(FinanceCategory.id.in_(wanted)))
     ).all()
-    return {row.id: row.name for row in rows}
+    return {row.id: row.name for row in rows if is_visible_to(row, owner_user_id)}
 
 
 async def all_categories(

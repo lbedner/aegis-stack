@@ -269,6 +269,8 @@ async def dismiss_budget_suggestions(
 ) -> int:
     """Decline suggestions for these categories. Idempotent; returns
     how many new dismissals were recorded."""
+    category_ids = [c for c in dict.fromkeys(category_ids) if c is not None]
+    await categories.check_categories(db, category_ids, owner_user_id=owner_user_id)
     budget = await get_or_create_budget(
         db, owner_user_id=owner_user_id, period_month=current_period_month()
     )
@@ -276,8 +278,8 @@ async def dismiss_budget_suggestions(
         m.category_id for m in await dismissal_markers(db, owner_user_id=owner_user_id)
     }
     added = 0
-    for category_id in dict.fromkeys(category_ids):
-        if category_id is None or category_id in existing:
+    for category_id in category_ids:
+        if category_id in existing:
             continue
         db.add(
             FinanceBudgetCategory(

@@ -1,6 +1,7 @@
 """Recurring streams: the bills and income that repeat.
 
-Five concerns, one per module - ``streams`` for the row's lifecycle,
+Six concerns, one per module - ``streams`` for the row's lifecycle,
+``bill_categories`` for which category a bill is in,
 ``matching`` for reconciling a payment against a bill, ``schedule`` for
 when a stream is next expected to move money, ``forecast`` for walking a
 balance forward, ``queries`` for the reads only this domain issues. The
@@ -26,6 +27,10 @@ from app.services.finance.domains.planning.recurring.matching import (
 from app.services.finance.domains.planning.recurring.amounts import (
     recompute_stream_amounts,
 )
+from app.services.finance.domains.planning.recurring.bill_categories import (
+    categorize_recurring,
+    stream_category_names,
+)
 from app.services.finance.domains.planning.recurring.schedule import (
     Occurrence,
     occurrences,
@@ -45,7 +50,6 @@ from app.services.finance.domains.planning.recurring.streams import (
     pause_recurring,
     payment_stream_ids,
     resume_recurring,
-    stream_category_names,
     transfer_stream_ids,
     unmute_recurring,
     update_recurring,
@@ -57,6 +61,7 @@ __all__ = [
     "_STREAM_FREQUENCIES",
     "attach_transaction_to_stream",
     "budget_drawdowns",
+    "categorize_recurring",
     "confirm_recurring",
     "create_recurring_stream",
     "delete_recurring",

@@ -7,10 +7,11 @@ three ways a balance gets recorded over time.
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, get_args
 
 from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
+from app.services.finance.constants import AccountType, Classification
 from app.services.finance.models.base import (
     _FK,
     _SCHEMA,
@@ -62,13 +63,11 @@ class FinanceAccount(SoftDeletes, table=True):
             ),
         ),
         CheckConstraint(
-            "account_type IN ('checking', 'savings', 'credit_card', 'loan', "
-            "'investment', 'brokerage', 'crypto', 'property', 'vehicle', "
-            "'cash', 'goal', 'envelope', 'other_asset', 'other_liability')",
+            f"account_type IN {get_args(AccountType)}",
             name="ck_finance_account_type",
         ),
         CheckConstraint(
-            "classification IN ('asset', 'liability')",
+            f"classification IN {get_args(Classification)}",
             name="ck_finance_account_classification",
         ),
         CheckConstraint(

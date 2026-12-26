@@ -94,7 +94,6 @@ def test_chat_uses_the_saved_model(
         return SimpleNamespace()
 
     monkeypatch.setattr(settings, "AI_MODEL", "dotenv-model")
-    monkeypatch.setattr(active_model, "_env_defaults", None)
     monkeypatch.setattr(active_model, "resolve_override", resolved)
     monkeypatch.setattr(service, "AIService", create_service)
     monkeypatch.setattr(chat, "_send_message", AsyncMock())
@@ -153,7 +152,6 @@ async def test_cli_ai_service_syncs_model_onto_speaking_settings(
     voice_settings = settings.model_copy(
         update={"AI_MODEL": "dotenv-model", "TTS_PROVIDER": "local_server"}
     )
-    monkeypatch.setattr(active_model, "_env_defaults", None)
     monkeypatch.setattr(active_model, "resolve_override", resolved)
     monkeypatch.setattr(service, "AIService", create_service)
 

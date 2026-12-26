@@ -67,6 +67,11 @@ def visible_to(column: Any, owner_user_id: int | None) -> list[Any]:
     return [column.is_(None) | (column == owner_user_id)]
 
 
+def is_visible_to(row: Any, owner_user_id: int | None) -> bool:
+    """``visible_to``, of a row already read."""
+    return owner_user_id is None or row.owner_user_id in (None, owner_user_id)
+
+
 def live_filters(
     model: Any, owner_user_id: int | None, *, with_deleted: bool = False
 ) -> list[Any]:

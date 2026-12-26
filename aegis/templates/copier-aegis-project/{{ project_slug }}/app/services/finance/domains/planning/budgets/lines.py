@@ -176,6 +176,12 @@ async def upsert_budget_line(
     lookup on the matching partial-unique key, one write, plus one
     scoped spend query so the response's status is correct immediately
     (a category with existing spend shouldn't show "good" at 0)."""
+    category_name = None
+    if category_id is not None:
+        category = await categories.known_category(
+            db, category_id, owner_user_id=owner_user_id
+        )
+        category_name = category.name
     month = period_month or current_period_month()
     budget = await get_or_create_budget(
         db, owner_user_id=owner_user_id, period_month=month
@@ -202,10 +208,6 @@ async def upsert_budget_line(
     db.add(line)
     await db.flush()
 
-    category_name = None
-    if line.category_id is not None:
-        names = await categories.category_names(db, {line.category_id})
-        category_name = names.get(line.category_id)
     spent = await spend_for_target(
         db,
         owner_user_id=owner_user_id,

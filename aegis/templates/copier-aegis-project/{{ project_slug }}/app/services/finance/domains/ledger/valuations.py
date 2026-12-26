@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from app.core.time import utcnow
-from app.services.finance.domains.ledger.accounts import get_account
+from app.services.finance.domains.ledger.accounts import get_account, known_account
 from app.services.finance.domains.ledger.queries import accounts as queries
 from app.services.finance.models import FinanceAccount, FinanceValuation
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -57,6 +57,7 @@ async def ingest_valuations(
     way through lands on the newest date, not on whichever row happened to
     be last in the pasted block.
     """
+    await known_account(db, account_id, owner_user_id=owner_user_id)
     result = IngestResult()
     existing_dates = {
         valuation.as_of_date
@@ -167,6 +168,7 @@ async def upsert_valuation(
     Idempotent on ``uq_finance_valuation (account_id, as_of_date, source)``:
     a repeat write updates in place rather than duplicating.
     """
+    account = await known_account(db, account_id, owner_user_id=owner_user_id)
     existing = await queries.valuation_by_key(
         db, account_id=account_id, as_of_date=as_of_date, source=source
     )
@@ -195,9 +197,8 @@ async def upsert_valuation(
     # from the source the property prefers when it names one. Without
     # that rule a second provider's first ingest reprices the asset by
     # write order alone.
-    account = await get_account(db, account_id, owner_user_id=owner_user_id)
     latest_value = await preferred_valuation_value(db, account)
-    if account is not None and latest_value is not None:
+    if latest_value is not None:
         account.current_balance = int(latest_value)
         account.balance_as_of = utcnow()
         db.add(account)

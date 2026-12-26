@@ -81,6 +81,28 @@
   and nobody changes the role of a member above them. A last owner's changes
   only by transferring the ownership. A pending invite is good only while its
   sender could still send it.
+- **A finance route takes only your own rows.** A budget line, a bill, a split,
+  a payee's category, a merge, a tag, an investment preview and others took the
+  id of someone else's category, account or payee and used it, or showed its
+  name. The service checks each now, so the command line's imports and the
+  agents' approval cards do too; a route answers 404.
+- **More bad values are refused rather than failing as a server error.** A blog
+  import that cannot be read answers 400, and one told to fail on a taken
+  address 409; a member who has no account 404; a statement file with no
+  header or a bad number, a blank name, and a project named nothing 422.
+  `blog import` names the file it cannot read.
+- **A blog post whose tags fail to import is not left half imported.**
+- **An invite can be accepted by someone added by hand since.** They keep the
+  role they have.
+- **A goal's progress counts its own project's figures.** With projects per
+  person it counted everyone's. A 14-day record is compared to the last one,
+  not to the "14" in its own label, and its card shows its own figure.
+- **Overseer's map opens in a project with a finding in no part.** It failed
+  as a server error.
+- **The AI service switched off is shown as switched off.** Its health check
+  failed instead. The scheduler lists the task that runs next first.
+- **A re-imported row takes a category that is new.** One the row had none of,
+  and the project did not have yet, was left out.
 - **Bad values that were taken, or failed as a server error, are refused.** An
   unknown role for a new member, a group of payments named nothing, a payee
   renamed to one there already is, and a bill added or renamed to one its

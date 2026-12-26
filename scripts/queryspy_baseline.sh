@@ -5,7 +5,7 @@
 # Entries key on (kind, label, file, function) with paths relative to the
 # generated project, so one file serves the whole matrix. The label of a
 # repeated_statement is the statement's shape, its SQL with the selected
-# columns collapsed (queryspy 0.8 keys it so itself), so a column
+# columns collapsed (queryspy keys it so itself), so a column
 # added to a model changes no entry and needs no sweep. A new WHERE, join,
 # DISTINCT or a call site in another function is a new entry, which is
 # what a sweep is for. (queryspy leaves line numbers out, so the same
@@ -59,11 +59,14 @@ uv run python - "$REPO/tests/fixtures/queryspy" "$REPO/tests/fixtures/queryspy-b
 import json, sys, glob, pathlib
 src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 key = lambda e: (e["kind"], e["label"], e["file"], e["function"])
-merged = {}
+merged, versions = {}, set()
 for f in sorted(glob.glob(f"{src}/*.json")):
-    for e in json.load(open(f))["entries"]:
+    doc = json.load(open(f))
+    versions.add(doc["version"])
+    for e in doc["entries"]:
         merged[key(e)] = e
-doc = {"tool": "queryspy", "version": "0.4.1",
+newest = max(versions, key=lambda v: [int(n) for n in v.split(".")])
+doc = {"tool": "queryspy", "version": newest,
        "entries": sorted(merged.values(), key=lambda e: (e["kind"], e["label"], e["file"] or "", e["function"] or ""))}
 dst.write_text(json.dumps(doc, indent=2) + "\n")
 # Generated projects ship the same file so their CI gate starts from the

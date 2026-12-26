@@ -668,7 +668,7 @@ dev = [
 {%- if include_database %}
     # N+1 and query-budget detection for the test suite (make check-queries).
     # Built on SQLAlchemy 2.0's do_orm_execute, so it needs a database stack.
-    "queryspy>=0.8.1,<0.9",
+    "queryspy>=0.11,<0.12",
 {%- endif %}
 {%- if include_database and database_engine != 'sqlite' %}
     # Tests use in-memory SQLite for speed/isolation regardless of the

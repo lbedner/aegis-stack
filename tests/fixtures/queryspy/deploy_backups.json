@@ -1,0 +1,36 @@
+{
+  "tool": "queryspy",
+  "version": "0.11.0",
+  "entries": [
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM deployment WHERE deployment.build_id = :pk_1",
+      "file": "app/components/deploy/history.py",
+      "function": "record_start"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM line WHERE line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM line WHERE line.place = :place_1",
+      "file": "tests/test_services.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM line WHERE line.place = :place_1 AND line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM outside_system",
+      "file": "app/components/database/outside.py",
+      "function": "kept"
+    }
+  ]
+}

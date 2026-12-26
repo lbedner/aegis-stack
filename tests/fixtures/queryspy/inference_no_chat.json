@@ -1,0 +1,66 @@
+{
+  "tool": "queryspy",
+  "version": "0.11.0",
+  "entries": [
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM agent WHERE agent.slug = :slug_1",
+      "file": "app/services/ai/domains/chat/queries.py",
+      "function": "agent_by_slug"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM conversation WHERE conversation.id = :pk_1",
+      "file": "app/services/ai/domains/chat/chat_kit/history.py",
+      "function": "append_turn"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM conversation_message WHERE conversation_message.conversation_id = :conversation_id_1",
+      "file": "app/services/ai/domains/chat/queries.py",
+      "function": "latest_message_timestamp"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM line WHERE line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM line WHERE line.place = :place_1",
+      "file": "tests/test_services.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM line WHERE line.place = :place_1 AND line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM llm_active_selection WHERE llm_active_selection.owner_user_id = :owner_user_id_1",
+      "file": "app/services/ai/domains/llm/queries.py",
+      "function": "active_selection"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM llm_active_selection WHERE llm_active_selection.owner_user_id IS NULL",
+      "file": "app/services/ai/domains/llm/queries.py",
+      "function": "active_selection"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM llm_org WHERE llm_org.slug = :slug_1",
+      "file": "tests/services/ai/_catalog.py",
+      "function": "listed"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM outside_system",
+      "file": "app/components/database/outside.py",
+      "function": "kept"
+    }
+  ]
+}

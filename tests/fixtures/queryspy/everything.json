@@ -1,126 +1,12 @@
 {
   "tool": "queryspy",
-  "version": "0.4.1",
+  "version": "0.11.0",
   "entries": [
     {
-      "kind": "column_load",
-      "label": "Agent",
-      "file": "tests/services/ai/test_agent_loader.py",
-      "function": "_add_agent"
-    },
-    {
-      "kind": "column_load",
-      "label": "Agent",
-      "file": "tests/services/ai/test_agent_registry.py",
-      "function": "_add_agent"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/api/test_finance_endpoints.py",
-      "function": "test_batch_approve_with_a_veto"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/services/test_finance_attach.py",
-      "function": "test_backfill_never_steals_claimed_rows"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/services/test_finance_attach.py",
-      "function": "test_it_backfills_the_payees_history"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/services/test_finance_bill_editing.py",
-      "function": "test_declaring_with_a_category_leaves_transactions_alone"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/services/test_finance_bill_editing.py",
-      "function": "test_the_member_transactions_are_left_alone"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/services/test_finance_declare_recurring.py",
-      "function": "test_detection_leaves_a_confirmed_bills_members_alone"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/services/test_finance_pending_changes.py",
-      "function": "test_a_batch_shares_one_id_and_moves_nothing"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/services/test_finance_pending_changes.py",
-      "function": "test_approve_assigns_the_payee_creating_it_once"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/services/test_finance_pending_changes.py",
-      "function": "test_approve_attaches_the_payment_and_advances_the_bill"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/services/test_finance_pending_changes.py",
-      "function": "test_approve_batch_executes_all_but_the_vetoed"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/services/test_finance_pending_changes.py",
-      "function": "test_reject_batch_leaves_the_ledger_untouched"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/services/test_finance_transfers.py",
-      "function": "test_a_same_day_purchase_and_refund_is_left_alone"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/services/test_finance_transfers.py",
-      "function": "test_an_adjustment_pair_drops_out_of_reports"
-    },
-    {
-      "kind": "column_load",
-      "label": "FinanceTransaction",
-      "file": "tests/services/test_finance_transfers.py",
-      "function": "test_old_flagged_payments_pair_confirmed"
-    },
-    {
-      "kind": "column_load",
-      "label": "Tool",
-      "file": "tests/services/ai/test_agent_loader.py",
-      "function": "test_only_active_tools_are_exposed"
-    },
-    {
-      "kind": "column_load",
-      "label": "User",
-      "file": "tests/api/test_auth_endpoints.py",
-      "function": "_admin_and_target"
-    },
-    {
-      "kind": "lazy_load",
-      "label": "Agent.tools",
-      "file": "tests/services/ai/test_agent_models.py",
-      "function": "test_the_default_agent_reads_the_app_from_the_ontology"
-    },
-    {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM \"user\"",
-      "file": "app/services/auth/domains/users/accounts.py",
-      "function": "create_user"
+      "label": "SELECT ... FROM \"user\" WHERE \"user\".email != :email_1",
+      "file": "app/services/auth/domains/users/queries.py",
+      "function": "member_count"
     },
     {
       "kind": "repeated_statement",
@@ -130,51 +16,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM \"user\" WHERE \"user\".email IN (__[POSTCOMPILE_email_1]) AND \"user\".deleted_at IS NULL",
-      "file": "app/services/auth/domains/users/accounts.py",
-      "function": "get_user_ids_by_emails"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM \"user\" WHERE \"user\".id = :id_1",
-      "file": "app/services/auth/domains/users/deletion.py",
-      "function": "hard_delete_user"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM \"user\" WHERE \"user\".id = :id_1",
-      "file": "app/services/auth/domains/users/deletion.py",
-      "function": "restore_user"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM \"user\" WHERE \"user\".id IN (__[POSTCOMPILE_id_1]) AND \"user\".deleted_at IS NULL",
-      "file": "app/services/auth/domains/users/accounts.py",
-      "function": "get_users_by_ids"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM agent AS agent_1 JOIN agent_tool AS agent_tool_1 ON agent_1.id = agent_tool_1.agent_id JOIN tool ON tool.id = agent_tool_1.tool_id WHERE agent_1.id IN (__[POSTCOMPILE_primary_keys])",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "agent_by_slug"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM agent WHERE agent.slug = :slug_1",
       "file": "app/services/ai/domains/chat/queries.py",
       "function": "agent_by_slug"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM agent WHERE agent.slug IN (__[POSTCOMPILE_slug_1])",
-      "file": "app/services/ai/fixtures/agent_fixtures.py",
-      "function": "seed_missing_agents"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM agent_user_memory WHERE agent_user_memory.user_id = :user_id_1",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "user_memory_for"
     },
     {
       "kind": "repeated_statement",
@@ -196,63 +40,15 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM blog_post WHERE blog_post.slug = :slug_1 AND blog_post.id != :id_1",
-      "file": "app/services/blog/service.py",
-      "function": "_ensure_slug_available"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM blog_post WHERE blog_post.slug = :slug_1 AND blog_post.status = :status_1",
-      "file": "app/services/blog/service.py",
-      "function": "_get_post_by_slug"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM blog_post WHERE blog_post.status = :status_1",
-      "file": "app/services/blog/service.py",
-      "function": "list_posts"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM blog_post WHERE blog_post.status = :status_1 ORDER BY blog_post.created_at DESC LIMIT :param_1 OFFSET :param_2",
-      "file": "app/services/blog/service.py",
-      "function": "list_posts"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM blog_post_tag JOIN blog_tag ON blog_tag.id = blog_post_tag.tag_id WHERE blog_post_tag.post_id IN (__[POSTCOMPILE_post_id_1]) ORDER BY blog_tag.name",
       "file": "app/services/blog/queries.py",
       "function": "tags_for_posts"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM blog_tag WHERE blog_tag.id = :id_1",
-      "file": "app/services/blog/service.py",
-      "function": "_get_tag_model"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM blog_tag WHERE blog_tag.slug = :slug_1",
       "file": "app/services/blog/domains/posts/tags.py",
       "function": "get_or_create_tag"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM context_module WHERE context_module.slug = :slug_1",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "context_module_by_slug"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM conversation LEFT OUTER JOIN sentiment_analysis ON sentiment_analysis.conversation_id = conversation.id WHERE sentiment_analysis.id IS NULL ORDER BY conversation.updated_at LIMIT :param_1",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "unscored_conversations"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM conversation ORDER BY conversation.updated_at DESC",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "conversations_with_messages"
     },
     {
       "kind": "repeated_statement",
@@ -274,15 +70,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM conversation_message WHERE conversation_message.conversation_id IN (__[POSTCOMPILE_primary_keys])",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "conversations_with_messages"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM conversation_message WHERE conversation_message.id IN (__[POSTCOMPILE_id_1])",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "existing_message_ids"
+      "label": "SELECT ... FROM document WHERE document.content_hash = :content_hash_1 AND document.deleted_at IS NULL",
+      "file": "app/services/documents/queries.py",
+      "function": "document_by_content"
     },
     {
       "kind": "repeated_statement",
@@ -298,105 +88,15 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM document WHERE document.id = :id_1 AND document.deleted_at IS NULL AND document.owner_user_id = :owner_user_id_1",
-      "file": "app/services/documents/queries.py",
-      "function": "document_by_id"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM document_page WHERE document_page.document_id = :document_id_1 AND document_page.page_number = :page_number_1",
-      "file": "app/services/documents/queries.py",
-      "function": "page_for"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM document_page WHERE document_page.document_id = :document_id_1 ORDER BY document_page.page_number",
-      "file": "app/services/documents/queries.py",
-      "function": "pages_for"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM document_tag WHERE document_tag.document_id = :document_id_1 AND document_tag.label = :label_1",
       "file": "app/services/documents/service.py",
       "function": "tag"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM document_tag WHERE document_tag.document_id = :document_id_1 ORDER BY document_tag.label",
-      "file": "app/services/documents/queries.py",
-      "function": "tags_for"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM document_tag WHERE document_tag.document_id IN (__[POSTCOMPILE_document_id_1]) ORDER BY document_tag.document_id, document_tag.label",
-      "file": "app/services/documents/queries.py",
-      "function": "tags_for_many"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM email_verification_token WHERE email_verification_token.token = :token_1",
-      "file": "tests/services/test_auth_integration.py",
-      "function": "test_resend_marks_prior_token_used"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM email_verification_token WHERE email_verification_token.user_id = :user_id_1 AND email_verification_token.used = false",
-      "file": "app/services/auth/domains/users/verification.py",
-      "function": "_invalidate_prior_email_verification_tokens"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account",
-      "file": "tests/services/test_finance_import.py",
-      "function": "_count"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account WHERE finance_account.deleted_at IS NULL",
-      "file": "app/services/finance/domains/ledger/queries/networth.py",
-      "function": "account_rollup"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account WHERE finance_account.deleted_at IS NULL",
-      "file": "tests/services/test_finance_demo_seed.py",
-      "function": "_accounts"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account WHERE finance_account.deleted_at IS NULL AND NOT finance_account.is_hidden",
-      "file": "app/services/finance/domains/ledger/queries/accounts.py",
-      "function": "accounts_page"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account WHERE finance_account.deleted_at IS NULL AND NOT finance_account.is_hidden ORDER BY finance_account.classification, finance_account.name LIMIT :param_1 OFFSET :param_2",
-      "file": "app/services/finance/domains/ledger/queries/accounts.py",
-      "function": "accounts_page"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.account_type = :account_type_1 AND finance_account.owner_user_id = :owner_user_id_1 ORDER BY finance_account.id",
-      "file": "app/services/finance/domains/planning/queries.py",
-      "function": "accounts_of_type"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id = :owner_user_id_1",
       "file": "app/services/finance/domains/detection/queries.py",
       "function": "account_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/ledger/queries/accounts.py",
-      "function": "accounts_page"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/ledger/queries/networth.py",
-      "function": "account_rollup"
     },
     {
       "kind": "repeated_statement",
@@ -412,25 +112,7 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id = :owner_user_id_1 ORDER BY finance_account.classification, finance_account.name LIMIT :param_1 OFFSET :param_2",
-      "file": "app/services/finance/domains/ledger/queries/accounts.py",
-      "function": "accounts_page"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id = :owner_user_id_1 ORDER BY finance_account.id",
-      "file": "app/services/finance/domains/ledger/queries/networth.py",
-      "function": "live_accounts_for_owner"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id IS NULL",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "account_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account WHERE finance_account.deleted_at IS NULL ORDER BY finance_account.id",
       "file": "app/services/finance/domains/ledger/queries/networth.py",
       "function": "live_accounts_for_owner"
     },
@@ -460,12 +142,6 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account WHERE finance_account.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/seeds/demo_seed/shared.py",
-      "function": "_demo_accounts"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_account WHERE finance_account.owner_user_id = :owner_user_id_1 AND finance_account.deleted_at IS NULL AND finance_account.classification = :classification_1 AND finance_account.account_type IN (__[POSTCOMPILE_account_type_1]) AND finance_account.is_closed IS false AND finance_account.is_hidden IS false",
       "file": "app/services/finance/domains/detection/queries.py",
       "function": "account_rows_where"
@@ -473,18 +149,6 @@
     {
       "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_account WHERE finance_account.owner_user_id = :owner_user_id_1 AND finance_account.deleted_at IS NULL AND finance_account.classification = :classification_1 AND finance_account.is_closed IS false AND finance_account.is_hidden IS false",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "account_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account WHERE finance_account.owner_user_id IS NULL AND finance_account.deleted_at IS NULL AND finance_account.classification = :classification_1 AND finance_account.account_type IN (__[POSTCOMPILE_account_type_1]) AND finance_account.is_closed IS false AND finance_account.is_hidden IS false",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "account_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_account WHERE finance_account.owner_user_id IS NULL AND finance_account.deleted_at IS NULL AND finance_account.classification = :classification_1 AND finance_account.is_closed IS false AND finance_account.is_hidden IS false",
       "file": "app/services/finance/domains/detection/queries.py",
       "function": "account_rows_where"
     },
@@ -502,51 +166,15 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_analyst_snapshot WHERE finance_analyst_snapshot.owner_user_id = :owner_user_id_1 AND finance_analyst_snapshot.as_of_date < :as_of_date_1 ORDER BY finance_analyst_snapshot.as_of_date DESC LIMIT :param_1",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "analyst_snapshot_before"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_analyst_snapshot WHERE finance_analyst_snapshot.owner_user_id = :owner_user_id_1 AND finance_analyst_snapshot.as_of_date = :as_of_date_1",
       "file": "app/services/finance/domains/detection/queries.py",
       "function": "analyst_snapshot_on"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_balance_snapshot JOIN finance_account ON finance_account.id = finance_balance_snapshot.account_id WHERE finance_balance_snapshot.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_balance_snapshot.balance_date >= :balance_date_1 AND finance_account.deleted_at IS NULL AND finance_account.owner_user_id = :owner_user_id_1 GROUP BY finance_balance_snapshot.balance_date, finance_account.classification ORDER BY finance_balance_snapshot.balance_date",
-      "file": "app/services/finance/domains/ledger/queries/networth.py",
-      "function": "balance_class_series"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_balance_snapshot WHERE finance_balance_snapshot.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_balance_snapshot.balance_date >= :balance_date_1 AND finance_balance_snapshot.balance_date <= :balance_date_2",
-      "file": "app/services/finance/domains/ledger/queries/networth.py",
-      "function": "balance_snapshots_between"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_budget WHERE finance_budget.name = :name_1 AND finance_budget.deleted_at IS NULL AND finance_budget.owner_user_id = :owner_user_id_1 ORDER BY finance_budget.id",
       "file": "app/services/finance/domains/planning/budgets/queries.py",
       "function": "monthly_budget"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_budget WHERE finance_budget.name = :name_1 AND finance_budget.deleted_at IS NULL ORDER BY finance_budget.id",
-      "file": "app/services/finance/domains/planning/budgets/queries.py",
-      "function": "monthly_budget"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_budget_category WHERE finance_budget_category.budget_id = :budget_id_1 AND finance_budget_category.category_id IS NOT NULL",
-      "file": "app/services/finance/domains/planning/budgets/queries.py",
-      "function": "budget_lines_with_category"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_budget_category WHERE finance_budget_category.budget_id = :budget_id_1 AND finance_budget_category.category_id IS NOT NULL AND finance_budget_category.period_month IS NULL",
-      "file": "app/services/finance/domains/planning/budgets/queries.py",
-      "function": "dismissal_marker_lines"
     },
     {
       "kind": "repeated_statement",
@@ -568,27 +196,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_budget_category WHERE finance_budget_category.id = :id_1 AND finance_budget_category.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/planning/budgets/queries.py",
-      "function": "budget_line_by_id"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_category",
-      "file": "tests/services/test_finance_import.py",
-      "function": "_count"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_category WHERE finance_category.id IN (__[POSTCOMPILE_id_1])",
       "file": "app/services/finance/domains/ledger/queries/categories.py",
       "function": "category_names_by_id"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_category WHERE finance_category.owner_user_id IS NULL OR finance_category.owner_user_id = :owner_user_id_1 ORDER BY finance_category.name",
-      "file": "app/services/finance/domains/ledger/queries/categories.py",
-      "function": "all_categories"
     },
     {
       "kind": "repeated_statement",
@@ -622,37 +232,7 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_connection WHERE finance_connection.deleted_at IS NULL",
-      "file": "app/services/finance/domains/ledger/queries/networth.py",
-      "function": "connection_rollup"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_connection WHERE finance_connection.deleted_at IS NULL AND finance_connection.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/ledger/queries/networth.py",
-      "function": "connection_rollup"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_connection WHERE finance_connection.deleted_at IS NULL AND finance_connection.provider = :provider_1 AND finance_connection.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/adapters/providers/queries.py",
-      "function": "connections_for_owner"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_connection WHERE finance_connection.id = :id_1 AND finance_connection.deleted_at IS NULL AND finance_connection.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/adapters/providers/queries.py",
-      "function": "connection_by_id_live"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_connection WHERE finance_connection.provider = :provider_1 AND finance_connection.provider_item_id = :provider_item_id_1",
-      "file": "app/services/finance/adapters/providers/queries.py",
-      "function": "connection_by_provider_item"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_connection WHERE finance_connection.provider = :provider_1 AND finance_connection.provider_item_id = :provider_item_id_1 AND finance_connection.deleted_at IS NULL",
       "file": "app/services/finance/adapters/providers/queries.py",
       "function": "connection_by_provider_item"
     },
@@ -676,51 +256,15 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_holding JOIN finance_account ON finance_account.id = finance_holding.account_id WHERE finance_holding.deleted_at IS NULL AND finance_account.deleted_at IS NULL AND finance_holding.owner_user_id = :owner_user_id_1 ORDER BY finance_holding.as_of_date",
-      "file": "app/services/finance/domains/investments/queries.py",
-      "function": "live_holdings_joined"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_holding WHERE finance_holding.account_id = :account_id_1 AND finance_holding.security_id = :security_id_1 AND finance_holding.as_of_date = :as_of_date_1",
       "file": "app/services/finance/domains/investments/queries.py",
       "function": "holding_by_key"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_holding WHERE finance_holding.account_id IN (__[POSTCOMPILE_account_id_1])",
-      "file": "app/services/finance/domains/ledger/queries/networth.py",
-      "function": "holding_quantities"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_icon WHERE finance_icon.domain IN (__[POSTCOMPILE_domain_1])",
       "file": "app/services/finance/domains/ledger/queries/merchants.py",
       "function": "icons_by_domains"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_import_batch",
-      "file": "tests/services/test_finance_import.py",
-      "function": "_count"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_import_batch WHERE finance_import_batch.owner_user_id = :owner_user_id_1 AND finance_import_batch.file_sha256 = :file_sha256_1",
-      "file": "app/services/finance/adapters/importers/queries.py",
-      "function": "prior_batch"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_import_batch WHERE finance_import_batch.source_type = :source_type_1",
-      "file": "tests/services/test_finance_plaid.py",
-      "function": "_batches"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_import_profile",
-      "file": "tests/services/test_finance_reference_seed.py",
-      "function": "test_seeding_twice_changes_nothing"
     },
     {
       "kind": "repeated_statement",
@@ -742,27 +286,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_insight WHERE finance_insight.insight_type = :insight_type_1",
-      "file": "tests/services/test_finance_insights.py",
-      "function": "test_dismiss_survives_rerun"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_insight WHERE finance_insight.owner_user_id = :owner_user_id_1 AND finance_insight.dedup_key = :dedup_key_1",
       "file": "app/services/finance/domains/detection/queries.py",
       "function": "insight_exists"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_insight WHERE finance_insight.owner_user_id = :owner_user_id_1 AND finance_insight.dedup_key = :dedup_key_1",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "insight_first_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_insight WHERE finance_insight.owner_user_id = :owner_user_id_1 AND finance_insight.insight_type = :insight_type_1 AND finance_insight.related_stream_id = :related_stream_id_1",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "insight_rows_where"
     },
     {
       "kind": "repeated_statement",
@@ -772,33 +298,21 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_insight WHERE finance_insight.owner_user_id = :owner_user_id_1 AND finance_insight.status = :status_1 ORDER BY finance_insight.id DESC",
-      "file": "app/services/finance/domains/planning/queries.py",
-      "function": "insights_list"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_insight WHERE finance_insight.related_stream_id IN (__[POSTCOMPILE_related_stream_id_1])",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "insight_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_liability_detail",
-      "file": "tests/services/test_finance_plaid.py",
-      "function": "_liability_rows"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_liability_detail WHERE finance_liability_detail.account_id IN (__[POSTCOMPILE_account_id_1])",
       "file": "app/services/finance/domains/ledger/queries/accounts.py",
       "function": "liability_details_by_account"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_merchant WHERE finance_merchant.id IN (__[POSTCOMPILE_id_1])",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "merchant_names_by_ids"
+      "label": "SELECT ... FROM finance_merchant WHERE finance_merchant.deleted_at IS NULL AND (finance_merchant.owner_user_id = :owner_user_id_1 OR finance_merchant.owner_user_id IS NULL) ORDER BY finance_merchant.name",
+      "file": "app/services/finance/domains/ledger/queries/merchants.py",
+      "function": "merchants_for_owner"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM finance_merchant WHERE finance_merchant.id = :pk_1",
+      "file": "app/services/finance/domains/ledger/queries/merchants.py",
+      "function": "merchant_by_id"
     },
     {
       "kind": "repeated_statement",
@@ -814,12 +328,6 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_merchant_alias",
-      "file": "tests/services/test_finance_payee_aliases.py",
-      "function": "_stored"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_merchant_alias WHERE finance_merchant_alias.normalized_alias IN (__[POSTCOMPILE_normalized_alias_1]) AND finance_merchant_alias.owner_user_id = :owner_user_id_1",
       "file": "app/services/finance/domains/ledger/queries/merchants.py",
       "function": "merchant_aliases_by_normalized"
@@ -829,42 +337,6 @@
       "label": "SELECT ... FROM finance_merchant_alias WHERE finance_merchant_alias.normalized_alias IN (__[POSTCOMPILE_normalized_alias_1]) AND finance_merchant_alias.owner_user_id IS NULL",
       "file": "app/services/finance/domains/ledger/queries/merchants.py",
       "function": "merchant_aliases_by_normalized"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_merchant_alias WHERE finance_merchant_alias.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/ledger/queries/merchants.py",
-      "function": "delete_merchant_aliases"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_net_worth_snapshot",
-      "file": "tests/services/test_finance_demo_seed.py",
-      "function": "test_clear_repairs_the_net_worth_history"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_net_worth_snapshot",
-      "file": "tests/services/test_finance_service.py",
-      "function": "test_recompute_is_idempotent"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_net_worth_snapshot WHERE finance_net_worth_snapshot.as_of_date >= :as_of_date_1 AND finance_net_worth_snapshot.currency = :currency_1 AND finance_net_worth_snapshot.owner_user_id = :owner_user_id_1 ORDER BY finance_net_worth_snapshot.as_of_date",
-      "file": "app/services/finance/domains/ledger/queries/networth.py",
-      "function": "net_worth_series_since"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_net_worth_snapshot WHERE finance_net_worth_snapshot.currency = :currency_1 AND finance_net_worth_snapshot.as_of_date >= :as_of_date_1 AND finance_net_worth_snapshot.as_of_date <= :as_of_date_2 AND finance_net_worth_snapshot.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/ledger/queries/networth.py",
-      "function": "net_worth_snapshots_between"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_recurring_stream",
-      "file": "tests/services/test_finance_stream_regimes.py",
-      "function": "_rows"
     },
     {
       "kind": "repeated_statement",
@@ -880,37 +352,7 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.account_id IN (__[POSTCOMPILE_account_id_1])",
-      "file": "app/services/finance/seeds/demo_seed/curate.py",
-      "function": "_count_derived"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.deleted_at IS NULL",
-      "file": "app/services/finance/domains/planning/recurring/queries.py",
-      "function": "all_live_streams"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.deleted_at IS NULL",
-      "file": "tests/services/_finance_factories.py",
-      "function": "live_streams"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.deleted_at IS NULL AND finance_recurring_stream.name = :name_1",
-      "file": "tests/services/_finance_factories.py",
-      "function": "declare_bill"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.deleted_at IS NULL AND finance_recurring_stream.status != :status_1 AND finance_recurring_stream.owner_user_id = :owner_user_id_1 ORDER BY finance_recurring_stream.next_expected_date",
-      "file": "app/services/finance/domains/planning/recurring/queries.py",
-      "function": "active_streams"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.deleted_at IS NULL AND finance_recurring_stream.status != :status_1 ORDER BY finance_recurring_stream.next_expected_date",
       "file": "app/services/finance/domains/planning/recurring/queries.py",
       "function": "active_streams"
     },
@@ -919,18 +361,6 @@
       "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.id = :id_1 AND finance_recurring_stream.deleted_at IS NULL AND finance_recurring_stream.owner_user_id = :owner_user_id_1",
       "file": "app/services/finance/domains/planning/recurring/queries.py",
       "function": "stream_by_id"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.id IN (__[POSTCOMPILE_id_1])",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "streams_by_ids"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.id IN (__[POSTCOMPILE_id_1]) AND finance_recurring_stream.deleted_at IS NULL AND finance_recurring_stream.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/planning/recurring/queries.py",
-      "function": "streams_by_ids"
     },
     {
       "kind": "repeated_statement",
@@ -964,18 +394,6 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.owner_user_id = :owner_user_id_1 AND finance_recurring_stream.deleted_at IS NULL",
-      "file": "app/services/finance/seeds/demo_seed/seed.py",
-      "function": "seed_demo"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.owner_user_id = :owner_user_id_1 AND finance_recurring_stream.deleted_at IS NULL AND finance_recurring_stream.direction = :direction_1 AND finance_recurring_stream.is_subscription IS false AND finance_recurring_stream.source = :source_1",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "promotable_streams"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.owner_user_id = :owner_user_id_1 AND finance_recurring_stream.deleted_at IS NULL AND finance_recurring_stream.direction = :direction_1 AND finance_recurring_stream.is_subscription IS true AND finance_recurring_stream.is_muted IS false AND (finance_recurring_stream.paused_until IS NULL OR finance_recurring_stream.paused_until <= :paused_until_1)",
       "file": "app/services/finance/domains/detection/queries.py",
       "function": "stream_ids_where"
@@ -983,12 +401,6 @@
     {
       "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.owner_user_id = :owner_user_id_1 AND finance_recurring_stream.deleted_at IS NULL AND finance_recurring_stream.status = :status_1 AND finance_recurring_stream.is_active IS true AND finance_recurring_stream.is_muted IS false AND (finance_recurring_stream.paused_until IS NULL OR finance_recurring_stream.paused_until <= :paused_until_1) AND finance_recurring_stream.next_expected_date IS NOT NULL AND (finance_recurring_stream.account_id IS NULL OR finance_recurring_stream.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id = :owner_user_id_2))",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "stream_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.owner_user_id = :owner_user_id_1 AND finance_recurring_stream.deleted_at IS NULL AND finance_recurring_stream.status = :status_1 AND finance_recurring_stream.is_active IS true AND finance_recurring_stream.is_muted IS false AND (finance_recurring_stream.paused_until IS NULL OR finance_recurring_stream.paused_until <= :paused_until_1) AND finance_recurring_stream.next_expected_date IS NOT NULL AND (finance_recurring_stream.account_id IS NULL OR finance_recurring_stream.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id IS NULL))",
       "file": "app/services/finance/domains/detection/queries.py",
       "function": "stream_rows_where"
     },
@@ -1009,12 +421,6 @@
       "label": "SELECT ... FROM finance_recurring_stream WHERE finance_recurring_stream.owner_user_id = :owner_user_id_1 AND finance_recurring_stream.source = :source_1 AND finance_recurring_stream.is_user_confirmed IS false AND finance_recurring_stream.provider_stream_id IS NULL AND (finance_recurring_stream.id NOT IN (__[POSTCOMPILE_id_1]))",
       "file": "app/services/finance/domains/detection/queries.py",
       "function": "stream_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_security WHERE finance_security.cusip = :cusip_1",
-      "file": "app/services/finance/domains/investments/queries.py",
-      "function": "security_by_identifier"
     },
     {
       "kind": "repeated_statement",
@@ -1066,129 +472,15 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_trade WHERE finance_trade.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_trade.security_id IS NOT NULL ORDER BY finance_trade.account_id, finance_trade.trade_date",
-      "file": "app/services/finance/domains/ledger/queries/networth.py",
-      "function": "priced_trade_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_trade WHERE finance_trade.owner_user_id = :owner_user_id_1 AND finance_trade.deleted_at IS NULL AND finance_trade.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) ORDER BY finance_trade.trade_date DESC, finance_trade.id DESC LIMIT :param_1",
-      "file": "app/services/finance/domains/investments/queries.py",
-      "function": "trades_feed"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction",
-      "file": "tests/services/test_finance_demo_seed.py",
-      "function": "_transactions"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction",
-      "file": "tests/services/test_finance_import.py",
-      "function": "_count"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction JOIN finance_category ON finance_category.id = finance_transaction.category_id WHERE finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.deleted_at IS NULL AND finance_transaction.recurring_stream_id IN (__[POSTCOMPILE_recurring_stream_id_1]) AND finance_transaction.category_id IS NOT NULL",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "stream_member_categories"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_transaction JOIN finance_category ON finance_category.id = finance_transaction.category_id WHERE finance_transaction.recurring_stream_id IN (__[POSTCOMPILE_recurring_stream_id_1]) AND finance_transaction.deleted_at IS NULL GROUP BY finance_transaction.recurring_stream_id, finance_category.name",
       "file": "app/services/finance/domains/planning/recurring/queries.py",
       "function": "stream_member_category_votes"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction JOIN finance_category ON finance_transaction.category_id = finance_category.id WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.date < :date_2 AND finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.is_split IS false GROUP BY finance_category.name",
-      "file": "app/services/finance/domains/ledger/queries/categories.py",
-      "function": "category_spend_totals"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.account_id = :account_id_1 AND finance_transaction.deleted_at IS NULL AND coalesce(finance_transaction.external_id_source, :coalesce_1) != :coalesce_2 LIMIT :param_1",
-      "file": "app/services/finance/domains/ledger/queries/accounts.py",
-      "function": "has_nonreconcile_register"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.account_id = :account_id_1 AND finance_transaction.deleted_at IS NULL AND finance_transaction.import_hash = :import_hash_1",
-      "file": "app/services/finance/domains/ledger/queries/transactions.py",
-      "function": "dedup_match"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.account_id = :account_id_1 AND finance_transaction.deleted_at IS NULL AND finance_transaction.source = :source_1 AND finance_transaction.external_id = :external_id_1",
-      "file": "app/services/finance/domains/ledger/queries/transactions.py",
-      "function": "dedup_match"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.account_id = :account_id_1 AND finance_transaction.deleted_at IS NULL AND finance_transaction.status = :status_1 AND finance_transaction.date <= :date_1",
-      "file": "app/services/finance/domains/ledger/queries/accounts.py",
-      "function": "register_balance_through"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.account_id = :account_id_1 AND finance_transaction.external_id_source = :external_id_source_1 AND finance_transaction.date = :date_1 AND finance_transaction.deleted_at IS NULL",
-      "file": "app/services/finance/domains/ledger/queries/accounts.py",
-      "function": "reconcile_adjustment_on"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1])",
-      "file": "app/services/finance/seeds/demo_seed/clear.py",
-      "function": "_delete_demo_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_transaction.deleted_at IS NOT NULL",
-      "file": "app/services/finance/adapters/importers/queries.py",
-      "function": "deleted_transactions_for_accounts"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_transaction.deleted_at IS NULL",
-      "file": "app/services/finance/adapters/importers/queries.py",
-      "function": "live_transactions_for_accounts"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 GROUP BY finance_transaction.account_id, finance_transaction.date ORDER BY finance_transaction.account_id, finance_transaction.date",
-      "file": "app/services/finance/domains/ledger/queries/networth.py",
-      "function": "daily_register_deltas"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_transaction.deleted_at IS NULL AND finance_transaction.is_transfer IS false AND finance_transaction.merchant_id IS NULL",
-      "file": "app/services/finance/seeds/demo_seed/curate.py",
-      "function": "_name_payees"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_transaction.source = :source_1 AND finance_transaction.deleted_at IS NULL",
-      "file": "app/services/finance/adapters/providers/queries.py",
-      "function": "provider_rows_for_accounts"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.category_id IN (__[POSTCOMPILE_category_id_1]) AND finance_transaction.deleted_at IS NULL AND finance_transaction.amount < :amount_1 AND finance_transaction.is_transfer IS false GROUP BY finance_transaction.category_id",
-      "file": "app/services/finance/domains/planning/budgets/queries.py",
-      "function": "category_first_spend"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND (finance_transaction.recurring_stream_id IS NULL OR NOT (EXISTS (SELECT finance_recurring_stream.id FROM finance_recurring_stream WHERE finance_recurring_stream.id = finance_transaction.recurring_stream_id AND finance_recurring_stream.deleted_at IS NULL))) AND finance_transaction.amount < :amount_1 AND finance_transaction.owner_user_id = :owner_user_id_1 AND abs(finance_transaction.amount) BETWEEN :abs_1 AND :abs_2 AND finance_transaction.date BETWEEN :date_1 AND :date_2 ORDER BY finance_transaction.date DESC LIMIT :param_1",
       "file": "app/services/finance/domains/planning/recurring/queries.py",
       "function": "candidate_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.is_transfer IS false AND finance_transaction.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/ledger/queries/transactions.py",
-      "function": "transactions_page"
     },
     {
       "kind": "repeated_statement",
@@ -1204,129 +496,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.is_transfer IS false AND finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.account_id = :account_id_1",
-      "file": "app/services/finance/domains/ledger/queries/transactions.py",
-      "function": "transactions_page"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.is_transfer IS false AND finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.account_id = :account_id_1 ORDER BY finance_transaction.date DESC, finance_transaction.id DESC LIMIT :param_1 OFFSET :param_2",
-      "file": "app/services/finance/domains/ledger/queries/transactions.py",
-      "function": "transactions_page"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.is_transfer IS false AND finance_transaction.owner_user_id = :owner_user_id_1 ORDER BY finance_transaction.date DESC, finance_transaction.id DESC LIMIT :param_1 OFFSET :param_2",
-      "file": "app/services/finance/domains/ledger/queries/transactions.py",
-      "function": "transactions_page"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1]) GROUP BY finance_transaction.account_id",
-      "file": "app/services/finance/domains/ledger/queries/accounts.py",
-      "function": "transaction_totals_by_account"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.category_id IS NOT NULL AND (finance_transaction.category_id NOT IN (SELECT finance_category.id FROM finance_category WHERE lower(finance_category.name) IN (__[POSTCOMPILE_lower_1]))) AND finance_transaction.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/ledger/queries/categories.py",
-      "function": "categorized_history"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.date < :date_2 AND finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.is_split IS false",
-      "file": "app/services/finance/domains/planning/budgets/queries.py",
-      "function": "outflow_tuples"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.date < :date_2 AND finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.is_split IS false",
-      "file": "app/services/finance/domains/planning/budgets/queries.py",
-      "function": "outflow_tuples"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.date < :date_2 AND finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.is_split IS false AND finance_transaction.category_id IN (__[POSTCOMPILE_category_id_1]) GROUP BY finance_transaction.category_id",
       "file": "app/services/finance/domains/planning/queries.py",
       "function": "spend_by_category"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.date <= :date_2 AND finance_transaction.is_transfer IS false AND finance_transaction.owner_user_id = :owner_user_id_1 GROUP BY finance_transaction.account_id",
-      "file": "app/services/finance/domains/ledger/queries/transactions.py",
-      "function": "outflow_by_account_in_window"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.is_split IS false AND (finance_transaction.category_id IS NULL OR finance_transaction.category_id IN (SELECT finance_category.id FROM finance_category WHERE lower(finance_category.name) IN (__[POSTCOMPILE_lower_1]))) AND finance_transaction.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/ledger/queries/transactions.py",
-      "function": "uncategorized_page"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.is_split IS false AND (finance_transaction.category_id IS NULL OR finance_transaction.category_id IN (SELECT finance_category.id FROM finance_category WHERE lower(finance_category.name) IN (__[POSTCOMPILE_lower_1]))) AND finance_transaction.owner_user_id = :owner_user_id_1 ORDER BY finance_transaction.date DESC",
-      "file": "app/services/finance/domains/ledger/queries/transactions.py",
-      "function": "uncategorized_page"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.is_transfer IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.date < :date_2 AND finance_transaction.recurring_stream_id IS NULL AND (finance_transaction.external_id_source IS NULL OR finance_transaction.external_id_source != :external_id_source_1) AND finance_transaction.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/planning/budgets/queries.py",
-      "function": "category_dated_amounts_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.is_transfer IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.date < :date_2 AND finance_transaction.recurring_stream_id IS NULL AND (finance_transaction.external_id_source IS NULL OR finance_transaction.external_id_source != :external_id_source_1) AND finance_transaction.owner_user_id = :owner_user_id_1 AND (finance_transaction.category_id IS NULL OR (finance_transaction.category_id NOT IN (__[POSTCOMPILE_category_id_1])))",
-      "file": "app/services/finance/domains/planning/budgets/queries.py",
-      "function": "category_dated_amounts_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.is_transfer IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.date < :date_2 AND finance_transaction.recurring_stream_id IS NULL AND (finance_transaction.external_id_source IS NULL OR finance_transaction.external_id_source != :external_id_source_1) AND finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1])",
-      "file": "app/services/finance/domains/planning/budgets/queries.py",
-      "function": "category_dated_amounts_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.is_transfer IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.date >= :date_1 AND finance_transaction.date <= :date_2 AND finance_transaction.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/ledger/queries/transactions.py",
-      "function": "dated_amounts_in_window"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.is_transfer IS false AND finance_transaction.amount != :amount_1 AND finance_transaction.owner_user_id = :owner_user_id_1 AND (lower(finance_transaction.name) LIKE lower(:name_1) OR lower(finance_transaction.original_description) LIKE lower(:original_description_1) OR lower(finance_transaction.name) LIKE lower(:name_2) OR lower(finance_transaction.original_description) LIKE lower(:original_description_2) OR lower(finance_transaction.name) LIKE lower(:name_3) OR lower(finance_transaction.original_description) LIKE lower(:original_description_3) OR lower(finance_transaction.name) LIKE lower(:name_4) OR lower(finance_transaction.original_description) LIKE lower(:original_description_4) OR lower(finance_transaction.name) LIKE lower(:name_5) OR lower(finance_transaction.original_description) LIKE lower(:original_description_5))",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.is_transfer IS false AND finance_transaction.amount != :amount_1 AND finance_transaction.owner_user_id IS NULL AND (lower(finance_transaction.name) LIKE lower(:name_1) OR lower(finance_transaction.original_description) LIKE lower(:original_description_1) OR lower(finance_transaction.name) LIKE lower(:name_2) OR lower(finance_transaction.original_description) LIKE lower(:original_description_2) OR lower(finance_transaction.name) LIKE lower(:name_3) OR lower(finance_transaction.original_description) LIKE lower(:original_description_3) OR lower(finance_transaction.name) LIKE lower(:name_4) OR lower(finance_transaction.original_description) LIKE lower(:original_description_4) OR lower(finance_transaction.name) LIKE lower(:name_5) OR lower(finance_transaction.original_description) LIKE lower(:original_description_5))",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.is_transfer IS false AND finance_transaction.transfer_group_id IS NULL AND finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_transaction.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.is_transfer IS false AND finance_transaction.transfer_group_id IS NULL AND finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.date >= :date_1",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.is_transfer IS false AND finance_transaction.transfer_group_id IS NULL AND finance_transaction.category_id IN (SELECT finance_category.id FROM finance_category WHERE finance_category.classification = :classification_1) AND finance_transaction.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.is_transfer IS false AND finance_transaction.transfer_group_id IS NULL AND finance_transaction.category_id IN (SELECT finance_category.id FROM finance_category WHERE finance_category.classification = :classification_1) AND finance_transaction.owner_user_id IS NULL",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
     },
     {
       "kind": "repeated_statement",
@@ -1336,51 +508,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.transfer_group_id IS NULL AND finance_transaction.amount < :amount_1 AND finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_transaction.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.transfer_group_id IS NULL AND finance_transaction.amount > :amount_1 AND finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_transaction.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.transfer_group_id IS NULL AND finance_transaction.amount > :amount_1 AND finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_transaction.owner_user_id IS NULL",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.is_transfer IS false AND finance_transaction.amount < :amount_1 AND finance_transaction.category_id IS NOT NULL AND finance_transaction.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/planning/budgets/queries.py",
-      "function": "categorized_outflow_history"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.merchant_id IS NOT NULL AND finance_transaction.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/ledger/queries/merchants.py",
-      "function": "named_transactions"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.merchant_id IS NOT NULL AND finance_transaction.owner_user_id = :owner_user_id_1 GROUP BY finance_transaction.merchant_id",
       "file": "app/services/finance/domains/ledger/queries/merchants.py",
       "function": "merchant_usage_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.merchant_id IS NULL AND finance_transaction.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/ledger/queries/merchants.py",
-      "function": "payeeless_transactions"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.external_id_source = :external_id_source_1 AND finance_transaction.deleted_at IS NULL",
-      "file": "tests/services/test_finance_reconcile.py",
-      "function": "test_reconcile_is_idempotent_per_date"
     },
     {
       "kind": "repeated_statement",
@@ -1432,43 +562,7 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.amount < :amount_1 AND finance_transaction.recurring_stream_id IN (__[POSTCOMPILE_recurring_stream_id_1]) AND finance_transaction.date >= :date_1 AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id = :owner_user_id_2)",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.is_transfer IS false AND finance_transaction.recurring_stream_id IS NULL AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id = :owner_user_id_2)",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.owner_user_id IS NULL AND finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND (finance_transaction.is_transfer IS false AND finance_transaction.excluded_from_reports IS false OR (EXISTS (SELECT finance_transfer.id FROM finance_transfer JOIN finance_account ON finance_account.id = (SELECT finance_transaction.account_id FROM finance_transaction WHERE finance_transaction.id = finance_transfer.to_transaction_id) WHERE finance_transfer.from_transaction_id = finance_transaction.id AND finance_transfer.status = :status_1 AND finance_account.classification = :classification_1))) AND finance_transaction.status = :status_2 AND finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1])",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.owner_user_id IS NULL AND finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.amount < :amount_1 AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id IS NULL) AND finance_transaction.date >= :date_1",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.owner_user_id IS NULL AND finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.amount < :amount_1 AND finance_transaction.category_id IS NOT NULL AND finance_transaction.date >= :date_1 AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id IS NULL)",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.owner_user_id IS NULL AND finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.amount < :amount_1 AND finance_transaction.recurring_stream_id IN (__[POSTCOMPILE_recurring_stream_id_1]) AND finance_transaction.date >= :date_1 AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id IS NULL)",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.owner_user_id IS NULL AND finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.is_transfer IS false AND finance_transaction.recurring_stream_id IS NULL AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL AND finance_account.owner_user_id IS NULL)",
       "file": "app/services/finance/domains/detection/queries.py",
       "function": "transaction_rows_where"
     },
@@ -1492,12 +586,6 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.recurring_stream_id IN (__[POSTCOMPILE_recurring_stream_id_1])",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "transaction_rows_where"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.recurring_stream_id IN (__[POSTCOMPILE_recurring_stream_id_1]) AND finance_transaction.deleted_at IS NULL AND finance_transaction.owner_user_id = :owner_user_id_1",
       "file": "app/services/finance/domains/detection/queries.py",
       "function": "member_ids_of_streams"
@@ -1510,39 +598,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction WHERE finance_transaction.source = :source_1",
-      "file": "tests/services/test_finance_plaid.py",
-      "function": "_plaid_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction_split JOIN finance_transaction ON finance_transaction.id = finance_transaction_split.parent_transaction_id JOIN finance_category ON finance_transaction_split.category_id = finance_category.id WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.date < :date_2 AND finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.is_split IS true GROUP BY finance_category.name",
-      "file": "app/services/finance/domains/ledger/queries/categories.py",
-      "function": "category_spend_totals"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction_split JOIN finance_transaction ON finance_transaction.id = finance_transaction_split.parent_transaction_id WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.date < :date_2 AND finance_transaction.account_id IN (__[POSTCOMPILE_account_id_1]) AND finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.is_split IS true",
-      "file": "app/services/finance/domains/planning/budgets/queries.py",
-      "function": "outflow_tuples"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction_split JOIN finance_transaction ON finance_transaction.id = finance_transaction_split.parent_transaction_id WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.date < :date_2 AND finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.is_split IS true",
-      "file": "app/services/finance/domains/planning/budgets/queries.py",
-      "function": "outflow_tuples"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_transaction_split JOIN finance_transaction ON finance_transaction.id = finance_transaction_split.parent_transaction_id WHERE finance_transaction.deleted_at IS NULL AND finance_transaction.dedup_status != :dedup_status_1 AND finance_transaction.excluded_from_reports IS false AND finance_transaction.account_id IN (SELECT finance_account.id FROM finance_account WHERE finance_account.deleted_at IS NULL) AND finance_transaction.amount < :amount_1 AND finance_transaction.date >= :date_1 AND finance_transaction.date < :date_2 AND finance_transaction.owner_user_id = :owner_user_id_1 AND finance_transaction.is_split IS true AND finance_transaction_split.category_id IN (__[POSTCOMPILE_category_id_1]) GROUP BY finance_transaction_split.category_id",
       "file": "app/services/finance/domains/planning/queries.py",
       "function": "spend_by_category"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transaction_split WHERE finance_transaction_split.parent_transaction_id IN (__[POSTCOMPILE_parent_transaction_id_1]) ORDER BY finance_transaction_split.parent_transaction_id, finance_transaction_split.sort_order",
-      "file": "app/services/finance/domains/ledger/queries/splits.py",
-      "function": "splits_for_parents"
     },
     {
       "kind": "repeated_statement",
@@ -1558,51 +616,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transfer WHERE finance_transfer.from_account_id IN (__[POSTCOMPILE_from_account_id_1]) OR finance_transfer.to_account_id IN (__[POSTCOMPILE_to_account_id_1])",
-      "file": "app/services/finance/seeds/demo_seed/curate.py",
-      "function": "_count_derived"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transfer WHERE finance_transfer.from_transaction_id IS NOT NULL AND finance_transfer.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "claimed_leg_ids"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transfer WHERE finance_transfer.from_transaction_id IS NOT NULL AND finance_transfer.owner_user_id IS NULL",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "claimed_leg_ids"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transfer WHERE finance_transfer.to_transaction_id IS NOT NULL AND finance_transfer.owner_user_id = :owner_user_id_1",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "claimed_leg_ids"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_transfer WHERE finance_transfer.to_transaction_id IS NOT NULL AND finance_transfer.owner_user_id IS NULL",
-      "file": "app/services/finance/domains/detection/queries.py",
-      "function": "claimed_leg_ids"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM finance_valuation WHERE finance_valuation.account_id = :account_id_1 AND finance_valuation.as_of_date = :as_of_date_1 AND finance_valuation.source = :source_1",
       "file": "app/services/finance/domains/ledger/queries/accounts.py",
       "function": "valuation_by_key"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_valuation WHERE finance_valuation.account_id = :account_id_1 AND finance_valuation.source = :source_1 ORDER BY finance_valuation.as_of_date DESC LIMIT :param_1",
-      "file": "app/services/finance/domains/ledger/queries/accounts.py",
-      "function": "latest_valuation_row"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_valuation WHERE finance_valuation.account_id = :account_id_1 ORDER BY finance_valuation.as_of_date",
-      "file": "app/services/finance/domains/ledger/queries/accounts.py",
-      "function": "valuations_for_account"
     },
     {
       "kind": "repeated_statement",
@@ -1612,27 +628,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM finance_valuation WHERE finance_valuation.account_id IN (__[POSTCOMPILE_account_id_1]) ORDER BY finance_valuation.account_id, finance_valuation.as_of_date",
-      "file": "app/services/finance/domains/ledger/queries/networth.py",
-      "function": "valuations_for_accounts"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM insight_event WHERE insight_event.event_type IN (__[POSTCOMPILE_event_type_1])",
-      "file": "app/services/insights/queries/events.py",
-      "function": "events_where"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM insight_metric WHERE insight_metric.metric_type_id = :metric_type_id_1 AND insight_metric.date = :date_1 AND insight_metric.period = :period_1",
       "file": "app/services/insights/queries/metrics.py",
       "function": "metric_on"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM insight_metric WHERE insight_metric.metric_type_id IN (__[POSTCOMPILE_metric_type_id_1]) AND insight_metric.period = :period_1",
-      "file": "app/services/insights/queries/metrics.py",
-      "function": "metrics_where"
     },
     {
       "kind": "repeated_statement",
@@ -1648,9 +646,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM insight_record WHERE insight_record.metric_type_id = :metric_type_id_1",
-      "file": "app/services/insights/queries/metrics.py",
-      "function": "record_for_type"
+      "label": "SELECT ... FROM insight_metric_type WHERE insight_metric_type.source_id = :source_id_1 AND insight_metric_type.key = :key_1",
+      "file": "app/services/insights/seed.py",
+      "function": "seed_insight_tables"
     },
     {
       "kind": "repeated_statement",
@@ -1660,27 +658,33 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM job_execution WHERE job_execution.job_id = :job_id_1",
-      "file": "app/services/scheduler/scheduled_task_manager.py",
-      "function": "list_executions"
+      "label": "SELECT ... FROM insight_source WHERE insight_source.key = :key_1",
+      "file": "app/services/insights/seed.py",
+      "function": "seed_insight_tables"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM job_execution WHERE job_execution.job_id = :job_id_1 ORDER BY job_execution.started_at DESC LIMIT :param_1 OFFSET :param_2",
-      "file": "app/services/scheduler/scheduled_task_manager.py",
-      "function": "list_executions"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM large_language_model",
-      "file": "app/services/ai/domains/llm/etl/queries.py",
-      "function": "all_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM large_language_model WHERE large_language_model.model_id = :model_id_1 OR (large_language_model.model_id LIKE '%' || :model_id_2) ORDER BY CASE WHEN (large_language_model.model_id = :model_id_3) THEN :param_1 ELSE :param_2 END, large_language_model.model_id",
+      "label": "SELECT ... FROM large_language_model WHERE large_language_model.model_id = :model_id_1 OR (large_language_model.model_id LIKE ? || :model_id_2) ORDER BY CASE WHEN (large_language_model.model_id = :model_id_3) THEN :param_1 ELSE :param_2 END, large_language_model.model_id",
       "file": "app/services/ai/domains/llm/queries.py",
       "function": "latest_price_for_model"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM line WHERE line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM line WHERE line.place = :place_1",
+      "file": "tests/test_services.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM line WHERE line.place = :place_1 AND line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
     },
     {
       "kind": "repeated_statement",
@@ -1696,69 +700,15 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_deployment",
-      "file": "app/services/ai/domains/llm/etl/queries.py",
-      "function": "all_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_modality",
-      "file": "app/services/ai/domains/llm/etl/queries.py",
-      "function": "all_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_org",
-      "file": "app/services/ai/domains/llm/etl/queries.py",
-      "function": "all_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_org WHERE llm_org.id IN (__[POSTCOMPILE_primary_keys])",
-      "file": "tests/services/ai/test_llm_service.py",
-      "function": "all"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_price",
-      "file": "app/services/ai/domains/llm/etl/queries.py",
-      "function": "all_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_price WHERE llm_price.llm_id = :llm_id_1 ORDER BY llm_price.effective_date DESC LIMIT :param_1",
-      "file": "app/services/ai/domains/llm/queries.py",
-      "function": "latest_price_for"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_price WHERE llm_price.llm_id IN (__[POSTCOMPILE_llm_id_1]) ORDER BY llm_price.llm_id, llm_price.effective_date DESC",
-      "file": "tests/services/ai/test_llm_service.py",
-      "function": "exec"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_usage WHERE llm_usage.user_id = :user_id_1",
-      "file": "tests/services/ai/test_usage_tracking.py",
-      "function": "test_a_turn_that_used_no_tools_records_zero_not_null"
+      "label": "SELECT ... FROM llm_org WHERE llm_org.slug = :slug_1",
+      "file": "tests/services/ai/_catalog.py",
+      "function": "listed"
     },
     {
       "kind": "repeated_statement",
       "label": "SELECT ... FROM meeting LEFT OUTER JOIN meeting_bot_account ON meeting.account_id = meeting_bot_account.id WHERE meeting.id IN (__[POSTCOMPILE_id_1])",
       "file": "app/services/meetings/domains/moments/queries.py",
       "function": "wakers_in"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting WHERE meeting.id = :id_1",
-      "file": "app/services/meetings/queries.py",
-      "function": "meeting"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting WHERE meeting.id = :id_1 AND meeting.owner_user_id = :owner_user_id_1",
-      "file": "app/services/meetings/queries.py",
-      "function": "meeting"
     },
     {
       "kind": "repeated_statement",
@@ -1769,122 +719,14 @@
     {
       "kind": "repeated_statement",
       "label": "SELECT ... FROM meeting WHERE meeting.id = :pk_1",
-      "file": "app/services/meetings/domains/notes/service.py",
-      "function": "keep_notes"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting WHERE meeting.id = :pk_1",
-      "file": "app/services/meetings/domains/series/themes.py",
-      "function": "write_themes"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting WHERE meeting.id = :pk_1",
-      "file": "tests/services/test_meetings_calendar_owners.py",
-      "function": "_given"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting WHERE meeting.id = :pk_1",
       "file": "tests/services/test_meetings_calendar_owners.py",
       "function": "test_the_meeting_is_whoevers_invite_it_is"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting WHERE meeting.owner_user_id = :owner_user_id_1 AND (lower(meeting.url) LIKE lower(:url_1) || '%') ORDER BY meeting.created_at DESC, meeting.id DESC",
-      "file": "app/services/meetings/domains/series/queries.py",
-      "function": "meetings_on"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting WHERE meeting.owner_user_id = :owner_user_id_1 ORDER BY meeting.created_at DESC, meeting.id DESC LIMIT :param_1",
-      "file": "app/services/meetings/domains/notes/queries.py",
-      "function": "owner_meetings"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting WHERE meeting.owner_user_id IS NULL AND (lower(meeting.url) LIKE lower(:url_1) || '%') ORDER BY meeting.created_at DESC, meeting.id DESC",
-      "file": "app/services/meetings/domains/series/queries.py",
-      "function": "meetings_on"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting WHERE meeting.status IN (__[POSTCOMPILE_status_1]) ORDER BY meeting.id",
-      "file": "app/services/meetings/domains/accounts/queries.py",
-      "function": "meetings_in"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_agent_image JOIN meeting_bot_account ON meeting_bot_account.id = meeting_agent_image.account_id WHERE meeting_bot_account.name = :name_1",
-      "file": "app/services/meetings/domains/accounts/queries.py",
-      "function": "image_named"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_agent_image WHERE meeting_agent_image.account_id IN (__[POSTCOMPILE_account_id_1])",
-      "file": "app/services/meetings/domains/accounts/queries.py",
-      "function": "with_images"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_bot_account ORDER BY meeting_bot_account.id",
-      "file": "app/services/meetings/domains/accounts/queries.py",
-      "function": "every_account"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_bot_step WHERE meeting_bot_step.meeting_id = :meeting_id_1 ORDER BY meeting_bot_step.at, meeting_bot_step.id",
-      "file": "app/services/meetings/queries.py",
-      "function": "steps"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_calendar_event LEFT OUTER JOIN meeting ON meeting.id = meeting_calendar_event.meeting_id JOIN meeting_bot_account ON meeting_bot_account.id = meeting_calendar_event.account_id WHERE meeting_calendar_event.id = :id_1",
-      "file": "app/services/meetings/domains/calendar/queries.py",
-      "function": "one"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_calendar_event LEFT OUTER JOIN meeting ON meeting.id = meeting_calendar_event.meeting_id WHERE meeting_calendar_event.account_id IN (__[POSTCOMPILE_account_id_1]) AND meeting_calendar_event.starts_at >= :starts_at_1 AND meeting_calendar_event.starts_at < :starts_at_2 ORDER BY meeting_calendar_event.starts_at, meeting_calendar_event.id",
-      "file": "app/services/meetings/domains/calendar/queries.py",
-      "function": "between"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_calendar_event ORDER BY meeting_calendar_event.starts_at",
-      "file": "tests/services/test_meetings_calendar.py",
-      "function": "kept"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_calendar_event WHERE meeting_calendar_event.account_id IN (__[POSTCOMPILE_account_id_1]) AND (meeting_calendar_event.starts_at BETWEEN :starts_at_1 AND :starts_at_2 OR meeting_calendar_event.key IN (__[POSTCOMPILE_key_1]))",
-      "file": "app/services/meetings/domains/calendar/queries.py",
-      "function": "events_of"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_calendar_event WHERE meeting_calendar_event.meeting_id IN (__[POSTCOMPILE_meeting_id_1]) AND meeting_calendar_event.title != :title_1 ORDER BY meeting_calendar_event.starts_at DESC LIMIT :param_1",
-      "file": "app/services/meetings/domains/series/queries.py",
-      "function": "title_of"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_calendar_event WHERE meeting_calendar_event.starts_at <= :starts_at_1 AND meeting_calendar_event.ends_at > :ends_at_1 AND meeting_calendar_event.url IS NOT NULL AND meeting_calendar_event.cancelled IS false AND meeting_calendar_event.sent_at IS NULL ORDER BY meeting_calendar_event.starts_at, meeting_calendar_event.id",
-      "file": "app/services/meetings/domains/calendar/queries.py",
-      "function": "due"
     },
     {
       "kind": "repeated_statement",
       "label": "SELECT ... FROM meeting_calendar_event WHERE meeting_calendar_event.url = :url_1 AND meeting_calendar_event.title != :title_1 ORDER BY meeting_calendar_event.starts_at DESC LIMIT :param_1",
       "file": "app/services/meetings/queries.py",
       "function": "title_for"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_guide_point LEFT OUTER JOIN meeting_guide_point_line ON meeting_guide_point_line.point_id = meeting_guide_point.id WHERE meeting_guide_point.guide_id IN (__[POSTCOMPILE_guide_id_1]) ORDER BY meeting_guide_point.guide_id, meeting_guide_point.ord, meeting_guide_point_line.ord",
-      "file": "app/services/meetings/domains/people/queries.py",
-      "function": "guide_points"
     },
     {
       "kind": "repeated_statement",
@@ -1924,12 +766,6 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_note_item JOIN (SELECT rowid AS id FROM meeting_note_search WHERE meeting_note_search MATCH :query) AS found ON found.id = meeting_note_item.id JOIN meeting ON meeting.id = meeting_note_item.meeting_id LEFT OUTER JOIN (SELECT meeting_note_line.item_id AS item_id, meeting_note_line.line_id AS line_id FROM meeting_note_line WHERE meeting_note_line.against IS false AND meeting_note_line.ord = :ord_1) AS first ON first.item_id = meeting_note_item.id LEFT OUTER JOIN meeting_transcript_line ON meeting_transcript_line.id = first.line_id WHERE meeting.owner_user_id = :owner_user_id_1 ORDER BY meeting.created_at DESC, meeting.id DESC, CASE meeting_note_item.kind WHEN :param_1 THEN :param_2 WHEN :param_3 THEN :param_4 WHEN :param_5 THEN :param_6 WHEN :param_7 THEN :param_8 WHEN :param_9 THEN :param_10 WHEN :param_11 THEN :param_12 WHEN :param_13 THEN :param_14 WHEN :param_15 THEN :param_16 ELSE :param_17 END, meeting_note_item.ord LIMIT :param_18",
-      "file": "app/services/meetings/domains/search/queries.py",
-      "function": "notes"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM meeting_note_item LEFT OUTER JOIN meeting_note_line ON meeting_note_line.item_id = meeting_note_item.id WHERE meeting_note_item.meeting_id = :meeting_id_1 AND meeting_note_item.kind = :kind_1",
       "file": "app/services/meetings/domains/notes/queries.py",
       "function": "commitment_lines"
@@ -1942,21 +778,27 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_note_line JOIN meeting_transcript_line ON meeting_transcript_line.id = meeting_note_line.line_id LEFT OUTER JOIN meeting_participant ON meeting_transcript_line.participant_id = meeting_participant.id LEFT OUTER JOIN meeting_person ON meeting_person.id = meeting_participant.person_id WHERE meeting_note_line.item_id IN (__[POSTCOMPILE_item_id_1]) ORDER BY meeting_note_line.item_id, meeting_note_line.ord",
-      "file": "app/services/meetings/domains/notes/queries.py",
-      "function": "cited"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM meeting_notes WHERE meeting_notes.meeting_id = :meeting_id_1 FOR UPDATE",
       "file": "app/services/meetings/domains/notes/queries.py",
       "function": "locked_notes"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_notes WHERE meeting_notes.meeting_id IN (__[POSTCOMPILE_meeting_id_1])",
-      "file": "app/services/meetings/domains/notes/queries.py",
-      "function": "notes_rows"
+      "label": "SELECT ... FROM meeting_page WHERE meeting_page.owner_user_id IS NULL AND meeting_page.id IN (__[POSTCOMPILE_id_1]) ORDER BY meeting_page.id",
+      "file": "app/services/meetings/domains/pages/queries.py",
+      "function": "pages_of"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM meeting_page WHERE meeting_page.owner_user_id IS NULL ORDER BY meeting_page.id",
+      "file": "app/services/meetings/domains/pages/queries.py",
+      "function": "pages_of"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM meeting_page_choice WHERE meeting_page_choice.meeting_id = :meeting_id_1 OR meeting_page_choice.meeting_id IS NULL AND (meeting_page_choice.owner_user_id = (SELECT meeting.owner_user_id FROM meeting WHERE meeting.id = :id_1) OR meeting_page_choice.owner_user_id IS NULL)",
+      "file": "app/services/meetings/domains/pages/queries.py",
+      "function": "shown"
     },
     {
       "kind": "repeated_statement",
@@ -1990,39 +832,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_person WHERE meeting_person.id = :pk_1",
-      "file": "app/services/meetings/domains/people/guides.py",
-      "function": "_write"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_person WHERE meeting_person.id IN (__[POSTCOMPILE_id_1])",
-      "file": "app/services/meetings/domains/notes/queries.py",
-      "function": "person_names"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_person WHERE meeting_person.id IN (__[POSTCOMPILE_id_1]) AND (meeting_person.id NOT IN (SELECT meeting_participant.person_id FROM meeting_participant))",
-      "file": "app/services/meetings/domains/people/queries.py",
-      "function": "drop_people_in_no_meeting"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_person WHERE meeting_person.name = :name_1 AND meeting_person.owner_user_id = :owner_user_id_1",
-      "file": "tests/_meetings.py",
-      "function": "person_named"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM meeting_person WHERE meeting_person.owner_user_id = :owner_user_id_1",
       "file": "app/services/meetings/domains/people/queries.py",
       "function": "owner_people"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_person WHERE meeting_person.owner_user_id = :owner_user_id_1 AND meeting_person.is_me IS true",
-      "file": "app/services/meetings/domains/people/queries.py",
-      "function": "my_names"
     },
     {
       "kind": "repeated_statement",
@@ -2038,105 +850,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_person WHERE meeting_person.owner_user_id IS NULL AND meeting_person.is_me IS true",
-      "file": "app/services/meetings/domains/people/queries.py",
-      "function": "my_names"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM meeting_person WHERE meeting_person.owner_user_id IS NULL AND meeting_person.name IN (__[POSTCOMPILE_name_1])",
       "file": "app/services/meetings/domains/people/queries.py",
       "function": "people_known_as"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_person_guide",
-      "file": "tests/services/test_meetings_kept.py",
-      "function": "test_a_guide_written_again_keeps_the_owners_note"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_person_guide JOIN meeting_person ON meeting_person.id = meeting_person_guide.person_id WHERE meeting_person.owner_user_id = :owner_user_id_1 AND meeting_person.is_me IS false ORDER BY meeting_person_guide.written_at DESC, meeting_person_guide.id DESC LIMIT :param_1",
-      "file": "app/services/meetings/domains/people/queries.py",
-      "function": "guides"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_person_guide JOIN meeting_person ON meeting_person.id = meeting_person_guide.person_id WHERE meeting_person_guide.id = :id_2",
-      "file": "app/services/meetings/domains/people/queries.py",
-      "function": "guide"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_person_guide JOIN meeting_person ON meeting_person.id = meeting_person_guide.person_id WHERE meeting_person_guide.id = :id_2 AND meeting_person.owner_user_id = :owner_user_id_1",
-      "file": "app/services/meetings/domains/people/queries.py",
-      "function": "guide"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_person_guide WHERE meeting_person_guide.person_id = :person_id_1",
-      "file": "app/services/meetings/domains/people/queries.py",
-      "function": "guide_row"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_person_guide WHERE meeting_person_guide.person_id = :person_id_1",
-      "file": "tests/_meetings.py",
-      "function": "kept_guide"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_person_guide WHERE meeting_person_guide.person_id = :person_id_1 FOR UPDATE",
-      "file": "app/services/meetings/domains/people/queries.py",
-      "function": "guide_row"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_series WHERE meeting_series.id = :id_1",
-      "file": "app/services/meetings/domains/series/queries.py",
-      "function": "one_series"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_series WHERE meeting_series.id = :id_1 AND meeting_series.owner_user_id = :owner_user_id_1",
-      "file": "app/services/meetings/domains/series/queries.py",
-      "function": "one_series"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_series WHERE meeting_series.owner_user_id = :owner_user_id_1 AND meeting_series.link = :link_1 FOR UPDATE",
-      "file": "app/services/meetings/domains/series/queries.py",
-      "function": "series_row"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_series WHERE meeting_series.owner_user_id IS NULL AND meeting_series.link = :link_1",
-      "file": "app/services/meetings/domains/series/queries.py",
-      "function": "series_row"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_series WHERE meeting_series.owner_user_id IS NULL AND meeting_series.link = :link_1 FOR UPDATE",
-      "file": "app/services/meetings/domains/series/queries.py",
-      "function": "series_row"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_theme LEFT OUTER JOIN meeting_theme_line ON meeting_theme_line.theme_id = meeting_theme.id WHERE meeting_theme.series_id = :series_id_1 ORDER BY meeting_theme.kind, meeting_theme.ord, meeting_theme_line.ord",
-      "file": "app/services/meetings/domains/series/queries.py",
-      "function": "theme_lines"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_theme_line WHERE meeting_theme_line.theme_id IN (__[POSTCOMPILE_theme_id_1])",
-      "file": "app/services/meetings/domains/notes/queries.py",
-      "function": "citing_nothing"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_transcript_line JOIN (SELECT rowid AS id FROM meeting_line_search WHERE meeting_line_search MATCH :query) AS found ON found.id = meeting_transcript_line.id JOIN meeting ON meeting.id = meeting_transcript_line.meeting_id LEFT OUTER JOIN meeting_participant ON meeting_transcript_line.participant_id = meeting_participant.id LEFT OUTER JOIN meeting_person ON meeting_person.id = meeting_participant.person_id WHERE meeting.owner_user_id = :owner_user_id_1 ORDER BY meeting.created_at DESC, meeting.id DESC, meeting_transcript_line.start_seconds, meeting_transcript_line.id LIMIT :param_1",
-      "file": "app/services/meetings/domains/search/queries.py",
-      "function": "lines"
     },
     {
       "kind": "repeated_statement",
@@ -2146,39 +862,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_transcript_line LEFT OUTER JOIN meeting_participant ON meeting_transcript_line.participant_id = meeting_participant.id LEFT OUTER JOIN meeting_person ON meeting_person.id = meeting_participant.person_id WHERE meeting_transcript_line.id IN (__[POSTCOMPILE_id_2])",
-      "file": "app/services/meetings/domains/people/queries.py",
-      "function": "quotes"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_transcript_line LEFT OUTER JOIN meeting_participant ON meeting_transcript_line.participant_id = meeting_participant.id LEFT OUTER JOIN meeting_person ON meeting_person.id = meeting_participant.person_id WHERE meeting_transcript_line.meeting_id = :meeting_id_1 AND meeting_transcript_line.start_seconds <= :start_seconds_1 ORDER BY meeting_transcript_line.start_seconds DESC, meeting_transcript_line.id DESC LIMIT :param_1",
-      "file": "app/services/meetings/domains/moments/queries.py",
-      "function": "said"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_transcript_line LEFT OUTER JOIN meeting_participant ON meeting_transcript_line.participant_id = meeting_participant.id LEFT OUTER JOIN meeting_person ON meeting_person.id = meeting_participant.person_id WHERE meeting_transcript_line.meeting_id = :meeting_id_1 ORDER BY meeting_transcript_line.start_seconds, meeting_transcript_line.id",
-      "file": "app/services/meetings/domains/moments/queries.py",
-      "function": "said"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_transcript_line LEFT OUTER JOIN meeting_participant ON meeting_transcript_line.participant_id = meeting_participant.id LEFT OUTER JOIN meeting_person ON meeting_person.id = meeting_participant.person_id WHERE meeting_transcript_line.meeting_id = :meeting_id_1 ORDER BY meeting_transcript_line.start_seconds, meeting_transcript_line.id",
-      "file": "app/services/meetings/queries.py",
-      "function": "transcript"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM meeting_transcript_line LEFT OUTER JOIN meeting_participant ON meeting_transcript_line.participant_id = meeting_participant.id LEFT OUTER JOIN meeting_person ON meeting_person.id = meeting_participant.person_id WHERE meeting_transcript_line.meeting_id IN (__[POSTCOMPILE_meeting_id_1]) ORDER BY meeting_transcript_line.meeting_id, meeting_transcript_line.start_seconds, meeting_transcript_line.id",
       "file": "app/services/meetings/domains/moments/queries.py",
       "function": "_lines"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_transcript_line LEFT OUTER JOIN meeting_participant ON meeting_transcript_line.participant_id = meeting_participant.id LEFT OUTER JOIN meeting_person ON meeting_person.id = meeting_participant.person_id WHERE meeting_transcript_line.meeting_id IN (__[POSTCOMPILE_meeting_id_1]) ORDER BY meeting_transcript_line.meeting_id, meeting_transcript_line.start_seconds, meeting_transcript_line.id",
-      "file": "app/services/meetings/domains/people/queries.py",
-      "function": "said_in"
     },
     {
       "kind": "repeated_statement",
@@ -2188,45 +874,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM meeting_transcript_line WHERE meeting_transcript_line.id IN (__[POSTCOMPILE_id_1])",
-      "file": "app/services/meetings/domains/notes/queries.py",
-      "function": "existing"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM org_invite WHERE org_invite.organization_id = :organization_id_1 AND org_invite.email = :email_1 AND org_invite.status = :status_1",
       "file": "app/services/auth/domains/orgs/invites.py",
       "function": "_get_pending_invite"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM organization WHERE organization.id = :id_1",
-      "file": "app/services/auth/domains/orgs/organizations.py",
-      "function": "hard_delete_org"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM organization WHERE organization.id = :id_1",
-      "file": "app/services/auth/domains/orgs/organizations.py",
-      "function": "restore_org"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM organization WHERE organization.id = :id_1",
-      "file": "tests/services/test_org_integration.py",
-      "function": "_org_deleted_at"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM organization WHERE organization.id = :id_1 AND organization.deleted_at IS NULL",
-      "file": "app/services/auth/domains/orgs/organizations.py",
-      "function": "get_org_by_id"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM organization_member JOIN organization ON organization.id = organization_member.organization_id WHERE organization_member.user_id = :user_id_1 AND organization_member.role = :role_1 AND organization.deleted_at IS NULL",
-      "file": "app/services/auth/domains/users/deletion.py",
-      "function": "orphaned_sole_owner_org_ids"
     },
     {
       "kind": "repeated_statement",
@@ -2242,27 +892,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM organization_member WHERE organization_member.organization_id IN (__[POSTCOMPILE_organization_id_1]) GROUP BY organization_member.organization_id",
-      "file": "app/services/auth/domains/users/deletion.py",
-      "function": "orphaned_sole_owner_org_ids"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_customer WHERE payment_customer.user_id = :user_id_1",
-      "file": "app/services/payment/service.py",
-      "function": "_customer_ids_for_user"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_customer WHERE payment_customer.user_id = :user_id_1",
-      "file": "app/services/payment/service.py",
-      "function": "_ensure_customer_for_user"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_dispute WHERE payment_dispute.id = :id_1 AND payment_dispute.transaction_id IN (__[POSTCOMPILE_transaction_id_1])",
-      "file": "app/services/payment/domains/charges/disputes.py",
-      "function": "get_dispute_by_id"
+      "label": "SELECT ... FROM outside_system",
+      "file": "app/components/database/outside.py",
+      "function": "kept"
     },
     {
       "kind": "repeated_statement",
@@ -2272,87 +904,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_dispute WHERE payment_dispute.provider_dispute_id = :provider_dispute_id_1",
-      "file": "app/services/payment/domains/charges/disputes.py",
-      "function": "_handle_early_fraud_warning"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_dispute WHERE payment_dispute.transaction_id IN (__[POSTCOMPILE_transaction_id_1]) ORDER BY payment_dispute.created_at DESC",
-      "file": "app/services/payment/domains/charges/disputes.py",
-      "function": "get_disputes"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_provider WHERE payment_provider.key = :key_1",
-      "file": "app/services/payment/service.py",
-      "function": "get_or_create_provider"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_subscription WHERE payment_subscription.customer_id IN (__[POSTCOMPILE_customer_id_1]) ORDER BY payment_subscription.created_at DESC",
-      "file": "app/services/payment/domains/subscriptions/plans.py",
-      "function": "get_subscriptions"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_transaction",
-      "file": "app/services/payment/domains/reporting/revenue.py",
-      "function": "get_status_summary"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_transaction WHERE payment_transaction.customer_id IN (__[POSTCOMPILE_customer_id_1])",
-      "file": "app/services/payment/domains/charges/disputes.py",
-      "function": "_transaction_ids_for_customers"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_transaction WHERE payment_transaction.customer_id IN (__[POSTCOMPILE_customer_id_1])",
-      "file": "app/services/payment/service.py",
-      "function": "get_transactions"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_transaction WHERE payment_transaction.customer_id IN (__[POSTCOMPILE_customer_id_1]) ORDER BY payment_transaction.created_at DESC LIMIT :param_1 OFFSET :param_2",
-      "file": "app/services/payment/service.py",
-      "function": "get_transactions"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_transaction WHERE payment_transaction.id = :id_1",
-      "file": "app/services/payment/service.py",
-      "function": "get_transaction_by_id"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_transaction WHERE payment_transaction.id = :id_1 AND payment_transaction.customer_id IN (__[POSTCOMPILE_customer_id_1])",
-      "file": "app/services/payment/service.py",
-      "function": "get_transaction_by_id"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM payment_transaction WHERE payment_transaction.provider_transaction_id = :provider_transaction_id_1",
       "file": "app/services/payment/domains/charges/disputes.py",
       "function": "_find_transaction_by_charge_id"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM payment_transaction WHERE payment_transaction.provider_transaction_id = :provider_transaction_id_1",
-      "file": "app/services/payment/domains/webhooks/billing.py",
-      "function": "_handle_checkout_completed"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM pending_change WHERE (pending_change.status = :status_1 OR pending_change.resolved_at >= :resolved_at_1) AND pending_change.owner_user_id = :owner_user_id_1 ORDER BY pending_change.id DESC",
-      "file": "app/services/change_queue/queries.py",
-      "function": "list_changes"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM pending_change WHERE pending_change.batch_id = :batch_id_1 AND pending_change.owner_user_id = :owner_user_id_1 ORDER BY pending_change.id",
-      "file": "app/services/change_queue/queries.py",
-      "function": "batch_rows"
     },
     {
       "kind": "repeated_statement",
@@ -2362,79 +916,19 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM pending_change WHERE pending_change.status = :status_1 AND pending_change.owner_user_id = :owner_user_id_1",
-      "file": "app/services/change_queue/queries.py",
-      "function": "count_changes"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM pending_change WHERE pending_change.status = :status_1 AND pending_change.owner_user_id = :owner_user_id_1 ORDER BY pending_change.id DESC",
-      "file": "app/services/change_queue/queries.py",
-      "function": "list_changes"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM refresh_token WHERE refresh_token.family_id = :family_id_1 AND refresh_token.revoked_at IS NULL AND refresh_token.expires_at > :expires_at_1 LIMIT :param_1",
-      "file": "app/services/auth/domains/sessions/tokens.py",
-      "function": "is_live_session"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM refresh_token WHERE refresh_token.token = :pk_1",
-      "file": "app/services/auth/domains/sessions/tokens.py",
-      "function": "row_of"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM refresh_token WHERE refresh_token.token = :pk_1",
-      "file": "tests/services/test_refresh_service.py",
-      "function": "test_the_table_never_keeps_a_token_itself"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM refresh_token WHERE refresh_token.user_id = :user_id_1 AND refresh_token.revoked_at IS NULL AND refresh_token.expires_at > :expires_at_1",
-      "file": "app/services/auth/domains/sessions/devices.py",
-      "function": "list_active_for_user"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM research_item",
-      "file": "tests/services/test_research_service.py",
-      "function": "_items"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM research_item WHERE research_item.id IN (SELECT research_match.item_id FROM research_match JOIN research_watch ON research_watch.id = research_match.watch_id WHERE research_watch.owner_user_id = :owner_user_id_1) OR research_item.root_id IN (SELECT coalesce(research_item.root_id, research_match.item_id) AS coalesce_1 FROM research_match JOIN research_watch ON research_watch.id = research_match.watch_id JOIN research_item ON research_item.id = research_match.item_id WHERE research_watch.owner_user_id = :owner_user_id_2 AND research_watch.with_threads IS true) ORDER BY research_item.published_at DESC NULLS LAST, research_item.id LIMIT :param_1",
-      "file": "app/services/research/service.py",
-      "function": "search"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM research_item_snapshot JOIN research_item ON research_item.id = research_item_snapshot.item_id WHERE research_item_snapshot.item_id = :item_id_1 AND (research_item.id IN (SELECT research_match.item_id FROM research_match JOIN research_watch ON research_watch.id = research_match.watch_id WHERE research_watch.owner_user_id = :owner_user_id_1) OR research_item.root_id IN (SELECT coalesce(research_item.root_id, research_match.item_id) AS coalesce_1 FROM research_match JOIN research_watch ON research_watch.id = research_match.watch_id JOIN research_item ON research_item.id = research_match.item_id WHERE research_watch.owner_user_id = :owner_user_id_2 AND research_watch.with_threads IS true)) ORDER BY research_item_snapshot.as_of",
-      "file": "app/services/research/service.py",
-      "function": "history"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM research_watch WHERE research_watch.id = :id_1",
       "file": "app/services/research/service.py",
       "function": "get_watch"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM research_watch WHERE research_watch.id = :id_1 AND research_watch.owner_user_id = :owner_user_id_1",
-      "file": "app/services/research/service.py",
-      "function": "get_watch"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM runner_run JOIN meeting_moment ON runner_run.subject_kind = :subject_kind_1 AND CAST(meeting_moment.id AS VARCHAR) = runner_run.subject_id JOIN meeting_transcript_line ON meeting_transcript_line.id = meeting_moment.line_id LEFT OUTER JOIN meeting_participant ON meeting_transcript_line.participant_id = meeting_participant.id LEFT OUTER JOIN meeting_person ON meeting_person.id = meeting_participant.person_id WHERE meeting_moment.meeting_id = :meeting_id_1 AND runner_run.status IN (__[POSTCOMPILE_status_1]) AND meeting_moment.kind = :kind_1 ORDER BY runner_run.finished_at DESC, runner_run.id DESC LIMIT :param_1",
+      "label": "SELECT ... FROM runner_run JOIN meeting_moment ON runner_run.subject_kind = :subject_kind_1 AND CAST(meeting_moment.id) = runner_run.subject_id JOIN meeting_transcript_line ON meeting_transcript_line.id = meeting_moment.line_id LEFT OUTER JOIN meeting_participant ON meeting_transcript_line.participant_id = meeting_participant.id LEFT OUTER JOIN meeting_person ON meeting_person.id = meeting_participant.person_id WHERE meeting_moment.meeting_id = :meeting_id_1 AND runner_run.status IN (__[POSTCOMPILE_status_1]) AND meeting_moment.kind = :kind_1 ORDER BY runner_run.finished_at DESC, runner_run.id DESC LIMIT :param_1",
       "file": "app/services/meetings/domains/actions/queries.py",
       "function": "_going"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM runner_run JOIN meeting_moment ON runner_run.subject_kind = :subject_kind_1 AND CAST(meeting_moment.id AS VARCHAR) = runner_run.subject_id JOIN meeting_transcript_line ON meeting_transcript_line.id = meeting_moment.line_id LEFT OUTER JOIN meeting_participant ON meeting_transcript_line.participant_id = meeting_participant.id LEFT OUTER JOIN meeting_person ON meeting_person.id = meeting_participant.person_id WHERE meeting_moment.meeting_id = :meeting_id_1 AND runner_run.status IN (__[POSTCOMPILE_status_1]) ORDER BY runner_run.asked_at, runner_run.id",
+      "label": "SELECT ... FROM runner_run JOIN meeting_moment ON runner_run.subject_kind = :subject_kind_1 AND CAST(meeting_moment.id) = runner_run.subject_id JOIN meeting_transcript_line ON meeting_transcript_line.id = meeting_moment.line_id LEFT OUTER JOIN meeting_participant ON meeting_transcript_line.participant_id = meeting_participant.id LEFT OUTER JOIN meeting_person ON meeting_person.id = meeting_participant.person_id WHERE meeting_moment.meeting_id = :meeting_id_1 AND runner_run.status IN (__[POSTCOMPILE_status_1]) ORDER BY runner_run.asked_at, runner_run.id",
       "file": "app/services/meetings/domains/actions/queries.py",
       "function": "_going"
     },
@@ -2452,9 +946,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM runner_run WHERE runner_run.owner_user_id = :owner_user_id_1 AND runner_run.status = :status_1 AND runner_run.action IN (__[POSTCOMPILE_action_1]) ORDER BY runner_run.asked_at, runner_run.id LIMIT :param_1",
-      "file": "app/components/runner/queries.py",
-      "function": "waiting"
+      "label": "SELECT ... FROM runner_run WHERE runner_run.session_id = (SELECT runner_run.session_id FROM runner_run WHERE runner_run.id = :id_1) AND runner_run.id != :id_2",
+      "file": "app/components/runner/sessions.py",
+      "function": "cost"
     },
     {
       "kind": "repeated_statement",
@@ -2476,99 +970,39 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM runner_run WHERE runner_run.subject_kind = :subject_kind_1 AND runner_run.subject_id IN (__[POSTCOMPILE_subject_id_1]) ORDER BY runner_run.asked_at, runner_run.id",
-      "file": "app/components/runner/queries.py",
-      "function": "about"
+      "label": "SELECT ... FROM voice_line",
+      "file": "app/services/ai/domains/voice/queries.py",
+      "function": "voice_lines"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM runner_token WHERE runner_token.owner_user_id = :owner_user_id_1 AND runner_token.revoked_at IS NULL ORDER BY runner_token.created_at DESC",
-      "file": "app/components/runner/queries.py",
-      "function": "live_tokens"
+      "label": "SELECT ... FROM voice_pace UNION ALL SELECT :param_2, voice_energy.key, voice_energy.text, voice_energy.sort_order, CAST(NULL) FROM voice_energy UNION ALL SELECT :param_3, voice_emotion.key, voice_emotion.text, voice_emotion.sort_order, CAST(NULL) FROM voice_emotion UNION ALL SELECT :param_4, voice_accent.key, voice_accent.text, voice_accent.sort_order, voice_accent.locale FROM voice_accent UNION ALL SELECT :param_5, voice_writes.key, voice_writes.text, voice_writes.sort_order, CAST(NULL) FROM voice_writes ORDER BY dial, sort_order",
+      "file": "app/services/ai/domains/voice/queries.py",
+      "function": "dial_choices"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM runner_token WHERE runner_token.owner_user_id IS NULL AND runner_token.revoked_at IS NULL ORDER BY runner_token.created_at DESC",
-      "file": "app/components/runner/queries.py",
-      "function": "live_tokens"
+      "label": "SELECT ... FROM voice_profile WHERE voice_profile.is_active",
+      "file": "app/services/ai/domains/voice/queries.py",
+      "function": "active_profile"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM runner_token WHERE runner_token.revoked_at IS NULL AND runner_token.digest = :digest_1",
-      "file": "app/components/runner/queries.py",
-      "function": "live_token"
+      "label": "SELECT ... FROM voice_pronunciation ORDER BY voice_pronunciation.key",
+      "file": "app/services/ai/domains/voice/queries.py",
+      "function": "pronunciations"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM runner_token WHERE runner_token.revoked_at IS NULL AND runner_token.id = :id_1 AND runner_token.owner_user_id IS NULL",
-      "file": "app/components/runner/queries.py",
-      "function": "live_token"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM runner_token WHERE runner_token.revoked_at IS NULL AND (runner_token.last_used_at >= :last_used_at_1 OR (EXISTS (SELECT runner_run_1.id FROM runner_run AS runner_run_1 WHERE runner_run_1.token_id = runner_token.id AND runner_run_1.status = :status_1 AND runner_run_1.overdue_at >= :overdue_at_1))) LIMIT :param_1",
-      "file": "app/components/runner/queries.py",
-      "function": "in_use"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM saved_query WHERE saved_query.id = :pk_1",
-      "file": "app/components/database/saved.py",
-      "function": "forget"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM saved_query WHERE saved_query.name = :name_1",
-      "file": "app/components/database/saved.py",
-      "function": "keep"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM tool",
-      "file": "app/services/ai/fixtures/agent_fixtures.py",
-      "function": "load_agent_fixtures"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT DISTINCT ... FROM finance_transaction JOIN finance_transfer ON finance_transfer.from_transaction_id = finance_transaction.id JOIN finance_transaction AS finance_transaction_1 ON finance_transaction_1.id = finance_transfer.to_transaction_id JOIN finance_account ON finance_account.id = finance_transaction_1.account_id WHERE finance_transaction.recurring_stream_id IN (__[POSTCOMPILE_recurring_stream_id_1]) AND finance_transfer.status = :status_1 AND finance_account.classification = :classification_1 AND finance_account.account_type = :account_type_1",
-      "file": "app/services/finance/domains/planning/recurring/queries.py",
-      "function": "card_payment_stream_ids"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT DISTINCT ... FROM finance_transaction WHERE finance_transaction.recurring_stream_id IN (__[POSTCOMPILE_recurring_stream_id_1]) AND (EXISTS (SELECT finance_transfer.id FROM finance_transfer JOIN finance_account ON finance_account.id = (SELECT finance_transaction.account_id FROM finance_transaction WHERE finance_transaction.id = finance_transfer.to_transaction_id) WHERE finance_transfer.from_transaction_id = finance_transaction.id AND finance_transfer.status = :status_1 AND finance_account.classification = :classification_1))",
-      "file": "app/services/finance/domains/planning/recurring/queries.py",
-      "function": "payment_flagged_stream_ids"
+      "label": "SELECT ... FROM voice_style ORDER BY voice_style.sort_order",
+      "file": "app/services/ai/domains/voice/queries.py",
+      "function": "voice_styles"
     },
     {
       "kind": "repeated_statement",
       "label": "SELECT DISTINCT ... FROM finance_transaction WHERE finance_transaction.recurring_stream_id IN (__[POSTCOMPILE_recurring_stream_id_1]) AND finance_transaction.is_transfer IS true",
       "file": "app/services/finance/domains/planning/recurring/queries.py",
       "function": "transfer_flagged_stream_ids"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT DISTINCT ... FROM meeting_guide_point_line JOIN meeting_transcript_line ON meeting_transcript_line.id = meeting_guide_point_line.line_id WHERE meeting_transcript_line.meeting_id = :meeting_id_1",
-      "file": "app/services/meetings/domains/notes/queries.py",
-      "function": "citing"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT DISTINCT ... FROM meeting_note_line JOIN meeting_transcript_line ON meeting_transcript_line.id = meeting_note_line.line_id WHERE meeting_transcript_line.meeting_id = :meeting_id_1",
-      "file": "app/services/meetings/domains/notes/queries.py",
-      "function": "citing"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT DISTINCT ... FROM meeting_participant WHERE meeting_participant.person_id = :person_id_1 ORDER BY meeting_participant.meeting_id DESC LIMIT :param_1",
-      "file": "app/services/meetings/domains/people/queries.py",
-      "function": "meetings_with"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT DISTINCT ... FROM meeting_theme_line JOIN meeting_transcript_line ON meeting_transcript_line.id = meeting_theme_line.line_id WHERE meeting_transcript_line.meeting_id = :meeting_id_1",
-      "file": "app/services/meetings/domains/notes/queries.py",
-      "function": "citing"
     }
   ]
 }

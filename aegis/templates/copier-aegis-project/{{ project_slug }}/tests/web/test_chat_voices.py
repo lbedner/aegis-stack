@@ -312,11 +312,15 @@ class TestNoCalls:
         active = await profiles.active_profile(async_db_session)
         assert active is not None and active.id == voices["nova"].id
 
-    async def test_the_overseer_lists_every_voice_as_usable_and_no_calls(
+    async def test_the_overseer_lists_every_voice_as_usable(
         self, voices: dict[str, VoiceProfile], async_db_session: AsyncSession
     ) -> None:
         heard = await design.profile_summaries(async_db_session)
         assert [v.usable for v in heard] == [True, True]
+
+    async def test_the_overseer_shows_no_engine(
+        self, voices: dict[str, VoiceProfile], async_db_session: AsyncSession
+    ) -> None:
         view = await overview.voice_overview(async_db_session)
         assert not [r for r in view.rows if "live_engine" in (r.use or {})]
         assert "live" not in view.kinds

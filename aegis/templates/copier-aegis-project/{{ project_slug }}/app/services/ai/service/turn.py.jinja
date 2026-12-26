@@ -1,8 +1,8 @@
 """Building the agent for a turn (``_build_turn``): every context block a
 turn reads, gathered as the caller sees them, and the runnable made from
-them. A typed turn (``chat``, ``stream_chat``) and a live call
+them. {% if ai_framework == "pydantic-ai" %}A typed turn (``chat``, ``stream_chat``) and a live call
 (``realtime_calls``) both build her here, so each can do what the other
-can.
+can.{% else %}Every turn (``chat``, ``stream_chat``) builds her here.{% endif %}
 """
 
 import asyncio
@@ -84,8 +84,8 @@ class TurnMixin(PromptMixin):
 {% endif %}    ) -> TurnSetup:
         """The agent for ``conversation``, built from every context block
         a turn reads, as the caller (``owner_user_id``, ``admin``) sees
-        them. A typed turn and a live call (``realtime_calls``) both build
-        her here, so each can do what the other can.{% if ai_framework == "pydantic-ai" %} The thread's latest
+        them.{% if ai_framework == "pydantic-ai" %} A typed turn and a live call (``realtime_calls``) both build
+        her here, so each can do what the other can. The thread's latest
         ``seeded`` turns ride as the session's past turns (GPT-Live), out of
         the history text.{% endif %}"""
         # On a page that declares its parts, she may point at them.

@@ -286,10 +286,15 @@ async def _editor(db: "AsyncSession", query: Mapping[str, str]) -> dict[str, Any
 
 async def _on_calls(db: "AsyncSession", view: Any) -> dict[str, Any] | None:
     """What a call speaks the profile in, as edited: the call page's
-    Speaks-as line: hers on her vendor, else its own."""
+    Speaks-as line: hers on her vendor, else its own. None on an install
+    that holds no calls."""
     from app.services.ai.service import live_engines
 
     from .chat_calls import on_calls
+    from .chat_surface import HAS_CALLS
+
+    if not HAS_CALLS:
+        return None
 
     return on_calls(view.profile, await live_engines.calling(db))
 

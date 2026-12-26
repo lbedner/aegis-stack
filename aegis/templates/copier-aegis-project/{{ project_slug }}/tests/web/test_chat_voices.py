@@ -19,7 +19,7 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.backend.api.ai import speech
-from app.components.web_frontend import chat_calls
+from app.components.web_frontend import chat_calls, chat_surface
 from app.components.web_frontend.overseer_ai_chat import OVERSEER
 from app.components.web_frontend.overseer_ai_common import section_url
 from app.components.web_frontend.routes.partials import chat_voices
@@ -27,6 +27,7 @@ from app.core import speech_server
 from app.core.config import settings
 from app.services.ai.domains.voice import (
     call_setup,
+    design,
     live_engines,
     overview,
     profiles,
@@ -43,7 +44,7 @@ from app.services.ai.domains.voice.tts.server import QWEN_BASE
 from app.services.ai.models.voice import CallSetup, VoiceProfile
 from tests._session import opens
 from tests._speech_server import PARAKEET
-from tests._voice_catalog import keep_voice_settings, no_voices
+from tests._voice_catalog import keep_voice_settings, no_voices, seed_voice_catalog
 from tests._voice_settings import A_CLIP
 from tests.web.dom import none, one, oob, select, text, triggers
 from tests.web.overseer import AI, on_session, sign_in, status_with
@@ -55,6 +56,11 @@ LIVE = "gemini-3.8-live"
 LOCAL = "qwen3.8:27b"
 # A cloud chat model that calls tools, which a call runs on as a cascade too.
 CLOUD = "claude-sonnet-5"
+
+# On LangChain the dialog picks the voice alone.
+calls_only = pytest.mark.skipif(
+    not chat_surface.HAS_CALLS, reason="this install holds no calls"
+)
 
 
 @pytest.fixture
@@ -252,6 +258,7 @@ class TestTheChip:
         assert text(chip) == "Voice: Marin"
         assert chip.get("hx-get") == VOICES
 
+    @calls_only
     def test_with_a_live_engine_it_names_what_calls_run_on(
         self, hx: TestClient, voices: dict[str, VoiceProfile], calls: list[str]
     ) -> None:
@@ -260,6 +267,66 @@ class TestTheChip:
         assert text(chip) == "Calls: Gemini Live"
 
 
+@pytest.mark.skipif(chat_surface.HAS_CALLS, reason="this install holds calls")
+class TestNoCalls:
+    """A project that ships no calls (LangChain) but has engine rows, as an
+    older one does: none is offered, nor held against a voice."""
+
+    @pytest.fixture(autouse=True)
+    async def engines(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await seed_voice_catalog(async_db_session)
+        assert await live_engines.seed_missing(async_db_session)
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
+
+    def test_the_dialog_offers_the_voices_alone(
+        self, hx: TestClient, voices: dict[str, VoiceProfile]
+    ) -> None:
+        html = hx.get(VOICES).text
+        none(html, "[data-calls]")
+        assert "next call" not in html
+        assert hx.post(f"{VOICES}/calls", data={}).status_code == 404
+
+    async def test_an_engine_cannot_be_picked(
+        self, voices: dict[str, VoiceProfile], async_db_session: AsyncSession
+    ) -> None:
+        with pytest.raises(ValueError, match="Nothing in the voice catalog"):
+            await overview.use_voice(
+                async_db_session, {"live_engine": live_engines.DEFAULT}, None
+            )
+        engine = (await _setup(async_db_session)).live_engine
+        assert engine == live_engines.DEFAULT  # as it was
+
+    @pytest.mark.queryspy(threshold=3)  # the request, then its check: 2 by design
+    async def test_any_voice_can_be_switched_to(
+        self,
+        hx: TestClient,
+        voices: dict[str, VoiceProfile],
+        async_db_session: AsyncSession,
+    ) -> None:
+        """Nova, an OpenAI voice, with Gemini Live the default engine."""
+        response = hx.post(f"{VOICES}/{voices['nova'].id}/active")
+
+        assert triggers(response)["toast"]["tone"] != "error"
+        active = await profiles.active_profile(async_db_session)
+        assert active is not None and active.id == voices["nova"].id
+
+    async def test_the_overseer_lists_every_voice_as_usable(
+        self, voices: dict[str, VoiceProfile], async_db_session: AsyncSession
+    ) -> None:
+        heard = await design.profile_summaries(async_db_session)
+        assert [v.usable for v in heard] == [True, True]
+
+    async def test_the_overseer_shows_no_engine(
+        self, voices: dict[str, VoiceProfile], async_db_session: AsyncSession
+    ) -> None:
+        view = await overview.voice_overview(async_db_session)
+        assert not [r for r in view.rows if "live_engine" in (r.use or {})]
+        assert "live" not in view.kinds
+
+
+@calls_only
 class TestCalls:
     """What a live call runs on, picked with the voice it speaks in, laid
     out as the parts a call is made of: one model that hears and speaks,
@@ -741,6 +808,7 @@ class TestSpeaksAs:
         assert "OPENAI_API_KEY missing" in text(nova)
         none(nova, "[data-voice-pick]")
 
+    @calls_only
     def test_a_realtime_call_marks_a_voice_on_another_vendor(
         self,
         hx: TestClient,
@@ -760,6 +828,7 @@ class TestSpeaksAs:
         )
         none(nova, "[data-voice-pick]")
 
+    @calls_only
     @pytest.mark.queryspy(threshold=3)  # the request, then its check: 2 by design
     async def test_a_realtime_call_refuses_a_voice_on_another_vendor(
         self,
@@ -871,6 +940,9 @@ class TestCallSettings:
         form = one(hx.get(f"{VOICES}/setup").text, "form[data-setup-form]")
         for column in ("stt_model", "reply", "working_sound"):
             one(form, f"select[name={column}]")
+        # Kept as it is, unshown, where there are no calls to check in on.
+        idle = one(form, "input[name=live_idle_seconds]")
+        assert (idle.get("type") != "hidden") is chat_surface.HAS_CALLS
         assert [
             i.get("value") for i in form.cssselect("input[name=live_idle_seconds]")
         ] == ["30"]

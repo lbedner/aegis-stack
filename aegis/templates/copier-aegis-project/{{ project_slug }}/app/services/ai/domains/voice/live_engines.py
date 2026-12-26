@@ -16,6 +16,7 @@ from typing import Any
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.discovery import present
 from app.core.log import logger
 from app.core.voice_settings import setting_default
 from app.services.ai.domains.chat.cards import SAY
@@ -154,7 +155,19 @@ ENGINE_SEEDS: tuple[dict[str, Any], ...] = (
     },
 )
 
-enabled = queries.enabled_engines
+# What a call runs through: a project without it (LangChain) holds no calls.
+CALL_PATH = "app.services.ai.domains.voice.realtime_calls"
+
+
+def holds_calls() -> bool:
+    """Whether this project ships live calls."""
+    return present(CALL_PATH)
+
+
+async def enabled(session: AsyncSession) -> list[LiveEngine]:
+    """The engines on offer (``queries.enabled_engines``); none where the
+    project holds no calls, so no voice is refused for one."""
+    return await queries.enabled_engines(session) if holds_calls() else []
 
 
 def split_model(model: str) -> tuple[str, str]:

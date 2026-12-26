@@ -19,7 +19,7 @@ from ..constants import (
     StorageBackends,
 )
 from ..i18n import t
-from .component_files import AI_PERSISTENCE, group_on
+from .component_files import AI_LIVE_CALLS, AI_PERSISTENCE, group_on
 from .file_manifest import FileManifest
 from .migration_generator import (
     AGENT_ASKS_MIGRATION,
@@ -789,6 +789,29 @@ SERVICES: dict[str, ServiceSpec] = {
                     "tests/cli/test_ai_evals_cli.py",
                     "tests/api/test_ai_evals_endpoints.py",
                     *EVALS_PAGES,
+                ],
+                # The path of a live call, and every test that imports it: with
+                # Pydantic AI, voice and a database (``_holds_calls``).
+                AI_LIVE_CALLS: [
+                    "app/services/ai/domains/voice/realtime_calls.py",
+                    "app/services/ai/domains/voice/session_settings.py",
+                    "app/services/ai/domains/voice/gpt_live.py",
+                    "app/services/ai/domains/voice/call_turns.py",
+                    "app/services/ai/domains/voice/live_voice.py",
+                    "app/services/ai/domains/voice/cascade",
+                    "app/components/web_frontend/routes/partials/chat_live.py",
+                    "app/components/web_frontend/routes/partials/chat_live_lines.py",
+                    "app/components/web_frontend/routes/partials/chat_live_relay.py",
+                    "tests/_cascade.py",
+                    "tests/_realtime.py",
+                    "tests/services/ai/voice/test_call_setup.py",
+                    "tests/services/ai/voice/test_cascade_connection.py",
+                    "tests/services/ai/voice/test_cascade_turns.py",
+                    "tests/services/ai/voice/test_cascade_unsaid.py",
+                    "tests/services/ai/voice/test_live_engines.py",
+                    "tests/services/ai/voice/test_live_voice.py",
+                    "tests/services/ai/voice/test_realtime_calls.py",
+                    "tests/web/test_chat_live.py",
                 ],
                 # What only a database backend holds: the tables and every
                 # read, page and command over them. Memory ships none of it,

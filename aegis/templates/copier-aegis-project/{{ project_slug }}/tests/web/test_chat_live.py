@@ -371,7 +371,7 @@ class TestTheStage:
     def test_a_mount_without_calls_has_no_stage(
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(chat_surface, "HAS_VOICE", False)
+        monkeypatch.setattr(chat_surface, "HAS_CALLS", False)
         assert client.get(STAGE).status_code == 404
         assert f'href="{STAGE}"' not in client.get(PAGE).text
 

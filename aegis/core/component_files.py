@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from ..constants import AnswerKeys
+from ..constants import AIFrameworks, AnswerKeys
 from .option_spec import answer_on
 from .stack_rules import persisted
 
@@ -343,11 +343,25 @@ def _other_gates_hold(spec: Any, key: str, path: str, answers: dict[str, Any]) -
 # What a part keeps in a database: off on its memory backend.
 AI_PERSISTENCE = "ai_persistence"
 SCHEDULER_PERSISTENCE = "scheduler_persistence"
+# What a live call runs through (``_holds_calls``).
+AI_LIVE_CALLS = "ai_live_calls"
+
+
+def _holds_calls(answers: Mapping[str, Any]) -> bool:
+    """A live call is a Pydantic AI realtime session, on engines and voice
+    profiles that are rows: LangChain builds no agent to run one."""
+    framework = answers.get(AnswerKeys.AI_FRAMEWORK, AIFrameworks.PYDANTIC_AI)
+    return (
+        answer_on(answers, AnswerKeys.AI_VOICE)
+        and persisted(AnswerKeys.AI_BACKEND)(answers)
+        and framework == AIFrameworks.PYDANTIC_AI
+    )
 
 
 # Extras groups that follow from an answer rather than being one.
 DERIVED_GATES: dict[str, Callable[[Mapping[str, Any]], bool]] = {
     AI_PERSISTENCE: persisted(AnswerKeys.AI_BACKEND),
+    AI_LIVE_CALLS: _holds_calls,
     SCHEDULER_PERSISTENCE: persisted(AnswerKeys.SCHEDULER_BACKEND),
 }
 

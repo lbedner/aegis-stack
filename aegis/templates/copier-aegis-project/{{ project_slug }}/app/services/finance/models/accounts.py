@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
+from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
 from app.services.finance.models.base import (
     _FK,
@@ -29,7 +30,7 @@ from sqlmodel import Field, SQLModel
 # ---------------------------------------------------------------------------
 
 
-class FinanceAccount(SQLModel, table=True):
+class FinanceAccount(SoftDeletes, table=True):
     """One row per provider account AND per manual asset (``is_manual``).
 
     The provider-reported balance is authoritative. ``account_type`` and

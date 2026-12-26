@@ -261,11 +261,25 @@ class TestFormatCode:
             result = format_code(tmp_path)
 
             assert result is True
-            mock_run.assert_called_once()
-            args = mock_run.call_args
-            assert args[0][0] == ["make", "fix"]
-            assert args[1]["cwd"] == tmp_path
-            assert "VIRTUAL_ENV" not in args[1]["env"]
+            assert [call.args[0] for call in mock_run.call_args_list] == [
+                ["uv", "run", "ruff", "check", ".", "--fix"],
+                ["uv", "run", "ruff", "format", "."],
+            ]
+            for call in mock_run.call_args_list:
+                assert call.kwargs["cwd"] == tmp_path
+                assert "VIRTUAL_ENV" not in call.kwargs["env"]
+                assert "UV_PYTHON" not in call.kwargs["env"]
+
+    def test_a_finding_ruff_cannot_fix_is_reported(self, tmp_path: Path) -> None:
+        """``ruff check --fix`` exits 1 when findings remain. The project's CI
+        would fail on them, so init must not say the code is clean, and the
+        files are formatted all the same."""
+        with patch(
+            "subprocess.run",
+            side_effect=[Mock(returncode=1, stderr=""), Mock(returncode=0, stderr="")],
+        ) as mock_run:
+            assert format_code(tmp_path) is False
+            assert mock_run.call_count == 2
 
     def test_formatting_failure(self, tmp_path: Path) -> None:
         """Test formatting failure (non-critical)."""
@@ -276,8 +290,8 @@ class TestFormatCode:
 
             assert result is False  # Reports failure but doesn't crash
 
-    def test_make_not_found(self, tmp_path: Path) -> None:
-        """Test when make command is not found."""
+    def test_uv_not_found(self, tmp_path: Path) -> None:
+        """Test when the uv command is not found."""
         with (
             patch("subprocess.run", side_effect=FileNotFoundError()),
             patch("aegis.core.template_cleanup.time.sleep"),
@@ -289,7 +303,7 @@ class TestFormatCode:
     def test_formatting_timeout(self, tmp_path: Path) -> None:
         """Test formatting timeout."""
         with (
-            patch("subprocess.run", side_effect=subprocess.TimeoutExpired("make", 60)),
+            patch("subprocess.run", side_effect=subprocess.TimeoutExpired("uv", 60)),
             patch("aegis.core.template_cleanup.time.sleep"),
         ):
             result = format_code(tmp_path)
@@ -303,7 +317,11 @@ class TestFormatCode:
         with (
             patch(
                 "subprocess.run",
-                side_effect=[OSError("fork: EAGAIN"), Mock(returncode=0, stderr="")],
+                side_effect=[
+                    OSError("fork: EAGAIN"),
+                    Mock(returncode=0, stderr=""),
+                    Mock(returncode=0, stderr=""),
+                ],
             ),
             patch("aegis.core.template_cleanup.time.sleep"),
         ):
@@ -317,7 +335,8 @@ class TestFormatCode:
             patch(
                 "subprocess.run",
                 side_effect=[
-                    subprocess.TimeoutExpired("make", 60),
+                    subprocess.TimeoutExpired("uv", 60),
+                    Mock(returncode=0, stderr=""),
                     Mock(returncode=0, stderr=""),
                 ],
             ),

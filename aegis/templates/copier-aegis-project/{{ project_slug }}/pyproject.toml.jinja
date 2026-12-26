@@ -668,7 +668,7 @@ dev = [
 {%- if include_database %}
     # N+1 and query-budget detection for the test suite (make check-queries).
     # Built on SQLAlchemy 2.0's do_orm_execute, so it needs a database stack.
-    "queryspy>=0.8.1,<0.9",
+    "queryspy>=0.11,<0.12",
 {%- endif %}
 {%- if include_database and database_engine != 'sqlite' %}
     # Tests use in-memory SQLite for speed/isolation regardless of the
@@ -691,6 +691,14 @@ docs = [
     "mkdocstrings[python]==0.30.0",
     "mkdocs-gen-files==0.5.0",
     "pymdown-extensions==10.16.1",
+]
+
+[tool.uv]
+# CI and the containers run Linux. Without this, a lock written on another
+# system can pin a release that has no Linux wheel yet, as on the day it comes
+# out, and `uv sync` then fails there. uv takes the newest release that has one.
+required-environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 {%- if ai_rag and not ai_rag_embed_server %}
 

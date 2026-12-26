@@ -791,7 +791,18 @@ STACK_COMBINATIONS = [
     ),
     StackCombination(
         name="everything",
-        components=["database", "scheduler", "worker", "redis", "browser", "runner"],
+        # `storage` and voice ride here too: the storage card and the documents
+        # card read the same totals, and a voice call prices its turns, so each
+        # repeats a query only where both are built.
+        components=[
+            "database",
+            "scheduler",
+            "worker",
+            "redis",
+            "browser",
+            "runner",
+            "storage",
+        ],
         # Every service, which is the point of the row: `documents` sits in
         # 6 of the 10 service pairs nothing used to build and `finance` in 5,
         # so carrying both here closes all ten at no new runner. See
@@ -800,7 +811,7 @@ STACK_COMBINATIONS = [
             # Guest sign-in rides here too: it meets orgs and every service
             # an owner id reaches. Its pages are on ``finance_ai_rbac``.
             "auth[org,guest]",
-            "ai[sqlite]",
+            "ai[sqlite,voice]",
             "insights",
             "payment",
             "blog",
@@ -829,12 +840,15 @@ STACK_COMBINATIONS = [
             "app/core/db.py",
             "app/components/scheduler/",
             "app/components/worker/",
+            "app/components/storage/s3.py",
+            "app/services/ai/domains/voice/",
         ],
         expected_docker_services=[
             "webserver",
             "redis",
             "scheduler",
             "worker-system",
+            "seaweedfs",
         ],
         expected_pyproject_deps=[
             "fastapi",

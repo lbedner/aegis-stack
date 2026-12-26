@@ -40,10 +40,12 @@ def _findings(app: FastAPI) -> dict[str, list[str]]:
     return {rule.key: [i.label for i in rule.violations] for rule in report.rules}
 
 
-class TestRouteRules:
-    def test_every_rule_says_why(self) -> None:
-        assert all(rule.why for rule in ROUTE.rules)
+def test_every_rule_says_why() -> None:
+    rules = [r for p in patterns.installed_patterns().values() for r in p.rules]
+    assert rules and all(rule.why for rule in rules)
 
+
+class TestRouteRules:
     def test_a_route_published_from_outside_the_api_is_flagged(self) -> None:
         findings = _findings(_app_with("/partials/thing"))
         assert findings["api-package"] == ["GET /partials/thing"]

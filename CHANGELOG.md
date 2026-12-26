@@ -30,6 +30,12 @@
   (`tests/_services.py`, with a database): a read finds what is its
   owner's (or a budget's, a month's), nothing else's and none deleted; a job, a sync or an import run twice changes
   nothing the second time.
+- **A read of a table that keeps its deleted rows cannot forget to leave them
+  out, or whose rows it wants.** Such a table inherits `SoftDeletes`, and a
+  query of one starts from `live(Table, owner_user_id)`, or takes
+  `live_filters(Table, owner_user_id)` for a column or a total. A new **Query**
+  pattern reads the app for the ones that do not, and `patterns check --strict`
+  refuses a new one; those a project already has are known debt.
 - **Every CLI command is tested to answer `--help`,** a new one as it is added.
 - **Weak tests are flagged.** A **Test** pattern reads a project's own tests
   and says which repeat another (the same call, or a table written out as
@@ -47,8 +53,33 @@
   still does), and `patterns check --update` takes it in, so an upgrade that
   adds a rule neither blocks nor flags old code on every change.
 
+### Changed
+
+- **The query gate reports loops, not queries that happen to repeat.** Generated
+  projects move to queryspy 0.11. Two requests in turn, or two calls on two lines
+  of a service, no longer read as an N+1, so a test that opens a page twice needs
+  no `allow_n_plus_one` mark; a loop, in the test or in the code it calls, is
+  still reported. The shipped baseline goes from 480 entries to 191, recorded
+  again on every database stack. The `everything`
+  stack also carries object storage and voice now: some queries repeat only
+  where those meet other services, and no stack built the two together.
+
 ### Fixed
 
+- **A voice stack passes its own pattern check** (#2436). A clip's reference
+  takes its session and hands back a model, and the two routes that make a
+  voice profile have their `Creates` tests. A function that has to start its
+  own unit of work says so with `@unit_of_work` (`app/core/units.py`).
+- **A new project's CI installs and lints on the first commit** (#2414). The
+  lock written at generation could pin a release that had no Linux wheel yet, so
+  `uv sync` failed on every runner; `pyproject.toml` now tells uv that Linux
+  x86_64 is required, and it takes the newest release that has one. Formatting
+  the generated code no longer goes through `make`, which Windows does not have:
+  without it the code stayed as rendered, with some 600 lint findings.
+- **A voice that writes British English says dollar amounts in dollars, in
+  words.** `_WORDING` now spells out the dollar rule without digits, and a
+  migration updates unedited `voice_writes` rows while keeping rows somebody
+  edited (#2467).
 - **Only an organization's owner can make another.** Adding a member, in bulk or
   alone, and changing a role now stop at the caller's own role, as invites did,
   and nobody changes the role of a member above them. A last owner's changes

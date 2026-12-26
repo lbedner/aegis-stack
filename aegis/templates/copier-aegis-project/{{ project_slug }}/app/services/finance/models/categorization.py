@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
 from app.services.finance.models.base import (
     _FK,
@@ -119,7 +120,7 @@ class FinanceCategoryAlias(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
-class FinanceMerchant(SQLModel, table=True):
+class FinanceMerchant(SoftDeletes, table=True):
     """Normalized payee directory — the prerequisite for recurring/subscription
     detection. ``owner_user_id`` NULL is a global/provider-seeded payee. The raw
     description stays on the transaction; ``service_type`` powers the
@@ -183,7 +184,6 @@ class FinanceMerchant(SQLModel, table=True):
         default=None, foreign_key=f"{_FK}finance_category.id"
     )
     service_type: str | None = Field(default=None)
-    deleted_at: datetime | None = Field(default=None)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -237,7 +237,7 @@ class FinanceMerchantAlias(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
-class FinanceTag(SQLModel, table=True):
+class FinanceTag(SoftDeletes, table=True):
     """First-class tags (Quicken ``/Class`` axis plus user tags), orthogonal to
     categories. Always user-owned (no global seeds)."""
 
@@ -263,7 +263,6 @@ class FinanceTag(SQLModel, table=True):
     name: str = Field(max_length=64)
     normalized_name: str = Field(max_length=64)
     color: str | None = Field(default=None, max_length=16)
-    deleted_at: datetime | None = Field(default=None)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -289,7 +288,7 @@ class FinanceTransactionTag(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
-class FinanceRule(SQLModel, table=True):
+class FinanceRule(SoftDeletes, table=True):
     """User automation rules (auto-categorize, mark-transfer, rename payee,
     ignore/flag), priority-ordered, with conditions/actions as JSON. Precedence
     is provider -> ml -> rule -> user. Reserved until the rules UI ships."""
@@ -318,7 +317,6 @@ class FinanceRule(SQLModel, table=True):
     stop_processing: bool = Field(default=False)
     match_count: int = Field(default=0)
     last_matched_at: datetime | None = Field(default=None)
-    deleted_at: datetime | None = Field(default=None)
     metadata_: dict[str, Any] = Field(
         default_factory=dict, sa_column=Column("metadata", JSON, nullable=False)
     )

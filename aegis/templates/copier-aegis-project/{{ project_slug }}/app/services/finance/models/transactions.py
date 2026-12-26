@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
+from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
 from app.services.finance.models.base import (
     _FK,
@@ -37,7 +38,7 @@ from sqlmodel import Field, SQLModel
 # ``use_alter`` so both ``create_all`` and the revision order stay acyclic.
 
 
-class FinanceTransaction(SQLModel, table=True):
+class FinanceTransaction(SoftDeletes, table=True):
     """A normalized money movement — the ledger fact table.
 
     Two-lane provider/import dedup: LANE 1 is (account_id, source, external_id)
@@ -233,7 +234,6 @@ class FinanceTransaction(SQLModel, table=True):
     )
     is_removed: bool = Field(default=False)
     removed_at: datetime | None = Field(default=None)
-    deleted_at: datetime | None = Field(default=None)
     metadata_: dict[str, Any] = Field(
         default_factory=dict, sa_column=Column("metadata", JSON, nullable=False)
     )

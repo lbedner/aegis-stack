@@ -20,7 +20,7 @@ from app.services.finance.models import (
     FinanceRecurringStream,
     FinanceTransaction,
 )
-from app.services.shared.queries import owner_filters
+from app.services.shared.queries import live, owner_filters
 
 
 async def merchant_by_id(db: AsyncSession, merchant_id: int) -> FinanceMerchant | None:
@@ -172,11 +172,9 @@ async def merchant_usage_rows(
 async def live_transactions_for_merchant(
     db: AsyncSession, merchant_id: int, *, owner_user_id: int | None = None
 ) -> list[FinanceTransaction]:
-    query = select(FinanceTransaction).where(
-        FinanceTransaction.merchant_id == merchant_id,
-        FinanceTransaction.deleted_at.is_(None),
+    query = live(FinanceTransaction, owner_user_id).where(
+        FinanceTransaction.merchant_id == merchant_id
     )
-    query = query.where(*owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     return list((await db.exec(query)).all())
 
 

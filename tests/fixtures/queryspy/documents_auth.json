@@ -1,6 +1,6 @@
 {
   "tool": "queryspy",
-  "version": "0.4.1",
+  "version": "0.11.0",
   "entries": [
     {
       "kind": "repeated_statement",
@@ -10,15 +10,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM \"user\" WHERE \"user\".id = :id_1",
-      "file": "app/services/auth/domains/users/deletion.py",
-      "function": "hard_delete_user"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM \"user\" WHERE \"user\".id = :id_1",
-      "file": "app/services/auth/domains/users/deletion.py",
-      "function": "restore_user"
+      "label": "SELECT ... FROM deployment WHERE deployment.build_id = :pk_1",
+      "file": "app/components/deploy/history.py",
+      "function": "record_start"
     },
     {
       "kind": "repeated_statement",
@@ -34,39 +28,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM document WHERE document.deleted_at IS NULL AND (document.id NOT IN (SELECT document.supersedes_id FROM document WHERE document.supersedes_id IS NOT NULL AND document.deleted_at IS NULL))",
-      "file": "app/services/documents/queries.py",
-      "function": "documents_page"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM document WHERE document.deleted_at IS NULL AND (document.id NOT IN (SELECT document.supersedes_id FROM document WHERE document.supersedes_id IS NOT NULL AND document.deleted_at IS NULL)) ORDER BY document.created_at DESC, document.id DESC LIMIT :param_1 OFFSET :param_2",
-      "file": "app/services/documents/queries.py",
-      "function": "documents_page"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM document WHERE document.id = :id_1 AND document.deleted_at IS NULL",
       "file": "app/services/documents/queries.py",
       "function": "document_by_id"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM document WHERE document.id = :id_1 AND document.deleted_at IS NULL AND document.owner_user_id = :owner_user_id_1",
-      "file": "app/services/documents/queries.py",
-      "function": "document_by_id"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM document_page WHERE document_page.document_id = :document_id_1 AND document_page.page_number = :page_number_1",
-      "file": "app/services/documents/queries.py",
-      "function": "page_for"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM document_page WHERE document_page.document_id = :document_id_1 ORDER BY document_page.page_number",
-      "file": "app/services/documents/queries.py",
-      "function": "pages_for"
     },
     {
       "kind": "repeated_statement",
@@ -76,51 +40,33 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM document_tag WHERE document_tag.document_id = :document_id_1 ORDER BY document_tag.label",
-      "file": "app/services/documents/queries.py",
-      "function": "tags_for"
+      "label": "SELECT ... FROM line WHERE line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM document_tag WHERE document_tag.document_id IN (__[POSTCOMPILE_document_id_1]) ORDER BY document_tag.document_id, document_tag.label",
-      "file": "app/services/documents/queries.py",
-      "function": "tags_for_many"
+      "label": "SELECT ... FROM line WHERE line.place = :place_1",
+      "file": "tests/test_services.py",
+      "function": "find"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM email_verification_token WHERE email_verification_token.token = :token_1",
-      "file": "tests/services/test_auth_integration.py",
-      "function": "test_resend_marks_prior_token_used"
+      "label": "SELECT ... FROM line WHERE line.place = :place_1 AND line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM email_verification_token WHERE email_verification_token.user_id = :user_id_1 AND email_verification_token.used = false",
-      "file": "app/services/auth/domains/users/verification.py",
-      "function": "_invalidate_prior_email_verification_tokens"
+      "label": "SELECT ... FROM outside_system",
+      "file": "app/components/database/outside.py",
+      "function": "kept"
     },
     {
       "kind": "repeated_statement",
       "label": "SELECT ... FROM refresh_token WHERE refresh_token.family_id = :family_id_1 AND refresh_token.revoked_at IS NULL AND refresh_token.expires_at > :expires_at_1 LIMIT :param_1",
       "file": "app/services/auth/domains/sessions/tokens.py",
       "function": "is_live_session"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM refresh_token WHERE refresh_token.token = :pk_1",
-      "file": "app/services/auth/domains/sessions/tokens.py",
-      "function": "row_of"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM refresh_token WHERE refresh_token.token = :pk_1",
-      "file": "tests/services/test_refresh_service.py",
-      "function": "test_the_table_never_keeps_a_token_itself"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM refresh_token WHERE refresh_token.user_id = :user_id_1 AND refresh_token.revoked_at IS NULL AND refresh_token.expires_at > :expires_at_1",
-      "file": "app/services/auth/domains/sessions/devices.py",
-      "function": "list_active_for_user"
     }
   ]
 }

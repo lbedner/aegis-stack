@@ -24,10 +24,6 @@ def _findings(root: Path) -> dict[str, list[str]]:
     return {rule.key: [i.label for i in rule.violations] for rule in report.rules}
 
 
-def test_every_rule_says_why() -> None:
-    assert all(rule.why for rule in SERVICE.rules)
-
-
 def test_a_function_opening_its_own_session_is_flagged(tmp_path: Path) -> None:
     _write(
         tmp_path,
@@ -42,8 +38,9 @@ def test_a_function_opening_its_own_session_is_flagged(tmp_path: Path) -> None:
 
 
 def test_entry_points_may_open_the_session(tmp_path: Path) -> None:
-    """A job, a health check and an agent's tool have no caller holding a
-    session to hand down: each opens the one."""
+    """A job, a health check, an agent's tool and a function marked
+    ``@unit_of_work`` have no caller holding a session to hand down: each
+    opens the one."""
     modules = ("notes/jobs.py", "notes/health.py", "notes/health_store.py", "notes/tools.py")
     for module in modules:
         _write(
@@ -64,6 +61,16 @@ def test_entry_points_may_open_the_session(tmp_path: Path) -> None:
                 return await tags(session)
 
         register_tool("note_tags", note_tags, effect="read")
+        """,
+    )
+    _write(
+        tmp_path,
+        "notes/spoken.py",
+        """
+        @unit_of_work
+        async def said_by(name: str) -> Clip:
+            async with get_async_session() as session:
+                return await reference(session, name)
         """,
     )
     assert _findings(tmp_path)["takes-session"] == []

@@ -70,3 +70,16 @@ def test_the_image_installs_dependencies_in_a_layer_only_the_lock_reaches() -> N
     mount = "RUN --mount=type=cache,target=${UV_CACHE_DIR}"
     assert deps.count(mount) == 1
     assert f"{mount} \\\n    uv sync --frozen\n" in project
+
+
+def test_the_lock_is_required_to_install_on_the_ci_platform() -> None:
+    """The lock is written where the project is generated, and CI installs from
+    it on Linux. A release caught while its files were still being uploaded had
+    no Linux wheel, so ``uv sync`` failed on every runner (#2414)."""
+    for overrides in ({}, {"include_ai": True, "ai_rag": True}):
+        uv = _pyproject(**overrides)["tool"]["uv"]
+
+        assert uv["required-environments"] == [
+            "sys_platform == 'linux' and platform_machine == 'x86_64'"
+        ]
+    assert uv["sources"]["torch"] == {"index": "pytorch-cpu"}

@@ -20,7 +20,7 @@ from pathlib import Path
 import textwrap
 from types import ModuleType
 import typing
-from typing import Any, NamedTuple, Self, TypeVar
+from typing import Any, ClassVar, NamedTuple, Self, TypeVar
 
 from fastapi.routing import APIRoute
 from pydantic import BaseModel
@@ -34,6 +34,7 @@ from app.core.source_tests import Case
 
 API_PACKAGE = "app.components.backend.api"
 COMPONENT_PACKAGE = "app.components"
+APP = "app"  # the app's folder, from the project's root
 SERVICE_PACKAGE = "app.services"
 PROJECT_ROOT = source_index.ROOT
 # Past this many statements a handler or task is doing work a service
@@ -139,6 +140,28 @@ class SourceText(NamedTuple):
         """``function``'s own lines of its module's ``lines``, at ``path``."""
         text = "\n".join(lines[function.start - 1 : function.end])
         return cls(text, path, function.start)
+
+
+@dataclass(frozen=True)
+class AppFunction:
+    """A function of the app's as a pattern reads it from the source."""
+
+    folder: ClassVar[str] = APP
+    path: str  # under ``folder``
+    qualname: str
+    statements: int
+    source: SourceText
+
+    @classmethod
+    def of(cls, function: Function, module: Module, path: str, **own: Any) -> Self:
+        """``function`` of ``module``, with what the pattern says of it."""
+        text = SourceText.of(function, module.lines, f"{cls.folder}/{path}")
+        return cls(path, function.qualname, function.statements, text, **own)
+
+    @property
+    def group(self) -> str:
+        """The part of the app it is in: ``services/system``."""
+        return "/".join(self.path.split("/")[:2])
 
 
 Read = TypeVar("Read")
@@ -343,14 +366,18 @@ def source(func: Any) -> tuple[str, str]:
 
 def installed_patterns() -> dict[str, Pattern]:
     """Every pattern this project has: routes, services and their parts,
-    async functions and tests always, worker tasks with the worker."""
+    async functions and tests always, queries with a table that keeps its
+    deleted rows, worker tasks with the worker."""
     from app.services.system.async_patterns import ASYNC
+    from app.services.system.query_patterns import QUERY, tables
     from app.services.system.route_patterns import ROUTE
     from app.services.system.service_parts import PARTS
     from app.services.system.service_patterns import SERVICE
     from app.services.system.testing_patterns import TEST
 
     found = {p.key: p for p in (ROUTE, SERVICE, PARTS, ASYNC, TEST)}
+    if tables():
+        found[QUERY.key] = QUERY
     try:
         from app.components.worker.patterns import TASK
     except ImportError:  # no worker component in this project

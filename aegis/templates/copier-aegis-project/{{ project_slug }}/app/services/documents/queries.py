@@ -17,7 +17,7 @@ from app.services.documents.models import (
     DocumentSummary,
     DocumentTag,
 )
-from app.services.shared.queries import owner_filters, within
+from app.services.shared.queries import live_filters, owner_filters, within
 
 
 async def document_by_content(
@@ -138,10 +138,9 @@ async def tag_counts(
     query = (
         select(DocumentTag.label, func.count())
         .join(Document, Document.id == DocumentTag.document_id)
-        .where(Document.deleted_at.is_(None))
+        .where(*live_filters(Document, owner_user_id))
         .where(*within(Document.created_at, since, None))
     )
-    query = query.where(*owner_filters(Document.owner_user_id, owner_user_id))
     rows = (
         await db.exec(
             query.group_by(DocumentTag.label).order_by(

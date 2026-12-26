@@ -11,19 +11,21 @@ task) opens one session and hands it down; a service function takes it
 as a required parameter and never opens its own. On SQLite a second
 session inside a request waits on the first one's write lock and fails
 with "database is locked". Entry points with no caller (``jobs.py``,
-``health.py``, an agent's tool) open the one session and pass it on.
+``health.py``, an agent's tool) open the one session and pass it on. So does
+a function marked ``@unit_of_work`` (``app.core.units``): one reached from
+where no session is held.
 """
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from app.core.source_functions import Function
 from app.core.source_index import Module
 from app.services.system.patterns import (
+    AppFunction,
     Pattern,
     Rule,
-    SourceText,
     Step,
     read_functions,
 )
@@ -42,18 +44,16 @@ RECORDS = frozenset({"dict", "dict[str,Any]", "list[dict[str,Any]]"})
 
 
 @dataclass(frozen=True)
-class ServiceFunction:
-    path: str
-    qualname: str
+class ServiceFunction(AppFunction):
+    folder: ClassVar[str] = SERVICES
     is_async: bool
     takes: bool
     optional: bool
     opens: bool
     typed: bool
-    statements: int
-    source: SourceText
     returns: str | None
     tool: bool  # registered: an agent's or an MCP client's
+    marked: bool = False  # ``@unit_of_work``
 
     @property
     def service(self) -> str:
@@ -67,7 +67,12 @@ class ServiceFunction:
     @property
     def entry_point(self) -> bool:
         stem = Path(self.path).stem
-        return self.tool or stem in ENTRY_POINTS or stem.startswith("health_")
+        return (
+            self.tool
+            or self.marked
+            or stem in ENTRY_POINTS
+            or stem.startswith("health_")
+        )
 
 
 def _function(function: Function, module: Module, path: str) -> ServiceFunction | None:
@@ -82,18 +87,18 @@ def _function(function: Function, module: Module, path: str) -> ServiceFunction 
     tool = function.qualname in module.tools
     if not params and not opens and not tool:
         return None
-    return ServiceFunction(
-        path=path,
-        qualname=function.qualname,
+    return ServiceFunction.of(
+        function,
+        module,
+        path,
         is_async=function.is_async,
         takes=bool(params),
         optional=any(p.default == "None" for p in params),
         opens=opens,
         typed=any("Session" in (p.annotation or "") for p in params),
-        statements=function.statements,
-        source=SourceText.of(function, module.lines, f"{SERVICES}/{path}"),
         returns=function.returns,
         tool=tool,
+        marked="unit_of_work" in function.decorators,
     )
 
 
@@ -154,7 +159,8 @@ SERVICE = Pattern(
             "A second session inside a request waits on the first one's write "
             'lock (SQLite: "database is locked") and splits one unit of work in '
             "two. Entry points with no caller (jobs.py, health.py, an agent's "
-            "tool) open the one session themselves.",
+            "tool, a function marked @unit_of_work) open the one session "
+            "themselves.",
             lambda f: not f.opens,
             exempt=lambda f: f.entry_point,
             gate=True,

@@ -32,6 +32,7 @@ from app.core.source_functions import (
     functions,
     imported,
     registered_tools,
+    spelled,
     target_of,
 )
 
@@ -98,14 +99,14 @@ class Module:
     declared: Declared
     functions: tuple[Function, ...]
     summary: str  # its docstring's first paragraph, on one line
-    classes: frozenset[str]  # its top-level classes
+    classes: dict[str, tuple[str, ...]]  # its top-level classes, with their bases
     tools: frozenset[str] = frozenset()  # the functions it registers as tools
 
     @property
     def public(self) -> list[str]:
         """Its top-level functions and classes not named private, in the
         order it defines them."""
-        tops = {f.qualname for f in self.functions} | self.classes
+        tops = {f.qualname for f in self.functions} | set(self.classes)
         return [n for n in self.defined if n in tops and not n.startswith("_")]
 
     def place(self, line: int) -> Place:
@@ -173,7 +174,11 @@ def _parse(path: str, source: str) -> Module:
         _declared(tree),
         tuple(functions(tree, lines)),
         " ".join((ast.get_docstring(tree) or "").partition("\n\n")[0].split()),
-        frozenset(n.name for n in tree.body if isinstance(n, ast.ClassDef)),
+        {
+            n.name: tuple(s for b in n.bases if (s := spelled(b)))
+            for n in tree.body
+            if isinstance(n, ast.ClassDef)
+        },
         registered_tools(tree),
     )
 

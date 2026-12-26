@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
+from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
 from app.services.finance.models.base import (
     _FK,
@@ -35,7 +36,7 @@ from sqlmodel import Field, SQLModel
 # alter_tables (all resolved now that these targets exist).
 
 
-class FinanceRecurringStream(SQLModel, table=True):
+class FinanceRecurringStream(SoftDeletes, table=True):
     """Detected recurring streams (subscriptions, bills, paychecks) — the
     "wasting money" engine. Plaid Recurring add-on plus local heuristics.
     Confidence/maturity, not a boolean (annual charges are invisible for a
@@ -142,7 +143,6 @@ class FinanceRecurringStream(SQLModel, table=True):
     paused_until: date | None = Field(default=None)
     service_type: str | None = Field(default=None)
     source: str = Field(max_length=12)
-    deleted_at: datetime | None = Field(default=None)
     metadata_: dict[str, Any] = Field(
         default_factory=dict, sa_column=Column("metadata", JSON, nullable=False)
     )
@@ -163,7 +163,7 @@ class FinanceRecurringStream(SQLModel, table=True):
         return self.expected_amount or self.average_amount or 0
 
 
-class FinanceBudget(SQLModel, table=True):
+class FinanceBudget(SoftDeletes, table=True):
     """Budget definition scoped to a period. Reserved until the budgeting UI
     ships."""
 
@@ -199,7 +199,6 @@ class FinanceBudget(SQLModel, table=True):
     philosophy: str | None = Field(default=None)
     rollover: bool = Field(default=False)
     is_active: bool = Field(default=True)
-    deleted_at: datetime | None = Field(default=None)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 

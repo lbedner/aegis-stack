@@ -16,14 +16,14 @@ with "database is locked". Entry points with no caller (``jobs.py``,
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from app.core.source_functions import Function
 from app.core.source_index import Module
 from app.services.system.patterns import (
+    AppFunction,
     Pattern,
     Rule,
-    SourceText,
     Step,
     read_functions,
 )
@@ -42,16 +42,13 @@ RECORDS = frozenset({"dict", "dict[str,Any]", "list[dict[str,Any]]"})
 
 
 @dataclass(frozen=True)
-class ServiceFunction:
-    path: str
-    qualname: str
+class ServiceFunction(AppFunction):
+    folder: ClassVar[str] = SERVICES
     is_async: bool
     takes: bool
     optional: bool
     opens: bool
     typed: bool
-    statements: int
-    source: SourceText
     returns: str | None
     tool: bool  # registered: an agent's or an MCP client's
 
@@ -82,16 +79,15 @@ def _function(function: Function, module: Module, path: str) -> ServiceFunction 
     tool = function.qualname in module.tools
     if not params and not opens and not tool:
         return None
-    return ServiceFunction(
-        path=path,
-        qualname=function.qualname,
+    return ServiceFunction.of(
+        function,
+        module,
+        path,
         is_async=function.is_async,
         takes=bool(params),
         optional=any(p.default == "None" for p in params),
         opens=opens,
         typed=any("Session" in (p.annotation or "") for p in params),
-        statements=function.statements,
-        source=SourceText.of(function, module.lines, f"{SERVICES}/{path}"),
         returns=function.returns,
         tool=tool,
     )

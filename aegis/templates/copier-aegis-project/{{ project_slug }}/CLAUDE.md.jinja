@@ -106,7 +106,9 @@ and schemas dropped), so adding a column changes no entry.
 `make check-queries-baseline` rewrites it after a fix. A test that repeats a
 statement by design, not in a loop (two requests in turn), is marked
 `@pytest.mark.queryspy(allow_n_plus_one=True)  # why`, never split to dodge
-the gate. See the `add-model-and-migration` skill.
+the gate. A table that keeps its deleted rows (`SoftDeletes`) is read through
+`live`, which `patterns check --strict` holds a new read to. See the
+`add-model-and-migration` skill.
 
 {% endif %}{% if include_worker %}## Worker
 

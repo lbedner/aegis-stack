@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
 from app.services.finance.models.base import (
     _FK,
@@ -24,7 +25,7 @@ from sqlalchemy import (
 from sqlmodel import Field, SQLModel
 
 
-class FinanceImportProfile(SQLModel, table=True):
+class FinanceImportProfile(SoftDeletes, table=True):
     """Data-driven CSV/OFX column mapping plus header signature (auto-detect
     Chase-CC vs Chase-checking vs AMEX variants) and sign convention.
     ``owner_user_id`` NULL is a system seed. Not hardcoded parsers — the
@@ -77,7 +78,6 @@ class FinanceImportProfile(SQLModel, table=True):
         default="usd", foreign_key=f"{_FK}finance_currency.code", max_length=16
     )
     is_system: bool = Field(default=False)
-    deleted_at: datetime | None = Field(default=None)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -198,7 +198,7 @@ class FinanceImportBatchRow(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
-class FinanceAttachment(SQLModel, table=True):
+class FinanceAttachment(SoftDeletes, table=True):
     """Receipts/documents per transaction or account (object-store key).
     Reserved to avoid a later add."""
 
@@ -232,6 +232,5 @@ class FinanceAttachment(SQLModel, table=True):
     byte_size: int | None = Field(default=None)
     storage_key: str
     sha256: str | None = Field(default=None)
-    deleted_at: datetime | None = Field(default=None)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)

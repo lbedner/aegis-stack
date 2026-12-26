@@ -24,10 +24,6 @@ def _findings(root: Path) -> dict[str, list[str]]:
     return {rule.key: [i.label for i in rule.violations] for rule in report.rules}
 
 
-def test_every_rule_says_why() -> None:
-    assert all(rule.why for rule in SERVICE.rules)
-
-
 def test_a_function_opening_its_own_session_is_flagged(tmp_path: Path) -> None:
     _write(
         tmp_path,

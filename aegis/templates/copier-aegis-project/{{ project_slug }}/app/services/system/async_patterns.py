@@ -18,14 +18,14 @@ from typing import Any
 from app.core.source_functions import Function
 from app.core.source_index import Module
 from app.services.system.patterns import (
+    APP,
+    AppFunction,
     Pattern,
     Rule,
-    SourceText,
     Step,
     read_functions,
 )
 
-APP = "app"
 # Loops that serve no one else: the CLI's, and startup's, before serving.
 EXEMPT = ("cli/", "components/backend/startup/")
 # What blocks, by where it lives: the system model's build (it parses the
@@ -53,18 +53,9 @@ BLOCKING = frozenset(
 
 
 @dataclass(frozen=True)
-class AsyncFunction:
-    path: str  # under ``app/``
-    qualname: str
+class AsyncFunction(AppFunction):
     blocks: frozenset[str]  # what it calls on the loop that blocks
     hands_off: bool
-    statements: int
-    source: SourceText
-
-    @property
-    def group(self) -> str:
-        """The part of the app it is in: ``services/system``."""
-        return "/".join(self.path.split("/")[:2])
 
 
 def resolved(spelled: str, module: Module) -> str | None:
@@ -86,14 +77,7 @@ def _function(function: Function, module: Module, path: str) -> AsyncFunction | 
     hands_off = "to_thread" in function.calls
     if not function.is_async or not (blocks or hands_off):
         return None
-    return AsyncFunction(
-        path=path,
-        qualname=function.qualname,
-        blocks=blocks,
-        hands_off=hands_off,
-        statements=function.statements,
-        source=SourceText.of(function, module.lines, f"{APP}/{path}"),
-    )
+    return AsyncFunction.of(function, module, path, blocks=blocks, hands_off=hands_off)
 
 
 def functions(source: Any = None) -> list[tuple[str, AsyncFunction]]:

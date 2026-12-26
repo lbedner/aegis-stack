@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from sqlmodel import Field, SQLModel
 
 from app.core.figures import FIGURES
+from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
 
 
@@ -48,8 +49,9 @@ class ResearchWatch(SQLModel, table=True):
     refreshed_at: datetime | None = None
 
 
-class ResearchItem(ResearchNumbers, table=True):
-    """One outside post, comment or page, from any source."""
+class ResearchItem(ResearchNumbers, SoftDeletes, table=True):
+    """One outside post, comment or page, from any source; deleted, it is
+    gone from there (``refresh._mark_vanished``)."""
 
     __tablename__ = "research_item"
     __table_args__ = (
@@ -76,8 +78,6 @@ class ResearchItem(ResearchNumbers, table=True):
         default_factory=dict, sa_column=Column("data", JSON, nullable=False)
     )
     fetched_at: datetime = Field(default_factory=utcnow)
-    # Gone from the source (``refresh._mark_vanished``).
-    deleted_at: datetime | None = None
 
 
 class ResearchMatch(SQLModel, table=True):

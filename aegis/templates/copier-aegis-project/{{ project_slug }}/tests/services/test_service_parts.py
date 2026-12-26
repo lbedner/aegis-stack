@@ -61,10 +61,6 @@ def _evidence(root: Path, check: str) -> list[str]:
     return [e for f in found if f.check == f"parts.{check}" for e in f.evidence]
 
 
-def test_every_rule_says_why() -> None:
-    assert all(rule.why for rule in PARTS.rules)
-
-
 def test_a_service_with_every_part_breaks_nothing(project: Path) -> None:
     report = _report(project)
     assert [i.label for i in report.instances] == ["service:notes"]

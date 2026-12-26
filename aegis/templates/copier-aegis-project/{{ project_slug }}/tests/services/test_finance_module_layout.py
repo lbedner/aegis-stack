@@ -684,17 +684,10 @@ def test_every_table_still_registers_in_the_shared_metadata() -> None:
     autogenerate silently proposes dropping its table."""
     from sqlmodel import SQLModel
 
-    registered = {
-        cls.__tablename__
-        for cls in SQLModel.__subclasses__()
-        if getattr(cls, "__tablename__", None)
-    }
+    registered = {table.name for table in SQLModel.metadata.tables.values()}
     for name in MODEL_OWNERS:
         table = getattr(models, name).__tablename__
         assert table in registered, f"{name} ({table}) never reached the metadata"
-        assert table in SQLModel.metadata.tables or any(
-            t.endswith(f".{table}") or t == table for t in SQLModel.metadata.tables
-        ), f"{table} missing from SQLModel.metadata"
 
 
 def test_the_models_package_re_exports_every_table() -> None:

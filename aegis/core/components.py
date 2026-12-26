@@ -378,6 +378,9 @@ COMPONENTS: dict[str, ComponentSpec] = {
                 "app/core/db.py",
                 # Seeding a new table's rows (``seeded_on_create``).
                 "app/core/seed.py",
+                # Tables that keep their deleted rows, and reading them.
+                "app/core/soft_deletes.py",
+                "tests/core/test_soft_deletes.py",
                 "app/components/database",
                 "app/cli/storage_cli.py",
                 "tests/cli/test_storage_cli.py",

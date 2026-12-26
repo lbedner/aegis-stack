@@ -186,6 +186,19 @@ def test_an_injected_service_is_followed_to_the_table_it_reads(
     }
 
 
+def test_a_table_read_through_live_is_read(tmp_path: Path) -> None:
+    service = "app/services/blog/service.py"
+    live = FILES[service].replace("select(Post)", "live(Post, None)")
+    write_tree(tmp_path, FILES | {service: live})
+    need = Need(
+        ("app.services.blog.deps", "get_blog_service"),
+        "service",
+        ("app.services.blog.service", "BlogService"),
+    )
+    found = walked(source_index.at(tmp_path), "get_post", need)
+    assert ("reads", "object:blog_post") in {(h.kind, h.node) for h in found.hops}
+
+
 def test_work_handed_to_the_queue_is_followed_into_the_task(
     index: source_index.Index,
 ) -> None:

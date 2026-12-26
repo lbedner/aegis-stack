@@ -19,6 +19,7 @@ from sqlalchemy import JSON, CheckConstraint, Column, Index
 from sqlmodel import Field, SQLModel
 
 from app.core.figures import FIGURES
+from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
 
 # What kind of paper this is. Coarse on purpose: a fixed taxonomy would
@@ -34,7 +35,7 @@ DOCUMENT_KINDS = (
 )
 
 
-class Document(SQLModel, table=True):
+class Document(SoftDeletes, table=True):
     """One stored document."""
 
     __tablename__ = "document"
@@ -96,7 +97,6 @@ class Document(SQLModel, table=True):
     )
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime | None = None
-    deleted_at: datetime | None = None
 
     def __repr__(self) -> str:
         return f"<Document id={self.id} title={self.title!r} kind={self.kind}>"

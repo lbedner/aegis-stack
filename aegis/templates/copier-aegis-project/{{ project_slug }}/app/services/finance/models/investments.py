@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
+from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
 from app.services.finance.models.base import (
     _FK,
@@ -146,7 +147,7 @@ class FinanceSecurityPrice(SQLModel, table=True):
     source: str = Field(max_length=16)
 
 
-class FinanceHolding(SQLModel, table=True):
+class FinanceHolding(SoftDeletes, table=True):
     """Dated position snapshot per (account, security, as_of_date) — upsert, not
     append. Current = latest date; historical rows feed allocation-over-time.
     Quantity is a scaled integer ``quantity_e8`` (units x 1e8)."""
@@ -187,7 +188,6 @@ class FinanceHolding(SQLModel, table=True):
         default="usd", foreign_key=f"{_FK}finance_currency.code", max_length=16
     )
     source: str | None = Field(default=None)
-    deleted_at: datetime | None = Field(default=None)
     metadata_: dict[str, Any] = Field(
         default_factory=dict, sa_column=Column("metadata", JSON, nullable=False)
     )
@@ -195,7 +195,7 @@ class FinanceHolding(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
-class FinanceTrade(SQLModel, table=True):
+class FinanceTrade(SoftDeletes, table=True):
     """Investment / security-movement events (buy/sell/dividend/reinvest/fee/
     transfer). Same dual-lane dedup + soft-delete as cash transactions, with an
     optional link to the cash-leg ``finance_transaction``. ``type`` is a
@@ -300,7 +300,6 @@ class FinanceTrade(SQLModel, table=True):
         default=None, sa_column=Column("raw_payload", JSON)
     )
     is_removed: bool = Field(default=False)
-    deleted_at: datetime | None = Field(default=None)
     metadata_: dict[str, Any] = Field(
         default_factory=dict, sa_column=Column("metadata", JSON, nullable=False)
     )

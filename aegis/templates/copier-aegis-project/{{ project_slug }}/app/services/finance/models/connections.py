@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
 from app.services.finance.models.base import (
     _ENCRYPTED_COLUMNS,
@@ -78,7 +79,7 @@ class FinanceInstitution(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
-class FinanceConnection(SQLModel, table=True):
+class FinanceConnection(SoftDeletes, table=True):
     """A provider-polymorphic connection (Plaid Item, SnapTrade authorization,
     exchange api-key, on-chain wallet, or manual).
 

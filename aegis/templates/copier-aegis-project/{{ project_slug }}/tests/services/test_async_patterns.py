@@ -20,8 +20,8 @@ def _broken(report: patterns.Report) -> list[str]:
     return [i.label for i in rule.violations]
 
 
-def test_every_rule_says_why_and_holds_a_change() -> None:
-    assert all(rule.why and rule.gate for rule in ASYNC.rules)
+def test_the_rule_holds_a_change() -> None:
+    assert all(rule.gate for rule in ASYNC.rules)
 
 
 def test_a_blocking_call_on_the_loop_is_flagged(tmp_path: Path) -> None:

@@ -22,7 +22,9 @@ from aegis.core.migration_generator import (
     AGENTS_MIGRATION,
     AI_MIGRATION,
     LEGACY_SYSTEM_PROMPT,
+    LEGACY_VOICE_WRITES_WORDING,
     VOICE_MIGRATION,
+    VOICE_WRITES_CURRENCY_MIGRATION,
 )
 from tests.core._data_after import run_data_after, stub_module
 
@@ -672,3 +674,116 @@ class TestClonesToClips:
         run_data_after(conn, VOICE_MIGRATION.data_after)
 
         assert self._state(conn) == moved
+
+
+class TestVoiceWritesCurrency:
+    """``voice_writes`` rows seeded with the old currency line take the new
+    wording once; a row somebody edited is kept untouched."""
+
+    NEW_AMERICAN = (
+        "## HOW YOU WORD THINGS\n\nUse American English: American vocabulary, "
+        "idiom and spelling, the way a person there says it. Money stays in "
+        'its own currency: dollars are said as dollars, "nineteen dollars '
+        'twenty", never as pounds.'
+    )
+    NEW_BRITISH = (
+        "## HOW YOU WORD THINGS\n\nUse British English: British vocabulary, "
+        "idiom and spelling, the way a person there says it. Money stays in "
+        'its own currency: dollars are said as dollars, "nineteen dollars '
+        'twenty", never as pounds.'
+    )
+
+    def _writes(self, conn: sa.Connection) -> None:
+        conn.exec_driver_sql(
+            "CREATE TABLE voice_writes (key VARCHAR PRIMARY KEY, "
+            "text VARCHAR, sort_order INTEGER NOT NULL DEFAULT 0)"
+        )
+
+    def _rows(self, conn: sa.Connection) -> dict[str, str | None]:
+        rows = conn.exec_driver_sql("SELECT key, text FROM voice_writes")
+        return dict(rows.tuples().all())
+
+    def test_seeded_rows_take_the_new_wording_and_edited_rows_stay(
+        self, conn: sa.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stub_module(
+            "app.services.ai.domains.voice.delivery",
+            monkeypatch,
+            SEEDED_DIALS={
+                "writes": {
+                    "either": None,
+                    "american": self.NEW_AMERICAN,
+                    "british": self.NEW_BRITISH,
+                }
+            },
+        )
+        self._writes(conn)
+        conn.execute(
+            sa.text(
+                "INSERT INTO voice_writes (key, text, sort_order) VALUES "
+                "('either', NULL, 0), "
+                "('american', :old_us, 1), "
+                "('british', 'Custom British wording.', 2)"
+            ),
+            {"old_us": LEGACY_VOICE_WRITES_WORDING.format("American")},
+        )
+
+        run_data_after(conn, VOICE_WRITES_CURRENCY_MIGRATION.data_body)
+
+        assert self._rows(conn) == {
+            "either": None,
+            "american": self.NEW_AMERICAN,
+            "british": "Custom British wording.",
+        }
+
+    def test_both_seeded_varieties_update_when_unedited(
+        self, conn: sa.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stub_module(
+            "app.services.ai.domains.voice.delivery",
+            monkeypatch,
+            SEEDED_DIALS={
+                "writes": {
+                    "either": None,
+                    "american": self.NEW_AMERICAN,
+                    "british": self.NEW_BRITISH,
+                }
+            },
+        )
+        self._writes(conn)
+        conn.execute(
+            sa.text(
+                "INSERT INTO voice_writes (key, text, sort_order) VALUES "
+                "('american', :old_us, 1), ('british', :old_uk, 2)"
+            ),
+            {
+                "old_us": LEGACY_VOICE_WRITES_WORDING.format("American"),
+                "old_uk": LEGACY_VOICE_WRITES_WORDING.format("British"),
+            },
+        )
+
+        run_data_after(conn, VOICE_WRITES_CURRENCY_MIGRATION.data_body)
+
+        assert self._rows(conn) == {
+            "american": self.NEW_AMERICAN,
+            "british": self.NEW_BRITISH,
+        }
+
+    def test_with_no_legacy_rows_the_app_is_never_asked(
+        self, conn: sa.Connection
+    ) -> None:
+        self._writes(conn)
+        conn.execute(
+            sa.text(
+                "INSERT INTO voice_writes (key, text, sort_order) VALUES "
+                "('british', :already, 2)"
+            ),
+            {"already": self.NEW_BRITISH},
+        )
+
+        run_data_after(conn, VOICE_WRITES_CURRENCY_MIGRATION.data_body)
+
+        assert self._rows(conn) == {"british": self.NEW_BRITISH}
+
+    def test_without_the_table_it_is_a_no_op(self, conn: sa.Connection) -> None:
+        run_data_after(conn, VOICE_WRITES_CURRENCY_MIGRATION.data_body)

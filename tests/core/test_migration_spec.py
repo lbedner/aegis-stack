@@ -136,6 +136,7 @@ class TestInTreeRegistry:
             "ai_one_shape_prompts",
             "ai_asks_prompts",
             "ai_unasked_prompts",
+            "ai_voice_writes_currency",
             "payment",
             "payment_auth_link",
             "insights",

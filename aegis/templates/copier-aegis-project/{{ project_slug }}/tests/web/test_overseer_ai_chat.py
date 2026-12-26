@@ -444,8 +444,7 @@ def test_the_hooks_the_scripts_read_are_the_ones_the_markup_emits(
     optional = {"dialog", "dialog-body"}
     if not chat_surface.HAS_VOICE:
         optional |= {"chat-mic", "chat-mic-states", "data-speak", "data-state"}
-    # A live call needs voice and a database (profiles and engines are rows).
-    if not (chat_surface.HAS_VOICE and chat_surface.PERSISTED):
+    if not chat_surface.HAS_CALLS:
         optional |= {
             "chat-live",
             "chat-call",

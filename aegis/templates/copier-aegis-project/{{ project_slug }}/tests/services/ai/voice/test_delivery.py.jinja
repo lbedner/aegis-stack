@@ -140,6 +140,18 @@ def test_every_seeded_accent_has_its_locale() -> None:
     assert set(delivery.SEEDED_LOCALES) == {key for key, said in seeded.items() if said}
 
 
+def test_every_seeded_writes_rule_names_dollars_without_digits() -> None:
+    """Every seeded Writes wording keeps dollar amounts in dollars and carries
+    no digits (which a voice model would read one at a time)."""
+    seeded = {
+        key: said for key, said in delivery.SEEDED_DIALS["writes"].items() if said
+    }
+    assert seeded
+    for key, said in seeded.items():
+        assert "dollars" in said, key
+        assert not any(ch.isdigit() for ch in said), key
+
+
 {% if ai_backend != "memory" -%}
 async def test_a_new_table_starts_with_the_seeds(
     async_db_session: AsyncSession,

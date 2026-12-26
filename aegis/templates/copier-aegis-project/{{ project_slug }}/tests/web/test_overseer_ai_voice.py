@@ -23,6 +23,7 @@ pytest.importorskip(
 from sqlmodel.ext.asyncio.session import AsyncSession  # noqa: E402
 
 from app.components.web_frontend import overseer_ai_voice  # noqa: E402
+from app.components.web_frontend.chat_surface import HAS_CALLS  # noqa: E402
 from app.components.web_frontend.overseer_ai_common import section_url  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.services.ai.domains.voice import (  # noqa: E402
@@ -622,7 +623,7 @@ async def test_the_review_says_what_a_call_speaks_her_in(
 ) -> None:
     """A realtime call speaks her voice on its own vendor, not the one she
     reads aloud in: the review says which, and what of her it takes, as
-    edited (the call page's Speaks-as line)."""
+    edited (the call page's Speaks-as line). Without calls it says none."""
     await _calls_on(async_db_session, monkeypatch, "gpt-realtime-2.1")
     html = _editor(
         client,
@@ -635,10 +636,14 @@ async def test_the_review_says_what_a_call_speaks_her_in(
         speed="1.2",
     )
 
+    if not HAS_CALLS:
+        none(html, "[data-voice-on-calls]")
+        return
     on_calls = one(html, "[data-voice-on-calls] [data-speaking]")
     assert text(on_calls).endswith(": Marin · her style · 1.2×")
 
 
+@pytest.mark.skipif(not HAS_CALLS, reason="this install holds no calls")
 async def test_a_chain_speaks_as_she_reads_aloud_so_says_nothing_more(
     client: TestClient,
     hers: VoiceProfile,

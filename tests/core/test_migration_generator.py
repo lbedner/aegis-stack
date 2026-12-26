@@ -471,6 +471,7 @@ class TestGetServicesNeedingMigrationsVoice:
             "ai_one_shape_prompts",
             "ai_asks_prompts",
             "ai_unasked_prompts",
+            "ai_voice_writes_currency",
             "change_queue",
         ]
 

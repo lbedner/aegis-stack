@@ -127,7 +127,7 @@ COPY . /code
 # names) are here: the dependencies are already in place.
 RUN --mount=type=cache,target=${UV_CACHE_DIR} \
     uv sync --frozen
-{%- if include_ai and ai_voice %}
+{%- if include_ai and ai_voice and ai_backend != "memory" and ai_framework == "pydantic-ai" %}
 
 # The models that hear when a caller is done (voice/cascade/turns.py), where
 # the app looks for them, so a call in a new container needs no network. The

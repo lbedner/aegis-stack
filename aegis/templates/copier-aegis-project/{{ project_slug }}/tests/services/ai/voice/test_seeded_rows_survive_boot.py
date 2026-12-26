@@ -14,7 +14,7 @@ from app.core.db import get_async_session
 from app.services.ai.domains.chat import queries
 from app.services.ai.domains.chat.agent_loader import DEFAULT_AGENT_SLUG
 from app.services.ai.domains.chat.agent_registry import update_agent
-from app.services.ai.domains.voice.live_engines import ENGINE_SEEDS
+from app.services.ai.domains.voice.live_engines import ENGINE_SEEDS, holds_calls
 from app.services.ai.models.answer_length import AnswerLength
 from app.services.ai.models.llm.large_language_model import LargeLanguageModel
 from app.services.ai.models.voice import (
@@ -30,7 +30,8 @@ MINE = "Mine, by hand."
 # Each table of seeded text, and the column holding it.
 TEXTS: list[tuple[type[SQLModel], str]] = [
     (AnswerLength, "text"),
-    (LiveEngine, "instructions"),
+    # Seeded where the project ships live calls.
+    *([(LiveEngine, "instructions")] if holds_calls() else []),
     (VoicePronunciation, "say"),
     (VoicePace, "text"),
     (VoiceStyle, "affect"),

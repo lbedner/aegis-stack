@@ -16,6 +16,7 @@ from app.components.backend.api.utils import (
     raise_bad_request,
     raise_not_found,
     validate_role,
+    value_errors_as,
 )
 from app.core.audit import AuditEmitter
 from app.core.config import settings
@@ -48,6 +49,7 @@ from app.services.auth.service import (
     MembershipService,
     OrgRestoreConflictError,
     OrgService,
+    UnknownUserError,
     UserService,
 )
 
@@ -385,14 +387,11 @@ async def add_member(
     _check_grant(caller, role)
 
     # Check if already a member
-    existing = await membership_service.get_member(org_id, user_id)
-    if existing:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="User is already a member of this organization",
-        )
+    if await membership_service.get_member(org_id, user_id):
+        raise_bad_request("User is already a member of this organization")
 
-    member = await membership_service.add_member(org_id, user_id, role)
+    with value_errors_as(status.HTTP_404_NOT_FOUND, UnknownUserError):
+        member = await membership_service.add_member(org_id, user_id, role)
     await audit.emit("auth.member_added", actor_id=user.id, org_id=org_id, target_type="user", target_id=user_id)
     return MemberResponse.model_validate(member)
 
@@ -413,7 +412,8 @@ async def bulk_add_members(
     caller = await _require_admin_access(membership_service, org_id, user.id)
     _check_grant(caller, body.role)
 
-    added = await membership_service.bulk_add_members(org_id, body.user_ids, body.role)
+    with value_errors_as(status.HTTP_404_NOT_FOUND, UnknownUserError):
+        added = await membership_service.bulk_add_members(org_id, body.user_ids, body.role)
     await audit.emit("auth.members_bulk_added", actor_id=user.id, org_id=org_id, detail=f"Added {len(added)} members")
     return [MemberResponse.model_validate(m) for m in added]
 

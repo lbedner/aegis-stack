@@ -44,6 +44,27 @@ ENCRYPTED_COLUMNS: tuple[str, ...] = (
 )
 
 
+# What an account can be, and which side of net worth it is on: the types a
+# request takes, and the values the account table's checks allow.
+AccountType = Literal[
+    "checking",
+    "savings",
+    "credit_card",
+    "loan",
+    "investment",
+    "brokerage",
+    "crypto",
+    "property",
+    "vehicle",
+    "cash",
+    "goal",
+    "envelope",
+    "other_asset",
+    "other_liability",
+]
+Classification = Literal["asset", "liability"]
+
+
 # Accounts that bills actually draw from. Investments and property have
 # balances too, but "can I cover the month" is a question about cash. Shared
 # by the balance projection, the liquidity insight rules, and the analyst

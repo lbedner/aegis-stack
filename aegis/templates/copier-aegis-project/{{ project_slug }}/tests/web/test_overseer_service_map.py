@@ -5,6 +5,7 @@ them with the imports between as lines, a missing part a dashed slot, the
 way back up, and what each piece should fix."""
 
 from types import SimpleNamespace
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -169,6 +170,24 @@ def test_a_piece_says_what_its_files_should_fix(
     assert into and all(line.get("data-tone") != "error" for line in into)
 
 
+def _conformance(
+    monkeypatch: pytest.MonkeyPatch, said: dict[str, tuple[Any, list[Any]]]
+) -> Any:
+    """What the map marks where each pattern reports, and finds, as ``said``."""
+    reports = {key: report for key, (report, _) in said.items()}
+    monkeypatch.setattr(overseer_conformance.patterns, "own_reports", lambda: reports)
+    monkeypatch.setattr(
+        overseer_conformance.pattern_findings,
+        "findings",
+        lambda report: next(found for own, found in said.values() if own is report),
+    )
+    overseer_conformance.conformance.cache_clear()
+    try:
+        return overseer_conformance.conformance()
+    finally:
+        overseer_conformance.conformance.cache_clear()
+
+
 def test_every_patterns_findings_mark_the_part_they_are_about(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -177,21 +196,7 @@ def test_every_patterns_findings_mark_the_part_they_are_about(
     parts = SimpleNamespace(pattern=SimpleNamespace(key="parts"), instances=[])
     task = SimpleNamespace(pattern=SimpleNamespace(key="task"), instances=[])
     finding = finding_of("task.fan-out", "A task per item", ("app/x.py:3",))
-    monkeypatch.setattr(
-        overseer_conformance.patterns,
-        "own_reports",
-        lambda: {"parts": parts, "task": task},
-    )
-    monkeypatch.setattr(
-        overseer_conformance.pattern_findings,
-        "findings",
-        lambda report: [finding] if report is task else [],
-    )
-    overseer_conformance.conformance.cache_clear()
-    try:
-        found = overseer_conformance.conformance()
-    finally:
-        overseer_conformance.conformance.cache_clear()
+    found = _conformance(monkeypatch, {"parts": (parts, []), "task": (task, [finding])})
     stack = [{"key": "auth", "registry": "service_auth"}]
 
     overseer_conformance.mark(stack, found)
@@ -347,3 +352,15 @@ def test_a_piece_using_another_of_its_lane_says_so_without_a_line(
     assert one(html, path.format(chat.key, "piece:facade")).get("data-tone") == "warn"
     whys = {text(hint) for hint in select(html, "[data-line-hint]")}
     assert "Chat and Llm use each other (a loop)" in whys
+
+
+def test_a_finding_in_no_part_is_on_no_map(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A module no part owns is its own subject (``app.cli.payment_e2e``):
+    the map, which has no place for it, is drawn without."""
+    parts = SimpleNamespace(pattern=SimpleNamespace(key="parts"), instances=[])
+    finding = finding_of("route.example", "An example", ("app/x.py:3",))
+    nowhere = finding.model_copy(update={"subject": "app.cli.nowhere"})
+
+    found = _conformance(monkeypatch, {"parts": (parts, [nowhere, finding])})
+
+    assert found.findings == {"service_auth": [finding]}

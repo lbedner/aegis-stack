@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
+from app.services.finance.schemas.text import NonBlank
 from pydantic import BaseModel, Field
 
 
@@ -19,7 +20,7 @@ class GoalCreate(BaseModel):
     """POST /goals: a virtual goal by ``name``, or flag an existing real
     account as a linked goal by ``account_id`` - exactly one of the two."""
 
-    name: str | None = Field(default=None, min_length=1, max_length=255)
+    name: NonBlank | None = Field(default=None, max_length=255)
     account_id: int | None = None
     # Optional under a relative rule, which computes the cents itself.
     target_amount: int | None = Field(default=None, gt=0)

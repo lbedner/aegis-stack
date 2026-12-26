@@ -113,11 +113,11 @@ class InviteService:
             if caller_email.lower() != invite.email.lower():
                 raise ValueError("Email does not match invite")
 
-        # Add user to org
-        membership_service = MembershipService(self.db)
-        await membership_service.add_member(
-            invite.organization_id, caller_user_id, invite.role
-        )
+        # Added by hand since they were invited, they stay what they are.
+        members = MembershipService(self.db)
+        org_id = invite.organization_id
+        if await members.get_member(org_id, caller_user_id) is None:
+            await members.add_member(org_id, caller_user_id, invite.role)
 
         invite.status = "accepted"
         self.db.add(invite)

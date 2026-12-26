@@ -172,7 +172,7 @@ class SubscriptionWebhookMixin(PaymentServiceBase):
                         )
                         return
 
-                new_sub = PaymentSubscription(
+                existing = PaymentSubscription(
                     customer_id=customer_id,
                     provider_subscription_id=sub.id,
                     plan_name=plan_name,
@@ -181,7 +181,7 @@ class SubscriptionWebhookMixin(PaymentServiceBase):
                     current_period_end=period_end,
                     cancel_at_period_end=sub.cancel_at_period_end,
                 )
-                self.db.add(new_sub)
+                self.db.add(existing)
 
         await self.db.flush()
 
@@ -190,13 +190,6 @@ class SubscriptionWebhookMixin(PaymentServiceBase):
         #   - SUBSCRIPTION_UPDATED: only when plan_name actually changed
         # Pure status flips / period rolls don't email - too noisy.
         from app.services.payment.constants import WebhookEventType
-
-        target_sub_result = await self.db.exec(
-            select(PaymentSubscription).where(
-                PaymentSubscription.provider_subscription_id == sub.id
-            )
-        )
-        target_sub = target_sub_result.first()
 
         if event.event_type == WebhookEventType.SUBSCRIPTION_CREATED and is_new:
             from app.services.payment.domains.notifications.emails import (
@@ -212,10 +205,11 @@ class SubscriptionWebhookMixin(PaymentServiceBase):
                 amount_cents=unit_amount,
                 currency=currency,
             )
-            if target_sub is not None:
-                await self._tag_with_email_result(target_sub, email_result)
+            if existing is not None:
+                await self._tag_with_email_result(existing, email_result)
         elif (
             event.event_type == WebhookEventType.SUBSCRIPTION_UPDATED
+            and existing is not None
             and plan_name_changed
         ):
             from app.services.payment.domains.notifications.emails import (
@@ -231,8 +225,7 @@ class SubscriptionWebhookMixin(PaymentServiceBase):
                 amount_cents=unit_amount,
                 currency=currency,
             )
-            if target_sub is not None:
-                await self._tag_with_email_result(target_sub, email_result)
+            await self._tag_with_email_result(existing, email_result)
 
     async def _handle_subscription_deleted(self, event: WebhookEvent) -> None:
         """Handle subscription deleted - mark as canceled."""

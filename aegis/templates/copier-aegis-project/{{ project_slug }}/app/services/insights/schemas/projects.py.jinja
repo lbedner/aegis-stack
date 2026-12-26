@@ -43,10 +43,11 @@ class ProjectUpdate(BaseModel):
     """Payload for ``PATCH /insights/projects/{slug}``. All fields optional.
 
     The slug is part of the URL and cannot be changed via update.
-    Owner cannot change in v1 (org-sharing is v2).
+    Owner cannot change in v1 (org-sharing is v2). A name left out is kept
+    (the route sends on only what was set); none at all is refused.
     """
 
-    name: str | None = Field(default=None, min_length=1, max_length=128)
+    name: str = Field(default="", min_length=1, max_length=128)
     github_owner: str | None = Field(default=None, max_length=64)
     github_repo: str | None = Field(default=None, max_length=128)
     github_token: str | None = Field(default=None, max_length=512)

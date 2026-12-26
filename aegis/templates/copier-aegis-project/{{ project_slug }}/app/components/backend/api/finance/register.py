@@ -14,6 +14,7 @@ from fastapi import (
 )
 
 from app.components.backend.api.finance.base import _NOT_FOUND
+from app.components.backend.api.utils import value_errors_as
 from app.services.finance.deps import get_finance_service
 from app.services.finance.schemas import (
     CategorySuggestionListResponse,
@@ -230,18 +231,10 @@ async def split_transaction(
     magnitudes in cents; any unclaimed difference becomes a remainder
     line under the parent's own category. Replaces existing lines; the
     parent row itself is never modified."""
-    try:
+    with value_errors_as(status.HTTP_400_BAD_REQUEST):
         lines = await service.split_transaction(
             transaction_id, body.parts, owner_user_id=owner_user_id
         )
-    except ValueError as exc:
-        if "not found" in str(exc):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND
-            ) from None
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from None
     names = await service.category_names(
         {s.category_id for s in lines if s.category_id is not None}
     )
@@ -256,14 +249,9 @@ async def unsplit_transaction(
 ) -> UnsplitResponse:
     """Remove a transaction's split lines; it reports under its own
     category again."""
-    try:
-        removed = await service.unsplit_transaction(
-            transaction_id, owner_user_id=owner_user_id
-        )
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND
-        ) from None
+    removed = await service.unsplit_transaction(
+        transaction_id, owner_user_id=owner_user_id
+    )
     return UnsplitResponse(removed=removed)
 
 

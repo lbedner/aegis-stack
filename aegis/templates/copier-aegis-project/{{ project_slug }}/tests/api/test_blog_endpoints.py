@@ -419,3 +419,36 @@ async def test_blog_import_on_conflict_overwrite(
     update_me = [p for p in posts if p["slug"] == "update-me"]
     assert len(update_me) == 1
     assert update_me[0]["title"] == "Brand New Title"
+
+
+@pytest.mark.parametrize(
+    ("name", "held"),
+    [
+        ("posts.json", b"{}"),
+        ("posts.json", b"not json"),
+        ("posts.json", b'[{"title": 3}]'),
+        ("posts.zip", b"not a zip"),
+        ("post.md", b"\xff"),
+        ("post.md", b"---\ntitle: [\n---\nHello"),
+    ],
+)
+def test_an_import_it_can_not_read_is_refused(
+    name: str, held: bytes, authenticated_client: TestClient
+) -> None:
+    answer = authenticated_client.post(
+        "/api/v1/blog/import", files={"file": (name, held, "text/plain")}
+    )
+
+    assert answer.status_code == 400, answer.text
+
+
+def test_an_import_told_to_fail_on_a_taken_slug_says_so(
+    authenticated_client: TestClient,
+) -> None:
+    post = {"file": ("taken.md", b"---\ntitle: Taken\n---\nHello", "text/markdown")}
+    at = "/api/v1/blog/import?on_conflict=fail"
+
+    first = authenticated_client.post(at, files=post)
+    again = authenticated_client.post(at, files=post)
+
+    assert (first.status_code, again.status_code) == (200, 409), again.text

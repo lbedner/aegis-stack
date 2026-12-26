@@ -620,7 +620,7 @@ class TestAConfirmedBillIsNotReproposed:
             expected_amount=1_849,
             next_expected_date=date(2026, 9, 16),
             account_id=account.id,
-            owner_user_id=0,
+            owner_user_id=None,
         )
         for m in range(3, 7):
             await seed_txn(

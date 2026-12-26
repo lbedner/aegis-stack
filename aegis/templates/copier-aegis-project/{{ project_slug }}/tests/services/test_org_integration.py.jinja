@@ -20,7 +20,7 @@ from app.models.org import (
     ORG_ROLE_OWNER,
 )
 from app.services.auth.domains.orgs.invites import InviteService
-from app.services.auth.domains.orgs.memberships import MembershipService
+from app.services.auth.domains.orgs.memberships import MembershipService, UnknownUserError
 from app.services.auth.domains.orgs.organizations import OrgService, RestoreConflictError
 from app.services.auth.domains.users.accounts import UserService
 from sqlmodel import select
@@ -625,6 +625,47 @@ class TestInviteServiceIntegration:
         with pytest.raises(ValueError):
             await invites.accept_invite_by_token(invite.token, invite.email, joins.id)
         assert await members.get_member(org.id, joins.id) is None
+
+    @pytest.mark.asyncio
+    async def test_a_member_takes_up_an_invite_and_stays_what_they_are(
+        self, async_db_session: AsyncSession, owner_with_org, user_factory
+    ) -> None:
+        """Invited by email, then added by hand before they answered."""
+        owner, org = owner_with_org
+        invites, members = (
+            InviteService(async_db_session),
+            MembershipService(async_db_session),
+        )
+        joins = await user_factory()
+        invite = await invites.create_invite(
+            org.id, "later@example.com", ORG_ROLE_MEMBER, owner.id
+        )
+        await members.add_member(org.id, joins.id, ORG_ROLE_ADMIN)
+
+        taken = await invites.accept_invite_by_token(
+            invite.token, invite.email, joins.id
+        )
+
+        member = await members.get_member(org.id, joins.id)
+        assert taken.status == "accepted"
+        assert member is not None and member.role == ORG_ROLE_ADMIN
+
+    @pytest.mark.asyncio
+    async def test_a_deleted_account_is_not_added(
+        self, async_db_session: AsyncSession, owner_with_org, user_factory
+    ) -> None:
+        _, org = owner_with_org
+        gone = await user_factory()
+        await UserService(async_db_session).delete_user(gone.id)
+        members = MembershipService(async_db_session)
+
+        for adding in (
+            members.add_member(org.id, gone.id),
+            members.bulk_add_members(org.id, [gone.id]),
+        ):
+            with pytest.raises(UnknownUserError):
+                await adding
+        assert await members.get_member(org.id, gone.id) is None
 
     @pytest.mark.asyncio
     async def test_duplicate_invite_raises(

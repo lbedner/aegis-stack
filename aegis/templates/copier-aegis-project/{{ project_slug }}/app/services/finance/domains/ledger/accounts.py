@@ -20,6 +20,7 @@ from app.services.finance.models import (
 from app.services.finance.schemas import ReconcileResponse
 from app.services.finance.utils import (
     DEFAULT_CURRENCY,
+    UnknownRowError,
 )
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -98,6 +99,10 @@ async def create_manual_account(
     currency: str = DEFAULT_CURRENCY,
     institution_id: int | None = None,
 ) -> FinanceAccount:
+    if institution_id is not None and not await queries.institution_exists(
+        db, institution_id
+    ):
+        raise UnknownRowError("Institution", institution_id)
     await get_or_create_currency(db, currency)
     account = FinanceAccount(
         owner_user_id=owner_user_id,
@@ -120,6 +125,16 @@ async def get_account(
     db: AsyncSession, account_id: int, *, owner_user_id: int | None = None
 ) -> FinanceAccount | None:
     return await queries.account_by_id(db, account_id, owner_user_id=owner_user_id)
+
+
+async def known_account(
+    db: AsyncSession, account_id: int, *, owner_user_id: int | None
+) -> FinanceAccount:
+    """The owner's account: what puts something on one asks here first."""
+    account = await get_account(db, account_id, owner_user_id=owner_user_id)
+    if account is None:
+        raise UnknownRowError("Account", account_id)
+    return account
 
 
 async def list_accounts(

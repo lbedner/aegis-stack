@@ -17,6 +17,7 @@ from app.services.finance.domains.writes.display import (
     txn_subject,
 )
 from app.services.finance.schemas.text import NonBlank
+from app.services.finance.utils import UnknownRowError
 from app.services.shared.queries import stored_owner
 
 
@@ -49,7 +50,7 @@ async def categorize_execute(
         source="user",
     )
     if txn is None:
-        raise ValueError(f"Transaction {payload.transaction_id} not found.")
+        raise UnknownRowError("Transaction", payload.transaction_id)
     return Categorized(
         transaction_id=payload.transaction_id, category_id=payload.category_id
     )
@@ -65,6 +66,7 @@ async def categorize_describe(
         db,
         {p.category_id for p in payloads}
         | {t.category_id for t in txns.values() if t.category_id is not None},
+        owner_user_id=owner_user_id,
     )
     cards = []
     for payload in payloads:
@@ -121,7 +123,7 @@ async def assign_payee_execute(
         db, [payload.transaction_id], merchant.id, owner_user_id=owner_user_id
     )
     if updated == 0:
-        raise ValueError(f"Transaction {payload.transaction_id} not found.")
+        raise UnknownRowError("Transaction", payload.transaction_id)
     return PayeeAssigned(
         transaction_id=payload.transaction_id,
         merchant_id=merchant.id,
@@ -184,7 +186,7 @@ async def _tag_cards(
     query for the transactions, one for their current tags."""
     ids = [p.transaction_id for p in payloads]
     txns = await live_transactions(db, ids, owner_user_id)
-    current = await transactions.transaction_tags(db, ids)
+    current = await transactions.transaction_tags(db, list(txns))
     cards = []
     for payload in payloads:
         before = sorted(t.name for t in current.get(payload.transaction_id, []))
@@ -218,11 +220,6 @@ class Tagged(BaseModel):
 async def tag_execute(
     db: AsyncSession, payload: TagPayload, owner_user_id: int | None
 ) -> Tagged:
-    txn = await transactions.get_transaction(
-        db, payload.transaction_id, owner_user_id=owner_user_id
-    )
-    if txn is None:
-        raise ValueError(f"Transaction {payload.transaction_id} not found.")
     tag = await transactions.tag_transactions(
         db, [payload.transaction_id], payload.tag, owner_user_id=owner_user_id
     )

@@ -103,6 +103,46 @@ def test_each_type_carries_its_contract() -> None:
     assert contract.payload_schema["required"] == ["text"]
 
 
+@pytest.mark.asyncio
+async def test_list_changes_filters_by_change_type_and_unbatched(
+    async_db_session: AsyncSession,
+) -> None:
+    """``list_changes`` filters on ``change_type`` and ``unbatched``
+    independently instead of bundling both into ``kind`` (#2438)."""
+    with _letter():
+        solo_note = await change_queue.propose(
+            async_db_session, NOTE, {"text": "solo"}, owner_user_id=None
+        )
+        batched_notes = await change_queue.propose_many(
+            async_db_session,
+            NOTE,
+            [{"text": "in-batch"}],
+            owner_user_id=None,
+        )
+        solo_letter = await change_queue.propose(
+            async_db_session, LETTER, {"text": "letter"}, owner_user_id=None
+        )
+        await async_db_session.commit()
+
+        by_type = await change_queue.list_changes(
+            async_db_session, owner_user_id=None, change_type=NOTE
+        )
+        assert {r.id for r in by_type} == {solo_note.id, batched_notes[0].id}
+
+        only_unbatched = await change_queue.list_changes(
+            async_db_session, owner_user_id=None, unbatched=True
+        )
+        assert {r.id for r in only_unbatched} == {solo_note.id, solo_letter.id}
+
+        waiting_notes = await change_queue.list_changes(
+            async_db_session,
+            owner_user_id=None,
+            change_type=NOTE,
+            unbatched=True,
+        )
+        assert [r.id for r in waiting_notes] == [solo_note.id]
+
+
 def test_a_services_change_types_module_registers_itself(
     fake_service: Callable[..., Path],
 ) -> None:

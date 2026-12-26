@@ -1,7 +1,7 @@
 """The Overseer's mount of the chat surface: its pages (``chat_router``)
 behind Overseer's gate (``overseer_access``), plus the reply's agent drawer (the
-Overseer's agent editor), and - where voice and a database are both
-installed - the live call's socket (``live_sockets``), which the web
+Overseer's agent editor), and - where the install holds calls
+(``HAS_CALLS``) - the live call's socket (``live_sockets``), which the web
 frontend mounts outside the pages' gate (a socket has no HTTP request for
 it to read)."""
 

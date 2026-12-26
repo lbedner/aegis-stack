@@ -435,7 +435,7 @@ STACK_COMBINATIONS = [
         # finance too: its analyst is the AI service's main framework-
         # specific consumer, and its langchain branch was never built.
         # Voice and htmx: live calls are Pydantic AI's, and their files once
-        # shipped here too, where nothing they import is installed.
+        # shipped here too, where ``pydantic_ai`` is not installed.
         components=["database", "scheduler", "htmx"],
         services=["ai[sqlite,langchain,openai,voice]", "finance"],
         description="AI service on the LangChain framework + finance, voice, htmx",

@@ -443,8 +443,8 @@ active profile's engine from the realtime models a call can reach and the
 local chat models, beside the voices themselves). Meetings answer live on the same engine.
 
 Live calls need Pydantic AI, whose realtime session a call is, and a
-database. On LangChain, `ai[voice]` brings speech, transcription and voice
-profiles, and no phone in the chat.
+database. On LangChain, `ai[voice]` brings speech and transcription, and
+voice profiles with a database, but no phone in the chat.
 
 The server holds the engine's session; the page carries the audio over one
 WebSocket. The agent on a call is built the way a typed turn builds it:

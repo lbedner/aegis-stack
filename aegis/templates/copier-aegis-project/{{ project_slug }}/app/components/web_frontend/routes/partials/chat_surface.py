@@ -111,7 +111,7 @@ def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:
         opened on what ``opening`` names (``OPENINGS``: build a stack)."""
         if not chat.offers_calls(bound):
             raise HTTPException(status_code=404)
-        # Shipped with calls alone, as is this page.
+        # Shipped with calls alone.
         from .chat_live_lines import allowed
 
         context = await chat.stage_context(bound, conversation_id)

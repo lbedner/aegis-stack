@@ -22,7 +22,7 @@
    the call up. Every voice, and making one, is behind Voices. #}
 <div id="voice-profiles" class="space-y-4">
   {{ voice_unloaded(unloaded) }}
-  {{ dialog_title("Calls and voice" if setup is not none else "Voice", "A pick takes effect on the next call, or the next thing said.") }}
+  {{ dialog_title("Calls and voice" if setup is not none else "Voice", "A pick takes effect on the next call, or the next thing said." if setup is not none else "A pick takes effect on the next thing said.") }}
   {% if setup is not none %}
   <div class="space-y-2" data-calls data-call-mode="{{ setup.mode }}">
     <nav class="flex flex-wrap gap-2" aria-label="How a call runs">
@@ -67,7 +67,7 @@
   <p class="flex flex-wrap gap-2">
     {{ action("Voices", "data-manage-voices", href=voices_url) }}
     {{ action("Pronunciation", "data-pronunciations", href=said_url) }}
-    {% if setup is not none %}{{ action("Call settings", hx_dialog(path ~ "/setup", "data-call-settings")) }}{% endif %}
+    {{ action("Call settings" if setup is not none else "Voice settings", hx_dialog(path ~ "/setup", "data-call-settings")) }}
   </p>
 </div>
 
@@ -78,12 +78,17 @@
 
 {% elif view == "setup" %}
 <form {{ hx_dialog_post(path ~ "/setup") }} data-setup-form class="space-y-3">
+  {% if calls %}
   {{ dialog_title("Call settings", "How every call behaves, whichever voice speaks. Saving changes the next call.") }}
+  {% else %}
+  {{ dialog_title("Voice settings", "How the microphone behaves, whichever voice speaks. Saving changes the next thing said.") }}
+  <input type="hidden" name="live_idle_seconds" value="{{ values.live_idle_seconds }}">
+  {% endif %}
   {{ error_banner(errors) }}
   <div class="grid grid-cols-2 gap-3">
     {% call field("Hearing model") %}{{ select("stt_model", choices.stt_model, values.stt_model, blank=None, block=True) }}{% endcall %}
     {% call field("Mic reply") %}{{ select("reply", choices.reply, values.reply, blank=None, block=True) }}{% endcall %}
-    {% call field("Live: check in after (seconds of quiet, 0 never)") %}{{ number_input("live_idle_seconds", values.live_idle_seconds, min=idle[0], max=idle[1]) }}{% endcall %}
+    {% if calls %}{% call field("Live: check in after (seconds of quiet, 0 never)") %}{{ number_input("live_idle_seconds", values.live_idle_seconds, min=idle[0], max=idle[1]) }}{% endcall %}{% endif %}
     {% call field("While it works") %}{{ select("working_sound", choices.working_sound, values.working_sound, blank=None, block=True) }}{% endcall %}
   </div>
   <div class="flex items-center justify-between gap-2">

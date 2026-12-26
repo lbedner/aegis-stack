@@ -343,6 +343,7 @@ def _other_gates_hold(spec: Any, key: str, path: str, answers: dict[str, Any]) -
 # What a part keeps in a database: off on its memory backend.
 AI_PERSISTENCE = "ai_persistence"
 SCHEDULER_PERSISTENCE = "scheduler_persistence"
+# What a live call runs through (``_holds_calls``).
 AI_LIVE_CALLS = "ai_live_calls"
 
 

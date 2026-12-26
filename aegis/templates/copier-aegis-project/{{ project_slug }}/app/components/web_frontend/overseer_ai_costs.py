@@ -1,7 +1,7 @@
 """The Overseer AI page's Costs section: the money view beside Usage.
 
 Tabs, each its own URL (``?tab=``): Overview, Users, Projections,
-Breakdown, Models and, with voice, Calls. A month picker (``?month=YYYY-MM``) rides every tab that reads a
+Breakdown, Models and, with live calls, Calls. A month picker (``?month=YYYY-MM``) rides every tab that reads a
 month; Projections looks ahead from today instead. This module does the
 reading (the usage ledgers through ``domains/spend/queries.py``) and the
 routing; ``overseer_ai_costs_views`` shapes what each tab shows. Needs a

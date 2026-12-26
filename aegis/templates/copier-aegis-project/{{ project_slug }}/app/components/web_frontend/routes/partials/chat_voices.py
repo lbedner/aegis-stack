@@ -212,6 +212,7 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
             errors=errors or [],
             choices=profiles.form_choices(),
             idle=profiles.IDLE_RANGE,
+            calls=calls,
             path=voices_path,
         )
 
@@ -219,8 +220,8 @@ def add_voice_routes(router: APIRouter, mount: ChatSurface) -> None:
     async def edit_setup(
         request: Request, db: AsyncSession = Depends(get_async_db)
     ) -> Response:
-        """How a call behaves: what hears it, how a reply is heard, what
-        plays while it works, when it checks in."""
+        """How a call or a mic turn behaves: what hears it, how a reply is
+        heard, what plays while it works, when a call checks in."""
         setup = await profiles.seeded_setup(db, settings)
         return setup_response(request, setup.model_dump())
 

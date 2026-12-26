@@ -162,8 +162,8 @@ def test_live_calls_ship_with_pydantic_ai_voice_and_a_database(
     tmp_path: Any, framework: str, backend: str, voice: bool, ships: bool
 ) -> None:
     """A call is a Pydantic AI session: LangChain does not install the
-    package its path imports, and builds no agent to run one. Init and
-    ``aegis add`` agree."""
+    package its path imports, and builds no agent to run one. Init,
+    ``aegis add`` and the image, which fetches a call's models, agree."""
     answers = {
         **get_copier_defaults(),
         AnswerKeys.AI: True,
@@ -187,6 +187,8 @@ def test_live_calls_ship_with_pydantic_ai_voice_and_a_database(
     assert set(calls) & set(added) == (set(calls) if ships else set())
     assert (tmp_path / speech).exists() is voice
     assert (speech in added) is voice
+    dockerfile = _render("Dockerfile.jinja", answers)
+    assert ("app.services.ai.domains.voice.cascade" in dockerfile) is ships
 
 
 @pytest.mark.parametrize(

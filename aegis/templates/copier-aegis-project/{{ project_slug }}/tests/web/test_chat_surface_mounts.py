@@ -283,6 +283,9 @@ def test_a_mount_may_take_calls_without_the_operator_controls(
         assert 'id="chat-live"' in drawer
         # The engine and its cost are the operator's to see.
         assert "data-call-engine" not in drawer and "data-call-cost" not in drawer
+    else:
+        assert 'id="chat-live"' not in drawer
+        assert client.get("/chat/stage").status_code == 404
 
 
 def test_a_mount_speaks_where_voice_is_installed_unless_it_says_not() -> None:

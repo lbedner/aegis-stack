@@ -373,15 +373,18 @@ async def voice_overview(db: "AsyncSession | None") -> VoiceOverview:
         rows=rows.rows,
         profiles=[ProfileRef(id=p.id, name=p.name) for p in every],
         active=active.id if active else None,
+        kinds={k: v for k, v in KINDS.items() if k != "live" or engines},
     )
 
 
 def _setup_change(choice: dict[str, str]) -> dict[str, Any]:
     """A row's choice of what a call runs on, as the call setup's columns:
-    a hearing model brings its provider."""
+    a hearing model brings its provider. An engine is one only where the
+    project holds calls."""
     profiles = optional(PROFILES)
     changes = profiles.hearing(choice.get("stt_model", ""))
-    if not changes and (engine := choice.get("live_engine")):
+    engine = choice.get("live_engine")
+    if not changes and engine and optional(LIVE).holds_calls():
         changes = {"live_engine": engine}
     if not changes:
         raise ValueError("Nothing in the voice catalog to use")

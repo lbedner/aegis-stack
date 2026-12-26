@@ -93,7 +93,14 @@
   not install. With the htmx frontend the app did not start; without it, the
   project's own tests failed. A live call is a Pydantic AI session, so on
   LangChain its files stay out and the chat shows no phone. Speech,
-  transcription and voice profiles work as before.
+  transcription and voice profiles stay, and a voice is no longer refused
+  there for not being one the default call engine speaks.
+- **The voice dialog links to the microphone's settings where a chat takes no
+  calls.** How a reply is heard and what plays while it works were behind Call
+  settings, shown only with calls.
+- **The image of an `ai[voice]` project with no database builds.** Its
+  Dockerfile fetched the models a live call hears with, through a module that
+  project does not have.
 
 ## [0.23.1] - 2026-12-23
 

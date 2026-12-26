@@ -2,7 +2,7 @@
 tabs. Overview (a month in figures and charts), Users (who it was spent
 on), Projections (where the last 90 days say it is heading), Breakdown
 (every action, grouped by the feature it pays for), Models (each model
-under the kind it was used for) and, with voice, Calls (each live call
+under the kind it was used for) and, with live calls, Calls (each one
 with the answers given during it)."""
 
 from datetime import date, datetime

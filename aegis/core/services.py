@@ -788,7 +788,8 @@ SERVICES: dict[str, ServiceSpec] = {
                     "tests/api/test_ai_evals_endpoints.py",
                     *EVALS_PAGES,
                 ],
-                # The path of a live call, and its tests: Pydantic AI's alone.
+                # The path of a live call, and every test that imports it: with
+                # Pydantic AI, voice and a database (``_holds_calls``).
                 AI_LIVE_CALLS: [
                     "app/services/ai/domains/voice/realtime_calls.py",
                     "app/services/ai/domains/voice/session_settings.py",

@@ -53,6 +53,17 @@
   still does), and `patterns check --update` takes it in, so an upgrade that
   adds a rule neither blocks nor flags old code on every change.
 
+### Changed
+
+- **The query gate reports loops, not queries that happen to repeat.** Generated
+  projects move to queryspy 0.11. Two requests in turn, or two calls on two lines
+  of a service, no longer read as an N+1, so a test that opens a page twice needs
+  no `allow_n_plus_one` mark; a loop, in the test or in the code it calls, is
+  still reported. The shipped baseline goes from 480 entries to 191, recorded
+  again on every database stack. The `everything`
+  stack also carries object storage and voice now: some queries repeat only
+  where those meet other services, and no stack built the two together.
+
 ### Fixed
 
 - **A voice stack passes its own pattern check** (#2436). A clip's reference

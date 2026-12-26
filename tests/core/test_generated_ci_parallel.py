@@ -59,7 +59,7 @@ def test_the_baseline_rewrite_runs_under_xdist() -> None:
             ln for ln in source.splitlines() if "--queryspy-baseline-update" in ln
         )
         assert " -n 0 " not in line
-    assert '"queryspy>=0.8.1,<0.9"' in pyproject
+    assert '"queryspy>=0.11,<0.12"' in pyproject
 
 
 def _shard_module() -> Any:

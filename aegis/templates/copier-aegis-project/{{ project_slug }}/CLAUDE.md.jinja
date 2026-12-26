@@ -103,8 +103,9 @@ not already in `.queryspy-baseline.json` (CI's test job runs the same
 flags); the baseline is the known debt, shrink it, never add to it. A
 statement is known by its shape (its SQL with the selected columns collapsed
 and schemas dropped), so adding a column changes no entry.
-`make check-queries-baseline` rewrites it after a fix. A test that repeats a
-statement by design, not in a loop (two requests in turn), is marked
+`make check-queries-baseline` rewrites it after a fix. A repeat is one place in
+the code running again within one call of the test, so two requests in turn need no
+mark. A test that repeats a statement by design (a loop of requests) is marked
 `@pytest.mark.queryspy(allow_n_plus_one=True)  # why`, never split to dodge
 the gate. A table that keeps its deleted rows (`SoftDeletes`) is read through
 `live`, which `patterns check --strict` holds a new read to. See the

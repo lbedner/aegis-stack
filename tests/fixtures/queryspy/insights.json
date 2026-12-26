@@ -1,30 +1,18 @@
 {
   "tool": "queryspy",
-  "version": "0.4.1",
+  "version": "0.11.0",
   "entries": [
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM apscheduler_jobs ORDER BY apscheduler_jobs.next_run_time DESC NULLS LAST",
-      "file": "app/services/scheduler/scheduled_task_manager.py",
-      "function": "list_tasks"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM insight_event WHERE insight_event.event_type IN (__[POSTCOMPILE_event_type_1])",
-      "file": "app/services/insights/queries/events.py",
-      "function": "events_where"
+      "label": "SELECT ... FROM deployment WHERE deployment.build_id = :pk_1",
+      "file": "app/components/deploy/history.py",
+      "function": "record_start"
     },
     {
       "kind": "repeated_statement",
       "label": "SELECT ... FROM insight_metric WHERE insight_metric.metric_type_id = :metric_type_id_1 AND insight_metric.date = :date_1 AND insight_metric.period = :period_1",
       "file": "app/services/insights/queries/metrics.py",
       "function": "metric_on"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM insight_metric WHERE insight_metric.metric_type_id IN (__[POSTCOMPILE_metric_type_id_1]) AND insight_metric.period = :period_1",
-      "file": "app/services/insights/queries/metrics.py",
-      "function": "metrics_where"
     },
     {
       "kind": "repeated_statement",
@@ -46,12 +34,6 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM insight_record WHERE insight_record.metric_type_id = :metric_type_id_1",
-      "file": "app/services/insights/queries/metrics.py",
-      "function": "record_for_type"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM insight_source WHERE insight_source.key = :key_1",
       "file": "app/services/insights/queries/metrics.py",
       "function": "source_by_key"
@@ -64,15 +46,27 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM job_execution WHERE job_execution.job_id = :job_id_1",
-      "file": "app/services/scheduler/scheduled_task_manager.py",
-      "function": "list_executions"
+      "label": "SELECT ... FROM line WHERE line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM job_execution WHERE job_execution.job_id = :job_id_1 ORDER BY job_execution.started_at DESC LIMIT :param_1 OFFSET :param_2",
-      "file": "app/services/scheduler/scheduled_task_manager.py",
-      "function": "list_executions"
+      "label": "SELECT ... FROM line WHERE line.place = :place_1",
+      "file": "tests/test_services.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM line WHERE line.place = :place_1 AND line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM outside_system",
+      "file": "app/components/database/outside.py",
+      "function": "kept"
     }
   ]
 }

@@ -1,66 +1,12 @@
 {
   "tool": "queryspy",
-  "version": "0.4.1",
+  "version": "0.11.0",
   "entries": [
-    {
-      "kind": "column_load",
-      "label": "Agent",
-      "file": "tests/services/ai/test_agent_loader.py",
-      "function": "_add_agent"
-    },
-    {
-      "kind": "column_load",
-      "label": "Agent",
-      "file": "tests/services/ai/test_agent_registry.py",
-      "function": "_add_agent"
-    },
-    {
-      "kind": "column_load",
-      "label": "Tool",
-      "file": "tests/services/ai/test_agent_loader.py",
-      "function": "test_only_active_tools_are_exposed"
-    },
-    {
-      "kind": "lazy_load",
-      "label": "Agent.tools",
-      "file": "tests/services/ai/test_agent_models.py",
-      "function": "test_the_default_agent_reads_the_app_from_the_ontology"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM agent AS agent_1 JOIN agent_tool AS agent_tool_1 ON agent_1.id = agent_tool_1.agent_id JOIN tool ON tool.id = agent_tool_1.tool_id WHERE agent_1.id IN (__[POSTCOMPILE_primary_keys])",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "agent_by_slug"
-    },
     {
       "kind": "repeated_statement",
       "label": "SELECT ... FROM agent WHERE agent.slug = :slug_1",
       "file": "app/services/ai/domains/chat/queries.py",
       "function": "agent_by_slug"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM agent WHERE agent.slug IN (__[POSTCOMPILE_slug_1])",
-      "file": "app/services/ai/fixtures/agent_fixtures.py",
-      "function": "seed_missing_agents"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM agent_user_memory WHERE agent_user_memory.user_id = :user_id_1",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "user_memory_for"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM conversation LEFT OUTER JOIN sentiment_analysis ON sentiment_analysis.conversation_id = conversation.id WHERE sentiment_analysis.id IS NULL ORDER BY conversation.updated_at LIMIT :param_1",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "unscored_conversations"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM conversation ORDER BY conversation.updated_at DESC",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "conversations_with_messages"
     },
     {
       "kind": "repeated_statement",
@@ -70,39 +16,27 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM conversation WHERE conversation.id = :pk_1",
-      "file": "app/services/ai/domains/chat/conversation.py",
-      "function": "_save_to_db"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM conversation_message WHERE conversation_message.conversation_id = :conversation_id_1",
       "file": "app/services/ai/domains/chat/queries.py",
       "function": "latest_message_timestamp"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM conversation_message WHERE conversation_message.conversation_id IN (__[POSTCOMPILE_primary_keys])",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "conversations_with_messages"
+      "label": "SELECT ... FROM line WHERE line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM conversation_message WHERE conversation_message.id IN (__[POSTCOMPILE_id_1])",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "existing_message_ids"
+      "label": "SELECT ... FROM line WHERE line.place = :place_1",
+      "file": "tests/test_services.py",
+      "function": "find"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM large_language_model",
-      "file": "app/services/ai/domains/llm/etl/queries.py",
-      "function": "all_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM large_language_model WHERE large_language_model.model_id = :model_id_1 OR (large_language_model.model_id LIKE '%' || :model_id_2) ORDER BY CASE WHEN (large_language_model.model_id = :model_id_3) THEN :param_1 ELSE :param_2 END, large_language_model.model_id",
-      "file": "app/services/ai/domains/llm/queries.py",
-      "function": "latest_price_for_model"
+      "label": "SELECT ... FROM line WHERE line.place = :place_1 AND line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
     },
     {
       "kind": "repeated_statement",
@@ -118,75 +52,15 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_deployment",
-      "file": "app/services/ai/domains/llm/etl/queries.py",
-      "function": "all_rows"
+      "label": "SELECT ... FROM llm_org WHERE llm_org.slug = :slug_1",
+      "file": "tests/services/ai/_catalog.py",
+      "function": "listed"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_modality",
-      "file": "app/services/ai/domains/llm/etl/queries.py",
-      "function": "all_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_org",
-      "file": "app/services/ai/domains/llm/etl/queries.py",
-      "function": "all_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_org WHERE llm_org.id IN (__[POSTCOMPILE_primary_keys])",
-      "file": "tests/services/ai/test_llm_service.py",
-      "function": "all"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_price",
-      "file": "app/services/ai/domains/llm/etl/queries.py",
-      "function": "all_rows"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_price WHERE llm_price.llm_id = :llm_id_1 ORDER BY llm_price.effective_date DESC LIMIT :param_1",
-      "file": "app/services/ai/domains/llm/queries.py",
-      "function": "latest_price_for"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_price WHERE llm_price.llm_id IN (__[POSTCOMPILE_llm_id_1]) ORDER BY llm_price.llm_id, llm_price.effective_date DESC",
-      "file": "tests/services/ai/test_llm_service.py",
-      "function": "exec"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM llm_usage WHERE llm_usage.user_id = :user_id_1",
-      "file": "tests/services/ai/test_usage_tracking.py",
-      "function": "test_a_turn_that_used_no_tools_records_zero_not_null"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM context_module WHERE context_module.slug = :slug_1",
-      "file": "app/services/ai/domains/chat/queries.py",
-      "function": "context_module_by_slug"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM pending_change WHERE pending_change.status = :status_1",
-      "file": "app/services/change_queue/queries.py",
-      "function": "count_changes"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM pending_change WHERE pending_change.status = :status_1 OR pending_change.resolved_at >= :resolved_at_1 ORDER BY pending_change.id DESC",
-      "file": "app/services/change_queue/queries.py",
-      "function": "list_changes"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM tool",
-      "file": "app/services/ai/fixtures/agent_fixtures.py",
-      "function": "load_agent_fixtures"
+      "label": "SELECT ... FROM outside_system",
+      "file": "app/components/database/outside.py",
+      "function": "kept"
     }
   ]
 }

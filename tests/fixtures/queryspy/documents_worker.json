@@ -1,6 +1,6 @@
 {
   "tool": "queryspy",
-  "version": "0.4.1",
+  "version": "0.11.0",
   "entries": [
     {
       "kind": "repeated_statement",
@@ -16,39 +16,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM document WHERE document.deleted_at IS NULL AND document.received_at >= :received_at_1",
-      "file": "app/services/documents/queries.py",
-      "function": "store_summary"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM document WHERE document.deleted_at IS NULL GROUP BY document.kind",
-      "file": "app/services/documents/queries.py",
-      "function": "store_summary"
-    },
-    {
-      "kind": "repeated_statement",
       "label": "SELECT ... FROM document WHERE document.id = :id_1 AND document.deleted_at IS NULL",
       "file": "app/services/documents/queries.py",
       "function": "document_by_id"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM document WHERE document.id = :id_1 AND document.deleted_at IS NULL AND document.owner_user_id = :owner_user_id_1",
-      "file": "app/services/documents/queries.py",
-      "function": "document_by_id"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM document_page WHERE document_page.document_id = :document_id_1 AND document_page.page_number = :page_number_1",
-      "file": "app/services/documents/queries.py",
-      "function": "page_for"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT ... FROM document_page WHERE document_page.document_id = :document_id_1 ORDER BY document_page.page_number",
-      "file": "app/services/documents/queries.py",
-      "function": "pages_for"
     },
     {
       "kind": "repeated_statement",
@@ -58,15 +28,27 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM document_tag WHERE document_tag.document_id = :document_id_1 ORDER BY document_tag.label",
-      "file": "app/services/documents/queries.py",
-      "function": "tags_for"
+      "label": "SELECT ... FROM line WHERE line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM document_tag WHERE document_tag.document_id IN (__[POSTCOMPILE_document_id_1]) ORDER BY document_tag.document_id, document_tag.label",
-      "file": "app/services/documents/queries.py",
-      "function": "tags_for_many"
+      "label": "SELECT ... FROM line WHERE line.place = :place_1",
+      "file": "tests/test_services.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM line WHERE line.place = :place_1 AND line.deleted_at IS NULL",
+      "file": "tests/test_services.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM outside_system",
+      "file": "app/components/database/outside.py",
+      "function": "kept"
     }
   ]
 }

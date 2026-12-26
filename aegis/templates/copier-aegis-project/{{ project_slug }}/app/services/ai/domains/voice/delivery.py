@@ -30,7 +30,9 @@ if TYPE_CHECKING:
 # How she words things, as the model that writes her words is told it.
 _WORDING = (
     "## HOW YOU WORD THINGS\n\nUse {0} English: {0} vocabulary, idiom and "
-    "spelling, the way a person there says it. Money stays in its own currency."
+    "spelling, the way a person there says it. Money stays in its own "
+    'currency: dollars are said as dollars, "nineteen dollars twenty", '
+    "never as pounds."
 )
 # Each dial's choices a new table starts with: its key, and what it tells
 # the model (none: the model's own, or, for Writes, left to that model).

@@ -55,6 +55,11 @@
 
 ### Fixed
 
+- **A voice stack passes its own pattern check** (#2436). A clip's reference
+  takes its session and hands back a model, and the two routes that make a
+  voice profile have their `Creates` tests. A function that has to start its
+  own unit of work says so with `@unit_of_work` (`app/core/units.py`).
+
 - **Only an organization's owner can make another.** Adding a member, in bulk or
   alone, and changing a role now stop at the caller's own role, as invites did,
   and nobody changes the role of a member above them. A last owner's changes

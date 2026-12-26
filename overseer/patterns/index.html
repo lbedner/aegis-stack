@@ -7183,6 +7183,11 @@ class that inherits <a href="../tests/"><code>Creates</code></a> for its path. <
 refuses a new one without, and a pull request that adds one is blocked once
 <a href="../../services/ai/illiana/#pull-request-review">Illiana may block</a>. The ones
 already there are known debt.</p>
+<p><strong>Query</strong> holds a read of a table that keeps its deleted rows (one that
+inherits <code>SoftDeletes</code>) to starting from <code>live(Table, owner_user_id)</code>, or
+taking <code>live_filters(Table, owner_user_id)</code> for a column or a total: deleted
+rows and other owners' are left out, and <code>with_deleted=True</code> asks for the
+deleted. It is gated the same way.</p>
 <p><a class="glightbox" href="../../images/overseer/patterns.png" data-type="image" data-width="100%" data-height="auto" data-desc-position="bottom"><img alt="Overseer &gt; Patterns: the Route pattern's steps, how many routes follow each, and its rules" src="../../images/overseer/patterns.png" /></a></p>
 <p><strong>Frontend.</strong> The shared macros every page is built from (layout, feedback,
 forms, tables), each rendered live with how to call it. A new page reuses

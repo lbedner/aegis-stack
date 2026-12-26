@@ -66,6 +66,12 @@
 
 ### Fixed
 
+- **Spreadsheet export keeps comma-formatted numbers like `-1,234` intact and
+  ships the formula rule once on `rows.js`** (#2437). `app.core.untrusted.FORMULA`
+  recognizes thousands-separated numbers, `layouts/overseer.html` sets
+  `data-formula` once on the `rows.js` `<script>` tag instead of repeating it on
+  every export button, and `partials/chat/run.html` drops the unused `data-run`
+  attribute.
 - **A voice stack passes its own pattern check** (#2436). A clip's reference
   takes its session and hands back a model, and the two routes that make a
   voice profile have their `Creates` tests. A function that has to start its

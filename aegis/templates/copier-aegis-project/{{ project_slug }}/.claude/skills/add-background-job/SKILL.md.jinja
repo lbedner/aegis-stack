@@ -48,6 +48,11 @@ or for work that must finish before the response is sent (keep that inline).
 
 ## Pitfalls
 
+- With a database, a query opens a transaction that lasts until a commit, and a
+  model, a provider or an email waited on inside it keeps every other write
+  waiting too. `await release_lock(session)` after the last query, before the
+  wait; `patterns check --strict` refuses a new one that does not
+  (`session.release-first`).
 - Task arguments cross a process boundary and must be serializable; passing a
   live object such as a database session or connection fails at enqueue or run
   time.

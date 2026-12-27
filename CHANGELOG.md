@@ -36,6 +36,13 @@
   `live_filters(Table, owner_user_id)` for a column or a total. A new **Query**
   pattern reads the app for the ones that do not, and `patterns check --strict`
   refuses a new one; those a project already has are known debt.
+- **An async function that waits on a model or a provider with a database
+  transaction open is found.** A new **Session** pattern follows the app's calls from
+  function to function and flags the ones that query, then wait on something
+  outside (a model, Stripe, Plaid, an email, a bucket) before `release_lock` or
+  a commit: on SQLite every other write waits as long. Work started as a task,
+  and objects with no type hint, are not followed. `patterns check --strict`
+  refuses a new one; those a project already has are known debt.
 - **Every CLI command is tested to answer `--help`,** a new one as it is added.
 - **A project's own tests are written that way too,** a fifth fewer of them with
   none flagged as weak: repeats became one table, routes and reads come from

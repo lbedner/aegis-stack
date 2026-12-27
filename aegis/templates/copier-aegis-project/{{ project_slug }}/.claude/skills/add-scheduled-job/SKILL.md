@@ -67,6 +67,11 @@ if a worker is present, or `add-api-endpoint` for a synchronous route).
 
 ## Pitfalls
 
+- With a database, a query opens a transaction that lasts until a commit, and a
+  model, a provider or an email waited on inside it keeps every other write
+  waiting too. `await release_lock(session)` after the last query, before the
+  wait; `patterns check --strict` refuses a new one that does not
+  (`session.release-first`).
 - A job function that is not in some service's `JOBS` never runs.
 - A loop that awaits each item's model or provider call does them one after
   another: one slow item holds up every item behind it, and a batch limit

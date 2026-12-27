@@ -1,5 +1,6 @@
 {# A pattern's instances in groups (tasks by queue, services by service),
    in the columns the pattern's view names. #}
+{% from "components/macros/feedback.html" import empty_state %}
 {% from "components/macros/layout.html" import fold_mark %}
 {% from "components/macros/table.html" import data_table %}
 {% from "pages/overseer/_macros.html" import row_todos %}
@@ -14,4 +15,6 @@
     {{ data_table(instance_columns, rows, detail=row_todos if rows[0].todo is defined else None) }}
   </div>
 </details>
+{% else %}
+{{ empty_state("None yet", "Nothing in this app is one. The first is held to the rules above.") }}
 {% endfor %}

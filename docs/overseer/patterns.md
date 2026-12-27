@@ -23,6 +23,15 @@ taking `live_filters(Table, owner_user_id)` for a column or a total: deleted
 rows and other owners' are left out, and `with_deleted=True` asks for the
 deleted. It is gated the same way.
 
+**Session** (with a database) holds an async function that waits on something outside
+it (a model, a payment provider, an email, a bucket) to having no transaction
+open while it waits: `await release_lock(session)` after its last query, or a
+commit. The query and the wait can be in different functions; calls are followed
+from one to the next, and the function whose query is still open is the one
+flagged, at the line it waits on. An object with no type hint is not followed, nor
+work started as a task.
+It is gated the same way.
+
 ![Overseer > Patterns: the Route pattern's steps, how many routes follow each, and its rules](../images/overseer/patterns.png)
 
 **Frontend.** The shared macros every page is built from (layout, feedback,

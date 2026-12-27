@@ -121,6 +121,7 @@ ROWS = {
     "parts": _parts_row,
     "async": _function_row,
     "query": _function_row,
+    "session": _function_row,
 }
 
 _STATUS = [
@@ -149,6 +150,7 @@ COLUMNS = {
     "service": _FUNCTIONS,
     "async": _FUNCTIONS,
     "query": _FUNCTIONS,
+    "session": _FUNCTIONS,
     "parts": [
         {"key": "name", "label": "Part"},
         {"key": "has", "label": "Has"},

@@ -273,6 +273,12 @@ class TestUpdateProject:
         assert body["github_owner"] == "lbedner"
         assert body["github_repo"] == "aegis-stack"
 
+        nameless = async_client_with_db.patch(
+            "/api/v1/insights/projects/proj", json={"name": None}, headers=headers
+        )
+
+        assert nameless.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
     @pytest.mark.asyncio
     async def test_returns_404_for_non_owner(
         self,

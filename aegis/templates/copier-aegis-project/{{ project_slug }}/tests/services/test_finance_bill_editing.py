@@ -50,6 +50,32 @@ class TestBillCategory:
         assert names[stream.id] == "Home:Household"
 
     @pytest.mark.asyncio
+    async def test_many_are_given_one_at_once(
+        self, svc: FinanceService, async_db_session: AsyncSession
+    ) -> None:
+        """In one read: the N+1 gate fails this if each bill is read alone.
+        Someone else's among them is left out."""
+        household = await _category(async_db_session, "Home:Household")
+        water, power, theirs = [
+            await seed_stream(
+                svc,
+                name=name,
+                expected_amount=100,
+                next_expected_date=date(2026, 9, 1),
+                owner_user_id=owner,
+            )
+            for name, owner in (("Water", 1), ("Power", 1), ("Water", 2))
+        ]
+
+        given = await svc.categorize_recurring(
+            [water.id, power.id, theirs.id], household.id, owner_user_id=1
+        )
+
+        assert given == 2
+        assert water.category_id == power.category_id == household.id
+        assert theirs.category_id is None
+
+    @pytest.mark.asyncio
     async def test_the_derived_category_still_shows_when_none_is_stored(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:

@@ -21,8 +21,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.components.backend.api.finance.base import (
     _INVESTMENT_IMPORT_PROFILES,
     _MAX_IMPORT_BYTES,
-    _NOT_FOUND,
 )
+from app.components.backend.api.utils import value_errors_as
 from app.services.finance.deps import get_finance_service
 from app.services.finance.schemas import (
     HoldingCreate,
@@ -56,9 +56,7 @@ async def upsert_holding(
 ) -> HoldingResponse:
     """Add or update a position (security resolved/created by ticker). Repeating
     an (account, security, date) updates it in place."""
-    account = await service.get_account(account_id, owner_user_id=owner_user_id)
-    if account is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
+    await service.known_account(account_id, owner_user_id=owner_user_id)
     security = await service.get_or_create_security(
         ticker=body.ticker, name=body.name, security_type=body.security_type
     )
@@ -83,9 +81,7 @@ async def list_account_holdings(
     owner_user_id: int | None = Depends(get_owner_user_id),
 ) -> HoldingListResponse:
     """Current positions in an account, with per-holding + total market value."""
-    account = await service.get_account(account_id, owner_user_id=owner_user_id)
-    if account is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
+    await service.known_account(account_id, owner_user_id=owner_user_id)
     holdings = await service.list_current_holdings(
         owner_user_id=owner_user_id, account_id=account_id
     )
@@ -102,10 +98,7 @@ async def _read_investment_ledger(file: UploadFile, profile: str) -> list:
     """Shared parse step for the investment preview and commit endpoints:
     profile gate, size gate, then parse - with each failure mapped to the
     HTTP status the register import uses for the same class of problem."""
-    from app.services.finance.service import (
-        UnknownActivityTypeError,
-        parse_optum_settled_transactions,
-    )
+    from app.services.finance.service import parse_optum_settled_transactions
 
     if profile not in _INVESTMENT_IMPORT_PROFILES:
         raise HTTPException(
@@ -118,17 +111,14 @@ async def _read_investment_ledger(file: UploadFile, profile: str) -> list:
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail="File too large (max 10 MB).",
         )
-    try:
+    with value_errors_as(status.HTTP_422_UNPROCESSABLE_ENTITY):
         return parse_optum_settled_transactions(data.decode("utf-8-sig"))
-    except UnknownActivityTypeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-        ) from exc
 
 
 @router.post(
     "/import-investments/preview",
     response_model=InvestmentImportPreviewResponse,
+    dependencies=[Depends(get_owner_user_id)],  # signed out, nobody reads one
 )
 async def preview_import_investments(
     file: UploadFile = File(...),
@@ -198,11 +188,9 @@ async def import_investments(
     activities = await _read_investment_ledger(file, profile)
     account_created = False
     if account_id is not None:
-        account = await service.get_account(account_id, owner_user_id=owner_user_id)
-        if account is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND
-            )
+        account = await service.known_account(
+            account_id, owner_user_id=owner_user_id
+        )
     else:
         account = await service.create_manual_account(
             owner_user_id=owner_user_id,
@@ -238,9 +226,7 @@ async def list_account_trades(
 ) -> TradeListResponse:
     """Recent investment activity (buy/sell/dividend/...) for an account,
     newest first."""
-    account = await service.get_account(account_id, owner_user_id=owner_user_id)
-    if account is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
+    await service.known_account(account_id, owner_user_id=owner_user_id)
     trades = await service.list_trades(
         owner_user_id=owner_user_id, account_id=account_id
     )

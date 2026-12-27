@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+import re
 
 
 def day_start(day: date | None) -> datetime | None:
@@ -30,3 +31,10 @@ def range_cutoffs(days: int) -> tuple[datetime, datetime]:
         return datetime(2000, 1, 1), datetime(2000, 1, 1)
     cutoff = now - timedelta(days=days)
     return cutoff, cutoff - timedelta(days=days)
+
+
+def recorded(description: str) -> int:
+    """The record a milestone tells of (``5,292 (GitHub 14-Day Clones)``): its
+    largest figure before the label, which has figures of its own."""
+    said = description.partition("(")[0]
+    return max((int(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", said)), default=0)

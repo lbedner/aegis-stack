@@ -21,6 +21,8 @@ from fastapi import HTTPException
 from sqlmodel import Session, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from tests._session import in_turn
+
 
 class TestAuthServiceIntegration:
     """Test auth service integration with database and security."""
@@ -342,6 +344,7 @@ class TestAuthServiceIntegration:
         )
         assert raw.first() is None
 
+    @in_turn
     @pytest.mark.asyncio
     async def test_hard_delete_after_soft_delete(
         self, async_db_session: AsyncSession, user_factory

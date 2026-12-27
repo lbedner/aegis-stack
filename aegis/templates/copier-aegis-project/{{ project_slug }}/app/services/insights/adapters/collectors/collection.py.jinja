@@ -21,9 +21,8 @@ from app.services.insights.adapters.collectors.base import (
     BaseCollector,
     CollectionResult,
 )
-{% if insights_per_user -%}
-from app.services.insights.models import Project
-{%- endif %}
+from app.services.insights.models import InsightEvent{% if insights_per_user %}, Project{% endif %}
+
 {% if insights_github %}
 from app.services.insights.adapters.collectors.github_events import GitHubEventsCollector
 from app.services.insights.adapters.collectors.github_stars import GitHubStarsCollector
@@ -44,7 +43,7 @@ from app.services.insights.constants import (
     all_insights_key,
     project_insights_key,
 )
-from app.services.insights.utils import today
+from app.services.insights.utils import recorded, today
 
 logger = logging.getLogger(__name__)
 
@@ -218,11 +217,6 @@ class CollectorService:
 
     async def _check_records(self, source_key: str) -> list[str]:
         """Check if any metrics set new all-time records after collection."""
-        from datetime import datetime, timedelta
-        import re
-
-        from app.services.insights.models import InsightEvent
-
         broken: list[str] = []
 
         record_checks: dict[str, list[dict[str, str]]] = {
@@ -232,6 +226,13 @@ class CollectorService:
                 {"key": "unique_cloners", "category": "daily_unique", "label": "GitHub 1-Day Unique", "event_type": "milestone_github"},
                 {"key": "views", "category": "daily_views", "label": "GitHub 1-Day Views", "event_type": "milestone_github"},
                 {"key": "unique_visitors", "category": "daily_visitors", "label": "GitHub 1-Day Visitors", "event_type": "milestone_github"},
+                # GitHub's own rolling totals, the latest row of each: it
+                # counts a visitor once in the 14 days, where a sum of the
+                # daily rows would count each day.
+                {"key": MetricKeys.CLONES_14D, "category": "14d_clones", "label": "GitHub 14-Day Clones", "event_type": "milestone_github"},
+                {"key": MetricKeys.CLONES_14D_UNIQUE, "category": "14d_unique", "label": "GitHub 14-Day Unique Cloners", "event_type": "milestone_github"},
+                {"key": MetricKeys.VIEWS_14D, "category": "14d_views", "label": "GitHub 14-Day Views", "event_type": "milestone_github"},
+                {"key": MetricKeys.VIEWS_14D_UNIQUE, "category": "14d_visitors", "label": "GitHub 14-Day Unique Visitors", "event_type": "milestone_github"},
             ],
 {% endif %}
 {% if insights_pypi %}
@@ -251,134 +252,55 @@ class CollectorService:
         if not checks:
             return broken
 
-        now = today()
+        types = await queries.metric_types_by_keys(
+            self.db, [check["key"] for check in checks]
+        )
+        events = await queries.events_where(
+            self.db,
+            event_types={check["event_type"] for check in checks},
+            order=None,
+            project_id=self.project_id,
+        )
+        held: dict[str, int] = {}
+        for event in events:
+            category = (event.metadata_ or {}).get("category")
+            held[category] = max(held.get(category, 0), recorded(event.description))
 
         for check in checks:
-            mt = await queries.metric_type_by_key(self.db, check["key"])
-            if not mt:
+            metric_type = types.get(check["key"])
+            if metric_type is None:
                 continue
 
-            top_rows = await queries.metrics_where(
+            rolling = check["category"].startswith("14d_")
+            rows = await queries.metrics_where(
                 self.db,
-                [mt.id],
+                [metric_type.id],
                 period="daily",
-                order="value_desc",
+                order="date_desc" if rolling else "value_desc",
                 limit=1,
                 project_id=self.project_id,
             )
-            if not top_rows:
+            value = int(rows[0].value) if rows else 0
+            current = held.get(check["category"], 0)
+            if value <= current:
                 continue
 
-            record_date = str(top_rows[0].date)[:10]
-            record_value = int(top_rows[0].value)
-
-            if record_value == 0:
-                continue
-
-            existing = await queries.events_where(
-                self.db,
-                event_types=[check["event_type"]],
-                order=None,
-                project_id=self.project_id,
-            )
-
-            current_record = 0
-            for ev in existing:
-                meta = ev.metadata_ if isinstance(ev.metadata_, dict) else {}
-                if meta.get("category") == check["category"]:
-                    numbers = re.findall(r"\d[\d,]*", ev.description)
-                    for n in numbers:
-                        val = int(n.replace(",", ""))
-                        current_record = max(current_record, val)
-
-            if record_value > current_record:
-                desc = f"⬢ {record_value:,} ({check['label']})"
-                event = InsightEvent(
-                    date=datetime.strptime(record_date, "%Y-%m-%d"),
+            self.db.add(
+                InsightEvent(
+                    date=today() if rolling else rows[0].date,
                     event_type=check["event_type"],
-                    description=desc,
+                    description=f"⬢ {value:,} ({check['label']})",
                     metadata_={"category": check["category"]},
                     {% if insights_per_user -%}
                     project_id=self.project_id,
                     {%- endif %}
                 )
-                self.db.add(event)
-                await self.db.commit()
-                broken.append(f"{check['label']}: {record_value:,} (was {current_record:,})")
-                logger.info(
-                    "New record: %s = %s on %s (prev: %s)",
-                    check["label"], record_value, record_date, current_record,
-                )
+            )
+            broken.append(f"{check['label']}: {value:,} (was {current:,})")
+            logger.info("New record: %s = %s (prev: %s)", check["label"], value, current)
 
-{% if insights_github %}
-        # 14-day rolling records for GitHub traffic — reads the latest
-        # row of GitHub's server-computed rolling metrics (written daily
-        # by the github_traffic collector), not a sum of per-day values.
-        # This makes the "unique" variants correct — GitHub dedupes across
-        # the 14-day window on their side, which a per-day sum can't.
-        if source_key == SourceKeys.GITHUB_TRAFFIC:
-            rolling_checks = [
-                {"key": MetricKeys.CLONES_14D, "category": "14d_clones", "label": "GitHub 14-Day Clones", "event_type": "milestone_github"},
-                {"key": MetricKeys.CLONES_14D_UNIQUE, "category": "14d_unique", "label": "GitHub 14-Day Unique Cloners", "event_type": "milestone_github"},
-                {"key": MetricKeys.VIEWS_14D, "category": "14d_views", "label": "GitHub 14-Day Views", "event_type": "milestone_github"},
-                {"key": MetricKeys.VIEWS_14D_UNIQUE, "category": "14d_visitors", "label": "GitHub 14-Day Unique Visitors", "event_type": "milestone_github"},
-            ]
-            for check in rolling_checks:
-                mt = await queries.metric_type_by_key(self.db, check["key"])
-                if not mt:
-                    continue
-
-                latest_rows = await queries.metrics_where(
-                    self.db,
-                    [mt.id],
-                    period="daily",
-                    order="date_desc",
-                    limit=1,
-                    project_id=self.project_id,
-                )
-                if not latest_rows:
-                    continue
-
-                rolling_value = int(latest_rows[0].value)
-                if rolling_value == 0:
-                    continue
-
-                existing = await queries.events_where(
-                    self.db,
-                    event_types=[check["event_type"]],
-                    order=None,
-                    project_id=self.project_id,
-                )
-
-                current_record = 0
-                for ev in existing:
-                    meta = ev.metadata_ if isinstance(ev.metadata_, dict) else {}
-                    if meta.get("category") == check["category"]:
-                        numbers = re.findall(r"\d[\d,]*", ev.description)
-                        for n in numbers:
-                            val = int(n.replace(",", ""))
-                            current_record = max(current_record, val)
-
-                if rolling_value > current_record:
-                    desc = f"⬢ {rolling_value:,} ({check['label']})"
-                    event = InsightEvent(
-                        date=now,
-                        event_type=check["event_type"],
-                        description=desc,
-                        metadata_={"category": check["category"]},
-                        {% if insights_per_user -%}
-                        project_id=self.project_id,
-                        {%- endif %}
-                    )
-                    self.db.add(event)
-                    await self.db.commit()
-                    broken.append(f"{check['label']}: {rolling_value:,} (was {current_record:,})")
-                    logger.info(
-                        "New 14-day record: %s = %s (prev: %s)",
-                        check["label"], rolling_value, current_record,
-                    )
-{% endif %}
-
+        if broken:
+            await self.db.commit()
         return broken
 
     def get_registered_sources(self) -> list[str]:

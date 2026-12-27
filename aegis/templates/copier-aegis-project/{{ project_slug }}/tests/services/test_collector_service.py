@@ -16,6 +16,8 @@ from app.services.insights.models import (
 )
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from tests._session import in_turn
+
 from ._collector_fixtures import collector_kwargs, seed_project_for_collector
 
 # ---------------------------------------------------------------------------
@@ -156,6 +158,7 @@ class TestCollectSource:
 
 
 class TestCollectAll:
+    @in_turn
     @pytest.mark.asyncio
     async def test_collect_all_runs_enabled_sources(
         self, async_db_session: AsyncSession
@@ -226,6 +229,39 @@ class TestCheckRecords:
 
         assert len(broken) > 0
         assert "999" in broken[0]
+
+    @in_turn
+    @pytest.mark.asyncio
+    async def test_a_14_day_record_is_not_its_own_14(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        """The label's 14 was read as the record: 12 after 10 went unsaid."""
+        pytest.importorskip(
+            "app.services.insights.adapters.collectors.github_traffic"
+        )
+        source = await _seed_source(async_db_session)
+        mt = await _seed_metric_type(async_db_session, source, MetricKeys.CLONES_14D)
+        project = await seed_project_for_collector(async_db_session)
+        service = CollectorService(async_db_session, **collector_kwargs(project))
+
+        broken = []
+        for day, value in ((10, 10.0), (11, 12.0), (12, 11.0)):
+            async_db_session.add(
+                InsightMetric(
+                    date=datetime(2026, 4, day),
+                    metric_type_id=mt.id,  # type: ignore[arg-type]
+                    value=value,
+                    period=Periods.DAILY,
+                    **({"project_id": project.id} if project is not None else {}),
+                )
+            )
+            await async_db_session.flush()
+            broken += await service._check_records(SourceKeys.GITHUB_TRAFFIC)
+
+        assert broken == [
+            "GitHub 14-Day Clones: 10 (was 0)",
+            "GitHub 14-Day Clones: 12 (was 10)",
+        ]
 
     @pytest.mark.asyncio
     async def test_no_record_when_lower(self, async_db_session: AsyncSession) -> None:

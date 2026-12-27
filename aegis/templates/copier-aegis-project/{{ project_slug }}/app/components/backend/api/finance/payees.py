@@ -134,10 +134,6 @@ async def update_merchant(
         merchant = await service.update_merchant(
             merchant_id, owner_user_id=owner_user_id, **fields
         )
-    if merchant is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Payee not found."
-        )
     await service.db.commit()
     usage = await service.merchant_usage(owner_user_id=owner_user_id)
     return MerchantResponse(
@@ -256,7 +252,9 @@ async def assign_payee_group(
     elif body.website_url:
         # Attaching to an existing payee AND supplying an address updates
         # that payee - the natural way to fix a wrong guess after the fact.
-        await service.set_merchant_website(merchant_id, body.website_url)
+        await service.update_merchant(
+            merchant_id, website_url=body.website_url, owner_user_id=owner_user_id
+        )
     updated = await service.assign_payee_group(
         body.keys,
         merchant_id,

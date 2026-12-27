@@ -63,15 +63,16 @@ async def list_changes(
     proposed_by_agent: str | None = None,
     batch_ids: list[str] | None = None,
     resolved_since: datetime | None = None,
-    kind: str | None = None,
+    change_type: str | None = None,
+    unbatched: bool = False,
 ) -> list[PendingChange]:
     """Newest first. ``status=None`` returns the full audit trail;
     ``proposed_by_agent`` narrows to one proposer's cards, which is how an
     agent sees its own open work before filing more; ``batch_ids`` to the
     rows of those batches, read in one query; ``resolved_since`` drops
     rows decided before it, so a recent-history read stays bounded;
-    ``kind`` to the rows of that change type proposed on their own (no
-    batch), which the waiting list draws as one card."""
+    ``change_type`` narrows to rows of that change type, and ``unbatched``
+    to rows proposed on their own (no batch)."""
     query = select(PendingChange).order_by(
         PendingChange.id.desc()  # type: ignore[attr-defined]
     )
@@ -88,10 +89,10 @@ async def list_changes(
                 col(PendingChange.resolved_at) >= resolved_since,
             )
         )
-    if kind is not None:
-        query = query.where(
-            PendingChange.change_type == kind, col(PendingChange.batch_id).is_(None)
-        )
+    if change_type is not None:
+        query = query.where(PendingChange.change_type == change_type)
+    if unbatched:
+        query = query.where(col(PendingChange.batch_id).is_(None))
     query = query.where(
         *owner_filters(PendingChange.owner_user_id, owner_user_id)
     )

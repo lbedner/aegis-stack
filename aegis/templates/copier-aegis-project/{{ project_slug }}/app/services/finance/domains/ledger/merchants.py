@@ -19,6 +19,7 @@ from app.services.finance.models import (
 )
 from app.services.finance.schemas import MerchantCategorySummary, PayeeGroup
 from app.services.finance.utils import (
+    UnknownRowError,
     transaction_payee_key,
 )
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -84,18 +85,14 @@ async def create_merchant(
     return merchant
 
 
-async def set_merchant_website(
-    db: AsyncSession, merchant_id: int, website_url: str | None
-) -> FinanceMerchant | None:
-    """Point a payee at its real address. The icon resolver prefers
-    this over guessing ``<name>.com`` - see merchant_icon.py."""
-    merchant = await queries.merchant_by_id(db, merchant_id)
+async def _payee(
+    db: AsyncSession, merchant_id: int, owner_user_id: int | None
+) -> FinanceMerchant:
+    merchant = await queries.merchant_by_id(
+        db, merchant_id, owner_user_id=owner_user_id
+    )
     if merchant is None:
-        return None
-    merchant.website_url = (website_url or "").strip() or None
-    merchant.updated_at = utcnow()
-    db.add(merchant)
-    await db.flush()
+        raise UnknownRowError("Payee", merchant_id)
     return merchant
 
 
@@ -107,7 +104,7 @@ async def update_merchant(
     website_url: str | None | Any = _UNSET,
     default_category_id: int | None | Any = _UNSET,
     owner_user_id: int | None = None,
-) -> FinanceMerchant | None:
+) -> FinanceMerchant:
     """Edit a payee in place, without touching its transactions.
 
     Correcting a logo is not a filing decision. The only path that
@@ -116,14 +113,7 @@ async def update_merchant(
     fixing an address meant moving rows, and a payee whose backlog was
     already empty could not be edited at all.
     """
-    merchant = await queries.merchant_by_id(db, merchant_id)
-    if merchant is None:
-        return None
-    if owner_user_id is not None and merchant.owner_user_id not in (
-        owner_user_id,
-        None,
-    ):
-        return None
+    merchant = await _payee(db, merchant_id, owner_user_id)
     if name is not _UNSET:
         # The dedup key travels WITH the name. Leaving it stale means
         # the payee is no longer findable under the name it now shows,
@@ -141,6 +131,10 @@ async def update_merchant(
     if website_url is not _UNSET:
         merchant.website_url = (website_url or "").strip() or None
     if default_category_id is not _UNSET:
+        if default_category_id is not None:
+            await categories.known_category(
+                db, default_category_id, owner_user_id=owner_user_id
+            )
         merchant.default_category_id = default_category_id
     merchant.updated_at = utcnow()
     db.add(merchant)
@@ -170,19 +164,18 @@ async def merge_merchants(
     and default category always win, because merging is not an edit of
     the payee you chose to keep.
     """
-    target = await queries.merchant_by_id(db, target_id)
-    if target is None:
+    target = await _payee(db, target_id, owner_user_id)
+    # Self-merge would soft-delete the survivor and strand every
+    # transaction it had just moved onto a deleted row.
+    loser_ids = set(source_ids) - {target_id}
+    if not loser_ids:
         return 0
-    losers = [
-        m
-        for m in await queries.live_merchants_by_ids(db, [i for i in source_ids if i])
-        # Self-merge would soft-delete the survivor and strand every
-        # transaction it had just moved onto a deleted row.
-        if m.id != target_id
-    ]
-    if not losers:
-        return 0
-    loser_ids = [m.id for m in losers]
+    # The owner's own: a shared seed is folded away for nobody.
+    losers = await queries.live_merchants_by_ids(
+        db, loser_ids, owner_user_id=owner_user_id
+    )
+    for missing in loser_ids - {m.id for m in losers}:
+        raise UnknownRowError("Payee", missing)
 
     moved = 0
     rows = await queries.live_transactions_by_merchants(db, loser_ids)
@@ -291,10 +284,12 @@ async def assign_merchant(
     # is a ``get``, so a second assign in the same session answers from
     # the identity map instead of the database.
     merchant = (
-        await queries.merchant_by_id(db, merchant_id)
+        await _payee(db, merchant_id, owner_user_id)
         if merchant_id is not None
         else None
     )
+    if category_id is not None:
+        await categories.known_category(db, category_id, owner_user_id=owner_user_id)
     if merchant is not None:
         # A source's logo is the best icon a payee can have; the first
         # attribution that carries one keeps it (a stored logo is never
@@ -303,9 +298,8 @@ async def assign_merchant(
         if merchant.logo_url is None and logo is not None:
             merchant.logo_url = logo
             db.add(merchant)
-    if merchant_id is not None:
         await payee_aliases.remember_payee_keys(
-            db, rows, merchant_id, owner_user_id=owner_user_id
+            db, rows, merchant.id, owner_user_id=owner_user_id
         )
     for txn in rows:
         txn.merchant_id = merchant_id
@@ -331,7 +325,7 @@ async def merchant_category_summary(
     """How this payee's transactions are currently categorized - what
     the "also set category" offer pre-fills from, and how it can say
     "72 of 79 already use this" instead of asking blind."""
-    merchant = await queries.merchant_by_id(db, merchant_id)
+    merchant = await _payee(db, merchant_id, owner_user_id)
     rows = await queries.live_transactions_for_merchant(
         db, merchant_id, owner_user_id=owner_user_id
     )
@@ -340,9 +334,7 @@ async def merchant_category_summary(
     names = await categories.category_names(db, {dominant_id} if dominant_id else set())
     return MerchantCategorySummary(
         merchant_id=merchant_id,
-        default_category_id=(
-            merchant.default_category_id if merchant is not None else None
-        ),
+        default_category_id=merchant.default_category_id,
         dominant_category_id=dominant_id,
         dominant_category_name=names.get(dominant_id),
         dominant_count=dominant_count,

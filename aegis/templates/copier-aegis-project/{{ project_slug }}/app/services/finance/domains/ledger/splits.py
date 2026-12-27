@@ -14,12 +14,13 @@ remainder line inheriting the parent's own category.
 from __future__ import annotations
 
 from app.core.time import utcnow
-from app.services.finance.domains.ledger import queries
+from app.services.finance.domains.ledger import categories, queries
 from app.services.finance.models import (
     FinanceTransaction,
     FinanceTransactionSplit,
 )
 from app.services.finance.schemas import SplitPart
+from app.services.finance.utils import UnknownRowError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 
@@ -30,7 +31,7 @@ async def _parent_or_raise(
         db, transaction_id, owner_user_id=owner_user_id
     )
     if parent is None:
-        raise ValueError(f"Transaction {transaction_id} not found.")
+        raise UnknownRowError("Transaction", transaction_id)
     return parent
 
 
@@ -61,6 +62,9 @@ async def split_transaction(
             f"Split parts total {claimed} would exceed the transaction "
             f"amount {magnitude}."
         )
+
+    named = [part.category_id for part in parts if part.category_id is not None]
+    await categories.check_categories(db, named, owner_user_id=owner_user_id)
 
     existing = await queries.splits_for_parents(db, [transaction_id])
     for stale in existing.get(transaction_id, []):

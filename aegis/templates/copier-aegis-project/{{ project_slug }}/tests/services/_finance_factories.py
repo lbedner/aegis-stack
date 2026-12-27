@@ -25,7 +25,7 @@ async def seed_account(
     name: str = "Checking",
     account_type: str = "checking",
     classification: str = "asset",
-    owner_user_id: int = 1,
+    owner_user_id: int | None = 1,
     **kwargs: Any,
 ):
     """A manual account; defaults to the plain checking account most tests want."""
@@ -97,7 +97,7 @@ async def seed_txn(
     *,
     name: str | None = None,
     category_id: int | None = None,
-    owner_user_id: int = 1,
+    owner_user_id: int | None = 1,
 ):
     """One transaction. The canonical signature; files with their own
     argument conventions keep a two-line wrapper that delegates here."""
@@ -131,7 +131,7 @@ async def seed_stream(
     next_expected_date: date,
     direction: str = "outflow",
     frequency: str = "monthly",
-    owner_user_id: int = 1,
+    owner_user_id: int | None = 1,
     account_id: int | None = None,
     **overrides: Any,
 ):

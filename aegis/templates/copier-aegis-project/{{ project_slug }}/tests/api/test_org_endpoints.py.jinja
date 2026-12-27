@@ -128,6 +128,21 @@ class TestOnlyAnOwnerMakesAnOwner:
 
         assert answer.status_code == status.HTTP_403_FORBIDDEN
 
+    @pytest.mark.parametrize("many", [False, True])
+    def test_who_does_not_exist_is_not_added(self, admins, many: bool) -> None:
+        client, members, who = admins
+
+        answer = (
+            client.post(
+                f"{members}/bulk", json={"user_ids": [who["stranger"], 999_999]}
+            )
+            if many
+            else client.post(members, params={"user_id": 999_999})
+        )
+
+        assert answer.status_code == status.HTTP_404_NOT_FOUND, answer.text
+        assert len(client.get(members).json()) == 3
+
     def test_an_admin_still_makes_admins(self, admins) -> None:
         client, members, who = admins
 

@@ -423,13 +423,17 @@ async def _import_investments(
         raise typer.Exit(code=1) from exc
 
     async with get_async_session() as session:
-        result = await import_investment_activities(
-            session,
-            owner_user_id=owner_user_id,
-            account_id=account_id,
-            activities=activities,
-            security_tickers=tickers,
-        )
+        try:
+            result = await import_investment_activities(
+                session,
+                owner_user_id=owner_user_id,
+                account_id=account_id,
+                activities=activities,
+                security_tickers=tickers,
+            )
+        except ValueError as exc:
+            console.print(f"[red]Import failed:[/] {exc}")
+            raise typer.Exit(code=1) from exc
         await session.commit()
 
     table = Table(title=f"Imported {file_path.name}")

@@ -10,6 +10,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
+from app.services.finance.constants import AccountType, Classification
+from app.services.finance.schemas.text import NonBlank
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
@@ -264,9 +266,9 @@ class ReconcileResponse(BaseModel):
 
 
 class ManualAccountCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=255)
-    account_type: str
-    classification: str
+    name: NonBlank = Field(max_length=255)
+    account_type: AccountType
+    classification: Classification
     current_balance: int = 0
     currency: str = "usd"
     institution_id: int | None = None
@@ -275,7 +277,7 @@ class ManualAccountCreate(BaseModel):
 class AccountUpdate(BaseModel):
     """Partial update — only provided fields change."""
 
-    name: str | None = Field(default=None, min_length=1, max_length=255)
+    name: NonBlank | None = Field(default=None, max_length=255)
     is_hidden: bool | None = None
     is_closed: bool | None = None
 

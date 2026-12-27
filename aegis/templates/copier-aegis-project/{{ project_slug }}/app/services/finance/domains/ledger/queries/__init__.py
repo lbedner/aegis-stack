@@ -31,6 +31,7 @@ from app.services.finance.domains.ledger.queries.accounts import (
     currency_by_code,
     has_nonreconcile_register,
     institution_by_provider_ref,
+    institution_exists,
     latest_valuation_row,
     latest_valuation_value,
     liability_details_by_account,
@@ -51,6 +52,7 @@ from app.services.finance.domains.ledger.queries.categories import (
     category_spend_totals,
     category_usage_rows,
     spending_rows,
+    visible_category_ids,
 )
 from app.services.finance.domains.ledger.queries.filters import (
     live_account_ids,
@@ -141,6 +143,7 @@ __all__ = [
     "holding_quantities",
     "icons_by_domains",
     "institution_by_provider_ref",
+    "institution_exists",
     "latest_valuation_row",
     "latest_valuation_value",
     "liability_details_by_account",
@@ -189,6 +192,7 @@ __all__ = [
     "transactions_window_with_payees",
     "uncategorized_catchall_ids",
     "uncategorized_page",
+    "visible_category_ids",
     "valuation_by_key",
     "valuations_for_account",
     "valuations_for_accounts",

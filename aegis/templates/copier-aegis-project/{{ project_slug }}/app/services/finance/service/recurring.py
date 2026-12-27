@@ -168,6 +168,17 @@ class RecurringMixin(FinanceServiceBase):
             account_id=account_id,
         )
 
+    async def categorize_recurring(
+        self,
+        stream_ids: Sequence[int],
+        category_id: int,
+        *,
+        owner_user_id: int | None = None,
+    ) -> int:
+        return await recurring.categorize_recurring(
+            self.db, stream_ids, category_id, owner_user_id=owner_user_id
+        )
+
     async def stream_category_names(
         self, stream_ids: Sequence[int] | set[int]
     ) -> dict[int, str]:

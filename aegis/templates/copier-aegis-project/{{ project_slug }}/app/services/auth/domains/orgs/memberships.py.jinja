@@ -13,6 +13,14 @@ from app.models.org import (
     Organization,
     OrganizationMember,
 )
+from app.services.auth.domains.users.accounts import UserService
+
+
+class UnknownUserError(LookupError, ValueError):
+    """Someone to be added who has no account."""
+
+    def __init__(self, user_id: int) -> None:
+        super().__init__(f"User {user_id} not found")
 
 
 class MembershipService:
@@ -27,6 +35,8 @@ class MembershipService:
         """Add a user to an organization."""
         if role not in VALID_ORG_ROLES:
             raise ValueError(f"Invalid org role: {role}. Valid: {VALID_ORG_ROLES}")
+        if await UserService(self.db).get_user_by_id(user_id) is None:
+            raise UnknownUserError(user_id)
         member = OrganizationMember(
             organization_id=org_id,
             user_id=user_id,
@@ -98,7 +108,7 @@ class MembershipService:
         """Add multiple users to an organization in a single transaction.
 
         Fetches existing members for the org once, diffs in Python, then
-        bulk-inserts. Scales to any input size — no IN clause.
+        bulk-inserts, all or none: one with no account adds nobody.
         Returns only newly added members.
         """
         if role not in VALID_ORG_ROLES:
@@ -113,6 +123,11 @@ class MembershipService:
 
         # De-duplicate input, then diff against existing — O(n)
         new_ids = [uid for uid in dict.fromkeys(user_ids) if uid not in existing_ids]
+
+        known = await UserService(self.db).get_users_by_ids(new_ids)
+        for uid in new_ids:
+            if uid not in known:
+                raise UnknownUserError(uid)
 
         now = utcnow()
         added: list[OrganizationMember] = []

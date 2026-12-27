@@ -31,7 +31,8 @@ def parse_ofx(data: bytes, *, source: str = "ofx") -> list[ParsedTransaction]:
     for statement in ofx.statements:
         account = getattr(statement, "account", None)
         account_key = getattr(account, "acctid", None) if account is not None else None
-        for txn in statement.transactions:
+        # None where the bank sent no list at all: a quiet month.
+        for txn in statement.transactions or ():
             cents = to_cents(txn.trnamt)
             fitid = getattr(txn, "fitid", None)
             check_number = getattr(txn, "checknum", None)

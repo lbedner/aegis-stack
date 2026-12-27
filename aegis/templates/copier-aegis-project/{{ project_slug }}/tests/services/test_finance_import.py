@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from datetime import date, timedelta
 import os
 from pathlib import Path
+import re
 import threading
 from typing import Any
 
@@ -156,6 +157,11 @@ class TestParseOfx:
         assert by_id["F004"].amount == -650
         assert all(p.external_id_source == "fitid" for p in parsed)
         assert by_id["F001"].account_key == "1234567890"
+
+    def test_a_statement_with_no_transactions_is_empty(self) -> None:
+        quiet = re.sub(rb"<BANKTRANLIST>.*</BANKTRANLIST>", b"", _qfx(), flags=re.S)
+
+        assert parse_ofx(quiet) == []
 
 
 class TestTheSameFileAgain(Reruns):

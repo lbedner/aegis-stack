@@ -8,20 +8,18 @@ it or gets a row by id. Each table a function reads is one it hands to
 read: a filter on it would drop the rows it is beside."""
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
-from app.core import source_index
 from app.core.source_functions import LIVE, READS, Function
 from app.core.source_index import Module
 from app.services.system.async_patterns import resolved
 from app.services.system.patterns import (
     APP,
-    PROJECT_ROOT,
     AppFunction,
     Pattern,
     Rule,
     Step,
+    index_of,
     read_functions,
 )
 
@@ -37,8 +35,7 @@ def tables(source: Any = None) -> frozenset[str]:
     """The tables that keep their deleted rows, by class, read from the
     ``models`` modules (``app.core.model_registry`` finds them nowhere
     else); ``source`` as ``queries`` takes it."""
-    root = isinstance(source, Path)
-    index = source_index.at(source) if root else source_index.at(PROJECT_ROOT, APP)
+    index = index_of(source, APP)
     return frozenset(
         name
         for path in index.paths

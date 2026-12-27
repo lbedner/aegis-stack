@@ -7,7 +7,7 @@ import textwrap
 
 import pytest
 
-from app.services.system import patterns, query_patterns
+from app.services.system import patterns
 from app.services.system.query_patterns import QUERY
 from tests._files import write_tree
 
@@ -28,7 +28,7 @@ def _project(
 ) -> None:
     """A project of ``tables``, in place of this one: it may have none."""
     write_tree(root / "app", {p: textwrap.dedent(s) for p, s in tables.items()})
-    monkeypatch.setattr(query_patterns, "PROJECT_ROOT", root)
+    monkeypatch.setattr(patterns, "PROJECT_ROOT", root)
 
 
 @pytest.fixture(autouse=True)

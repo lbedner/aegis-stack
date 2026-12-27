@@ -12,7 +12,7 @@ import inspect
 import sys
 
 from app.core.ontology.model import Mode
-from app.core.source_functions import assigned
+from app.core.source_functions import assigned, parameters
 from app.core.source_index import Index, Module, Symbol, resolve, within
 from app.core.source_members import LOCALS, Def, Source
 
@@ -62,13 +62,23 @@ class Names:
         self.index = index
         self.source = Source(index)
 
+    def enter(self, scope: Scope, symbol: Symbol, node: Def) -> None:
+        """What ``self`` and the parameters of ``symbol`` (``node``) are."""
+        cls = (symbol[1] or "").rpartition(".")[0]
+        if cls:
+            scope.owner = (symbol[0], cls)
+        for arg, _ in parameters(node):
+            scope.params[arg.arg] = arg.annotation is not None
+            if typed := self.source.typed(symbol[0], arg.annotation):
+                scope.types[arg.arg] = typed
+
     def is_function(self, symbol: Symbol | None) -> bool:
         return symbol is not None and isinstance(self.source.definition(symbol), Def)
 
     def resolve(self, expr: ast.expr, scope: Scope) -> Symbol | None:
         """The project function, class or module ``expr`` names."""
         if isinstance(expr, ast.Name):
-            if _local(expr.id, scope):
+            if local(expr.id, scope):
                 return None  # an instance or a value, not a definition
             return self.alias(resolve(self.index, scope.module.name, expr.id))
         if not isinstance(expr, ast.Attribute):
@@ -104,9 +114,7 @@ class Names:
         """The class of a top-level instance ``name`` names, here or
         imported (``ai_service = AIService(settings)``)."""
         symbol = (
-            None
-            if _local(name, scope)
-            else resolve(self.index, scope.module.name, name)
+            None if local(name, scope) else resolve(self.index, scope.module.name, name)
         )
         if symbol is None or symbol[1] is None or self.source.definition(symbol):
             return None
@@ -118,8 +126,7 @@ class Names:
 
     def made(self, value: ast.expr, scope: Scope) -> Symbol | None:
         """The project class a call makes, or says it returns."""
-        if isinstance(value, ast.Await):
-            value = value.value
+        value = unawaited(value)
         target = (
             self.resolve(value.func, scope) if isinstance(value, ast.Call) else None
         )
@@ -192,7 +199,7 @@ class Names:
             and source.func.attr in ("items", "values")
         ):
             source = source.func.value
-        if not isinstance(source, ast.Name) or _local(source.id, scope):
+        if not isinstance(source, ast.Name) or local(source.id, scope):
             return None
         symbol = resolve(self.index, scope.module.name, source.id)
         if symbol is None or symbol[1] is None or self.source.definition(symbol):
@@ -220,7 +227,12 @@ class Names:
         return [s for s in found if s and self.is_function(s)]
 
 
-def _local(name: str, scope: Scope) -> bool:
+def unawaited(expr: ast.expr) -> ast.expr:
+    """What an ``await`` waits on, or ``expr`` itself."""
+    return expr.value if isinstance(expr, ast.Await) else expr
+
+
+def local(name: str, scope: Scope) -> bool:
     """A name the function holds a value under: a typed local or a parameter."""
     return name in scope.types or name in scope.params
 

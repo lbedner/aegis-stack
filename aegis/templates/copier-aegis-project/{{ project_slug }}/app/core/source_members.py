@@ -65,7 +65,7 @@ class Source:
                     return found
         return None
 
-    def _bases(self, cls: Symbol) -> list[tuple[Symbol, ast.ClassDef]]:
+    def bases(self, cls: Symbol) -> list[tuple[Symbol, ast.ClassDef]]:
         """``cls`` and its project bases, nearest first, each with its class."""
         found: dict[Symbol, ast.ClassDef] = {}
         pending = [cls]
@@ -90,7 +90,7 @@ class Source:
         if cls in self._methods:
             return self._methods[cls]
         found = self._methods[cls] = {}
-        for (module, member), node in self._bases(cls):
+        for (module, member), node in self.bases(cls):
             for method in node.body:
                 if isinstance(method, Def):
                     found.setdefault(method.name, (module, f"{member}.{method.name}"))
@@ -99,7 +99,7 @@ class Source:
     def given(self, cls: Symbol, name: str) -> tuple[str, ast.expr] | None:
         """What ``cls``'s body sets ``name`` to, its own or else its nearest
         project base's, and the module saying so."""
-        for (module, _), node in self._bases(cls):
+        for (module, _), node in self.bases(cls):
             if (value := assigned(node, name)) is not None:
                 return module, value
         return None
@@ -108,7 +108,7 @@ class Source:
         """The project class ``cls`` gives its attribute ``name``: annotated
         in the class body, or an annotated ``__init__`` parameter it keeps
         on ``self`` (``self.store = store``)."""
-        for (module, _), node in self._bases(cls):
+        for (module, _), node in self.bases(cls):
             for annotation in _annotations(node, name):
                 if found := self.typed(module, annotation):
                     return found

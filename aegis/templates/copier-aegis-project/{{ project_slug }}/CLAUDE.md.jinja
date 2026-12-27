@@ -108,8 +108,10 @@ the code running again within one call of the test, so two requests in turn need
 mark. A test that repeats a statement by design (a loop of requests) is marked
 `@pytest.mark.queryspy(allow_n_plus_one=True)  # why`, never split to dodge
 the gate. A table that keeps its deleted rows (`SoftDeletes`) is read through
-`live`, which `patterns check --strict` holds a new read to. See the
-`add-model-and-migration` skill.
+`live`, which `patterns check --strict` holds a new read to. It also
+refuses a new async function that waits on something outside (a model, a
+provider, an email) with a transaction open: `await release_lock(session)`
+after its last query, before the wait. See the `add-model-and-migration` skill.
 
 {% endif %}{% if include_worker %}## Worker
 

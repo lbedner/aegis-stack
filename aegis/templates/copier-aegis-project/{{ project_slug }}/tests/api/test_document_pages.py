@@ -34,57 +34,43 @@ def _upload(client: TestClient, texts: list[str], title: str) -> int:
     return int(created.json()["id"])
 
 
-class TestExtraction:
-    def test_extract_reads_the_text_layer_and_reports(self, authenticated_app_client: TestClient) -> None:
-        doc_id = _upload(
-            authenticated_app_client, ["Renewal request received", "Page two of the same"], "Renewal"
-        )
+def test_a_document_is_read_a_page_at_a_time(
+    authenticated_app_client: TestClient,
+) -> None:
+    client = authenticated_app_client
+    at = f"/api/v1/documents/{_upload(client, ['Alpha page with text', ''], 'Mixed')}"
 
-        response = authenticated_app_client.post(f"/api/v1/documents/{doc_id}/extract")
+    extracted = client.post(f"{at}/extract")
+    listed = client.get(f"{at}/pages").json()
+    page = client.get(f"{at}/pages/1")
+    image = client.get(f"{at}/pages/1/image")
+    missing = client.get(f"{at}/pages/7")
 
-        assert response.status_code == 200
-        body = response.json()
-        assert body["read"] == 2 and body["unread"] == 0
+    assert extracted.status_code == 200
+    assert (extracted.json()["read"], extracted.json()["unread"]) == (1, 1)
+    assert [(p["page_number"], p["status"]) for p in listed] == [
+        (1, "read"),
+        (2, "unread"),
+    ]
+    # The list says how each page went, not what it says.
+    assert "text" not in listed[0] and listed[0]["has_image"] is True
+    assert page.status_code == 200 and "Alpha" in page.json()["text"]
+    assert image.status_code == 200
+    assert image.headers["content-type"] == "image/png"
+    assert image.content[:8] == b"\x89PNG\r\n\x1a\n"
+    assert missing.status_code == 404
 
-    def test_pages_list_carries_status_not_text(self, authenticated_app_client: TestClient) -> None:
-        doc_id = _upload(authenticated_app_client, ["Alpha page with text", ""], "Mixed")
-        authenticated_app_client.post(f"/api/v1/documents/{doc_id}/extract")
 
-        pages = authenticated_app_client.get(f"/api/v1/documents/{doc_id}/pages").json()
+def test_background_returns_a_job(authenticated_app_client: TestClient) -> None:
+    client = authenticated_app_client
+    doc_id = _upload(client, ["Alpha page with text"], "Job")
 
-        assert [p["page_number"] for p in pages] == [1, 2]
-        assert pages[0]["status"] == "read" and pages[1]["status"] == "unread"
-        assert "text" not in pages[0]
-        assert pages[0]["has_image"] is True
+    response = client.post(f"/api/v1/documents/{doc_id}/extract?background=true")
 
-    def test_one_page_carries_its_text_and_image(self, authenticated_app_client: TestClient) -> None:
-        doc_id = _upload(authenticated_app_client, ["Alpha page with text"], "Single")
-        authenticated_app_client.post(f"/api/v1/documents/{doc_id}/extract")
-
-        page = authenticated_app_client.get(f"/api/v1/documents/{doc_id}/pages/1")
-        image = authenticated_app_client.get(f"/api/v1/documents/{doc_id}/pages/1/image")
-
-        assert page.status_code == 200 and "Alpha" in page.json()["text"]
-        assert image.status_code == 200
-        assert image.headers["content-type"] == "image/png"
-        assert image.content[:8] == b"\x89PNG\r\n\x1a\n"
-
-    def test_a_missing_page_is_a_404(self, authenticated_app_client: TestClient) -> None:
-        doc_id = _upload(authenticated_app_client, ["Alpha page with text"], "Short")
-        authenticated_app_client.post(f"/api/v1/documents/{doc_id}/extract")
-
-        assert authenticated_app_client.get(f"/api/v1/documents/{doc_id}/pages/7").status_code == 404
-
-    def test_background_returns_a_job(self, authenticated_app_client: TestClient) -> None:
-        doc_id = _upload(authenticated_app_client, ["Alpha page with text"], "Job")
-
-        response = authenticated_app_client.post(f"/api/v1/documents/{doc_id}/extract?background=true")
-
-        assert response.status_code == 202
-        job_id = response.json()["job_id"]
-        # Drive the job to its end here: the runner's task only advances
-        # while the test authenticated_app_client is inside a request, and a job left
-        # running would hold the shared test database into the next test.
-        body = wait_for_job(authenticated_app_client, job_id)
-        assert body["status"] == "done", body
-        assert body["result"]["read"] == 1
+    assert response.status_code == 202
+    # Drive the job to its end here: the runner's task only advances while the
+    # client is inside a request, and a job left running would hold the shared
+    # test database into the next test.
+    body = wait_for_job(client, response.json()["job_id"])
+    assert body["status"] == "done", body
+    assert body["result"]["read"] == 1

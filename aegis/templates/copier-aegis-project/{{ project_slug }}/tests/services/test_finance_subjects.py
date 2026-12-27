@@ -9,119 +9,82 @@ date" is not a question anyone can ask.
 """
 
 from datetime import date
+from typing import Any
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.finance.models import FinanceAccount, FinanceSubject
 from app.services.finance.service import FinanceService
+from tests._services import Finds
 from tests.services._finance_factories import seed_account as _account
+from tests.services._finance_factories import seed_stream
+
+
+class TestListedSubjects(Finds):
+    async def put(self, db: AsyncSession, place: Any) -> FinanceSubject:
+        return await FinanceService(db).create_subject(
+            name="Dad", kind="person", owner_user_id=place
+        )
+
+    async def find(self, db: AsyncSession, place: Any, row: Any) -> list[int]:
+        subjects = await FinanceService(db).list_subjects(owner_user_id=place)
+        return [subject.id for subject in subjects]
 
 
 class TestSubjects:
-    @pytest.mark.asyncio
-    async def test_a_subject_can_be_created_and_listed(
-        self, svc: FinanceService
-    ) -> None:
-        subject = await svc.create_subject(name="Dad", kind="person", owner_user_id=1)
+    @pytest.fixture
+    async def dad(self, svc: FinanceService) -> FinanceSubject:
+        return await svc.create_subject(name="Dad", owner_user_id=1)
 
-        assert subject.id is not None
-        assert [s.name for s in await svc.list_subjects(owner_user_id=1)] == ["Dad"]
-
-    @pytest.mark.asyncio
-    async def test_an_account_says_whose_money_it_holds(
-        self, svc: FinanceService
-    ) -> None:
-        subject = await svc.create_subject(name="Dad", owner_user_id=1)
+    @pytest.fixture
+    async def theirs(self, svc: FinanceService, dad: FinanceSubject) -> FinanceAccount:
         account = await _account(svc, name="HVCU Checking")
+        updated = await svc.assign_subject(account.id, dad.id, owner_user_id=1)
+        assert updated is not None and updated.subject_id == dad.id
+        return account
 
-        updated = await svc.assign_subject(account.id, subject.id, owner_user_id=1)
-
-        assert updated is not None and updated.subject_id == subject.id
-
-    @pytest.mark.asyncio
-    async def test_unassigned_rows_stay_the_households_own(
-        self, svc: FinanceService
+    async def test_accounts_can_be_narrowed_to_whose_they_are(
+        self, svc: FinanceService, dad: FinanceSubject, theirs: FinanceAccount
     ) -> None:
-        """Null is not "unknown", it is "ours" - so nothing about an
-        existing ledger changes when subjects arrive."""
-        account = await _account(svc)
+        """Null is not "unknown", it is "ours" - so nothing about an existing
+        ledger changes when subjects arrive."""
+        ours = await _account(svc, name="Household Checking")
+        assert ours.subject_id is None
 
-        assert account.subject_id is None
+        for subject_id, shown in (
+            (dad.id, {theirs.id}),
+            (0, {ours.id}),
+            (None, {ours.id, theirs.id}),
+        ):
+            rows, _total = await svc.list_accounts(
+                owner_user_id=1, subject_id=subject_id
+            )
+            assert {account.id for account in rows} == shown
 
-    @pytest.mark.asyncio
-    async def test_accounts_can_be_narrowed_to_one_subject(
-        self, svc: FinanceService
+    async def test_a_subject_can_be_released(
+        self, svc: FinanceService, theirs: FinanceAccount
     ) -> None:
-        subject = await svc.create_subject(name="Dad", owner_user_id=1)
-        theirs = await _account(svc, name="HVCU Checking")
-        await _account(svc, name="Household Checking")
-        await svc.assign_subject(theirs.id, subject.id, owner_user_id=1)
-
-        rows, _total = await svc.list_accounts(owner_user_id=1, subject_id=subject.id)
-
-        assert [a.name for a in rows] == ["HVCU Checking"]
-
-    @pytest.mark.asyncio
-    async def test_the_household_view_excludes_other_peoples_money(
-        self, svc: FinanceService
-    ) -> None:
-        """The default view is the household's own, which is what every
-        existing caller already means by "my accounts"."""
-        subject = await svc.create_subject(name="Dad", owner_user_id=1)
-        theirs = await _account(svc, name="HVCU Checking")
-        await _account(svc, name="Household Checking")
-        await svc.assign_subject(theirs.id, subject.id, owner_user_id=1)
-
-        rows, _total = await svc.list_accounts(owner_user_id=1, subject_id=0)
-
-        assert [a.name for a in rows] == ["Household Checking"]
-
-    @pytest.mark.asyncio
-    async def test_no_filter_still_means_everything(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        subject = await svc.create_subject(name="Dad", owner_user_id=1)
-        theirs = await _account(svc, name="HVCU Checking")
-        await _account(svc, name="Household Checking")
-        await svc.assign_subject(theirs.id, subject.id, owner_user_id=1)
-
-        rows, _total = await svc.list_accounts(owner_user_id=1)
-
-        assert len(rows) == 2
-
-    @pytest.mark.asyncio
-    async def test_a_subject_can_be_released(self, svc: FinanceService) -> None:
-        subject = await svc.create_subject(name="Dad", owner_user_id=1)
-        account = await _account(svc)
-        await svc.assign_subject(account.id, subject.id, owner_user_id=1)
-
-        updated = await svc.assign_subject(account.id, None, owner_user_id=1)
+        updated = await svc.assign_subject(theirs.id, None, owner_user_id=1)
 
         assert updated is not None and updated.subject_id is None
 
-    @pytest.mark.asyncio
-    async def test_a_stream_and_a_property_carry_the_subject_too(
-        self, svc: FinanceService
+    async def test_a_stream_carries_the_subject_too(
+        self, svc: FinanceService, dad: FinanceSubject
     ) -> None:
         """Resources and income both answer "whose", or the question is
         only half answerable."""
-        from tests.services._finance_factories import seed_stream
-
-        subject = await svc.create_subject(name="Dad", owner_user_id=1)
-        account = await _account(svc)
         stream = await seed_stream(
             svc,
             name="NYSLRS",
             direction="inflow",
             expected_amount=100_493,
             next_expected_date=date(2026, 9, 30),
-            account_id=account.id,
-            subject_id=subject.id,
+            subject_id=dad.id,
         )
 
-        assert stream.subject_id == subject.id
+        assert stream.subject_id == dad.id
 
-    @pytest.mark.asyncio
     async def test_an_unknown_kind_is_refused_before_the_database_sees_it(
         self, svc: FinanceService
     ) -> None:

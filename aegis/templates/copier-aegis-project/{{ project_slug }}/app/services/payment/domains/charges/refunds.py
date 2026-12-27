@@ -125,13 +125,7 @@ class RefundsMixin(PaymentServiceBase):
         if txn.customer_id is not None:
             cust = await self.db.get(PaymentCustomer, txn.customer_id)
             if cust is not None:
-                customer_email = cust.email
-                if not customer_email and cust.user_id:
-                    from app.models.user import User as _User
-
-                    user = await self.db.get(_User, cust.user_id)
-                    if user is not None:
-                        customer_email = user.email
+                customer_email = await self._email_of(cust)
         email_result = await send_refund_processed(
             to=customer_email or "",
             amount_cents=refund_result.amount,

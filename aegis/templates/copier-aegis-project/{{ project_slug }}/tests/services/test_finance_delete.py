@@ -9,81 +9,65 @@ its split lines with it.
 """
 
 from datetime import date
+from typing import Any
 
 import pytest
-from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.services.finance.models import FinanceTransactionSplit
+from app.services.finance.models import FinanceTransaction, FinanceTransactionSplit
 from app.services.finance.service import FinanceService
+from tests._services import Finds
+from tests._session import rows_of
+from tests.services._finance_factories import seed_account as _account
+from tests.services._finance_factories import seed_txn as _txn
+
+DAY = date(2026, 8, 1)
 
 
-async def _account(svc: FinanceService, name: str = "Checking") -> int:
-    account = await svc.create_manual_account(
-        name=name,
-        account_type="checking",
-        classification="asset",
-        owner_user_id=1,
-    )
-    return account.id
+class TestTheRegister(Finds):
+    """What was deleted leaves it, and only its owner deletes."""
+
+    async def put(self, db: AsyncSession, place: Any) -> FinanceTransaction:
+        svc = FinanceService(db)
+        account = await _account(svc, owner_user_id=place)
+        return await _txn(svc, account.id, -1_000, DAY, owner_user_id=place)
+
+    async def find(self, db: AsyncSession, place: Any, row: Any) -> list[Any]:
+        rows, total = await FinanceService(db).list_transactions(owner_user_id=place)
+        assert total == len(rows)
+        return [r.id for r in rows]
+
+    async def delete(self, db: AsyncSession, row: Any) -> None:
+        delete = FinanceService(db).soft_delete_transactions
+        owners = (row.owner_user_id + 1, row.owner_user_id, row.owner_user_id)
+        gone = [await delete([row.id], owner_user_id=owner) for owner in owners]
+        # Someone else's, its owner's, and again: a no-op.
+        assert gone == [0, 1, 0]
 
 
-class TestSoftDelete:
-    @pytest.mark.asyncio
-    async def test_deleted_rows_leave_the_register(self, svc: FinanceService) -> None:
-        account_id = await _account(svc)
-        keep = await svc.create_transaction(
-            account_id=account_id,
-            amount=-1_000,
-            txn_date=date(2026, 8, 1),
-            owner_user_id=1,
-            name="Keep",
+class TestTheRegisterOfARemovedAccount(TestTheRegister):
+    """Its rows are kept (history, and a bank linked again finds them), and
+    no longer listed."""
+
+    async def delete(self, db: AsyncSession, row: Any) -> None:
+        await FinanceService(db).soft_delete_account(
+            row.account_id, owner_user_id=row.owner_user_id
         )
-        drop = await svc.create_transaction(
-            account_id=account_id,
-            amount=-2_000,
-            txn_date=date(2026, 8, 2),
-            owner_user_id=1,
-            name="Drop",
-        )
+        assert row.deleted_at is None
 
-        deleted = await svc.soft_delete_transactions([drop.id], owner_user_id=1)
 
-        assert deleted == 1
-        rows, total = await svc.list_transactions(owner_user_id=1)
-        assert total == 1
-        assert [r.id for r in rows] == [keep.id]
-
-    @pytest.mark.asyncio
-    async def test_deleting_is_scoped_to_the_owner(self, svc: FinanceService) -> None:
-        account_id = await _account(svc)
-        txn = await svc.create_transaction(
-            account_id=account_id,
-            amount=-1_000,
-            txn_date=date(2026, 8, 1),
-            owner_user_id=1,
-            name="Mine",
-        )
-
-        deleted = await svc.soft_delete_transactions([txn.id], owner_user_id=2)
-
-        assert deleted == 0
-        _rows, total = await svc.list_transactions(owner_user_id=1)
-        assert total == 1
-
-    @pytest.mark.asyncio
-    async def test_deleting_twice_is_a_no_op(self, svc: FinanceService) -> None:
-        account_id = await _account(svc)
-        txn = await svc.create_transaction(
-            account_id=account_id,
-            amount=-1_000,
-            txn_date=date(2026, 8, 1),
-            owner_user_id=1,
-            name="Once",
-        )
-
-        assert await svc.soft_delete_transactions([txn.id], owner_user_id=1) == 1
-        assert await svc.soft_delete_transactions([txn.id], owner_user_id=1) == 0
+async def _transfer(
+    svc: FinanceService, db: AsyncSession
+) -> tuple[FinanceTransaction, FinanceTransaction]:
+    """A card payment: both legs, paired."""
+    checking, card = await _account(svc), await _account(svc, "Card")
+    out_leg = await _txn(svc, checking.id, -50_000, DAY, name="Payment out")
+    in_leg = await _txn(svc, card.id, 50_000, DAY, name="Payment in")
+    out_leg.is_transfer = in_leg.is_transfer = True
+    out_leg.transfer_pair_transaction_id = in_leg.id
+    in_leg.transfer_pair_transaction_id = out_leg.id
+    await db.flush()
+    return out_leg, in_leg
 
 
 class TestLinkedRows:
@@ -94,27 +78,7 @@ class TestLinkedRows:
         """The other account's money movement still happened - it comes
         back into view as a normal row instead of staying hidden as half
         of a pair that no longer exists."""
-        checking = await _account(svc, "Checking")
-        card = await _account(svc, "Card")
-        out_leg = await svc.create_transaction(
-            account_id=checking,
-            amount=-50_000,
-            txn_date=date(2026, 8, 1),
-            owner_user_id=1,
-            name="Payment out",
-        )
-        in_leg = await svc.create_transaction(
-            account_id=card,
-            amount=50_000,
-            txn_date=date(2026, 8, 1),
-            owner_user_id=1,
-            name="Payment in",
-        )
-        out_leg.is_transfer = True
-        in_leg.is_transfer = True
-        out_leg.transfer_pair_transaction_id = in_leg.id
-        in_leg.transfer_pair_transaction_id = out_leg.id
-        await async_db_session.flush()
+        out_leg, in_leg = await _transfer(svc, async_db_session)
 
         await svc.soft_delete_transactions([out_leg.id], owner_user_id=1)
 
@@ -129,26 +93,7 @@ class TestLinkedRows:
     async def test_deleting_both_legs_together_unpairs_nothing_back(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
-        checking = await _account(svc, "Checking")
-        card = await _account(svc, "Card")
-        out_leg = await svc.create_transaction(
-            account_id=checking,
-            amount=-50_000,
-            txn_date=date(2026, 8, 1),
-            owner_user_id=1,
-            name="Payment out",
-        )
-        in_leg = await svc.create_transaction(
-            account_id=card,
-            amount=50_000,
-            txn_date=date(2026, 8, 1),
-            owner_user_id=1,
-            name="Payment in",
-        )
-        out_leg.is_transfer = in_leg.is_transfer = True
-        out_leg.transfer_pair_transaction_id = in_leg.id
-        in_leg.transfer_pair_transaction_id = out_leg.id
-        await async_db_session.flush()
+        out_leg, in_leg = await _transfer(svc, async_db_session)
 
         deleted = await svc.soft_delete_transactions(
             [out_leg.id, in_leg.id], owner_user_id=1
@@ -164,11 +109,11 @@ class TestLinkedRows:
     async def test_a_split_parent_takes_its_lines_with_it(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
-        account_id = await _account(svc)
+        account = await _account(svc)
         parent = await svc.create_transaction(
-            account_id=account_id,
+            account_id=account.id,
             amount=-10_000,
-            txn_date=date(2026, 8, 1),
+            txn_date=DAY,
             owner_user_id=1,
             name="Split parent",
             is_split=True,
@@ -185,11 +130,4 @@ class TestLinkedRows:
 
         await svc.soft_delete_transactions([parent.id], owner_user_id=1)
 
-        splits = (
-            await async_db_session.exec(
-                select(FinanceTransactionSplit).where(
-                    FinanceTransactionSplit.parent_transaction_id == parent.id
-                )
-            )
-        ).all()
-        assert splits == []
+        assert await rows_of(async_db_session, FinanceTransactionSplit) == []

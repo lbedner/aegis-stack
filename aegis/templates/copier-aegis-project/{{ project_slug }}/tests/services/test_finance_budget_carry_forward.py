@@ -17,6 +17,9 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.service import FinanceService
+from tests.services._finance_factories import seed_account as _account
+from tests.services._finance_factories import seed_budget_line
+from tests.services._finance_factories import seed_txn as _txn
 
 AUGUST = 202608
 SEPTEMBER = 202609
@@ -36,57 +39,34 @@ async def _august_budget(svc: FinanceService) -> tuple[int, int]:
     groceries = await svc.get_or_create_category_from_hint("Food:Groceries")
     fuel = await svc.get_or_create_category_from_hint("Auto:Gas")
     for category_id, cents in ((groceries.id, 100_000), (fuel.id, 20_000)):
-        await svc.upsert_budget_line(
-            owner_user_id=1,
-            period_month=AUGUST,
-            category_id=category_id,
-            payee_key=None,
-            payee_label=None,
-            allocated_amount=cents,
-        )
+        await seed_budget_line(svc, category_id, cents, AUGUST)
     return groceries.id, fuel.id
 
 
 @pytest.mark.asyncio
-async def test_a_new_month_inherits_the_last_one(svc: FinanceService) -> None:
-    groceries, fuel = await _august_budget(svc)
-
-    summary = await svc.budget_summary(
-        owner_user_id=1, period_month=SEPTEMBER, today=date(2026, 9, 3)
-    )
-
-    allocated = {line.category_id: line.allocated_amount for line in _flexible(summary)}
-    assert allocated.get(groceries) == 100_000, "the grocery envelope did not carry"
-    assert allocated.get(fuel) == 20_000, "the fuel envelope did not carry"
-
-
-@pytest.mark.asyncio
-async def test_it_carries_the_amounts_and_not_the_spending(
+async def test_a_new_month_inherits_the_amounts_and_not_the_spending(
     svc: FinanceService,
 ) -> None:
-    await _august_budget(svc)
+    groceries, fuel = await _august_budget(svc)
+    checking = await _account(svc)
+    await _txn(svc, checking.id, -5_000, date(2026, 8, 9), category_id=fuel)
 
     summary = await svc.budget_summary(
         owner_user_id=1, period_month=SEPTEMBER, today=date(2026, 9, 3)
     )
 
-    assert all(line.spent_amount == 0 for line in _flexible(summary)), (
-        "last month's spending followed the envelope into the new month"
-    )
+    inherited = {
+        line.category_id: (line.allocated_amount, line.spent_amount)
+        for line in _flexible(summary)
+    }
+    assert inherited == {groceries: (100_000, 0), fuel: (20_000, 0)}
 
 
 @pytest.mark.asyncio
 async def test_a_month_you_have_edited_is_left_alone(svc: FinanceService) -> None:
     """Inheritance seeds an empty month; it never argues with a choice."""
     _, fuel = await _august_budget(svc)
-    await svc.upsert_budget_line(
-        owner_user_id=1,
-        period_month=SEPTEMBER,
-        category_id=fuel,
-        payee_key=None,
-        payee_label=None,
-        allocated_amount=5_000,
-    )
+    await seed_budget_line(svc, fuel, 5_000, SEPTEMBER)
 
     summary = await svc.budget_summary(
         owner_user_id=1, period_month=SEPTEMBER, today=date(2026, 9, 3)
@@ -110,12 +90,7 @@ async def test_the_forecast_draws_one_envelope_per_category(
     month's envelope.
     """
     groceries, fuel = await _august_budget(svc)
-    await svc.create_manual_account(
-        name="Checking",
-        account_type="checking",
-        classification="asset",
-        owner_user_id=1,
-    )
+    await _account(svc)
     # Reading September seeds it from August: two periods, same envelopes.
     await svc.budget_summary(
         owner_user_id=1, period_month=SEPTEMBER, today=date(2026, 9, 3)
@@ -142,12 +117,7 @@ async def test_the_forecast_sees_the_inherited_envelopes(svc: FinanceService) ->
     click order.
     """
     await _august_budget(svc)
-    await svc.create_manual_account(
-        name="Checking",
-        account_type="checking",
-        classification="asset",
-        owner_user_id=1,
-    )
+    await _account(svc)
 
     result = await svc.project_balances(
         owner_user_id=1, days=40, today=date(2026, 9, 3)

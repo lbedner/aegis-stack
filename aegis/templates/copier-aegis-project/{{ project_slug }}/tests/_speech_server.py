@@ -11,6 +11,7 @@ import pytest
 
 from app.core.config import Settings
 from app.core.hearing_server import Fetch
+from tests._fake_dns import web_answers
 
 # Hearing models a hearing server holds (speaches' Parakeet first).
 PARAKEET = "istupakov/parakeet-tdt-0.6b-v3-onnx"
@@ -66,11 +67,8 @@ def serving(
     """A server answering each request from ``answers``, by ``"METHOD
     path"`` or by path alone (a body, or a status code alone), 404 past
     them. Returns the requests that reached it."""
-    sent: list[httpx.Request] = []
-    real = httpx.AsyncClient
 
     def answer(request: httpx.Request) -> httpx.Response:
-        sent.append(request)
         path = request.url.path
         found = answers.get(f"{request.method} {path}", answers.get(path, 404))
         if isinstance(found, int):
@@ -79,12 +77,7 @@ def serving(
             return httpx.Response(200, content=found)
         return httpx.Response(200, json=found)
 
-    monkeypatch.setattr(
-        httpx,
-        "AsyncClient",
-        lambda **kw: real(transport=httpx.MockTransport(answer), **kw),
-    )
-    return sent
+    return web_answers(monkeypatch, answer)
 
 
 def unasked(

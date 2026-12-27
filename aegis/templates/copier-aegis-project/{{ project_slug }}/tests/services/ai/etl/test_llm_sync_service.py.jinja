@@ -2,702 +2,311 @@
 {% if ai_backend != "memory" %}
 
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
+{% if include_inference %}
+import httpx
+
+{% endif %}
 import pytest
-from sqlalchemy import Engine
+from sqlalchemy import Engine, event
 from sqlmodel import Session, col, select
 
+{% if include_inference %}
+from app.components.inference import ENGINES
+from app.components.inference.llamacpp import LlamaCppEngine
+from app.components.inference.ollama import OllamaEngine
+from app.components.inference.splash import SplashEngine
+from app.core.config import settings
+
+{% endif %}
+from app.services.ai.domains.llm.etl import lab_resolver, llm_sync_service
 from app.services.ai.domains.llm.etl.clients.litellm_client import LiteLLMModel
 from app.services.ai.domains.llm.etl.clients.openrouter_client import OpenRouterModel
 from app.services.ai.domains.llm.etl.llm_sync_service import (
     LLMSyncService,
     SyncResult,
+    catalog_is_populated,
     get_catalog_stats,
     local_models_present,
 )
 from app.services.ai.models.llm import (
+    ROLE_MAKER,
     Direction,
     LargeLanguageModel,
     LLMDeployment,
     LLMModality,
-    LLMPrice,
     LLMOrg,
+    LLMOrgRole,
+    LLMPrice,
     Modality,
 )
+
+{% if include_inference %}
+from tests import _fake_llamacpp, _fake_splash
+from tests._fake_ollama import down, no_chat, serving
+
+{% endif %}
+from tests._session import in_turn, statements
+
+GPT = "openai/gpt-4o"
+
+
+async def _nothing(*args: object) -> int:
+    """Labs and marks fetch from the network; each has tests of its own."""
+    return 0
 
 
 @pytest.fixture(autouse=True)
 def no_provider_marks(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These tests are about the catalog sync; the provider-logo step that
-    ends it fetches from the network and has its own tests
-    (``test_provider_marks.py``)."""
-
-    async def skip(session: Session) -> int:
-        return 0
-
-    monkeypatch.setattr(
-        "app.services.ai.domains.llm.etl.llm_sync_service.attach_provider_marks", skip
-    )
+    monkeypatch.setattr(llm_sync_service, "attach_provider_marks", _nothing)
 
 
-@pytest.fixture
-def sync_db_engine(engine: Engine) -> Engine:
-    """The root conftest's schema-attached engine.
-
-    A bare local ``create_engine`` cannot ``create_all`` this project's
-    metadata: the root conftest imports every service's models, so tables
-    live in named schemas (finance, scheduler, ...) that only the shared
-    engine attaches in-memory databases for.
-    """
-    return engine
-
-
-@pytest.fixture
-def sync_db_session(db_session: Session) -> Session:
-    """The root conftest's transactional session (rolled back per test),
-    riding the same connection as ``sync_db_engine``."""
-    return db_session
-
-
-@pytest.fixture
-def mock_litellm_model() -> LiteLLMModel:
-    """Create a mock LiteLLM model for sync tests."""
+def _listed(model_id: str = GPT, mode: str = "chat", **said: Any) -> LiteLLMModel:
+    """A model as LiteLLM lists it, supporting only what is ``said``."""
+    fields: dict[str, Any] = {
+        "max_tokens": 128000,
+        "max_input_tokens": None,
+        "max_output_tokens": 16384,
+        "input_cost_per_token": 0.000005,
+        "output_cost_per_token": 0.000015,
+        "supports_function_calling": False,
+        "supports_parallel_function_calling": False,
+        "supports_vision": False,
+        "supports_audio_input": False,
+        "supports_audio_output": False,
+        "supports_reasoning": False,
+        "supports_response_schema": False,
+        "supports_system_messages": True,
+        "supports_prompt_caching": False,
+        "deprecation_date": None,
+    }
     return LiteLLMModel(
-        model_id="openai/gpt-4o",
-        provider="openai",
-        mode="chat",
-        max_tokens=128000,
-        max_input_tokens=128000,
-        max_output_tokens=16384,
-        input_cost_per_token=0.000005,
-        output_cost_per_token=0.000015,
-        supports_function_calling=True,
-        supports_parallel_function_calling=True,
-        supports_vision=True,
-        supports_audio_input=False,
-        supports_audio_output=False,
-        supports_reasoning=False,
-        supports_response_schema=True,
-        supports_system_messages=True,
-        supports_prompt_caching=True,
-        deprecation_date=None,
+        **fields | said, model_id=model_id, provider=model_id.split("/")[0], mode=mode
     )
 
 
-@pytest.fixture
-def mock_openrouter_model() -> OpenRouterModel:
-    """Create a mock OpenRouter model for sync tests."""
-    return OpenRouterModel(
-        model_id="openai/gpt-4o",
-        name="GPT-4o",
-        description="OpenAI's most advanced model",
-        context_length=128000,
-        max_completion_tokens=16384,
-        input_modalities=["text", "image"],
-        output_modalities=["text"],
-        tokenizer="o200k_base",
-        input_cost_per_token=0.000005,
-        output_cost_per_token=0.000015,
-        cache_read_cost_per_token=0.0000025,
-        cache_write_cost_per_token=None,
-        is_moderated=True,
+ON_OPENROUTER = OpenRouterModel(
+    model_id=GPT,
+    name="GPT-4o",
+    description="OpenAI's most advanced model",
+    context_length=128000,
+    max_completion_tokens=16384,
+    input_modalities=["text", "image"],
+    output_modalities=["text"],
+    tokenizer="o200k_base",
+    input_cost_per_token=0.000005,
+    output_cost_per_token=0.000015,
+    cache_read_cost_per_token=0.0000025,
+    cache_write_cost_per_token=None,
+    is_moderated=True,
+)
+
+
+async def _sync(
+    session: Session,
+    *models: LiteLLMModel,
+    openrouter: list[OpenRouterModel] | Exception | None = None,
+    litellm_down: Exception | None = None,
+    **asked: Any,
+) -> SyncResult:
+    """A cloud sync of ``models``. A fresh service per call, the way every
+    real caller constructs one: a warm in-process cache would hide missing
+    preloads."""
+    service = LLMSyncService(session)
+    service.litellm_client.fetch_models = AsyncMock(  # type: ignore[method-assign]
+        return_value={m.model_id: m for m in models}, side_effect=litellm_down
     )
+    failed = openrouter if isinstance(openrouter, Exception) else None
+    service.openrouter_client.fetch_models = AsyncMock(  # type: ignore[method-assign]
+        return_value=openrouter or [], side_effect=failed
+    )
+    return await service.sync(**asked)
 
 
-class TestSyncResult:
-    """Tests for SyncResult dataclass."""
-
-    def test_total_synced_calculation(self) -> None:
-        """Test total_synced property calculation."""
-        result = SyncResult(
-            vendors_added=2,
-            vendors_updated=1,
-            models_added=5,
-            models_updated=3,
+def _serve(session: Session, vendor: str, model_id: str, **fields: Any) -> None:
+    """A model already in the catalog, served by ``vendor``."""
+    orgs = session.info.setdefault("orgs", {})
+    if vendor not in orgs:
+        orgs[vendor] = LLMOrg(slug=vendor, name=vendor)
+        session.add(orgs[vendor])
+        session.flush()
+    session.add(
+        LargeLanguageModel(
+            model_id=model_id,
+            title=model_id,
+            served_by_org_id=orgs[vendor].id,
+            **fields,
         )
-
-        assert result.total_synced == 11
-
-    def test_default_values(self) -> None:
-        """Test default values are zeros."""
-        result = SyncResult()
-
-        assert result.vendors_added == 0
-        assert result.vendors_updated == 0
-        assert result.models_added == 0
-        assert result.models_updated == 0
-        assert result.deployments_synced == 0
-        assert result.prices_synced == 0
-        assert result.modalities_synced == 0
-        assert result.errors == []
+    )
+    session.commit()
 
 
-class TestLLMSyncServiceVendor:
-    """Tests for vendor sync operations."""
+def _catalog(session: Session) -> dict[str, LargeLanguageModel]:
+    rows = session.exec(
+        select(LargeLanguageModel).execution_options(populate_existing=True)
+    )
+    return {model.model_id: model for model in rows}
 
-    def test_upsert_vendor_creates_new(
-        self, sync_db_session: Session
+
+class TestCloudSync:
+    async def test_a_model_is_catalogued_with_what_both_sources_say(
+        self, db_session: Session
     ) -> None:
-        """Test creating a new vendor."""
-        service = LLMSyncService(sync_db_session)
-        result = SyncResult()
+        listed = _listed(supports_function_calling=True, supports_response_schema=True)
 
-        vendor = service._upsert_vendor("openai", result, dry_run=False)
+        result = await _sync(db_session, listed, openrouter=[ON_OPENROUTER])
 
-        assert vendor is not None
-        assert vendor.name == "openai"
-        assert vendor.description is not None
-        assert vendor.color == "#10A37F"  # OpenAI green
-        assert result.vendors_added == 1
-
-    def test_upsert_vendor_uses_cache(
-        self, sync_db_session: Session
-    ) -> None:
-        """Test that vendor lookup uses cache."""
-        service = LLMSyncService(sync_db_session)
-        result = SyncResult()
-
-        vendor1 = service._upsert_vendor("openai", result, dry_run=False)
-        vendor2 = service._upsert_vendor("openai", result, dry_run=False)
-
-        # Should return same instance from cache
-        assert vendor1 is vendor2
-        # Should only count as one addition
-        assert result.vendors_added == 1
-
-    def test_upsert_vendor_unknown(
-        self, sync_db_session: Session
-    ) -> None:
-        """Test creating vendor without predefined metadata."""
-        service = LLMSyncService(sync_db_session)
-        result = SyncResult()
-
-        vendor = service._upsert_vendor("newvendor", result, dry_run=False)
-
-        assert vendor is not None
-        assert vendor.name == "newvendor"
-        assert vendor.description == "Newvendor models"  # Generated
-        assert vendor.color == "#6B7280"  # Default gray
-
-    def test_upsert_vendor_dry_run(
-        self, sync_db_session: Session
-    ) -> None:
-        """Test that dry_run doesn't persist to database."""
-        service = LLMSyncService(sync_db_session)
-        result = SyncResult()
-
-        vendor = service._upsert_vendor("openai", result, dry_run=True)
-
-        assert vendor is not None
-        # Should still count
-        assert result.vendors_added == 1
-        # But not in database
-        sync_db_session.rollback()
-        db_vendor = sync_db_session.exec(
-            select(LLMOrg).where(LLMOrg.name == "openai")
-        ).first()
-        assert db_vendor is None
-
-
-class TestLLMSyncServiceModel:
-    """Tests for model sync operations."""
-
-    def test_sync_creates_model(
-        self,
-        sync_db_session: Session,
-        mock_litellm_model: LiteLLMModel,
-    ) -> None:
-        """Test that sync creates model in database."""
-        service = LLMSyncService(sync_db_session)
-
-        # Mock the API clients
-        with patch.object(
-            service.litellm_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_litellm, patch.object(
-            service.openrouter_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_openrouter:
-            mock_litellm.return_value = {"openai/gpt-4o": mock_litellm_model}
-            mock_openrouter.return_value = []
-
-            import asyncio
-            result = asyncio.run(
-                service.sync(mode_filter="chat", dry_run=False)
-            )
-
-        assert result.models_added == 1
-        assert result.vendors_added == 1
-
-        # Verify model in database
-        model = sync_db_session.exec(
-            select(LargeLanguageModel).where(
-                LargeLanguageModel.model_id == "openai/gpt-4o"
-            )
-        ).first()
-        assert model is not None
-        assert model.context_window == 128000
-
-    def test_sync_updates_existing_model(
-        self,
-        sync_db_session: Session,
-        mock_litellm_model: LiteLLMModel,
-    ) -> None:
-        """Test that sync updates existing model."""
-        # Create existing vendor and model
-        vendor = LLMOrg(
-        slug="openai",
-            name="openai",
-            description="OpenAI",
-            color="#10A37F",
-            api_base="https://api.openai.com/v1",
-            auth_method="api-key",
+        assert result == SyncResult(
+            vendors_added=1,
+            models_added=1,
+            deployments_synced=1,
+            prices_synced=1,
+            modalities_synced=3,
         )
-        sync_db_session.add(vendor)
-        sync_db_session.commit()
-
-        existing_model = LargeLanguageModel(
-            model_id="openai/gpt-4o",
-            title="Old Title",
-            description="Old description",
-            context_window=4096,  # Old value
-            streamable=True,
-            enabled=True,
-            color="#10A37F",
-            served_by_org_id=vendor.id,
-        )
-        sync_db_session.add(existing_model)
-        sync_db_session.commit()
-
-        service = LLMSyncService(sync_db_session)
-
-        with patch.object(
-            service.litellm_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_litellm, patch.object(
-            service.openrouter_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_openrouter:
-            mock_litellm.return_value = {"openai/gpt-4o": mock_litellm_model}
-            mock_openrouter.return_value = []
-
-            import asyncio
-            result = asyncio.run(
-                service.sync(mode_filter="chat", dry_run=False)
-            )
-
-        assert result.models_updated == 1
-        assert result.models_added == 0
-
-        # Verify model was updated
-        sync_db_session.refresh(existing_model)
-        assert existing_model.context_window == 128000  # Updated
-
-
-class TestLLMSyncServiceDeployment:
-    """Tests for deployment sync operations."""
-
-    def test_sync_creates_deployment(
-        self,
-        sync_db_session: Session,
-        mock_litellm_model: LiteLLMModel,
-    ) -> None:
-        """Test that sync creates deployment record."""
-        service = LLMSyncService(sync_db_session)
-
-        with patch.object(
-            service.litellm_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_litellm, patch.object(
-            service.openrouter_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_openrouter:
-            mock_litellm.return_value = {"openai/gpt-4o": mock_litellm_model}
-            mock_openrouter.return_value = []
-
-            import asyncio
-            result = asyncio.run(
-                service.sync(mode_filter="chat", dry_run=False)
-            )
-
-        assert result.deployments_synced == 1
-
-        # Verify deployment in database
-        deployment = sync_db_session.exec(select(LLMDeployment)).first()
-        assert deployment is not None
+        org = db_session.exec(select(LLMOrg)).one()
+        assert (org.slug, org.name, org.color) == ("openai", "openai", "#10A37F")
+        model = _catalog(db_session)[GPT]
+        assert (model.served_by_org_id, model.context_window) == (org.id, 128000)
+        deployment = db_session.exec(select(LLMDeployment)).one()
         assert deployment.function_calling is True
         assert deployment.structured_output is True
         assert deployment.output_max_tokens == 16384
-
-
-class TestLLMSyncServicePrice:
-    """Tests for price sync operations."""
-
-    def test_sync_creates_price(
-        self,
-        sync_db_session: Session,
-        mock_litellm_model: LiteLLMModel,
-    ) -> None:
-        """Test that sync creates price record."""
-        service = LLMSyncService(sync_db_session)
-
-        with patch.object(
-            service.litellm_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_litellm, patch.object(
-            service.openrouter_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_openrouter:
-            mock_litellm.return_value = {"openai/gpt-4o": mock_litellm_model}
-            mock_openrouter.return_value = []
-
-            import asyncio
-            result = asyncio.run(
-                service.sync(mode_filter="chat", dry_run=False)
-            )
-
-        assert result.prices_synced == 1
-
-        # Verify price in database
-        price = sync_db_session.exec(select(LLMPrice)).first()
-        assert price is not None
+        price = db_session.exec(select(LLMPrice)).one()
         assert price.input_cost_per_token == 0.000005
         assert price.output_cost_per_token == 0.000015
+        modalities = db_session.exec(select(LLMModality)).all()
+        assert {(m.direction, m.modality) for m in modalities} == {
+            (Direction.INPUT, Modality.TEXT),
+            (Direction.INPUT, Modality.IMAGE),
+            (Direction.OUTPUT, Modality.TEXT),
+        }
 
-
-class TestLLMSyncServiceModalities:
-    """Tests for modality sync operations."""
-
-    def test_sync_creates_modalities(
-        self,
-        sync_db_session: Session,
-        mock_litellm_model: LiteLLMModel,
-        mock_openrouter_model: OpenRouterModel,
+    async def test_a_vendor_nothing_is_known_of_gets_a_line_and_a_grey(
+        self, db_session: Session
     ) -> None:
-        """Test that sync creates modality records."""
-        service = LLMSyncService(sync_db_session)
+        await _sync(db_session, _listed("newvendor/one"))
 
-        with patch.object(
-            service.litellm_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_litellm, patch.object(
-            service.openrouter_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_openrouter:
-            mock_litellm.return_value = {"openai/gpt-4o": mock_litellm_model}
-            mock_openrouter.return_value = [mock_openrouter_model]
-
-            import asyncio
-            result = asyncio.run(
-                service.sync(mode_filter="chat", dry_run=False)
-            )
-
-        # Should have text+image input, text output = 3 modalities
-        assert result.modalities_synced >= 2
-
-        # Verify modalities in database
-        modalities = sync_db_session.exec(select(LLMModality)).all()
-        assert len(modalities) >= 2
-
-        # Check we have input text
-        input_text = [
-            m for m in modalities
-            if m.direction == Direction.INPUT and m.modality == Modality.TEXT
-        ]
-        assert len(input_text) == 1
-
-
-class TestLLMSyncServiceDryRun:
-    """Tests for dry run mode."""
-
-    def test_sync_dry_run_no_database_changes(
-        self,
-        sync_db_session: Session,
-        mock_litellm_model: LiteLLMModel,
-    ) -> None:
-        """Test that dry_run=True doesn't persist changes."""
-        service = LLMSyncService(sync_db_session)
-
-        with patch.object(
-            service.litellm_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_litellm, patch.object(
-            service.openrouter_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_openrouter:
-            mock_litellm.return_value = {"openai/gpt-4o": mock_litellm_model}
-            mock_openrouter.return_value = []
-
-            import asyncio
-            result = asyncio.run(
-                service.sync(mode_filter="chat", dry_run=True)
-            )
-
-        # Result should show counts
-        assert result.models_added == 1
-        assert result.vendors_added == 1
-
-        # But database should be empty
-        sync_db_session.rollback()
-        vendors = sync_db_session.exec(select(LLMOrg)).all()
-        models = sync_db_session.exec(select(LargeLanguageModel)).all()
-        assert len(vendors) == 0
-        assert len(models) == 0
-
-
-class TestLLMSyncServiceModeFilter:
-    """Tests for mode filtering."""
-
-    def test_sync_filters_chat_models(
-        self, sync_db_session: Session
-    ) -> None:
-        """Test that mode_filter='chat' only syncs chat models."""
-        service = LLMSyncService(sync_db_session)
-
-        chat_model = LiteLLMModel(
-            model_id="openai/gpt-4o",
-            provider="openai",
-            mode="chat",
-            max_tokens=128000,
-            max_input_tokens=None,
-            max_output_tokens=16384,
-            input_cost_per_token=0.000005,
-            output_cost_per_token=0.000015,
-            supports_function_calling=True,
-            supports_parallel_function_calling=False,
-            supports_vision=False,
-            supports_audio_input=False,
-            supports_audio_output=False,
-            supports_reasoning=False,
-            supports_response_schema=False,
-            supports_system_messages=True,
-            supports_prompt_caching=False,
-            deprecation_date=None,
-        )
-        embedding_model = LiteLLMModel(
-            model_id="openai/text-embedding-3-small",
-            provider="openai",
-            mode="embedding",
-            max_tokens=8191,
-            max_input_tokens=None,
-            max_output_tokens=None,
-            input_cost_per_token=0.00000002,
-            output_cost_per_token=0.0,
-            supports_function_calling=False,
-            supports_parallel_function_calling=False,
-            supports_vision=False,
-            supports_audio_input=False,
-            supports_audio_output=False,
-            supports_reasoning=False,
-            supports_response_schema=False,
-            supports_system_messages=True,
-            supports_prompt_caching=False,
-            deprecation_date=None,
+        org = db_session.exec(select(LLMOrg)).one()
+        assert (org.name, org.description, org.color) == (
+            "newvendor",
+            "Newvendor models",
+            "#6B7280",
         )
 
-        with patch.object(
-            service.litellm_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_litellm, patch.object(
-            service.openrouter_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_openrouter:
-            mock_litellm.return_value = {
-                "openai/gpt-4o": chat_model,
-                "openai/text-embedding-3-small": embedding_model,
-            }
-            mock_openrouter.return_value = []
+    async def test_a_model_in_the_catalog_is_updated(self, db_session: Session) -> None:
+        _serve(db_session, "openai", GPT, context_window=4096)
 
-            import asyncio
-            result = asyncio.run(
-                service.sync(mode_filter="chat", dry_run=False)
-            )
+        result = await _sync(db_session, _listed())
 
-        # Only chat model should be synced
-        assert result.models_added == 1
+        assert (result.models_added, result.models_updated) == (0, 1)
+        assert _catalog(db_session)[GPT].context_window == 128000
 
-        model = sync_db_session.exec(select(LargeLanguageModel)).first()
-        assert model is not None
-        assert model.model_id == "openai/gpt-4o"
-
-
-class TestLLMSyncServiceErrorHandling:
-    """Tests for error handling."""
-
-    def test_sync_continues_on_litellm_error(
-        self, sync_db_session: Session, mock_openrouter_model: OpenRouterModel
+    async def test_a_dry_run_counts_and_writes_nothing(
+        self, db_session: Session
     ) -> None:
-        """Test that sync continues when LiteLLM fetch fails."""
-        service = LLMSyncService(sync_db_session)
+        result = await _sync(db_session, _listed(), dry_run=True)
 
-        with patch.object(
-            service.litellm_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_litellm, patch.object(
-            service.openrouter_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_openrouter:
-            mock_litellm.side_effect = Exception("LiteLLM API error")
-            mock_openrouter.return_value = [mock_openrouter_model]
+        assert (result.vendors_added, result.models_added) == (1, 1)
+        db_session.commit()
+        for table in (LLMOrg, LargeLanguageModel, LLMDeployment, LLMPrice, LLMModality):
+            assert db_session.exec(select(table)).all() == []
 
-            import asyncio
-            result = asyncio.run(
-                service.sync(mode_filter="chat", dry_run=False)
-            )
-
-        # Should have error recorded
-        assert len(result.errors) == 1
-        assert "LiteLLM" in result.errors[0]
-
-    def test_sync_continues_on_openrouter_error(
-        self,
-        sync_db_session: Session,
-        mock_litellm_model: LiteLLMModel,
+    @pytest.mark.parametrize(
+        ("asked", "kept"),
+        [
+            ({"mode_filter": "chat"}, {"chat"}),
+            # Chat plus the voice kinds: a voice model says what it hears
+            # and speaks by its mode. Embeddings stay out.
+            ({}, {"chat", "realtime", "audio_transcription", "audio_speech"}),
+        ],
+    )
+    async def test_the_kinds_asked_for_are_kept_each_marked_with_its_mode(
+        self, db_session: Session, asked: dict[str, str], kept: set[str]
     ) -> None:
-        """Test that sync continues when OpenRouter fetch fails."""
-        service = LLMSyncService(sync_db_session)
+        kinds = ("chat", "realtime", "audio_transcription", "audio_speech", "embedding")
 
-        with patch.object(
-            service.litellm_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_litellm, patch.object(
-            service.openrouter_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_openrouter:
-            mock_litellm.return_value = {"openai/gpt-4o": mock_litellm_model}
-            mock_openrouter.side_effect = Exception("OpenRouter API error")
+        await _sync(db_session, *(_listed(f"openai/{k}", k) for k in kinds), **asked)
 
-            import asyncio
-            result = asyncio.run(
-                service.sync(mode_filter="chat", dry_run=False)
-            )
+        catalog = _catalog(db_session)
+        assert {i: m.mode for i, m in catalog.items()} == {
+            f"openai/{k}": k for k in kept
+        }
 
-        # Should still sync models from LiteLLM
+    async def test_without_litellm_there_is_no_catalog_and_it_says_so(
+        self, db_session: Session
+    ) -> None:
+        result = await _sync(
+            db_session,
+            openrouter=[ON_OPENROUTER],
+            litellm_down=RuntimeError("LiteLLM API error"),
+        )
+
+        assert result == SyncResult(
+            errors=["Failed to fetch from LiteLLM: LiteLLM API error"]
+        )
+
+    async def test_without_openrouter_the_models_are_still_synced(
+        self, db_session: Session
+    ) -> None:
+        result = await _sync(db_session, _listed(), openrouter=RuntimeError("down"))
+
+        assert (result.models_added, result.errors) == (1, [])
+
+    async def test_an_org_already_on_file_serves_its_models(
+        self, db_session: Session
+    ) -> None:
+        """An org can exist before the first catalog sync: discovering a local
+        Ollama model looks up its maker, and ``gpt-oss`` is made by OpenAI -
+        a row with slug ``openai`` and the registry's name, ``OpenAI``. The
+        sync found orgs by name and created them by slug, so it missed that
+        row, inserted a second ``openai``, and the unique slug failed every
+        model after it: a catalog of local models only, forever."""
+        db_session.add(LLMOrg(slug="openai", name="OpenAI", source="huggingface"))
+        db_session.flush()
+
+        result = await _sync(db_session, _listed())
+
         assert result.models_added == 1
-        # OpenRouter error should be logged but not in errors list
-        # (OpenRouter failure is non-fatal)
+        assert [o.slug for o in db_session.exec(select(LLMOrg))] == ["openai"]
 
 
-def _chat_model(model_id: str, provider: str = "openai") -> LiteLLMModel:
-    """A minimal chat model for batching tests."""
-    return LiteLLMModel(
-        model_id=model_id,
-        provider=provider,
-        mode="chat",
-        max_tokens=128000,
-        max_input_tokens=None,
-        max_output_tokens=16384,
-        input_cost_per_token=0.000005,
-        output_cost_per_token=0.000015,
-        supports_function_calling=True,
-        supports_parallel_function_calling=False,
-        supports_vision=False,
-        supports_audio_input=False,
-        supports_audio_output=False,
-        supports_reasoning=False,
-        supports_response_schema=False,
-        supports_system_messages=True,
-        supports_prompt_caching=False,
-        deprecation_date=None,
+def test_the_total_is_the_vendors_and_models_added_or_updated() -> None:
+    result = SyncResult(
+        vendors_added=2, vendors_updated=1, models_added=5, models_updated=3
     )
 
-
-def _run_sync(session: Session, models: dict[str, LiteLLMModel]) -> SyncResult:
-    """A full sync of ``models`` (LiteLLM only). A fresh service per call,
-    the way every real caller constructs one - a warm in-process cache
-    would hide missing preloads."""
-    service = LLMSyncService(session)
-    with (
-        patch.object(
-            service.litellm_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_litellm,
-        patch.object(
-            service.openrouter_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_openrouter,
-    ):
-        mock_litellm.return_value = models
-        mock_openrouter.return_value = []
-
-        import asyncio
-
-        return asyncio.run(service.sync(mode_filter="chat", dry_run=False))
+    assert result.total_synced == 11
 
 
-class TestAnOrgAlreadyOnFile:
-    """An org can exist before the first catalog sync: discovering a local
-    Ollama model looks up its maker, and ``gpt-oss`` is made by OpenAI -
-    a row with slug ``openai`` and the registry's name, ``OpenAI``. The
-    sync found orgs by name and created them by slug, so it missed that
-    row, inserted a second ``openai``, and the unique slug failed every
-    model after it: a catalog of local models only, forever."""
-
-    def test_the_sync_serves_from_the_existing_row(
-        self, sync_db_session: Session
-    ) -> None:
-        sync_db_session.add(LLMOrg(slug="openai", name="OpenAI", source="huggingface"))
-        sync_db_session.flush()
-
-        result = _run_sync(
-            sync_db_session, {"openai/gpt-4o": _chat_model("openai/gpt-4o")}
-        )
-
-        assert result.models_added == 1
-        orgs = sync_db_session.exec(
-            select(LLMOrg).where(LLMOrg.slug == "openai")
-        ).all()
-        assert len(orgs) == 1
-
-
-class _StatementCounter:
-    """Counts statements hitting the database through the sync engine."""
-
-    def __init__(self, engine: Engine) -> None:
-        self._engine = engine
-        self.count = 0
-
-    def _increment(self, *args: object, **kwargs: object) -> None:
-        self.count += 1
-
-    def __enter__(self) -> "_StatementCounter":
-        from sqlalchemy import event
-
-        event.listen(self._engine, "before_cursor_execute", self._increment)
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        from sqlalchemy import event
-
-        event.remove(self._engine, "before_cursor_execute", self._increment)
-
-
-class TestLLMSyncServiceQueryBatching:
-    """A sync's query count must not grow with catalog size.
-
-    The per-model loop used to SELECT deployments, prices, and modalities
+class TestSyncedAgain:
+    """The per-model loop used to SELECT deployments, prices, and modalities
     once per model (~7 statements x 3,000 models per run, observed live);
-    everything must come from the caches ``_load_caches`` preloads.
-    """
+    everything must come from the caches ``_load_caches`` preloads."""
 
-    def _sync(self, session: Session, models: dict[str, LiteLLMModel]) -> SyncResult:
-        return _run_sync(session, models)
+    @staticmethod
+    def _models(count: int) -> list[LiteLLMModel]:
+        return [_listed(f"openai/model-{i}") for i in range(count)]
 
-    def test_no_change_resync_cost_is_independent_of_catalog_size(
-        self, sync_db_engine: Engine, sync_db_session: Session
+    @in_turn
+    async def test_its_cost_is_independent_of_catalog_size(
+        self, engine: Engine, db_session: Session
     ) -> None:
-        small = {
-            f"openai/model-{i}": _chat_model(f"openai/model-{i}") for i in range(2)
-        }
-        big = {f"openai/model-{i}": _chat_model(f"openai/model-{i}") for i in range(8)}
+        counts = []
+        for models in (self._models(2), self._models(8)):
+            await _sync(db_session, *models)
+            with statements() as resync:
+                await _sync(db_session, *models)
+            counts.append(len(resync))
 
-        self._sync(sync_db_session, small)
-        with _StatementCounter(sync_db_engine) as resync_small:
-            self._sync(sync_db_session, small)
+        assert counts[0] == counts[1]
 
-        self._sync(sync_db_session, big)
-        with _StatementCounter(sync_db_engine) as resync_big:
-            self._sync(sync_db_session, big)
+    async def test_it_changes_nothing(self, db_session: Session) -> None:
+        """Batched lookups must still dedupe."""
+        await _sync(db_session, *self._models(3))
 
-        assert resync_big.count == resync_small.count
-
-    def test_resync_makes_no_changes(self, sync_db_session: Session) -> None:
-        """Batched lookups must still dedupe: a second sync of the same
-        catalog adds nothing and updates nothing."""
-        models = {
-            f"openai/model-{i}": _chat_model(f"openai/model-{i}") for i in range(3)
-        }
-        self._sync(sync_db_session, models)
-
-        result = self._sync(sync_db_session, models)
-
-        assert result.models_added == 0
-        assert result.models_updated == 0
-        assert result.deployments_synced == 0
-        assert result.prices_synced == 0
-        deployments = sync_db_session.exec(select(LLMDeployment)).all()
-        assert len(deployments) == 3
+        assert await _sync(db_session, *self._models(3)) == SyncResult()
+        assert len(db_session.exec(select(LLMDeployment)).all()) == 3
 
 
 class TestAttachLabsBatching:
@@ -707,10 +316,12 @@ class TestAttachLabsBatching:
 
     @staticmethod
     async def _attach(
-        session: Session, engine: Engine, monkeypatch: pytest.MonkeyPatch, lab: str, count: int
+        session: Session,
+        engine: Engine,
+        monkeypatch: pytest.MonkeyPatch,
+        lab: str,
+        count: int,
     ) -> int:
-        from app.services.ai.domains.llm.etl import lab_resolver
-
         async def resolve(model_id: str, orgs: object = None) -> lab_resolver.LabInfo:
             return lab_resolver.LabInfo(
                 slug=lab, name=lab, homepage=f"https://huggingface.co/{lab}"
@@ -720,56 +331,43 @@ class TestAttachLabsBatching:
         ids = [f"{lab}/model-{i}" for i in range(count)]
         session.add_all([LargeLanguageModel(model_id=i, title=i) for i in ids])
         session.flush()
-        with _StatementCounter(engine) as counter:
+        with statements() as counter:
             await lab_resolver.attach_labs(session, ids)
-        return counter.count
+        return len(counter)
 
-    @pytest.mark.queryspy(allow_n_plus_one=True)  # two attaches, compared
     async def test_the_cost_is_independent_of_how_many_models(
-        self, sync_db_engine: Engine, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
+        self, engine: Engine, db_session: Session, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        small = await self._attach(sync_db_session, sync_db_engine, monkeypatch, "lab-a", 2)
-        big = await self._attach(sync_db_session, sync_db_engine, monkeypatch, "lab-b", 6)
+        small = await self._attach(db_session, engine, monkeypatch, "lab-a", 2)
+        big = await self._attach(db_session, engine, monkeypatch, "lab-b", 6)
 
         assert big == small
 
     async def test_every_model_gets_its_maker_once(
-        self, sync_db_engine: Engine, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
+        self, engine: Engine, db_session: Session, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from app.services.ai.models.llm import ROLE_MAKER, LLMOrgRole
+        await self._attach(db_session, engine, monkeypatch, "lab-a", 3)
 
-        await self._attach(sync_db_session, sync_db_engine, monkeypatch, "lab-a", 3)
-
-        org = sync_db_session.exec(select(LLMOrg).where(LLMOrg.slug == "lab-a")).one()
-        models = sync_db_session.exec(
-            select(LargeLanguageModel).where(LargeLanguageModel.made_by_org_id == org.id)
+        org = db_session.exec(select(LLMOrg).where(LLMOrg.slug == "lab-a")).one()
+        models = db_session.exec(
+            select(LargeLanguageModel).where(
+                LargeLanguageModel.made_by_org_id == org.id
+            )
         ).all()
-        roles = sync_db_session.exec(
+        roles = db_session.exec(
             select(LLMOrgRole).where(LLMOrgRole.org_id == org.id)
         ).all()
         assert len(models) == 3
         assert [role.role for role in roles] == [ROLE_MAKER]
 
 
-class TestCatalogPopulated:
+def test_a_catalog_is_populated_once_it_has_a_model(db_session: Session) -> None:
     """The startup hook's guard: sync only into an empty catalog."""
+    assert catalog_is_populated(db_session) is False
 
-    def test_empty_catalog_reports_unpopulated(self, sync_db_session: Session) -> None:
-        from app.services.ai.domains.llm.etl.llm_sync_service import catalog_is_populated
+    _serve(db_session, "openai", GPT)
 
-        assert catalog_is_populated(sync_db_session) is False
-
-    def test_catalog_with_a_model_reports_populated(
-        self, sync_db_session: Session
-    ) -> None:
-        from app.services.ai.domains.llm.etl.llm_sync_service import catalog_is_populated
-
-        sync_db_session.add(
-            LargeLanguageModel(model_id="openai/gpt-4o", title="GPT-4o")
-        )
-        sync_db_session.flush()
-
-        assert catalog_is_populated(sync_db_session) is True
+    assert catalog_is_populated(db_session) is True
 
 
 class TestCatalogStats:
@@ -780,40 +378,31 @@ class TestCatalogStats:
     died with AmbiguousForeignKeysError on a freshly generated project.
     """
 
-    @staticmethod
-    def _served_model(service: LLMSyncService, vendor: str, model_id: str) -> None:
-        org = service._upsert_vendor(vendor, SyncResult(), dry_run=False)
-        service.session.add(
-            LargeLanguageModel(model_id=model_id, title=model_id, served_by_org_id=org.id)
-        )
-        service.session.flush()
-
     def test_it_counts_models_by_the_org_that_serves_them(
-        self, sync_db_session: Session
+        self, db_session: Session
     ) -> None:
-        service = LLMSyncService(sync_db_session)
-        self._served_model(service, "openai", "openai/gpt-4o")
-        self._served_model(service, "openai", "openai/gpt-4o-mini")
+        _serve(db_session, "openai", "openai/gpt-4o")
+        _serve(db_session, "openai", "openai/gpt-4o-mini")
 
-        stats = get_catalog_stats(sync_db_session)
+        stats = get_catalog_stats(db_session)
 
         assert stats.model_count == 2
         assert stats.top_vendors[0] == ("openai", 2)
 
-    def test_an_org_with_no_models_still_lists(self, sync_db_session: Session) -> None:
+    def test_an_org_with_no_models_still_lists(self, db_session: Session) -> None:
         """Outer join: a maker that serves nothing is a vendor, not a gap."""
-        LLMSyncService(sync_db_session)._upsert_vendor("anthropic", SyncResult(), dry_run=False)
-        sync_db_session.flush()
+        db_session.add(LLMOrg(slug="anthropic", name="anthropic"))
+        db_session.flush()
 
-        assert ("anthropic", 0) in get_catalog_stats(sync_db_session).top_vendors
+        assert ("anthropic", 0) in get_catalog_stats(db_session).top_vendors
 
 
 class TestLocalModelsPresent:
     """The check the startup hook asks before syncing local tags (why:
     ``local_models_present``)."""
 
-    def test_false_on_an_empty_catalog(self, sync_db_session: Session) -> None:
-        assert local_models_present(sync_db_session, engine="ollama") is False
+    def test_false_on_an_empty_catalog(self, db_session: Session) -> None:
+        assert local_models_present(db_session, engine="ollama") is False
 
     @pytest.mark.parametrize(
         ("served_by", "running", "present"),
@@ -825,43 +414,30 @@ class TestLocalModelsPresent:
         ],
     )
     def test_only_the_running_engines_models_count(
-        self, sync_db_session: Session, served_by: str, running: str, present: bool
+        self, db_session: Session, served_by: str, running: str, present: bool
     ) -> None:
         """An install switched from Ollama to llama.cpp still has Ollama's
         tags: asked for the engine it runs, the catalog has none of its
         models yet, so the boot sync registers them. A cloud model is
         never a local one."""
-        TestCatalogStats._served_model(
-            LLMSyncService(sync_db_session), served_by, "some-model"
-        )
-        assert local_models_present(sync_db_session, engine=running) is present
+        _serve(db_session, served_by, "some-model")
+        assert local_models_present(db_session, engine=running) is present
 
     def test_a_model_turned_off_is_not_one_the_engine_serves(
-        self, sync_db_session: Session
+        self, db_session: Session
     ) -> None:
         """A model the engine served before a switch away and back is in the
         catalog turned off: it counted, the boot sync was skipped, and the
         picker showed no local engine at all (2026-12-07)."""
-        TestCatalogStats._served_model(
-            LLMSyncService(sync_db_session), "llamacpp", "some-model"
-        )
-        sync_db_session.exec(select(LargeLanguageModel)).one().enabled = False
-        sync_db_session.flush()
+        _serve(db_session, "llamacpp", "some-model", enabled=False)
 
-        assert local_models_present(sync_db_session, engine="llamacpp") is False
-
-{%- if include_inference %}
+        assert local_models_present(db_session, engine="llamacpp") is False
 
 
+{% if include_inference %}
 def _answering(monkeypatch: pytest.MonkeyPatch, engine: Any, *more: Any) -> None:
     """``engine`` (the app's) and ``more`` the local engines answering, each
     by its name; every other engine is down."""
-    import httpx
-
-    from app.components.inference import ENGINES
-    from app.services.ai.domains.llm.etl import llm_sync_service
-    from tests._fake_ollama import down
-
     up = {e.NAME: e for e in (engine, *more)}
 
     def named(name: str | None = None) -> Any:
@@ -878,26 +454,35 @@ class TestLocalSync:
     """The local sync reads the app's inference engine, whichever it is:
     its models go under the engine's name, each at the context it serves."""
 
-    async def test_models_go_under_the_engine_at_their_served_context(
-        self, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        import httpx
+    @pytest.fixture(autouse=True)
+    def no_labs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(llm_sync_service, "attach_labs", _nothing)
 
-        from app.components.inference.llamacpp import LlamaCppEngine
-        from app.services.ai.domains.llm.etl import llm_sync_service
-        from tests import _fake_llamacpp
-        from tests._fake_ollama import serving
-
+    @staticmethod
+    def _served(monkeypatch: pytest.MonkeyPatch, routes: dict[str, Any]) -> Any:
+        """A llama-server answering ``routes``, as the app's engine."""
         engine = LlamaCppEngine(
-            "http://llamacpp:8080",
-            transport=httpx.MockTransport(serving(_fake_llamacpp.ROUTES)),
+            "http://llamacpp:8080", transport=httpx.MockTransport(serving(routes))
         )
         _answering(monkeypatch, engine)
+        return engine
 
-        async def no_labs(session: Session, model_ids: list[str]) -> None:
-            """The maker lookup fetches from the registry (its own tests)."""
+    @pytest.fixture
+    def llama_and_splash(self, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+        """Two engines answering, llama.cpp the app's."""
+        llama = self._served(monkeypatch, _fake_llamacpp.ROUTES)
+        splash = SplashEngine(
+            "http://splash:8095",
+            transport=httpx.MockTransport(serving(_fake_splash.ROUTES)),
+        )
+        _answering(monkeypatch, llama, splash)
+        return llama, splash
 
-        monkeypatch.setattr(llm_sync_service, "attach_labs", no_labs)
+    async def test_models_go_under_the_engine_at_their_served_context(
+        self, db_session: Session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._served(monkeypatch, _fake_llamacpp.ROUTES)
+
         marked: list[Session] = []
 
         async def mark(session: Session) -> int:
@@ -905,53 +490,23 @@ class TestLocalSync:
             return 0
 
         monkeypatch.setattr(llm_sync_service, "attach_provider_marks", mark)
-        result = await LLMSyncService(sync_db_session).sync(source="local")
+        result = await LLMSyncService(db_session).sync(source="local")
 
         assert result.models_added == 1 and not result.errors
         # A local-only install never runs the cloud sync: its engine's
         # logo is filled here too.
         assert marked
-        model = sync_db_session.exec(
-            select(LargeLanguageModel).where(LargeLanguageModel.model_id == "qwen2.5:7b")
-        ).one()
+        model = _catalog(db_session)["qwen2.5:7b"]
         assert model.context_window == 32768
-        assert sync_db_session.get(LLMOrg, model.served_by_org_id).name == "llamacpp"
+        assert db_session.get(LLMOrg, model.served_by_org_id).name == "llamacpp"
         # Its chat template takes tools, so it can drive an agent (a call).
         assert model.supports_tools is True
 
-    @staticmethod
-    def _served(monkeypatch: pytest.MonkeyPatch, routes: dict[str, Any]) -> Any:
-        """A llama-server answering ``routes`` as the app's engine, with
-        the sync's lookups outside (labs, marks) stubbed."""
-        import httpx
-
-        from app.components.inference.llamacpp import LlamaCppEngine
-        from app.services.ai.domains.llm.etl import llm_sync_service
-        from tests._fake_ollama import serving
-
-        engine = LlamaCppEngine(
-            "http://llamacpp:8080", transport=httpx.MockTransport(serving(routes))
-        )
-        _answering(monkeypatch, engine)
-
-        async def nothing(*args: object) -> None:
-            """Labs and marks fetch from outside (their own tests)."""
-
-        monkeypatch.setattr(llm_sync_service, "attach_labs", nothing)
-        return engine
-
     async def test_an_ollama_model_goes_in_as_api_show_describes_it(
-        self, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
+        self, db_session: Session, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """An MLX model (#2274): its window, what it can do and its
         description from ``/api/show``, with no window set on the model."""
-        import httpx
-
-        from app.components.inference.ollama import OllamaEngine
-        from app.core.config import settings
-        from app.services.ai.domains.llm.etl import llm_sync_service
-        from tests._fake_ollama import serving
-
         monkeypatch.setattr(settings, "OLLAMA_CONTEXT", 0)
         listed = serving(
             {
@@ -983,92 +538,58 @@ class TestLocalSync:
         )
         _answering(monkeypatch, engine)
 
-        async def nothing(*args: object) -> None:
-            """Labs and marks fetch from outside (their own tests)."""
+        await LLMSyncService(db_session).sync(source="local")
 
-        monkeypatch.setattr(llm_sync_service, "attach_labs", nothing)
-        monkeypatch.setattr(llm_sync_service, "attach_provider_marks", nothing)
-
-        await LLMSyncService(sync_db_session).sync(source="local")
-
-        model = sync_db_session.exec(
-            select(LargeLanguageModel).where(
-                LargeLanguageModel.model_id == "qwen4:35b-a3b"
-            )
-        ).one()
+        model = _catalog(db_session)["qwen4:35b-a3b"]
         assert model.context_window == 1048576
         assert model.supports_tools is True
         assert "Family: qwen4_moe" in model.description
         assert "Quantization: nvfp4" in model.description
 
     async def test_a_model_goes_in_at_the_window_its_engine_gave_it(
-        self, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
+        self, db_session: Session, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The window set on the model (``fit_context``) outranks the one it
         was last seen serving: the history budget reads what Ollama loads."""
-        from tests import _fake_llamacpp
-
         engine = self._served(monkeypatch, _fake_llamacpp.ROUTES)
 
         async def fitted(models: list[str]) -> dict[str, int]:
             return dict.fromkeys(models, 131072)
 
         monkeypatch.setattr(engine, "fit_context", fitted)
-        await LLMSyncService(sync_db_session).sync(source="local")
+        await LLMSyncService(db_session).sync(source="local")
 
-        model = sync_db_session.exec(
-            select(LargeLanguageModel).where(LargeLanguageModel.model_id == "qwen2.5:7b")
-        ).one()
+        model = _catalog(db_session)["qwen2.5:7b"]
         assert model.context_window == 131072
 
     async def test_with_no_chat_server_no_local_model_stays_in_the_picker(
-        self, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
+        self, db_session: Session, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """``inference[no_chat]`` after an engine: its models go."""
-        from tests._fake_ollama import no_chat
-
         no_chat(monkeypatch)
-        service = LLMSyncService(sync_db_session)
-        TestCatalogStats._served_model(service, "ollama", "qwen3:8b-mlx")
-        TestCatalogStats._served_model(service, "openai", "gpt-5")
+        _serve(db_session, "ollama", "qwen3:8b-mlx")
+        _serve(db_session, "openai", "gpt-5")
 
-        await LLMSyncService(sync_db_session).sync_local()
+        await LLMSyncService(db_session).sync_local()
 
-        enabled = {
-            m.model_id: m.enabled
-            for m in sync_db_session.exec(select(LargeLanguageModel)).all()
-        }
+        enabled = {i: m.enabled for i, m in _catalog(db_session).items()}
         assert enabled == {"qwen3:8b-mlx": False, "gpt-5": True}
 
     async def test_a_model_the_engine_stopped_serving_leaves_the_picker(
-        self, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
+        self, db_session: Session, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The picker lists enabled models: one its engine no longer has
         (removed, or one it cannot load) is turned off, and on again when
         it comes back. An engine that does not answer keeps its models:
         picking one is how it becomes the app's engine."""
-        from tests import _fake_llamacpp
-
         self._served(monkeypatch, _fake_llamacpp.ROUTES)
-        service = LLMSyncService(sync_db_session)
-        TestCatalogStats._served_model(service, "llamacpp", "gpt-oss:20b")
-        TestCatalogStats._served_model(service, "ollama", "qwen3:8b-mlx")
-        TestCatalogStats._served_model(service, "llamacpp", _fake_llamacpp.MODEL)
-        back = sync_db_session.exec(
-            select(LargeLanguageModel).where(
-                LargeLanguageModel.model_id == _fake_llamacpp.MODEL
-            )
-        ).one()
-        back.enabled = False
-        sync_db_session.add(back)
-        sync_db_session.commit()
+        _serve(db_session, "llamacpp", "gpt-oss:20b")
+        _serve(db_session, "ollama", "qwen3:8b-mlx")
+        _serve(db_session, "llamacpp", _fake_llamacpp.MODEL, enabled=False)
 
-        await LLMSyncService(sync_db_session).sync(source="local")
+        await LLMSyncService(db_session).sync(source="local")
 
-        enabled = {
-            m.model_id: m.enabled
-            for m in sync_db_session.exec(select(LargeLanguageModel)).all()
-        }
+        enabled = {i: m.enabled for i, m in _catalog(db_session).items()}
         assert enabled == {
             "gpt-oss:20b": False,
             _fake_llamacpp.MODEL: True,
@@ -1076,27 +597,14 @@ class TestLocalSync:
         }
 
     async def test_every_engine_that_answers_has_its_models_in_the_picker(
-        self, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
+        self, db_session: Session, llama_and_splash: tuple[Any, Any]
     ) -> None:
         """The picker is the engine switch, so it lists each running
         engine's models, each under its engine, not only the app's."""
-        import httpx
-
-        from app.components.inference.splash import SplashEngine
-        from tests import _fake_llamacpp, _fake_splash
-        from tests._fake_ollama import serving
-
-        llama = self._served(monkeypatch, _fake_llamacpp.ROUTES)
-        splash = SplashEngine(
-            "http://splash:8095",
-            transport=httpx.MockTransport(serving(_fake_splash.ROUTES)),
-        )
-        _answering(monkeypatch, llama, splash)
-
-        result = await LLMSyncService(sync_db_session).sync(source="local")
+        result = await LLMSyncService(db_session).sync(source="local")
 
         served = set(
-            sync_db_session.exec(
+            db_session.exec(
                 select(LLMOrg.name)
                 .join(
                     LargeLanguageModel, LargeLanguageModel.served_by_org_id == LLMOrg.id
@@ -1107,149 +615,48 @@ class TestLocalSync:
         assert served == {"llamacpp", "splash"} and not result.errors
 
     async def test_every_engine_is_asked_before_anything_is_written(
-        self, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
+        self,
+        db_session: Session,
+        monkeypatch: pytest.MonkeyPatch,
+        llama_and_splash: tuple[Any, Any],
     ) -> None:
         """A write pending across an engine's answer holds SQLite's lock for
         as long as the engine takes, with every other writer waiting
         (#2303): the engines are all read first, then the catalog written."""
-        import httpx
-        from sqlalchemy import event
-
-        from app.components.inference.splash import SplashEngine
-        from tests import _fake_llamacpp, _fake_splash
-        from tests._fake_ollama import serving
-
-        llama = self._served(monkeypatch, _fake_llamacpp.ROUTES)
-        splash = SplashEngine(
-            "http://splash:8095",
-            transport=httpx.MockTransport(serving(_fake_splash.ROUTES)),
-        )
-        _answering(monkeypatch, llama, splash)
         flushed: list[bool] = [False]
+        event.listen(db_session, "after_flush", lambda *_: flushed.__setitem__(0, True))
         event.listen(
-            sync_db_session, "after_flush", lambda *_: flushed.__setitem__(0, True)
-        )
-        event.listen(
-            sync_db_session, "after_commit", lambda *_: flushed.__setitem__(0, False)
+            db_session, "after_commit", lambda *_: flushed.__setitem__(0, False)
         )
         holding: list[str] = []
-        for engine in (llama, splash):
+        for engine in llama_and_splash:
             asked = engine.get_server_status
 
             async def status(asked: Any = asked, name: str = engine.NAME) -> Any:
-                if flushed[0] or sync_db_session.new or sync_db_session.dirty:
+                if flushed[0] or db_session.new or db_session.dirty:
                     holding.append(name)
                 return await asked()
 
             monkeypatch.setattr(engine, "get_server_status", status)
 
-        await LLMSyncService(sync_db_session).sync(source="local")
+        await LLMSyncService(db_session).sync(source="local")
 
         assert holding == []
 
     async def test_a_router_marks_what_a_loaded_model_can_do_and_keeps_the_rest(
-        self, sync_db_session: Session, monkeypatch: pytest.MonkeyPatch
+        self, db_session: Session, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A loaded model's tools are read from its own props, so it can run
         a call. An unloaded one's are unknown: it keeps what an earlier
         sync, with it loaded, said."""
-        from tests import _fake_llamacpp
-
         self._served(monkeypatch, _fake_llamacpp.ROUTER)
-        service = LLMSyncService(sync_db_session)
-        TestCatalogStats._served_model(service, "llamacpp", _fake_llamacpp.OTHER)
-        other = sync_db_session.exec(
-            select(LargeLanguageModel).where(
-                LargeLanguageModel.model_id == _fake_llamacpp.OTHER
-            )
-        ).one()
-        other.supports_tools = True
-        sync_db_session.add(other)
-        sync_db_session.commit()
+        _serve(db_session, "llamacpp", _fake_llamacpp.OTHER, supports_tools=True)
 
-        await LLMSyncService(sync_db_session).sync(source="local")
+        await LLMSyncService(db_session).sync(source="local")
 
-        calls = {
-            m.model_id: m.supports_tools
-            for m in sync_db_session.exec(select(LargeLanguageModel)).all()
-        }
+        calls = {i: m.supports_tools for i, m in _catalog(db_session).items()}
         assert calls == {_fake_llamacpp.MODEL: True, _fake_llamacpp.OTHER: True}
 
-{%- endif %}
 
-{% else %}
-# ETL sync service tests require database backend (ai_backend != "memory")
-# These tests are skipped when using memory-only AI backend
-
-import pytest
-
-
-@pytest.mark.skip(reason="ETL sync service requires database backend")
-def test_sync_service_requires_database() -> None:
-    """Placeholder test - sync service requires database backend."""
-    pass
 {% endif %}
-
-
-def _litellm(model_id: str, mode: str) -> LiteLLMModel:
-    return LiteLLMModel(
-        model_id=model_id,
-        provider="openai",
-        mode=mode,
-        max_tokens=8192,
-        max_input_tokens=None,
-        max_output_tokens=None,
-        input_cost_per_token=0.000001,
-        output_cost_per_token=0.000002,
-        supports_function_calling=False,
-        supports_parallel_function_calling=False,
-        supports_vision=False,
-        supports_audio_input=False,
-        supports_audio_output=False,
-        supports_reasoning=False,
-        supports_response_schema=False,
-        supports_system_messages=True,
-        supports_prompt_caching=False,
-        deprecation_date=None,
-    )
-
-
-def test_the_default_sync_keeps_chat_and_voice_models(
-    sync_db_session: Session,
-) -> None:
-    """Chat plus the voice kinds (realtime, transcription, speech) land in
-    the catalog, each marked with its mode; embeddings stay out. A voice
-    model says what it hears and speaks by its mode."""
-    import asyncio
-
-    service = LLMSyncService(sync_db_session)
-    fetched = {
-        "openai/gpt-4o": _litellm("openai/gpt-4o", "chat"),
-        "openai/gpt-realtime": _litellm("openai/gpt-realtime", "realtime"),
-        "openai/whisper-1": _litellm("openai/whisper-1", "audio_transcription"),
-        "openai/tts-1": _litellm("openai/tts-1", "audio_speech"),
-        "openai/text-embedding-3-small": _litellm(
-            "openai/text-embedding-3-small", "embedding"
-        ),
-    }
-    with (
-        patch.object(
-            service.litellm_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_litellm,
-        patch.object(
-            service.openrouter_client, "fetch_models", new_callable=AsyncMock
-        ) as mock_openrouter,
-    ):
-        mock_litellm.return_value = fetched
-        mock_openrouter.return_value = []
-        asyncio.run(service.sync(dry_run=False))
-
-    modes = {
-        m.model_id: m.mode for m in sync_db_session.exec(select(LargeLanguageModel))
-    }
-    assert modes == {
-        "openai/gpt-4o": "chat",
-        "openai/gpt-realtime": "realtime",
-        "openai/whisper-1": "audio_transcription",
-        "openai/tts-1": "audio_speech",
-    }
+{% endif %}

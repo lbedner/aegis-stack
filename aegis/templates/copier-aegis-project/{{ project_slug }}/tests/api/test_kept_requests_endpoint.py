@@ -4,14 +4,12 @@ auth, as every operator route is. Its own reads are not kept."""
 
 from collections.abc import AsyncIterator
 
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
 from app.core import edges, replays
 from app.core.replays import Hop
-from app.services.shared.deps import get_admin_actor
-from tests._audit import as_admin
+from tests._audit import as_admin, as_stranger
 from tests._replays import kept
 
 URL = "/api/v1/requests"
@@ -63,9 +61,6 @@ def test_a_malformed_id_is_refused_and_an_unknown_one_not_found(
 
 
 def test_anyone_else_is_refused(client: TestClient) -> None:
-    def refused() -> None:
-        raise HTTPException(status_code=403)
-
-    client.app.dependency_overrides[get_admin_actor] = refused
+    as_stranger(client)
     assert client.get(URL).status_code == 403
     assert client.get(f"{URL}/{'0' * 32}").status_code == 403

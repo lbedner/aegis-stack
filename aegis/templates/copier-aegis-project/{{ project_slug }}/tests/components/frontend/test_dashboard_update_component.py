@@ -61,111 +61,69 @@ COMPONENTS = {
 }
 
 
-class TestApplyingOneComponent:
-    @pytest.mark.asyncio
-    async def test_only_that_card_is_rebuilt(self) -> None:
-        h = Harness()
-        await h.full_refresh(COMPONENTS)
-        h.built.clear()
-
-        await h.dashboard.update_component(
-            "inference", status("inference", running_models_count=1)
-        )
-
-        assert h.built == ["inference"]
-
-    @pytest.mark.asyncio
-    async def test_the_other_cards_keep_their_identity(self) -> None:
-        """The reason this exists: repainting the board to change one
-        card discards every other card's controls."""
-        h = Harness()
-        await h.full_refresh(COMPONENTS)
-        keep = {"backend": h.cards[0], "redis": h.cards[2]}
-
-        await h.dashboard.update_component(
-            "inference", status("inference", running_models_count=1)
-        )
-
-        assert h.cards[0] is keep["backend"]
-        assert h.cards[2] is keep["redis"]
-
-    @pytest.mark.asyncio
-    async def test_the_new_status_reaches_the_card(self) -> None:
-        h = Harness()
-        await h.full_refresh(COMPONENTS)
-
-        await h.dashboard.update_component(
-            "inference", status("inference", "unhealthy")
-        )
-
-        assert h.cards[1].content.value == "inference:unhealthy"
-
-    @pytest.mark.asyncio
-    async def test_the_card_stays_in_its_slot(self) -> None:
-        h = Harness()
-        await h.full_refresh(COMPONENTS)
-
-        await h.dashboard.update_component("inference", status("inference", "warning"))
-
-        assert len(h.cards) == 3
-        assert [c.content.value.split(":")[0] for c in h.cards] == [
-            "backend",
-            "inference",
-            "redis",
-        ]
+@pytest.fixture
+async def h() -> Harness:
+    """A board whose three cards are painted, nothing counted since."""
+    h = Harness()
+    await h.full_refresh(COMPONENTS)
+    h.built.clear()
+    return h
 
 
-class TestItAgreesWithTheFullRefresh:
-    @pytest.mark.asyncio
-    async def test_an_applied_status_is_not_rebuilt_by_the_next_refresh(self) -> None:
-        """One way to apply a status, not two. If the single-component
-        path bypassed the cache, the next cycle would rebuild the card it
-        had just updated."""
-        h = Harness()
-        await h.full_refresh(COMPONENTS)
-        fresh = status("inference", running_models_count=1)
-        await h.dashboard.update_component("inference", fresh)
-        h.built.clear()
+async def test_only_that_card_is_rebuilt_in_its_slot(h: Harness) -> None:
+    """The reason this exists: repainting the board to change one card
+    discards every other card's controls."""
+    backend, _, redis = h.cards
 
-        await h.full_refresh(dict(COMPONENTS, inference=fresh))
+    await h.dashboard.update_component("inference", status("inference", "unhealthy"))
 
-        assert h.built == []
-
-    @pytest.mark.asyncio
-    async def test_a_stale_status_in_the_next_refresh_wins(self) -> None:
-        """The refresh is authoritative. A component applied optimistically
-        and then contradicted by the health check must show the health
-        check's answer, not keep the optimistic one."""
-        h = Harness()
-        await h.full_refresh(COMPONENTS)
-        await h.dashboard.update_component(
-            "inference", status("inference", running_models_count=1)
-        )
-        h.built.clear()
-
-        await h.full_refresh(COMPONENTS)  # health says zero again
-
-        assert h.built == ["inference"]
-        assert h.cards[1].content.value == "inference:healthy"
+    assert h.built == ["inference"]
+    assert h.cards[0] is backend and h.cards[2] is redis
+    assert [c.content.value for c in h.cards] == [
+        "backend:healthy",
+        "inference:unhealthy",
+        "redis:healthy",
+    ]
 
 
-class TestWhenItCannotApply:
-    @pytest.mark.asyncio
-    async def test_an_unknown_component_is_ignored(self) -> None:
-        """A modal for a component this dashboard does not show must not
-        insert a card the board never had."""
-        h = Harness()
-        await h.full_refresh(COMPONENTS)
+async def test_an_applied_status_is_not_rebuilt_by_the_next_refresh(
+    h: Harness,
+) -> None:
+    """One way to apply a status, not two. If the single-component path
+    bypassed the cache, the next cycle would rebuild the card it had just
+    updated."""
+    fresh = status("inference", running_models_count=1)
+    await h.dashboard.update_component("inference", fresh)
 
-        await h.dashboard.update_component("nothing-like-this", status("x"))
+    await h.full_refresh(dict(COMPONENTS, inference=fresh))
 
-        assert len(h.cards) == 3
+    assert h.built == ["inference"]  # once, as it was applied
 
-    @pytest.mark.asyncio
-    async def test_it_is_safe_before_the_first_paint(self) -> None:
-        """A modal can be open before the first refresh has run."""
-        h = Harness()
 
-        await h.dashboard.update_component("inference", status("inference"))
+async def test_a_stale_status_in_the_next_refresh_wins(h: Harness) -> None:
+    """The refresh is authoritative. A component applied optimistically
+    and then contradicted by the health check must show the health
+    check's answer, not keep the optimistic one."""
+    await h.dashboard.update_component("inference", status("inference", "warning"))
 
-        assert h.cards == []
+    await h.full_refresh(COMPONENTS)
+
+    assert h.built == ["inference", "inference"]
+    assert h.cards[1].content.value == "inference:healthy"
+
+
+async def test_an_unknown_component_is_ignored(h: Harness) -> None:
+    """A modal for a component this dashboard does not show must not
+    insert a card the board never had."""
+    await h.dashboard.update_component("nothing-like-this", status("x"))
+
+    assert len(h.cards) == 3
+
+
+async def test_it_is_safe_before_the_first_paint() -> None:
+    """A modal can be open before the first refresh has run."""
+    h = Harness()
+
+    await h.dashboard.update_component("inference", status("inference"))
+
+    assert h.cards == []

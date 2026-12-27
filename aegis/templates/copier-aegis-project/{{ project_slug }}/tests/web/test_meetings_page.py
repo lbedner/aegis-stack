@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import event
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.web_frontend.rendering import TZ_COOKIE
@@ -37,6 +36,7 @@ from tests._meetings import (
     hold_the_bot,
     hold_the_writer,
 )
+from tests._session import statements
 from tests.web.dom import location, none, one, select, text
 from tests.web.overseer import page_html
 
@@ -130,15 +130,7 @@ async def test_the_form_again_reads_the_agents_once(
 ) -> None:
     """A link it cannot join, or an agent there is not: the form comes
     back with the agents the send already read, not read again."""
-    reads: list[str] = []
-
-    def count(*args: Any) -> None:
-        if "FROM meeting_bot_account" in args[2]:
-            reads.append(args[2])
-
-    engine = async_db_session.bind.engine.sync_engine  # type: ignore[union-attr]
-    event.listen(engine, "before_cursor_execute", count)
-    try:
+    with statements("FROM meeting_bot_account") as reads:
         response = await send_and_open(
             MeetingsService(async_db_session, None),
             url,
@@ -147,8 +139,6 @@ async def test_the_form_again_reads_the_agents_once(
             lambda meeting_id: f"/meetings/{meeting_id}",
             agent or None,
         )
-    finally:
-        event.remove(engine, "before_cursor_execute", count)
 
     assert response.status_code == 422
     assert len(reads) == 1

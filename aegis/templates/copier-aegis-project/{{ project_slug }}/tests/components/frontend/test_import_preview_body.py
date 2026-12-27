@@ -16,9 +16,11 @@ before and after, and a reader compares them - so they are built from one
 shared layout rather than two that drift.
 """
 
+from collections.abc import Callable
 from typing import Any
 
 import flet as ft
+import pytest
 
 from app.components.frontend.controls import (
     PrimaryText,
@@ -33,6 +35,9 @@ from app.components.frontend.dashboard.modals.finance_modal import (
     investment_import_preview_body,
     investment_target_options,
 )
+from app.components.frontend.dashboard.modals.finance_modal.import_summary import (
+    nothing_to_import,
+)
 from app.components.frontend.dashboard.modals.modal_sections import (
     MetricCard,
     RankedBarCard,
@@ -46,14 +51,26 @@ def _of_type(node: ft.Control, kind: type) -> list[Any]:
     return [c for c in _walk(node) if isinstance(c, kind)]
 
 
-def _card_label(card: MetricCard) -> str:
-    """A MetricCard's label is the first text it renders."""
-    return _texts(card)[0]
+def _cards(node: ft.Control) -> list[tuple[str, str, str]]:
+    """(label, count, colour) of each metric card: its label is the first
+    text it renders."""
+    return [
+        (_texts(card)[0], card.value_text.value, card.value_text.color)
+        for card in _of_type(node, MetricCard)
+    ]
 
 
 def _dots(node: ft.Control) -> dict[str, str]:
     """label -> colour for every house status dot in the tree."""
     return {dot.label: dot.color for dot in _of_type(node, StatusDot)}
+
+
+MUTED = ft.Colors.ON_SURFACE_VARIANT
+
+
+def _preview(**changes: Any) -> ft.Control:
+    """The review of ``PREVIEW``, less or more what ``changes`` says."""
+    return import_preview_body({**PREVIEW, **changes}, "export.csv")
 
 
 PREVIEW: dict[str, Any] = {
@@ -86,163 +103,101 @@ PREVIEW: dict[str, Any] = {
 }
 
 
-class TestCoverage:
-    def test_every_count_reaches_the_screen(self) -> None:
+class TestTheReview:
+    def test_every_count_and_name_reaches_the_screen(self) -> None:
         """The whole point of a dry run. A dropped count is a lie of
-        omission, and this dialog's job is to have none."""
-        body = import_preview_body(PREVIEW, "export.csv")
+        omission, and this dialog's job is to have none. A commit that
+        quietly mints an account is the complaint it exists to answer, so
+        the names go on screen, not a count - and the layout and target
+        account are the one line that catches a statement aimed at the
+        wrong account."""
+        body = _preview(
+            layout="Chase Credit Card", account_name="Amex Blue Cash Preferred"
+        )
         rendered = " ".join(_texts(body))
-        for count in (32, 4, 18261, 50, 2, 18343):
-            assert f"{count:,}" in rendered, f"{count:,} missing from the body"
+        for shown in (
+            *(f"{count:,}" for count in (32, 4, 18261, 50, 2, 18343)),
+            "export.csv",
+            "Chase Credit Card",
+            "Amex Blue Cash Preferred",
+            "CHASE SAVINGS",
+            "Bills & Utilities:Streaming",
+            "Nothing has been written",
+        ):
+            assert shown in rendered, f"{shown} missing from the body"
 
-    def test_the_file_name_is_shown(self) -> None:
-        body = import_preview_body(PREVIEW, "export.csv")
-        assert any("export.csv" in text for text in _texts(body))
-
-    def test_the_layout_and_target_account_are_named(self) -> None:
-        """The one line that catches a statement aimed at the wrong account."""
-        preview = {
-            **PREVIEW,
-            "layout": "Chase Credit Card",
-            "account_name": "Amex Blue Cash Preferred",
-        }
-        rendered = " ".join(_texts(import_preview_body(preview, "export.csv")))
-        assert "Chase Credit Card" in rendered
-        assert "Amex Blue Cash Preferred" in rendered
-
-    def test_new_accounts_and_categories_are_named(self) -> None:
-        """A commit that quietly mints an account is the complaint this
-        dialog exists to answer, so the names go on screen, not a count."""
-        rendered = " ".join(_texts(import_preview_body(PREVIEW, "export.csv")))
-        assert "CHASE SAVINGS" in rendered
-        assert "Bills & Utilities:Streaming" in rendered
-
-
-class TestLedgerChangingCountsAreCards:
-    def test_the_three_ledger_outcomes_are_metric_cards(self) -> None:
-        body = import_preview_body(PREVIEW, "export.csv")
-        labels = [_card_label(c) for c in _of_type(body, MetricCard)]
-        assert labels == ["To add", "To update", "Already have"]
-
-    def test_each_card_carries_its_own_count(self) -> None:
-        body = import_preview_body(PREVIEW, "export.csv")
-        values = [c.value_text.value for c in _of_type(body, MetricCard)]
-        assert values == ["32", "4", "18,261"]
-
-    def test_scheduled_and_errors_are_dots_not_cards(self) -> None:
-        """A skipped row must not wear the same chrome as one that lands:
-        a card is the dialog's way of saying "this reaches your ledger",
-        and neither of these does."""
-        body = import_preview_body(PREVIEW, "export.csv")
-        labels = [_card_label(c) for c in _of_type(body, MetricCard)]
-        assert not any("cheduled" in label or "rror" in label for label in labels)
-        assert "50 scheduled" in _dots(body)
-        assert "2 errors" in _dots(body)
-
-    def test_the_asides_are_not_bordered_chips(self) -> None:
-        """A chip's outline is a box, which is the metric cards' own
-        signal. Tag stays for the "Account" / "Category" kind markers."""
-        body = import_preview_body(PREVIEW, "export.csv")
+    def test_only_the_ledger_outcomes_are_cards(self) -> None:
+        """A skipped row must not wear the same chrome as one that lands: a
+        card is the dialog's way of saying "this reaches your ledger". The
+        biggest number is also the least interesting, what did NOT happen,
+        so it is never accented."""
+        body = _preview()
+        assert _cards(body) == [
+            ("To add", "32", Theme.Colors.SUCCESS),
+            ("To update", "4", Theme.Colors.WARNING),
+            ("Already have", "18,261", MUTED),
+        ]
+        dots = _dots(body)
+        assert dots["50 scheduled"] == Theme.Colors.WARNING
+        assert dots["2 errors"] == Theme.Colors.ERROR
+        assert "3 categories kept" in dots
+        assert not any("removed" in label for label in dots)
+        # A chip's outline is a box, which is the metric cards' own signal.
+        # Tag stays for the "Account" / "Category" kind markers.
         tagged = [t for tag in _of_type(body, Tag) for t in _texts(tag)]
         assert not any("scheduled" in t or "error" in t or "kept" in t for t in tagged)
-
-    def test_a_preserved_category_is_a_dot_too(self) -> None:
-        """One row, one kind of thing."""
-        assert "3 categories kept" in _dots(import_preview_body(PREVIEW, "export.csv"))
-
-    def test_a_dot_is_muted_at_zero_and_coloured_when_live(self) -> None:
-        live = _dots(import_preview_body(PREVIEW, "export.csv"))
-        assert live["50 scheduled"] == Theme.Colors.WARNING
-        assert live["2 errors"] == Theme.Colors.ERROR
-        quiet = _dots(
-            import_preview_body(
-                {**PREVIEW, "rows_skipped": 0, "rows_error": 0}, "export.csv"
-            )
-        )
-        assert quiet["0 scheduled"] == ft.Colors.ON_SURFACE_VARIANT
-        assert quiet["0 errors"] == ft.Colors.ON_SURFACE_VARIANT
-
-
-class TestCardsMatchEveryOtherCard:
-    def test_the_metric_cards_carry_no_icon(self) -> None:
-        """``MetricCard`` takes an icon, and across the whole dashboard
-        exactly nothing passes one. A card with a glyph beside its label
-        does not read as emphasis, it reads as a different component -
-        and the label already says which of the three this is.
-        """
-        body = import_preview_body(PREVIEW, "export.csv")
-        for card in _of_type(body, MetricCard):
-            assert not _of_type(card, ft.Icon), f"{_card_label(card)} grew an icon"
-
-
-class TestRemovedAccountsStayVisible:
-    """An ignored row must not vanish: the dot counts them and the
-    Staying-out section names the account, or the reader concludes the
-    import simply lost 23 rows."""
-
-    IGNORING = {**PREVIEW, "rows_ignored": 23, "removed_accounts": ["X017 AUDI A6"]}
-
-    def test_the_dot_counts_the_ignored_rows(self) -> None:
-        dots = _dots(import_preview_body(self.IGNORING, "export.csv"))
-        assert "23 from removed accounts" in dots
-
-    def test_no_ignored_rows_no_dot(self) -> None:
-        dots = _dots(import_preview_body(PREVIEW, "export.csv"))
-        assert not any("removed" in label for label in dots)
-
-    def test_the_section_names_the_account(self) -> None:
-        body = import_preview_body(self.IGNORING, "export.csv")
-        rendered = " ".join(_texts(body))
-        assert "Staying out" in rendered
-        assert "X017 AUDI A6" in rendered
-
-    def test_the_summary_carries_the_count_too(self) -> None:
-        summary = import_summary_body({**self.IGNORING, "rows_total": 100})
-        assert "23 from removed accounts" in _dots(summary)
-
-
-class TestColorCarriesMeaning:
-    def test_a_live_count_takes_its_accent(self) -> None:
-        body = import_preview_body(PREVIEW, "export.csv")
-        add, update, _have = _of_type(body, MetricCard)
-        assert add.value_text.color == Theme.Colors.SUCCESS
-        assert update.value_text.color == Theme.Colors.WARNING
 
     def test_a_zero_stays_muted(self) -> None:
         """Nothing happened, so nothing should catch the eye - a coloured
         zero is an alarm for a non-event."""
-        quiet = {**PREVIEW, "rows_updated": 0, "rows_error": 0}
-        body = import_preview_body(quiet, "export.csv")
-        _add, update, _have = _of_type(body, MetricCard)
-        assert update.value_text.color == ft.Colors.ON_SURFACE_VARIANT
+        quiet = _preview(rows_updated=0, rows_skipped=0, rows_error=0)
+        _add, update, _have = _cards(quiet)
+        assert update == ("To update", "0", MUTED)
+        dots = _dots(quiet)
+        assert (dots["0 scheduled"], dots["0 errors"]) == (MUTED, MUTED)
 
-    def test_already_have_is_never_accented(self) -> None:
-        """The biggest number in the dialog is also the least interesting:
-        it is what did NOT happen."""
-        body = import_preview_body(PREVIEW, "export.csv")
-        *_, have = _of_type(body, MetricCard)
-        assert have.value_text.color == ft.Colors.ON_SURFACE_VARIANT
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(
+                lambda: import_preview_body({"rows_total": 0}, "e.csv"), id="review"
+            ),
+            pytest.param(lambda: import_summary_body({"rows_total": 0}), id="summary"),
+        ],
+    )
+    def test_a_file_that_changes_nothing_still_builds(
+        self, body: Callable[[], ft.Control]
+    ) -> None:
+        """A builder that needs a non-empty preview would raise instead of
+        saying so."""
+        assert [count for _label, count, _color in _cards(body())] == ["0", "0", "0"]
+
+
+def test_rows_of_a_removed_account_are_counted_and_named() -> None:
+    """An ignored row must not vanish: the dot counts them and the
+    Staying-out section names the account, or the reader concludes the
+    import simply lost 23 rows."""
+    ignored = {"rows_ignored": 23, "removed_accounts": ["X017 AUDI A6"]}
+    body = _preview(**ignored)
+    rendered = " ".join(_texts(body))
+    assert "Staying out" in rendered
+    assert "X017 AUDI A6" in rendered
+    summary = import_summary_body({**PREVIEW, **ignored})
+    for shown in (body, summary):
+        assert "23 from removed accounts" in _dots(shown)
 
 
 class TestAccountBreakdown:
     def test_accounts_are_ranked_largest_first(self) -> None:
-        body = import_preview_body(PREVIEW, "export.csv")
-        cards = _of_type(body, RankedBarCard)
-        assert len(cards) == 1
-        rendered = _texts(cards[0])
-        assert rendered.index("TOTAL CHECKING (CHASE)") < rendered.index("AMEX")
-        assert rendered.index("AMEX") < rendered.index("Citizens Bank Mortgage")
-
-    def test_each_account_shows_its_own_count(self) -> None:
-        body = import_preview_body(PREVIEW, "export.csv")
-        rendered = _texts(_of_type(body, RankedBarCard)[0])
-        for count in ("13", "9", "7", "1"):
-            assert count in rendered
+        (card,) = _of_type(_preview(), RankedBarCard)
+        rendered = _texts(card)
+        named = [text for text in rendered if text in PREVIEW["inserts_by_account"]]
+        assert named == list(PREVIEW["inserts_by_account"])
+        assert {"13", "9", "7", "1"} <= set(rendered)
 
     def test_a_single_account_gets_no_breakdown(self) -> None:
         """One bar is not a ranking, it is a restatement of "To add"."""
-        single = {**PREVIEW, "inserts_by_account": {"AMEX": 32}}
-        assert not _of_type(import_preview_body(single, "export.csv"), RankedBarCard)
+        assert not _of_type(_preview(inserts_by_account={"AMEX": 32}), RankedBarCard)
 
 
 class TestLayoutStaysBounded:
@@ -256,7 +211,7 @@ class TestLayoutStaysBounded:
         every other test here, since the control tree it asserts on is
         built correctly and simply never renders.
         """
-        for row in _of_type(import_preview_body(PREVIEW, "export.csv"), ft.Row):
+        for row in _of_type(_preview(), ft.Row):
             if row.vertical_alignment != ft.CrossAxisAlignment.STRETCH:
                 continue
             assert row.height is not None or row.expand, (
@@ -264,54 +219,27 @@ class TestLayoutStaysBounded:
             )
 
 
-class TestDateRange:
-    def test_a_same_year_range_drops_the_repeated_year(self) -> None:
-        """Two full dates overflow a card's caption and wrap, which makes
-        that card taller than the two beside it."""
-        body = import_preview_body(PREVIEW, "export.csv")
-        add, *_ = _of_type(body, MetricCard)
-        assert "Jul 29 to Aug 6, 2026" in _texts(add)
-
-    def test_a_range_crossing_a_year_keeps_both(self) -> None:
-        """Exactly when the year is the surprising part."""
-        crossing = {
-            **PREVIEW,
-            "insert_date_start": "2025-12-28",
-            "insert_date_end": "2026-01-03",
-        }
-        add, *_ = _of_type(import_preview_body(crossing, "export.csv"), MetricCard)
-        assert "Dec 28, 2025 to Jan 3, 2026" in _texts(add)
-
-    def test_a_single_day_is_not_written_as_a_range(self) -> None:
-        same = {
-            **PREVIEW,
-            "insert_date_start": "2026-08-06",
-            "insert_date_end": "2026-08-06",
-        }
-        add, *_ = _of_type(import_preview_body(same, "export.csv"), MetricCard)
-        assert "Aug 6, 2026" in _texts(add)
-        assert not any(" to " in text for text in _texts(add))
-
-    def test_no_inserts_says_so_instead_of_a_range(self) -> None:
-        empty = {**PREVIEW, "rows_inserted": 0}
-        add, *_ = _of_type(import_preview_body(empty, "export.csv"), MetricCard)
-        assert "New transactions" in _texts(add)
-
-
-class TestNothingWrittenYet:
-    def test_the_body_says_nothing_has_been_written(self) -> None:
-        body = import_preview_body(PREVIEW, "export.csv")
-        assert any("Nothing has been written" in t for t in _texts(body))
-
-    def test_an_empty_preview_still_builds(self) -> None:
-        """A file that changes nothing still opens this dialog; a builder
-        that needs a non-empty preview would raise instead of saying so."""
-        body = import_preview_body({"rows_total": 0}, "empty.csv")
-        assert [c.value_text.value for c in _of_type(body, MetricCard)] == [
-            "0",
-            "0",
-            "0",
-        ]
+@pytest.mark.parametrize(
+    ("changes", "shown"),
+    [
+        # Two full dates overflow a card's caption and wrap, which makes that
+        # card taller than the two beside it.
+        pytest.param({}, "Jul 29 to Aug 6, 2026", id="one_year_is_said_once"),
+        # Both, exactly when the year is the surprising part.
+        pytest.param(
+            {"insert_date_start": "2025-12-28", "insert_date_end": "2026-01-03"},
+            "Dec 28, 2025 to Jan 3, 2026",
+            id="across_a_year",
+        ),
+        pytest.param(
+            {"insert_date_start": "2026-08-06"}, "Aug 6, 2026", id="a_single_day"
+        ),
+        pytest.param({"rows_inserted": 0}, "New transactions", id="nothing_added"),
+    ],
+)
+def test_the_days_the_new_rows_fall_on(changes: dict[str, Any], shown: str) -> None:
+    add, *_ = _of_type(_preview(**changes), MetricCard)
+    assert shown in _texts(add)
 
 
 RESULT: dict[str, Any] = {
@@ -326,69 +254,37 @@ RESULT: dict[str, Any] = {
 
 
 class TestSummary:
-    def test_it_speaks_in_the_past_tense(self) -> None:
-        """The review says what WILL happen; by the time this opens it
-        already has."""
-        labels = [
-            _card_label(c) for c in _of_type(import_summary_body(RESULT), MetricCard)
+    def test_it_shows_the_reviews_numbers_in_the_past_tense(self) -> None:
+        """A reader compares the two screens, so they must not drift into
+        disagreeing. The review says what WILL happen; by the time this
+        opens it already has, so its "nothing has been written" footer
+        would be a lie here."""
+        body, review = import_summary_body(RESULT), import_preview_body(RESULT, "e.csv")
+        assert _cards(body) == [
+            ("Added", "32", Theme.Colors.SUCCESS),
+            ("Updated", "4", Theme.Colors.WARNING),
+            ("Already had", "18,261", MUTED),
         ]
-        assert labels == ["Added", "Updated", "Already had"]
-
-    def test_every_count_reaches_the_screen(self) -> None:
-        rendered = " ".join(_texts(import_summary_body(RESULT)))
-        for count in (32, 4, 18261, 50, 2, 18343):
-            assert f"{count:,}" in rendered, f"{count:,} missing from the summary"
-
-    def test_scheduled_and_errors_are_dots_here_too(self) -> None:
-        dots = _dots(import_summary_body(RESULT))
+        assert [c[1:] for c in _cards(body)] == [c[1:] for c in _cards(review)]
+        dots = _dots(body)
         assert dots["50 scheduled"] == Theme.Colors.WARNING
         assert dots["2 errors"] == Theme.Colors.ERROR
+        assert set(dots) <= set(_dots(review))
+        rendered = " ".join(_texts(body))
+        assert "18,343" in rendered
+        assert "Nothing has been written" not in rendered
 
-    def test_the_cards_carry_no_icon(self) -> None:
-        for card in _of_type(import_summary_body(RESULT), MetricCard):
-            assert not _of_type(card, ft.Icon)
-
-    def test_it_does_not_claim_nothing_was_written(self) -> None:
-        """The review's footer reassures you it has not run yet. Carrying
-        that line over would be a lie: this dialog opens BECAUSE it ran."""
-        assert not any(
-            "Nothing has been written" in t for t in _texts(import_summary_body(RESULT))
-        )
-
-
-class TestTheTwoDialogsAgree:
-    def test_the_same_numbers_land_on_the_same_cards(self) -> None:
-        """A reader compares these two screens. Two layouts built from one
-        set of counts must not drift into disagreeing about them."""
-        preview_values = [
-            c.value_text.value
-            for c in _of_type(import_preview_body(RESULT, "export.csv"), MetricCard)
+    def test_neither_dialogs_cards_carry_an_icon(self) -> None:
+        """``MetricCard`` takes an icon, and across the whole dashboard
+        exactly nothing passes one. A card with a glyph beside its label
+        does not read as emphasis, it reads as a different component."""
+        cards = [
+            card
+            for body in (_preview(), import_summary_body(RESULT))
+            for card in _of_type(body, MetricCard)
         ]
-        summary_values = [
-            c.value_text.value
-            for c in _of_type(import_summary_body(RESULT), MetricCard)
-        ]
-        assert preview_values == summary_values == ["32", "4", "18,261"]
-
-    def test_the_same_asides_are_dots_on_both(self) -> None:
-        assert set(_dots(import_summary_body(RESULT))) <= set(
-            _dots(import_preview_body(RESULT, "export.csv"))
-        )
-
-    def test_both_colour_a_live_count_the_same_way(self) -> None:
-        preview_add, *_ = _of_type(
-            import_preview_body(RESULT, "export.csv"), MetricCard
-        )
-        summary_add, *_ = _of_type(import_summary_body(RESULT), MetricCard)
-        assert preview_add.value_text.color == summary_add.value_text.color
-
-    def test_an_all_zero_result_still_builds(self) -> None:
-        body = import_summary_body({"rows_total": 0})
-        assert [c.value_text.value for c in _of_type(body, MetricCard)] == [
-            "0",
-            "0",
-            "0",
-        ]
+        assert len(cards) == 6
+        assert not [icon for card in cards for icon in _of_type(card, ft.Icon)]
 
 
 class TestIdenticalFile:
@@ -397,43 +293,26 @@ class TestIdenticalFile:
     stays small, but it belongs to the same family and uses the same
     vocabulary rather than falling back to a paragraph of prose."""
 
-    IDENTICAL: dict[str, Any] = {"rows_total": 18343, "identical_batch_id": 7}
-
-    def test_it_names_the_file_and_the_row_count(self) -> None:
-        rendered = " ".join(
-            _texts(import_up_to_date_body(self.IDENTICAL, "export.csv"))
+    def test_it_says_why_nothing_was_done_in_dots_not_cards(self) -> None:
+        """ "0 changes" alone reads as a failed import: that this exact file
+        was already imported is the whole message. Nothing lands, so nothing
+        earns a card, and a no-op is not a warning, so no dot catches the
+        eye."""
+        body = import_up_to_date_body(
+            {"rows_total": 18343, "identical_batch_id": 7}, "export.csv"
         )
-        assert "export.csv" in rendered
-        assert "18,343" in rendered
-
-    def test_the_outcome_is_dots_not_cards(self) -> None:
-        """Nothing lands, so nothing earns a card. A row of zeroes in the
-        chrome that means "this reaches your ledger" says the opposite of
-        what happened."""
-        body = import_up_to_date_body(self.IDENTICAL, "export.csv")
+        rendered = " ".join(_texts(body))
+        for said in (
+            "export.csv",
+            "18,343",
+            "Nothing has been written",
+            "lready imported",
+        ):
+            assert said in rendered
         assert not _of_type(body, MetricCard)
-        assert "0 changes" in _dots(body)
-
-    def test_the_dots_are_muted(self) -> None:
-        """A no-op is not a warning. Nothing here should catch the eye."""
-        for _label, color in _dots(
-            import_up_to_date_body(self.IDENTICAL, "e.csv")
-        ).items():
-            assert color == ft.Colors.ON_SURFACE_VARIANT
-
-    def test_it_says_nothing_was_written(self) -> None:
-        rendered = " ".join(
-            _texts(import_up_to_date_body(self.IDENTICAL, "export.csv"))
-        )
-        assert "Nothing has been written" in rendered
-
-    def test_it_explains_why_there_is_nothing_to_do(self) -> None:
-        """ "0 changes" alone reads as a failed import. The reason - you
-        already imported this exact file - is the whole message."""
-        rendered = " ".join(
-            _texts(import_up_to_date_body(self.IDENTICAL, "export.csv"))
-        )
-        assert "already imported" in rendered.lower()
+        dots = _dots(body)
+        assert "0 changes" in dots
+        assert set(dots.values()) == {ft.Colors.ON_SURFACE_VARIANT}
 
 
 class TestTheFootnoteWraps:
@@ -447,38 +326,29 @@ class TestTheFootnoteWraps:
     exactly what would get dropped by an innocent-looking refactor.
     """
 
-    def _footnote_rows(self, body: ft.Control) -> list[ft.Row]:
-        return [
-            row
-            for row in _of_type(body, ft.Row)
-            if any(
-                isinstance(c, ft.Icon) and c.name == ft.Icons.INFO_OUTLINE
-                for c in (row.controls or [])
-            )
-        ]
-
     def test_every_dialog_constrains_its_footnote(self) -> None:
+        """And its icon sits with the first line: centred against a note
+        that wraps to two, it floats into the gap between them."""
         for body in (
-            import_preview_body(PREVIEW, "export.csv"),
+            _preview(),
             import_up_to_date_body(
                 {"rows_total": 18343, "identical_batch_id": 7}, "export.csv"
             ),
         ):
-            rows = self._footnote_rows(body)
+            rows = [
+                row
+                for row in _of_type(body, ft.Row)
+                if any(
+                    isinstance(c, ft.Icon) and c.name == ft.Icons.INFO_OUTLINE
+                    for c in (row.controls or [])
+                )
+            ]
             assert rows, "no footnote found"
             for row in rows:
                 assert any(getattr(c, "expand", None) for c in (row.controls or [])), (
                     "the footnote text is unbounded and will overflow"
                 )
-
-    def test_the_icon_sits_with_the_first_line(self) -> None:
-        """Centred against a note that wraps to two lines, the icon
-        floats into the gap between them."""
-        body = import_up_to_date_body(
-            {"rows_total": 18343, "identical_batch_id": 7}, "export.csv"
-        )
-        for row in self._footnote_rows(body):
-            assert row.vertical_alignment == ft.CrossAxisAlignment.START
+                assert row.vertical_alignment == ft.CrossAxisAlignment.START
 
 
 class TestInvestmentTargetOptions:
@@ -492,28 +362,24 @@ class TestInvestmentTargetOptions:
         {"id": 4, "name": "House", "account_type": "property"},
     ]
 
-    def test_only_investment_accounts_are_offered(self) -> None:
-        options, _default = investment_target_options(self.ACCOUNTS, None)
+    # Importing a ledger while a checking account happens to be selected must
+    # not aim the trades at the checking account.
+    @pytest.mark.parametrize(("selected", "default"), [(3, "3"), (1, "new")])
+    def test_only_investment_accounts_are_offered(
+        self, selected: int, default: str
+    ) -> None:
+        options, picked = investment_target_options(self.ACCOUNTS, selected)
         labels = [label for _key, label in options]
         assert "Traditional IRA" in labels
         assert "HSA Investments" in labels
         assert "Chase Checking" not in labels
         assert "House" not in labels
+        assert picked == default
 
     def test_create_new_is_always_offered(self) -> None:
         options, default = investment_target_options([], None)
         assert options == [("new", "Create a new account...")]
         # With nothing to pick, creating is the default, not an error.
-        assert default == "new"
-
-    def test_selected_brokerage_account_is_the_default(self) -> None:
-        _options, default = investment_target_options(self.ACCOUNTS, 3)
-        assert default == "3"
-
-    def test_selected_non_investment_account_defaults_to_new(self) -> None:
-        # Importing a ledger while a checking account happens to be
-        # selected must not aim the trades at the checking account.
-        _options, default = investment_target_options(self.ACCOUNTS, 1)
         assert default == "new"
 
 
@@ -533,34 +399,21 @@ class TestInvestmentPreviewBody:
         ],
     }
 
-    def _texts(self, control) -> list:
-        if control is None:
-            return []
-        found = [control] if hasattr(control, "value") else []
-        for child in getattr(control, "controls", None) or []:
-            found.extend(self._texts(child))
-        found.extend(self._texts(getattr(control, "content", None)))
-        return found
-
-    def test_total_value_closes_the_column_in_teal(self) -> None:
-        body = investment_import_preview_body(self.PREVIEW)
-        texts = [t for t in self._texts(body) if isinstance(t.value, str)]
-        total = next(t for t in texts if t.value == "$3,732.30")
-        assert total.color == Theme.Colors.PRIMARY
-        # Under the rows, not in the header: the total is the LAST value
-        # rendered, where the eye lands after scanning the column.
-        values = [t.value for t in texts]
-        assert values.index("$3,732.30") > values.index("$2,122.30")
-
-    def test_name_is_primary_and_shares_are_secondary(self) -> None:
-        body = investment_import_preview_body(self.PREVIEW)
-        texts = self._texts(body)
-        name = next(t for t in texts if t.value == "Schwab Small Cap Index")
-        shares = next(t for t in texts if t.value == "55.850 shares")
-        value = next(t for t in texts if t.value == "$2,122.30")
+    def test_each_figure_has_its_weight_and_the_total_closes_the_column(self) -> None:
+        """In teal, and the LAST value rendered: where the eye lands after
+        scanning the column, not in the header."""
+        shown = {
+            t.value: (i, t)
+            for i, t in enumerate(_walk(investment_import_preview_body(self.PREVIEW)))
+            if isinstance(getattr(t, "value", None), str)
+        }
+        (_, name), (_, shares) = shown["Schwab Small Cap Index"], shown["55.850 shares"]
+        (value_at, value), (total_at, total) = shown["$2,122.30"], shown["$3,732.30"]
         assert isinstance(name, PrimaryText)
-        assert shares.color == ft.Colors.ON_SURFACE_VARIANT
+        assert shares.color == MUTED
         assert not isinstance(value, SecondaryText)
+        assert total.color == Theme.Colors.PRIMARY
+        assert total_at > value_at
 
 
 class TestUpToDateFile:
@@ -576,10 +429,6 @@ class TestUpToDateFile:
     }
 
     def test_zero_changes_means_nothing_to_import(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal.import_summary import (
-            nothing_to_import,
-        )
-
         assert nothing_to_import(self.UP_TO_DATE)
         assert nothing_to_import({"identical_batch_id": 7})
         assert not nothing_to_import({**self.UP_TO_DATE, "rows_inserted": 3})
@@ -588,10 +437,6 @@ class TestUpToDateFile:
         assert not nothing_to_import({**self.UP_TO_DATE, "rows_error": 2})
 
     def test_the_body_says_up_to_date_not_identical(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal.import_summary import (
-            import_up_to_date_body,
-        )
-
         body = import_up_to_date_body(self.UP_TO_DATE, "export.csv")
         dots = _dots(body)
         assert "up to date" in dots
@@ -599,10 +444,6 @@ class TestUpToDateFile:
         assert not _of_type(body, MetricCard)
 
     def test_the_identical_case_keeps_its_own_words(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal.import_summary import (
-            import_up_to_date_body,
-        )
-
         body = import_up_to_date_body(
             {"rows_total": 5, "identical_batch_id": 7}, "export.csv"
         )

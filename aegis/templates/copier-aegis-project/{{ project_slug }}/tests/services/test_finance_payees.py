@@ -12,156 +12,138 @@ from datetime import date
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.finance.domains.detection import declare_recurring
+from app.services.finance.models import FinanceMerchant, FinanceTransaction
 from app.services.finance.service import FinanceService
 from app.services.finance.utils import UnknownRowError
+from tests.services._finance_factories import live_streams
 from tests.services._finance_factories import seed_account as _account
 from tests.services._finance_factories import seed_payee_txn as _txn
 
 
-class TestUpdateMerchant:
-    @pytest.mark.asyncio
-    async def test_website_can_be_changed_without_touching_transactions(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The whole point: fixing a logo is not a filing decision."""
-        account = await _account(svc)
-        txn = await _txn(svc, account.id, "CITIZENS BANK", date(2026, 7, 1), -5_000)
-        merchant = await svc.create_merchant("Citizens", owner_user_id=1)
-        await svc.assign_merchant([txn.id], merchant.id, owner_user_id=1)
+async def _named(
+    svc: FinanceService, payee: FinanceMerchant, descriptor: str, count: int
+) -> list[FinanceTransaction]:
+    """``count`` monthly payments of $10, given to ``payee``."""
+    account = await _account(svc)
+    txns = [
+        await _txn(svc, account.id, descriptor, date(2026, month, 4), -1_000)
+        for month in range(1, count + 1)
+    ]
+    await svc.assign_merchant([t.id for t in txns], payee.id, owner_user_id=1)
+    return txns
 
-        updated = await svc.update_merchant(
-            merchant.id, website_url="citizensbank.com", owner_user_id=1
+
+async def _listed(svc: FinanceService) -> set[int | None]:
+    return {m.id for m in await svc.list_merchants(owner_user_id=1)}
+
+
+class TestUpdateMerchant:
+    @pytest.mark.parametrize(
+        ("change", "after"),
+        [
+            # Fixing a logo is not a filing decision.
+            (
+                {"website_url": "citizensbank.com"},
+                ("Citizens", "citizensbank.com"),
+            ),
+            # A partial edit must not blank the fields it did not mention.
+            ({"name": "Citizens Bank"}, ("Citizens Bank", "wrong.com")),
+            # Distinct from omitting it: a deliberate "stop guessing from
+            # this address".
+            ({"website_url": ""}, ("Citizens", None)),
+        ],
+    )
+    async def test_an_edit_changes_what_it_says_and_no_transaction(
+        self,
+        change: dict[str, str],
+        after: tuple[str, str | None],
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+    ) -> None:
+        payee = await svc.create_merchant(
+            "Citizens", owner_user_id=1, website_url="wrong.com"
         )
+        (txn,) = await _named(svc, payee, "CITIZENS BANK", 1)
+
+        updated = await svc.update_merchant(payee.id, owner_user_id=1, **change)
 
         assert updated is not None
-        assert updated.website_url == "citizensbank.com"
+        assert (updated.name, updated.website_url) == after
         await async_db_session.refresh(txn)
-        assert txn.merchant_id == merchant.id  # unchanged
+        assert txn.merchant_id == payee.id
 
-    @pytest.mark.asyncio
     async def test_a_payee_with_no_backlog_is_still_editable(
         self, svc: FinanceService
     ) -> None:
-        """The dead end being removed - the old path needed unassigned
-        transactions to exist before it would let you edit anything."""
-        merchant = await svc.create_merchant("Citizens", owner_user_id=1)
+        """The old path needed unassigned transactions to exist before it
+        would let you edit anything."""
+        payee = await svc.create_merchant("Citizens", owner_user_id=1)
 
         updated = await svc.update_merchant(
-            merchant.id, website_url="citizensbank.com", owner_user_id=1
+            payee.id, website_url="citizensbank.com", owner_user_id=1
         )
 
         assert updated is not None
         assert updated.website_url == "citizensbank.com"
 
-    @pytest.mark.asyncio
-    async def test_renaming_a_payee_keeps_its_transactions(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        txn = await _txn(svc, account.id, "SQ *JOES", date(2026, 7, 1), -500)
-        merchant = await svc.create_merchant("Joes", owner_user_id=1)
-        await svc.assign_merchant([txn.id], merchant.id, owner_user_id=1)
-
-        updated = await svc.update_merchant(
-            merchant.id, name="Joe's Coffee", owner_user_id=1
-        )
-
-        assert updated is not None and updated.name == "Joe's Coffee"
-        await async_db_session.refresh(txn)
-        assert txn.merchant_id == merchant.id
-
-    @pytest.mark.asyncio
-    async def test_omitted_fields_are_left_alone(self, svc: FinanceService) -> None:
-        """A partial edit must not blank the fields it did not mention -
-        setting a website should not wipe the default category."""
-        merchant = await svc.create_merchant(
-            "Citizens", owner_user_id=1, website_url="citizens.com"
-        )
-        merchant.default_category_id = None
-        await svc.update_merchant(merchant.id, name="Citizens Bank", owner_user_id=1)
-
-        refreshed = await svc.update_merchant(merchant.id, owner_user_id=1)
-
-        assert refreshed is not None
-        assert refreshed.name == "Citizens Bank"
-        assert refreshed.website_url == "citizens.com"  # survived the rename
-
-    @pytest.mark.asyncio
-    async def test_a_blank_website_clears_it(self, svc: FinanceService) -> None:
-        """Distinct from omitting it: an empty string is a deliberate
-        "stop guessing from this address"."""
-        merchant = await svc.create_merchant(
-            "Citizens", owner_user_id=1, website_url="wrong.com"
-        )
-
-        updated = await svc.update_merchant(
-            merchant.id, website_url="", owner_user_id=1
-        )
-
-        assert updated is not None
-        assert updated.website_url is None
-
-    @pytest.mark.asyncio
     async def test_an_unknown_payee_is_refused(self, svc: FinanceService) -> None:
         with pytest.raises(UnknownRowError):
             await svc.update_merchant(9_999, name="Nope", owner_user_id=1)
 
-
-class TestMerchantUsage:
-    """The table needs weight, not just names - which payee is worth
-    correcting is a function of how much money runs through it."""
-
-    @pytest.mark.asyncio
-    async def test_usage_counts_totals_and_last_seen(self, svc: FinanceService) -> None:
-        account = await _account(svc)
-        merchant = await svc.create_merchant("Acme", owner_user_id=1)
-        txns = [
-            await _txn(svc, account.id, "ACME", date(2026, m, 4), -1_000)
-            for m in range(1, 4)
-        ]
-        await svc.assign_merchant([t.id for t in txns], merchant.id, owner_user_id=1)
-
-        usage = await svc.merchant_usage(owner_user_id=1)
-
-        assert usage[merchant.id]["count"] == 3
-        assert usage[merchant.id]["total_amount"] == -3_000
-        assert usage[merchant.id]["last_date"] == date(2026, 3, 4)
-
-    @pytest.mark.asyncio
-    async def test_a_payee_with_no_transactions_is_absent(
-        self, svc: FinanceService
+    @pytest.mark.parametrize(
+        ("before", "name"),
+        [
+            # These normalize to the SAME key: the apostrophe is stripped
+            # either way, so the common fix cannot desync anything.
+            ("Mcdonald S", "McDonald's"),
+            # This one changes the key. Left stale, the picker's "+ Create"
+            # no longer finds this payee under its own name, and mints a
+            # duplicate beside it.
+            ("Joes", "Joe's Coffee"),
+        ],
+    )
+    async def test_a_renamed_payee_is_found_by_its_new_name(
+        self, before: str, name: str, svc: FinanceService
     ) -> None:
-        """Absent rather than zero-filled: the caller defaults it, and a
-        grouped query has nothing to report for an unused payee."""
-        merchant = await svc.create_merchant("Unused", owner_user_id=1)
+        payee = await svc.create_merchant(before, owner_user_id=1)
 
-        usage = await svc.merchant_usage(owner_user_id=1)
+        await svc.update_merchant(payee.id, name=name, owner_user_id=1)
+        again = await svc.create_merchant(name, owner_user_id=1)
 
-        assert merchant.id not in usage
+        assert again.id == payee.id
+        assert await _listed(svc) == {payee.id}
 
 
-class TestPayeeTransactions:
-    """The drill-down reads the register's own endpoint rather than
-    slicing client-side - a busy payee here is over a thousand rows."""
+async def test_usage_is_what_runs_through_a_payee(svc: FinanceService) -> None:
+    """Which payee is worth correcting is a function of how much money runs
+    through it. One with none is absent rather than zero-filled: the caller
+    defaults it."""
+    payee = await svc.create_merchant("Acme", owner_user_id=1)
+    await svc.create_merchant("Unused", owner_user_id=1)
+    await _named(svc, payee, "ACME", 3)
 
-    @pytest.mark.asyncio
-    async def test_transactions_filter_to_one_payee(self, svc: FinanceService) -> None:
-        account = await _account(svc)
-        target = await svc.create_merchant("Target", owner_user_id=1)
-        mine = [
-            await _txn(svc, account.id, "TARGET T-1234", date(2026, m, 4), -1_000)
-            for m in range(1, 4)
-        ]
-        other = await _txn(svc, account.id, "STARBUCKS", date(2026, 5, 1), -600)
-        await svc.assign_merchant([t.id for t in mine], target.id, owner_user_id=1)
+    usage = await svc.merchant_usage(owner_user_id=1)
 
-        rows, total = await svc.list_transactions(
-            owner_user_id=1, merchant_id=target.id, page_size=500
-        )
+    assert usage == {
+        payee.id: {"count": 3, "total_amount": -3_000, "last_date": date(2026, 3, 4)}
+    }
 
-        assert total == 3
-        assert {r.id for r in rows} == {t.id for t in mine}
-        assert other.id not in {r.id for r in rows}
+
+async def test_the_register_filters_to_one_payee(svc: FinanceService) -> None:
+    """The drill-down reads the register's own endpoint rather than slicing
+    client-side - a busy payee here is over a thousand rows."""
+    target = await svc.create_merchant("Target", owner_user_id=1)
+    other = await svc.create_merchant("Starbucks", owner_user_id=1)
+    mine = await _named(svc, target, "TARGET T-1234", 3)
+    await _named(svc, other, "STARBUCKS", 1)
+
+    rows, total = await svc.list_transactions(
+        owner_user_id=1, merchant_id=target.id, page_size=500
+    )
+
+    assert total == 3
+    assert {r.id for r in rows} == {t.id for t in mine}
 
 
 class TestMergeMerchants:
@@ -171,161 +153,72 @@ class TestMergeMerchants:
     are still two rows), so merging has to be its own deliberate action.
     """
 
-    @pytest.mark.asyncio
-    async def test_transactions_move_to_the_survivor(self, svc: FinanceService) -> None:
-        account = await _account(svc)
-        keep = await svc.create_merchant("Shop Rite", owner_user_id=1)
-        drop = await svc.create_merchant("ShopRite", owner_user_id=1)
-        mine = [
-            await _txn(svc, account.id, "SHOPRITE 123", date(2026, m, 4), -1_000)
-            for m in range(1, 4)
-        ]
-        theirs = await _txn(svc, account.id, "SHOP RITE", date(2026, 5, 1), -2_000)
-        await svc.assign_merchant([t.id for t in mine], drop.id, owner_user_id=1)
-        await svc.assign_merchant([theirs.id], keep.id, owner_user_id=1)
+    @pytest.fixture
+    async def keep(self, svc: FinanceService) -> FinanceMerchant:
+        return await svc.create_merchant("Shop Rite", owner_user_id=1)
+
+    @pytest.fixture
+    async def drop(self, svc: FinanceService) -> FinanceMerchant:
+        return await svc.create_merchant("ShopRite", owner_user_id=1)
+
+    async def test_transactions_move_and_the_merged_payee_goes(
+        self, svc: FinanceService, keep: FinanceMerchant, drop: FinanceMerchant
+    ) -> None:
+        await _named(svc, drop, "SHOPRITE 123", 3)
+        await _named(svc, keep, "SHOP RITE", 1)
 
         moved = await svc.merge_merchants([drop.id], keep.id, owner_user_id=1)
 
         assert moved == 3
         usage = await svc.merchant_usage(owner_user_id=1)
-        assert usage[keep.id]["count"] == 4
-
-    @pytest.mark.asyncio
-    async def test_the_merged_payee_disappears_from_the_directory(
-        self, svc: FinanceService
-    ) -> None:
-        keep = await svc.create_merchant("Shop Rite", owner_user_id=1)
-        drop = await svc.create_merchant("ShopRite", owner_user_id=1)
-
-        await svc.merge_merchants([drop.id], keep.id, owner_user_id=1)
-
-        names = {m.id for m in await svc.list_merchants(owner_user_id=1)}
-        assert keep.id in names
-        assert drop.id not in names
+        assert {payee: used["count"] for payee, used in usage.items()} == {keep.id: 4}
+        assert await _listed(svc) == {keep.id}
         with pytest.raises(UnknownRowError):  # one no list shows
             await svc.update_merchant(drop.id, name="Shoprite", owner_user_id=1)
 
-    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("own", "kept"), [(None, "shoprite.com"), ("right.com", "right.com")]
+    )
     async def test_a_website_is_inherited_only_when_the_survivor_lacks_one(
-        self, svc: FinanceService
+        self, own: str | None, kept: str, svc: FinanceService
     ) -> None:
         """Merging should not throw away the one piece of curation the
         loser had - but it must never overwrite the winner's."""
-        bare = await svc.create_merchant("Shop Rite", owner_user_id=1)
-        curated = await svc.create_merchant(
-            "ShopRite", owner_user_id=1, website_url="shoprite.com"
-        )
+        winner, loser = [
+            await svc.create_merchant(name, owner_user_id=1, website_url=url)
+            for name, url in (("Shop Rite", own), ("ShopRite", "shoprite.com"))
+        ]
 
-        await svc.merge_merchants([curated.id], bare.id, owner_user_id=1)
+        await svc.merge_merchants([loser.id], winner.id, owner_user_id=1)
 
-        survivor = await svc.update_merchant(bare.id, owner_user_id=1)
+        survivor = await svc.update_merchant(winner.id, owner_user_id=1)
         assert survivor is not None
-        assert survivor.website_url == "shoprite.com"
+        assert survivor.website_url == kept
 
-    @pytest.mark.asyncio
-    async def test_the_survivors_own_website_wins(self, svc: FinanceService) -> None:
-        keep = await svc.create_merchant(
-            "Shop Rite", owner_user_id=1, website_url="right.com"
-        )
-        drop = await svc.create_merchant(
-            "ShopRite", owner_user_id=1, website_url="wrong.com"
-        )
-
-        await svc.merge_merchants([drop.id], keep.id, owner_user_id=1)
-
-        survivor = await svc.update_merchant(keep.id, owner_user_id=1)
-        assert survivor is not None
-        assert survivor.website_url == "right.com"
-
-    @pytest.mark.asyncio
     async def test_recurring_streams_follow_the_survivor(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        keep: FinanceMerchant,
+        drop: FinanceMerchant,
     ) -> None:
         """A bill still pointing at a payee that no longer exists would
         lose its name and its icon."""
-        from app.services.finance.domains.detection import declare_recurring
-
-        account = await _account(svc)
-        keep = await svc.create_merchant("Shop Rite", owner_user_id=1)
-        drop = await svc.create_merchant("ShopRite", owner_user_id=1)
-        txns = [
-            await _txn(svc, account.id, "SHOPRITE", date(2026, m, 4), -1_000)
-            for m in range(1, 5)
-        ]
-        await svc.assign_merchant([t.id for t in txns], drop.id, owner_user_id=1)
+        txns = await _named(svc, drop, "SHOPRITE", 4)
         await declare_recurring(async_db_session, [txns[0].id], owner_user_id=1)
 
         await svc.merge_merchants([drop.id], keep.id, owner_user_id=1)
 
-        from sqlmodel import select
+        streams = await live_streams(async_db_session)
+        assert {s.merchant_id for s in streams} == {keep.id}
 
-        from app.services.finance.models import FinanceRecurringStream
-
-        streams = (
-            await async_db_session.exec(
-                select(FinanceRecurringStream).where(
-                    FinanceRecurringStream.deleted_at.is_(None)
-                )
-            )
-        ).all()
-        assert streams
-        assert all(s.merchant_id == keep.id for s in streams)
-
-    @pytest.mark.asyncio
-    async def test_merging_a_payee_into_itself_is_refused(
-        self, svc: FinanceService
+    async def test_a_merge_into_itself_is_a_no_op(
+        self, svc: FinanceService, keep: FinanceMerchant
     ) -> None:
-        """Otherwise it would soft-delete the survivor and strand every
+        """Into itself it would soft-delete the survivor and strand every
         transaction it just moved onto a deleted row."""
-        keep = await svc.create_merchant("Shop Rite", owner_user_id=1)
-
-        moved = await svc.merge_merchants([keep.id], keep.id, owner_user_id=1)
-
-        assert moved == 0
-        assert keep.id in {m.id for m in await svc.list_merchants(owner_user_id=1)}
-
-    @pytest.mark.asyncio
-    async def test_an_unknown_survivor_takes_nothing(self, svc: FinanceService) -> None:
-        drop = await svc.create_merchant("ShopRite", owner_user_id=1)
-
+        assert await svc.merge_merchants([keep.id], keep.id, owner_user_id=1) == 0
         with pytest.raises(UnknownRowError):
-            await svc.merge_merchants([drop.id], 9_999, owner_user_id=1)
+            await svc.merge_merchants([keep.id], 9_999, owner_user_id=1)
 
-        assert drop.id in {m.id for m in await svc.list_merchants(owner_user_id=1)}
-
-
-class TestRenameKeepsTheDedupKey:
-    """``normalized_name`` is what duplicate detection matches on, so a
-    rename that leaves it stale re-opens the very duplicate this page
-    exists to close."""
-
-    @pytest.mark.asyncio
-    async def test_a_punctuation_only_fix_is_already_stable(
-        self, svc: FinanceService
-    ) -> None:
-        """ "Mcdonald S" and "McDonald\'s" normalize to the SAME key, since
-        normalize_payee strips the apostrophe either way - so the common
-        fix cannot desync anything."""
-        merchant = await svc.create_merchant("Mcdonald S", owner_user_id=1)
-
-        await svc.update_merchant(merchant.id, name="McDonald's", owner_user_id=1)
-        again = await svc.create_merchant("McDonald's", owner_user_id=1)
-
-        assert again.id == merchant.id
-        assert len(await svc.list_merchants(owner_user_id=1)) == 1
-
-    @pytest.mark.asyncio
-    async def test_a_rename_that_changes_the_key_updates_it(
-        self, svc: FinanceService
-    ) -> None:
-        """The case that can desync: renaming to something that normalizes
-        differently. Leave the key stale and the picker\'s "+ Create" no
-        longer finds this payee under its own name, minting a duplicate
-        beside it - the exact thing the merge tool exists to clean up."""
-        merchant = await svc.create_merchant("Joes", owner_user_id=1)
-
-        await svc.update_merchant(merchant.id, name="Joe's Coffee", owner_user_id=1)
-        again = await svc.create_merchant("Joe's Coffee", owner_user_id=1)
-
-        assert again.id == merchant.id
-        assert len(await svc.list_merchants(owner_user_id=1)) == 1
+        assert await _listed(svc) == {keep.id}

@@ -13,9 +13,10 @@ rejects unknown keys.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import errno
-import socket
 from pathlib import Path
+import socket
 
 import pytest
 
@@ -37,12 +38,22 @@ def _listen_free() -> socket.socket:
     return sock
 
 
+@pytest.fixture
+def busy() -> Iterator[int]:
+    """A port something is listening on."""
+    with _listen_free() as sock:
+        yield sock.getsockname()[1]
+
+
 def _free_port() -> int:
     """Return a currently-free port (bound to 0, then closed)."""
     sock = _listen_free()
     port = sock.getsockname()[1]
     sock.close()
     return port
+
+
+EINVAL = OSError(errno.EINVAL, "self-connect")
 
 
 class _FakeSocket:
@@ -68,17 +79,10 @@ class TestFindFreePort:
         base = _free_port()
         assert _find_free_port(base, max_attempts=5) == base
 
-    def test_skips_a_busy_port(self) -> None:
-        blocker = _listen_free()
-        try:
-            taken = blocker.getsockname()[1]
-            assert _find_free_port(taken, max_attempts=50) > taken
-        finally:
-            blocker.close()
+    def test_skips_a_busy_port(self, busy: int) -> None:
+        assert _find_free_port(busy, max_attempts=50) > busy
 
-    def test_raises_when_range_exhausted(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_raises_when_range_exhausted(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(resolve_ports_module, "_is_free", lambda port: False)
         with pytest.raises(RuntimeError):
             _find_free_port(50000, max_attempts=3)
@@ -124,52 +128,35 @@ class TestBothLoopbacks:
         assert _is_free(port) is True
 
 
-class TestEinvalRetry:
+@pytest.mark.parametrize(
+    ("outcomes", "free"),
+    [
+        # A successful connect means something IS listening.
+        pytest.param([EINVAL, None], False, id="then_answered"),
+        pytest.param([EINVAL] * 3, False, id="persistent_falls_back_to_busy"),
+        pytest.param([ConnectionRefusedError()], True, id="refused"),
+    ],
+)
+def test_an_einval_is_asked_again_never_taken_for_busy(
+    monkeypatch: pytest.MonkeyPatch, outcomes: list[Exception | None], free: bool
+) -> None:
     """A connect() to a just-freed ephemeral port can self-collide with
     EINVAL on macOS; this is not a real "in use" signal and must be retried,
-    not mistaken for busy.
-    """
+    not mistaken for busy."""
+    fake = _FakeSocket(outcomes)
+    # The retry is the IPv4 probe's: count its attempts alone.
+    monkeypatch.setattr(resolve_ports_module, "_answers_on_ipv6", lambda port: False)
+    monkeypatch.setattr(resolve_ports_module.socket, "socket", lambda *a, **k: fake)
+    assert _is_free(12345) is free
+    assert fake.calls == len(outcomes)
 
-    @pytest.fixture(autouse=True)
-    def _ipv4_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The retry is the IPv4 probe's: count its attempts alone."""
-        monkeypatch.setattr(resolve_ports_module, "_answers_on_ipv6", lambda port: False)
 
-    def test_retries_past_einval_then_detects_free(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        outcomes: list[Exception | None] = [
-            OSError(errno.EINVAL, "self-connect"),
-            None,
-        ]
-        fake = _FakeSocket(outcomes)
-        monkeypatch.setattr(
-            resolve_ports_module.socket, "socket", lambda *a, **k: fake
-        )
-        # A successful connect means something IS listening -> busy, not free.
-        assert _is_free(12345) is False
-        assert fake.calls == 2
-
-    def test_persistent_einval_falls_back_to_busy(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        outcomes: list[Exception | None] = [OSError(errno.EINVAL, "x")] * 3
-        fake = _FakeSocket(outcomes)
-        monkeypatch.setattr(
-            resolve_ports_module.socket, "socket", lambda *a, **k: fake
-        )
-        assert _is_free(12345) is False
-        assert fake.calls == 3
-
-    def test_connection_refused_is_free(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        fake = _FakeSocket([ConnectionRefusedError()])
-        monkeypatch.setattr(
-            resolve_ports_module.socket, "socket", lambda *a, **k: fake
-        )
-        assert _is_free(12345) is True
-        assert fake.calls == 1
+def _resolved(ports_file: Path, *wanted: str) -> dict[str, int]:
+    """The ports chosen for the webserver and ``wanted``, written to
+    ``ports_file``."""
+    every = ("ingress", "postgres", "redis", "ollama", "browser", "storage")
+    asked = dict.fromkeys(every, False) | dict.fromkeys(wanted, True)
+    return resolve_ports(ports_file=ports_file, **asked)
 
 
 class TestResolvePorts:
@@ -185,164 +172,46 @@ class TestResolvePorts:
             lambda start, max_attempts=20: start,
         )
 
-    def test_writes_only_allowlisted_keys(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("wanted", "base", "key", "kept"),
+        [
+            # Host-side CLI commands call this app's own API, so the port
+            # compose published has to reach Settings like any other.
+            ((), "WEBSERVER_PORT_BASE", "WEBSERVER_HOST_PORT", True),
+            (("postgres",), "POSTGRES_PORT_BASE", "POSTGRES_HOST_PORT", True),
+            (("redis",), "REDIS_PORT_BASE", "REDIS_HOST_PORT", True),
+            (("ingress",), "INGRESS_DASHBOARD_BASE", "INGRESS_DASHBOARD_PORT", True),
+            # A shell on the host reaches both at the port compose published.
+            (("hearing",), "HEARING_PORT_BASE", "HEARING_HOST_PORT", True),
+            (("embeddings",), "EMBEDDINGS_PORT_BASE", "EMBEDDINGS_HOST_PORT", True),
+            # ``Settings`` has no field for these and loads the file with
+            # ``extra="forbid"``; only compose's environment needs them.
+            (("ingress",), "INGRESS_PORT_BASE", "INGRESS_HTTP_PORT", False),
+            (("storage",), "SEAWEEDFS_PORT_BASE", "SEAWEEDFS_HOST_PORT", False),
+        ],
+    )
+    def test_each_service_gets_a_port_kept_where_settings_reads_it(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        wanted: tuple[str, ...],
+        base: str,
+        key: str,
+        kept: bool,
     ) -> None:
-        monkeypatch.setenv("WEBSERVER_PORT_BASE", "41400")
-        monkeypatch.setenv("POSTGRES_PORT_BASE", "41401")
-        monkeypatch.setenv("REDIS_PORT_BASE", "41402")
+        monkeypatch.setenv(base, "41401")
         ports_file = tmp_path / ".env.ports"
 
-        ports = resolve_ports(
-            ingress=False,
-            postgres=True,
-            redis=True,
-            ollama=False,
-            browser=False,
-            storage=False,
-            ports_file=ports_file,
-        )
+        assert _resolved(ports_file, *wanted)[key] == 41401
 
-        content = ports_file.read_text()
-        assert "POSTGRES_HOST_PORT" in content
-        assert "REDIS_HOST_PORT" in content
-        # Host-side CLI commands call this app's own API, so the port
-        # compose published has to reach Settings like any other.
-        assert "WEBSERVER_HOST_PORT" in content
-        assert ports["WEBSERVER_HOST_PORT"] == 41400
-        assert ports["POSTGRES_HOST_PORT"] == 41401
-        assert ports["REDIS_HOST_PORT"] == 41402
+        assert (f"{key}=41401" in ports_file.read_text()) is kept
+        assert (key in ports_file.read_text()) is kept
 
-    def test_never_persists_the_ingress_http_port(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("WEBSERVER_PORT_BASE", "41410")
-        monkeypatch.setenv("INGRESS_PORT_BASE", "41411")
-        monkeypatch.setenv("INGRESS_DASHBOARD_BASE", "41412")
-        ports_file = tmp_path / ".env.ports"
-
-        ports = resolve_ports(
-            ingress=True,
-            postgres=False,
-            redis=False,
-            ollama=False,
-            browser=False,
-            storage=False,
-            ports_file=ports_file,
-        )
-
-        content = ports_file.read_text()
-        # ``Settings`` has no field for it and loads the file with
-        # ``extra="forbid"``; only compose's environment needs it.
-        assert "INGRESS_HTTP_PORT" not in content
-        assert "INGRESS_DASHBOARD_PORT" in content
-        assert ports["INGRESS_HTTP_PORT"] == 41411
-        assert ports["INGRESS_DASHBOARD_PORT"] == 41412
-
-    def test_storage_gets_a_host_port_compose_alone_needs(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("WEBSERVER_PORT_BASE", "41440")
-        monkeypatch.setenv("SEAWEEDFS_PORT_BASE", "41441")
-        ports_file = tmp_path / ".env.ports"
-
-        ports = resolve_ports(
-            ingress=False,
-            postgres=False,
-            redis=False,
-            ollama=False,
-            browser=False,
-            storage=True,
-            ports_file=ports_file,
-        )
-
-        # A second stack's S3 shifts off 8333 like every other publish;
-        # ``Settings`` has no field for it, so it stays out of the file.
-        assert ports["SEAWEEDFS_HOST_PORT"] == 41441
-        assert "SEAWEEDFS_HOST_PORT" not in ports_file.read_text()
-
-    def test_the_hearing_server_gets_a_host_port_the_app_reads(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """``make serve`` runs the hearing server (``inference[speaches]``);
-        a shell on the host reaches it on the port compose published."""
-        monkeypatch.setenv("WEBSERVER_PORT_BASE", "41450")
-        monkeypatch.setenv("HEARING_PORT_BASE", "41451")
-        ports_file = tmp_path / ".env.ports"
-
-        ports = resolve_ports(
-            ingress=False,
-            postgres=False,
-            redis=False,
-            ollama=False,
-            browser=False,
-            storage=False,
-            hearing=True,
-            ports_file=ports_file,
-        )
-
-        assert ports["HEARING_HOST_PORT"] == 41451
-        assert "HEARING_HOST_PORT=41451" in ports_file.read_text()
-
-    def test_the_embeddings_server_gets_a_host_port_the_app_reads(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """``make serve`` runs the embeddings server
-        (``inference[embeddings]``); a shell on the host reaches it on the
-        port compose published."""
-        monkeypatch.setenv("WEBSERVER_PORT_BASE", "41460")
-        monkeypatch.setenv("EMBEDDINGS_PORT_BASE", "41461")
-        ports_file = tmp_path / ".env.ports"
-
-        ports = resolve_ports(
-            ingress=False,
-            postgres=False,
-            redis=False,
-            ollama=False,
-            browser=False,
-            storage=False,
-            embeddings=True,
-            ports_file=ports_file,
-        )
-
-        assert ports["EMBEDDINGS_HOST_PORT"] == 41461
-        assert "EMBEDDINGS_HOST_PORT=41461" in ports_file.read_text()
-
-    def test_only_resolves_requested_resources(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("WEBSERVER_PORT_BASE", "41420")
-        ports_file = tmp_path / ".env.ports"
-
-        ports = resolve_ports(
-            ingress=False,
-            postgres=False,
-            redis=False,
-            ollama=False,
-            browser=False,
-            storage=False,
-            ports_file=ports_file,
-        )
-
-        assert set(ports) == {"WEBSERVER_HOST_PORT"}
-
-    def test_truncates_file_each_run(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("WEBSERVER_PORT_BASE", "41430")
-        monkeypatch.setenv("REDIS_PORT_BASE", "41431")
+    def test_each_run_writes_only_what_it_was_asked_for(self, tmp_path: Path) -> None:
         ports_file = tmp_path / ".env.ports"
         ports_file.write_text("STALE_KEY=1\n")
 
-        resolve_ports(
-            ingress=False,
-            postgres=False,
-            redis=True,
-            ollama=False,
-            browser=False,
-            storage=False,
-            ports_file=ports_file,
-        )
+        assert set(_resolved(ports_file)) == {"WEBSERVER_HOST_PORT"}
 
         assert "STALE_KEY" not in ports_file.read_text()
 
@@ -371,17 +240,7 @@ class TestResolvePorts:
         ports_file = tmp_path / ".env.ports"
         ports_file.write_text("# last run\nWEBSERVER_HOST_PORT=41500\n")
 
-        ports = resolve_ports(
-            ingress=False,
-            postgres=False,
-            redis=False,
-            ollama=False,
-            browser=False,
-            storage=False,
-            ports_file=ports_file,
-        )
-
-        assert ports["WEBSERVER_HOST_PORT"] == expected
+        assert _resolved(ports_file)["WEBSERVER_HOST_PORT"] == expected
         assert f"WEBSERVER_HOST_PORT={expected}" in ports_file.read_text()
 
 
@@ -398,22 +257,10 @@ class TestDocsPort:
         base = _free_port()
         assert docs_port(base) == base
 
-    def test_it_steps_past_a_busy_port(self) -> None:
-        blocker = _listen_free()
-        try:
-            taken = blocker.getsockname()[1]
-            assert docs_port(taken) > taken
-        finally:
-            blocker.close()
-
-    def test_it_says_where_the_docs_landed(
-        self, capsys: pytest.CaptureFixture[str]
+    def test_it_steps_past_a_busy_port_and_says_where_it_landed(
+        self, busy: int, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """A resolved port is useless if the user cannot see it."""
-        blocker = _listen_free()
-        try:
-            taken = blocker.getsockname()[1]
-            chosen = docs_port(taken)
-        finally:
-            blocker.close()
+        chosen = docs_port(busy)
+        assert chosen > busy
         assert str(chosen) in capsys.readouterr().err

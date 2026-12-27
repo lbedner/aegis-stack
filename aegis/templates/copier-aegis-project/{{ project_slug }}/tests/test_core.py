@@ -1,49 +1,21 @@
-# tests/test_core.py
-"""
-Core functionality tests.
+"""The app answers, and serves what is mounted on it."""
 
-These basic tests ensure the fundamental application components work correctly.
-"""
-
-from collections.abc import Generator
-
-import pytest
-from app.integrations.main import create_integrated_app
 from fastapi.testclient import TestClient
 
 
-@pytest.fixture
-def client() -> Generator[TestClient, None, None]:
-    """Create a test client for the FastAPI app."""
-    app = create_integrated_app()
-    with TestClient(app) as test_client:
-        yield test_client
-
-
 def test_health_endpoint(client: TestClient) -> None:
-    """Test that the health endpoint works."""
+    """The liveness probe: 200 whatever its components are doing."""
     response = client.get("/health/")
-    # Should return 200 for healthy or 503 for unhealthy, both are valid responses
-    assert response.status_code in [200, 503]
-
-    data = response.json()
-    # Check the enhanced health endpoint format
-    assert isinstance(data["healthy"], bool)
-    assert "status" in data
-    assert "components" in data
-    assert "timestamp" in data
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["healthy"], body["status"], body["components"]) == (
+        True,
+        "healthy",
+        {},
+    )
+    assert body["timestamp"]
 
 
 def test_flet_app_mount(client: TestClient) -> None:
-    """Test that the Flet frontend is mounted at /dashboard."""
-    response = client.get("/dashboard", follow_redirects=False)
-    # Should serve the Flet app (might be redirect or direct serve)
-    assert response.status_code in [200, 301, 302, 307, 308]
-
-
-@pytest.mark.asyncio
-async def test_app_creation() -> None:
-    """Test that the app can be created without errors."""
-    app = create_integrated_app()
-    assert app is not None
-    assert hasattr(app, "router")
+    """The Flet frontend is mounted at /dashboard."""
+    assert client.get("/dashboard").status_code == 200

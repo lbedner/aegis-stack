@@ -20,7 +20,7 @@ from app.services.system.models import (
 )
 from app.services.system.ui import get_component_title
 from tests.web.dom import none, one, select, text
-from tests.web.overseer import sent_events, sign_in, status_with
+from tests.web.overseer import page_html, sent_events, sign_in, status_with
 
 METADATA: dict[str, Any] = {
     "implementation": "redis",
@@ -157,10 +157,7 @@ def signed_in(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestCl
 
 
 def _get(client: TestClient, section: str = "") -> str:
-    url = "/overseer/components/cache" + (f"/{section}" if section else "")
-    response = client.get(url)
-    assert response.status_code == 200
-    return response.text
+    return page_html(client, "/overseer/components/cache", section)
 
 
 class TestSections:
@@ -177,34 +174,41 @@ class TestSections:
 
 
 class TestOverview:
-    def test_the_flet_figures_lead(self, signed_in: TestClient) -> None:
-        strip = text(one(_get(signed_in), "#redis-figures"))
+    def test_the_flet_figures_lead_and_the_keyspace_streams_a_cell_per_key(
+        self, signed_in: TestClient
+    ) -> None:
+        html = _get(signed_in)
+        strip = text(one(html, "#redis-figures"))
         for figure in ("1.2M", "12", "95.5%", "3", "1d 1h 1m"):
             assert figure in strip
 
-    def test_the_keyspace_streams_itself(self, signed_in: TestClient) -> None:
-        """Pushed over SSE while the page is open; the browser never polls."""
-        card = one(_get(signed_in), "#redis-keyspace")
+        # Pushed over SSE while the page is open; the browser never polls.
+        card = one(html, "#redis-keyspace")
         assert card.get("sse-connect") == overseer_redis.KEYSPACE_EVENTS
         assert one(card, "[sse-swap]").get("sse-swap") == overseer_redis.KEYSPACE_EVENT
         assert card.get("hx-trigger") is None
 
-    def test_a_cell_per_key_coloured_by_family(self, signed_in: TestClient) -> None:
-        html = _get(signed_in)
+        assert "1 cell ≈" not in text(one(html, "#redis-keyspace"))
+
         cells = select(html, "#redis-keyspace .keyspace__cell")
         assert len(cells) == len(KEYSPACE.cells)
         assert [c.get("data-family") for c in cells[:3]] == ["0", "0", "unclaimed"]
         assert cells[0].get("data-active") == "true"
 
-    def test_the_legend_says_what_each_family_is_for(
+    def test_the_legend_says_what_each_family_is_for_and_loads_it(
         self, signed_in: TestClient
     ) -> None:
-        rows = select(_get(signed_in), "#redis-keyspace [data-legend]")
+        html = _get(signed_in)
+        rows = select(html, "#redis-keyspace [data-legend]")
         first = text(rows[0])
         assert "Traffic sources" in first
         assert "Requests per client IP, one sorted set per hour" in first
         assert "no keys yet" in text(rows[1])
         assert "Unclaimed" in text(rows[2])
+
+        row = select(html, "#redis-keyspace [data-legend]")[0]
+        assert row.get("hx-get") == f"{overseer_redis.PARTIALS}/family/0"
+        assert row.get("hx-target") == "#redis-family"
 
     def test_a_crowded_grid_says_what_a_cell_stands_for(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
@@ -214,14 +218,6 @@ class TestOverview:
 
         monkeypatch.setattr(overseer_redis, "load_keyspace", crowded)
         assert "1 cell ≈ 55 keys" in text(one(_get(signed_in), "#redis-keyspace"))
-
-    def test_a_sparse_grid_is_a_cell_per_key(self, signed_in: TestClient) -> None:
-        assert "1 cell ≈" not in text(one(_get(signed_in), "#redis-keyspace"))
-
-    def test_picking_a_family_loads_its_detail(self, signed_in: TestClient) -> None:
-        row = select(_get(signed_in), "#redis-keyspace [data-legend]")[0]
-        assert row.get("hx-get") == f"{overseer_redis.PARTIALS}/family/0"
-        assert row.get("hx-target") == "#redis-family"
 
     def test_an_empty_keyspace_says_so(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
@@ -239,24 +235,17 @@ class TestFamilyDetail:
     def test_reads_the_family_in_its_owners_words(self, signed_in: TestClient) -> None:
         response = signed_in.get(f"{overseer_redis.PARTIALS}/family/0")
         assert response.status_code == 200
-        html = response.text
-        assert "Requests per client IP" in text(one(html, "[data-purpose]"))
-        assert "Backend traffic monitor" in text(
-            html_root := one(html, "#redis-family")
-        )
-        assert [text(th) for th in select(html_root, "thead th")] == [
-            "Source IP",
-            "Requests",
-        ]
-        assert "172.18.0.1" in text(one(html_root, "tbody"))
-
-    def test_says_how_much_it_holds_in_its_word(self, signed_in: TestClient) -> None:
-        html = signed_in.get(f"{overseer_redis.PARTIALS}/family/0").text
-        figures = text(one(html, "#redis-family [data-figures]"))
+        family = one(response.text, "#redis-family")
+        assert "Requests per client IP" in text(one(family, "[data-purpose]"))
+        assert "Backend traffic monitor" in text(family)
+        assert "traffic:sources:*" in text(family)
+        columns = [text(th) for th in select(family, "thead th")]
+        assert columns == ["Source IP", "Requests"]
+        assert "172.18.0.1" in text(one(family, "tbody"))
+        figures = text(one(family, "[data-figures]"))
         assert "Held now" in figures and "2 sources" in figures
-        assert "traffic:sources:*" in text(one(html, "#redis-family"))
-        none(html, "#redis-family [data-spark]")  # nothing dates a count
-        none(html, "#redis-family [data-groups]")
+        none(family, "[data-spark]")  # nothing dates a count
+        none(family, "[data-groups]")
 
     def test_a_stream_says_what_went_through_and_who_reads_it(
         self, signed_in: TestClient
@@ -293,18 +282,20 @@ class TestKeyspaceStream:
 
 
 class TestSlowQueries:
-    def test_each_command_names_what_it_touched(self, signed_in: TestClient) -> None:
-        """The key's family, as the keyspace map names it, and the key."""
-        rows = select(_get(signed_in, "slow-queries"), "tbody tr")
+    def test_slowest_first_flagged_and_naming_what_each_touched(
+        self, signed_in: TestClient
+    ) -> None:
+        html = _get(signed_in, "slow-queries")
+        rows = select(html, "tbody tr")
+        assert "KEYS *" in text(rows[0])
+        assert one(rows[0], "[data-tone]").get("data-tone") == "error"
+        assert "1,500.00ms" in text(rows[0])
+
+        # The key's family, as the keyspace map names it, and the key.
+        rows = select(html, "tbody tr")
         touched = text(one(rows[1], "[data-family]"))
         assert "Traffic sources" in touched and "traffic:sources:1" in touched
         none(rows[0], "[data-family]")  # KEYS * touches no one key
-
-    def test_slowest_first_and_flagged(self, signed_in: TestClient) -> None:
-        rows = select(_get(signed_in, "slow-queries"), "tbody tr")
-        assert "KEYS *" in text(rows[0])
-        assert one(rows[0], "[data-tone]").get("data-tone") == "error"
-        assert "1,500.00ms" in text(rows[0]) or "1500.00ms" in text(rows[0])
 
 
 class TestConnections:

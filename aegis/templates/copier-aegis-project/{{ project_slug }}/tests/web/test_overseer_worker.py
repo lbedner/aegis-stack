@@ -17,7 +17,7 @@ from app.services.system.ui import get_component_title
 from tests._fake_runtime import queue_status as _queue
 from tests._fake_runtime import worker_status
 from tests.web.dom import none, one, select, text
-from tests.web.overseer import sent_events, sign_in, status_with
+from tests.web.overseer import page_html, sent_events, sign_in, status_with
 
 
 def _worker(*queues: ComponentStatus) -> ComponentStatus:
@@ -144,25 +144,15 @@ def signed_in(
 
 
 def _get(client: TestClient, section: str = "", query: str = "") -> str:
-    url = "/overseer/components/worker" + (f"/{section}" if section else "") + query
-    response = client.get(url)
-    assert response.status_code == 200
-    return response.text
+    return page_html(client, "/overseer/components/worker", section, query)
 
 
 class TestSections:
-    def test_on_a_phone_the_sections_are_one_row_that_scrolls(
-        self, signed_in: TestClient
-    ) -> None:
-        """Stacked, they pushed the page below the first screen."""
-        nav = one(one(_get(signed_in), "#overseer-subnav"), "nav")
-        assert {"flex", "overflow-x-auto", "md:block"} <= set(nav.get("class").split())
-        assert all("hidden" in h.get("class").split() for h in select(nav, "h3"))
-
     def test_overview_then_tasks_runtime_and_lifecycle(
         self, signed_in: TestClient
     ) -> None:
-        subnav = one(_get(signed_in), "#overseer-subnav")
+        html = _get(signed_in)
+        subnav = one(html, "#overseer-subnav")
         assert text(one(subnav, "h2")) == get_component_title("worker")
         assert [text(a) for a in select(subnav, "nav a")] == [
             "Overview",
@@ -175,58 +165,99 @@ class TestSections:
             "Settings",
         ]
 
+        # Stacked, they pushed the page below the first screen.
+        nav = one(one(html, "#overseer-subnav"), "nav")
+        assert {"flex", "overflow-x-auto", "md:block"} <= set(nav.get("class").split())
+        assert all("hidden" in h.get("class").split() for h in select(nav, "h3"))
+
 
 class TestOverview:
-    def test_the_totals_lead(self, signed_in: TestClient) -> None:
-        strip = text(one(_get(signed_in), "#worker-figures"))
+    def test_the_totals_lead_and_the_queues_stream_themselves(
+        self, signed_in: TestClient
+    ) -> None:
+        html = _get(signed_in)
+        strip = text(one(html, "#worker-figures"))
         # The reported 100 + 10 held, not the configured 10 + 10.
         assert "4 / 110" in strip and "4% of capacity" in strip
         assert "slots" not in strip
         assert "40" in strip  # waiting
         assert "90.9%" in strip  # 100 of 110 finished succeeded
 
-    def test_a_card_per_queue_the_failing_one_first(
-        self, signed_in: TestClient
-    ) -> None:
-        """A queue that is failing is the one to look at, so it leads
-        whatever order the queues were declared in."""
-        cards = select(_get(signed_in), "#worker-queues [data-queue]")
-        assert [c.get("data-queue") for c in cards] == ["load_test", "system"]
+        # The page header renders once; the numbers live in the stream.
+        page = next(h for h in select(html, "header") if select(h, "h1"))
+        header = text(page)
+        assert "Overview" in header and "completed" not in header
 
-    def test_a_failing_queue_is_marked_on_the_whole_card(
+        card = one(html, "#worker-distribution")
+        waiting = select(card, '[data-bar="backlog"] [data-share]')
+        finished = select(card, '[data-bar="work"] [data-share]')
+        # In the cards' order: the failing load_test queue first.
+        assert [s.get("data-share") for s in waiting] == ["25", "75"]
+        assert [s.get("data-share") for s in finished] == ["18", "82"]
+
+        live = one(html, "#worker-live")
+        assert live.get("sse-connect") == overseer_worker.QUEUES_EVENTS
+        assert one(live, "[sse-swap]").get("sse-swap") == overseer_worker.QUEUES_EVENT
+        assert live.get("hx-trigger") is None
+
+    def test_a_card_per_queue_the_failing_one_first_and_marked(
         self, signed_in: TestClient
     ) -> None:
         html = _get(signed_in)
+        # A queue that is failing is the one to look at, so it leads whatever order
+        # the queues were declared in.
+        cards = select(html, "#worker-queues [data-queue]")
+        assert [c.get("data-queue") for c in cards] == ["load_test", "system"]
+
         failing = one(html, '#worker-queues [data-queue="load_test"]')
         fine = one(html, '#worker-queues [data-queue="system"]')
         assert failing.get("data-tone") == "error"
         assert "tone-border" in failing.get("class", "")
         assert fine.get("data-tone") != "error"
 
-    def test_a_queue_folds_to_its_header(self, signed_in: TestClient) -> None:
-        """Each card is a fold, open to start, named so the page keeps
-        what was folded when the queues re-send themselves."""
-        card = one(_get(signed_in), '#worker-queues [data-queue="system"]')
+        # Each card is a fold, open to start, named so the page keeps what was folded
+        # when the queues re-send themselves.
+        card = one(html, '#worker-queues [data-queue="system"]')
         assert card.tag == "details"
         assert card.get("open") is not None
         assert card.get("data-fold") == "worker-queue:system"
         assert "system" in text(one(card, "summary"))
 
-    def test_slots_show_how_full_a_queue_is(self, signed_in: TestClient) -> None:
-        card = one(_get(signed_in), '#worker-queues [data-queue="system"]')
+        assert "50.0%" in text(one(failing, "[data-outcome]"))
+        state = one(failing, "[data-state]")
+        assert state.get("data-tone") == "error"  # Failing
+        assert "50.0% failing" in text(state)  # the badge names its reason
+
+    def test_a_queue_shows_how_full_it_is_and_what_waits(
+        self, signed_in: TestClient
+    ) -> None:
+        html = _get(signed_in)
+        card = one(html, '#worker-queues [data-queue="system"]')
         slots = select(card, ".worker-slot")
         assert len(slots) == 10
         assert len(select(card, '.worker-slot[data-busy="true"]')) == 4
         assert "4 of 10 slots taken" in text(card)
         # A slot is a started job, not a running core: said where it shows.
-        assert "one at a time per process" in one(card, ".worker-stage__note[title]").get("title")
+        assert "one at a time per process" in one(
+            card, ".worker-stage__note[title]"
+        ).get("title")
 
-    def test_waiting_jobs_pile_up_as_blocks(self, signed_in: TestClient) -> None:
-        card = one(_get(signed_in), '#worker-queues [data-queue="system"]')
         waiting = one(card, "[data-waiting]")
         assert "30" in text(waiting)
         assert len(select(waiting, ".worker-pile [data-lit]")) == 30
         assert "1 block" not in text(waiting)
+
+        # A small count can hide a job stuck for an hour; its age cannot.
+        system = text(one(html, '[data-queue="system"] [data-waiting]'))
+        assert "oldest 1h 2m" in system
+        load = text(one(html, '[data-queue="load_test"] [data-waiting]'))
+        assert "oldest" not in load
+
+        assert "jobs/s" not in text(one(html, '[data-queue="system"] [data-outcome]'))
+
+        # No history yet on a fresh page: the stream fills it in.
+        trend = one(html, '[data-queue="system"] [data-trend]')
+        assert "measuring" in text(trend)
 
     def test_a_big_backlog_says_what_a_block_holds(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
@@ -238,58 +269,6 @@ class TestOverview:
         waiting = one(_get(signed_in), '[data-queue="system"] [data-waiting]')
         assert len(select(waiting, ".worker-pile [data-lit]")) == 38
         assert "1 block ≈ 9 jobs" in text(waiting)
-
-    def test_waiting_shows_how_long_the_oldest_job_has_waited(
-        self, signed_in: TestClient
-    ) -> None:
-        """A small count can hide a job stuck for an hour; its age cannot."""
-        html = _get(signed_in)
-        system = text(one(html, '[data-queue="system"] [data-waiting]'))
-        assert "oldest 1h 2m" in system
-        load = text(one(html, '[data-queue="load_test"] [data-waiting]'))
-        assert "oldest" not in load
-
-    def test_the_header_holds_no_count_that_could_go_stale(
-        self, signed_in: TestClient
-    ) -> None:
-        """The page header renders once; the numbers live in the stream."""
-        page = next(h for h in select(_get(signed_in), "header") if select(h, "h1"))
-        header = text(page)
-        assert "Overview" in header and "completed" not in header
-
-    def test_no_rate_until_something_finishes(self, signed_in: TestClient) -> None:
-        html = _get(signed_in)
-        assert "jobs/s" not in text(one(html, '[data-queue="system"] [data-outcome]'))
-
-    def test_the_trend_says_when_the_backlog_drains(
-        self, signed_in: TestClient
-    ) -> None:
-        """No history yet on a fresh page: the stream fills it in."""
-        trend = one(_get(signed_in), '[data-queue="system"] [data-trend]')
-        assert "measuring" in text(trend)
-
-    def test_outcomes_show_success_and_are_flagged(self, signed_in: TestClient) -> None:
-        card = one(_get(signed_in), '#worker-queues [data-queue="load_test"]')
-        assert "50.0%" in text(one(card, "[data-outcome]"))
-        state = one(card, "[data-state]")
-        assert state.get("data-tone") == "error"  # Failing
-        assert "50.0% failing" in text(state)  # the badge names its reason
-
-    def test_each_queues_share_of_waiting_and_finished_work(
-        self, signed_in: TestClient
-    ) -> None:
-        card = one(_get(signed_in), "#worker-distribution")
-        waiting = select(card, '[data-bar="backlog"] [data-share]')
-        finished = select(card, '[data-bar="work"] [data-share]')
-        # In the cards' order: the failing load_test queue first.
-        assert [s.get("data-share") for s in waiting] == ["25", "75"]
-        assert [s.get("data-share") for s in finished] == ["18", "82"]
-
-    def test_the_queues_stream_themselves(self, signed_in: TestClient) -> None:
-        live = one(_get(signed_in), "#worker-live")
-        assert live.get("sse-connect") == overseer_worker.QUEUES_EVENTS
-        assert one(live, "[sse-swap]").get("sse-swap") == overseer_worker.QUEUES_EVENT
-        assert live.get("hx-trigger") is None
 
     def test_a_broken_worker_says_why(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
@@ -383,10 +362,8 @@ class TestTasks:
         detail = text(one(html, "tr[data-detail]"))
         assert "Redis timed out" in detail and "abc123" in detail
 
-    def test_a_task_opens_into_its_log(self, signed_in: TestClient) -> None:
-        """The task is a run of its own id (``run_log``): the row loads the
-        run's log once opened."""
-        html = _get(signed_in, "tasks")
+        # The task is a run of its own id (``run_log``): the row loads the run's log
+        # once opened.
         loader = one(html, "tr[data-detail] [data-run-log-of='abc123']")
         assert loader.get("hx-get") == "/partials/overseer/runs/abc123/log"
         assert loader.get("hx-trigger") == "intersect once"
@@ -394,7 +371,7 @@ class TestTasks:
     def test_filters_by_queue_and_status(
         self, signed_in: TestClient, seen: dict[str, Any]
     ) -> None:
-        html = _get(signed_in, "tasks", "?queue=system&status=failed")
+        html = _get(signed_in, "tasks", "queue=system&status=failed")
         assert seen["queue"] == "system" and seen["status"] == "failed"
         current = [
             text(a)
@@ -410,7 +387,7 @@ class TestTasks:
         assert seen["queue"] is None and seen["status"] is None
 
     def test_pages(self, signed_in: TestClient, seen: dict[str, Any]) -> None:
-        html = _get(signed_in, "tasks", "?page=2&queue=system")
+        html = _get(signed_in, "tasks", "page=2&queue=system")
         assert seen["offset"] == overseer_worker.PAGE_SIZE
         nxt = one(html, 'nav[aria-label="Pagination"] a[rel="next"]')
         assert "queue=system" in nxt.get("href")
@@ -419,15 +396,17 @@ class TestTasks:
 class TestRuntime:
     """What each worker process is really running with, as it reported."""
 
-    def test_a_card_per_reporting_process(self, signed_in: TestClient) -> None:
-        cards = select(_get(signed_in, "runtime"), "[data-runtime]")
+    def test_a_card_per_process_flagged_when_off_its_setting(
+        self, signed_in: TestClient
+    ) -> None:
+        html = _get(signed_in, "runtime")
+        cards = select(html, "[data-runtime]")
         assert [c.get("data-runtime") for c in cards] == ["a1b2:96", "c3d4:12"]
         facts = text(cards[0])
         assert "taskiq 0.12.6" in facts and "load_test" in facts
 
-    def test_a_worker_off_its_setting_is_flagged(self, signed_in: TestClient) -> None:
-        """Running 100 when the settings ask 50: started outside the entrypoint."""
-        load, system = select(_get(signed_in, "runtime"), "[data-runtime]")
+        # Running 100 when the settings ask 50: started outside the entrypoint.
+        load, system = cards
         warning = text(one(load, "[data-mismatch]"))
         assert "100" in warning and "WORKER_QUEUES[load_test]" in warning
         none(system, "[data-mismatch]")
@@ -458,8 +437,8 @@ class TestReportedCapacity:
         """Two processes on a queue are two rows of slots, each lit by the
         jobs that process is running, whatever the backend."""
         two = [
-            {"worker": "a1b2:96", "queue": "load_test", "concurrency": "3", "busy": "2"},
-            {"worker": "a1b2:97", "queue": "load_test", "concurrency": "3", "busy": "1"},
+            {"worker": worker, "queue": "load_test", "concurrency": "3", "busy": busy}
+            for worker, busy in (("a1b2:96", "2"), ("a1b2:97", "1"))
         ]
 
         async def reports() -> list[dict[str, str]]:
@@ -471,7 +450,8 @@ class TestReportedCapacity:
 
         assert [r.get("data-process") for r in rows] == ["a1b2:96", "a1b2:97"]
         assert [len(select(r, ".worker-slot")) for r in rows] == [3, 3]
-        assert [len(select(r, '.worker-slot[data-busy="true"]')) for r in rows] == [2, 1]
+        lit = [len(select(r, '.worker-slot[data-busy="true"]')) for r in rows]
+        assert lit == [2, 1]
 
     def test_the_overview_counts_what_the_workers_really_hold(
         self, signed_in: TestClient
@@ -485,7 +465,7 @@ class TestLifecycle:
     def test_steps_for_the_picked_queue(
         self, signed_in: TestClient, seen: dict[str, Any]
     ) -> None:
-        html = _get(signed_in, "lifecycle", "?queue=load_test")
+        html = _get(signed_in, "lifecycle", "queue=load_test")
         assert seen["lifecycle"] == "load_test"
         jobs = one(html, "#lifecycle-jobs")
         assert "system_health_check" in text(jobs) and "Task" in text(jobs)
@@ -504,7 +484,10 @@ def test_the_queue_card_stays_compact_when_it_stacks() -> None:
     Done side by side under it, and the cells keep a small size rather
     than stretch to the card's width."""
     css = (STATIC_DIR / "input.css").read_text()
-    assert re.search(r"\.worker-flow > \[data-waiting\] \{ @apply sm:col-span-2 lg:col-span-1;", css)
-    assert re.search(r"\.worker-flow \{ @apply grid gap-4 sm:grid-cols-2 lg:grid-cols-", css)
-    assert re.search(r"\.worker-pile \{ @apply grid grid-cols-\[repeat\(20,minmax\(0,[\d.]+rem\)\)\]", css)
-    assert re.search(r"\.worker-slots \{ @apply grid grid-cols-\[repeat\(10,minmax\(0,[\d.]+rem\)\)\]", css)
+    for rule in (
+        r"\.worker-flow > \[data-waiting\] \{ @apply sm:col-span-2 lg:col-span-1;",
+        r"\.worker-flow \{ @apply grid gap-4 sm:grid-cols-2 lg:grid-cols-",
+        r"\.worker-pile \{ @apply grid grid-cols-\[repeat\(20,minmax\(0,[\d.]+rem\)\)\]",
+        r"\.worker-slots \{ @apply grid grid-cols-\[repeat\(10,minmax\(0,[\d.]+rem\)\)\]",
+    ):
+        assert re.search(rule, css), rule

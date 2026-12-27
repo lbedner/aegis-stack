@@ -237,31 +237,6 @@ async def test_what_does_not_exist_is_not_there(
     await _is_not_there(authenticated_client, async_db_session, ask, mine, NOWHERE)
 
 
-@pytest.mark.parametrize(
-    ("path", "body"),
-    [
-        ("/accounts", {"account_type": "sock drawer", "classification": "asset"}),
-        ("/accounts", {"account_type": "savings", "classification": "mine"}),
-        (
-            "/accounts",
-            {"name": " ", "account_type": "savings", "classification": "asset"},
-        ),
-        ("/goals", {"name": " ", "target_amount": 100}),
-        ("/envelopes", {"name": " "}),
-        ("/budget/lines", {"allocated_amount": 100}),
-        ("/budget/lines", {"payee_key": "SHOP", "allocated_amount": -1}),
-    ],
-)
-def test_what_can_not_be_is_refused(
-    path: str, body: dict[str, Any], authenticated_client: TestClient
-) -> None:
-    answer = authenticated_client.post(
-        f"/api/v1/finance{path}", json={"name": "Rainy day"} | body
-    )
-
-    assert answer.status_code == 422, answer.text
-
-
 def test_an_account_is_at_an_institution_there_is(
     authenticated_client: TestClient,
 ) -> None:

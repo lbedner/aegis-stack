@@ -151,15 +151,11 @@ class TestThePersonaKeepsHerShort:
         assert "offer" not in SPOKEN_SECTION
 
     def test_the_tool_for_a_question_is_named(self) -> None:
+        """Health takes a part's name, not its id on the map
+        (``component:worker``), which is the ontology's: shown only the id,
+        a model passed ``component:backend`` to it (eval, 2026-11-20)."""
         section = _section("## Which tool I reach for")
 
         assert "one ontology call" in section and "not also" in section
         assert "a list of ids" in section
-
-    def test_health_takes_the_parts_name_not_its_map_id(self) -> None:
-        """The map's ids (``component:worker``) are the ontology's; the
-        health tool wants the bare name, and a model shown only the id
-        passed ``component:backend`` to it (eval, 2026-11-20)."""
-        section = _section("## Which tool I reach for")
-
         assert '``component="backend"``' in section

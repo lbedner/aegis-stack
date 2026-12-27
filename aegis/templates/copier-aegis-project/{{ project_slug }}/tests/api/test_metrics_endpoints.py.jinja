@@ -1,91 +1,50 @@
-"""
-HTTP-surface tests for ``/api/v1/metrics/summary`` and ``/endpoints``.
+"""The request metrics' routes. The service is filled directly, not through
+the middleware, so no route of the stack's is counted."""
 
-Seeds ``metrics_service`` directly (bypassing the middleware) so the
-test doesn't depend on which routes happen to exist in this stack —
-all we care about here is that the API serializes the service.
-"""
+from collections.abc import Iterator
 
-import pytest
-from fastapi import status
 from fastapi.testclient import TestClient
+import pytest
 
 from app.components.backend.middleware.performance import metrics_service
+
+
+@pytest.fixture
+def reader({% if include_auth %}authenticated_client{% else %}client{% endif %}: TestClient) -> Iterator[TestClient]:
+    """Who may read them (an admin, or, with no one to sign in, anyone),
+    after three requests of two routes."""
+    metrics_service.reset()
+    metrics_service.record("GET", "/users/{id}", 100.0)
+    metrics_service.record("GET", "/users/{id}", 200.0)
+    metrics_service.record("POST", "/users", 60.0)
+    yield {% if include_auth %}authenticated_client{% else %}client{% endif %}
+
+    metrics_service.reset()
+
+
+def test_the_summary_is_of_every_request(reader: TestClient) -> None:
+    told = reader.get("/api/v1/metrics/summary").json()
+
+    assert (told["total_requests"], told["tracked_endpoints"]) == (3, 2)
+    assert told["avg_ms"] == 120.0
+    assert told["slowest_endpoint"]["endpoint"] == "GET /users/{id}"
+
+
+def test_each_route_has_its_own_figures(reader: TestClient) -> None:
+    told = reader.get("/api/v1/metrics/endpoints").json()
+
+    assert told.keys() == {"GET /users/{id}", "POST /users"}
+    of_one = told["GET /users/{id}"]
+    assert {name: of_one[name] for name in ("count", "avg_ms", "min_ms", "max_ms")} == {
+        "count": 2,
+        "avg_ms": 150.0,
+        "min_ms": 100.0,
+        "max_ms": 200.0,
+    }
 {%- if include_auth %}
-{%- endif %}
 
 
-@pytest.fixture(autouse=True)
-def _reset_metrics_service():
-    metrics_service.reset()
-    yield
-    metrics_service.reset()
-
-
-{% if include_auth -%}
-class TestMetricsEndpointsAuthGated:
-    def test_summary_requires_auth(self, client: TestClient) -> None:
-        response = client.get("/api/v1/metrics/summary")
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
-
-    def test_endpoints_requires_auth(self, client: TestClient) -> None:
-        response = client.get("/api/v1/metrics/endpoints")
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
-
-    def test_summary_returns_shape(self, authenticated_client: TestClient) -> None:
-        metrics_service.record("GET", "/users/{id}", 100.0)
-        metrics_service.record("GET", "/users/{id}", 200.0)
-        metrics_service.record("POST", "/users", 50.0)
-
-        response = authenticated_client.get("/api/v1/metrics/summary")
-        assert response.status_code == status.HTTP_200_OK
-        body = response.json()
-        assert body["total_requests"] == 3
-        assert body["tracked_endpoints"] == 2
-        assert body["avg_ms"] > 0
-        # Slowest endpoint by avg is ``GET /users/{id}`` (150ms vs 50ms).
-        assert body["slowest_endpoint"]["endpoint"] == "GET /users/{id}"
-
-    def test_endpoints_returns_per_route_detail(
-        self, authenticated_client: TestClient
-    ) -> None:
-        metrics_service.record("GET", "/users/{id}", 100.0)
-        metrics_service.record("GET", "/users/{id}", 200.0)
-
-        response = authenticated_client.get("/api/v1/metrics/endpoints")
-        assert response.status_code == status.HTTP_200_OK
-        body = response.json()
-        assert "GET /users/{id}" in body
-        bucket = body["GET /users/{id}"]
-        assert bucket["count"] == 2
-        assert bucket["avg_ms"] == 150.0
-        assert bucket["min_ms"] == 100.0
-        assert bucket["max_ms"] == 200.0
-{%- else %}
-class TestMetricsEndpointsOpen:
-    """Auth service not enabled — endpoints are open, like ``/health/``."""
-
-    def test_summary_returns_shape(self, client: TestClient) -> None:
-        metrics_service.record("GET", "/users/{id}", 100.0)
-        metrics_service.record("GET", "/users/{id}", 200.0)
-        metrics_service.record("POST", "/users", 50.0)
-
-        response = client.get("/api/v1/metrics/summary")
-        assert response.status_code == status.HTTP_200_OK
-        body = response.json()
-        assert body["total_requests"] == 3
-        assert body["tracked_endpoints"] == 2
-        assert body["slowest_endpoint"]["endpoint"] == "GET /users/{id}"
-
-    def test_endpoints_returns_per_route_detail(self, client: TestClient) -> None:
-        metrics_service.record("GET", "/users/{id}", 100.0)
-        metrics_service.record("GET", "/users/{id}", 200.0)
-
-        response = client.get("/api/v1/metrics/endpoints")
-        assert response.status_code == status.HTTP_200_OK
-        body = response.json()
-        assert "GET /users/{id}" in body
-        bucket = body["GET /users/{id}"]
-        assert bucket["count"] == 2
-        assert bucket["avg_ms"] == 150.0
+@pytest.mark.parametrize("path", ["summary", "endpoints"])
+def test_signed_out_nobody_reads_them(client: TestClient, path: str) -> None:
+    assert client.get(f"/api/v1/metrics/{path}").status_code == 401
 {%- endif %}

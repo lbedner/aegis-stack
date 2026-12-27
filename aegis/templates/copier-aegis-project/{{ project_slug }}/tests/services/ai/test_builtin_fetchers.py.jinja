@@ -1,8 +1,6 @@
 """Tests for the framework's reference fetchers."""
 {% if ai_backend != "memory" %}
 
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,6 +10,7 @@ from app.models.conversation import Conversation
 import app.services.ai.domains.chat.builtin_fetchers as builtin_fetchers_module
 from app.core.tools import acting_as
 from app.services.ai.domains.chat.fetchers import FetchContext, registered_fetcher_names, run_fetcher
+from tests._session import opens
 
 
 @pytest.fixture
@@ -23,11 +22,7 @@ def session(
     test), also patched in as the module's session factory. A bare local
     engine cannot create this project's schema-qualified tables."""
 
-    @asynccontextmanager
-    async def fake_session() -> AsyncGenerator[AsyncSession]:
-        yield async_db_session
-
-    monkeypatch.setattr(builtin_fetchers_module, "get_async_session", fake_session)
+    monkeypatch.setattr(builtin_fetchers_module, "get_async_session", opens(async_db_session))
     return async_db_session
 
 

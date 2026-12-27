@@ -13,16 +13,16 @@ from app.services.system.errors.models import ErrorOccurrence
 from app.services.system.errors.normalize import memory_error, normalize
 
 
-def event(message: str, trace: str | None = None, **fields: Any) -> LogRecord:
-    assembly = LogAssembler()
-    assembly.feed(
-        "container-id",
-        parse_log_line(
-            json.dumps({"event": message, "exception": trace, **fields}), "stderr"
-        ),
-        now=0,
-    )
+def printed(*lines: str, assembly: LogAssembler | None = None) -> LogRecord:
+    """The record ``lines`` make, as a container printed them."""
+    assembly = assembly or LogAssembler()
+    for line in lines:
+        assembly.feed("container-id", parse_log_line(line, "stderr"), now=0)
     return assembly.flush()[0]
+
+
+def event(message: str, trace: str | None = None, **fields: Any) -> LogRecord:
+    return printed(json.dumps({"event": message, "exception": trace, **fields}))
 
 
 def normalized(record: LogRecord, ordinal: int = 0) -> ErrorOccurrence | None:
@@ -44,18 +44,13 @@ def test_plain_stderr_and_error_words_are_not_errors(fields: dict[str, str]) -> 
 def test_a_console_error_groups_as_its_json_twin() -> None:
     """The development console prints a line's logger and pairs after its
     message; read as fields, they leave the message as the JSON line's."""
-    assembly = LogAssembler()
-    assembly.feed(
-        "container-id",
-        parse_log_line(
-            # Docker's time, then the line as printed.
+    # Docker's time, then the line as printed.
+    console = normalized(
+        printed(
             "2026-10-22T13:24:24.330106000Z"
-            " 2026-10-22T13:24:24.330106Z [error    ] failed   [app.pay] order=7",
-            "stderr",
-        ),
-        now=0,
+            " 2026-10-22T13:24:24.330106Z [error    ] failed   [app.pay] order=7"
+        )
     )
-    console = normalized(assembly.flush()[0])
     twin = normalized(event("failed", level="error", logger="app.pay", order=7))
     assert console is not None and twin is not None
     assert (console.message, console.logger) == ("failed", "app.pay")
@@ -141,20 +136,13 @@ def test_structured_exception_without_header_is_captured() -> None:
 
 
 def test_bounded_record_keeps_normal_log_text() -> None:
-    from app.core.log_records import LogAssembler
-
-    assembly = LogAssembler(max_bytes=128)
     raw = json.dumps({"event": "failed", "level": "error", "exception": "x" * 500})
-    assembly.feed("one", parse_log_line(raw, "stdout"), now=0)
-    result = normalized(assembly.flush()[0])
+    result = normalized(printed(raw, assembly=LogAssembler(max_bytes=128)))
     assert result is not None and result.truncated and result.incomplete
 
 
 def test_indented_message_fields_do_not_make_a_warning_an_exception() -> None:
-    assembly = LogAssembler()
-    assembly.feed("one", parse_log_line("WARNING: Slow query", "stderr"), now=0)
-    assembly.feed("one", parse_log_line("    Duration: 50ms", "stderr"), now=0)
-    assert normalized(assembly.flush()[0]) is None
+    assert normalized(printed("WARNING: Slow query", "    Duration: 50ms")) is None
 
 
 def test_redaction_of_a_truncated_nested_field() -> None:
@@ -167,10 +155,7 @@ def test_redaction_of_a_truncated_nested_field() -> None:
 
 
 def test_indented_fields_on_error_do_not_invent_a_traceback() -> None:
-    assembly = LogAssembler()
-    assembly.feed("one", parse_log_line("ERROR: failed", "stderr"), now=0)
-    assembly.feed("one", parse_log_line("    Duration: 50ms", "stderr"), now=0)
-    occurrence = normalized(assembly.flush()[0])
+    occurrence = normalized(printed("ERROR: failed", "    Duration: 50ms"))
     assert occurrence is not None
     assert occurrence.exception_type is None and occurrence.traceback is None
 
@@ -189,13 +174,7 @@ def test_exception_without_frames_keeps_meaningful_cause_text() -> None:
 def test_console_timestamp_and_level_prefix_do_not_split_message_only_errors() -> None:
     results = []
     for stamp in ("2026-10-07 12:00:01", "2026-10-07 12:00:02"):
-        assembly = LogAssembler()
-        assembly.feed(
-            "one",
-            parse_log_line(stamp + " [error    ] connection refused", "stdout"),
-            now=0,
-        )
-        result = normalized(assembly.flush()[0])
+        result = normalized(printed(stamp + " [error    ] connection refused"))
         assert result is not None
         results.append(result)
     assert results[0].fingerprint == results[1].fingerprint
@@ -219,10 +198,8 @@ def test_service_attribution_changes_grouping_without_changing_replay_identity()
 def test_a_console_errors_message_leaves_its_attribution_out() -> None:
     """The development console prints ``app_service=… pathname=…`` after the
     message: fields, not words to group or search by."""
-    assembly = LogAssembler()
     line = "2026-10-03 20:45:01 [error    ] Charge failed [app.core.log] app_service=payment pathname=/code/app/services/payment/charge.py"
-    assembly.feed("container-id", parse_log_line(line, "stderr"), now=0)
-    result = normalized(assembly.flush()[0])
+    result = normalized(printed(line))
     assert result is not None
     assert "pathname" not in result.message and "app_service" not in result.message
     assert result.fields["pathname"] == "/code/app/services/payment/charge.py"

@@ -15,6 +15,7 @@ these tests pin the surface that makes it a feature. The contract:
 """
 
 from datetime import date
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -27,190 +28,127 @@ from app.services.finance.domains.planning.budgets import (
 from app.services.finance.schemas import SplitPart
 from app.services.finance.service import FinanceService
 from tests._session import in_turn
+from tests.services._finance_factories import seed_account, seed_txn
 
 AUG = date(2026, 8, 15)
 
 
-async def _target_run(
-    svc: FinanceService, *, amount: int = -7_600
-) -> tuple[int, int, int]:
-    """A categorized Target purchase: (transaction_id, shopping_id, food_id)."""
+class Run(NamedTuple):
+    txn_id: int
+    shopping_id: int
+    food_id: int
+
+
+async def _run(svc: FinanceService, amount: int = -7_600) -> Run:
     shopping = await svc.get_or_create_category_from_hint("Shopping")
     food = await svc.get_or_create_category_from_hint("Food:Groceries")
-    account = await svc.create_manual_account(
-        name="Checking",
-        account_type="checking",
-        classification="asset",
-        owner_user_id=1,
+    account = await seed_account(svc)
+    txn = await seed_txn(
+        svc, account.id, amount, AUG, name="Target", category_id=shopping.id
     )
-    txn = await svc.create_transaction(
-        account_id=account.id,
-        amount=amount,
-        txn_date=AUG,
-        owner_user_id=1,
-        name="Target",
-        category_id=shopping.id,
-    )
-    return txn.id, shopping.id, food.id
+    return Run(txn.id, shopping.id, food.id)
+
+
+@pytest.fixture
+async def run(svc: FinanceService) -> Run:
+    """A $76 Target run, filed under Shopping."""
+    return await _run(svc)
+
+
+async def _split(svc: FinanceService, run: Run, *amounts: int) -> list[Any]:
+    """The run with a line of food for each of ``amounts``."""
+    parts = [SplitPart(amount=cents, category_id=run.food_id) for cents in amounts]
+    return await svc.split_transaction(run.txn_id, parts, owner_user_id=1)
 
 
 class TestSplitTransaction:
-    @pytest.mark.asyncio
-    async def test_remainder_is_filled_with_the_parent_category(
-        self, svc: FinanceService
+    @pytest.mark.parametrize(
+        ("total", "parts", "lines"),
+        [
+            # The $51 difference, filed under the parent's own category.
+            (-7_600, [2_500], [(-2_500, "food"), (-5_100, "shopping")]),
+            # Exact parts add no remainder line.
+            (-7_600, [2_500, 5_100], [(-2_500, "food"), (-5_100, "food")]),
+            # Magnitudes follow the parent's sign: a refund, a paycheck.
+            (7_600, [2_500], [(2_500, "food"), (5_100, "shopping")]),
+        ],
+    )
+    async def test_the_lines_are_the_parts_and_the_rest(
+        self,
+        total: int,
+        parts: list[int],
+        lines: list[tuple[int, str]],
+        svc: FinanceService,
     ) -> None:
-        """Knowing only "food was $25" of a $76 run must produce the $51
-        difference automatically, filed under the parent's own category."""
-        txn_id, shopping_id, food_id = await _target_run(svc)
+        run = await _run(svc, total)
 
-        splits = await svc.split_transaction(
-            txn_id,
-            [SplitPart(amount=2_500, category_id=food_id, memo="groceries")],
-            owner_user_id=1,
-        )
+        splits = await _split(svc, run, *parts)
 
+        filed = {"food": run.food_id, "shopping": run.shopping_id}
         assert [(s.amount, s.category_id) for s in splits] == [
-            (-2_500, food_id),
-            (-5_100, shopping_id),
+            (amount, filed[category]) for amount, category in lines
         ]
-        parent = await ledger_queries.transaction_by_id(svc.db, txn_id)
+        parent = await ledger_queries.transaction_by_id(svc.db, run.txn_id)
         assert parent is not None
-        assert parent.amount == -7_600
-        assert parent.category_id == shopping_id
+        assert (parent.amount, parent.category_id) == (total, run.shopping_id)
         assert parent.is_split is True
 
-    @pytest.mark.asyncio
-    async def test_exact_parts_add_no_remainder_line(
-        self, svc: FinanceService
-    ) -> None:
-        txn_id, shopping_id, food_id = await _target_run(svc)
-
-        splits = await svc.split_transaction(
-            txn_id,
-            [
-                SplitPart(amount=2_500, category_id=food_id),
-                SplitPart(amount=5_100, category_id=shopping_id),
-            ],
-            owner_user_id=1,
-        )
-
-        assert [s.amount for s in splits] == [-2_500, -5_100]
-        assert sum(s.amount for s in splits) == -7_600
-
     @in_turn
-    @pytest.mark.asyncio
-    async def test_resplitting_replaces_the_prior_lines(
-        self, svc: FinanceService
+    async def test_resplitting_replaces_the_prior_lines_and_unsplitting_them_all(
+        self, svc: FinanceService, run: Run
     ) -> None:
         """Correcting a split must not stack new lines on the old ones."""
-        txn_id, _, food_id = await _target_run(svc)
-        await svc.split_transaction(
-            txn_id, [SplitPart(amount=2_500, category_id=food_id)], owner_user_id=1
-        )
+        for part, rest in ((2_500, 5_100), (3_000, 4_600)):
+            await _split(svc, run, part)
 
-        await svc.split_transaction(
-            txn_id, [SplitPart(amount=3_000, category_id=food_id)], owner_user_id=1
-        )
+            by_parent = await svc.transaction_splits([run.txn_id])
+            assert [s.amount for s in by_parent[run.txn_id]] == [-part, -rest]
 
-        by_parent = await svc.transaction_splits([txn_id])
-        assert [s.amount for s in by_parent[txn_id]] == [-3_000, -4_600]
-        assert sum(s.amount for s in by_parent[txn_id]) == -7_600
+        assert await svc.unsplit_transaction(run.txn_id, owner_user_id=1) == 2
 
-    @pytest.mark.asyncio
-    async def test_parts_exceeding_the_parent_are_rejected(
-        self, svc: FinanceService
-    ) -> None:
-        txn_id, _, food_id = await _target_run(svc)
-
-        with pytest.raises(ValueError, match="exceed"):
-            await svc.split_transaction(
-                txn_id,
-                [SplitPart(amount=9_999, category_id=food_id)],
-                owner_user_id=1,
-            )
-
-    @pytest.mark.asyncio
-    async def test_nonpositive_and_empty_parts_are_rejected(
-        self, svc: FinanceService
-    ) -> None:
-        """Parts are magnitudes; the parent's sign is applied for you."""
-        txn_id, _, food_id = await _target_run(svc)
-
-        with pytest.raises(ValueError, match="positive"):
-            await svc.split_transaction(
-                txn_id,
-                [SplitPart(amount=-2_500, category_id=food_id)],
-                owner_user_id=1,
-            )
-        with pytest.raises(ValueError, match="at least one"):
-            await svc.split_transaction(txn_id, [], owner_user_id=1)
-
-    @pytest.mark.asyncio
-    async def test_unsplit_removes_the_lines_and_clears_the_flag(
-        self, svc: FinanceService
-    ) -> None:
-        txn_id, _, food_id = await _target_run(svc)
-        await svc.split_transaction(
-            txn_id, [SplitPart(amount=2_500, category_id=food_id)], owner_user_id=1
-        )
-
-        removed = await svc.unsplit_transaction(txn_id, owner_user_id=1)
-
-        assert removed == 2
-        parent = await ledger_queries.transaction_by_id(svc.db, txn_id)
+        parent = await ledger_queries.transaction_by_id(svc.db, run.txn_id)
         assert parent is not None
         assert parent.is_split is False
-        assert await svc.transaction_splits([txn_id]) == {}
+        assert await svc.transaction_splits([run.txn_id]) == {}
 
-    @pytest.mark.asyncio
-    async def test_income_splits_carry_the_parent_sign(
-        self, svc: FinanceService
+    @pytest.mark.parametrize(
+        ("parts", "why"),
+        [([9_999], "exceed"), ([-2_500], "positive"), ([], "at least one")],
+    )
+    async def test_parts_that_cannot_be_are_rejected(
+        self, parts: list[int], why: str, svc: FinanceService, run: Run
     ) -> None:
-        """A positive parent (a refund, a paycheck) splits into positive
-        lines - magnitudes always follow the parent's sign."""
-        txn_id, _, food_id = await _target_run(svc, amount=7_600)
-
-        splits = await svc.split_transaction(
-            txn_id, [SplitPart(amount=2_500, category_id=food_id)], owner_user_id=1
-        )
-
-        assert [s.amount for s in splits] == [2_500, 5_100]
+        """Parts are magnitudes; the parent's sign is applied for you."""
+        with pytest.raises(ValueError, match=why):
+            await _split(svc, run, *parts)
 
 
 class TestSplitAwareReporting:
-    async def _split_target_run(self, svc: FinanceService) -> tuple[int, int, int]:
-        txn_id, shopping_id, food_id = await _target_run(svc)
-        await svc.split_transaction(
-            txn_id, [SplitPart(amount=2_500, category_id=food_id)], owner_user_id=1
-        )
-        return txn_id, shopping_id, food_id
+    @pytest.fixture
+    async def split(self, svc: FinanceService, run: Run) -> Run:
+        await _split(svc, run, 2_500)
+        return run
 
-    @pytest.mark.asyncio
     async def test_spend_by_category_counts_lines_not_the_parent(
-        self, svc: FinanceService
+        self, svc: FinanceService, split: Run
     ) -> None:
         """The budget-actuals read: $25 of food and $51 of shopping,
         never $76 of shopping (and never both, which would double-count)."""
-        _, shopping_id, food_id = await self._split_target_run(svc)
-
         spent = await planning_queries.spend_by_category(
             svc.db,
             owner_user_id=1,
             start=date(2026, 8, 1),
             end=date(2026, 9, 1),
-            category_ids=[shopping_id, food_id],
+            category_ids=[split.shopping_id, split.food_id],
         )
 
-        assert spent == {food_id: 2_500, shopping_id: 5_100}
+        assert spent == {split.food_id: 2_500, split.shopping_id: 5_100}
 
-    @pytest.mark.asyncio
     async def test_outflow_tuples_swaps_the_parent_for_its_lines(
-        self, svc: FinanceService
+        self, svc: FinanceService, split: Run
     ) -> None:
         """The budget-summary corpus: category tallies see the lines,
         while the payee tally still sees the full $76 under Target."""
-        _, shopping_id, food_id = await self._split_target_run(svc)
-
         rows = await budget_queries.outflow_tuples(
             svc.db, owner_user_id=1, start=date(2026, 8, 1), end=date(2026, 9, 1)
         )
@@ -220,30 +158,24 @@ class TestSplitAwareReporting:
             amounts_by_category[category_id] = (
                 amounts_by_category.get(category_id, 0) + amount
             )
-        assert amounts_by_category == {food_id: -2_500, shopping_id: -5_100}
+        assert amounts_by_category == {split.food_id: -2_500, split.shopping_id: -5_100}
         assert all(name == "Target" for _c, _m, _o, name, _a, _s in rows)
         assert sum(amount for *_ignored, amount, _stream in rows) == -7_600
 
-    @pytest.mark.asyncio
     async def test_category_usage_rows_count_the_lines(
-        self, svc: FinanceService
+        self, svc: FinanceService, split: Run
     ) -> None:
         """The categories tab: food shows 1 use / $25, shopping shows the
         $51 remainder rather than the whole run."""
-        _, shopping_id, food_id = await self._split_target_run(svc)
-
         rows = await ledger_queries.category_usage_rows(svc.db, owner_user_id=1)
 
         by_id = {row[0]: (row[4], row[5]) for row in rows}
-        assert by_id[food_id] == (1, -2_500)
-        assert by_id[shopping_id] == (1, -5_100)
+        assert by_id[split.food_id] == (1, -2_500)
+        assert by_id[split.shopping_id] == (1, -5_100)
 
-    @pytest.mark.asyncio
     async def test_category_spend_totals_count_the_lines(
-        self, svc: FinanceService
+        self, svc: FinanceService, split: Run
     ) -> None:
-        _, _, food_id = await self._split_target_run(svc)
-
         totals = dict(
             await ledger_queries.category_spend_totals(
                 svc.db, owner_user_id=1, start=date(2026, 8, 1)
@@ -253,51 +185,42 @@ class TestSplitAwareReporting:
         assert totals["Food:Groceries"] == -2_500
         assert totals["Shopping"] == -5_100
 
-    @pytest.mark.asyncio
     async def test_register_category_filter_surfaces_the_split_parent(
-        self, svc: FinanceService
+        self, svc: FinanceService, split: Run
     ) -> None:
         """Filtering the register by a line's category must find the
         parent - the $76 Target row IS where the $25 of food lives."""
-        txn_id, _, food_id = await self._split_target_run(svc)
-
         rows, total = await ledger_queries.transactions_page(
-            svc.db, owner_user_id=1, category_id=food_id
+            svc.db, owner_user_id=1, category_id=split.food_id
         )
 
         assert total == 1
-        assert [t.id for t in rows] == [txn_id]
+        assert [t.id for t in rows] == [split.txn_id]
 
-    @pytest.mark.asyncio
     async def test_split_parents_never_count_as_uncategorized(
-        self, svc: FinanceService
+        self, svc: FinanceService, run: Run
     ) -> None:
         """An uncategorized parent whose lines are all filed is done -
         it must not sit in the attention queue forever."""
-        food = await svc.get_or_create_category_from_hint("Food:Groceries")
-        account = await svc.create_manual_account(
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-            owner_user_id=1,
-        )
-        txn = await svc.create_transaction(
-            account_id=account.id,
-            amount=-7_600,
-            txn_date=AUG,
-            owner_user_id=1,
-            name="Target",
-        )
-        await svc.split_transaction(
-            txn.id, [SplitPart(amount=7_600, category_id=food.id)], owner_user_id=1
-        )
+        parent = await ledger_queries.transaction_by_id(svc.db, run.txn_id)
+        assert parent is not None
+        parent.category_id = None
+        await _split(svc, run, 7_600)
 
-        rows, total = await ledger_queries.uncategorized_page(
-            svc.db, owner_user_id=1
-        )
+        waiting = await ledger_queries.uncategorized_page(svc.db, owner_user_id=1)
 
-        assert total == 0
-        assert rows == []
+        assert waiting == ([], 0)
+
+
+async def _propose(svc: FinanceService, run: Run, *amounts: int, **part: Any) -> Any:
+    parts = [{"amount": a, "category_id": run.food_id, **part} for a in amounts]
+    return await change_queue.propose(
+        svc.db,
+        "transaction.split",
+        {"transaction_id": run.txn_id, "parts": parts},
+        owner_user_id=1,
+        proposed_by_agent="finance-assistant",
+    )
 
 
 class TestSplitChangeType:
@@ -306,84 +229,47 @@ class TestSplitChangeType:
     magnitudes, described with the remainder the approval will create,
     executed only on the user's nod."""
 
-    @pytest.mark.asyncio
     async def test_propose_describes_and_approve_executes(
-        self, svc: FinanceService
+        self, svc: FinanceService, run: Run
     ) -> None:
-        txn_id, _, food_id = await _target_run(svc)
-
-        row = await change_queue.propose(
-            svc.db,
-            "transaction.split",
-            {
-                "transaction_id": txn_id,
-                "parts": [
-                    {"amount": 2_500, "category_id": food_id, "memo": "groceries"}
-                ],
-            },
-            owner_user_id=1,
-            proposed_by_agent="finance-assistant",
-        )
+        row = await _propose(svc, run, 2_500, memo="groceries")
         card = await change_queue.describe_change(svc.db, row)
 
         # Itemized: one row per line, so the approval card reads as the
         # split the user is about to authorize - remainder included.
-        assert [line.label for line in card[1:]] == ["Food:Groceries", "Shopping"]
-        assert card[1].value == "$25.00 · groceries"
-        assert card[2].value == "$51.00 · the rest"
+        assert [(line.label, line.value) for line in card[1:]] == [
+            ("Food:Groceries", "$25.00 · groceries"),
+            ("Shopping", "$51.00 · the rest"),
+        ]
         # The subject line reads like a person wrote it, not a log line.
         assert "Aug 15, 2026" in card[0].value
         assert "2026-08-15" not in card[0].value
 
         await change_queue.approve(svc.db, row.id, owner_user_id=1)
 
-        by_parent = await svc.transaction_splits([txn_id])
-        assert [s.amount for s in by_parent[txn_id]] == [-2_500, -5_100]
+        by_parent = await svc.transaction_splits([run.txn_id])
+        assert [s.amount for s in by_parent[run.txn_id]] == [-2_500, -5_100]
 
-    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("parts", "why"),
+        [([-2_500], "positive magnitudes"), ([], "at least one part")],
+    )
     async def test_bad_magnitudes_die_at_propose_not_as_cards(
-        self, svc: FinanceService
+        self, parts: list[int], why: str, svc: FinanceService, run: Run
     ) -> None:
         """The queue's contract: a card the user cannot safely approve
         must never exist. Negative or empty parts are refused at the
         door, so the error loops back to the agent instead of lingering
         as a zombie card."""
-        txn_id, _, food_id = await _target_run(svc)
+        with pytest.raises(ValueError, match=why):
+            await _propose(svc, run, *parts)
 
-        with pytest.raises(ValueError, match="positive magnitudes"):
-            await change_queue.propose(
-                svc.db,
-                "transaction.split",
-                {
-                    "transaction_id": txn_id,
-                    "parts": [{"amount": -2_500, "category_id": food_id}],
-                },
-                owner_user_id=1,
-            )
-        with pytest.raises(ValueError, match="at least one part"):
-            await change_queue.propose(
-                svc.db,
-                "transaction.split",
-                {"transaction_id": txn_id, "parts": []},
-                owner_user_id=1,
-            )
-
-    @pytest.mark.asyncio
     async def test_an_overflowing_proposal_fails_at_approve_and_stays_pending(
-        self, svc: FinanceService
+        self, svc: FinanceService, run: Run
     ) -> None:
         """Magnitude rules are the service's; the queue's job is to
         surface the failure as audit and leave the decision open."""
-        txn_id, _, food_id = await _target_run(svc)
-        row = await change_queue.propose(
-            svc.db,
-            "transaction.split",
-            {
-                "transaction_id": txn_id,
-                "parts": [{"amount": 9_999_999, "category_id": food_id}],
-            },
-            owner_user_id=1,
-        )
+        row = await _propose(svc, run, 9_999_999)
 
         with pytest.raises(ValueError, match="exceed"):
             await change_queue.approve(svc.db, row.id, owner_user_id=1)

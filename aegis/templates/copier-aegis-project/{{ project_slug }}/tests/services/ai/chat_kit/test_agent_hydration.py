@@ -5,15 +5,14 @@ loop, and this directory is what langchain-framework and memory-backend
 stacks prune.
 """
 
-from collections.abc import Generator
 from dataclasses import dataclass
+from typing import Any, Literal
 
 from pydantic_ai.models.test import TestModel
-import pytest
 
-from app.core.tools import register_tool, unregister_tool
-from app.services.ai.domains.chat.agent_loader import AgentConfig, build_chat_agent
-from app.services.ai.domains.chat.chat_kit import ChatScope, DoneFrame
+from app.services.ai.domains.chat.agent_loader import build_chat_agent
+from app.services.ai.domains.chat.chat_kit import ChatScope, DoneFrame, ToolChatAgent
+from tests.services.ai._agents import agent_config
 
 
 @dataclass
@@ -21,17 +20,16 @@ class _Deps:
     subject_id: int
 
 
-def _config(**overrides: object) -> AgentConfig:
-    data: dict[str, object] = {
-        "slug": "assistant",
-        "name": "Assistant",
-        "system_prompt": "You are a test persona.",
-        "model_id": None,
-        "temperature": 0.3,
-        "max_tokens": 256,
-    }
-    data.update(overrides)
-    return AgentConfig(**data)  # type: ignore[arg-type]
+def _built(
+    call_tools: list[str] | Literal["all"] = "all", **overrides: object
+) -> ToolChatAgent[Any]:
+    return build_chat_agent(
+        agent_config(**overrides),
+        model=TestModel(call_tools=call_tools, custom_output_text="ok"),
+        model_name="test-model",
+        deps_type=_Deps,
+        recorder=lambda **kwargs: 0.0,
+    )
 
 
 async def _drain(agent: object, message: str) -> list[object]:
@@ -45,26 +43,9 @@ async def _drain(agent: object, message: str) -> list[object]:
     ]
 
 
-@pytest.fixture
-def registered_lookup() -> Generator[str]:
-    async def lookup(key: str) -> str:
-        """Look up a value for a key."""
-        return f"val-{key}"
-
-    register_tool("lookup", lookup, effect="read")
-    yield "lookup"
-    unregister_tool("lookup")
-
-
 async def test_config_tools_run_in_the_loop(registered_lookup: str) -> None:
     """An agent hydrated from config calls its DB-granted tools."""
-    agent = build_chat_agent(
-        _config(tool_names=(registered_lookup,)),
-        model=TestModel(call_tools=[registered_lookup]),
-        model_name="test-model",
-        deps_type=_Deps,
-        recorder=lambda **kwargs: 0.0,
-    )
+    agent = _built(tool_names=(registered_lookup,), call_tools=[registered_lookup])
 
     frames = await _drain(agent, "q")
 
@@ -77,13 +58,7 @@ def test_module_scope_wires_a_context_provider() -> None:
     """An agent config with modules gets the module provider automatically."""
     from app.services.ai.domains.chat.module_context import ContextModuleProvider
 
-    agent = build_chat_agent(
-        _config(context_modules=("diet", "house-rules")),
-        model=TestModel(custom_output_text="ok"),
-        model_name="test-model",
-        deps_type=_Deps,
-        recorder=lambda **kwargs: 0.0,
-    )
+    agent = _built(context_modules=("diet", "house-rules"))
 
     providers = agent._providers  # noqa: SLF001 - wiring check, not behavior
     assert any(isinstance(p, ContextModuleProvider) for p in providers)
@@ -91,26 +66,14 @@ def test_module_scope_wires_a_context_provider() -> None:
 
 def test_no_modules_means_no_module_provider() -> None:
     """Module-less agents keep a provider set identical to pre-port."""
-    agent = build_chat_agent(
-        _config(),
-        model=TestModel(custom_output_text="ok"),
-        model_name="test-model",
-        deps_type=_Deps,
-        recorder=lambda **kwargs: 0.0,
-    )
+    agent = _built()
 
     assert agent._providers == ()  # noqa: SLF001 - wiring check, not behavior
 
 
 async def test_unknown_config_tool_degrades_to_a_working_agent() -> None:
     """A stale tool name in the DB must not break hydration or the turn."""
-    agent = build_chat_agent(
-        _config(tool_names=("ghost-tool",)),
-        model=TestModel(custom_output_text="ok"),
-        model_name="test-model",
-        deps_type=_Deps,
-        recorder=lambda **kwargs: 0.0,
-    )
+    agent = _built(tool_names=("ghost-tool",))
 
     frames = await _drain(agent, "q")
 

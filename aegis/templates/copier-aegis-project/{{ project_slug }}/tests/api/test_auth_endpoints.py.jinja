@@ -7,27 +7,42 @@ login, token validation, and protected endpoint access.
 Test-data setup uses ``user_factory`` from ``tests/conftest.py``.
 Many tests log in via ``POST /api/v1/auth/token`` and so need the
 factory's plaintext password; ``DEFAULT_USER_PASSWORD`` (imported
-from conftest) is the single source of truth for that value. Tests
-stay inline only when a literal email is the test's invariant
-(duplicate-email rejection, registration body contents).
+from conftest) is the single source of truth for that value.
 """
 
-from datetime import UTC, datetime, timedelta
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
+from typing import Any
 
 import pytest
 from app.components.backend.security import honeypot
 from app.core.client_session import REFRESH_COOKIE, SESSION_COOKIE
 from app.core.config import settings
 from app.core.security import create_access_token
+from app.core.time import utcnow
 from app.models.refresh_token import RefreshToken
+from app.models.user import User
 from app.services.auth.domains.sessions.tokens import REUSE_GRACE_SECONDS, RefreshService
 from app.services.auth.domains.users.accounts import UserService
 from fastapi import status
 from fastapi.testclient import TestClient
-from sqlmodel import Session
+from httpx import Response
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from tests._audit import recording
+from tests._bearer import bearer
+from tests._crud import Acts, Creates, Deletes, {% if include_auth_rbac %}Reads, {% endif %}Thing{% if include_auth_rbac %}, Updates{% endif %}
+from tests._session import in_turn, rows_of
 from tests.conftest import DEFAULT_USER_PASSWORD as _PASSWORD
+
+ME = "/api/v1/auth/me"
+REGISTER = "/api/v1/auth/register"
+REFRESH = "/api/v1/auth/refresh"
+LOGOUT = "/api/v1/auth/logout"
+SESSIONS = "/api/v1/auth/sessions"
+USERS = "/api/v1/auth/users"
+
+MakeUser = Callable[..., Awaitable[User]]
 
 
 @pytest.fixture(autouse=True)
@@ -49,267 +64,149 @@ def _fresh_limiters() -> None:
     password_reset_limiter.reset()
 
 
+def sign_in(
+    client: TestClient, email: str, password: str = _PASSWORD, **asked: Any
+) -> Response:
+    return client.post(
+        "/api/v1/auth/token", data={"username": email, "password": password}, **asked
+    )
+
+
+def bearer_sign_in(
+    client: TestClient, email: str, password: str = _PASSWORD
+) -> dict[str, str]:
+    """Sign in, then forget the cookies: an API client holding only the
+    access token, which never sends the refresh cookie."""
+    token = sign_in(client, email, password).json()["access_token"]
+    client.cookies.clear()
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+async def user(user_factory: MakeUser) -> User:
+    return await user_factory()
+
+
+@pytest.fixture
+def browser(async_client_with_db: TestClient, user: User) -> TestClient:
+    """``user`` signed in by the cookies alone, no Authorization header."""
+    assert sign_in(async_client_with_db, user.email).status_code == status.HTTP_200_OK
+    return async_client_with_db
+
+
 class TestAuthEndpoints:
     """Test auth API endpoints."""
 
-    @pytest.mark.asyncio
-    async def test_register_new_user(
-        self, async_client_with_db: TestClient, async_db_session: AsyncSession
-    ):
-        """Test user registration with valid data.
+    BODY = {
+        "email": "test@example.com",
+        "full_name": "Test User",
+        "password": "testpassword123",
+    }
 
-        Inline: the test asserts the response body echoes the request
-        body, so the literal values need to be visible.
-        """
-        user_data = {
-            "email": "test@example.com",
-            "full_name": "Test User",
-            "password": "testpassword123",
-        }
-
-        response = async_client_with_db.post("/api/v1/auth/register", json=user_data)
+    def test_registering_makes_the_account_and_signs_it_in(
+        self, async_client_with_db: TestClient
+    ) -> None:
+        response = async_client_with_db.post(REGISTER, json=self.BODY)
 
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
-        assert data["email"] == user_data["email"]
-        assert data["full_name"] == user_data["full_name"]
+        assert data["email"] == self.BODY["email"]
+        assert data["full_name"] == self.BODY["full_name"]
         assert data["is_active"] is True
         # Basic auth has no email verification, so sign-ups start verified.
         assert data["is_verified"] {{ "is True" if auth_level == "basic" else "is False" }}
         assert "id" in data
         assert "created_at" in data
-        # Ensure password is not returned
-        assert "password" not in data
-        assert "hashed_password" not in data
+        assert not data.keys() & {"password", "hashed_password"}
+        assert response.cookies[SESSION_COOKIE]
+        assert "HttpOnly" in response.headers["set-cookie"]
 
-    @pytest.mark.asyncio
-    async def test_register_duplicate_email(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """Test registration with already existing email.
-
-        Inline-ish: the duplicate email is the invariant, pinned via
-        the factory override.
-        """
-        existing = await user_factory(email="existing@example.com")
-
+    def test_register_duplicate_email(
+        self, async_client_with_db: TestClient, user: User
+    ) -> None:
         response = async_client_with_db.post(
-            "/api/v1/auth/register",
-            json={
-                "email": existing.email,
-                "full_name": "Another User",
-                "password": "differentpassword",
-            },
+            REGISTER, json=self.BODY | {"email": user.email}
         )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "already registered" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
-    async def test_register_invalid_data(self, async_client_with_db: TestClient):
-        """Test registration with invalid data."""
-        response = async_client_with_db.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "not-an-email",  # Invalid email format
-                "password": "123",  # Too short
-            },
-        )
+    @pytest.mark.parametrize("wrong", [{"email": "not-an-email"}, {"password": "123"}])
+    def test_register_invalid_data(
+        self, async_client_with_db: TestClient, wrong: dict[str, str]
+    ) -> None:
+        response = async_client_with_db.post(REGISTER, json=self.BODY | wrong)
 
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
 
-    @pytest.mark.asyncio
-    async def test_login_valid_credentials(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """Test login with valid credentials."""
-        user = await user_factory()
+    def test_an_unknown_email_and_a_wrong_password_are_told_the_same(
+        self, async_client_with_db: TestClient, user: User
+    ) -> None:
+        """Or the answer says which emails have an account."""
+        unknown = sign_in(async_client_with_db, "nonexistent@example.com")
+        wrong = sign_in(async_client_with_db, user.email, "wrongpassword")
 
-        response = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user.email, "password": _PASSWORD},
-        )
+        assert unknown.status_code == wrong.status_code == status.HTTP_401_UNAUTHORIZED
+        assert unknown.json() == wrong.json()
+        assert "incorrect" in wrong.json()["detail"].lower()
 
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert "access_token" in data
-        assert data["token_type"] == "bearer"
-        assert data["access_token"]
-
-    @pytest.mark.asyncio
-    async def test_login_invalid_email(self, async_client_with_db: TestClient):
-        """Test login with non-existent email."""
-        response = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": "nonexistent@example.com", "password": "somepassword"},
-        )
-
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
-        assert "incorrect" in response.json()["detail"].lower()
-
-    @pytest.mark.asyncio
-    async def test_login_invalid_password(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """Test login with wrong password."""
-        user = await user_factory()
-
-        response = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user.email, "password": "wrongpassword"},
-        )
-
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
-        assert "incorrect" in response.json()["detail"].lower()
-
-    @pytest.mark.asyncio
-    async def test_get_current_user_valid_token(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """Test getting current user with valid token."""
-        created_user = await user_factory()
-        token = create_access_token(data={"sub": created_user.email})
-
-        response = async_client_with_db.get(
-            "/api/v1/auth/me",
-            headers={"Authorization": f"Bearer {token}"},
-        )
+    def test_a_token_alone_says_who_is_signed_in(
+        self, async_client_with_db: TestClient, user: User
+    ) -> None:
+        """An API client: a bearer token and no cookie jar."""
+        response = async_client_with_db.get(ME, headers=bearer(user.email))
 
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
-        assert data["email"] == created_user.email
-        assert data["full_name"] == created_user.full_name
-        assert data["id"] == created_user.id
+        told = (data["id"], data["email"], data["full_name"])
+        assert told == (user.id, user.email, user.full_name)
 
-    @pytest.mark.asyncio
-    async def test_get_current_user_invalid_token(
-        self, async_client_with_db: TestClient
-    ):
-        """Test getting current user with invalid token."""
-        response = async_client_with_db.get(
-            "/api/v1/auth/me", headers={"Authorization": "Bearer invalid_token"}
+    def test_without_a_good_token_nobody_is_signed_in(
+        self, async_client_with_db: TestClient, user: User
+    ) -> None:
+        expired = create_access_token(
+            data={"sub": user.email}, expires_delta=timedelta(seconds=-1)
         )
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        asked = {
+            "none": {},
+            "invalid": {"Authorization": "Bearer invalid_token"},
+            "expired": {"Authorization": f"Bearer {expired}"},
+            "nobody's": bearer("nonexistent@example.com"),
+        }
 
-    @pytest.mark.asyncio
-    async def test_get_current_user_no_token(self, async_client_with_db: TestClient):
-        """Test getting current user without token."""
-        response = async_client_with_db.get("/api/v1/auth/me")
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        told = {
+            name: async_client_with_db.get(ME, headers=headers).status_code
+            for name, headers in asked.items()
+        }
 
-    @pytest.mark.asyncio
-    async def test_get_current_user_expired_token(
+        assert told == dict.fromkeys(asked, status.HTTP_401_UNAUTHORIZED)
+
+    @pytest.mark.parametrize("method", ["GET", "PATCH"])
+    async def test_someone_reads_and_renames_their_own_account_alone(
         self,
         async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """Test getting current user with expired token."""
-        from datetime import timedelta
+        user: User,
+        user_factory: MakeUser,
+        method: str,
+    ) -> None:
+        other = await user_factory()
 
-        created_user = await user_factory()
-        expired_token = create_access_token(
-            data={"sub": created_user.email},
-            expires_delta=timedelta(seconds=-1),
-        )
+        def ask(whose: User, headers: dict[str, str]) -> Response:
+            return async_client_with_db.request(
+                method,
+                f"{USERS}/{whose.id}",
+                params={"full_name": "New Name"} if method == "PATCH" else {},
+                headers=headers,
+            )
 
-        response = async_client_with_db.get(
-            "/api/v1/auth/me",
-            headers={"Authorization": f"Bearer {expired_token}"},
-        )
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        nobody = ask(user, {})
+        mine, theirs = [ask(whose, bearer(user.email)) for whose in (user, other)]
 
-    @pytest.mark.asyncio
-    async def test_get_user_by_id_no_token_returns_401(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """Unauthenticated requests to GET /users/{id} are rejected."""
-        target = await user_factory()
-        response = async_client_with_db.get(f"/api/v1/auth/users/{target.id}")
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
-
-    @pytest.mark.asyncio
-    async def test_get_user_by_id_self_returns_200(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """A user can read their own profile via /users/{id}."""
-        me = await user_factory()
-        token = create_access_token(data={"sub": me.email})
-
-        response = async_client_with_db.get(
-            f"/api/v1/auth/users/{me.id}",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["email"] == me.email
-
-    @pytest.mark.asyncio
-    async def test_get_user_by_id_other_user_returns_403(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """A non-admin user cannot read another user's profile."""
-{% if include_auth_rbac %}
-        # The first signup in any RBAC-enabled project is auto-promoted to
-        # admin. Burn one throwaway user so ``viewer`` lands as a plain
-        # ``"user"`` — exactly the case we want to assert 403 on.
-        await user_factory()
-{% endif %}
-        viewer = await user_factory()
-        target = await user_factory()
-        token = create_access_token(data={"sub": viewer.email})
-
-        response = async_client_with_db.get(
-            f"/api/v1/auth/users/{target.id}",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-
-{% if include_auth_rbac %}
-    @pytest.mark.asyncio
-    async def test_get_user_by_id_admin_can_read_anyone(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """An admin can read any user's profile."""
-        admin = await user_factory()
-        admin.role = "admin"
-        async_db_session.add(admin)
-        await async_db_session.commit()
-        await async_db_session.refresh(admin)
-
-        target = await user_factory()
-        token = create_access_token(data={"sub": admin.email})
-
-        response = async_client_with_db.get(
-            f"/api/v1/auth/users/{target.id}",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["email"] == target.email
-{% endif %}
+        assert nobody.status_code == status.HTTP_401_UNAUTHORIZED
+        assert mine.status_code == status.HTTP_200_OK
+        assert mine.json()["email"] == user.email
+        assert theirs.status_code == status.HTTP_403_FORBIDDEN
+        assert other.full_name != "New Name"
 
 
 {% if auth_level != "basic" %}
@@ -344,1063 +241,413 @@ class TestPasswordResetHoneypot:
 
 
 {% endif %}
-class TestAuthIntegration:
-    """Integration tests for auth flow."""
+def test_full_auth_flow(async_client_with_db: TestClient) -> None:
+    """Register, sign in with the same password, and be who registered."""
+    body = TestAuthEndpoints.BODY
+    async_client_with_db.post(REGISTER, json=body)
+    headers = bearer_sign_in(async_client_with_db, body["email"], body["password"])
 
-    @pytest.mark.asyncio
-    async def test_full_auth_flow(
-        self, async_client_with_db: TestClient, async_db_session: AsyncSession
-    ):
-        """Test complete auth flow: register -> login -> protected endpoint.
+    me = async_client_with_db.get(ME, headers=headers).json()
 
-        Inline: the test echoes the request body fields back from the
-        response, so the literal values matter.
-        """
-        user_data = {
-            "email": "fullflow@example.com",
-            "full_name": "Full Flow User",
-            "password": "fullflowpassword123",
-        }
-
-        register_response = async_client_with_db.post(
-            "/api/v1/auth/register", json=user_data
-        )
-        assert register_response.status_code == status.HTTP_200_OK
-
-        login_response = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user_data["email"], "password": user_data["password"]},
-        )
-        assert login_response.status_code == status.HTTP_200_OK
-
-        token = login_response.json()["access_token"]
-
-        me_response = async_client_with_db.get(
-            "/api/v1/auth/me",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert me_response.status_code == status.HTTP_200_OK
-        user_info = me_response.json()
-        assert user_info["email"] == user_data["email"]
-        assert user_info["full_name"] == user_data["full_name"]
-
-    @pytest.mark.skip(
-        reason=(
-            "Flaky: passes in isolation, 401s on login when run after "
-            "other tests in this class. Register succeeds (commits via "
-            "the HTTP dep's session) but the subsequent login request "
-            "sees no user — suspect DB-session isolation between the "
-            "``async_client_with_db`` and ``async_db_session`` fixtures, "
-            "or a rollback-per-test scope that drops the just-registered "
-            "user before the login handler's session opens. Needs a "
-            "dedicated isolation audit; skip for now so the suite is "
-            "otherwise clean."
-        )
-    )
-    @pytest.mark.asyncio
-    async def test_user_persistence_across_requests(
-        self, async_client_with_db: TestClient, async_db_session: AsyncSession
-    ):
-        """Test that users are properly persisted in database."""
-        user_data = {
-            "email": "persistent@example.com",
-            "full_name": "Persistent User",
-            "password": "persistentpassword",
-        }
-
-        register_response = async_client_with_db.post(
-            "/api/v1/auth/register", json=user_data
-        )
-        assert register_response.status_code == status.HTTP_200_OK
-
-        login_response = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user_data["email"], "password": user_data["password"]},
-        )
-        assert login_response.status_code == status.HTTP_200_OK
-
-        user_service = UserService(async_db_session)
-        db_user = await user_service.get_user_by_email(user_data["email"])
-
-        assert db_user is not None
-        assert db_user.email == user_data["email"]
-        assert db_user.full_name == user_data["full_name"]
-        assert db_user.is_active is True
+    assert (me["email"], me["full_name"]) == (body["email"], body["full_name"])
 
 
 class TestSessionCookie:
     """
     Coverage for the cookie half of the auth flow.
 
-    The frontend's APIClient holds the JWT in an httpx cookie jar — there
+    The frontend's APIClient holds the JWT in an httpx cookie jar: there
     is no manual bearer plumbing in the Flet path. These tests verify the
     *backend* contract that flow depends on:
 
     1. Successful login / register sets the session cookie with
        the right flags (HttpOnly, SameSite=Lax, path=/).
     2. ``/auth/logout`` deletes the cookie.
-    3. Protected routes accept the cookie alone — no Authorization header.
+    3. Protected routes accept the cookie alone, no Authorization header.
     4. Cookie wins over bearer when both are present (browser flows are
        the primary path).
-    5. Bearer still works when no cookie is present (CLIs / API clients).
     """
 
-    @pytest.mark.asyncio
-    async def test_login_sets_session_cookie(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ) -> None:
-        user = await user_factory()
+    @pytest.fixture
+    def rotated(self, browser: TestClient) -> tuple[TestClient, str, str]:
+        """A browser that refreshed once: the token it held, and the one it
+        was given for it."""
+        held = browser.cookies[REFRESH_COOKIE]
+        assert browser.post(REFRESH).status_code == status.HTTP_200_OK
+        given = browser.cookies[REFRESH_COOKIE]
+        assert given != held
+        return browser, held, given
 
-        response = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user.email, "password": _PASSWORD},
-        )
+    def _refresh(self, client: TestClient, token: str) -> Response:
+        """Refresh with ``token``, whatever the jar holds."""
+        client.cookies.clear()
+        return client.post(REFRESH, cookies={REFRESH_COOKIE: token})
+
+    def test_login_gives_the_token_and_sets_both_cookies(
+        self, async_client_with_db: TestClient, user: User
+    ) -> None:
+        response = sign_in(async_client_with_db, user.email)
 
         assert response.status_code == status.HTTP_200_OK
-        assert SESSION_COOKIE in response.cookies
-        # Cookie value should be the same JWT returned in the body.
-        assert response.cookies[SESSION_COOKIE] == response.json()["access_token"]
-        # Verify cookie attributes via raw Set-Cookie header (TestClient
-        # exposes cookie *values* on .cookies but not flags).
-        set_cookie = response.headers.get("set-cookie", "")
-        assert "HttpOnly" in set_cookie
-        assert "samesite=lax" in set_cookie.lower()
-        assert "Path=/" in set_cookie
+        data = response.json()
+        assert data["access_token"]
+        assert data["token_type"] == "bearer"
+        assert response.cookies[SESSION_COOKIE] == data["access_token"]
+        # ``.cookies`` has the values and not the flags.
+        session, refresh = [
+            next(c for c in response.headers.get_list("set-cookie") if c.startswith(name))
+            for name in (SESSION_COOKIE, REFRESH_COOKIE)
+        ]
+        assert "HttpOnly" in session
+        assert "samesite=lax" in session.lower()
+        assert "Path=/;" in session
+        # Sent to fewer places than the session's.
+        assert "samesite=strict" in refresh.lower()
+        assert "Path=/api/v1/auth" in refresh
 
-    @pytest.mark.asyncio
-    async def test_register_sets_session_cookie(
-        self, async_client_with_db: TestClient, async_db_session: AsyncSession
+    def test_logout_clears_both_cookies_and_ends_the_access_token(
+        self, browser: TestClient
     ) -> None:
-        response = async_client_with_db.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "cookie-register@example.com",
-                "full_name": "Cookie Register",
-                "password": "cookieregister123",
-            },
-        )
+        """A copied access token stops working with its session."""
+        token = browser.cookies[SESSION_COOKIE]
+
+        response = browser.post(LOGOUT)
 
         assert response.status_code == status.HTTP_200_OK
-        assert SESSION_COOKIE in response.cookies
-        assert response.cookies[SESSION_COOKIE]
-        set_cookie = response.headers.get("set-cookie", "")
-        assert "HttpOnly" in set_cookie
+        assert SESSION_COOKIE not in browser.cookies
+        self._assert_both_cleared(response)
+        browser.cookies.clear()
+        me = browser.get(ME, headers={"Authorization": f"Bearer {token}"})
+        assert me.status_code == status.HTTP_401_UNAUTHORIZED
 
-    @pytest.mark.asyncio
-    async def test_logout_clears_session_cookie(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
+    def _assert_both_cleared(self, response: Response) -> None:
+        cleared = [
+            cookie.partition("=")[0]
+            for cookie in response.headers.get_list("set-cookie")
+            if "Max-Age=0" in cookie
+        ]
+        assert {SESSION_COOKIE, REFRESH_COOKIE} <= set(cleared)
+
+    def test_protected_route_accepts_session_cookie_alone(
+        self, browser: TestClient, user: User
     ) -> None:
-        user = await user_factory()
-        login = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user.email, "password": _PASSWORD},
-        )
-        assert login.status_code == status.HTTP_200_OK
+        assert browser.get(ME).json()["email"] == user.email
 
-        response = async_client_with_db.post("/api/v1/auth/logout")
-
-        assert response.status_code == status.HTTP_200_OK
-        # FastAPI's delete_cookie emits ``Set-Cookie: <session>="";
-        # Max-Age=0`` — TestClient interprets that as a cookie removal,
-        # so the jar drops it.
-        assert SESSION_COOKIE not in async_client_with_db.cookies
-        # And the raw header should explicitly mention the cookie name.
-        assert SESSION_COOKIE in response.headers.get("set-cookie", "")
-
-    @pytest.mark.asyncio
-    async def test_protected_route_accepts_session_cookie_alone(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ) -> None:
-        """``/auth/me`` works with just the cookie — no Authorization header."""
-        created = await user_factory()
-        login = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": created.email, "password": _PASSWORD},
-        )
-        assert login.status_code == status.HTTP_200_OK
-
-        # No Authorization header — the cookie alone has to do the work.
-        response = async_client_with_db.get("/api/v1/auth/me")
-
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["email"] == created.email
-
-    @pytest.mark.asyncio
     async def test_cookie_wins_over_bearer_when_both_present(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
+        self, browser: TestClient, user: User, user_factory: MakeUser
     ) -> None:
-        """
-        ``get_session_token`` returns ``session_cookie or bearer_token`` —
-        cookie takes precedence so a stale bearer can't override a fresh
-        cookie session.
-        """
-        cookie_user = await user_factory()
-        bearer_user = await user_factory()
+        """So a stale bearer can't override a fresh cookie session."""
+        other = await user_factory()
 
-        # Sign in as cookie-user (cookie now in jar).
-        async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": cookie_user.email, "password": _PASSWORD},
-        )
-        # Mint a bearer token for a *different* user and send both.
-        bearer_for_other = create_access_token(data={"sub": bearer_user.email})
+        response = browser.get(ME, headers=bearer(other.email))
 
-        response = async_client_with_db.get(
-            "/api/v1/auth/me",
-            headers={"Authorization": f"Bearer {bearer_for_other}"},
-        )
+        assert response.json()["email"] == user.email
 
-        assert response.status_code == status.HTTP_200_OK
-        # Cookie identity wins.
-        assert response.json()["email"] == cookie_user.email
-
-    @pytest.mark.asyncio
-    async def test_logout_clears_cookie_even_with_bad_token(
+    def test_logout_clears_the_cookies_even_when_not_signed_in(
         self, async_client_with_db: TestClient
     ) -> None:
         """
         ``/auth/logout`` must clear the cookie BEFORE the auth gate so a
         client with a stale/invalid cookie is not stuck unable to log out.
         """
-        # No login first — the TestClient has no session cookie.
-        response = async_client_with_db.post("/api/v1/auth/logout")
+        response = async_client_with_db.post(LOGOUT)
 
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
-        set_cookie = response.headers.get("set-cookie", "")
-        assert SESSION_COOKIE in set_cookie
-        assert "Max-Age=0" in set_cookie
+        self._assert_both_cleared(response)
 
-    @pytest.mark.asyncio
-    async def test_login_sets_refresh_cookie(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
+    def test_refresh_rotates_the_token_and_keeps_the_session(
+        self, browser: TestClient
     ) -> None:
-        """Login must also drop a long-lived refresh cookie, path-scoped."""
-        user = await user_factory()
-        response = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user.email, "password": _PASSWORD},
-        )
-        assert response.status_code == status.HTTP_200_OK
-        assert REFRESH_COOKIE in response.cookies
-        set_cookie = response.headers.get("set-cookie", "")
-        # Refresh cookie is stricter than the access cookie.
-        assert REFRESH_COOKIE in set_cookie
-        assert "samesite=strict" in set_cookie.lower()
-        assert "Path=/api/v1/auth" in set_cookie
+        held = browser.cookies[REFRESH_COOKIE]
 
-    @pytest.mark.asyncio
-    async def test_refresh_rotates_tokens(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ) -> None:
-        """``POST /auth/refresh`` returns a new access token and rotates the
-        refresh cookie. The pre-refresh refresh value should be replaced."""
-        user = await user_factory()
-        login = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user.email, "password": _PASSWORD},
-        )
-        assert login.status_code == status.HTTP_200_OK
-        original_refresh = async_client_with_db.cookies.get(REFRESH_COOKIE)
-        assert original_refresh
+        response = browser.post(REFRESH)
 
-        response = async_client_with_db.post("/api/v1/auth/refresh")
         assert response.status_code == status.HTTP_200_OK
         body = response.json()
         assert body["token_type"] == "bearer"
-        assert isinstance(body["access_token"], str)
+        assert browser.cookies[REFRESH_COOKIE] != held
+        browser.cookies.clear()
+        headers = {"Authorization": f"Bearer {body['access_token']}"}
+        rows = browser.get(SESSIONS, headers=headers).json()
+        assert [s["is_current"] for s in rows] == [True]
 
-        rotated_refresh = async_client_with_db.cookies.get(REFRESH_COOKIE)
-        assert rotated_refresh is not None
-        assert rotated_refresh != original_refresh
-
-    @pytest.mark.asyncio
-    async def test_refresh_without_cookie_returns_401(
+    def test_refresh_without_cookie_returns_401(
         self, async_client_with_db: TestClient
     ) -> None:
-        async_client_with_db.cookies.clear()
-        response = async_client_with_db.post("/api/v1/auth/refresh")
+        response = async_client_with_db.post(REFRESH)
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
-    @pytest.mark.asyncio
-    async def test_refresh_reuse_within_grace_stays_signed_in(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
+    def test_refresh_reuse_within_grace_stays_signed_in(
+        self, rotated: tuple[TestClient, str, str]
     ) -> None:
         """Immediate replay of a just-rotated token is the benign
         concurrent-request race, not theft: within ``REUSE_GRACE_SECONDS``
         the racer gets a 200 carrying a live token of the same session (its
         own: the table keeps digests, so the successor's cannot be handed
         out twice) instead of a session-nuking 401."""
-        user = await user_factory()
-        async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user.email, "password": _PASSWORD},
-        )
-        original_refresh = async_client_with_db.cookies.get(REFRESH_COOKIE)
-        assert original_refresh
+        client, held, given = rotated
 
-        # First refresh rotates; cookie jar now holds the successor.
-        first = async_client_with_db.post("/api/v1/auth/refresh")
-        assert first.status_code == status.HTTP_200_OK
-        rotated_refresh = async_client_with_db.cookies.get(REFRESH_COOKIE)
-        assert rotated_refresh and rotated_refresh != original_refresh
+        racer = self._refresh(client, held)
 
-        # Sibling request races in with the original (revoked seconds ago).
-        async_client_with_db.cookies.clear()
-        racer = async_client_with_db.post(
-            "/api/v1/auth/refresh",
-            cookies={REFRESH_COOKIE: original_refresh},
-        )
         assert racer.status_code == status.HTTP_200_OK
-        racer_refresh = async_client_with_db.cookies.get(REFRESH_COOKIE)
-        assert racer_refresh and racer_refresh != rotated_refresh
-        sessions = async_client_with_db.get("/api/v1/auth/sessions").json()
-        assert len(sessions) == 1  # one session, both tokens in it
+        assert client.cookies[REFRESH_COOKIE] != given
+        assert len(client.get(SESSIONS).json()) == 1  # both tokens in it
 
-    @pytest.mark.asyncio
     async def test_refresh_reuse_past_grace_triggers_401(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
+        self, rotated: tuple[TestClient, str, str], async_db_session: AsyncSession
     ) -> None:
         """Replaying a rotated refresh token past the grace window is
-        theft — the service revokes the entire family and the endpoint
+        theft: the service revokes the entire family and the endpoint
         401s with cookie-clearing headers."""
-        user = await user_factory()
-        async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user.email, "password": _PASSWORD},
-        )
-        original_refresh = async_client_with_db.cookies.get(REFRESH_COOKIE)
-        assert original_refresh
-
-        # First refresh succeeds; cookie jar now holds the rotated token.
-        first = async_client_with_db.post("/api/v1/auth/refresh")
-        assert first.status_code == status.HTTP_200_OK
-        rotated_refresh = async_client_with_db.cookies.get(REFRESH_COOKIE)
-        assert rotated_refresh and rotated_refresh != original_refresh
-
-        # Age the revocation past the benign-race window so the replay
-        # reads as theft (same technique as the refresh-service unit tests).
-        original_row = await RefreshService(async_db_session).row_of(original_refresh)
-        assert original_row is not None
-        original_row.revoked_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(
-            seconds=REUSE_GRACE_SECONDS + 1
-        )
-        async_db_session.add(original_row)
+        client, held, given = rotated
+        row = await RefreshService(async_db_session).row_of(held)
+        assert row is not None
+        row.revoked_at = utcnow() - timedelta(seconds=REUSE_GRACE_SECONDS + 1)
+        async_db_session.add(row)
         await async_db_session.commit()
 
-        # Replay the original by sending it as an explicit cookie on the
-        # request, which dodges any jar-overwrite quirks.
-        async_client_with_db.cookies.clear()
-        replay = async_client_with_db.post(
-            "/api/v1/auth/refresh",
-            cookies={REFRESH_COOKIE: original_refresh},
-        )
+        replay = self._refresh(client, held)
+
         assert replay.status_code == status.HTTP_401_UNAUTHORIZED
-        # Regression: the 401 response must carry cookie-clearing Set-Cookie
-        # headers.
-        replay_set_cookie = replay.headers.get("set-cookie", "")
-        assert SESSION_COOKIE in replay_set_cookie
-        assert REFRESH_COOKIE in replay_set_cookie
-        assert replay_set_cookie.count("Max-Age=0") >= 2
-
-        # The successor (rotated) is now revoked too — sending it
-        # should also 401 because the family was nuked on reuse.
-        third = async_client_with_db.post(
-            "/api/v1/auth/refresh",
-            cookies={REFRESH_COOKIE: rotated_refresh},
-        )
-        assert third.status_code == status.HTTP_401_UNAUTHORIZED
-
-    @pytest.mark.asyncio
-    async def test_logout_clears_refresh_cookie(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ) -> None:
-        user = await user_factory()
-        async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user.email, "password": _PASSWORD},
-        )
-        response = async_client_with_db.post("/api/v1/auth/logout")
-        assert response.status_code == status.HTTP_200_OK
-        set_cookie = response.headers.get("set-cookie", "")
-        assert REFRESH_COOKIE in set_cookie
-        assert "Max-Age=0" in set_cookie
-
-    @pytest.mark.asyncio
-    async def test_bearer_still_works_without_cookie(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ) -> None:
-        """API clients with no cookie jar still authenticate via bearer."""
-        created = await user_factory()
-        token = create_access_token(data={"sub": created.email})
-
-        async_client_with_db.cookies.delete(SESSION_COOKIE)
-
-        response = async_client_with_db.get(
-            "/api/v1/auth/me",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["email"] == created.email
+        self._assert_both_cleared(replay)
+        # Its successor went with it.
+        assert self._refresh(client, given).status_code == status.HTTP_401_UNAUTHORIZED
 
 
 class TestSessionsEndpoints:
-    """Tests for the active-sessions endpoints (#633).
+    """Tests for the active-sessions endpoints.
 
     The session id exposed by the API is the underlying ``family_id``;
     the raw refresh token is never returned. ``is_current`` is set on
     the row whose refresh-cookie value the request carried."""
 
-    async def _login(self, client, email: str) -> None:
-        """Seed ``client``'s cookie jar with the auth cookies."""
-        response = client.post(
-            "/api/v1/auth/token",
-            data={"username": email, "password": _PASSWORD},
-        )
-        assert response.status_code == status.HTTP_200_OK
-
-    @pytest.mark.asyncio
-    async def test_list_sessions_unauthenticated_returns_401(
-        self, async_client_with_db: TestClient, async_db_session: AsyncSession
-    ):
-        async_client_with_db.cookies.clear()
-        response = async_client_with_db.get("/api/v1/auth/sessions")
+    def test_list_sessions_unauthenticated_returns_401(
+        self, async_client_with_db: TestClient
+    ) -> None:
+        response = async_client_with_db.get(SESSIONS)
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
-    @pytest.mark.asyncio
-    async def test_signing_in_again_retires_the_session_this_browser_held(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
+    def test_signing_in_again_retires_the_session_this_browser_held(
+        self, browser: TestClient, user: User
+    ) -> None:
         """Signing in again replaces this browser's refresh cookie: the
         session it held ends, rather than sitting live, held by nobody,
         for its full lifetime."""
-        user = await user_factory()
-        await self._login(async_client_with_db, user.email)
-        await self._login(async_client_with_db, user.email)
+        sign_in(browser, user.email)
 
-        sessions = async_client_with_db.get("/api/v1/auth/sessions").json()
-        assert len(sessions) == 1 and sessions[0]["is_current"] is True
+        assert [s["is_current"] for s in browser.get(SESSIONS).json()] == [True]
 
-    @pytest.mark.asyncio
-    async def test_list_sessions_marks_current_session(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        user = await user_factory()
-        await self._login(async_client_with_db, user.email)
+    def test_list_sessions_marks_current_session(self, browser: TestClient) -> None:
+        response = browser.get(SESSIONS)
 
-        response = async_client_with_db.get("/api/v1/auth/sessions")
         assert response.status_code == status.HTTP_200_OK
-        body = response.json()
-        assert isinstance(body, list)
-        assert len(body) == 1
-        session = body[0]
+        [session] = response.json()
         # Public id is the family_id; raw token never appears.
         assert "token" not in session
         assert isinstance(session["id"], str)
         assert session["is_current"] is True
         assert session["source"] == "password"
 
-    @pytest.mark.asyncio
-    async def test_revoke_session_404_for_unknown_id(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        user = await user_factory()
-        await self._login(async_client_with_db, user.email)
-
-        response = async_client_with_db.delete(
-            "/api/v1/auth/sessions/not-a-real-family-id"
-        )
+    def test_revoke_session_404_for_unknown_id(self, browser: TestClient) -> None:
+        response = browser.delete(f"{SESSIONS}/not-a-real-family-id")
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
-    @pytest.mark.asyncio
-    async def test_revoke_session_kills_target_session(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        user = await user_factory()
-        await self._login(async_client_with_db, user.email)
+    def test_revoking_this_browsers_session_signs_it_out_and_is_audited(
+        self, browser: TestClient
+    ) -> None:
+        audit = recording(browser)
+        [session] = browser.get(SESSIONS).json()
 
-        list_resp = async_client_with_db.get("/api/v1/auth/sessions")
-        sid = list_resp.json()[0]["id"]
+        revoke = browser.delete(f"{SESSIONS}/{session['id']}")
 
-        revoke = async_client_with_db.delete(f"/api/v1/auth/sessions/{sid}")
         assert revoke.status_code == status.HTTP_204_NO_CONTENT
+        assert browser.get(SESSIONS).status_code == status.HTTP_401_UNAUTHORIZED
+        [event] = audit.events
+        assert event["event_type"] == "auth.session_revoked"
+        assert (event["target_type"], event["target_id"]) == ("session", session["id"])
 
-        # It was this browser's own session, so this browser is signed out.
-        after = async_client_with_db.get("/api/v1/auth/sessions")
-        assert after.status_code == status.HTTP_401_UNAUTHORIZED
-
-    @pytest.mark.asyncio
-    async def test_revoke_other_sessions_keeps_current(
+    @pytest.mark.parametrize("cookies", [True, False])
+    async def test_signing_out_the_others_keeps_the_caller(
         self,
         async_client_with_db: TestClient,
         async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """Two sessions for the same user. Revoking 'others' keeps the
-        caller's current row and revokes the other family."""
-        user = await user_factory()
+        user: User,
+        cookies: bool,
+    ) -> None:
+        """Which session is the caller's comes from its access token: a
+        client without the refresh cookie used to be signed out as well."""
+        client = async_client_with_db
+        await RefreshService(async_db_session).mint(user.id, source="oauth:github")
+        headers = {} if cookies else bearer_sign_in(client, user.email)
+        if cookies:
+            sign_in(client, user.email)
+        assert len(client.get(SESSIONS, headers=headers).json()) == 2
 
-        # Plant a second session for the user directly via the service
-        # so we don't have to juggle two cookie jars in the same TestClient.
-        from app.services.auth.domains.sessions.tokens import RefreshService
+        response = client.delete(SESSIONS, headers=headers)
 
-        rs = RefreshService(async_db_session)
-        await rs.mint(user.id, source="oauth:github", user_agent="other-device")
+        assert response.json() == {"revoked": 1}
+        rows = client.get(SESSIONS, headers=headers).json()
+        assert [s["is_current"] for s in rows] == [True]
 
-        # Log in via the API — this becomes the "current" session.
-        await self._login(async_client_with_db, user.email)
-
-        # Sanity: two sessions are listed.
-        before = async_client_with_db.get("/api/v1/auth/sessions")
-        assert before.status_code == status.HTTP_200_OK
-        assert len(before.json()) == 2
-
-        response = async_client_with_db.delete("/api/v1/auth/sessions")
-        assert response.status_code == status.HTTP_200_OK
-        body = response.json()
-        assert body["revoked"] == 1
-
-        after = async_client_with_db.get("/api/v1/auth/sessions")
-        rows = after.json()
-        assert len(rows) == 1
-        assert rows[0]["is_current"] is True
-
-    def _bearer_login(self, client, email: str) -> dict[str, str]:
-        """Sign in, then forget the cookies: an API client holding only the
-        access token, which never sends the refresh cookie."""
-        response = client.post(
-            "/api/v1/auth/token",
-            data={"username": email, "password": _PASSWORD},
-        )
-        assert response.status_code == status.HTTP_200_OK
-        client.cookies.clear()
-        return {"Authorization": f"Bearer {response.json()['access_token']}"}
-
-    @pytest.mark.asyncio
-    async def test_signing_out_another_device_ends_it_at_once(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
+    def test_signing_out_another_device_ends_it_at_once(
+        self, async_client_with_db: TestClient, user: User
+    ) -> None:
         """Revoking a session ends its access token too, not only its
         refresh token: the device is out on its next request, not when its
         access token expires."""
-        user = await user_factory()
-        phone = self._bearer_login(async_client_with_db, user.email)
-        assert async_client_with_db.get("/api/v1/auth/me", headers=phone).status_code == 200
+        client = async_client_with_db
+        phone = bearer_sign_in(client, user.email)
+        assert client.get(ME, headers=phone).status_code == status.HTTP_200_OK
+        laptop = bearer_sign_in(client, user.email)
+        rows = client.get(SESSIONS, headers=laptop).json()
+        [other] = [s["id"] for s in rows if not s["is_current"]]
 
-        laptop = self._bearer_login(async_client_with_db, user.email)
-        rows = async_client_with_db.get("/api/v1/auth/sessions", headers=laptop).json()
-        other = next(s["id"] for s in rows if not s["is_current"])
-        revoke = async_client_with_db.delete(
-            f"/api/v1/auth/sessions/{other}", headers=laptop
-        )
+        revoke = client.delete(f"{SESSIONS}/{other}", headers=laptop)
+
         assert revoke.status_code == status.HTTP_204_NO_CONTENT
+        after = [client.get(ME, headers=h).status_code for h in (phone, laptop)]
+        assert after == [status.HTTP_401_UNAUTHORIZED, status.HTTP_200_OK]
 
-        assert async_client_with_db.get("/api/v1/auth/me", headers=phone).status_code == 401
-        assert async_client_with_db.get("/api/v1/auth/me", headers=laptop).status_code == 200
-
-    @pytest.mark.asyncio
-    async def test_logout_ends_the_access_token(
+    @pytest.mark.parametrize(
+        ("trusted", "recorded"), [(True, "203.0.113.7"), (False, "testclient")]
+    )
+    async def test_login_records_the_forwarded_ip_from_a_trusted_proxy_alone(
         self,
         async_client_with_db: TestClient,
         async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """A copied access token stops working once its session signs out."""
-        user = await user_factory()
-        await self._login(async_client_with_db, user.email)
-        token = async_client_with_db.cookies.get(SESSION_COOKIE)
-        assert async_client_with_db.post("/api/v1/auth/logout").status_code == 200
-
-        async_client_with_db.cookies.clear()
-        me = async_client_with_db.get(
-            "/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}
-        )
-        assert me.status_code == status.HTTP_401_UNAUTHORIZED
-
-    @pytest.mark.asyncio
-    async def test_a_bearer_client_knows_its_own_session(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """Which session is the caller's comes from its access token, so a
-        client without the refresh cookie sees it too."""
-        user = await user_factory()
-        headers = self._bearer_login(async_client_with_db, user.email)
-        rows = async_client_with_db.get("/api/v1/auth/sessions", headers=headers).json()
-        assert [s["is_current"] for s in rows] == [True]
-
-    @pytest.mark.asyncio
-    async def test_a_bearer_client_signing_out_others_stays_signed_in(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """Without the refresh cookie, "sign out everywhere else" used to
-        sign out the caller as well."""
-        from app.services.auth.domains.sessions.tokens import RefreshService
-
-        user = await user_factory()
-        await RefreshService(async_db_session).mint(user.id, source="password")
-        headers = self._bearer_login(async_client_with_db, user.email)
-
-        response = async_client_with_db.delete("/api/v1/auth/sessions", headers=headers)
-        assert response.json() == {"revoked": 1}
-        rows = async_client_with_db.get("/api/v1/auth/sessions", headers=headers).json()
-        assert [s["is_current"] for s in rows] == [True]
-
-    @pytest.mark.asyncio
-    async def test_refresh_stays_in_the_same_session(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        user = await user_factory()
-        await self._login(async_client_with_db, user.email)
-        refreshed = async_client_with_db.post("/api/v1/auth/refresh")
-        assert refreshed.status_code == status.HTTP_200_OK
-
-        async_client_with_db.cookies.clear()
-        headers = {"Authorization": f"Bearer {refreshed.json()['access_token']}"}
-        rows = async_client_with_db.get("/api/v1/auth/sessions", headers=headers).json()
-        assert [s["is_current"] for s in rows] == [True]
-
-    @pytest.mark.asyncio
-    async def test_login_records_forwarded_ip_when_trust_proxy_headers(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
+        user: User,
         monkeypatch: pytest.MonkeyPatch,
-    ):
+        trusted: bool,
+        recorded: str,
+    ) -> None:
         """Behind a trusted proxy (here the test client itself), the stored
         session IP is the client it forwarded, not the proxy's own, and
         not what the caller claimed before it."""
-        from app.models.refresh_token import RefreshToken
-        from sqlmodel import select
-
-        user = await user_factory()
-        monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
+        monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", trusted)
         monkeypatch.setattr(settings, "TRUSTED_PROXIES", ["testclient"])
-        response = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user.email, "password": _PASSWORD},
-            headers={"X-Forwarded-For": "198.51.100.1, 203.0.113.7"},
-        )
-        assert response.status_code == status.HTTP_200_OK
+        forwarded = {"X-Forwarded-For": "198.51.100.1, 203.0.113.7"}
 
-        rows = (
-            await async_db_session.exec(
-                select(RefreshToken).where(RefreshToken.user_id.is_not(None))  # type: ignore[union-attr]
-            )
-        ).all()
-        ips = {r.ip for r in rows}
-        assert "203.0.113.7" in ips
+        sign_in(async_client_with_db, user.email, headers=forwarded)
 
-    @pytest.mark.asyncio
-    async def test_login_records_direct_ip_when_trust_proxy_headers_off(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        """With ``TRUST_PROXY_HEADERS`` off (default), the stored
-        session IP ignores ``X-Forwarded-For`` and falls back to the
-        direct client address."""
-        from app.models.refresh_token import RefreshToken
-        from sqlmodel import select
-
-        user = await user_factory()
-
-        previous_trust = settings.TRUST_PROXY_HEADERS
-        settings.TRUST_PROXY_HEADERS = False
-        try:
-            response = async_client_with_db.post(
-                "/api/v1/auth/token",
-                data={"username": user.email, "password": _PASSWORD},
-                headers={"X-Forwarded-For": "203.0.113.7"},
-            )
-            assert response.status_code == status.HTTP_200_OK
-        finally:
-            settings.TRUST_PROXY_HEADERS = previous_trust
-
-        rows = (
-            await async_db_session.exec(
-                select(RefreshToken).where(RefreshToken.user_id.is_not(None))  # type: ignore[union-attr]
-            )
-        ).all()
-        ips = {r.ip for r in rows}
-        assert "203.0.113.7" not in ips
-
-    @pytest.mark.asyncio
-    async def test_revoke_session_emits_audit_event(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-        caplog: pytest.LogCaptureFixture,
-    ):
-        user = await user_factory()
-        await self._login(async_client_with_db, user.email)
-        sid = async_client_with_db.get("/api/v1/auth/sessions").json()[0]["id"]
-
-        caplog.set_level("INFO", logger="audit")
-        async_client_with_db.delete(f"/api/v1/auth/sessions/{sid}")
-
-        events = [
-            getattr(r, "audit", {})
-            for r in caplog.records
-            if r.name == "audit"
-        ]
-        revoked_events = [
-            e for e in events if e.get("event_type") == "auth.session_revoked"
-        ]
-        assert revoked_events
-        evt = revoked_events[-1]
-        assert evt["target_type"] == "session"
-        assert evt["target_id"] == sid
+        [row] = await rows_of(async_db_session, RefreshToken)
+        assert row.ip == recorded
 
 
-{% if include_auth_rbac %}
-class TestSetUserRole:
-    """Tests for PATCH /api/v1/auth/users/{user_id}/role (admin-only)."""
+class Accounts(Thing):
+    """Other people's accounts, an administrator's to make and to change."""
 
-    async def _admin_and_target(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        admin = await user_factory()
-        admin.role = "admin"
-        async_db_session.add(admin)
-        await async_db_session.commit()
-        await async_db_session.refresh(admin)
-
-        target = await user_factory()
-        return admin, target
-
-    @pytest.mark.asyncio
-    async def test_unauthenticated_returns_401(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        _, target = await self._admin_and_target(async_db_session, user_factory)
-
-        response = async_client_with_db.patch(
-            f"/api/v1/auth/users/{target.id}/role",
-            json={"role": "moderator"},
-        )
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
-
-    @pytest.mark.asyncio
-    async def test_non_admin_returns_403(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        # Burn one signup so neither created user is auto-promoted.
-        await user_factory()
-        regular = await user_factory()
-        target = await user_factory()
-        token = create_access_token(data={"sub": regular.email})
-
-        response = async_client_with_db.patch(
-            f"/api/v1/auth/users/{target.id}/role",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"role": "admin"},
-        )
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-
-    @pytest.mark.asyncio
-    async def test_admin_promotes_user_to_admin(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        admin, target = await self._admin_and_target(async_db_session, user_factory)
-        token = create_access_token(data={"sub": admin.email})
-
-        response = async_client_with_db.patch(
-            f"/api/v1/auth/users/{target.id}/role",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"role": "admin"},
-        )
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["role"] == "admin"
-
-        await async_db_session.refresh(target)
-        assert target.role == "admin"
-
-    @pytest.mark.asyncio
-    async def test_admin_demotes_another_admin(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        admin, target = await self._admin_and_target(async_db_session, user_factory)
-        target.role = "admin"
-        async_db_session.add(target)
-        await async_db_session.commit()
-        await async_db_session.refresh(target)
-
-        token = create_access_token(data={"sub": admin.email})
-        response = async_client_with_db.patch(
-            f"/api/v1/auth/users/{target.id}/role",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"role": "user"},
-        )
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["role"] == "user"
-
-    @pytest.mark.asyncio
-    async def test_admin_cannot_change_own_role(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        admin, _ = await self._admin_and_target(async_db_session, user_factory)
-        token = create_access_token(data={"sub": admin.email})
-
-        response = async_client_with_db.patch(
-            f"/api/v1/auth/users/{admin.id}/role",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"role": "user"},
-        )
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert "own role" in response.json()["detail"].lower()
-
-    @pytest.mark.asyncio
-    async def test_invalid_role_returns_400(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        admin, target = await self._admin_and_target(async_db_session, user_factory)
-        token = create_access_token(data={"sub": admin.email})
-
-        response = async_client_with_db.patch(
-            f"/api/v1/auth/users/{target.id}/role",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"role": "superuser"},
-        )
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-
-    @pytest.mark.asyncio
-    async def test_unknown_user_id_returns_404(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ):
-        admin, _ = await self._admin_and_target(async_db_session, user_factory)
-        token = create_access_token(data={"sub": admin.email})
-
-        response = async_client_with_db.patch(
-            "/api/v1/auth/users/99999/role",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"role": "moderator"},
-        )
-        assert response.status_code == status.HTTP_404_NOT_FOUND
-
-    @pytest.mark.asyncio
-    async def test_emits_role_changed_audit_event(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-        caplog: pytest.LogCaptureFixture,
-    ):
-        admin, target = await self._admin_and_target(async_db_session, user_factory)
-        token = create_access_token(data={"sub": admin.email})
-
-        caplog.set_level("INFO", logger="audit")
-        response = async_client_with_db.patch(
-            f"/api/v1/auth/users/{target.id}/role",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"role": "moderator"},
-        )
-        assert response.status_code == status.HTTP_200_OK
-
-        records = [r for r in caplog.records if r.name == "audit"]
-        events = [getattr(r, "audit", {}) for r in records]
-        role_changed = [e for e in events if e.get("event_type") == "auth.role_changed"]
-        assert role_changed, f"no auth.role_changed audit event in {events}"
-        evt = role_changed[-1]
-        assert evt["actor_id"] == admin.id
-        assert evt["target_type"] == "user"
-        assert evt["target_id"] == target.id
-        assert evt["new_role"] == "moderator"
-{% endif %}
-{%- if not include_auth_rbac %}
-
-
-class TestAdminRoutesRequireSignIn:
-    """Without RBAC the user-admin routes still need a signed-in user.
-
-    They carried no guard at all, so anyone who could reach the API could
-    list every account and disable, delete or restore any of them.
-    """
-
-    @pytest.mark.parametrize(
-        ("method", "path"),
-        [
-            ("get", "/api/v1/auth/users"),
-            ("patch", "/api/v1/auth/users/1/deactivate"),
-            ("patch", "/api/v1/auth/users/1/activate"),
-            ("delete", "/api/v1/auth/users/1"),
-            ("post", "/api/v1/auth/users/1/restore"),
-        ],
-    )
-    def test_anonymous_callers_are_refused(
-        self, async_client_with_db: TestClient, method: str, path: str
-    ) -> None:
-        response = getattr(async_client_with_db, method)(path)
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
-
-    @pytest.mark.asyncio
-    async def test_a_signed_in_user_can_deactivate(
-        self, async_client_with_db: TestClient, user_factory
-    ) -> None:
-        me = await user_factory()
-        target = await user_factory()
-        headers = {"Authorization": f"Bearer {create_access_token(data={'sub': me.email})}"}
-
-        response = async_client_with_db.patch(
-            f"/api/v1/auth/users/{target.id}/deactivate", headers=headers
-        )
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["is_active"] is False
-{%- endif %}
-
-
-class TestCreateUser:
-    """POST /api/v1/auth/users: an administrator adds an account without
-    signing in as it (unlike /register, which signs the new user in)."""
-
-    BODY = {
-        "email": "new.person@example.com",
-        "password": "a-long-password",
-        "full_name": "New Person",
-    }
-
-    async def _admin_headers(
-        self, async_db_session: AsyncSession, user_factory
-    ) -> dict[str, str]:
-        admin = await user_factory()
+    path = USERS
+    needs = {"email": "new.person@example.com", "password": "a-long-password"}
+    takes = {"full_name": "New Person"}
+    hides = ("password", "hashed_password")
 {%- if include_auth_rbac %}
-        admin.role = "admin"
-        async_db_session.add(admin)
-        await async_db_session.commit()
+    kept_from = status.HTTP_403_FORBIDDEN
+{%- else %}
+    shared = True  # with no roles, everyone signed in administers
 {%- endif %}
-        return {"Authorization": f"Bearer {create_access_token(data={'sub': admin.email})}"}
 
-    def test_anonymous_callers_are_refused(
-        self, async_client_with_db: TestClient
-    ) -> None:
-        response = async_client_with_db.post("/api/v1/auth/users", json=self.BODY)
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
-    @pytest.mark.asyncio
-    async def test_creates_an_account_that_can_sign_in(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ) -> None:
-        headers = await self._admin_headers(async_db_session, user_factory)
-        response = async_client_with_db.post(
-            "/api/v1/auth/users", json=self.BODY, headers=headers
-        )
-        assert response.status_code == status.HTTP_201_CREATED
-        assert response.json()["email"] == self.BODY["email"]
-        assert response.json()["is_active"] is True
-        assert "set-cookie" not in response.headers  # the admin stays themselves
+class TestUsers(Accounts, Creates, {% if include_auth_rbac %}Reads, Updates, {% endif %}Deletes):
+    """An administrator adds an account without signing in as it (unlike
+    /register, which signs the new user in)."""
 
-        login = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": self.BODY["email"], "password": self.BODY["password"]},
-        )
+    refuses = ({"email": "nobody"}, {"password": "short"})
+{%- if include_auth_rbac %}
+    changes = {"full_name": "Newer Person"}
+    changed_in = "params"
+{%- endif %}
+
+    def test_the_account_can_sign_in(self, caller: TestClient) -> None:
+        made = self.send(caller, self.path, self.needs)
+        assert made.json()["is_active"] is True
+        assert "set-cookie" not in made.headers  # the admin stays themselves
+
+        login = sign_in(caller, self.needs["email"], self.needs["password"])
         assert login.status_code == status.HTTP_200_OK
 
-    @pytest.mark.asyncio
-    async def test_duplicate_email_is_refused(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-    ) -> None:
-        headers = await self._admin_headers(async_db_session, user_factory)
-        async_client_with_db.post("/api/v1/auth/users", json=self.BODY, headers=headers)
-        again = async_client_with_db.post(
-            "/api/v1/auth/users", json=self.BODY, headers=headers
-        )
+    def test_duplicate_email_is_refused(self, caller: TestClient) -> None:
+        self.send(caller, self.path, self.needs)
+        again = self.send(caller, self.path, self.needs)
         assert again.status_code == status.HTTP_400_BAD_REQUEST
 {%- if include_auth_rbac %}
 
-    @pytest.mark.asyncio
-    async def test_non_admin_is_forbidden(
-        self, async_client_with_db: TestClient, user_factory
+    def test_non_admin_is_forbidden(
+        self, async_client_with_db: TestClient, user: User
     ) -> None:
-        user = await user_factory()
-        headers = {"Authorization": f"Bearer {create_access_token(data={'sub': user.email})}"}
-        response = async_client_with_db.post(
-            "/api/v1/auth/users", json=self.BODY, headers=headers
-        )
+        async_client_with_db.headers.update(bearer(user.email))
+        response = self.send(async_client_with_db, self.path, self.needs)
         assert response.status_code == status.HTTP_403_FORBIDDEN
+{%- endif %}
+
+
+class TestRestored(Accounts, Acts):
+    action = "restore"
+    leaves = {"is_active": True}
+
+    def ready(self, caller: TestClient, at: str) -> None:
+        caller.delete(at)
+
+
+class Patched(Accounts, Acts):
+    """Done by a PATCH, not a POST."""
+
+    def act(self, caller: TestClient, at: str) -> Response:
+        return caller.patch(f"{at}/{self.action}", json=self.sends)
+
+
+class TestDeactivated(Patched):
+    action = "deactivate"
+    leaves = {"is_active": False}
+
+
+class TestActivated(Patched):
+    action = "activate"
+    leaves = {"is_active": True}
+
+    def ready(self, caller: TestClient, at: str) -> None:
+        caller.patch(f"{at}/deactivate")
+{%- if include_auth_rbac %}
+
+
+class TestSetUserRole(Patched):
+    """Made an admin, then a user again."""
+
+    action = "role"
+    sends = {"role": "user"}
+    leaves = {"role": "user"}
+
+    def ready(self, caller: TestClient, at: str) -> None:
+        caller.patch(f"{at}/role", json={"role": "admin"})
+
+    def test_admin_cannot_change_own_role(
+        self, caller: TestClient, admin_user: User
+    ) -> None:
+        response = self.act(caller, f"{self.path}/{admin_user.id}")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "own role" in response.json()["detail"].lower()
+
+    def test_invalid_role_returns_400(self, caller: TestClient, user: User) -> None:
+        response = caller.patch(f"{self.path}/{user.id}/role", json={"role": "superuser"})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_the_change_is_audited(
+        self, caller: TestClient, admin_user: User, user: User
+    ) -> None:
+        audit = recording(caller)
+
+        caller.patch(f"{self.path}/{user.id}/role", json={"role": "moderator"})
+
+        assert audit.events == [
+            {
+                "event_type": "auth.role_changed",
+                "actor_id": admin_user.id,
+                "target_type": "user",
+                "target_id": user.id,
+                "new_role": "moderator",
+            }
+        ]
 {%- endif %}
 
 
@@ -1412,47 +659,33 @@ class TestDisabledAccountSignIn:
     was only bounced by the next request, with no reason given.
     """
 
-    async def _disabled_user(self, async_db_session: AsyncSession, user_factory):
-        user = await user_factory()
+    @pytest.fixture
+    async def disabled(self, async_db_session: AsyncSession, user: User) -> User:
         user.is_active = False
         async_db_session.add(user)
         await async_db_session.commit()
         return user
 
-    @pytest.mark.asyncio
-    async def test_right_password_is_told_the_account_is_disabled(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
+    def test_right_password_is_told_the_account_is_disabled(
+        self, async_client_with_db: TestClient, disabled: User
     ) -> None:
-        user = await self._disabled_user(async_db_session, user_factory)
-        response = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user.email, "password": _PASSWORD},
-        )
+        response = sign_in(async_client_with_db, disabled.email)
+
         assert response.status_code == status.HTTP_403_FORBIDDEN
         assert response.json()["detail"] == "Account disabled"
         assert "set-cookie" not in response.headers
 
-    @pytest.mark.asyncio
-    async def test_wrong_password_reveals_nothing(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
+    def test_wrong_password_reveals_nothing(
+        self, async_client_with_db: TestClient, disabled: User
     ) -> None:
         """Only someone who knows the password learns the account is disabled."""
-        user = await self._disabled_user(async_db_session, user_factory)
-        response = async_client_with_db.post(
-            "/api/v1/auth/token",
-            data={"username": user.email, "password": "not-the-password"},
-        )
+        response = sign_in(async_client_with_db, disabled.email, "not-the-password")
+
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
-@pytest.mark.asyncio
+
 async def test_resolving_the_user_releases_the_database(
-    async_db_session: AsyncSession, user_factory
+    async_db_session: AsyncSession, user: User
 ) -> None:
     """Looking up the signed-in user must not hold its transaction for the
     rest of the request. On SQLite every transaction takes the write lock
@@ -1460,7 +693,6 @@ async def test_resolving_the_user_releases_the_database(
     Run now, the Overseer pages) waited it out and failed "database is locked"."""
     from app.services.auth.service import get_current_user_from_token
 
-    user = await user_factory()
     token = create_access_token(data={"sub": user.email})
     resolved = await get_current_user_from_token(token, UserService(async_db_session))
 
@@ -1472,101 +704,82 @@ class TestAdminSessions:
     """An administrator ends another user's sessions: one (a stolen or
     forgotten device) or all of them. Audited like every admin action."""
 
-    async def _signed_in(self, async_db_session: AsyncSession, user_factory) -> tuple:
-        from app.services.auth.domains.sessions.tokens import RefreshService
-
-        user = await user_factory()
+    @pytest.fixture
+    async def signed_in(
+        self, async_db_session: AsyncSession, user: User
+    ) -> tuple[RefreshService, str, str]:
+        """``user`` signed in twice: each session's refresh token."""
         service = RefreshService(async_db_session)
         _, first = await service.start_session(user, source="password")
         _, second = await service.start_session(user, source="password")
-        return user, service, first, second
+        return service, first, second
 
-    @pytest.mark.asyncio
     async def test_an_admin_signs_out_one_of_someones_sessions(
         self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-        auth_headers: dict[str, str],
+        authenticated_client: TestClient,
+        user: User,
+        signed_in: tuple[RefreshService, str, str],
     ) -> None:
-        headers = auth_headers
-        user, service, first, second = await self._signed_in(
-            async_db_session, user_factory
-        )
+        service, first, second = signed_in
         family = await service.family_of(first)
 
-        response = async_client_with_db.delete(
-            f"/api/v1/auth/users/{user.id}/sessions/{family}", headers=headers
-        )
+        response = authenticated_client.delete(f"{USERS}/{user.id}/sessions/{family}")
+
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert await service.validate(first) is None
         assert await service.validate(second) == user.id
 
-    @pytest.mark.asyncio
     async def test_a_session_that_is_not_that_users_is_not_found(
         self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-        auth_headers: dict[str, str],
+        authenticated_client: TestClient,
+        user: User,
+        user_factory: MakeUser,
+        signed_in: tuple[RefreshService, str, str],
     ) -> None:
-        headers = auth_headers
-        user, service, first, _ = await self._signed_in(async_db_session, user_factory)
+        service, first, _ = signed_in
         other = await user_factory()
         family = await service.family_of(first)
 
-        response = async_client_with_db.delete(
-            f"/api/v1/auth/users/{other.id}/sessions/{family}", headers=headers
-        )
+        response = authenticated_client.delete(f"{USERS}/{other.id}/sessions/{family}")
+
         assert response.status_code == status.HTTP_404_NOT_FOUND
         assert await service.validate(first) == user.id
 
-    @pytest.mark.asyncio
+    @in_turn
     async def test_an_admin_signs_someone_out_everywhere(
         self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-        auth_headers: dict[str, str],
+        authenticated_client: TestClient,
+        user: User,
+        signed_in: tuple[RefreshService, str, str],
     ) -> None:
-        headers = auth_headers
-        user, service, first, second = await self._signed_in(
-            async_db_session, user_factory
-        )
+        service, *both = signed_in
 
-        response = async_client_with_db.delete(
-            f"/api/v1/auth/users/{user.id}/sessions", headers=headers
-        )
+        response = authenticated_client.delete(f"{USERS}/{user.id}/sessions")
+
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"revoked": 2}
-        assert await service.validate(first) is None
-        assert await service.validate(second) is None
+        assert [await service.validate(token) for token in both] == [None, None]
 
+    @pytest.mark.parametrize("which", ["", "/x"])
     def test_anonymous_callers_are_refused(
-        self, async_client_with_db: TestClient
+        self, async_client_with_db: TestClient, which: str
     ) -> None:
-        for path in ("/api/v1/auth/users/1/sessions", "/api/v1/auth/users/1/sessions/x"):
-            response = async_client_with_db.delete(path)
-            assert response.status_code == status.HTTP_401_UNAUTHORIZED, path
+        response = async_client_with_db.delete(f"{USERS}/1/sessions{which}")
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
 {%- if include_auth_rbac %}
 
-    @pytest.mark.asyncio
+    @pytest.mark.parametrize("which", ["", "/x"])
     async def test_only_an_admin_may(
         self,
         async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
+        user: User,
+        user_factory: MakeUser,
+        which: str,
     ) -> None:
         member = await user_factory()
-        member.role = "user"
-        async_db_session.add(member)
-        await async_db_session.commit()
-        headers = {"Authorization": f"Bearer {create_access_token(data={'sub': member.email})}"}
-        user, _, _, _ = await self._signed_in(async_db_session, user_factory)
 
         response = async_client_with_db.delete(
-            f"/api/v1/auth/users/{user.id}/sessions", headers=headers
+            f"{USERS}/{user.id}/sessions{which}", headers=bearer(member.email)
         )
         assert response.status_code == status.HTTP_403_FORBIDDEN
 {%- endif %}
-

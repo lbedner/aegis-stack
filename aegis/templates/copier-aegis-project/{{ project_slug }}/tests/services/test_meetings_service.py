@@ -22,7 +22,6 @@ from app.services.meetings.models import (
     ActionItem,
     Meeting,
     MeetingParticipant,
-    MeetingPerson,
     MeetingsCounts,
     MeetingSeries,
     MeetingStatus,
@@ -32,7 +31,6 @@ from app.services.meetings.models import (
     SeriesRecord,
     ThreadItem,
     ThreadSection,
-    TranscriptLine,
     TranscriptRow,
 )
 from app.services.meetings.queries import meetings_counts
@@ -152,42 +150,12 @@ async def test_the_transcript_reads_in_order_with_its_speakers(
 ) -> None:
     svc = MeetingsService(async_db_session, owner_user_id=None)
     meeting = await svc.request(MEET)
-    ana_is = MeetingPerson(name="Ana")
-    async_db_session.add(ana_is)
-    await async_db_session.flush()
-    ana = MeetingParticipant(
-        meeting_id=meeting.id,  # type: ignore[arg-type]
-        person_id=ana_is.id,  # type: ignore[arg-type]
-        display_name="Ana",
-    )
-    async_db_session.add(ana)
-    await async_db_session.flush()
-    async_db_session.add_all(
-        [
-            TranscriptLine(
-                meeting_id=meeting.id,  # type: ignore[arg-type]
-                participant_id=ana.id,
-                start_seconds=12.0,
-                end_seconds=14.5,
-                text="Second",
-            ),
-            TranscriptLine(
-                meeting_id=meeting.id,  # type: ignore[arg-type]
-                participant_id=ana.id,
-                start_seconds=3.0,
-                end_seconds=5.0,
-                text="First",
-            ),
-        ]
-    )
-    await async_db_session.flush()
+    lines = (("Ana", "Second"), ("Ben", "First"))
+    await said(async_db_session, meeting.id or 0, *lines, at=[12.0, 3.0])
 
-    lines = await svc.transcript(meeting)
+    read = [(who, line.text) for who, line in await svc.transcript(meeting)]
 
-    assert [(speaker, line.text) for speaker, line in lines] == [
-        ("Ana", "First"),
-        ("Ana", "Second"),
-    ]
+    assert read == [("Ben", "First"), ("Ana", "Second")]
 
 
 async def test_the_counts_cover_every_owner(async_db_session: AsyncSession) -> None:

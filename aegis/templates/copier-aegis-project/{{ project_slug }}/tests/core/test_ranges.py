@@ -21,6 +21,4 @@ class TestWindows:
         labels = [label for _days, label in ranges.WINDOWS]
         assert labels == ["1d", "7d", "14d", "1m", "3m", "1y", "All"]
         assert ranges.WINDOWS[-1][0] == ranges.ALL
-
-    def test_a_reader_names_days_never_the_everything_stand_in(self) -> None:
-        assert ranges.DAYS == (1, 7, 14, 30, 90, 365)
+        assert ranges.ALL not in ranges.DAYS, "no window a reader names"

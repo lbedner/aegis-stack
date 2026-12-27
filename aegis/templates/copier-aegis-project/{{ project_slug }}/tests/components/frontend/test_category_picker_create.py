@@ -13,27 +13,14 @@ must not offer to make one.
 """
 
 from app.components.frontend.controls.pickers import CategoryPickerButton
+from tests.components.frontend._tree import texts
 
 CATEGORIES = [("1", "Auto & Transport:Gas & Fuel"), ("2", "Kids:Toys")]
 
 
 def _rows(picker: CategoryPickerButton, query: str) -> list[str]:
     picker._render_rows(query)
-    texts: list[str] = []
-
-    def walk(node: object) -> None:
-        value = getattr(node, "value", None)
-        if isinstance(value, str) and value:
-            texts.append(value)
-        content = getattr(node, "content", None)
-        if content is not None:
-            walk(content)
-        for child in getattr(node, "controls", None) or []:
-            walk(child)
-
-    for row in picker._rows_column.controls:
-        walk(row)
-    return texts
+    return [said for row in picker._rows_column.controls for said in texts(row)]
 
 
 class TestTheCreateAffordance:

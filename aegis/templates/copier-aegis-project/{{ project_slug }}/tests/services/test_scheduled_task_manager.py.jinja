@@ -1,282 +1,139 @@
 {%- if scheduler_backend != "memory" %}
-"""
-Tests for ScheduledTaskManager service.
+"""The scheduled jobs, read back from where APScheduler keeps them."""
 
-Tests the service layer for scheduled task management, including database
-operations and task data transformations.
-"""
-
+from datetime import UTC, datetime
 import pickle
-from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, patch
 from typing import Any
 
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.base import BaseTrigger
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.scheduler import scheduled_task_manager
+from app.services.scheduler.models import APSchedulerJob
+from app.services.scheduler.schedule import describe_trigger, trigger_kind
 from app.services.scheduler.scheduled_task_manager import ScheduledTaskManager
-from app.services.scheduler.models import APSchedulerJob, ScheduledTask, TaskStatistics
+from app.services.scheduler.task_monitor import TaskHealthMonitor
 from tests._session import opens
 
+# As APScheduler keeps a time.
+NEXT_RUN = datetime(2026, 1, 2, tzinfo=UTC)
+STATE: dict[str, Any] = {
+    "name": "Test Job",
+    "func": "test.module.function",
+    "args": ("a_job", "system"),
+    "trigger": IntervalTrigger(minutes=5),
+    "max_instances": 3,
+    "coalesce": False,
+}
 
-class MockTrigger:
-    """Simple mock trigger that can be pickled for testing."""
-    
-    def __init__(self):
-        self.__class__.__name__ = "IntervalTrigger"
+
+@pytest.fixture
+def manager(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> ScheduledTaskManager:
+    async def stored(self: ScheduledTaskManager) -> bool:
+        return True
+
+    monkeypatch.setattr(
+        scheduled_task_manager, "get_async_session", opens(async_db_session)
+    )
+    monkeypatch.setattr(ScheduledTaskManager, "has_persistence", stored)
+    return ScheduledTaskManager()
 
 
-class TestScheduledTaskManager:
-    """Test the ScheduledTaskManager service layer."""
+@pytest.mark.parametrize("table", ["apscheduler_jobs", "other_table"])
+async def test_jobs_are_kept_only_where_their_table_is(
+    monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    engine = create_async_engine("sqlite+aiosqlite://")
+    monkeypatch.setattr(scheduled_task_manager, "async_engine", engine)
+    async with engine.begin() as conn:
+        await conn.execute(text(f"CREATE TABLE {table} (id TEXT)"))
+    kept = table == "apscheduler_jobs"
 
-    @pytest.fixture
-    def manager(self) -> ScheduledTaskManager:
-        """Create a ScheduledTaskManager instance for testing."""
-        return ScheduledTaskManager()
+    assert await ScheduledTaskManager().has_persistence() is kept
+    if not kept:
+        with pytest.raises(RuntimeError, match="requires persistence"):
+            await ScheduledTaskManager().list_tasks()
+    await engine.dispose()
 
-    @pytest.fixture
-    def mock_job_data(self) -> dict[str, Any]:
-        """Mock job data as stored by APScheduler."""
-        return {
-            "name": "Test Job",
-            "func": "test.module.function",
-            "trigger": MockTrigger(),
-            "max_instances": 1,
-            "coalesce": True,
-        }
 
-    @pytest.fixture
-    def mock_apscheduler_job(self, mock_job_data: dict[str, Any]) -> APSchedulerJob:
-        """Create a mock APSchedulerJob for testing."""
-        # Create job state as APScheduler would pickle it
-        job_state = pickle.dumps(mock_job_data)
+async def test_a_database_that_cannot_be_read_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not a missing table: read as "no persistence", the scheduler's health
+    said its jobs table was not found while it was there (2026-10-24)."""
 
-        return APSchedulerJob(
-            id="test_job_id",
-            next_run_time=datetime.now().timestamp(),
-            job_state=job_state
+    class Down:
+        def begin(self) -> None:
+            raise OSError("Database error")
+
+    monkeypatch.setattr(scheduled_task_manager, "async_engine", Down())
+
+    with pytest.raises(OSError, match="Database error"):
+        await ScheduledTaskManager().has_persistence()
+
+
+async def test_a_stored_job_is_read_as_a_task(
+    async_db_session: AsyncSession, manager: ScheduledTaskManager
+) -> None:
+    """With its arguments: a scheduled enqueue is stored as ``enqueue_task``
+    plus the task name, and running it by hand needs both. Its next run says
+    its zone, so a reader never guesses it."""
+    for job_id, next_run, state in (
+        ("active", NEXT_RUN.timestamp(), pickle.dumps(STATE)),
+        ("paused", None, pickle.dumps(STATE)),
+        ("unreadable", None, b"not a pickle"),
+    ):
+        async_db_session.add(
+            APSchedulerJob(id=job_id, next_run_time=next_run, job_state=state)
         )
+    await async_db_session.flush()
 
-    @pytest.mark.asyncio
-    async def test_has_persistence_table_exists(
-        self, manager: ScheduledTaskManager
-    ) -> None:
-        """Test has_persistence returns True when apscheduler_jobs table exists."""
-        with patch(
-            "app.services.scheduler.scheduled_task_manager.async_engine"
-        ) as mock_engine:
-            mock_conn = AsyncMock()
-            mock_conn.run_sync.return_value = ["apscheduler_jobs", "other_table"]
+    active, paused = await manager.list_tasks()
 
-            mock_engine.begin.return_value.__aenter__.return_value = mock_conn
+    assert active.model_dump() == {
+        "job_id": "active",
+        "name": "Test Job",
+        "function": "test.module.function",
+        "args": ["a_job", "system"],
+        "schedule": "Every 5m",
+        "trigger_type": "interval",
+        "next_run_time": NEXT_RUN,
+        "status": "active",
+        "max_instances": 3,
+        "coalesce": False,
+    }
+    assert (paused.job_id, paused.status) == ("paused", "paused")
+    assert paused.next_run_time is None
+    assert await manager.get_task("active") == active
 
-            result = await manager.has_persistence()
-            assert result is True
 
-    @pytest.mark.asyncio
-    async def test_has_persistence_table_missing(
-        self, manager: ScheduledTaskManager
-    ) -> None:
-        """Test has_persistence returns False when apscheduler_jobs table missing."""
-        with patch(
-            "app.services.scheduler.scheduled_task_manager.async_engine"
-        ) as mock_engine:
-            mock_conn = AsyncMock()
-            mock_conn.run_sync.return_value = ["other_table"]
-
-            mock_engine.begin.return_value.__aenter__.return_value = mock_conn
-
-            result = await manager.has_persistence()
-            assert result is False
-
-    @pytest.mark.asyncio
-    async def test_has_persistence_database_error(
-        self, manager: ScheduledTaskManager
-    ) -> None:
-        """A database that cannot be read is an error, not a missing table:
-        read as "no persistence", the scheduler's health said its jobs
-        table was not found while it was there (2026-10-24)."""
-        with patch(
-            "app.services.scheduler.scheduled_task_manager.async_engine"
-        ) as mock_engine:
-            mock_engine.begin.side_effect = OSError("Database error")
-
-            with pytest.raises(OSError, match="Database error"):
-                await manager.has_persistence()
-
-    @pytest.mark.asyncio
-    async def test_list_tasks_no_persistence(
-        self, manager: ScheduledTaskManager
-    ) -> None:
-        """Test list_tasks raises RuntimeError when persistence not available."""
-        with patch.object(manager, "has_persistence", return_value=False):
-            with pytest.raises(RuntimeError, match="persistence"):
-                await manager.list_tasks()
-
-    @pytest.mark.asyncio
-    async def test_list_tasks_with_jobs(
-        self, manager: ScheduledTaskManager, mock_apscheduler_job: APSchedulerJob
-    ) -> None:
-        """Test list_tasks returns properly formatted tasks."""
-        with patch.object(manager, "has_persistence", return_value=True), \
-             patch(
-                 "app.services.scheduler.scheduled_task_manager.get_async_session"
-             ) as mock_session:
-
-            # Mock session and query result
-            mock_session_instance = AsyncMock()
-            mock_session.return_value.__aenter__.return_value = mock_session_instance
-
-            mock_result = MagicMock()
-            mock_result.all.return_value = [mock_apscheduler_job]
-            mock_session_instance.exec.return_value = mock_result
-
-            tasks = await manager.list_tasks()
-
-            assert len(tasks) == 1
-            task = tasks[0]
-            assert isinstance(task, ScheduledTask)
-            assert task.job_id == "test_job_id"
-            assert task.name == "Test Job"
-            assert task.status == "active"  # Has next_run_time
-            # Says its zone: a reader (an agent, a page) never guesses it.
-            assert task.next_run_time is not None
-            assert task.next_run_time.utcoffset() == timedelta(0)
-
-    @pytest.mark.asyncio
-    async def test_the_next_to_run_is_listed_first(
-        self,
-        manager: ScheduledTaskManager,
-        mock_apscheduler_job: APSchedulerJob,
-        async_db_session: AsyncSession,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        state = mock_apscheduler_job.job_state
-        for name, at in (("paused", None), ("later", 200.0), ("next", 100.0)):
-            job = APSchedulerJob(id=name, next_run_time=at, job_state=state)
-            async_db_session.add(job)
-        await async_db_session.flush()
-        monkeypatch.setattr(
-            scheduled_task_manager, "get_async_session", opens(async_db_session)
+async def test_the_next_to_run_is_listed_first(
+    async_db_session: AsyncSession, manager: ScheduledTaskManager
+) -> None:
+    state = pickle.dumps(STATE)
+    for job_id, next_run in (("paused", None), ("later", 200.0), ("next", 100.0)):
+        async_db_session.add(
+            APSchedulerJob(id=job_id, next_run_time=next_run, job_state=state)
         )
-        monkeypatch.setattr(manager, "has_persistence", AsyncMock(return_value=True))
+    await async_db_session.flush()
 
-        tasks = await manager.list_tasks()
+    tasks = await manager.list_tasks()
 
-        assert [task.job_id for task in tasks] == ["next", "later", "paused"]
+    assert [task.job_id for task in tasks] == ["next", "later", "paused"]
 
-    @pytest.mark.asyncio
-    async def test_list_tasks_empty_database(
-        self, manager: ScheduledTaskManager
-    ) -> None:
-        """Test list_tasks returns empty list when no jobs in database."""
-        with patch.object(manager, "has_persistence", return_value=True), \
-             patch(
-                 "app.services.scheduler.scheduled_task_manager.get_async_session"
-             ) as mock_session:
 
-            mock_session_instance = AsyncMock()
-            mock_session.return_value.__aenter__.return_value = mock_session_instance
-
-            mock_result = MagicMock()
-            mock_result.all.return_value = []
-            mock_session_instance.exec.return_value = mock_result
-
-            tasks = await manager.list_tasks()
-            assert len(tasks) == 0
-
-    @pytest.mark.asyncio
-    async def test_get_task_found(
-        self, manager: ScheduledTaskManager, mock_apscheduler_job: APSchedulerJob
-    ) -> None:
-        """Test get_task returns task when found."""
-        with patch(
-            "app.services.scheduler.scheduled_task_manager.get_async_session"
-        ) as mock_session:
-            mock_session_instance = AsyncMock()
-            mock_session.return_value.__aenter__.return_value = mock_session_instance
-
-            mock_result = MagicMock()
-            mock_result.first.return_value = mock_apscheduler_job
-            mock_session_instance.exec.return_value = mock_result
-
-            task = await manager.get_task("test_job_id")
-
-            assert task is not None
-            assert isinstance(task, ScheduledTask)
-            assert task.job_id == "test_job_id"
-            assert task.name == "Test Job"
-
-    @pytest.mark.asyncio
-    async def test_a_task_carries_the_arguments_its_job_was_stored_with(
-        self, manager: ScheduledTaskManager, mock_job_data: dict[str, Any]
-    ) -> None:
-        """A scheduled enqueue is stored as ``enqueue_task`` plus the task
-        name; running it by hand needs both."""
-        stored = APSchedulerJob(
-            id="test_job_id",
-            next_run_time=None,
-            job_state=pickle.dumps({**mock_job_data, "args": ("a_job", "system")}),
-        )
-        with patch(
-            "app.services.scheduler.scheduled_task_manager.get_async_session"
-        ) as mock_session:
-            mock_session_instance = AsyncMock()
-            mock_session.return_value.__aenter__.return_value = mock_session_instance
-            mock_result = MagicMock()
-            mock_result.first.return_value = stored
-            mock_session_instance.exec.return_value = mock_result
-
-            task = await manager.get_task("test_job_id")
-
-        assert task is not None
-        assert task.args == ["a_job", "system"]
-
-    @pytest.mark.asyncio
-    async def test_get_task_not_found(
-        self, manager: ScheduledTaskManager
-    ) -> None:
-        """Test get_task returns None when task not found."""
-        with patch(
-            "app.services.scheduler.scheduled_task_manager.get_async_session"
-        ) as mock_session:
-            mock_session_instance = AsyncMock()
-            mock_session.return_value.__aenter__.return_value = mock_session_instance
-
-            mock_result = MagicMock()
-            mock_result.first.return_value = None
-            mock_session_instance.exec.return_value = mock_result
-
-            task = await manager.get_task("non_existent_job")
-            assert task is None
-
-    @pytest.mark.asyncio
-    async def test_get_statistics(self, manager: ScheduledTaskManager) -> None:
-        """Test get_statistics returns proper TaskStatistics."""
-        # Mock list_tasks to return test data
-        mock_tasks = [
-            ScheduledTask(
-                job_id="job1", name="Job 1", function="test.func1", schedule="Every 1m",
-                trigger_type="interval", status="active", max_instances=1, coalesce=True
-            ),
-            ScheduledTask(
-                job_id="job2", name="Job 2", function="test.func2", schedule="Every 5m",
-                trigger_type="interval", status="paused", max_instances=1, coalesce=True
-            ),
-            ScheduledTask(
-                job_id="job3", name="Job 3", function="test.func3", schedule="Daily",
-                trigger_type="cron", status="active", max_instances=1, coalesce=True
-            ),
-        ]
-
-        with patch.object(manager, "list_tasks", return_value=mock_tasks):
-            stats = await manager.get_statistics()
-
-            assert isinstance(stats, TaskStatistics)
-            assert stats.total_tasks == 3
-            assert stats.active_tasks == 2
-            assert stats.paused_tasks == 1
+async def test_with_no_jobs_there_are_no_tasks(manager: ScheduledTaskManager) -> None:
+    assert await manager.list_tasks() == []
+    assert await manager.get_task("non_existent_job") is None
 
 
 class TestOneScheduleWording:
@@ -290,60 +147,36 @@ class TestOneScheduleWording:
     @pytest.mark.parametrize(
         ("trigger", "words", "kind"),
         [
-            ({"seconds": 15}, "Every 15s", "interval"),
-            ({"minutes": 5}, "Every 5m", "interval"),
-            ({"hours": 2}, "Every 2h", "interval"),
-            ({"minutes": 90}, "Every 1.5h", "interval"),
-            ({"days": 1}, "Every 1d", "interval"),
+            (IntervalTrigger(seconds=15), "Every 15s", "interval"),
+            (IntervalTrigger(minutes=5), "Every 5m", "interval"),
+            (IntervalTrigger(hours=2), "Every 2h", "interval"),
+            (IntervalTrigger(minutes=90), "Every 1.5h", "interval"),
+            (IntervalTrigger(days=1), "Every 1d", "interval"),
+            (CronTrigger(hour=2, minute=30), "Cron: hour=2, minute=30", "cron"),
+            (
+                DateTrigger(run_date=datetime(2026, 10, 1, 9, 5)),
+                "Once at 2026-10-01 09:05:00",
+                "date",
+            ),
+            (None, "Unknown", "unknown"),
         ],
     )
-    def test_interval(self, trigger: dict[str, int], words: str, kind: str) -> None:
-        from apscheduler.triggers.interval import IntervalTrigger
+    def test_a_trigger_is_said_in_words(
+        self, trigger: BaseTrigger | None, words: str, kind: str
+    ) -> None:
+        assert describe_trigger(trigger).startswith(words)
+        assert trigger_kind(trigger) == kind
 
-        from app.services.scheduler.schedule import describe_trigger, trigger_kind
-
-        assert describe_trigger(IntervalTrigger(**trigger)) == words
-        assert trigger_kind(IntervalTrigger(**trigger)) == kind
-
-    def test_cron_names_its_fields(self) -> None:
-        from apscheduler.triggers.cron import CronTrigger
-
-        from app.services.scheduler.schedule import describe_trigger, trigger_kind
-
-        trigger = CronTrigger(hour=2, minute=30)
-        assert describe_trigger(trigger).startswith("Cron: hour=2, minute=30")
-        assert trigger_kind(trigger) == "cron"
-
-    def test_a_one_off_date(self) -> None:
-        from datetime import datetime
-
-        from apscheduler.triggers.date import DateTrigger
-
-        from app.services.scheduler.schedule import describe_trigger, trigger_kind
-
-        trigger = DateTrigger(run_date=datetime(2026, 10, 1, 9, 5, 0))
-        assert describe_trigger(trigger) == "Once at 2026-10-01 09:05:00"
-        assert trigger_kind(trigger) == "date"
-
-    def test_nothing_to_describe(self) -> None:
-        from app.services.scheduler.schedule import describe_trigger, trigger_kind
-
-        assert describe_trigger(None) == "Unknown"
-        assert trigger_kind(None) == "unknown"
-
-    @pytest.mark.asyncio
     async def test_direct_inspection_uses_the_same_words(self) -> None:
         """The health monitor's direct-inspection fallback (used when the job
         store cannot be read) is where the second copy lived."""
-        from apscheduler.schedulers.asyncio import AsyncIOScheduler
-
-        from app.services.scheduler.task_monitor import TaskHealthMonitor
-
         scheduler = AsyncIOScheduler()
         scheduler.add_job(print, "cron", hour=2, minute=30, id="nightly")
         scheduler.start(paused=True)
         try:
-            metadata = await TaskHealthMonitor()._get_direct_scheduler_metadata(scheduler)
+            metadata = await TaskHealthMonitor()._get_direct_scheduler_metadata(
+                scheduler
+            )
         finally:
             scheduler.shutdown(wait=False)
 

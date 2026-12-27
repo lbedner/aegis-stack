@@ -5,266 +5,160 @@ filtering that keeps notes out of the anomaly list, and the force/no-force
 contract that decides whether a local model is spun up at all.
 """
 
-from contextlib import asynccontextmanager
-from datetime import date
+from collections.abc import Iterator
+from typing import Any
 
 from fastapi.testclient import TestClient
 from pydantic_ai.models.test import TestModel
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.components.backend.api.finance import analyst as analyst_routes
 from app.services.ai.domains.chat import module_context
 from app.services.ai.domains.chat.agent_loader import invalidate_agent_cache
+from app.services.ai.domains.llm.providers import ProviderError
 from app.services.finance.domains.detection import analyst
 from app.services.finance.models import FinanceInsight
 from app.services.finance.service import FinanceService
-from app.services.finance.utils import current_date
+from tests._jobs import wait_for_job
+from tests._session import opens, rows_of
+from tests.services._finance_factories import seed_account
 
+NOTE = analyst.ANALYST_NOTE_INSIGHT_TYPE
 NOTE_TEXT = "Nothing unusual this month. Your balances are where you left them."
 RUN_URL = "/api/v1/finance/analyst/run"
 INSIGHTS_URL = "/api/v1/finance/insights"
+MODEL_FOR = "app.services.ai.domains.llm.providers.model_for"
 
 
 @pytest.fixture(autouse=True)
-def _clean_agent_cache():
+def _clean_agent_cache() -> Iterator[None]:
     invalidate_agent_cache()
     yield
     invalidate_agent_cache()
 
 
 @pytest.fixture
-def analyst_ready(monkeypatch):
-    """Register the agent, point module rendering at the test session, and
-    hand out a TestModel. Returns the list of model handouts."""
-
-    async def _setup(session: AsyncSession, owner_user_id: int | None) -> list[str]:
-        @asynccontextmanager
-        async def _session():
-            yield session
-
-        monkeypatch.setattr(module_context, "get_async_session", _session)
-
-        calls: list[str] = []
-
-        async def _model_for(config, settings):
-            # Vary the text per handout so "was the model actually re-run?"
-            # is answerable from the response rather than from a row id
-            # (SQLite reuses the freed rowid, so ids prove nothing here).
-            calls.append(config.model)
-            text = f"{NOTE_TEXT} Run {len(calls)}."
-            return TestModel(custom_output_args={"headline": text}), "test-model"
-
-        monkeypatch.setattr("app.services.ai.domains.llm.providers.model_for", _model_for)
-
-        session.add(analyst.ContextModule(**analyst.snapshot_module_definition()))
-        session.add(analyst.Agent(**analyst.analyst_agent_definition()))
-        service = FinanceService(session)
-        await service.create_manual_account(
-            owner_user_id=owner_user_id,
-            name="Chase Checking",
-            account_type="checking",
-            classification="asset",
-            current_balance=125_000,
-        )
-        await session.commit()
-        return calls
-
-    return _setup
-
-
-@pytest.mark.asyncio
-async def test_run_writes_and_returns_a_note(
-    authenticated_client: TestClient,
+async def calls(
     async_db_session: AsyncSession,
     acting_owner_user_id: int | None,
-    analyst_ready,
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[str]:
+    """The agent registered, its context read from the test's session, and
+    each model it was handed, as they are."""
+    handed: list[str] = []
+
+    async def model_for(config: Any, settings: Any) -> tuple[TestModel, str]:
+        # Another text each time says whether the model ran again; the row's
+        # id does not, as SQLite hands a freed one out again.
+        handed.append(config.model)
+        text = f"{NOTE_TEXT} Run {len(handed)}."
+        return TestModel(custom_output_args={"headline": text}), "test-model"
+
+    monkeypatch.setattr(module_context, "get_async_session", opens(async_db_session))
+    monkeypatch.setattr(MODEL_FOR, model_for)
+    async_db_session.add(analyst.ContextModule(**analyst.snapshot_module_definition()))
+    async_db_session.add(analyst.Agent(**analyst.analyst_agent_definition()))
+    await seed_account(
+        FinanceService(async_db_session),
+        owner_user_id=acting_owner_user_id,
+        current_balance=125_000,
+    )
+    return handed
+
+
+def test_todays_note_is_written_once(
+    authenticated_client: TestClient, calls: list[str]
 ) -> None:
-    calls = await analyst_ready(async_db_session, acting_owner_user_id)
+    first = authenticated_client.post(RUN_URL)
+    second = authenticated_client.post(RUN_URL)
 
-    response = authenticated_client.post(RUN_URL)
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["insight_type"] == analyst.ANALYST_NOTE_INSIGHT_TYPE
-    assert body["body"].startswith(NOTE_TEXT)
-    assert len(calls) == 1
-
-
-@pytest.mark.asyncio
-async def test_running_again_returns_the_same_note_without_a_model_call(
-    authenticated_client: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
-    analyst_ready,
-) -> None:
-    calls = await analyst_ready(async_db_session, acting_owner_user_id)
-
-    first = authenticated_client.post(RUN_URL).json()
-    second = authenticated_client.post(RUN_URL).json()
-
-    assert second["body"] == first["body"]
+    assert first.status_code == 200
+    assert first.json()["insight_type"] == NOTE
+    assert first.json()["body"].startswith(NOTE_TEXT)
+    assert second.json()["body"] == first.json()["body"]
     assert len(calls) == 1, "the second request must not spin up a model"
 
 
 @pytest.mark.queryspy(threshold=4)  # each resolve reads the prompt version
-@pytest.mark.asyncio
 async def test_force_regenerates_todays_note(
-    authenticated_client: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
-    analyst_ready,
+    authenticated_client: TestClient, async_db_session: AsyncSession, calls: list[str]
 ) -> None:
     """The demo path: ask again and actually get a fresh answer."""
-    calls = await analyst_ready(async_db_session, acting_owner_user_id)
-
     first = authenticated_client.post(RUN_URL).json()
     second = authenticated_client.post(RUN_URL, params={"force": "true"}).json()
 
     assert second["body"] != first["body"], "force must produce a fresh answer"
     assert len(calls) == 2
-    rows = (await async_db_session.exec(_notes_query())).all()
-    assert len(rows) == 1, "force must replace today's note, not accumulate"
+    assert [
+        n.insight_type for n in await rows_of(async_db_session, FinanceInsight)
+    ] == [NOTE], "force must replace today's note, not accumulate"
 
 
-def _notes_query():
-    from sqlmodel import select
-
-    return select(FinanceInsight).where(
-        FinanceInsight.insight_type == analyst.ANALYST_NOTE_INSIGHT_TYPE
-    )
-
-
-@pytest.mark.asyncio
+@pytest.mark.usefixtures("calls")
 async def test_an_unavailable_model_is_a_503_not_an_empty_note(
     authenticated_client: TestClient,
     async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.services.ai.domains.llm.providers import ProviderError
-
-    async def _explode(config, settings):
+    async def explode(config: Any, settings: Any) -> None:
         raise ProviderError("Ollama is not running")
 
-    monkeypatch.setattr("app.services.ai.domains.llm.providers.model_for", _explode)
-    service = FinanceService(async_db_session)
-    await service.create_manual_account(
-        owner_user_id=acting_owner_user_id,
-        name="Chase Checking",
-        account_type="checking",
-        classification="asset",
-    )
-    async_db_session.add(analyst.Agent(**analyst.analyst_agent_definition()))
-    await async_db_session.commit()
+    monkeypatch.setattr(MODEL_FOR, explode)
 
     response = authenticated_client.post(RUN_URL)
 
     assert response.status_code == 503
-    assert (await async_db_session.exec(_notes_query())).all() == []
+    assert await rows_of(async_db_session, FinanceInsight) == []
 
 
-@pytest.mark.asyncio
-async def test_insights_can_exclude_the_notes(
+@pytest.mark.parametrize(
+    ("asked", "shown"),
+    [
+        ({}, {NOTE, "fee_charged"}),
+        ({"exclude_type": NOTE}, {"fee_charged"}),  # the Insights tab
+        ({"insight_type": NOTE}, {NOTE}),
+    ],
+)
+def test_a_list_is_of_notes_or_findings_or_both(
     authenticated_client: TestClient,
     async_db_session: AsyncSession,
     acting_owner_user_id: int | None,
+    asked: dict[str, str],
+    shown: set[str],
 ) -> None:
-    """The Insights tab asks for findings only; a note is not a finding."""
-    store_owner = 0 if acting_owner_user_id is None else acting_owner_user_id
-    async_db_session.add(
-        FinanceInsight(
-            owner_user_id=store_owner,
-            insight_type=analyst.ANALYST_NOTE_INSIGHT_TYPE,
-            severity="info",
-            title=f"Analyst note - {current_date().isoformat()}",
-            body=NOTE_TEXT,
-            dedup_key="note:test",
+    for kind in (NOTE, "fee_charged"):
+        async_db_session.add(
+            FinanceInsight(
+                owner_user_id=acting_owner_user_id or 0,
+                insight_type=kind,
+                severity="info",
+                title=kind,
+                body=NOTE_TEXT,
+                dedup_key=kind,
+            )
         )
-    )
-    async_db_session.add(
-        FinanceInsight(
-            owner_user_id=store_owner,
-            insight_type="fee_charged",
-            severity="warning",
-            title="Fee charged: $35.00",
-            body="A fee.",
-            dedup_key="fee:test",
-        )
-    )
-    await async_db_session.commit()
 
-    findings = authenticated_client.get(
-        INSIGHTS_URL,
-        params={"exclude_type": analyst.ANALYST_NOTE_INSIGHT_TYPE},
-    ).json()
-    notes = authenticated_client.get(
-        INSIGHTS_URL,
-        params={"insight_type": analyst.ANALYST_NOTE_INSIGHT_TYPE},
-    ).json()
+    listed = authenticated_client.get(INSIGHTS_URL, params=asked).json()
 
-    assert [i["insight_type"] for i in findings["items"]] == ["fee_charged"]
-    assert [i["insight_type"] for i in notes["items"]] == [
-        analyst.ANALYST_NOTE_INSIGHT_TYPE
-    ]
+    assert {row["insight_type"] for row in listed["items"]} == shown
+    assert listed["total"] == len(shown)
 
 
-@pytest.mark.asyncio
-async def test_the_badge_ignores_notes(
+def test_background_run_writes_the_note_as_a_job(
     authenticated_client: TestClient,
     async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
-) -> None:
-    store_owner = 0 if acting_owner_user_id is None else acting_owner_user_id
-    async_db_session.add(
-        FinanceInsight(
-            owner_user_id=store_owner,
-            insight_type=analyst.ANALYST_NOTE_INSIGHT_TYPE,
-            severity="info",
-            title="Analyst note",
-            body=NOTE_TEXT,
-            dedup_key="note:badge",
-        )
-    )
-    await async_db_session.commit()
-
-    health = authenticated_client.get("/api/v1/finance/health").json()
-
-    assert health["status"] == "ok"
-    summary = authenticated_client.get(INSIGHTS_URL).json()
-    assert summary["total"] == 1  # the note is listed when nothing filters it
-
-
-@pytest.mark.asyncio
-async def test_background_run_writes_the_note_as_a_job(
-    authenticated_client: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
-    analyst_ready,
-    monkeypatch,
+    calls: list[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``background=true``: 202 + job id; the terminal event carries the note."""
-    import time
-
-    from app.components.backend.api.finance import analyst as finance_analyst_module
-
-    calls = await analyst_ready(async_db_session, acting_owner_user_id)
-
-    @asynccontextmanager
-    async def _session():
-        yield async_db_session
-
-    monkeypatch.setattr(finance_analyst_module, "_job_session", _session)
+    monkeypatch.setattr(analyst_routes, "_job_session", opens(async_db_session))
 
     response = authenticated_client.post(RUN_URL, params={"background": "true"})
-    assert response.status_code == 202
-    job_id = response.json()["job_id"]
 
-    for _ in range(100):
-        body = authenticated_client.get(f"/api/v1/jobs/{job_id}").json()
-        if body["status"] != "running":
-            break
-        time.sleep(0.05)
-    assert body["status"] == "done"
-    assert body["result"]["body"].startswith(NOTE_TEXT)
+    assert response.status_code == 202
+    job = wait_for_job(authenticated_client, response.json()["job_id"])
+    assert job["status"] == "done"
+    assert job["result"]["body"].startswith(NOTE_TEXT)
     assert len(calls) == 1
 {% endif %}

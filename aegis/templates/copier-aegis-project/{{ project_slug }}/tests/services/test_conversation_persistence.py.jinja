@@ -7,22 +7,36 @@ conversation memory works correctly for both streaming and non-streaming modes.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+{%- if ai_backend != "memory" %}
+from typing import Any
+{%- endif %}
 from unittest.mock import MagicMock, patch
 import uuid
 
 import pytest
+{%- if ai_backend != "memory" %}
+from queryspy import record
+from sqlalchemy import event
+{%- endif %}
 
+{% if ai_backend != "memory" %}
+from app.core.db import db_session
+from app.models.conversation import Conversation as ConversationRow
+from app.models.conversation import ConversationMessage as MessageRow
+from tests._session import in_turn
+{% endif %}
 from app.services.ai.domains.chat.conversation import ConversationManager
 from app.services.ai.models import (
     AIProvider,
+    Conversation,
     MessageRole,
 )
-from app.services.ai.service import AIService
+from app.services.ai.service import AIService, ConversationError
 
 
 @pytest.fixture
-def mock_settings():
+def mock_settings() -> MagicMock:
     """Mock settings for testing."""
     settings = MagicMock()
     settings.AI_ENABLED = True
@@ -68,25 +82,17 @@ def _no_user_memory_db(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def conversation_manager():
+def conversation_manager() -> ConversationManager:
     """Create a conversation manager for testing."""
     return ConversationManager()
 
 
-@pytest.fixture
-async def sample_conversation(conversation_manager):
-    """Create a sample conversation with message history."""
-    conversation = await conversation_manager.create_conversation(
-        provider=AIProvider.OPENAI, model="gpt-4", user_id="test-user"
+async def _started(
+    manager: ConversationManager, user_id: str = "test-user", **named: str
+) -> Conversation:
+    return await manager.create_conversation(
+        provider=AIProvider.OPENAI, model="gpt-4", user_id=user_id, **named
     )
-
-    # Add some message history
-    conversation.add_message(MessageRole.USER, "What is Python?")
-    conversation.add_message(MessageRole.ASSISTANT, "Python is a programming language.")
-    conversation.add_message(MessageRole.USER, "Tell me more about its features.")
-
-    await conversation_manager.save_conversation(conversation)
-    return conversation
 
 
 @contextmanager
@@ -96,23 +102,23 @@ def _fake_runtime(reply: str) -> Iterator[None]:
     framework the project was generated with."""
     with (
         patch("app.services.ai.domains.llm.config.get_ai_config") as mock_config,
-{%- if ai_framework == "pydantic-ai" %}
+        {%- if ai_framework == "pydantic-ai" %}
         patch("app.services.ai.service.prompt.get_agent") as runtime,
-{%- else %}
+        {%- else %}
         patch("app.services.ai.service.prompt.get_llm") as runtime,
-{%- endif %}
+        {%- endif %}
     ):
         mock_config.return_value.enabled = True
         mock_config.return_value.provider = AIProvider.OPENAI
         mock_config.return_value.model = "gpt-4"
-{%- if ai_framework == "pydantic-ai" %}
+        {%- if ai_framework == "pydantic-ai" %}
         from pydantic_ai import Agent
         from pydantic_ai.models.test import TestModel
 
         # A real agent on a model that streams ``reply``: a turn is streamed
         # however it is asked for.
         runtime.return_value = Agent(TestModel(custom_output_text=reply))
-{%- else %}
+        {%- else %}
         from collections.abc import AsyncIterator
 
         async def astream(messages: object) -> AsyncIterator[object]:
@@ -122,421 +128,227 @@ def _fake_runtime(reply: str) -> Iterator[None]:
         llm.astream = astream
         llm.bind_tools.return_value = llm  # bound, it streams the same
         runtime.return_value = llm
-{%- endif %}
+        {%- endif %}
         yield
 
 
+@pytest.fixture
+def ai_service(mock_settings: MagicMock) -> Iterator[AIService]:
+    """A service whose model answers "Test response"."""
+    with _fake_runtime("Test response"):
+        yield AIService(mock_settings)
+
+
 class TestConversationManager:
-    """Test ConversationManager for memory persistence."""
+    """What is kept of a conversation, and for whom."""
 
-    async def test_create_and_retrieve_conversation(self, conversation_manager):
-        """Test creating and retrieving conversations."""
-        conversation = await conversation_manager.create_conversation(
-            provider=AIProvider.OPENAI,
-            model="gpt-4",
-            user_id="test-user",
-            conversation_id="specific-id-123",
-        )
-
-        assert conversation.id == "specific-id-123"
-        assert conversation.provider == AIProvider.OPENAI
-        assert conversation.model == "gpt-4"
-        assert conversation.metadata["user_id"] == "test-user"
-
-        # Retrieve the conversation
-        retrieved = await conversation_manager.get_conversation("specific-id-123")
-        assert retrieved is not None
-        assert retrieved.id == conversation.id
-        assert retrieved.provider == conversation.provider
-
-    async def test_conversation_auto_id_generation(self, conversation_manager):
-        """Test that conversations get auto-generated IDs when not specified."""
-        conversation = await conversation_manager.create_conversation(
-            provider=AIProvider.OPENAI, model="gpt-4", user_id="test-user"
-        )
-
-        assert conversation.id is not None
-        assert len(conversation.id) > 0
-        # Should be a valid UUID format
-        uuid.UUID(conversation.id)  # Will raise ValueError if invalid
-
-    async def test_save_and_update_conversation(self, conversation_manager):
-        """Test saving and updating conversations."""
-        conversation = await conversation_manager.create_conversation(
-            provider=AIProvider.OPENAI, model="gpt-4", user_id="test-user"
-        )
-
-        # Normalize to offset-aware for comparison (SQLite returns offset-aware)
-        original_updated_at = conversation.updated_at
-        if original_updated_at.tzinfo is None:
-            original_updated_at = original_updated_at.replace(tzinfo=UTC)
-
-        # Add a message and save
-        conversation.add_message(MessageRole.USER, "Test message")
-        await conversation_manager.save_conversation(conversation)
-
-        # Verify the conversation was updated
-        retrieved = await conversation_manager.get_conversation(conversation.id)
-        assert retrieved.get_message_count() == 1
-
-        # Normalize retrieved timestamp for comparison
-        retrieved_updated_at = retrieved.updated_at
-        if retrieved_updated_at.tzinfo is None:
-            retrieved_updated_at = retrieved_updated_at.replace(tzinfo=UTC)
-
-        assert retrieved_updated_at >= original_updated_at
-
-    async def test_another_users_conversation_is_as_absent_as_a_missing_one(
+    async def test_a_new_one_is_kept_as_it_was_made(
         self, conversation_manager: ConversationManager
     ) -> None:
-        mine = await conversation_manager.create_conversation(
-            provider=AIProvider.OPENAI, model="gpt-4", user_id="owner"
-        )
+        made = await _started(conversation_manager, conversation_id="specific-id-123")
 
-        assert (
-            await conversation_manager.get_conversation(mine.id, user_id="other")
-            is None
-        )
+        kept = await conversation_manager.get_conversation("specific-id-123")
+
+        for conversation in (made, kept):
+            assert conversation is not None
+            assert conversation.id == "specific-id-123"
+            assert (conversation.provider, conversation.model) == (
+                AIProvider.OPENAI,
+                "gpt-4",
+            )
+            assert conversation.metadata["user_id"] == "test-user"
+            assert conversation.messages == []
+            assert conversation.get_last_message() is None
+
+    async def test_one_given_no_id_gets_a_uuid(
+        self, conversation_manager: ConversationManager
+    ) -> None:
+        uuid.UUID((await _started(conversation_manager)).id)
+
+    async def test_a_saved_one_keeps_its_messages_in_order_and_its_metadata(
+        self, conversation_manager: ConversationManager
+    ) -> None:
+        def utc(when: datetime) -> datetime:
+            """SQLite hands some back with no zone."""
+            return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+        said = [
+            (MessageRole.USER, "What is Python?"),
+            (MessageRole.ASSISTANT, "Python is a programming language."),
+            (MessageRole.USER, "Tell me more about its features."),
+        ]
+        conversation = await _started(conversation_manager)
+        made_at = conversation.updated_at
+        for role, content in said:
+            conversation.add_message(role, content)
+        kept = {"last_response_time_ms": 1500.0, "total_messages": 2, "streaming": True}
+        conversation.metadata.update(kept)
+
+        await conversation_manager.save_conversation(conversation)
+
+        saved = await conversation_manager.get_conversation(conversation.id)
+        assert saved is not None
+        assert [(m.role, m.content) for m in saved.messages] == said
+        assert saved.metadata.items() >= kept.items()
+        assert utc(saved.updated_at) >= utc(made_at)
+
+{% if ai_backend != "memory" %}    @in_turn
+{% endif %}    async def test_another_users_conversation_is_as_absent_as_a_missing_one(
+        self, conversation_manager: ConversationManager
+    ) -> None:
+        mine = await _started(conversation_manager, "owner")
+
+        for conversation_id, user_id in ((mine.id, "other"), ("nonexistent-id", None)):
+            found = await conversation_manager.get_conversation(
+                conversation_id, user_id=user_id
+            )
+            assert found is None
         found = await conversation_manager.get_conversation(mine.id, user_id="owner")
         assert found is not None and found.id == mine.id
 
-    async def test_list_conversations_by_user(self, conversation_manager):
-        """Test listing conversations filtered by user."""
-        # Use unique user IDs for this test run to avoid conflicts with persisted data
-        unique_suffix = str(uuid.uuid4())[:8]
-        user1_id = f"user-1-{unique_suffix}"
-        user2_id = f"user-2-{unique_suffix}"
+    async def test_a_users_list_is_theirs_alone(
+        self, conversation_manager: ConversationManager
+    ) -> None:
+        # Unique to this run: a stored backend keeps what earlier runs made.
+        one, two = (f"user-{n}-{uuid.uuid4().hex[:8]}" for n in (1, 2))
+        mine = [(await _started(conversation_manager, one)).id for _ in range(2)]
+        await _started(conversation_manager, two)
 
-        # Create conversations for different users
-        conv1 = await conversation_manager.create_conversation(
-            provider=AIProvider.OPENAI, model="gpt-4", user_id=user1_id
-        )
-        conv2 = await conversation_manager.create_conversation(
-            provider=AIProvider.OPENAI, model="gpt-4", user_id=user2_id
-        )
-        conv3 = await conversation_manager.create_conversation(
-            provider=AIProvider.OPENAI, model="gpt-4", user_id=user1_id
-        )
+        listed = await conversation_manager.list_conversations(one)
 
-        # List conversations for user-1
-        user1_conversations = await conversation_manager.list_conversations(user1_id)
-        user1_ids = [conv.id for conv in user1_conversations]
+        assert sorted(c.id for c in listed) == sorted(mine)
 
-        assert len(user1_conversations) == 2
-        assert conv1.id in user1_ids
-        assert conv3.id in user1_ids
-        assert conv2.id not in user1_ids
+    async def test_an_old_one_is_cleaned_up_and_a_recent_one_kept(
+        self, conversation_manager: ConversationManager
+    ) -> None:
+        user = f"cleanup-test-{uuid.uuid4()}"
+        old = await _started(conversation_manager, user)
+        recent = await _started(conversation_manager, user)
+        for conversation in (old, recent):
+            await conversation_manager.save_conversation(conversation)
+        # 48 hours, not 25: a naive time read back is taken for local time.
+        long_ago = datetime.now(UTC) - timedelta(hours=48)
+        {%- if ai_backend != "memory" %}
+        with db_session() as session:
+            row = session.get(ConversationRow, old.id)
+            assert row is not None
+            row.updated_at = long_ago.replace(tzinfo=None)
+            session.add(row)
+            session.commit()
+        {%- else %}
+        old.updated_at = long_ago
+        {%- endif %}
 
-    def test_conversation_message_history(self, sample_conversation):
-        """Test that conversation maintains message history correctly."""
-        assert sample_conversation.get_message_count() == 3
+        cleaned = await conversation_manager.cleanup_old_conversations(max_age_hours=24)
 
-        messages = sample_conversation.messages
-        assert messages[0].role == MessageRole.USER
-        assert messages[0].content == "What is Python?"
-        assert messages[1].role == MessageRole.ASSISTANT
-        assert messages[1].content == "Python is a programming language."
-        assert messages[2].role == MessageRole.USER
-        assert messages[2].content == "Tell me more about its features."
-
-    def test_conversation_context_building(self, sample_conversation):
-        """Test conversation context building from message history."""
-        # Simulate the _build_conversation_context method logic
-        recent_messages = sample_conversation.messages[-10:]  # Last 10 messages
-        context_parts = []
-
-        for msg in recent_messages[:-1]:  # Exclude latest message
-            if msg.role == MessageRole.USER:
-                context_parts.append(f"User: {msg.content}")
-            elif msg.role == MessageRole.ASSISTANT:
-                context_parts.append(f"Assistant: {msg.content}")
-
-        # Add the current user message
-        latest_message = sample_conversation.get_last_message()
-        if latest_message and latest_message.role == MessageRole.USER:
-            full_context = (
-                "\n".join(context_parts) + f"\n\nUser: {latest_message.content}"
-            )
-
-        assert "User: What is Python?" in full_context
-        assert "Assistant: Python is a programming language." in full_context
-        assert "User: Tell me more about its features." in full_context
+        assert cleaned >= 1
+        assert await conversation_manager.get_conversation(old.id) is None
+        assert await conversation_manager.get_conversation(recent.id) is not None
 
 
-class TestAIServiceConversationMemory:
-    """Test AIService conversation memory functionality."""
+class TestATurnsConversation:
+    async def test_a_turn_naming_none_starts_one(self, ai_service: AIService) -> None:
+        reply = await ai_service.chat(message="Hello AI", user_id="test-user")
 
-    def test_ai_service_initialization(self, mock_settings):
-        """Test AIService initializes with conversation manager."""
-        with patch("app.services.ai.domains.llm.config.get_ai_config") as mock_config:
-            mock_config.return_value.enabled = True
-            mock_config.return_value.provider = AIProvider.OPENAI
-
-            ai_service = AIService(mock_settings)
-
-            assert ai_service.conversation_manager is not None
-            assert isinstance(ai_service.conversation_manager, ConversationManager)
-
-    @pytest.mark.asyncio
-    async def test_chat_creates_conversation_when_none_provided(self, mock_settings):
-        """Test that chat creates new conversation when none provided."""
-        with _fake_runtime("Test response"):
-            ai_service = AIService(mock_settings)
-
-            # Call chat without conversation_id
-            response = await ai_service.chat(
-                message="Hello AI", conversation_id=None, user_id="test-user"
-            )
-
-            assert response is not None
-            assert response.content == "Test response"
-            assert "conversation_id" in response.metadata
-
-            # Verify conversation was created
-            conv_id = response.metadata["conversation_id"]
-            conversation = await ai_service.get_conversation(conv_id)
-            assert conversation is not None
-            assert conversation.get_message_count() == 2  # User + AI messages
+        assert reply.content == "Test response"
+        started = await ai_service.get_conversation(reply.metadata["conversation_id"])
+        assert started is not None
+        assert [(m.role, m.content) for m in started.messages] == [
+            (MessageRole.USER, "Hello AI"),
+            (MessageRole.ASSISTANT, "Test response"),
+        ]
 
     @pytest.mark.queryspy(threshold=4)  # each resolve reads the prompt version
-    @pytest.mark.asyncio
-    async def test_chat_uses_existing_conversation(self, mock_settings):
-        """Test that chat uses existing conversation when provided."""
-        with _fake_runtime("Test response"):
-            ai_service = AIService(mock_settings)
+    async def test_a_turn_naming_one_continues_it(self, ai_service: AIService) -> None:
+        first = await ai_service.chat(message="First message", user_id="test-user")
+        thread = first.metadata["conversation_id"]
 
-            # Create initial conversation
-            first_response = await ai_service.chat(
-                message="First message", conversation_id=None, user_id="test-user"
-            )
+        second = await ai_service.chat(
+            message="Second message", conversation_id=thread, user_id="test-user"
+        )
 
-            first_conv_id = first_response.metadata["conversation_id"]
-
-            # Continue conversation
-            second_response = await ai_service.chat(
-                message="Second message",
-                conversation_id=first_conv_id,
-                user_id="test-user",
-            )
-
-            # Should use same conversation
-            second_conv_id = second_response.metadata["conversation_id"]
-            assert second_conv_id == first_conv_id
-
-            # Verify conversation has both messages
-            conversation = await ai_service.get_conversation(first_conv_id)
-            assert conversation.get_message_count() == 4  # 2 user + 2 AI messages
-
-    async def test_a_turn_never_continues_another_users_conversation(
-        self, mock_settings: MagicMock
-    ) -> None:
-        from app.services.ai.service import ConversationError
-
-        with _fake_runtime("Test response"):
-            ai_service = AIService(mock_settings)
-            first = await ai_service.chat(
-                message="mine", conversation_id=None, user_id="owner"
-            )
-            with pytest.raises(ConversationError, match="not found"):
-                await ai_service.chat(
-                    message="theirs",
-                    conversation_id=first.metadata["conversation_id"],
-                    user_id="other",
-                )
-
-    async def test_conversation_memory_across_service_instances(self, mock_settings):
-        """Test conversation memory behavior across service instances.
-
-        In-memory mode: Each instance has isolated storage (retrieved is None)
-        SQLite mode: Instances share database storage (retrieved is not None)
-        """
-        with patch("app.services.ai.domains.llm.config.get_ai_config") as mock_config:
-            mock_config.return_value.enabled = True
-            mock_config.return_value.provider = AIProvider.OPENAI
-
-            # Create first service instance and conversation
-            service1 = AIService(mock_settings)
-            conversation = await service1.conversation_manager.create_conversation(
-                provider=AIProvider.OPENAI, model="gpt-4", user_id="test-user"
-            )
-            conversation.add_message(MessageRole.USER, "Test message")
-            await service1.conversation_manager.save_conversation(conversation)
-
-            # Create second service instance
-            service2 = AIService(mock_settings)
-
-            # Try to retrieve from second instance
-            retrieved = await service2.conversation_manager.get_conversation(conversation.id)
-
-{%- if ai_backend != "memory" %}
-            # A stored backend: conversations persist across instances
-            assert retrieved is not None
-            assert retrieved.id == conversation.id
-{%- else %}
-            # The memory backend: each instance has isolated storage, even
-            # where another service brought a database
-            assert retrieved is None
+        assert second.metadata["conversation_id"] == thread
+        conversation = await ai_service.get_conversation(thread)
+        assert conversation is not None
+        assert conversation.get_message_count() == 4  # 2 user + 2 AI messages
+{%- if ai_framework == "pydantic-ai" %}
+        # The next turn's prompt carries what was said before it.
+        conversation.add_message(MessageRole.USER, "Third message")
+        context = ai_service._build_conversation_context(conversation)
+        said = ["User: First", "Assistant: Test", "User: Second", "User: Third"]
+        assert sorted(said, key=context.index) == said
 {%- endif %}
 
+    async def test_a_turn_never_continues_another_users_conversation(
+        self, ai_service: AIService
+    ) -> None:
+        first = await ai_service.chat(message="mine", user_id="owner")
 
-class TestConversationMemoryEdgeCases:
-    """Test edge cases for conversation memory."""
+        with pytest.raises(ConversationError, match="not found"):
+            await ai_service.chat(
+                message="theirs",
+                conversation_id=first.metadata["conversation_id"],
+                user_id="other",
+            )
 
-    async def test_conversation_manager_nonexistent_conversation(self, conversation_manager):
-        """Test retrieving non-existent conversation returns None."""
-        result = await conversation_manager.get_conversation("nonexistent-id")
-        assert result is None
+    async def test_another_instance_of_the_service_finds_it_where_it_is_stored(
+        self, mock_settings: MagicMock
+    ) -> None:
+        conversation = await _started(AIService(mock_settings).conversation_manager)
 
-    async def test_conversation_manager_empty_message_list(self, conversation_manager):
-        """Test conversation with no messages."""
-        conversation = await conversation_manager.create_conversation(
-            provider=AIProvider.OPENAI, model="gpt-4", user_id="test-user"
-        )
+        found = await AIService(mock_settings).get_conversation(conversation.id)
 
-        assert conversation.get_message_count() == 0
-        assert conversation.messages == []
-        assert conversation.get_last_message() is None
+        {%- if ai_backend != "memory" %}
+        assert found is not None and found.id == conversation.id
+        {%- else %}
+        # Each instance has storage of its own, even where another service
+        # brought a database.
+        assert found is None
 
-    async def test_conversation_metadata_updates(self, conversation_manager):
-        """Test that conversation metadata gets updated properly."""
-        conversation = await conversation_manager.create_conversation(
-            provider=AIProvider.OPENAI, model="gpt-4", user_id="test-user"
-        )
 
-        # Update metadata
-        conversation.metadata.update(
-            {
-                "last_response_time_ms": 1500.0,
-                "total_messages": 2,
-                "last_activity": datetime.now(UTC).isoformat(),
-                "streaming": True,
-            }
-        )
-
-        await conversation_manager.save_conversation(conversation)
-
-        # Retrieve and verify metadata
-        retrieved = await conversation_manager.get_conversation(conversation.id)
-        assert retrieved.metadata["last_response_time_ms"] == 1500.0
-        assert retrieved.metadata["total_messages"] == 2
-        assert retrieved.metadata["streaming"] is True
-
-    async def test_conversation_cleanup_old_conversations(self, conversation_manager):
-        """Test cleanup of old conversations.
-
-        Note: In SQLite mode, we need to update the database timestamp directly.
-        In memory mode, modifying the object's updated_at is sufficient.
-
-        SQLite stores datetimes as strings and returns naive datetimes. When comparing
-        timestamps, naive datetimes are interpreted as local time. To ensure the test
-        works consistently, we use a time far enough in the past to account for any
-        timezone differences.
-        """
-        from datetime import timedelta
-
-        # Use unique user ID to isolate this test from other data
-        unique_user = f"cleanup-test-{uuid.uuid4()}"
-
-        # Create some conversations
-        old_conversation = await conversation_manager.create_conversation(
-            provider=AIProvider.OPENAI, model="gpt-4", user_id=unique_user
-        )
-
-        recent_conversation = await conversation_manager.create_conversation(
-            provider=AIProvider.OPENAI, model="gpt-4", user_id=unique_user
-        )
-
-        # Save both conversations
-        await conversation_manager.save_conversation(old_conversation)
-        await conversation_manager.save_conversation(recent_conversation)
-
-        # Set old timestamp - use 48 hours to account for timezone differences
-        # SQLite returns naive datetimes, which timestamp() interprets as local time
-        old_time = datetime.now(UTC) - timedelta(hours=48)
-
-        # Check if using database persistence
-        try:
-            from app.core.db import db_session
-            from app.models.conversation import Conversation as ConversationModel
-
-            # SQLite mode: update database directly
-            # Store as naive datetime to match how SQLite handles it
-            with db_session() as session:
-                conv_db = session.get(ConversationModel, old_conversation.id)
-                if conv_db:
-                    # Remove tzinfo for consistent storage
-                    conv_db.updated_at = old_time.replace(tzinfo=None)
-                    session.add(conv_db)
-                    session.commit()
-        except ImportError:
-            # Memory mode: update object directly
-            old_conversation.updated_at = old_time
-
-        # Cleanup conversations older than 24 hours
-        cleaned_count = await conversation_manager.cleanup_old_conversations(max_age_hours=24)
-
-        assert cleaned_count >= 1  # At least our old conversation should be cleaned
-        assert await conversation_manager.get_conversation(old_conversation.id) is None
-        assert await conversation_manager.get_conversation(recent_conversation.id) is not None
+{%- endif %}
 
 
 class TestSurfaceScopingAndTitles:
     """New conversations carry a surface tag and a first-message title."""
 
-    def _service(self, mock_settings) -> "AIService":
-        return AIService(mock_settings)
-
-    async def _chat(
-        self, ai_service, message: str, surface: str | None, user_id: str
+    @staticmethod
+    async def _started_by(
+        ai_service: AIService, message: str, surface: str | None, user_id: str = "u"
     ) -> str:
-        response = await ai_service.chat(
-            message=message, user_id=user_id, surface=surface
-        )
-        return response.metadata["conversation_id"]
+        reply = await ai_service.chat(message=message, user_id=user_id, surface=surface)
+        return reply.metadata["conversation_id"]
 
-    @pytest.mark.asyncio
-    async def test_new_conversation_records_surface_and_title(self, mock_settings):
-        with _fake_runtime("ok"):
-            ai_service = self._service(mock_settings)
+    @pytest.mark.parametrize(
+        ("message", "surface", "title"),
+        [
+            ("What is my burn rate?", "finance", "What is my burn rate?"),
+            ("x" * 100, None, "x" * 57 + "..."),
+        ],
+    )
+    async def test_a_new_one_records_its_surface_and_a_title(
+        self, ai_service: AIService, message: str, surface: str | None, title: str
+    ) -> None:
+        thread = await self._started_by(ai_service, message, surface)
 
-            user = f"scoped-{uuid.uuid4().hex[:8]}"
-            conv_id = await self._chat(
-                ai_service, "What is my burn rate this month?", "finance", user
-            )
-
-            conversation = await ai_service.get_conversation(conv_id)
-            assert conversation.metadata.get("surface") == "finance"
-            assert conversation.title == "What is my burn rate this month?"
-
-    @pytest.mark.asyncio
-    async def test_long_first_message_truncates_into_the_title(self, mock_settings):
-        with _fake_runtime("ok"):
-            ai_service = self._service(mock_settings)
-
-            user = f"scoped-{uuid.uuid4().hex[:8]}"
-            conv_id = await self._chat(ai_service, "x" * 100, None, user)
-
-            conversation = await ai_service.get_conversation(conv_id)
-            assert len(conversation.title) == 60
-            assert conversation.title.endswith("...")
+        conversation = await ai_service.get_conversation(thread)
+        assert conversation is not None
+        assert conversation.metadata.get("surface") == surface
+        assert conversation.title == title
 
     @pytest.mark.queryspy(threshold=4)  # each resolve reads the prompt version
-    @pytest.mark.asyncio
-    async def test_list_conversations_filters_by_surface(self, mock_settings):
-        with _fake_runtime("ok"):
-            ai_service = self._service(mock_settings)
+    async def test_a_list_can_be_one_surfaces(self, ai_service: AIService) -> None:
+        user = f"scoped-{uuid.uuid4().hex[:8]}"
+        finance = await self._started_by(ai_service, "finance?", "finance", user)
+        general = await self._started_by(ai_service, "general?", None, user)
 
-            user = f"scoped-{uuid.uuid4().hex[:8]}"
-            finance_id = await self._chat(
-                ai_service, "finance question", "finance", user
-            )
-            await self._chat(ai_service, "general question", None, user)
+        scoped = await ai_service.list_conversations(user, surface="finance")
+        every = await ai_service.list_conversations(user)
 
-            scoped = await ai_service.list_conversations(user, surface="finance")
-            assert [c.id for c in scoped] == [finance_id]
+        assert [c.id for c in scoped] == [finance]
+        assert {c.id for c in every} == {finance, general}
 
-            all_convos = await ai_service.list_conversations(user)
-            assert len(all_convos) == 2
+
 {% if ai_backend != "memory" %}
 
 
@@ -547,9 +359,6 @@ class TestTheSavePath:
     message before the inserts."""
 
     def test_the_rows_defaults_are_naive_too(self) -> None:
-        from app.models.conversation import Conversation as ConversationRow
-        from app.models.conversation import ConversationMessage as MessageRow
-
         conversation = ConversationRow(id="c", user_id="u")
         message = MessageRow(conversation_id="c", role="user", content="hi")
 
@@ -557,17 +366,12 @@ class TestTheSavePath:
         assert conversation.updated_at.tzinfo is None
         assert message.timestamp.tzinfo is None
 
-
-    @pytest.mark.asyncio
-    async def test_timestamps_are_stored_naive_utc(self, conversation_manager) -> None:
-        from sqlalchemy import event
-
-        from app.models.conversation import Conversation as ConversationRow
-        from app.models.conversation import ConversationMessage as MessageRow
-
+    async def test_timestamps_are_stored_naive_utc(
+        self, conversation_manager: ConversationManager
+    ) -> None:
         seen: list[datetime] = []
 
-        def capture(_mapper, _conn, target) -> None:
+        def capture(_mapper: Any, _conn: Any, target: Any) -> None:
             seen.extend(
                 v
                 for v in (
@@ -593,12 +397,10 @@ class TestTheSavePath:
         assert seen, "nothing was inserted"
         assert all(v.tzinfo is None for v in seen), seen
 
-    @pytest.mark.asyncio
     async def test_saving_a_longer_thread_costs_no_more_queries(
-        self, conversation_manager
+        self, conversation_manager: ConversationManager
     ) -> None:
         """One membership query for the whole thread, not one per message."""
-        from queryspy import record
 
         async def cost(messages: int) -> int:
             conversation = await conversation_manager.create_conversation(
@@ -611,4 +413,6 @@ class TestTheSavePath:
             return recorder.query_count
 
         assert await cost(2) == await cost(7)
+
+
 {% endif %}

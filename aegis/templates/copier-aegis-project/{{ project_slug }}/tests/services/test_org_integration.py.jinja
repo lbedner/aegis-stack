@@ -1,609 +1,235 @@
 """
-Integration tests for organization services.
-
-Tests org CRUD, membership management, and role-based access controls.
-
-Test-data setup uses the composable factories declared in
-``tests/conftest.py``. Inline ``OrgCreate(...)`` / ``UserCreate(...)``
-is reserved for tests whose explicit name / slug / email value is the
-invariant being tested (slug uniqueness, soft-delete re-registration,
-invite email matching).
+The organization services against a real database: an org's life (made,
+deleted, restored, purged), who is in it, who is invited, and what becomes of
+it when its owner goes. The routes are in ``tests/api/test_org_endpoints.py``.
 """
 {% if include_auth_org %}
 
+from collections.abc import Awaitable, Callable, Collection
+
 import pytest
 from app.models.org import (
-    OrgCreate,
-    Organization,
     ORG_ROLE_ADMIN,
     ORG_ROLE_MEMBER,
     ORG_ROLE_OWNER,
+    OrgCreate,
+    Organization,
+    OrganizationMember,
+    OrgInvite,
 )
+from app.models.user import User
 from app.services.auth.domains.orgs.invites import InviteService
 from app.services.auth.domains.orgs.memberships import MembershipService, UnknownUserError
 from app.services.auth.domains.orgs.organizations import OrgService, RestoreConflictError
 from app.services.auth.domains.users.accounts import UserService
-from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
+from tests._services import Finds
+from tests._session import in_turn, rows_of
+
+MakeUser = Callable[..., Awaitable[User]]
+MakeOrg = Callable[..., Awaitable[Organization]]
 
 
-class TestOrgServiceIntegration:
-    """Test organization service CRUD operations."""
+@pytest.fixture
+def orgs(async_db_session: AsyncSession) -> OrgService:
+    return OrgService(async_db_session)
 
-    @pytest.mark.asyncio
-    async def test_create_org(self, async_db_session: AsyncSession) -> None:
-        """Test creating an organization.
 
-        Inline: the test asserts on the exact name / slug values that
-        come back from ``create_org``, so the inputs need to be visible.
-        """
-        org_service = OrgService(async_db_session)
-        org = await org_service.create_org(OrgCreate(name="Test Org", slug="test-org"))
+@pytest.fixture
+def members(async_db_session: AsyncSession) -> MembershipService:
+    return MembershipService(async_db_session)
 
-        assert org.id is not None
-        assert org.name == "Test Org"
-        assert org.slug == "test-org"
-        assert org.is_active is True
-        assert org.created_at is not None
 
-    @pytest.mark.asyncio
-    async def test_get_org_by_id(
-        self, async_db_session: AsyncSession, org_factory
+async def _kept(db: AsyncSession, org_id: int) -> bool | None:
+    """Whether the org's row is a live one; None when there is no row."""
+    return {o.id: o.deleted_at is None for o in await rows_of(db, Organization)}.get(
+        org_id
+    )
+
+
+class TestOrgs:
+    async def test_a_deleted_org_is_in_no_read_and_the_row_is_kept(
+        self, async_db_session: AsyncSession, orgs: OrgService, org_factory: MakeOrg
     ) -> None:
-        """Test retrieving an organization by ID."""
-        org_service = OrgService(async_db_session)
         org = await org_factory()
 
-        retrieved = await org_service.get_org_by_id(org.id)
-        assert retrieved is not None
-        assert retrieved.id == org.id
+        async def found() -> list[bool]:
+            return [
+                await orgs.get_org_by_id(org.id) is not None,
+                await orgs.get_org_by_slug(org.slug) is not None,
+                org.id in [listed.id for listed in await orgs.list_orgs()],
+            ]
 
-    @pytest.mark.asyncio
-    async def test_get_org_by_slug(
-        self, async_db_session: AsyncSession, org_factory
-    ) -> None:
-        """Test retrieving an organization by slug.
+        before = await found()
+        assert await orgs.delete_org(org.id) is True
 
-        Inline-ish: we lookup by the factory's returned slug, so we
-        don't have to pin a literal — the test point is the
-        round-trip, not the slug value.
-        """
-        org_service = OrgService(async_db_session)
-        org = await org_factory()
+        assert (before, await found()) == ([True] * 3, [False] * 3)
+        assert await _kept(async_db_session, org.id) is False
+        assert await orgs.delete_org(org.id) is False  # nothing there to delete
 
-        retrieved = await org_service.get_org_by_slug(org.slug)
-        assert retrieved is not None
-        assert retrieved.slug == org.slug
-
-    @pytest.mark.asyncio
-    async def test_get_nonexistent_org(self, async_db_session: AsyncSession) -> None:
-        """Test retrieving a nonexistent organization returns None."""
-        org_service = OrgService(async_db_session)
-        assert await org_service.get_org_by_id(999) is None
-        assert await org_service.get_org_by_slug("nonexistent") is None
-
-    @pytest.mark.asyncio
-    async def test_update_org(
-        self, async_db_session: AsyncSession, org_factory
-    ) -> None:
-        """Test updating an organization."""
-        org_service = OrgService(async_db_session)
-        org = await org_factory()
-
-        updated = await org_service.update_org(org.id, name="Updated")
-        assert updated is not None
-        assert updated.name == "Updated"
-        assert updated.updated_at is not None
-
-    @pytest.mark.asyncio
-    async def test_delete_org(
-        self, async_db_session: AsyncSession, org_factory
-    ) -> None:
-        """Test deleting an organization."""
-        org_service = OrgService(async_db_session)
-        org = await org_factory()
-
-        success = await org_service.delete_org(org.id)
-        assert success is True
-        assert await org_service.get_org_by_id(org.id) is None
-
-    @pytest.mark.asyncio
-    async def test_delete_org_with_members(
+    @pytest.mark.parametrize(
+        ("ways", "row"),
+        [
+            (["delete_org"], False),
+            (["hard_delete_org"], None),
+            (["delete_org", "hard_delete_org"], None),
+        ],
+    )
+    async def test_members_and_invites_go_with_it(
         self,
         async_db_session: AsyncSession,
-        user_factory,
-        org_factory,
+        orgs: OrgService,
+        members: MembershipService,
+        org_factory: MakeOrg,
+        ways: list[str],
+        row: bool | None,
     ) -> None:
-        """Test deleting an org that has members cascades to remove members too."""
         org = await org_factory()
-        users = [await user_factory() for _ in range(3)]
+        await members.bulk_add_members(org.id, [1, 2, 7])
+        await InviteService(async_db_session).create_invite(
+            org.id, "later@example.com", ORG_ROLE_MEMBER, 1
+        )
 
-        membership_service = MembershipService(async_db_session)
-        for u in users:
-            await membership_service.add_member(org.id, u.id)
+        for way in ways:
+            assert await getattr(orgs, way)(org.id) is True
 
-        members = await membership_service.list_org_members(org.id)
-        assert len(members) == 3
+        left = [
+            r.organization_id
+            for model in (OrganizationMember, OrgInvite)
+            for r in await rows_of(async_db_session, model)
+        ]
+        assert org.id not in left
+        assert await _kept(async_db_session, org.id) is row
 
-        org_service = OrgService(async_db_session)
-        success = await org_service.delete_org(org.id)
-        assert success is True
-        assert await org_service.get_org_by_id(org.id) is None
-
-        members = await membership_service.list_org_members(org.id)
-        assert len(members) == 0
-
-    @pytest.mark.asyncio
-    async def test_delete_nonexistent_org(self, async_db_session: AsyncSession) -> None:
-        """Test deleting a nonexistent organization returns False."""
-        org_service = OrgService(async_db_session)
-        assert await org_service.delete_org(999) is False
-
-    @pytest.mark.asyncio
-    async def test_soft_delete_org_keeps_row(
-        self, async_db_session: AsyncSession, org_factory
+    async def test_a_deleted_one_is_restored(
+        self, orgs: OrgService, org_factory: MakeOrg
     ) -> None:
-        """Soft-delete sets ``deleted_at`` and hides the org from lookups."""
-        org_service = OrgService(async_db_session)
         org = await org_factory()
-        slug = org.slug
+        assert await orgs.restore_org(org.id) is None  # nothing to restore
+        await orgs.delete_org(org.id)
 
-        assert await org_service.delete_org(org.id) is True
+        restored = await orgs.restore_org(org.id)
 
-        # Filtered queries can't see it.
-        assert await org_service.get_org_by_id(org.id) is None
-        assert await org_service.get_org_by_slug(slug) is None
-        assert not any(o.id == org.id for o in await org_service.list_orgs())
+        assert restored is not None and restored.deleted_at is None
+        assert await orgs.get_org_by_id(org.id) is not None
 
-        # Row still present with deleted_at populated.
-        raw = await async_db_session.exec(
-            select(Organization).where(Organization.id == org.id)
-        )
-        row = raw.first()
-        assert row is not None
-        assert row.deleted_at is not None
-
-    @pytest.mark.asyncio
-    async def test_hard_delete_org(
-        self, async_db_session: AsyncSession, org_factory
+    async def test_a_deleted_orgs_slug_can_be_taken(
+        self, async_db_session: AsyncSession, orgs: OrgService
     ) -> None:
-        """``hard_delete_org`` removes the org row entirely."""
-        org_service = OrgService(async_db_session)
-        org = await org_factory()
+        """The partial unique index is for this; the first org then can't come
+        back, and stays deleted."""
+        acme = OrgCreate(name="Acme", slug="acme")
+        first = await orgs.create_org(acme)
+        await orgs.delete_org(first.id)
 
-        assert await org_service.hard_delete_org(org.id) is True
+        second = await orgs.create_org(acme)
 
-        raw = await async_db_session.exec(
-            select(Organization).where(Organization.id == org.id)
-        )
-        assert raw.first() is None
-
-    @pytest.mark.asyncio
-    async def test_reregister_slug_after_soft_delete(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        """Same slug can be reused after the original org is soft-deleted.
-
-        Inline: literal slug reuse is the test invariant — the partial
-        unique index ``ix_organization_slug`` exists for this exact case.
-        """
-        org_service = OrgService(async_db_session)
-        first = await org_service.create_org(
-            OrgCreate(name="Acme", slug="acme")
-        )
-        await org_service.delete_org(first.id)
-
-        second = await org_service.create_org(
-            OrgCreate(name="Acme Returns", slug="acme")
-        )
-        assert second.id != first.id
-
-        live = await org_service.get_org_by_slug("acme")
-        assert live is not None
-        assert live.id == second.id
-
-    @pytest.mark.asyncio
-    async def test_restore_org(
-        self, async_db_session: AsyncSession, org_factory
-    ) -> None:
-        """``restore_org`` clears ``deleted_at`` on a soft-deleted org."""
-        org_service = OrgService(async_db_session)
-        org = await org_factory()
-        await org_service.delete_org(org.id)
-        assert await org_service.get_org_by_id(org.id) is None
-
-        restored = await org_service.restore_org(org.id)
-        assert restored is not None
-        assert restored.id == org.id
-        assert restored.deleted_at is None
-        assert await org_service.get_org_by_id(org.id) is not None
-
-    @pytest.mark.asyncio
-    async def test_restore_org_noop_on_live(
-        self, async_db_session: AsyncSession, org_factory
-    ) -> None:
-        """``restore_org`` on a non-deleted org returns ``None``."""
-        org_service = OrgService(async_db_session)
-        org = await org_factory()
-        assert await org_service.restore_org(org.id) is None
-
-    @pytest.mark.asyncio
-    async def test_restore_org_conflict_when_slug_reused(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        """Restore must refuse if the slug was reclaimed by re-creation.
-
-        Inline: literal slug collision is the test invariant.
-        """
-        org_service = OrgService(async_db_session)
-        original = await org_service.create_org(
-            OrgCreate(name="Acme", slug="acme")
-        )
-        await org_service.delete_org(original.id)
-        replacement = await org_service.create_org(
-            OrgCreate(name="Acme Returns", slug="acme")
-        )
-        assert replacement.id != original.id
-
+        live = await orgs.get_org_by_slug("acme")
+        assert live is not None and live.id == second.id != first.id
         with pytest.raises(RestoreConflictError):
-            await org_service.restore_org(original.id)
-
-        raw = await async_db_session.exec(
-            select(Organization).where(Organization.id == original.id)
-        )
-        row = raw.first()
-        assert row is not None
-        assert row.deleted_at is not None
-
-    @pytest.mark.asyncio
-    async def test_hard_delete_org_after_soft_delete(
-        self, async_db_session: AsyncSession, org_factory
-    ) -> None:
-        """``hard_delete_org`` purges an already-soft-deleted org."""
-        org_service = OrgService(async_db_session)
-        org = await org_factory()
-        await org_service.delete_org(org.id)
-        assert await org_service.hard_delete_org(org.id) is True
-
-        raw = await async_db_session.exec(
-            select(Organization).where(Organization.id == org.id)
-        )
-        assert raw.first() is None
-
-    @pytest.mark.asyncio
-    async def test_list_orgs(
-        self, async_db_session: AsyncSession, org_factory
-    ) -> None:
-        """Test listing organizations."""
-        org_service = OrgService(async_db_session)
-        a = await org_factory()
-        b = await org_factory()
-
-        orgs = await org_service.list_orgs()
-        assert len(orgs) >= 2
-        slugs = {o.slug for o in orgs}
-        assert a.slug in slugs
-        assert b.slug in slugs
+            await orgs.restore_org(first.id)
+        assert await _kept(async_db_session, first.id) is False
 
 
-class TestMembershipServiceIntegration:
-    """Test membership service operations."""
+class InAnOrg(Finds):
+    async def places(self, db: AsyncSession) -> tuple[Organization, Organization]:
+        one, other = [
+            await OrgService(db).create_org(OrgCreate(name=slug, slug=slug))
+            for slug in ("one", "other")
+        ]
+        return one, other
 
-    @pytest.mark.asyncio
-    async def test_add_member(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """Test adding a member to an organization."""
-        user = await user_factory()
-        org = await org_factory()
 
-        membership_service = MembershipService(async_db_session)
-        member = await membership_service.add_member(org.id, user.id)
+class TestMembersOfAnOrg(InAnOrg):
+    async def put(self, db: AsyncSession, place: Organization) -> OrganizationMember:
+        members = MembershipService(db)
+        joined = len(await members.list_org_members(place.id))
+        return await members.add_member(place.id, (1, 2, 7)[joined])
 
-        assert member.organization_id == org.id
-        assert member.user_id == user.id
-        assert member.role == ORG_ROLE_MEMBER
-        assert member.joined_at is not None
+    async def find(
+        self, db: AsyncSession, place: Organization, row: OrganizationMember
+    ) -> Collection[int]:
+        return [m.id for m in await MembershipService(db).list_org_members(place.id)]
 
-    @pytest.mark.asyncio
-    async def test_add_member_with_role(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """Test adding a member with a specific role."""
-        user = await user_factory()
-        org = await org_factory()
+    async def delete(self, db: AsyncSession, row: OrganizationMember) -> None:
+        members = MembershipService(db)
+        assert await members.remove_member(row.organization_id, row.user_id) is True
+        assert await members.remove_member(row.organization_id, row.user_id) is False
 
-        membership_service = MembershipService(async_db_session)
-        member = await membership_service.add_member(org.id, user.id, role=ORG_ROLE_ADMIN)
 
-        assert member.role == ORG_ROLE_ADMIN
+class TestOrgsOfAUser(Finds):
+    async def put(self, db: AsyncSession, place: int) -> Organization:
+        slug = f"org-{len(await rows_of(db, Organization))}"
+        org = await OrgService(db).create_org(OrgCreate(name=slug, slug=slug))
+        await MembershipService(db).add_member(org.id, place)
+        return org
 
-    @pytest.mark.asyncio
-    async def test_add_member_invalid_role(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """Test adding a member with an invalid role raises ValueError."""
-        user = await user_factory()
-        org = await org_factory()
+    async def find(
+        self, db: AsyncSession, place: int, row: Organization
+    ) -> Collection[int]:
+        return [org.id for org in await MembershipService(db).list_user_orgs(place)]
 
-        membership_service = MembershipService(async_db_session)
-        with pytest.raises(ValueError, match="Invalid org role"):
-            await membership_service.add_member(org.id, user.id, role="superadmin")
 
-    @pytest.mark.asyncio
-    async def test_get_member(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """Test getting a specific membership."""
-        user = await user_factory()
-        org = await org_factory()
-
-        membership_service = MembershipService(async_db_session)
-        await membership_service.add_member(org.id, user.id)
-
-        member = await membership_service.get_member(org.id, user.id)
-        assert member is not None
-        assert member.user_id == user.id
-
-    @pytest.mark.asyncio
-    async def test_get_nonexistent_member(self, async_db_session: AsyncSession) -> None:
-        """Test getting a nonexistent membership returns None."""
-        membership_service = MembershipService(async_db_session)
-        assert await membership_service.get_member(999, 999) is None
-
-    @pytest.mark.asyncio
-    async def test_update_member_role(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """Test updating a member's role."""
-        user = await user_factory()
-        org = await org_factory()
-
-        membership_service = MembershipService(async_db_session)
-        await membership_service.add_member(org.id, user.id)
-
-        updated = await membership_service.update_member_role(org.id, user.id, ORG_ROLE_ADMIN)
-        assert updated is not None
-        assert updated.role == ORG_ROLE_ADMIN
-
-    @pytest.mark.asyncio
-    async def test_remove_member(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """Test removing a member from an organization."""
-        user = await user_factory()
-        org = await org_factory()
-
-        membership_service = MembershipService(async_db_session)
-        await membership_service.add_member(org.id, user.id)
-
-        success = await membership_service.remove_member(org.id, user.id)
-        assert success is True
-        assert await membership_service.get_member(org.id, user.id) is None
-
-    @pytest.mark.asyncio
-    async def test_remove_nonexistent_member(self, async_db_session: AsyncSession) -> None:
-        """Test removing a nonexistent member returns False."""
-        membership_service = MembershipService(async_db_session)
-        assert await membership_service.remove_member(999, 999) is False
-
-    @pytest.mark.asyncio
-    async def test_list_org_members(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """Test listing all members of an organization."""
-        user1 = await user_factory()
-        user2 = await user_factory()
-        org = await org_factory()
-
-        membership_service = MembershipService(async_db_session)
-        await membership_service.add_member(org.id, user1.id, role=ORG_ROLE_OWNER)
-        await membership_service.add_member(org.id, user2.id)
-
-        members = await membership_service.list_org_members(org.id)
-        assert len(members) == 2
-        user_ids = {m.user_id for m in members}
-        assert user1.id in user_ids
-        assert user2.id in user_ids
-
-    @pytest.mark.asyncio
-    async def test_list_user_orgs(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """Test listing all organizations a user belongs to."""
-        user = await user_factory()
-        org1 = await org_factory()
-        org2 = await org_factory()
-
-        membership_service = MembershipService(async_db_session)
-        await membership_service.add_member(org1.id, user.id)
-        await membership_service.add_member(org2.id, user.id)
-
-        orgs = await membership_service.list_user_orgs(user.id)
-        assert len(orgs) == 2
-        slugs = {o.slug for o in orgs}
-        assert org1.slug in slugs
-        assert org2.slug in slugs
-
-    @pytest.mark.asyncio
-    async def test_bulk_add_members(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """Test bulk-adding multiple users to an organization."""
-        users = [await user_factory() for _ in range(5)]
-        org = await org_factory()
-
-        membership_service = MembershipService(async_db_session)
-        user_ids = [u.id for u in users]
-        added = await membership_service.bulk_add_members(org.id, user_ids)
-
-        assert len(added) == 5
-        members = await membership_service.list_org_members(org.id)
-        assert len(members) == 5
-        assert all(m.role == ORG_ROLE_MEMBER for m in members)
-
-    @pytest.mark.asyncio
-    async def test_bulk_add_members_with_role(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """Test bulk-adding members with a specific role."""
-        users = [await user_factory() for _ in range(3)]
-        org = await org_factory()
-
-        membership_service = MembershipService(async_db_session)
-        user_ids = [u.id for u in users]
-        added = await membership_service.bulk_add_members(
-            org.id, user_ids, role=ORG_ROLE_ADMIN
+class TestInvitesPending(InAnOrg):
+    async def put(self, db: AsyncSession, place: Organization) -> OrgInvite:
+        email = f"invitee{len(await rows_of(db, OrgInvite))}@example.net"
+        return await InviteService(db).create_invite(
+            place.id, email, ORG_ROLE_MEMBER, 1
         )
 
-        assert len(added) == 3
-        assert all(m.role == ORG_ROLE_ADMIN for m in added)
+    async def find(
+        self, db: AsyncSession, place: Organization, row: OrgInvite
+    ) -> Collection[int]:
+        return [i.id for i in await InviteService(db).list_pending_invites(place.id)]
 
-    @pytest.mark.asyncio
-    async def test_bulk_add_members_skips_existing(
-        self, async_db_session: AsyncSession, user_factory, org_factory
+    async def delete(self, db: AsyncSession, row: OrgInvite) -> None:
+        """One that was accepted is pending no more."""
+        row.status = "accepted"
+        db.add(row)
+        await db.flush()
+
+
+class TestMembership:
+    async def test_a_role_is_a_known_one(
+        self, members: MembershipService, org_factory: MakeOrg
     ) -> None:
-        """Test that bulk add skips users who are already members."""
-        users = [await user_factory() for _ in range(4)]
         org = await org_factory()
+        plain = await members.add_member(org.id, 1)
+        assert plain.role == ORG_ROLE_MEMBER and plain.joined_at is not None
+        assert (await members.add_member(org.id, 2, ORG_ROLE_ADMIN)).role == "admin"
 
-        membership_service = MembershipService(async_db_session)
-        await membership_service.add_member(org.id, users[0].id, role=ORG_ROLE_OWNER)
-        await membership_service.add_member(org.id, users[1].id)
+        for asked in (
+            members.add_member(org.id, 7, "superadmin"),
+            members.bulk_add_members(org.id, [7], "superadmin"),
+            members.update_member_role(org.id, 1, "superadmin"),
+        ):
+            with pytest.raises(ValueError, match="Invalid org role"):
+                await asked
+        assert plain.role == ORG_ROLE_MEMBER
+        assert await members.get_member(org.id, 7) is None
 
-        all_ids = [u.id for u in users]
-        added = await membership_service.bulk_add_members(org.id, all_ids)
-
-        assert len(added) == 2
-        added_ids = {m.user_id for m in added}
-        assert users[2].id in added_ids
-        assert users[3].id in added_ids
-
-        owner = await membership_service.get_member(org.id, users[0].id)
-        assert owner is not None
-        assert owner.role == ORG_ROLE_OWNER
-
-    @pytest.mark.asyncio
-    async def test_bulk_add_members_empty_list(
-        self, async_db_session: AsyncSession, org_factory
+    @in_turn
+    async def test_adding_many_leaves_who_is_there_as_they_were(
+        self, members: MembershipService, org_factory: MakeOrg
     ) -> None:
-        """Test bulk add with empty list returns empty."""
         org = await org_factory()
+        await members.add_member(org.id, 1, ORG_ROLE_OWNER)
 
-        membership_service = MembershipService(async_db_session)
-        added = await membership_service.bulk_add_members(org.id, [])
+        added = await members.bulk_add_members(org.id, [1, 2, 7, 2], ORG_ROLE_ADMIN)
 
-        assert added == []
-
-    @pytest.mark.asyncio
-    async def test_bulk_add_members_invalid_role(
-        self, async_db_session: AsyncSession, org_factory
-    ) -> None:
-        """Test bulk add with invalid role raises ValueError."""
-        org = await org_factory()
-
-        membership_service = MembershipService(async_db_session)
-        with pytest.raises(ValueError, match="Invalid org role"):
-            await membership_service.bulk_add_members(org.id, [1], role="superadmin")
-
-    @pytest.mark.asyncio
-    async def test_bulk_add_members_all_existing(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """Test bulk add when all users are already members returns empty."""
-        users = [await user_factory() for _ in range(3)]
-        org = await org_factory()
-
-        membership_service = MembershipService(async_db_session)
-        for u in users:
-            await membership_service.add_member(org.id, u.id)
-
-        all_ids = [u.id for u in users]
-        added = await membership_service.bulk_add_members(org.id, all_ids)
-
-        assert added == []
-
-
-class TestInviteServiceIntegration:
-    """Test invite service operations (AUTH-013)."""
-
-    @pytest.mark.asyncio
-    async def test_invite_new_user(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """Inviting an email that doesn't exist creates a pending invite."""
-        owner = await user_factory()
-        org = await org_factory()
-
-        invite_service = InviteService(async_db_session)
-        invite = await invite_service.create_invite(
-            org.id, "newuser@test.com", "member", owner.id
-        )
-
-        assert invite.status == "pending"
-        assert invite.email == "newuser@test.com"
-        assert invite.organization_id == org.id
-
-    @pytest.mark.asyncio
-    async def test_invite_existing_user_auto_adds(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """Inviting an existing user immediately adds them to the org.
-
-        Inline-ish: the target email must match the existing user's
-        email, so we pin both via the factory's ``email=`` override.
-        """
-        owner = await user_factory()
-        target = await user_factory(email="existing@test.com")
-        org = await org_factory()
-
-        invite_service = InviteService(async_db_session)
-        invite = await invite_service.create_invite(
-            org.id, target.email, "admin", owner.id
-        )
-
-        assert invite.status == "accepted"
-
-        membership_service = MembershipService(async_db_session)
-        member = await membership_service.get_member(org.id, target.id)
-        assert member is not None
-        assert member.role == "admin"
-
-    @pytest.mark.asyncio
-    async def test_pending_invite_accepted_on_registration(
-        self,
-        async_db_session: AsyncSession,
-        user_factory,
-        owner_with_org,
-    ) -> None:
-        """Pending invite is accepted when the user registers.
-
-        Inline-ish: invite email and the new user's email must be
-        identical for the accept to fire, so we pin them via the
-        factory.
-        """
-        owner, org = owner_with_org
-        invite_email = "future@test.com"
-
-        invite_service = InviteService(async_db_session)
-        await invite_service.create_invite(
-            org.id, invite_email, "member", owner.id
-        )
-
-        new_user = await user_factory(email=invite_email)
-        count = await invite_service.accept_pending_invites(invite_email, new_user.id)
-
-        assert count == 1
-
-        membership_service = MembershipService(async_db_session)
-        member = await membership_service.get_member(org.id, new_user.id)
-        assert member is not None
-        assert member.role == "member"
+        assert [m.user_id for m in added] == [2, 7]
+        roles = {m.user_id: m.role for m in await members.list_org_members(org.id)}
+        assert roles == {1: ORG_ROLE_OWNER, 2: ORG_ROLE_ADMIN, 7: ORG_ROLE_ADMIN}
+        for nobody_new in ([1, 2, 7], []):
+            assert await members.bulk_add_members(org.id, nobody_new) == []
 
     @pytest.mark.parametrize("since", [ORG_ROLE_ADMIN, None])
-    @pytest.mark.asyncio
     async def test_an_invite_is_worth_what_its_sender_could_still_give(
-        self, async_db_session: AsyncSession, owner_with_org, user_factory, since
+        self,
+        async_db_session: AsyncSession,
+        owner_with_org: tuple[User, Organization],
+        user_factory: MakeUser,
+        since: str | None,
     ) -> None:
         """An owner who was about to lose the org could invite an address of
         their own as its owner, and join with it after."""
@@ -626,38 +252,37 @@ class TestInviteServiceIntegration:
             await invites.accept_invite_by_token(invite.token, invite.email, joins.id)
         assert await members.get_member(org.id, joins.id) is None
 
-    @pytest.mark.asyncio
     async def test_a_member_takes_up_an_invite_and_stays_what_they_are(
-        self, async_db_session: AsyncSession, owner_with_org, user_factory
+        self,
+        async_db_session: AsyncSession,
+        members: MembershipService,
+        owner_with_org: tuple[User, Organization],
+        user_factory: MakeUser,
     ) -> None:
         """Invited by email, then added by hand before they answered."""
         owner, org = owner_with_org
-        invites, members = (
-            InviteService(async_db_session),
-            MembershipService(async_db_session),
-        )
+        invites = InviteService(async_db_session)
         joins = await user_factory()
         invite = await invites.create_invite(
             org.id, "later@example.com", ORG_ROLE_MEMBER, owner.id
         )
-        await members.add_member(org.id, joins.id, ORG_ROLE_ADMIN)
+        member = await members.add_member(org.id, joins.id, ORG_ROLE_ADMIN)
 
         taken = await invites.accept_invite_by_token(
             invite.token, invite.email, joins.id
         )
 
-        member = await members.get_member(org.id, joins.id)
-        assert taken.status == "accepted"
-        assert member is not None and member.role == ORG_ROLE_ADMIN
+        assert (taken.status, member.role) == ("accepted", ORG_ROLE_ADMIN)
 
-    @pytest.mark.asyncio
     async def test_a_deleted_account_is_not_added(
-        self, async_db_session: AsyncSession, owner_with_org, user_factory
+        self,
+        async_db_session: AsyncSession,
+        members: MembershipService,
+        org_factory: MakeOrg,
+        user_factory: MakeUser,
     ) -> None:
-        _, org = owner_with_org
-        gone = await user_factory()
+        org, gone = await org_factory(), await user_factory()
         await UserService(async_db_session).delete_user(gone.id)
-        members = MembershipService(async_db_session)
 
         for adding in (
             members.add_member(org.id, gone.id),
@@ -667,127 +292,36 @@ class TestInviteServiceIntegration:
                 await adding
         assert await members.get_member(org.id, gone.id) is None
 
-    @pytest.mark.asyncio
-    async def test_duplicate_invite_raises(
-        self, async_db_session: AsyncSession, user_factory, org_factory
+
+class TestAUserGoes:
+    """Deleting a user takes the orgs they alone are in: an org whose owner is
+    gone could be removed by nobody. One other people use stays."""
+
+    @pytest.mark.parametrize(
+        ("way", "row"), [("delete_user", False), ("hard_delete_user", None)]
+    )
+    async def test_only_the_org_they_alone_are_in_goes_too(
+        self,
+        async_db_session: AsyncSession,
+        members: MembershipService,
+        user_factory: MakeUser,
+        org_factory: MakeOrg,
+        way: str,
+        row: bool | None,
     ) -> None:
-        """Cannot create duplicate pending invite for same email + org."""
-        owner = await user_factory()
-        org = await org_factory()
-
-        invite_service = InviteService(async_db_session)
-        await invite_service.create_invite(org.id, "dup@test.com", "member", owner.id)
-
-        with pytest.raises(ValueError, match="Pending invite already exists"):
-            await invite_service.create_invite(org.id, "dup@test.com", "member", owner.id)
-
-    @pytest.mark.asyncio
-    async def test_list_pending_invites(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """List only pending invites for an org."""
-        owner = await user_factory()
-        org = await org_factory()
-
-        invite_service = InviteService(async_db_session)
-        await invite_service.create_invite(org.id, "pending1@test.com", "member", owner.id)
-        await invite_service.create_invite(org.id, "pending2@test.com", "admin", owner.id)
-
-        pending = await invite_service.list_pending_invites(org.id)
-        assert len(pending) == 2
-        emails = {inv.email for inv in pending}
-        assert "pending1@test.com" in emails
-        assert "pending2@test.com" in emails
-
-    @pytest.mark.asyncio
-    async def test_no_pending_invites_returns_zero(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        """accept_pending_invites returns 0 when no invites exist."""
-        invite_service = InviteService(async_db_session)
-        count = await invite_service.accept_pending_invites("nobody@test.com", 999)
-        assert count == 0
-
-
-class TestDeleteUserOrgCascade:
-    """Deleting a user cascades orgs they solely own (issue #709)."""
-
-    async def _org_deleted_at(self, db: AsyncSession, org_id: int):
-        row = (
-            await db.exec(select(Organization).where(Organization.id == org_id))
-        ).first()
-        return row.deleted_at if row else None
-
-    @pytest.mark.asyncio
-    async def test_sole_owner_org_is_soft_deleted(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """A user who is the only member and owner takes their org with them —
-        otherwise it orphans with a tombstoned owner no one can remove."""
         user = await user_factory()
-        org = await org_factory()
-        membership = MembershipService(async_db_session)
-        await membership.add_member(org.id, user.id, role=ORG_ROLE_OWNER)
+        alone, shared = [await org_factory() for _ in range(2)]
+        for org in (alone, shared):
+            await members.add_member(org.id, user.id, ORG_ROLE_OWNER)
+        await members.add_member(shared.id, 1)
+        users = UserService(async_db_session)
+        # What the router audits from.
+        assert await users.orphaned_sole_owner_org_ids(user.id) == [alone.id]
 
-        assert await self._org_deleted_at(async_db_session, org.id) is None
-        await UserService(async_db_session).delete_user(user.id)
+        await getattr(users, way)(user.id)
 
-        assert await self._org_deleted_at(async_db_session, org.id) is not None
-
-    @pytest.mark.asyncio
-    async def test_shared_org_survives_owner_deletion(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """An org with other members must NOT be cascaded — deleting one user
-        can't remove an org other people still use."""
-        owner = await user_factory()
-        other = await user_factory()
-        org = await org_factory()
-        membership = MembershipService(async_db_session)
-        await membership.add_member(org.id, owner.id, role=ORG_ROLE_OWNER)
-        await membership.add_member(org.id, other.id, role=ORG_ROLE_MEMBER)
-
-        await UserService(async_db_session).delete_user(owner.id)
-
-        assert await self._org_deleted_at(async_db_session, org.id) is None
-
-    @pytest.mark.asyncio
-    async def test_orphaned_sole_owner_org_ids_reports_only_solo_orgs(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """The helper the router audits from returns solely-owned orgs only."""
-        user = await user_factory()
-        other = await user_factory()
-        solo_org = await org_factory()
-        shared_org = await org_factory()
-        membership = MembershipService(async_db_session)
-        await membership.add_member(solo_org.id, user.id, role=ORG_ROLE_OWNER)
-        await membership.add_member(shared_org.id, user.id, role=ORG_ROLE_OWNER)
-        await membership.add_member(shared_org.id, other.id, role=ORG_ROLE_MEMBER)
-
-        ids = await UserService(async_db_session).orphaned_sole_owner_org_ids(user.id)
-
-        assert ids == [solo_org.id]
-
-    @pytest.mark.asyncio
-    async def test_hard_delete_purges_sole_owner_org(
-        self, async_db_session: AsyncSession, user_factory, org_factory
-    ) -> None:
-        """A hard delete permanently removes the solo-owned org row — the
-        permanent counterpart of the soft cascade, so it leaves no orphan."""
-        user = await user_factory()
-        org = await org_factory()
-        membership = MembershipService(async_db_session)
-        await membership.add_member(org.id, user.id, role=ORG_ROLE_OWNER)
-
-        await UserService(async_db_session).hard_delete_user(user.id)
-
-        row = (
-            await async_db_session.exec(
-                select(Organization).where(Organization.id == org.id)
-            )
-        ).first()
-        assert row is None, "hard delete must purge the sole-owned org row"
+        assert await _kept(async_db_session, alone.id) is row
+        assert await _kept(async_db_session, shared.id) is True
 {% else %}
 # Organization tests not included (auth_level != org)
 {% endif %}

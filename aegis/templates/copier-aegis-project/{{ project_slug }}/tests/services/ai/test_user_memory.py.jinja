@@ -1,8 +1,7 @@
 """Tests for per-user agent memory (storage, dedup, guarded injection)."""
 {% if ai_backend != "memory" %}
 
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -33,60 +32,55 @@ from app.services.ai.domains.chat.user_memory import (
 from app.services import change_queue
 from app.services.change_queue import PendingChange
 from tests._change_queue import queue_tools_on
+from tests._session import opens
 
 
-@pytest.fixture
-def session(async_db_session: AsyncSession) -> AsyncSession:
-    """The root conftest's transactional async session (rolled back per
-    test). A bare local engine cannot create this project's schema-qualified
-    tables (finance, scheduler, ...)."""
-    return async_db_session
+async def _facts(session: AsyncSession, user_id: str) -> list[tuple[str, str]]:
+    facts = await list_user_facts(user_id, session=session)
+    return [(fact.category, fact.fact) for fact in facts]
+
+
+HOUSE = ("finance", "house is worth $565,000")
+PEANUTS = ("food", "allergic to peanuts")
+
+
+async def _knows(session: AsyncSession, user_id: str = "u1") -> None:
+    """``HOUSE`` and ``PEANUTS`` saved for ``user_id``."""
+    for category, fact in (HOUSE, PEANUTS):
+        await save_user_fact(user_id, fact, category, session=session)
 
 
 class TestSaveFact:
-    async def test_first_fact_creates_row(self, session: AsyncSession) -> None:
-        await save_user_fact("u1", "allergic to peanuts", "food", session=session)
-
-        row = await get_user_memory(session, "u1")
-        assert row is not None
-        facts = row.memory["structured_facts"]
-        assert len(facts) == 1
-        assert facts[0]["category"] == "food"
-        assert facts[0]["fact"] == "allergic to peanuts"
-        assert facts[0]["saved_at"]
-
-    async def test_duplicate_fact_in_category_does_not_accumulate(
-        self, session: AsyncSession
+    @pytest.mark.parametrize(
+        ("saved", "kept"),
+        [
+            ([PEANUTS], [PEANUTS]),
+            # A part of a fact already kept is no new fact.
+            ([PEANUTS, PEANUTS, ("food", "peanuts")], [PEANUTS]),
+            (
+                [("health", "runs"), ("personal", "runs")],
+                [("health", "runs"), ("personal", "runs")],
+            ),
+            # Money facts are found as such: the finance assistant writes
+            # figures the ledger cannot see.
+            ([HOUSE], [HOUSE]),
+            ([("nonsense", "likes jazz")], [("general", "likes jazz")]),
+        ],
+        ids=["first", "again", "other-category", "finance", "unknown-category"],
+    )
+    async def test_a_fact_is_kept_once_in_its_category(
+        self,
+        session: AsyncSession,
+        saved: list[tuple[str, str]],
+        kept: list[tuple[str, str]],
     ) -> None:
-        await save_user_fact("u1", "allergic to peanuts", "food", session=session)
-        await save_user_fact("u1", "allergic to peanuts", "food", session=session)
-        # Substring of an existing fact is also a duplicate (both directions).
-        await save_user_fact("u1", "peanuts", "food", session=session)
+        for category, fact in saved:
+            await save_user_fact("u1", fact, category, session=session)
 
+        assert await _facts(session, "u1") == kept
         row = await get_user_memory(session, "u1")
         assert row is not None
-        assert len(row.memory["structured_facts"]) == 1
-
-    async def test_same_fact_in_other_category_is_kept(
-        self, session: AsyncSession
-    ) -> None:
-        await save_user_fact("u1", "training for a marathon", "health", session=session)
-        await save_user_fact(
-            "u1", "training for a marathon", "personal", session=session
-        )
-
-        row = await get_user_memory(session, "u1")
-        assert row is not None
-        assert len(row.memory["structured_facts"]) == 2
-
-    async def test_unknown_category_falls_back_to_general(
-        self, session: AsyncSession
-    ) -> None:
-        await save_user_fact("u1", "likes jazz", "nonsense", session=session)
-
-        row = await get_user_memory(session, "u1")
-        assert row is not None
-        assert row.memory["structured_facts"][0]["category"] == "general"
+        assert all(fact["saved_at"] for fact in row.memory["structured_facts"])
 
 
 class TestStoredTimestampsAreNaive:
@@ -97,133 +91,82 @@ class TestStoredTimestampsAreNaive:
     time, which is what the driver actually sees.
     """
 
-    @staticmethod
-    def _spy(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-        captured: dict[str, Any] = {}
-        original_add = session.add
-
-        def add(obj: Any) -> None:
-            captured["created_at"] = getattr(obj, "created_at", None)
-            captured["updated_at"] = getattr(obj, "updated_at", None)
-            original_add(obj)
-
-        monkeypatch.setattr(session, "add", add)
-        return captured
-
-    async def test_save_writes_naive_timestamps(
-        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("known", "write"),
+        [
+            (False, lambda db: save_user_fact("u1", "a fact", "finance", session=db)),
+            (False, lambda db: replace_user_memory("u1", "a fact", session=db)),
+            (True, lambda db: update_user_fact("u1", 0, fact="so", session=db)),
+        ],
+        ids=["save", "replace", "edit"],
+    )
+    async def test_every_write_is_stamped_with_no_zone(
+        self,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+        known: bool,
+        write: Callable[[AsyncSession], Awaitable[Any]],
     ) -> None:
-        captured = self._spy(session, monkeypatch)
+        if known:
+            await _knows(session)
+        added: list[Any] = []
+        add = session.add
+        monkeypatch.setattr(session, "add", lambda row: (added.append(row), add(row)))
 
-        await save_user_fact("u1", "a fact", "finance", session=session)
+        await write(session)
 
-        assert captured["created_at"].tzinfo is None
-        assert captured["updated_at"].tzinfo is None
-
-    async def test_replace_writes_naive_timestamps(
-        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        captured = self._spy(session, monkeypatch)
-
-        await replace_user_memory("u1", "a fact", session=session)
-
-        assert captured["updated_at"].tzinfo is None
-
-    async def test_edit_writes_naive_timestamps(
-        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        await save_user_fact("u1", "a fact", "finance", session=session)
-        captured = self._spy(session, monkeypatch)
-
-        await update_user_fact("u1", 0, fact="corrected", session=session)
-
-        assert captured["updated_at"].tzinfo is None
-
-
-class TestFinanceCategory:
-    """Money facts get their own category rather than falling to general:
-    the finance assistant's whole reason for writing memory is figures the
-    ledger cannot see, and they have to be findable as such."""
-
-    async def test_finance_is_a_real_category(self, session: AsyncSession) -> None:
-        await save_user_fact(
-            "u1", "The house is worth $711,200", "finance", session=session
-        )
-
-        row = await get_user_memory(session, "u1")
-        assert row is not None
-        assert row.memory["structured_facts"][0]["category"] == "finance"
+        assert added
+        for row in added:
+            assert row.created_at.tzinfo is None and row.updated_at.tzinfo is None
 
 
 class TestFactMaintenance:
     """The dashboard surface reads and corrects saved facts through these."""
 
-    async def test_list_returns_facts_with_their_index(
+    async def test_a_users_facts_are_listed_with_their_index(
         self, session: AsyncSession
     ) -> None:
-        await save_user_fact(
-            "u1", "paid $285,000 for the house", "finance", session=session
-        )
-        await save_user_fact("u1", "allergic to peanuts", "food", session=session)
+        await _knows(session)
 
         facts = await list_user_facts("u1", session=session)
 
-        assert [f.index for f in facts] == [0, 1]
-        assert facts[0].category == "finance"
-        assert facts[1].fact == "allergic to peanuts"
-
-    async def test_list_for_unknown_user_is_empty(self, session: AsyncSession) -> None:
+        assert [(f.index, f.category, f.fact) for f in facts] == [
+            (0, *HOUSE),
+            (1, *PEANUTS),
+        ]
         assert await list_user_facts("ghost", session=session) == []
 
-    async def test_update_rewrites_one_fact_in_place(
-        self, session: AsyncSession
+    @pytest.mark.parametrize("named", [0, "worth $565"])
+    async def test_one_fact_is_rewritten_in_place(
+        self, session: AsyncSession, named: int | str
     ) -> None:
-        await save_user_fact(
-            "u1", "house is worth $565,000", "finance", session=session
-        )
-        await save_user_fact("u1", "allergic to peanuts", "food", session=session)
-
-        await update_user_fact(
-            "u1", 0, fact="house is worth $711,200", category="finance", session=session
-        )
-
-        facts = await list_user_facts("u1", session=session)
-        assert facts[0].fact == "house is worth $711,200"
-        assert facts[1].fact == "allergic to peanuts"  # untouched
-
-    async def test_delete_removes_only_that_fact(self, session: AsyncSession) -> None:
-        await save_user_fact(
-            "u1", "house is worth $711,200", "finance", session=session
-        )
-        await save_user_fact("u1", "allergic to peanuts", "food", session=session)
-
-        await delete_user_fact("u1", 0, session=session)
-
-        facts = await list_user_facts("u1", session=session)
-        assert [f.fact for f in facts] == ["allergic to peanuts"]
-
-    async def test_a_fact_is_found_by_a_quote_of_it(self, session: AsyncSession) -> None:
         """The assistant names a fact by its words: positions move."""
-        await save_user_fact("u1", "house is worth $565,000", "finance", session=session)
-        await save_user_fact("u1", "allergic to peanuts", "food", session=session)
+        await _knows(session)
 
-        await update_user_fact("u1", "worth $565", fact="worth more", session=session)
-        await delete_user_fact("u1", "PEANUTS", session=session)
+        await update_user_fact("u1", named, fact="worth more", session=session)
 
-        facts = await list_user_facts("u1", session=session)
-        assert [f.fact for f in facts] == ["worth more"]
+        assert await _facts(session, "u1") == [("finance", "worth more"), PEANUTS]
 
-    async def test_a_blank_quote_names_no_fact(self, session: AsyncSession) -> None:
-        await save_user_fact("u1", "allergic to peanuts", "food", session=session)
+    @pytest.mark.parametrize("named", [1, "PEANUTS"])
+    async def test_only_the_fact_named_is_deleted(
+        self, session: AsyncSession, named: int | str
+    ) -> None:
+        await _knows(session)
 
-        with pytest.raises(ValueError):
-            await delete_user_fact("u1", " ", session=session)
+        await delete_user_fact("u1", named, session=session)
 
-    async def test_out_of_range_index_is_rejected(self, session: AsyncSession) -> None:
-        await save_user_fact("u1", "allergic to peanuts", "food", session=session)
+        assert await _facts(session, "u1") == [HOUSE]
 
-        with pytest.raises(IndexError):
-            await delete_user_fact("u1", 7, session=session)
+    @pytest.mark.parametrize(("named", "error"), [(" ", ValueError), (7, IndexError)])
+    async def test_naming_no_fact_is_refused(
+        self, session: AsyncSession, named: int | str, error: type[Exception]
+    ) -> None:
+        await _knows(session)
+
+        with pytest.raises(error):
+            await delete_user_fact("u1", named, session=session)
+
+        assert await _facts(session, "u1") == [HOUSE, PEANUTS]
 
 
 class TestReplace:
@@ -232,10 +175,8 @@ class TestReplace:
 
         await replace_user_memory("u1", "vegan\nruns marathons", session=session)
 
-        row = await get_user_memory(session, "u1")
-        assert row is not None
-        facts = row.memory["structured_facts"]
-        assert [f["fact"] for f in facts] == ["vegan", "runs marathons"]
+        facts = await _facts(session, "u1")
+        assert [fact for _, fact in facts] == ["vegan", "runs marathons"]
 
 
 class TestGuardedFormatting:
@@ -295,12 +236,8 @@ class TestTurnUserContext:
 def tools(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> Any:
     """The memory and queue tools, on the test's session."""
 
-    @asynccontextmanager
-    async def _session() -> AsyncGenerator[AsyncSession]:
-        yield session
-
-    monkeypatch.setattr(user_memory_module, "get_async_session", _session)
-    monkeypatch.setattr(memory_tools_module, "get_async_session", _session)
+    for module in (user_memory_module, memory_tools_module):
+        monkeypatch.setattr(module, "get_async_session", opens(session))
     return queue_tools_on(session, monkeypatch)
 
 
@@ -359,7 +296,9 @@ class TestMemoryWritesAreCards:
     async def test_updating_rewrites_the_quoted_fact_in_place(
         self, session: AsyncSession, tools: Any, acting_owner_user_id: int | None
     ) -> None:
-        await save_user_fact("u42", "works 20 hours a week", "personal", session=session)
+        await save_user_fact(
+            "u42", "works 20 hours a week", "personal", session=session
+        )
         await save_user_fact("u42", "allergic to peanuts", "food", session=session)
         with memory_user("u42", owner_user_id=acting_owner_user_id):
             filed = await update_memory(
@@ -374,12 +313,17 @@ class TestMemoryWritesAreCards:
         await self._approve(session, filed, acting_owner_user_id)
 
         facts = await list_user_facts("u42", session=session)
-        assert [f.fact for f in facts] == ["works 30 hours a week", "allergic to peanuts"]
+        assert [f.fact for f in facts] == [
+            "works 30 hours a week",
+            "allergic to peanuts",
+        ]
 
     async def test_forgetting_drops_only_the_quoted_fact(
         self, session: AsyncSession, tools: Any, acting_owner_user_id: int | None
     ) -> None:
-        await save_user_fact("u42", "works 20 hours a week", "personal", session=session)
+        await save_user_fact(
+            "u42", "works 20 hours a week", "personal", session=session
+        )
         await save_user_fact("u42", "allergic to peanuts", "food", session=session)
         with memory_user("u42", owner_user_id=acting_owner_user_id):
             filed = await forget_memory(fact="peanuts")
@@ -472,4 +416,6 @@ class TestTurnAdmin:
             assert current_admin.get() is bound
         finally:
             current_admin.reset(outer)
+
+
 {% endif %}

@@ -2,7 +2,7 @@
 without it Overseer is open and nobody signs in) and a health snapshot
 holding exactly the components a test hands in."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -34,6 +34,7 @@ PREFIXES = ("/overseer", "/partials/overseer")
 
 # The Cache, healthy: a page with containers behind it (Redis).
 CACHE = ComponentStatus(name=ComponentName.CACHE, message="Connected", metadata={})
+MEETINGS = ComponentStatus(name="meetings", message="Meetings ready")
 # The AI service, up, for a page that offers its sections.
 AI = ComponentStatus(name="ai", message="AI", metadata={"engine": "pydantic-ai"})
 
@@ -62,9 +63,12 @@ def on_session(app: FastAPI, session: Any) -> None:
     app.dependency_overrides[get_async_db] = same_session
 
 
-def page_html(client: TestClient, path: str) -> str:
-    """The page at ``path``, which must answer 200."""
-    response = client.get(path)
+def page_html(
+    client: TestClient, path: str, section: str = "", query: str = ""
+) -> str:
+    """The page at ``path``, or a ``section`` of it, which must answer 200."""
+    url = path + (f"/{section}" if section else "") + (f"?{query}" if query else "")
+    response = client.get(url)
     assert response.status_code == 200, response.text
     return response.text
 
@@ -164,3 +168,19 @@ def sign_in(
         app.dependency_overrides[overseer_gate] = lambda: None
     return None
 {%- endif %}
+
+
+def overseer_with(
+    *components: ComponentStatus, services: Sequence[ComponentStatus] = ()
+) -> Any:
+    """A fixture: signed in as an admin, on the test's own session, with
+    these parts running. ``overseer = overseer_with(services=[MEETINGS])``."""
+
+    @pytest.fixture
+    def signed_in(
+        app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_client_with_db: TestClient
+    ) -> TestClient:
+        sign_in(app, monkeypatch, status_with(*components, services=[*services]))
+        return async_client_with_db
+
+    return signed_in

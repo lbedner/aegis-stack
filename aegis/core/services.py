@@ -1712,7 +1712,6 @@ SERVICES: dict[str, ServiceSpec] = {
                 "tests/api/test_documents_endpoints.py",
                 "tests/api/test_document_pages.py",
                 "tests/_pdf.py",
-                "tests/_jobs.py",
                 "tests/services/test_extraction_dispatch.py",
                 "tests/services/test_documents_module_layout.py",
                 # Mail, part of documents: a dropped file or an IMAP pull

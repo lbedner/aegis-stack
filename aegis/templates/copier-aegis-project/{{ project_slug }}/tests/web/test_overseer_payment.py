@@ -26,8 +26,8 @@ from app.services.payment.deps import get_payment_service  # noqa: E402
 from app.services.payment.health import invalidate_payment_health_cache  # noqa: E402
 from app.services.payment.service import PaymentService  # noqa: E402
 from app.services.system.models import ComponentStatus  # noqa: E402
-from tests.web.dom import location, one, select, text, triggers  # noqa: E402
-from tests.web.overseer import sign_in, status_with  # noqa: E402
+from tests.web.dom import figures, location, one, select, text, triggers  # noqa: E402
+from tests.web.overseer import page_html, sign_in, status_with  # noqa: E402
 
 PAGE = "/overseer/services/payment"
 PARTIALS = "/partials/overseer/payment"
@@ -93,17 +93,7 @@ def _stub(app: FastAPI, recorder: _Recorder) -> _Recorder:
 
 
 def _get(client: TestClient, section: str = "", query: str = "") -> str:
-    url = PAGE + (f"/{section}" if section else "") + (f"?{query}" if query else "")
-    response = client.get(url)
-    assert response.status_code == 200, response.text
-    return response.text
-
-
-def _figures(html: str) -> dict[str, str]:
-    return {
-        text(one(cell, "dt")): text(select(cell, "dd")[0])
-        for cell in select(html, "#payment-figures > div")
-    }
+    return page_html(client, PAGE, section, query)
 
 
 def _statuses(html: str, table: str, column: int) -> set[str]:
@@ -128,9 +118,9 @@ async def test_the_overview_counts_the_account(
     pay: TestClient, async_db_session: AsyncSession
 ) -> None:
     made = await _seed(async_db_session)
-    figures = _figures(_get(pay))
-    assert figures["Transactions"] == f"{made['transactions']:,}"
-    assert set(figures) == {
+    shown = figures(_get(pay), "#payment-figures")
+    assert shown["Transactions"] == f"{made['transactions']:,}"
+    assert set(shown) == {
         "Transactions",
         "Revenue",
         "Active subscriptions",

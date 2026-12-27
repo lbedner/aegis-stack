@@ -7,19 +7,25 @@ the table reads plausibly wrong (a date under Account, a payee under
 Category) rather than obviously broken.
 """
 
-import inspect
-import re
-
 import flet as ft
+import pytest
 
-from app.components.frontend.dashboard.modals import finance_modal
-from app.components.frontend.dashboard.modals.finance_modal import register_columns
+from app.components.frontend.dashboard.modals.finance_modal import (
+    _amount_cell,
+    ledger_amount_color,
+    register_columns,
+    register_count_label,
+    trades_within_page,
+    transaction_table,
+)
+from tests.components.frontend._tree import walk
 
 
 class TestRegisterColumns:
     def test_all_accounts_gets_an_account_column(self) -> None:
-        headers = [c.header for c in register_columns(True)]
-        assert headers == [
+        """Right after Date, matching every other table that shows it
+        (No payee, the payee drill-down, the recurring preview)."""
+        assert [c.header for c in register_columns(True)] == [
             "Date",
             "Account",
             "Payee",
@@ -31,16 +37,7 @@ class TestRegisterColumns:
 
     def test_a_single_account_does_not(self) -> None:
         headers = [c.header for c in register_columns(False)]
-        assert "Account" not in headers
         assert headers == ["Date", "Payee", "Category", "Tags", "Source", "Amount"]
-
-    def test_exactly_one_column_differs_between_the_two(self) -> None:
-        assert len(register_columns(True)) == len(register_columns(False)) + 1
-
-    def test_the_account_column_sits_second(self) -> None:
-        """Right after Date, matching every other table that shows it
-        (No payee, the payee drill-down, the recurring preview)."""
-        assert register_columns(True)[1].header == "Account"
 
     # Both row shapes filling the conditional cell, and the cell being
     # empty when the column is absent, are asserted on the rows
@@ -60,17 +57,10 @@ class TestExcludedRowsRecede:
     """
 
     def test_a_normal_inflow_keeps_its_teal(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            _amount_cell,
-            ledger_amount_color,
-        )
-
         cell = _amount_cell(23_171)
         assert cell.color == ledger_amount_color(23_171)
 
     def test_an_excluded_amount_is_muted_ink(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal import _amount_cell
-
         for cents in (23_171, -23_171):
             cell = _amount_cell(cents, excluded=True)
             assert cell.color == ft.Colors.ON_SURFACE_VARIANT
@@ -78,32 +68,25 @@ class TestExcludedRowsRecede:
     def test_the_table_wires_the_flag_through(self) -> None:
         """An excluded inflow in a real table renders muted while its
         neighbour keeps the money color."""
-        import flet as ft
-
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            ledger_amount_color,
-            transaction_table,
-        )
-
         table = transaction_table(
             [
-                {"date": "2026-07-17", "name": "Adj Redist Bal", "amount": 23_171,
-                 "excluded_from_reports": True},
-                {"date": "2026-07-17", "name": "Paycheck", "amount": 23_171,
-                 "excluded_from_reports": False},
+                {
+                    "date": "2026-07-17",
+                    "name": "Adj Redist Bal",
+                    "amount": 23_171,
+                    "excluded_from_reports": True,
+                },
+                {
+                    "date": "2026-07-17",
+                    "name": "Paycheck",
+                    "amount": 23_171,
+                    "excluded_from_reports": False,
+                },
             ]
         )
 
-        def walk(c):
-            yield c
-            if getattr(c, "content", None) is not None:
-                yield from walk(c.content)
-            for item in getattr(c, "controls", None) or []:
-                yield from walk(item)
-
         amounts = [
-            c for c in walk(table)
-            if isinstance(c, ft.Text) and c.value == "$231.71"
+            c for c in walk(table) if isinstance(c, ft.Text) and c.value == "$231.71"
         ]
         assert len(amounts) == 2
         colors = {c.color for c in amounts}
@@ -121,26 +104,21 @@ class TestTheRegisterAdmitsItsPageEdge:
     row's height in a modal with none to spare.
     """
 
-    def _label(self, shown, total, **kw):
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            register_count_label,
-        )
-
-        return register_count_label(shown, total, **kw)
-
-    def test_a_truncated_page_says_shown_of_total(self) -> None:
-        assert self._label(100, 685) == "Showing 100 of 685 transactions"
-
-    def test_a_complete_page_keeps_the_plain_count(self) -> None:
-        assert self._label(685, 685) == "685 transactions"
-        assert self._label(None, 685) == "685 transactions"
-
-    def test_one_transaction_is_singular(self) -> None:
-        assert self._label(1, 1) == "1 transaction"
-
-    def test_a_filtered_view_keeps_its_matching_noun(self) -> None:
-        assert self._label(13, 40, noun="matching") == "Showing 13 of 40 matching"
-        assert self._label(40, 40, noun="matching") == "40 matching"
+    @pytest.mark.parametrize(
+        ("shown", "total", "noun", "label"),
+        [
+            (100, 685, {}, "Showing 100 of 685 transactions"),
+            (685, 685, {}, "685 transactions"),
+            (None, 685, {}, "685 transactions"),
+            (1, 1, {}, "1 transaction"),
+            (13, 40, {"noun": "matching"}, "Showing 13 of 40 matching"),
+            (40, 40, {"noun": "matching"}, "40 matching"),
+        ],
+    )
+    def test_the_count_says_how_much_of_the_total_is_shown(
+        self, shown: int | None, total: int, noun: dict[str, str], label: str
+    ) -> None:
+        assert register_count_label(shown, total, **noun) == label
 
 
 class TestTheLanesStayLevel:
@@ -153,33 +131,24 @@ class TestTheLanesStayLevel:
     transaction PAGE had ended while every trade kept rendering past it.
     """
 
-    def _within(self, trades, oldest, complete):
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            trades_within_page,
-        )
-
-        return trades_within_page(trades, oldest_txn_date=oldest, page_complete=complete)
-
-    def test_trades_past_the_page_edge_wait_for_load_more(self) -> None:
+    @pytest.mark.parametrize(
+        ("oldest", "complete", "kept"),
+        [
+            pytest.param("2026-07-27", False, 2, id="down_to_the_edge_date_itself"),
+            pytest.param("2026-07-27", True, 3, id="a_complete_page_has_no_edge"),
+            # A brokerage-only install: no transactions, so no edge to wait for.
+            pytest.param(None, True, 3, id="no_transactions_at_all"),
+        ],
+    )
+    def test_trades_past_the_page_edge_wait_for_load_more(
+        self, oldest: str | None, complete: bool, kept: int
+    ) -> None:
         trades = [
             {"trade_date": "2026-07-28", "name": "BUY"},
-            {"trade_date": "2026-07-10", "name": "DIVIDEND"},
+            {"trade_date": "2026-07-27", "name": "SELL"},
+            {"trade_date": "2020-01-01", "name": "OLD BUY"},
         ]
-        kept = self._within(trades, "2026-07-27", False)
-        assert [t["trade_date"] for t in kept] == ["2026-07-28"]
-
-    def test_a_trade_on_the_edge_date_still_shows(self) -> None:
-        trades = [{"trade_date": "2026-07-27", "name": "BUY"}]
-        assert self._within(trades, "2026-07-27", False) == trades
-
-    def test_a_complete_page_shows_every_trade(self) -> None:
-        """When the transaction lane is fully fetched there is no deeper
-        edge to respect."""
-        trades = [{"trade_date": "2020-01-01", "name": "OLD BUY"}]
-        assert self._within(trades, "2026-07-27", True) == trades
-
-    def test_a_trades_only_stack_shows_its_trades(self) -> None:
-        """No transactions at all (a brokerage-only install) must not
-        hold every trade hostage to an edge that does not exist."""
-        trades = [{"trade_date": "2020-01-01", "name": "OLD BUY"}]
-        assert self._within(trades, None, True) == trades
+        within = trades_within_page(
+            trades, oldest_txn_date=oldest, page_complete=complete
+        )
+        assert within == trades[:kept]

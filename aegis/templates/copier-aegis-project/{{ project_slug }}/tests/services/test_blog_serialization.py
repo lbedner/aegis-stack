@@ -1,9 +1,12 @@
 """Tests for blog service serialization (export/import format conversion)."""
 
 from datetime import datetime
+import io
 import json
+from typing import Any
 import zipfile
 
+import frontmatter
 import pytest
 
 from app.services.blog.constants import BlogPostStatus
@@ -17,412 +20,166 @@ from app.services.blog.domains.transfer.formats import (
 )
 from app.services.blog.schemas import ExportedPost
 
-
-class TestPostToMarkdown:
-    """Tests for post_to_markdown serialization."""
-
-    def test_post_to_markdown_basic(self) -> None:
-        """Render a basic post as markdown with YAML frontmatter."""
-        post = ExportedPost(
-            title="Hello World",
-            slug="hello-world",
-            content="# Hello\n\nThis is the content.",
-        )
-        result = post_to_markdown(post)
-
-        assert "title: Hello World" in result
-        assert "slug: hello-world" in result
-        assert "# Hello" in result
-        assert "This is the content." in result
-
-    def test_post_to_markdown_with_all_fields(self) -> None:
-        """Include all optional fields in frontmatter."""
-        now = datetime.fromisoformat("2024-01-15T10:30:00")
-        post = ExportedPost(
-            title="Complete Post",
-            slug="complete",
-            excerpt="Short intro",
-            content="Full content",
-            status=BlogPostStatus.PUBLISHED,
-            author_name="Alice",
-            created_at=now,
-            updated_at=now,
-            published_at=now,
-            seo_title="SEO Title",
-            seo_description="Meta description",
-            hero_image_url="/images/hero.jpg",
-            tag_slugs=["news", "release"],
-        )
-        result = post_to_markdown(post)
-
-        assert "title: Complete Post" in result
-        assert "slug: complete" in result
-        assert "status: published" in result
-        assert "author_name: Alice" in result
-        assert "excerpt: Short intro" in result
-        assert "seo_title: SEO Title" in result
-        assert "seo_description: Meta description" in result
-        assert "hero_image_url: /images/hero.jpg" in result
-        assert "tags:" in result
-        assert "news" in result
-        assert "release" in result
-        assert "2024-01-15T10:30:00" in result
-
-    def test_post_to_markdown_syndication_fields(self) -> None:
-        """canonical_url + syndicate_targets land in frontmatter."""
-        post = ExportedPost(
-            title="Syndicated",
-            slug="syndicated",
-            content="body",
-            syndicate_targets=["devto", "hashnode"],
-            canonical_url="https://pulse.example.com/blog/syndicated",
-        )
-        result = post_to_markdown(post)
-
-        assert "canonical_url: https://pulse.example.com/blog/syndicated" in result
-        assert "syndicate_targets:" in result
-        assert "devto" in result
-        assert "hashnode" in result
+NOW = datetime.fromisoformat("2024-01-15T10:30:00")
+COMPLETE = ExportedPost(
+    title="Complete Post",
+    slug="complete",
+    excerpt="Short intro",
+    content="# Hello\n\nFull content\nwith multiple lines",
+    status=BlogPostStatus.PUBLISHED,
+    author_name="Alice",
+    created_at=NOW,
+    updated_at=NOW,
+    published_at=NOW,
+    seo_title="SEO Title",
+    seo_description="Meta description",
+    hero_image_url="/images/hero.jpg",
+    syndicate_targets=["devto", "hashnode"],
+    canonical_url="https://pulse.example.com/blog/complete",
+    tag_slugs=["news", "release"],
+)
+BARE = ExportedPost(title="Bare", slug="bare", content="1")
 
 
-class TestMarkdownToPost:
-    """Tests for markdown_to_post parsing."""
+def test_markdown_names_each_field_in_its_frontmatter() -> None:
+    """The names other sites' importers read (Dev.to and Hashnode take
+    ``canonical_url`` from here)."""
+    written = frontmatter.loads(post_to_markdown(COMPLETE))
 
-    def test_markdown_to_post_basic(self) -> None:
-        """Parse a basic markdown file with frontmatter."""
-        markdown = """---
-title: Hello
-slug: hello
-status: published
----
-# Content here"""
-        result = markdown_to_post(markdown)
-
-        assert result.title == "Hello"
-        assert result.slug == "hello"
-        assert result.status == BlogPostStatus.PUBLISHED
-        assert "# Content here" in result.content
-
-    def test_markdown_to_post_hugo_aliases(self) -> None:
-        """Accept Hugo-style frontmatter aliases."""
-        markdown = """---
-title: Hugo Post
-date: 2024-01-15
-description: Meta desc
-image: /cover.jpg
-draft: false
----
-Content"""
-        result = markdown_to_post(markdown)
-
-        assert result.title == "Hugo Post"
-        assert result.seo_description == "Meta desc"
-        assert result.hero_image_url == "/cover.jpg"
-        assert result.status == BlogPostStatus.PUBLISHED
-        assert result.published_at is not None
-
-    def test_markdown_to_post_jekyll_draft(self) -> None:
-        """Parse Jekyll draft: true -> draft status."""
-        markdown = """---
-title: Draft Post
-draft: true
----
-Content"""
-        result = markdown_to_post(markdown)
-
-        assert result.status == BlogPostStatus.DRAFT
-
-    def test_markdown_to_post_astro_aliases(self) -> None:
-        """Accept Astro-style field aliases."""
-        markdown = """---
-title: Astro Post
-pubDate: 2024-02-20
-coverImage: /astro-cover.jpg
----
-Content"""
-        result = markdown_to_post(markdown)
-
-        assert result.title == "Astro Post"
-        assert result.published_at is not None
-        assert result.hero_image_url == "/astro-cover.jpg"
-
-    def test_markdown_to_post_comma_separated_tags(self) -> None:
-        """Parse tags as comma-separated string."""
-        markdown = """---
-title: Tagged Post
-tags: "news, release, feature"
----
-Content"""
-        result = markdown_to_post(markdown)
-
-        assert set(result.tag_slugs) == {"news", "release", "feature"}
-
-    def test_markdown_to_post_array_tags(self) -> None:
-        """Parse tags as an array."""
-        markdown = """---
-title: Tagged Post
-tags:
-  - News
-  - Release
----
-Content"""
-        result = markdown_to_post(markdown)
-
-        assert set(result.tag_slugs) == {"news", "release"}
-
-    def test_markdown_to_post_slug_fallback(self) -> None:
-        """Use fallback_slug when frontmatter has no slug."""
-        markdown = """---
-title: No Slug Post
----
-Content"""
-        result = markdown_to_post(markdown, fallback_slug="2024-01-15-my-post")
-
-        assert result.slug == "my-post"
-
-    def test_markdown_to_post_jekyll_date_prefix_stripped(self) -> None:
-        """Remove Jekyll date prefix from fallback slug."""
-        markdown = "---\ntitle: Post\n---\nContent"
-        result = markdown_to_post(markdown, fallback_slug="2024-01-15-hello-world")
-
-        assert result.slug == "hello-world"
-
-    def test_markdown_to_post_no_title_fallback(self) -> None:
-        """Derive title from slug when no title provided."""
-        markdown = """---
-slug: derived-title
----
-Content"""
-        result = markdown_to_post(markdown)
-
-        assert result.title == "Derived Title"
-
-    def test_markdown_to_post_empty_no_crash(self) -> None:
-        """Handle markdown with minimal/missing fields."""
-        markdown = "---\n---\nContent"
-        result = markdown_to_post(markdown)
-
-        assert result.title
-        assert result.content == "Content"
+    assert written.metadata == {
+        "title": "Complete Post",
+        "slug": "complete",
+        "status": "published",
+        "author_name": "Alice",
+        "tags": ["news", "release"],
+        "excerpt": "Short intro",
+        "seo_title": "SEO Title",
+        "seo_description": "Meta description",
+        "hero_image_url": "/images/hero.jpg",
+        "syndicate_targets": ["devto", "hashnode"],
+        "canonical_url": "https://pulse.example.com/blog/complete",
+        "created_at": "2024-01-15T10:30:00",
+        "updated_at": "2024-01-15T10:30:00",
+        "published_at": "2024-01-15T10:30:00",
+    }
+    assert written.content == COMPLETE.content
 
 
-class TestRoundTrip:
-    """Round-trip serialization tests."""
-
-    def test_post_markdown_roundtrip(self) -> None:
-        """post_to_markdown -> markdown_to_post preserves data."""
-        original = ExportedPost(
-            title="Round Trip",
-            slug="round-trip",
-            excerpt="Short",
-            content="Full content\nwith multiple lines",
-            status=BlogPostStatus.PUBLISHED,
-            tag_slugs=["a", "b"],
-        )
-
-        markdown = post_to_markdown(original)
-        result = markdown_to_post(markdown)
-
-        assert result.title == original.title
-        assert result.slug == original.slug
-        assert result.excerpt == original.excerpt
-        assert result.content == original.content
-        assert result.status == original.status
-        assert set(result.tag_slugs) == set(original.tag_slugs)
-
-    def test_syndication_roundtrip(self) -> None:
-        """syndicate_targets + canonical_url survive markdown round-trip."""
-        original = ExportedPost(
-            title="Syndicated",
-            slug="syndicated",
-            content="body",
-            syndicate_targets=["devto", "hashnode"],
-            canonical_url="https://pulse.example.com/blog/syndicated",
-        )
-
-        result = markdown_to_post(post_to_markdown(original))
-
-        assert set(result.syndicate_targets or []) == {"devto", "hashnode"}
-        assert result.canonical_url == original.canonical_url
-
-
-class TestPostsToJson:
-    """Tests for JSON serialization."""
-
-    def test_posts_to_json_valid(self) -> None:
-        """Serialize posts list to JSON."""
-        posts = [
-            ExportedPost(title="First", slug="first", content="1"),
-            ExportedPost(title="Second", slug="second", content="2"),
-        ]
-
-        result = posts_to_json(posts)
-        parsed = json.loads(result)
-
-        assert isinstance(parsed, list)
-        assert len(parsed) == 2
-        assert parsed[0]["title"] == "First"
-        assert parsed[1]["slug"] == "second"
-
-    def test_json_to_posts_valid(self) -> None:
-        """Parse JSON into posts list."""
-        json_str = json.dumps([
+@pytest.mark.parametrize(
+    ("front", "fallback_slug", "read"),
+    [
+        pytest.param(
+            "title: Hugo Post\ndate: 2024-01-15\ndescription: Meta desc\n"
+            "image: /cover.jpg\ndraft: false",
+            None,
             {
-                "title": "One",
-                "slug": "one",
-                "content": "1",
-                "status": "draft",
-                "tag_slugs": [],
-            },
-            {
-                "title": "Two",
-                "slug": "two",
-                "content": "2",
+                "title": "Hugo Post",
+                "slug": "hugo-post",
+                "seo_description": "Meta desc",
+                "hero_image_url": "/cover.jpg",
                 "status": "published",
-                "tag_slugs": ["tag1"],
+                "published_at": datetime(2024, 1, 15),
             },
-        ])
+            id="hugo",
+        ),
+        pytest.param(
+            "title: Astro Post\npubDate: 2024-02-20\ncoverImage: /astro-cover.jpg",
+            None,
+            {
+                "title": "Astro Post",
+                "published_at": datetime(2024, 2, 20),
+                "hero_image_url": "/astro-cover.jpg",
+            },
+            id="astro",
+        ),
+        pytest.param(
+            "title: Post\ndraft: true", None, {"status": "draft"}, id="jekyll-draft"
+        ),
+        pytest.param(
+            'title: Post\ntags: "News, release, feature"',
+            None,
+            {"tag_slugs": ["news", "release", "feature"]},
+            id="tags-in-a-string",
+        ),
+        pytest.param(
+            "title: Post\ntags:\n  - News\n  - Release",
+            None,
+            {"tag_slugs": ["news", "release"]},
+            id="tags-in-a-list",
+        ),
+        pytest.param(
+            "title: Post",
+            "2024-01-15-hello-world",
+            {"slug": "hello-world"},
+            id="slug-from-a-jekyll-file-name",
+        ),
+        pytest.param(
+            "slug: derived-title",
+            None,
+            {"title": "Derived Title"},
+            id="title-from-the-slug",
+        ),
+    ],
+)
+def test_markdown_from_another_site_is_read(
+    front: str, fallback_slug: str | None, read: dict[str, Any]
+) -> None:
+    post = markdown_to_post(f"---\n{front}\n---\nContent", fallback_slug=fallback_slug)
 
-        result = json_to_posts(json_str)
-
-        assert len(result) == 2
-        assert result[0].title == "One"
-        assert result[1].tag_slugs == ["tag1"]
-
-    def test_json_roundtrip(self) -> None:
-        """posts_to_json -> json_to_posts is lossless."""
-        original = [
-            ExportedPost(
-                title="Test",
-                slug="test",
-                content="content",
-                status=BlogPostStatus.PUBLISHED,
-                tag_slugs=["x", "y"],
-            ),
-        ]
-
-        json_str = posts_to_json(original)
-        result = json_to_posts(json_str)
-
-        assert len(result) == 1
-        assert result[0].title == original[0].title
-        assert result[0].slug == original[0].slug
-        assert result[0].content == original[0].content
-        assert result[0].status == original[0].status
-        assert set(result[0].tag_slugs) == set(original[0].tag_slugs)
-
-    def test_json_to_posts_invalid_not_array(self) -> None:
-        """Reject JSON that is not an array."""
-        with pytest.raises(ValueError, match="Expected a JSON array"):
-            json_to_posts('{"title": "Single"}')
-
-
-class TestPostsToZip:
-    """Tests for zip archive serialization."""
-
-    def test_posts_to_zip_creates_valid_zip(self) -> None:
-        """Bundle posts into a valid zip archive."""
-        posts = [
-            ExportedPost(title="First", slug="first", content="1"),
-            ExportedPost(title="Second", slug="second", content="2"),
-        ]
-
-        result = posts_to_zip(posts)
-
-        with zipfile.ZipFile(__import__('io').BytesIO(result)) as zf:
-            names = zf.namelist()
-            assert "first.md" in names
-            assert "second.md" in names
-
-    def test_posts_to_zip_content_valid_markdown(self) -> None:
-        """Zip entries contain valid markdown."""
-        posts = [
-            ExportedPost(
-                title="Test",
-                slug="test",
-                content="# Hello",
-                tag_slugs=["tag1"],
-            ),
-        ]
-
-        result = posts_to_zip(posts)
-
-        with zipfile.ZipFile(__import__('io').BytesIO(result)) as zf:
-            content = zf.read("test.md").decode("utf-8")
-            assert "title: Test" in content
-            assert "slug: test" in content
-            assert "# Hello" in content
-
-    def test_posts_to_zip_collision_handling(self) -> None:
-        """Deduplicate post slugs with numeric suffix."""
-        posts = [
-            ExportedPost(title="Same", slug="same", content="1"),
-            ExportedPost(title="Also Same", slug="same", content="2"),
-            ExportedPost(title="Still Same", slug="same", content="3"),
-        ]
-
-        result = posts_to_zip(posts)
-
-        with zipfile.ZipFile(__import__('io').BytesIO(result)) as zf:
-            names = sorted(zf.namelist())
-            assert names == ["same-2.md", "same-3.md", "same.md"]
+    assert post.content == "Content"
+    assert {name: getattr(post, name) for name in read} == read
 
 
-class TestZipToPosts:
-    """Tests for zip archive deserialization."""
+def test_markdown_that_says_nothing_of_itself_still_has_a_title() -> None:
+    post = markdown_to_post("---\n---\nContent")
 
-    def test_zip_to_posts_reads_all_markdown_files(self) -> None:
-        """Extract all .md files from zip."""
-        import io
+    assert post.title
+    assert post.content == "Content"
 
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("first.md", "---\ntitle: First\nslug: first\n---\nContent 1")
-            zf.writestr("second.md", "---\ntitle: Second\nslug: second\n---\nContent 2")
-            zf.writestr("readme.txt", "Ignore this")
 
-        result = zip_to_posts(buf.getvalue())
+@pytest.mark.parametrize("post", [COMPLETE, BARE], ids=["complete", "bare"])
+def test_a_post_comes_back_as_it_went_out(post: ExportedPost) -> None:
+    """Through each format. ``canonical_url`` too: what an import does with
+    it is the import's to say."""
+    sent = post.model_dump()
 
-        assert len(result) == 2
-        titles = {p.title for p in result}
-        assert titles == {"First", "Second"}
+    [from_json] = json_to_posts(posts_to_json([post]))
+    [from_zip] = zip_to_posts(posts_to_zip([post]))
 
-    def test_zip_to_posts_slug_fallback(self) -> None:
-        """Use filename as fallback slug when missing from frontmatter."""
-        import io
+    assert markdown_to_post(post_to_markdown(post)).model_dump() == sent
+    assert from_json.model_dump() == sent
+    assert from_zip.model_dump() == sent
 
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr(
-                "2024-01-15-my-post.md",
-                "---\ntitle: No Slug\n---\nContent",
-            )
 
-        result = zip_to_posts(buf.getvalue())
+def test_json_is_a_list_of_every_post_in_order() -> None:
+    written = json.loads(posts_to_json([COMPLETE, BARE]))
 
-        assert result[0].slug == "my-post"
+    assert [post["slug"] for post in written] == ["complete", "bare"]
 
-    def test_zip_roundtrip(self) -> None:
-        """posts_to_zip -> zip_to_posts preserves posts."""
-        original = [
-            ExportedPost(
-                title="A",
-                slug="a",
-                content="content-a",
-                tag_slugs=["tag1"],
-            ),
-            ExportedPost(
-                title="B",
-                slug="b",
-                content="content-b",
-                tag_slugs=["tag2"],
-            ),
-        ]
 
-        zipped = posts_to_zip(original)
-        result = zip_to_posts(zipped)
+def test_json_that_is_not_a_list_is_refused() -> None:
+    with pytest.raises(ValueError, match="Expected a JSON array"):
+        json_to_posts('{"title": "Single"}')
 
-        assert len(result) == 2
-        result_by_slug = {p.slug: p for p in result}
-        assert result_by_slug["a"].title == "A"
-        assert result_by_slug["b"].title == "B"
+
+def test_two_posts_at_one_slug_are_two_files_in_the_zip() -> None:
+    same = [ExportedPost(title=f"{n}", slug="same", content="x") for n in range(3)]
+
+    with zipfile.ZipFile(io.BytesIO(posts_to_zip(same))) as zf:
+        assert zf.namelist() == ["same.md", "same-2.md", "same-3.md"]
+
+
+def test_a_zip_is_read_for_its_markdown_only() -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("first.md", "---\ntitle: First\nslug: first\n---\nContent 1")
+        # No slug of its own: the file's name is.
+        zf.writestr("posts/2024-01-15-my-post.md", "---\ntitle: Second\n---\nContent 2")
+        zf.writestr("readme.txt", "Ignore this")
+
+    posts = zip_to_posts(buf.getvalue())
+
+    assert [(p.title, p.slug) for p in posts] == [
+        ("First", "first"),
+        ("Second", "my-post"),
+    ]

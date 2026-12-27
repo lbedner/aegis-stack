@@ -11,7 +11,6 @@ stay shared and its reads stay unfiltered, exactly as before.
 """
 
 import pytest
-from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.service import FinanceService
 
@@ -23,10 +22,7 @@ async def _names(svc: FinanceService, owner: int | None) -> set[str]:
 
 
 @pytest.mark.asyncio
-async def test_each_owner_sees_the_seeds_and_their_own(
-    async_db_session: AsyncSession,
-) -> None:
-    svc = FinanceService(async_db_session)
+async def test_each_owner_sees_the_seeds_and_their_own(svc: FinanceService) -> None:
     await svc.get_or_create_category_from_hint("Shared:Seed")
     await svc.get_or_create_category_from_hint("Alice:Therapy", owner_user_id=ALICE)
     await svc.get_or_create_category_from_hint("Bob:Poker", owner_user_id=BOB)
@@ -36,40 +32,22 @@ async def test_each_owner_sees_the_seeds_and_their_own(
 
 
 @pytest.mark.asyncio
-async def test_a_created_category_is_owned_by_whoever_made_it(
-    async_db_session: AsyncSession,
-) -> None:
-    svc = FinanceService(async_db_session)
-
-    category = await svc.get_or_create_category_from_hint(
-        "Kids:Activities", owner_user_id=ALICE
-    )
-
-    assert category is not None
-    assert category.owner_user_id == ALICE
-
-
-@pytest.mark.asyncio
 async def test_the_same_name_from_two_owners_is_two_categories(
-    async_db_session: AsyncSession,
+    svc: FinanceService,
 ) -> None:
     """Get-or-create resolves within the caller's scope, so Bob typing a
     name Alice already used makes his own row instead of borrowing hers."""
-    svc = FinanceService(async_db_session)
 
     alices = await svc.get_or_create_category_from_hint("Gifts", owner_user_id=ALICE)
     bobs = await svc.get_or_create_category_from_hint("Gifts", owner_user_id=BOB)
 
     assert alices is not None and bobs is not None
     assert alices.id != bobs.id
-    assert bobs.owner_user_id == BOB
+    assert [alices.owner_user_id, bobs.owner_user_id] == [ALICE, BOB]
 
 
 @pytest.mark.asyncio
-async def test_a_seed_is_reused_rather_than_copied(
-    async_db_session: AsyncSession,
-) -> None:
-    svc = FinanceService(async_db_session)
+async def test_a_seed_is_reused_rather_than_copied(svc: FinanceService) -> None:
     seed = await svc.get_or_create_category_from_hint("Food:Groceries")
 
     again = await svc.get_or_create_category_from_hint(
@@ -82,9 +60,8 @@ async def test_a_seed_is_reused_rather_than_copied(
 
 @pytest.mark.asyncio
 async def test_an_alias_resolves_only_within_the_callers_scope(
-    async_db_session: AsyncSession,
+    svc: FinanceService,
 ) -> None:
-    svc = FinanceService(async_db_session)
     alices = await svc.get_or_create_category_from_hint(
         "Hobbies:Climbing", owner_user_id=ALICE
     )
@@ -95,17 +72,14 @@ async def test_an_alias_resolves_only_within_the_callers_scope(
         == alices.id
     )
     assert (
-        await svc.resolve_category_alias("Hobbies:Climbing", owner_user_id=BOB)
-        is None
+        await svc.resolve_category_alias("Hobbies:Climbing", owner_user_id=BOB) is None
     )
 
 
 @pytest.mark.asyncio
 async def test_standalone_keeps_shared_rows_and_unfiltered_reads(
-    async_db_session: AsyncSession,
+    svc: FinanceService,
 ) -> None:
-    svc = FinanceService(async_db_session)
-
     category = await svc.get_or_create_category_from_hint("Home:Repairs")
 
     assert category is not None

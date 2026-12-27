@@ -12,53 +12,41 @@ import pytest
 from app.services.finance.domains.ledger.series_parsing import parse_series_lines
 
 
-class TestListingSitePaste:
-    def test_month_year_and_rounded_thousands(self) -> None:
-        rows = parse_series_lines(
-            "Date\tThis home\nAug 2026\t$711.2K\nJul 2026\t$708.5K\nJun 2026\t$711.5K\n"
-        )
-
-        assert rows == [
-            (date(2026, 8, 1), 71_120_000),
-            (date(2026, 7, 1), 70_850_000),
-            (date(2026, 6, 1), 71_150_000),
-        ]
-
-    def test_the_header_is_skipped_only_before_data(self) -> None:
-        """A stray unparseable line MID-series is an error, not a header."""
-        with pytest.raises(ValueError):
-            parse_series_lines("Aug 2026\t$711.2K\nnonsense\nJul 2026\t$708.5K\n")
-
-
-class TestOtherShapes:
-    def test_iso_dates_and_plain_numbers(self) -> None:
-        rows = parse_series_lines("2026-08-01,711200\n2026-07-01,708500\n")
-
-        assert rows == [
-            (date(2026, 8, 1), 71_120_000),
-            (date(2026, 7, 1), 70_850_000),
-        ]
-
-    def test_commas_dollars_and_cents(self) -> None:
-        assert parse_series_lines("2026-08-01,$711,200.00") == [
-            (date(2026, 8, 1), 71_120_000)
-        ]
-
-    def test_millions_suffix(self) -> None:
-        assert parse_series_lines("2026-08-01,1.2M") == [
-            (date(2026, 8, 1), 120_000_000)
-        ]
+@pytest.mark.parametrize(
+    ("pasted", "rows"),
+    [
+        (
+            "Date\tThis home\nAug 2026\t$711.2K\nJul 2026\t$708.5K\nJun 2026\t$711.5K\n",
+            [
+                (date(2026, 8, 1), 71_120_000),
+                (date(2026, 7, 1), 70_850_000),
+                (date(2026, 6, 1), 71_150_000),
+            ],
+        ),
+        (
+            "2026-08-01,711200\n2026-07-01,708500\n",
+            [(date(2026, 8, 1), 71_120_000), (date(2026, 7, 1), 70_850_000)],
+        ),
+        ("2026-08-01,$711,200.00", [(date(2026, 8, 1), 71_120_000)]),
+        ("2026-08-01,1.2M", [(date(2026, 8, 1), 120_000_000)]),
+    ],
+)
+def test_every_line_is_a_date_and_cents(
+    pasted: str, rows: list[tuple[date, int]]
+) -> None:
+    assert parse_series_lines(pasted) == rows
 
 
-class TestFailuresAreLoud:
-    def test_an_empty_block_raises(self) -> None:
-        with pytest.raises(ValueError):
-            parse_series_lines("   \n\n")
-
-    def test_a_line_with_no_value_raises(self) -> None:
-        with pytest.raises(ValueError):
-            parse_series_lines("Aug 2026\n")
-
-    def test_an_unreadable_amount_names_the_line(self) -> None:
-        with pytest.raises(ValueError, match="about a lot"):
-            parse_series_lines("2026-08-01,about a lot")
+@pytest.mark.parametrize(
+    ("pasted", "told"),
+    [
+        # A header is skipped only before data; mid-series it is an error.
+        ("Aug 2026\t$711.2K\nnonsense\nJul 2026\t$708.5K\n", "nonsense"),
+        ("Aug 2026\n", "Expected a date and a value: 'Aug 2026'"),
+        ("2026-08-01,about a lot", "about a lot"),
+        ("   \n\n", "No valuations found"),
+    ],
+)
+def test_a_line_it_cannot_read_is_named(pasted: str, told: str) -> None:
+    with pytest.raises(ValueError, match=told):
+        parse_series_lines(pasted)

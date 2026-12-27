@@ -1,5 +1,5 @@
 {% if include_oauth -%}
-"""Tests for ``UserService.upsert_from_oauth`` — the meat of OAuth.
+"""Tests for ``UserService.upsert_from_oauth``, the meat of OAuth.
 
 Covers the three resolution paths:
 
@@ -17,184 +17,116 @@ exercise the business logic without coupling to Authlib's
 authorize-redirect machinery.
 """
 
+from collections.abc import Awaitable, Callable
+from typing import Any
+
 import pytest
 from app.core.config import settings
+{%- if include_auth_rbac %}
 from app.core.visitor import GUEST_EMAIL
-from app.models.user import OAuthProvider, User, UserOAuthIdentity
-from app.services.auth.domains.users.accounts import RegistrationClosedError, UserService
-from sqlmodel import delete, select
-from sqlmodel.ext.asyncio.session import AsyncSession
-
-
-class TestUpsertFromOauth:
-    """``upsert_from_oauth`` — the three resolution paths."""
-
-    @pytest.mark.asyncio
-    async def test_creates_new_user_when_none_exists(
-        self, async_db_session: AsyncSession
-    ):
-        """Brand-new email + brand-new identity -> create both."""
-        user_service = UserService(async_db_session)
-        user = await user_service.upsert_from_oauth(
-            provider=OAuthProvider.GITHUB,
-            provider_user_id="123456",
-            email="newuser@example.com",
-            provider_username="newuser",
-            avatar_url="https://avatar.example/newuser.png",
-        )
-
-        assert user.id is not None
-        assert user.email == "newuser@example.com"
-        assert user.full_name == "newuser"
-        assert user.hashed_password == ""  # OAuth-only sentinel
-        assert user.is_verified is True  # provider already confirmed
-
-        # Identity row was linked.
-        stmt = select(UserOAuthIdentity).where(
-            UserOAuthIdentity.user_id == user.id
-        )
-        identity = (await async_db_session.exec(stmt)).first()
-        assert identity is not None
-        assert identity.provider == OAuthProvider.GITHUB
-        assert identity.provider_user_id == "123456"
-        assert identity.provider_username == "newuser"
-
-{% if include_auth_rbac %}
-    @pytest.mark.asyncio
-    async def test_the_first_user_is_admin_though_the_guest_signed_in_first(
-        self, async_db_session: AsyncSession
-    ):
-        """The shared guest account never takes the operator's seat: the
-        first real sign-up is admin whichever way it comes in."""
-        await async_db_session.exec(delete(User))  # conftest may seed members
-        async_db_session.add(User(email=GUEST_EMAIL, hashed_password=""))
-        await async_db_session.commit()
-
-        user = await UserService(async_db_session).upsert_from_oauth(
-            provider=OAuthProvider.GITHUB,
-            provider_user_id="1",
-            email="operator@example.com",
-            provider_username="operator",
-            avatar_url=None,
-        )
-
-        assert user.role == "admin"
 {%- endif %}
+from app.models.user import OAuthProvider, User, UserOAuthIdentity
+from app.services.auth.domains.users.accounts import (
+    RegistrationClosedError,
+    UserService,
+)
+{%- if include_auth_rbac %}
+from sqlmodel import delete
+{%- endif %}
+from sqlmodel.ext.asyncio.session import AsyncSession
+from tests._session import rows_of
 
-    @pytest.mark.asyncio
-    async def test_returns_linked_user_when_identity_exists(
-        self, async_db_session: AsyncSession
-    ):
-        """Second sign-in for the same identity -> same user, metadata refreshed."""
-        user_service = UserService(async_db_session)
-        first = await user_service.upsert_from_oauth(
-            provider=OAuthProvider.GITHUB,
-            provider_user_id="999",
-            email="repeat@example.com",
-            provider_username="old_handle",
-            avatar_url="https://avatar.example/old.png",
-        )
+SignIn = Callable[..., Awaitable[User]]
 
-        second = await user_service.upsert_from_oauth(
-            provider=OAuthProvider.GITHUB,
-            provider_user_id="999",
-            email="repeat@example.com",
-            provider_username="new_handle",
-            avatar_url="https://avatar.example/new.png",
-        )
 
-        assert second.id == first.id
+@pytest.fixture
+def signs_in(async_db_session: AsyncSession) -> SignIn:
+    """Someone GitHub (if not said otherwise) vouches for signs in."""
 
-        stmt = select(UserOAuthIdentity).where(
-            UserOAuthIdentity.user_id == first.id
-        )
-        identity = (await async_db_session.exec(stmt)).first()
-        assert identity.provider_username == "new_handle"
-        assert identity.avatar_url == "https://avatar.example/new.png"
+    async def sign_in(**said: Any) -> User:
+        given = {
+            "provider": OAuthProvider.GITHUB,
+            "provider_user_id": "123456",
+            "email": "newuser@example.com",
+            "provider_username": "newuser",
+            "avatar_url": "https://avatar.example/old.png",
+        }
+        return await UserService(async_db_session).upsert_from_oauth(**(given | said))
 
-    @pytest.mark.asyncio
-    async def test_links_to_existing_user_by_email(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        """Existing password user signs in with OAuth using same email -> link.
+    return sign_in
 
-        Inline-ish: the OAuth email must match the existing user's email
-        for the bridge path to fire, so we pin both via ``user_factory``'s
-        ``email=`` override.
-        """
-        user_service = UserService(async_db_session)
-        existing = await user_factory(email="bridge@example.com")
-        # The existing user is unverified (set here: at the basic level a
-        # new account starts verified, with no email flow to confirm it);
-        # OAuth flips the flag, since the provider has confirmed the email.
-        existing.is_verified = False
-        async_db_session.add(existing)
-        await async_db_session.commit()
 
-        oauth_user = await user_service.upsert_from_oauth(
-            provider=OAuthProvider.GOOGLE,
-            provider_user_id="google-sub-1",
-            email=existing.email,
-            provider_username="Bridge User",
-        )
+async def test_someone_new_gets_an_account_linked_to_it(
+    async_db_session: AsyncSession, signs_in: SignIn
+) -> None:
+    """Whatever the case the provider writes the email in."""
+    user = await signs_in(email="  NewUser@Example.COM  ")
 
-        assert oauth_user.id == existing.id
-        assert oauth_user.is_verified is True  # auto-promoted
-        # Password is preserved — user can still log in with either method.
-        assert oauth_user.hashed_password == existing.hashed_password
+    assert (user.email, user.full_name) == ("newuser@example.com", "newuser")
+    assert user.hashed_password == ""  # no password to sign in with
+    assert user.is_verified is True  # the provider has confirmed it
+    [identity] = await rows_of(async_db_session, UserOAuthIdentity)
+    assert (identity.user_id, identity.provider) == (user.id, OAuthProvider.GITHUB)
+    assert (identity.provider_user_id, identity.provider_username) == (
+        "123456",
+        "newuser",
+    )
+{% if include_auth_rbac %}
 
-    @pytest.mark.asyncio
-    async def test_email_normalized_to_lowercase(
-        self, async_db_session: AsyncSession
-    ):
-        """Provider may return mixed-case email; we store lowercase."""
-        user_service = UserService(async_db_session)
-        user = await user_service.upsert_from_oauth(
-            provider=OAuthProvider.GITHUB,
-            provider_user_id="42",
-            email="  MixedCase@Example.COM  ",
-        )
-        assert user.email == "mixedcase@example.com"
+async def test_the_first_user_is_admin_though_the_guest_signed_in_first(
+    async_db_session: AsyncSession, signs_in: SignIn
+) -> None:
+    """The shared guest account never takes the operator's seat: the
+    first real sign-up is admin whichever way it comes in."""
+    await async_db_session.exec(delete(User))  # conftest may seed members
+    async_db_session.add(User(email=GUEST_EMAIL, hashed_password=""))
+    await async_db_session.commit()
 
-    @pytest.mark.asyncio
-    async def test_refuses_new_user_when_registration_closed(
-        self, async_db_session: AsyncSession
-    ):
-        """``REGISTRATION_ENABLED=False`` blocks net-new accounts."""
-        prior = settings.REGISTRATION_ENABLED
-        settings.REGISTRATION_ENABLED = False
-        try:
-            user_service = UserService(async_db_session)
-            with pytest.raises(RegistrationClosedError):
-                await user_service.upsert_from_oauth(
-                    provider=OAuthProvider.GITHUB,
-                    provider_user_id="closed-1",
-                    email="walledoff@example.com",
-                )
-        finally:
-            settings.REGISTRATION_ENABLED = prior
+    assert (await signs_in()).role == "admin"
+{% endif %}
 
-    @pytest.mark.asyncio
-    async def test_existing_user_signs_in_when_registration_closed(
-        self, async_db_session: AsyncSession
-    ):
-        """Linked-identity path is unaffected by ``REGISTRATION_ENABLED``."""
-        user_service = UserService(async_db_session)
-        existing = await user_service.upsert_from_oauth(
-            provider=OAuthProvider.GITHUB,
-            provider_user_id="grandfathered-1",
-            email="grandfathered@example.com",
-        )
+async def test_signing_in_again_is_the_same_user_as_they_are_now(
+    async_db_session: AsyncSession, signs_in: SignIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Registration closed or not: they have an account."""
+    first = await signs_in()
+    monkeypatch.setattr(settings, "REGISTRATION_ENABLED", False)
 
-        prior = settings.REGISTRATION_ENABLED
-        settings.REGISTRATION_ENABLED = False
-        try:
-            again = await user_service.upsert_from_oauth(
-                provider=OAuthProvider.GITHUB,
-                provider_user_id="grandfathered-1",
-                email="grandfathered@example.com",
-            )
-            assert again.id == existing.id
-        finally:
-            settings.REGISTRATION_ENABLED = prior
+    now = {"provider_username": "new", "avatar_url": "https://avatar.example/new.png"}
+    again = await signs_in(**now)
+
+    assert again.id == first.id
+    [identity] = await rows_of(async_db_session, UserOAuthIdentity)
+    assert {name: getattr(identity, name) for name in now} == now
+
+
+async def test_an_account_with_that_email_is_linked_to(
+    async_db_session: AsyncSession,
+    signs_in: SignIn,
+    user_factory: Callable[..., Awaitable[User]],
+) -> None:
+    """And keeps its password: they sign in either way."""
+    existing = await user_factory(email="bridge@example.com")
+    # Set here: at the basic level a new account starts verified.
+    existing.is_verified = False
+    async_db_session.add(existing)
+    await async_db_session.commit()
+    password = existing.hashed_password
+
+    user = await signs_in(provider=OAuthProvider.GOOGLE, email=existing.email)
+
+    assert user.id == existing.id
+    assert user.is_verified is True  # the provider has confirmed the email
+    assert user.hashed_password == password != ""
+
+
+async def test_registration_closed_nobody_new_comes_in(
+    async_db_session: AsyncSession, signs_in: SignIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "REGISTRATION_ENABLED", False)
+
+    with pytest.raises(RegistrationClosedError):
+        await signs_in()
+
+    assert await rows_of(async_db_session, UserOAuthIdentity) == []
 {%- endif %}

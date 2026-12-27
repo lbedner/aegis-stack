@@ -19,7 +19,6 @@ PUBLIC = ["93.184.216.34"]
 
 
 class TestWebSearch:
-    @pytest.mark.asyncio
     async def test_hits_come_back_as_title_url_snippet(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -44,7 +43,6 @@ class TestWebSearch:
             }
         ]
 
-    @pytest.mark.asyncio
     async def test_search_off_says_so_rather_than_nothing(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -58,7 +56,6 @@ class TestWebSearch:
         assert result.hits == []
         assert result.note and "off" in result.note
 
-    @pytest.mark.asyncio
     async def test_a_spent_budget_says_so(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -77,24 +74,25 @@ class TestWebSearch:
         assert result.note and "budget" in result.note
 
 
+def _page(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    """Every address is on the public internet and answers this HTML."""
+    resolving_to(monkeypatch, PUBLIC)
+    headers = {"content-type": "text/html; charset=utf-8"}
+    answering(monkeypatch, httpx.Response(200, headers=headers, text=text))
+
+
 class TestReadPage:
-    @pytest.mark.asyncio
     async def test_a_page_is_its_readable_text(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        resolving_to(monkeypatch, PUBLIC)
-        answering(
+        _page(
             monkeypatch,
-            httpx.Response(
-                200,
-                headers={"content-type": "text/html; charset=utf-8"},
-                text=(
-                    "<html><head><title>Fund Facts</title>"
-                    "<style>p{color:red}</style></head>"
-                    "<body><script>alert(1)</script>"
-                    "<h1>Fund   Facts</h1><p>Expense ratio 0.45%.</p>"
-                    "<p>Inception &amp; history.</p></body></html>"
-                ),
+            (
+                "<html><head><title>Fund Facts</title>"
+                "<style>p{color:red}</style></head>"
+                "<body><script>alert(1)</script>"
+                "<h1>Fund   Facts</h1><p>Expense ratio 0.45%.</p>"
+                "<p>Inception &amp; history.</p></body></html>"
             ),
         )
 
@@ -104,37 +102,21 @@ class TestReadPage:
         assert result.text == "Fund Facts\nExpense ratio 0.45%.\nInception & history."
         assert result.truncated is False
 
-    @pytest.mark.asyncio
     async def test_a_long_page_is_cut_and_says_so(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        resolving_to(monkeypatch, PUBLIC)
-        answering(
-            monkeypatch,
-            httpx.Response(
-                200,
-                headers={"content-type": "text/html"},
-                text="<p>" + "word " * 100 + "</p>",
-            ),
-        )
+        _page(monkeypatch, "<p>" + "word " * 100 + "</p>")
 
         result = await web_tools.read_page("https://example.com/", max_chars=40)
 
         assert len(result.text) == 40
         assert result.truncated is True
 
-    @pytest.mark.asyncio
     async def test_the_rest_is_read_from_an_offset(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Asking for more continues where the cut was, never the top again."""
-        resolving_to(monkeypatch, PUBLIC)
-        answering(
-            monkeypatch,
-            httpx.Response(
-                200, headers={"content-type": "text/html"}, text="<p>abcdef</p>"
-            ),
-        )
+        _page(monkeypatch, "<p>abcdef</p>")
 
         result = await web_tools.read_page(
             "https://example.com/", max_chars=4, offset=4
@@ -142,19 +124,13 @@ class TestReadPage:
 
         assert (result.text, result.offset, result.truncated) == ("ef", 4, False)
 
-    @pytest.mark.asyncio
     async def test_an_empty_shell_says_so(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A fund page drawn by script arrives as no words at all."""
-        resolving_to(monkeypatch, PUBLIC)
-        answering(
+        _page(
             monkeypatch,
-            httpx.Response(
-                200,
-                headers={"content-type": "text/html"},
-                text='<html><body><div id="app"></div><script src="a.js"></script></body></html>',
-            ),
+            '<html><body><div id="app"></div><script src="a.js"></script></body></html>',
         )
 
         result = await web_tools.read_page("https://example.com/")
@@ -162,7 +138,6 @@ class TestReadPage:
         assert result.text == ""
         assert result.note and "script" in result.note
 
-    @pytest.mark.asyncio
     async def test_a_host_off_the_public_internet_is_an_answer_not_a_crash(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -175,29 +150,23 @@ class TestReadPage:
         assert "secret" not in str(result)
         assert sent == []
 
-    @pytest.mark.asyncio
-    async def test_a_file_that_is_not_text_is_refused(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        resolving_to(monkeypatch, PUBLIC)
-        answering(
-            monkeypatch,
-            httpx.Response(
-                200, headers={"content-type": "application/pdf"}, content=b"%PDF"
+    @pytest.mark.parametrize(
+        ("answer", "error"),
+        [
+            (
+                httpx.Response(200, headers={"content-type": "application/pdf"}),
+                "application/pdf",
             ),
-        )
-
-        result = await web_tools.read_page("https://example.com/a.pdf")
-
-        assert result.error and "application/pdf" in result.error
-
-    @pytest.mark.asyncio
-    async def test_a_page_that_is_not_there_says_the_status(
-        self, monkeypatch: pytest.MonkeyPatch
+            (httpx.Response(404, text="gone"), "HTTP 404"),
+        ],
+        ids=["not-text", "not-there"],
+    )
+    async def test_a_page_it_cannot_read_says_why(
+        self, monkeypatch: pytest.MonkeyPatch, answer: httpx.Response, error: str
     ) -> None:
         resolving_to(monkeypatch, PUBLIC)
-        answering(monkeypatch, httpx.Response(404, text="gone"))
+        answering(monkeypatch, answer)
 
-        result = await web_tools.read_page("https://example.com/missing")
+        result = await web_tools.read_page("https://example.com/a")
 
-        assert result.error == "HTTP 404"
+        assert result.error and error in result.error

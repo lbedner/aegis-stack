@@ -12,8 +12,8 @@ import pytest
 
 from app.core import storage as storage_module
 from app.services.system.models import ComponentStatus, ComponentStatusType
-from tests.web.dom import one, select, text
-from tests.web.overseer import sign_in, status_with
+from tests.web.dom import figures, one, select, text
+from tests.web.overseer import page_html, sign_in, status_with
 
 NOW = datetime(2026, 9, 28, 12, 0, tzinfo=UTC)
 DIGEST = "0123456789abcdef" * 4
@@ -107,18 +107,7 @@ def signed_in(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestCl
 
 def _get(client: TestClient, bucket: Any, section: str = "") -> str:
     storage_module.set_storage(bucket)
-    response = client.get(
-        "/overseer/components/storage" + (f"/{section}" if section else "")
-    )
-    assert response.status_code == 200
-    return response.text
-
-
-def _figures(html: str) -> dict[str, str]:
-    return {
-        text(one(cell, "dt")): text(one(cell, "dd"))
-        for cell in select(html, "#storage-figures > div")
-    }
+    return page_html(client, "/overseer/components/storage", section)
 
 
 OBJECTS = [
@@ -128,7 +117,9 @@ OBJECTS = [
 ]
 
 
-def test_sections_are_overview_and_browse(signed_in: TestClient) -> None:
+def test_overview_counts_the_bucket_and_names_its_connection(
+    signed_in: TestClient,
+) -> None:
     html = _get(signed_in, FakeBucket(OBJECTS))
     assert [text(a) for a in select(html, "#overseer-subnav nav a")] == [
         "Overview",
@@ -137,26 +128,20 @@ def test_sections_are_overview_and_browse(signed_in: TestClient) -> None:
         "Logs",
     ]
 
+    shown = figures(html, "#storage-figures")
+    assert shown["Objects"] == "3"
+    assert shown["Largest"] == "3.0 MB"
 
-def test_overview_counts_the_bucket(signed_in: TestClient) -> None:
-    figures = _figures(_get(signed_in, FakeBucket(OBJECTS)))
-    assert figures["Objects"] == "3"
-    assert figures["Largest"] == "3.0 MB"
-
-
-def test_overview_names_the_connection(signed_in: TestClient) -> None:
-    connection = text(one(_get(signed_in, FakeBucket(OBJECTS)), "#card-connection"))
+    connection = text(one(html, "#card-connection"))
     assert "seaweedfs:8333" in connection and "my-app" in connection
 
-
-def test_overview_bands_by_size(signed_in: TestClient) -> None:
-    bands = text(one(_get(signed_in, FakeBucket(OBJECTS)), "#storage-sizes"))
+    bands = text(one(html, "#storage-sizes"))
     assert "Under 1 KB" in bands and "1 MB to 10 MB" in bands
 
 
 def test_a_capped_listing_says_the_numbers_are_a_floor(signed_in: TestClient) -> None:
     html = _get(signed_in, FakeBucket(OBJECTS, truncated=True))
-    assert _figures(html)["Objects"] == "3+"
+    assert figures(html, "#storage-figures")["Objects"] == "3+"
 
 
 def test_an_empty_bucket_says_what_fills_it(signed_in: TestClient) -> None:

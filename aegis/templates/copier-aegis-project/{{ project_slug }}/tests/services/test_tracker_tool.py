@@ -93,8 +93,9 @@ async def test_one_item_by_its_number_with_its_body() -> None:
     ]
 
 
-async def test_a_filter_narrows_the_items() -> None:
-    read = await _read(label="bug")
+@pytest.mark.parametrize("label", ["bug", "Bug"])
+async def test_a_filter_narrows_the_items(label: str) -> None:
+    read = await _read(label=label)
 
     assert [i["number"] for i in read["items"]] == ["10"]
     assert "body" not in read["items"][0]
@@ -108,7 +109,13 @@ async def test_a_cut_list_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "asked", [{"milestone": "404"}, {"number": 404}, {"source": "no/where"}]
+    "asked",
+    [
+        {"milestone": "404"},
+        {"milestone": "  "},
+        {"number": 404},
+        {"source": "no/where"},
+    ],
 )
 async def test_what_is_not_there_is_refused(asked: dict[str, Any]) -> None:
     assert "error" in await _read(**asked)
@@ -165,11 +172,3 @@ async def test_a_name_two_open_milestones_share_is_asked_back(
     assert "acme/app" in refused and "acme/web" in refused
     assert (await _read(milestone="82", source="Acme/Web"))["items"] == []
     assert (await _read(source="acme/web"))["bugs"]["open"] == 0
-
-
-async def test_a_blank_milestone_is_refused() -> None:
-    assert "error" in await _read(milestone="  ")
-
-
-async def test_a_label_is_matched_whatever_its_case() -> None:
-    assert [i["number"] for i in (await _read(label="Bug"))["items"]] == ["10"]

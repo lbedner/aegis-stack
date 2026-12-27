@@ -1,52 +1,23 @@
 """
-Tests for GitHubStarsCollector -- GitHub REST API stargazers collection.
+Tests for GitHubStarsCollector: stargazers from the GitHub REST API.
 """
 
 from collections.abc import Callable
-from datetime import datetime
-from unittest.mock import patch
+from types import SimpleNamespace
 
 import httpx
 import pytest
-from app.services.insights.adapters.collectors.github_stars import GitHubStarsCollector
-from app.services.insights.constants import MetricKeys, Periods, SourceKeys
-from app.services.insights.models import InsightMetric, InsightMetricType, InsightSource
-
-from tests._github import answering
-from ._collector_fixtures import collector_kwargs, seed_project_for_collector
-from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+from app.services.insights.adapters.collectors import base
+from app.services.insights.adapters.collectors.github_stars import GitHubStarsCollector
+from app.services.insights.constants import MetricKeys, SourceKeys
+from app.services.insights.models import InsightEvent
+from tests._github import answering
+from tests._session import in_turn, rows_of
 
-
-async def _seed_github_stars(
-    session: AsyncSession,
-) -> tuple[InsightSource, dict[str, InsightMetricType]]:
-    """Seed github_stars source with all metric types."""
-    source = InsightSource(
-        key=SourceKeys.GITHUB_STARS,
-        display_name="GitHub Stars",
-        collection_interval_hours=24,
-        enabled=True,
-    )
-    session.add(source)
-    await session.flush()
-
-    metric_types: dict[str, InsightMetricType] = {}
-    mt = InsightMetricType(
-        source_id=source.id,  # type: ignore[arg-type]
-        key=MetricKeys.NEW_STAR,
-        display_name="New Star",
-        unit="count",
-    )
-    session.add(mt)
-    await session.flush()
-    metric_types[MetricKeys.NEW_STAR] = mt
-
-    return source, metric_types
+from ._collector_fixtures import collector_kwargs, seed_project_for_collector
+from .test_collector_service import seed_source, written
 
 
 def _stargazers(
@@ -70,204 +41,115 @@ def _stargazers(
             return then or httpx.Response(429, headers={"retry-after": "1800"})
         read.append(request.url.path)
         login = request.url.path.rpartition("/")[2]
-        profile = {"login": login, "followers": 10, "created_at": "2010-01-01T00:00:00Z"}
+        profile = {
+            "login": login,
+            "followers": 10,
+            "created_at": "2010-01-01T00:00:00Z",
+        }
         return httpx.Response(200, json=profile)
 
     return answer
 
 
-# ---------------------------------------------------------------------------
-# Tests: GitHubStarsCollector
-# ---------------------------------------------------------------------------
-
-
-class TestGitHubStarsCollectorSuccess:
-    """Test successful collection."""
-
-    @pytest.mark.asyncio
-    async def test_collect_success(self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Happy path: collect stargazers with profiles."""
-        await _seed_github_stars(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
-
-        answer = _stargazers("user1", "user2")
-        answering(monkeypatch, answer)
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "token123"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            collector = GitHubStarsCollector(async_db_session, **collector_kwargs(project))
-            result = await collector.collect()
-
-        assert result.success is True
-        assert result.source_key == SourceKeys.GITHUB_STARS
-        assert result.rows_written > 0
-
-        # Verify metrics were written
-        metrics = await async_db_session.exec(select(InsightMetric))
-        metric_list = metrics.all()
-        assert len(metric_list) > 0
-        # Check metadata has profile info
-        for metric in metric_list:
-            if metric.metadata_:
-                assert "username" in metric.metadata_
-
-    @pytest.mark.asyncio
-    async def test_collect_missing_config(self, async_db_session: AsyncSession) -> None:
-        """Missing token/owner/repo returns error."""
-        await _seed_github_stars(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner=None, github_repo=None, github_token=None)
-
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = None
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            collector = GitHubStarsCollector(async_db_session, **collector_kwargs(project))
-            result = await collector.collect()
-
-        assert result.success is False
-        assert "Missing" in result.error
-
-    @pytest.mark.asyncio
-    async def test_collect_api_error(self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-        """HTTP error from GitHub API is handled gracefully."""
-        await _seed_github_stars(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
-
-        def answer(_: httpx.Request) -> httpx.Response:
-            return httpx.Response(403, text="Forbidden")
-
-        answering(monkeypatch, answer)
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "token123"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            collector = GitHubStarsCollector(async_db_session, **collector_kwargs(project))
-            result = await collector.collect()
-
-        assert result.success is False
-        assert "GitHub API error" in result.error
-
-    @pytest.mark.asyncio
-    async def test_deduplication(self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Second collect doesn't duplicate existing stars."""
-        source, metric_types = await _seed_github_stars(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
-        star_type = metric_types[MetricKeys.NEW_STAR]
-
-        # Pre-populate star #1
-        project_kwargs = {'project_id': project.id} if project is not None else {}
-        existing_star = InsightMetric(
-            date=datetime(2026, 4, 11),
-            metric_type_id=star_type.id,  # type: ignore[arg-type]
-            value=1.0,  # star number 1
-            period=Periods.EVENT,
-            metadata_={
-                "username": "user1",
-                "followers": 10,
-                "account_age_years": 15.0,
-            },
-            **project_kwargs,
-        )
-        async_db_session.add(existing_star)
-        await async_db_session.commit()
-
-        # Collect again with star #1 already in DB
-        answer = _stargazers("user1", "user2")
-        answering(monkeypatch, answer)
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "token123"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            collector = GitHubStarsCollector(async_db_session, **collector_kwargs(project))
-            result = await collector.collect()
-
-        assert result.success is True
-        # Star #1 skipped (already in DB), star #2 new
-        assert result.rows_skipped == 1
-        assert result.rows_written >= 1
-
-        # Verify only 2 star rows (original + new)
-        star_metrics = await async_db_session.exec(
-            select(InsightMetric).where(InsightMetric.metric_type_id == star_type.id)
-        )
-        assert len(star_metrics.all()) == 2
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("then", "succeeds"), [(None, True), (httpx.Response(502), False)]
+async def _collector(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, token: str | None = "token123"
+) -> GitHubStarsCollector:
+    env = SimpleNamespace(
+        INSIGHT_GITHUB_TOKEN=token,
+        INSIGHT_GITHUB_OWNER="lbedner",
+        INSIGHT_GITHUB_REPO="aegis-stack",
     )
-    async def test_a_run_cut_short_keeps_what_was_read(
-        self,
-        async_db_session: AsyncSession,
-        monkeypatch: pytest.MonkeyPatch,
-        then: httpx.Response | None,
-        succeeds: bool,
-    ) -> None:
-        """The stars read before GitHub said to come back later, or failed,
-        are kept, each with its profile, and the next run reads the rest.
-        No transaction is open while GitHub is read: a wait would hold
-        SQLite's one write lock."""
-        _, metric_types = await _seed_github_stars(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_token="token123")
-        collector = GitHubStarsCollector(async_db_session, **collector_kwargs(project))
-        logins = ("user1", "user2", "user3")
-        open_at_read: list[bool] = []
-        cut_short = _stargazers(*logins, profiles=2, then=then)
+    monkeypatch.setattr(base, "settings", env)
+    await seed_source(db, SourceKeys.GITHUB_STARS)
+    project = await seed_project_for_collector(db, github_token=token)
+    return GitHubStarsCollector(db, **collector_kwargs(project))
 
-        def watched(request: httpx.Request) -> httpx.Response:
-            if not open_at_read:
-                open_at_read.append(async_db_session.in_transaction())
-            return cut_short(request)
 
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "token123"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-            answering(monkeypatch, watched)
-            first = await collector.collect()
-            answering(monkeypatch, _stargazers(*logins))
-            second = await collector.collect()
+@in_turn
+async def test_what_it_reads_is_kept_once(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answering(monkeypatch, _stargazers("user1", "user2"))
+    stars = await _collector(async_db_session, monkeypatch)
 
-        assert open_at_read == [False]
-        assert (first.success, first.skipped, first.rows_written) == (succeeds, False, 2)
-        assert ("rate limit" if succeeds else "502") in (first.error or "")
-        assert (second.rows_written, second.rows_skipped) == (1, 2)
-        stars = await async_db_session.exec(
-            select(InsightMetric).where(
-                InsightMetric.metric_type_id == metric_types[MetricKeys.NEW_STAR].id
-            )
-        )
-        assert [s.metadata_["followers"] for s in stars] == [10, 10, 10]
+    first, second = [await stars.collect() for _ in range(2)]
 
-    @pytest.mark.asyncio
-    async def test_a_star_from_an_account_that_is_gone_is_kept(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        await _seed_github_stars(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_token="token123")
-        collector = GitHubStarsCollector(async_db_session, **collector_kwargs(project))
-        gone = httpx.Response(404)
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "token123"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-            answering(monkeypatch, _stargazers("ghost", profiles=0, then=gone))
-            result = await collector.collect()
-        assert result.success and result.rows_written == 1
+    assert first.success and first.source_key == SourceKeys.GITHUB_STARS
+    assert (first.rows_written, first.rows_skipped) == (2, 0)
+    assert (second.success, second.rows_written, second.rows_skipped) == (True, 0, 2)
+    rows = (await written(async_db_session))[MetricKeys.NEW_STAR]
+    assert [(r.value, r.metadata_["username"], r.date.day) for r in rows] == [
+        (1, "user1", 1),
+        (2, "user2", 2),
+    ]
+    events = await rows_of(async_db_session, InsightEvent)
+    assert [event.metadata_["usernames"] for event in events] == [["user1"], ["user2"]]
+
+
+async def test_it_is_not_collected_without_a_token(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = answering(monkeypatch, _stargazers("user1"))
+
+    result = await (await _collector(async_db_session, monkeypatch, None)).collect()
+
+    assert (result.success, asked) == (False, [])
+    assert "Missing" in (result.error or "")
+
+
+async def test_a_refusal_is_told(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answering(monkeypatch, lambda _: httpx.Response(403, text="Forbidden"))
+
+    result = await (await _collector(async_db_session, monkeypatch)).collect()
+
+    assert result.success is False
+    assert result.error == "GitHub API error: 403 Forbidden"
+
+
+@pytest.mark.parametrize(
+    ("then", "succeeds"), [(None, True), (httpx.Response(502), False)]
+)
+async def test_a_run_cut_short_keeps_what_was_read(
+    async_db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    then: httpx.Response | None,
+    succeeds: bool,
+) -> None:
+    """The stars read before GitHub said to come back later, or failed,
+    are kept, each with its profile, and the next run reads the rest.
+    No transaction is open while GitHub is read: a wait would hold
+    SQLite's one write lock."""
+    stars = await _collector(async_db_session, monkeypatch)
+    logins = ("user1", "user2", "user3")
+    open_at_read: list[bool] = []
+    cut_short = _stargazers(*logins, profiles=2, then=then)
+
+    def watched(request: httpx.Request) -> httpx.Response:
+        if not open_at_read:
+            open_at_read.append(async_db_session.in_transaction())
+        return cut_short(request)
+
+    answering(monkeypatch, watched)
+    first = await stars.collect()
+    answering(monkeypatch, _stargazers(*logins))
+    second = await stars.collect()
+
+    assert open_at_read == [False]
+    assert (first.success, first.skipped, first.rows_written) == (succeeds, False, 2)
+    assert ("rate limit" if succeeds else "502") in (first.error or "")
+    assert (second.rows_written, second.rows_skipped) == (1, 2)
+    rows = (await written(async_db_session))[MetricKeys.NEW_STAR]
+    assert [row.metadata_["followers"] for row in rows] == [10, 10, 10]
+
+
+async def test_a_star_from_an_account_that_is_gone_is_kept(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone = httpx.Response(404)
+    answering(monkeypatch, _stargazers("ghost", profiles=0, then=gone))
+
+    result = await (await _collector(async_db_session, monkeypatch)).collect()
+
+    assert result.success and result.rows_written == 1

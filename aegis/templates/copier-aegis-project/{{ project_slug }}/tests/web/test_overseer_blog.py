@@ -14,8 +14,8 @@ import pytest
 pytest.importorskip("app.services.blog", reason="no blog service in this stack")
 
 from app.services.system.models import ComponentStatus  # noqa: E402
-from tests.web.dom import location, one, select, text, triggers  # noqa: E402
-from tests.web.overseer import sign_in, status_with  # noqa: E402
+from tests.web.dom import figures, location, one, select, text, triggers  # noqa: E402
+from tests.web.overseer import page_html, sign_in, status_with  # noqa: E402
 
 PAGE = "/overseer/services/blog"
 PARTIALS = "/partials/overseer/blog"
@@ -32,10 +32,7 @@ def blog(
 
 
 def _get(client: TestClient, section: str = "", query: str = "") -> str:
-    url = PAGE + (f"/{section}" if section else "") + (f"?{query}" if query else "")
-    response = client.get(url)
-    assert response.status_code == 200, response.text
-    return response.text
+    return page_html(client, PAGE, section, query)
 
 
 def _create(
@@ -86,9 +83,7 @@ def test_the_status_chips_filter_the_list(blog: TestClient) -> None:
 
 
 def _drawer(client: TestClient, post: int | str) -> str:
-    response = client.get(f"{PARTIALS}/posts/{post}/drawer")
-    assert response.status_code == 200, response.text
-    return response.text
+    return page_html(client, f"{PARTIALS}/posts/{post}/drawer")
 
 
 def test_a_row_opens_its_post_in_the_drawer(blog: TestClient) -> None:
@@ -163,10 +158,7 @@ def test_the_overview_counts_posts_by_status(blog: TestClient) -> None:
     _create(blog, "One")
     live = _create(blog, "Two")
     blog.post(f"{PARTIALS}/posts/{live}/publish")
-    figures = {
-        text(one(cell, "dt")): text(select(cell, "dd")[0])
-        for cell in select(_get(blog), "#blog-figures > div")
-    }
-    assert figures["Posts"] == "2"
-    assert figures["Drafts"] == "1"
-    assert figures["Published"] == "1"
+    shown = figures(_get(blog), "#blog-figures")
+    assert shown["Posts"] == "2"
+    assert shown["Drafts"] == "1"
+    assert shown["Published"] == "1"

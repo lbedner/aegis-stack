@@ -7,6 +7,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.ai.models.llm.large_language_model import LargeLanguageModel
 from app.services.ai.models.llm.llm_org import LLMOrg
+from app.services.ai.models.llm.llm_price import LLMPrice
 
 
 async def listed(
@@ -26,3 +27,18 @@ async def listed(
     session.add(model)
     await session.commit()
     return model
+
+
+async def priced(
+    session: AsyncSession, model: LargeLanguageModel, reads: float, writes: float
+) -> LLMPrice:
+    """What ``model`` costs a token, in and out."""
+    price = LLMPrice(
+        llm_id=model.id,
+        org_id=model.served_by_org_id,
+        input_cost_per_token=reads,
+        output_cost_per_token=writes,
+    )
+    session.add(price)
+    await session.commit()
+    return price

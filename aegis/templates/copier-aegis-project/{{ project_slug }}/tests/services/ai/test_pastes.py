@@ -10,18 +10,16 @@ turn.
 """
 
 import base64
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 import time
 from typing import Any
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.constants import QueueName
 from app.components.backend.api.ai import chat as chat_api
 from app.components.backend.api.ai.service import ai_service, lifted_turn
 from app.core.chat_transcript import readable
+from app.core.constants import QueueName
 import app.core.db
 from app.core.discovery import present
 from app.core.storage import FilesystemStorage, content_key
@@ -32,6 +30,7 @@ from app.services.ai.domains.chat.attachments import (
     prepare_turn,
 )
 from app.services.ai.domains.chat.user_memory import memory_user
+from tests._session import opens
 
 DOCUMENTS = present("app.services.documents")
 READABLE = DOCUMENTS and present("app.components.worker")
@@ -51,14 +50,8 @@ def store(
 ) -> FilesystemStorage:
     """The test's object store (``files``), and every session the test's own."""
 
-    # Signed as the real one: a module first imported under this patch
-    # keeps it, and a read-only read of its failed in a later test.
-    @asynccontextmanager
-    async def session(read_only: bool = False) -> AsyncGenerator[AsyncSession]:
-        yield async_db_session
-
-    monkeypatch.setattr(app.core.db, "get_async_session", session)
-    monkeypatch.setattr(pastes, "get_async_session", session)
+    monkeypatch.setattr(app.core.db, "get_async_session", opens(async_db_session))
+    monkeypatch.setattr(pastes, "get_async_session", opens(async_db_session))
     return files
 
 
@@ -367,14 +360,10 @@ class TestAnAttachedPdf:
         run as the job a stack without a worker runs."""
         from app.services.documents.domains.extraction import dispatch, jobs
 
-        @asynccontextmanager
-        async def session() -> AsyncGenerator[AsyncSession]:
-            yield async_db_session
-
         async def no_vision() -> None:
             return None
 
-        monkeypatch.setattr(jobs, "get_async_session", session)
+        monkeypatch.setattr(jobs, "get_async_session", opens(async_db_session))
         monkeypatch.setattr(jobs, "vision_reader", no_vision)
         monkeypatch.setattr(
             dispatch, "start_extraction", dispatch.start_extraction_in_process

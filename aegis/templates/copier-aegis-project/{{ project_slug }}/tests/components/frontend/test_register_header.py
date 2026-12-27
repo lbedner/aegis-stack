@@ -13,56 +13,59 @@ the title text can never wrap even if the rule is broken again.
 
 import inspect
 
-from app.components.frontend.dashboard.modals import finance_modal
-from tests.components.frontend._tree import panel_source
+import flet as ft
+
+from app.components.frontend.dashboard.modals import (
+    finance_modal,
+    finance_recurring_tab,
+)
+from tests.components.frontend._fakes import FakePage
+from tests.components.frontend._tree import panel_source, walk
+
+
+def _panel() -> finance_modal.TransactionsPanel:
+    return finance_modal.TransactionsPanel(FakePage())  # type: ignore[arg-type]
 
 
 class TestHeaderLayout:
-    def _source(self) -> str:
-        return panel_source(finance_modal.TransactionsPanel)
-
-    def test_bulk_actions_are_not_in_the_title_row(self) -> None:
-        source = self._source()
-        header = source[source.index("self.content = ft.Column(") :]
-        header_row = header[: header.index("self._selection_row,")]
+    def test_the_bulk_actions_have_a_row_of_their_own(self) -> None:
+        """Hidden with nothing selected, or the table sits behind a
+        permanent blank strip."""
+        panel = _panel()
+        assert panel._selection_row.visible is False
+        (title_row,) = [
+            row for row in panel.content.controls if panel._title in walk(row)
+        ]
         for control in (
-            "_bulk_payee_trigger",
-            "_bulk_categorize_trigger",
-            "_bulk_recurring_trigger",
-            "_selection_label",
+            panel._bulk_payee_trigger,
+            panel._bulk_categorize_trigger,
+            panel._bulk_recurring_trigger,
+            panel._selection_label,
         ):
-            assert control not in header_row, f"{control} is back in the title row"
-
-    def test_the_selection_row_starts_hidden(self) -> None:
-        """It must claim no height with nothing selected, or the table
-        sits behind a permanent blank strip."""
-        source = self._source()
-        row = source[source.index("self._selection_row = ft.Container(") :]
-        assert "visible=False," in row[: row.index("self.content")]
-
-    def test_the_selection_row_follows_the_selection(self) -> None:
-        source = self._source()
-        assert "self._selection_row.visible = bool(count or trades)" in source
+            assert control in walk(panel._selection_row)
+            assert control not in walk(title_row)
 
     def test_title_and_subtitle_cannot_wrap(self) -> None:
-        source = self._source()
-        assert source.count("no_wrap=True") >= 2
-        assert source.count("overflow=ft.TextOverflow.ELLIPSIS") >= 2
+        panel = _panel()
+        for text in (panel._title, panel._subtitle):
+            # ``no_wrap`` reads another attribute in Flet 0.28.
+            assert text._get_attr("nowrap") is True
+            assert text.overflow == ft.TextOverflow.ELLIPSIS
 
-    def test_the_selection_row_repaints_even_when_unmounted(self) -> None:
+    def test_selecting_shows_a_row_that_was_never_mounted(self) -> None:
         """A control that has never been visible may have no ``.page``, so
-        the guarded ``self._selection_row.update()`` is skipped and the
-        bulk buttons never appear however many rows are checked. Reported
-        live with a payee filter active. There has to be a fallback to a
-        parent that IS mounted.
+        its own ``update()`` is skipped and the bulk buttons never appear
+        however many rows are checked. Reported live with a payee filter
+        active. There has to be a fallback to a parent that IS mounted.
         """
-        source = self._source()
-        block = source[
-            source.index("self._selection_row.visible = bool(count or trades)") :
-        ]
-        block = block[: block.index("def ")]
-        assert "elif self.page is not None:" in block
-        assert "self.update()" in block
+        panel = _panel()
+        panel.page = page = FakePage()
+        for selected in ({1}, set()):
+            page.updates = 0
+            panel._selected_txn_ids = selected
+            panel._update_selection_label()
+            assert panel._selection_row.visible is bool(selected)
+            assert page.updates == 1
 
 
 class TestRecurringTabPickerMount:
@@ -77,8 +80,6 @@ class TestRecurringTabPickerMount:
     """
 
     def test_each_panel_mounts_only_what_it_defines(self) -> None:
-        from app.components.frontend.dashboard.modals import finance_recurring_tab
-
         for name in ("ProjectionPanel", "RecurringTab"):
             source = inspect.getsource(getattr(finance_recurring_tab, name))
             defines = "_category_picker = CategoryPickerButton" in source
@@ -100,19 +101,8 @@ class TestMixedSelectionNarratesItself:
     the selection, and the label narrates the split.
     """
 
-    def _panel(self):
-        from unittest.mock import MagicMock
-
-        import flet as ft
-
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            TransactionsPanel,
-        )
-
-        return TransactionsPanel(MagicMock(spec=ft.Page))
-
     def test_a_mixed_selection_counts_both(self) -> None:
-        panel = self._panel()
+        panel = _panel()
         panel._selected_txn_ids = {1, 2, 3}
         panel._selected_amount = -5_000
         panel._selected_trade_count = 2
@@ -122,7 +112,7 @@ class TestMixedSelectionNarratesItself:
         assert panel._bulk_payee_trigger.visible is True
 
     def test_trades_only_explains_why_no_actions(self) -> None:
-        panel = self._panel()
+        panel = _panel()
         panel._selected_txn_ids = set()
         panel._selected_trade_count = 2
         panel._update_selection_label()
@@ -131,7 +121,5 @@ class TestMixedSelectionNarratesItself:
         assert panel._bulk_payee_trigger.visible is False
 
     def test_the_register_no_longer_strips_trade_checkboxes(self) -> None:
-        from app.components.frontend.dashboard.modals import finance_modal
-
         source = panel_source(finance_modal.TransactionsPanel)
         assert "row_selectable" not in source

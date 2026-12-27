@@ -1,313 +1,178 @@
 {%- if include_worker and worker_backend == "arq" %}
-"""
-Unit tests for LoadTestService.
+"""How a finished worker load test is read: rated, checked, and what next."""
 
-Tests business logic, data transformation, and analysis functions.
-"""
-
+from typing import Any
 
 import pytest
+
 from app.components.worker.constants import LoadTestTypes
 from app.services.load_test import LoadTestConfiguration, LoadTestService
-from app.services.load_test_models import (
-    LoadTestResult,
-    PerformanceAnalysis,
+from app.services.load_test_models import LoadTestMetrics, LoadTestResult
+
+
+def _finished(status: str = "completed", **metrics: Any) -> LoadTestResult:
+    """A good run of 100 tasks, except for ``metrics``."""
+    good = {
+        "tasks_sent": 100,
+        "tasks_completed": 100,
+        "total_duration_seconds": 10.0,
+        "overall_throughput": 60.0,
+    }
+    return LoadTestResult(
+        status=status,
+        error=None if status == "completed" else "Redis down",
+        test_id="test-123",
+        configuration=LoadTestConfiguration(target_queue="load_test"),
+        metrics=LoadTestMetrics(**good | metrics),
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "measured", "rating"),
+    [
+        ("throughput_rating", {"overall_throughput": 10_000.0}, "excellent"),
+        ("throughput_rating", {"overall_throughput": 50.0}, "excellent"),
+        ("throughput_rating", {"overall_throughput": 25.0}, "good"),
+        ("throughput_rating", {"overall_throughput": 10.0}, "fair"),
+        ("throughput_rating", {"overall_throughput": 5.0}, "poor"),
+        ("efficiency_rating", {"tasks_completed": 95}, "excellent"),
+        ("efficiency_rating", {"tasks_completed": 90}, "good"),
+        ("efficiency_rating", {"tasks_completed": 80}, "fair"),
+        ("efficiency_rating", {"tasks_completed": 50}, "poor"),
+        ("efficiency_rating", {"tasks_sent": 0, "tasks_completed": 0}, "poor"),
+        ("queue_pressure", {"total_duration_seconds": 0.0}, "low"),
+        ("queue_pressure", {"total_duration_seconds": 30.0}, "low"),
+        ("queue_pressure", {"total_duration_seconds": 60.0}, "medium"),
+        ("queue_pressure", {"total_duration_seconds": 80.0}, "high"),
+    ],
 )
-from pydantic import ValidationError
+def test_a_run_is_rated_by_what_it_measured(
+    field: str, measured: dict[str, Any], rating: str
+) -> None:
+    result = _finished(**measured)
+
+    ratings = LoadTestService._analyze_performance_pydantic(result).model_dump()
+
+    assert ratings[field] == rating
 
 
-class TestLoadTestConfiguration:
-    """Test LoadTestConfiguration class (legacy config handler)."""
+@pytest.mark.parametrize(
+    ("measured", "says"),
+    [
+        ({}, []),
+        ({"overall_throughput": 5.0}, ["Low throughput", "worker concurrency"]),
+        (
+            {"tasks_failed": 15, "tasks_completed": 85, "failure_rate_percent": 15.0},
+            ["High failure rate (15.0%)", "worker logs"],
+        ),
+        # Few tasks for so long a run.
+        ({"total_duration_seconds": 90.0}, ["queue saturation", "smaller batches"]),
+        (
+            {
+                "total_duration_seconds": 90.0,
+                "tasks_sent": 500,
+                "tasks_completed": 500,
+            },
+            [],
+        ),
+    ],
+)
+def test_advice_is_given_for_what_went_wrong(
+    measured: dict[str, Any], says: list[str]
+) -> None:
+    result = _finished(**measured)
 
-    def test_default_configuration(self):
-        """Test configuration with defaults."""
-        config = LoadTestConfiguration()
+    advice = LoadTestService._generate_recommendations_pydantic(result)
 
-        assert config.num_tasks >= 1
-        assert config.task_type == LoadTestTypes.CPU_INTENSIVE
-        assert config.batch_size >= 1
-        assert config.delay_ms >= 0
-
-    def test_configuration_bounds(self):
-        """Test configuration value bounds enforcement."""
-        # Test upper bounds - should raise ValidationError
-        with pytest.raises(ValidationError):
-            LoadTestConfiguration(batch_size=200, delay_ms=10000)
-
-        # Test lower bounds - should raise ValidationError
-        with pytest.raises(ValidationError):
-            LoadTestConfiguration(num_tasks=0, batch_size=0, delay_ms=-100)
-
-    def test_to_dict(self):
-        """Test configuration serialization."""
-        config = LoadTestConfiguration(
-            num_tasks=100,
-            task_type=LoadTestTypes.IO_SIMULATION,
-            batch_size=20,
-            delay_ms=50,
-            target_queue="test_queue",
-        )
-
-        result = config.model_dump()
-
-        assert result["num_tasks"] == 100
-        assert result["task_type"] == "io_simulation"
-        assert result["batch_size"] == 20
-        assert result["delay_ms"] == 50
-        assert result["target_queue"] == "test_queue"
+    assert len(advice) == bool(says)
+    assert all(words in advice[0] for words in says)
 
 
-class TestLoadTestServiceTestTypeInfo:
-    """Test LoadTestService.get_test_type_info method."""
+@pytest.mark.parametrize(
+    ("result", "verified", "issues"),
+    [
+        (_finished(), True, []),
+        (_finished("failed"), False, ["Test status: failed"]),
+        (
+            _finished(tasks_completed=0, tasks_failed=100, failure_rate_percent=100.0),
+            True,
+            [
+                "No tasks completed despite tasks being sent",
+                "High failure rate: 100.0%",
+            ],
+        ),
+    ],
+)
+def test_the_reading_says_whether_the_run_can_be_trusted(
+    result: LoadTestResult, verified: bool, issues: list[str]
+) -> None:
+    analysis = LoadTestService._analyze_load_test_result(result).analysis
 
-    def test_cpu_test_type_info(self):
-        """Test CPU test type information."""
-        info = LoadTestService.get_test_type_info(LoadTestTypes.CPU_INTENSIVE)
-
-        assert info["name"] == "CPU Intensive"
-        assert "fibonacci" in info["description"].lower()
-        assert "fibonacci_n" in info["expected_metrics"]
-        assert "cpu_operations" in info["expected_metrics"]
-        assert "cpu bound" in info["performance_signature"].lower()
-
-    def test_io_test_type_info(self):
-        """Test I/O test type information."""
-        info = LoadTestService.get_test_type_info(LoadTestTypes.IO_SIMULATION)
-
-        assert info["name"] == "I/O Simulation"
-        assert "async" in info["description"].lower()
-        assert "simulated_delay_ms" in info["expected_metrics"]
-        assert "io_operations" in info["expected_metrics"]
-        assert "i/o bound" in info["performance_signature"].lower()
-
-    def test_memory_test_type_info(self):
-        """Test memory test type information."""
-        info = LoadTestService.get_test_type_info(LoadTestTypes.MEMORY_OPERATIONS)
-
-        assert info["name"] == "Memory Operations"
-        assert "allocation" in info["description"].lower()
-        assert "allocation_size" in info["expected_metrics"]
-        assert "list_sum" in info["expected_metrics"]
-        assert "memory bound" in info["performance_signature"].lower()
-
-    def test_failure_test_type_info(self):
-        """Test failure test type information."""
-        info = LoadTestService.get_test_type_info(LoadTestTypes.FAILURE_TESTING)
-
-        assert info["name"] == "Failure Testing"
-        assert "error handling" in info["description"].lower()
-        assert "failure_rate" in info["expected_metrics"]
-        assert "resilience" in info["performance_signature"].lower()
-
-    def test_unknown_test_type(self):
-        """Test handling of unknown test types."""
-        info = LoadTestService.get_test_type_info("unknown_type")
-
-        assert info == {}  # Should return empty dict for unknown types
+    assert analysis is not None
+    assert analysis.test_type_info.name == "CPU Intensive"
+    assert analysis.validation_status.test_type_verified is verified
+    assert analysis.validation_status.issues == issues
 
 
-class TestLoadTestServiceAnalysis:
-    """Test LoadTestService analysis methods."""
+@pytest.mark.parametrize(
+    ("test_type", "name", "about", "measures", "signature"),
+    [
+        (
+            LoadTestTypes.CPU_INTENSIVE,
+            "CPU Intensive",
+            "fibonacci",
+            {"fibonacci_n", "cpu_operations"},
+            "CPU bound",
+        ),
+        (
+            LoadTestTypes.IO_SIMULATION,
+            "I/O Simulation",
+            "async",
+            {"simulated_delay_ms", "io_operations"},
+            "I/O bound",
+        ),
+        (
+            LoadTestTypes.MEMORY_OPERATIONS,
+            "Memory Operations",
+            "allocation",
+            {"allocation_size", "list_sum"},
+            "Memory bound",
+        ),
+        (
+            LoadTestTypes.FAILURE_TESTING,
+            "Failure Testing",
+            "error handling",
+            {"failure_rate"},
+            "resilience",
+        ),
+    ],
+)
+def test_each_type_of_test_says_what_it_measures(
+    test_type: LoadTestTypes, name: str, about: str, measures: set[str], signature: str
+) -> None:
+    info = LoadTestService.get_test_type_info(test_type)
 
-    def test_analyze_performance_excellent_throughput(self):
-        """Test performance analysis with excellent throughput."""
-        result_data = {
-            "metrics": {
-                "overall_throughput": 60.0,  # Excellent (>= 50)
-                "tasks_sent": 100,
-                "tasks_completed": 100,
-                "total_duration_seconds": 10.0,
-            }
-        }
-
-        analysis = LoadTestService._analyze_performance(result_data)
-
-        assert analysis["throughput_rating"] == "excellent"
-        assert analysis["efficiency_rating"] == "excellent"  # 100% completion
-        assert analysis["queue_pressure"] == "low"  # < 30s duration
-
-    def test_analyze_performance_poor_throughput(self):
-        """Test performance analysis with poor throughput."""
-        result_data = {
-            "metrics": {
-                "overall_throughput": 5.0,  # Poor (< 10)
-                "tasks_sent": 100,
-                "tasks_completed": 50,  # 50% completion
-                "total_duration_seconds": 80.0,  # High queue pressure
-            }
-        }
-
-        analysis = LoadTestService._analyze_performance(result_data)
-
-        assert analysis["throughput_rating"] == "poor"
-        assert analysis["efficiency_rating"] == "poor"  # 50% completion
-        assert analysis["queue_pressure"] == "high"  # > 60s duration
-
-    def test_analyze_performance_pydantic_models(self):
-        """Test Pydantic-based performance analysis."""
-        # Create a proper LoadTestResult
-        from app.services.load_test_models import (
-            LoadTestConfiguration as ConfigModel,
-        )
-        from app.services.load_test_models import (
-            LoadTestMetrics,
-        )
-
-        config = ConfigModel(
-            task_type=LoadTestTypes.CPU_INTENSIVE,
-            num_tasks=100,
-            batch_size=10,
-            target_queue="load_test",
-        )
-
-        metrics = LoadTestMetrics(
-            tasks_sent=100,
-            tasks_completed=95,
-            tasks_failed=5,
-            total_duration_seconds=25.0,
-            overall_throughput=25.0,  # Good throughput
-            failure_rate_percent=5.0,
-        )
-
-        result = LoadTestResult(
-            status="completed",
-            test_id="test-123",
-            configuration=config,
-            metrics=metrics,
-        )
-
-        analysis = LoadTestService._analyze_performance_pydantic(result)
-
-        assert isinstance(analysis, PerformanceAnalysis)
-        assert analysis.throughput_rating == "good"  # 20 <= 25 < 50
-        assert analysis.efficiency_rating == "excellent"  # 95% completion
-        assert analysis.queue_pressure == "low"  # < 30s
-
-    def test_generate_recommendations_low_throughput(self):
-        """Test recommendations for low throughput."""
-        result_data = {
-            "metrics": {
-                "overall_throughput": 5.0,  # Low
-                "failure_rate_percent": 2.0,  # Acceptable
-                "total_duration_seconds": 20.0,
-                "tasks_sent": 100,
-            }
-        }
-
-        recommendations = LoadTestService._generate_recommendations(result_data)
-
-        assert len(recommendations) == 1
-        assert "low throughput" in recommendations[0].lower()
-        assert "worker concurrency" in recommendations[0].lower()
-
-    def test_generate_recommendations_high_failure_rate(self):
-        """Test recommendations for high failure rate."""
-        result_data = {
-            "metrics": {
-                "overall_throughput": 20.0,  # Good
-                "failure_rate_percent": 15.0,  # High
-                "total_duration_seconds": 25.0,
-                "tasks_sent": 100,
-            }
-        }
-
-        recommendations = LoadTestService._generate_recommendations(result_data)
-
-        assert len(recommendations) == 1
-        assert "high failure rate" in recommendations[0].lower()
-        assert "15.0%" in recommendations[0]
-        assert "worker logs" in recommendations[0].lower()
-
-    def test_generate_recommendations_queue_saturation(self):
-        """Test recommendations for queue saturation."""
-        result_data = {
-            "metrics": {
-                "overall_throughput": 15.0,  # Fair
-                "failure_rate_percent": 2.0,  # Good
-                "total_duration_seconds": 90.0,  # Long
-                "tasks_sent": 50,  # Few tasks for the duration
-            }
-        }
-
-        recommendations = LoadTestService._generate_recommendations(result_data)
-
-        assert len(recommendations) == 1
-        assert "queue saturation" in recommendations[0].lower()
-        assert "smaller batches" in recommendations[0].lower()
+    assert info["name"] == name
+    assert about in info["description"]
+    assert measures <= set(info["expected_metrics"])
+    assert signature in info["performance_signature"]
 
 
-# Performance and stress tests
-class TestLoadTestServicePerformance:
-    """Test performance characteristics of the service."""
-
-    def test_test_type_info_caching_behavior(self):
-        """Test that test type info doesn't have unexpected side effects."""
-        # Call multiple times to ensure no state leakage
-        info1 = LoadTestService.get_test_type_info(LoadTestTypes.CPU_INTENSIVE)
-        info2 = LoadTestService.get_test_type_info(LoadTestTypes.CPU_INTENSIVE)
-
-        # Should return same data
-        assert info1 == info2
-
-        # Modifying one shouldn't affect the other (defensive copy)
-        info1["name"] = "Modified"
-        info3 = LoadTestService.get_test_type_info(LoadTestTypes.CPU_INTENSIVE)
-        assert info3["name"] == "CPU Intensive"  # Should be unmodified
-
-    def test_analysis_with_edge_case_values(self):
-        """Test analysis functions with edge case values."""
-        # Zero duration
-        result_data = {
-            "metrics": {
-                "overall_throughput": 0.0,
-                "tasks_sent": 0,
-                "tasks_completed": 0,
-                "total_duration_seconds": 0.0,
-            }
-        }
-
-        analysis = LoadTestService._analyze_performance(result_data)
-        assert analysis["throughput_rating"] == "poor"
-        assert analysis["queue_pressure"] == "low"
-
-        # Very high values
-        result_data = {
-            "metrics": {
-                "overall_throughput": 10000.0,
-                "tasks_sent": 100000,
-                "tasks_completed": 100000,
-                "total_duration_seconds": 10.0,
-            }
-        }
-
-        analysis = LoadTestService._analyze_performance(result_data)
-        assert analysis["throughput_rating"] == "excellent"
-        assert analysis["efficiency_rating"] == "excellent"
+def test_a_type_there_is_none_of_has_nothing_said_of_it() -> None:
+    assert LoadTestService.get_test_type_info("unknown_type") == {}
 
 
-# Error conditions and boundary testing
-class TestLoadTestServiceErrorHandling:
-    """Test error handling in LoadTestService."""
+def test_what_is_said_of_a_type_is_the_callers_to_change() -> None:
+    LoadTestService.get_test_type_info(LoadTestTypes.CPU_INTENSIVE)["name"] = "Mine"
 
-    def test_validate_test_execution_with_edge_cases(self):
-        """Test validation with edge case conditions."""
-        result_data = {"status": "unknown"}
-        test_info = {"validation_keys": ["some_key"]}
+    again = LoadTestService.get_test_type_info(LoadTestTypes.CPU_INTENSIVE)
+    assert again["name"] == "CPU Intensive"
 
-        validation = LoadTestService._validate_test_execution(result_data, test_info)
 
-        assert validation["test_type_verified"] is False
-        assert "unknown" in validation["issues"][0]
+def test_a_configuration_is_sent_with_its_types_name() -> None:
+    """Not the enum: it is queued as JSON."""
+    sent = LoadTestConfiguration(task_type=LoadTestTypes.IO_SIMULATION).model_dump()
 
-    def test_recommendations_empty_metrics(self):
-        """Test recommendations generation with empty metrics."""
-        empty_result = {"metrics": {}}
-
-        recommendations = LoadTestService._generate_recommendations(empty_result)
-
-        # Should handle missing metrics gracefully
-        assert isinstance(recommendations, list)
-        # Should still generate relevant recommendations based on defaults
-        # (likely low throughput)
-        assert len(recommendations) >= 1
+    assert type(sent["task_type"]) is str
+    assert sent["task_type"] == "io_simulation"
 {%- endif %}

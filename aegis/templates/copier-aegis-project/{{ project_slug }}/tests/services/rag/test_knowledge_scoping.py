@@ -10,20 +10,15 @@ from app.services.rag.service import RAGService, SearchError
 from app.services.rag.vectorstore import EmbedderChangedError
 
 
-class TestChunkingStrategies:
-    def test_all_strategies_have_params(self) -> None:
-        assert set(CHUNKING_STRATEGIES) == {"paragraph", "sentence", "fixed", "code"}
-        for size, overlap in CHUNKING_STRATEGIES.values():
-            assert size > overlap >= 0
-
-    def test_known_strategy_maps_to_its_params(self) -> None:
-        assert chunk_params_for_strategy("fixed") == CHUNKING_STRATEGIES["fixed"]
-
-    def test_unknown_strategy_falls_back_to_paragraph(self) -> None:
-        assert (
-            chunk_params_for_strategy("nonsense")
-            == CHUNKING_STRATEGIES["paragraph"]
-        )
+def test_every_strategy_moves_on_by_more_than_it_repeats() -> None:
+    """Public: ``knowledge_base_source.chunking_strategy`` holds its name.
+    One that is gone reads as a paragraph's, so an old row still indexes."""
+    assert set(CHUNKING_STRATEGIES) == {"paragraph", "sentence", "fixed", "code"}
+    for name, (size, overlap) in CHUNKING_STRATEGIES.items():
+        assert size > overlap >= 0
+        assert chunk_params_for_strategy(name) == (size, overlap)
+    gone = chunk_params_for_strategy("nonsense")
+    assert gone == CHUNKING_STRATEGIES["paragraph"]
 
 
 def _result(source: str, score: float) -> SearchResult:
@@ -83,46 +78,27 @@ def service(monkeypatch: pytest.MonkeyPatch) -> RAGService:
     return rag_service
 
 
-class TestScopedSearch:
-    async def test_scoped_search_merges_and_ranks_across_collections(
-        self, service: RAGService
-    ) -> None:
-        results = await service.search_scoped(
-            "query", allowed_collections=["kb-food", "kb-health"], top_k=2
-        )
+@pytest.mark.parametrize(
+    ("allowed", "top_k", "found"),
+    [
+        # Theirs together, the best first, cut to ``top_k``.
+        (["kb-food", "kb-health"], 2, ["food.md", "health.md"]),
+        (["kb-health"], 5, ["health.md"]),
+        # One that is missing, or another model embedded, is passed over.
+        (["kb-ghost", "kb-health"], 5, ["health.md"]),
+        (["kb-stale", "kb-health"], 5, ["health.md"]),
+    ],
+)
+async def test_a_scoped_search_is_of_the_collections_allowed(
+    service: RAGService, allowed: list[str], top_k: int, found: list[str]
+) -> None:
+    results = await service.search_scoped(
+        "query", allowed_collections=allowed, top_k=top_k
+    )
 
-        # Merged across both collections, sorted by score, cut to top_k.
-        assert [r.metadata["source"] for r in results] == ["food.md", "health.md"]
-
-    async def test_scoped_search_only_touches_allowed_collections(
-        self, service: RAGService
-    ) -> None:
-        results = await service.search_scoped(
-            "query", allowed_collections=["kb-health"], top_k=5
-        )
-
-        assert [r.metadata["source"] for r in results] == ["health.md"]
-
-    async def test_missing_collection_is_skipped_not_fatal(
-        self, service: RAGService
-    ) -> None:
-        results = await service.search_scoped(
-            "query", allowed_collections=["kb-ghost", "kb-health"], top_k=5
-        )
-
-        assert [r.metadata["source"] for r in results] == ["health.md"]
-
-    async def test_one_another_model_embedded_is_skipped_too(
-        self, service: RAGService
-    ) -> None:
-        results = await service.search_scoped(
-            "query", allowed_collections=["kb-stale", "kb-health"], top_k=5
-        )
-
-        assert [r.metadata["source"] for r in results] == ["health.md"]
+    assert [r.metadata["source"] for r in results] == found
 
 
-@pytest.mark.asyncio
 async def test_an_agent_is_told_why_nothing_was_searched(
     service: RAGService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -148,7 +124,6 @@ async def test_an_agent_is_told_why_nothing_was_searched(
     assert said.passages == [] and "Reindex kb-missing" in (said.note or "")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("searching", "checking", "why"),
     [

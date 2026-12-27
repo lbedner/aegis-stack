@@ -14,32 +14,32 @@ from app.services.ai.domains.llm.catalog import LLMListResult
 from tests.services.ai._catalog import listed
 
 
-class TestWhatTheTableShows:
-    def _row(self, model_id: str, vendor: str) -> LLMListResult:
-        return LLMListResult(
-            model_id=model_id,
-            title=model_id,
-            vendor=vendor,
-            family=None,
-            color="#000",
-            context_window=1,
-            input_price=None,
-            output_price=None,
-            released_on=None,
-        )
+@pytest.mark.parametrize(
+    ("model_id", "vendor", "shown"),
+    [
+        ("gemini/gemini-3", "gemini", "gemini-3"),
+        ("OpenAI/gpt-4o", "openai", "gpt-4o"),
+        # Llama served by Bedrock is not a repeat.
+        ("meta/llama-3", "bedrock", "meta/llama-3"),
+        ("claude-opus-4", "anthropic", "claude-opus-4"),
+    ],
+)
+def test_a_vendor_repeated_in_the_id_is_dropped(
+    model_id: str, vendor: str, shown: str
+) -> None:
+    row = LLMListResult(
+        model_id=model_id,
+        title=model_id,
+        vendor=vendor,
+        family=None,
+        color="#000",
+        context_window=1,
+        input_price=None,
+        output_price=None,
+        released_on=None,
+    )
 
-    def test_a_repeated_vendor_prefix_is_dropped(self) -> None:
-        assert self._row("gemini/gemini-3", "gemini").display_id == "gemini-3"
-
-    def test_case_does_not_matter(self) -> None:
-        assert self._row("OpenAI/gpt-4o", "openai").display_id == "gpt-4o"
-
-    def test_an_unrelated_prefix_is_kept(self) -> None:
-        """``meta/llama-3`` served by Bedrock is not a repeat."""
-        assert self._row("meta/llama-3", "bedrock").display_id == "meta/llama-3"
-
-    def test_an_id_without_a_prefix_is_untouched(self) -> None:
-        assert self._row("claude-opus-4", "anthropic").display_id == "claude-opus-4"
+    assert row.display_id == shown
 
 
 class TestWhatTheLookupAccepts:
@@ -47,27 +47,18 @@ class TestWhatTheLookupAccepts:
         for model_id in ids:
             await listed(session, model_id, served_by="gemini")
 
-    @pytest.mark.asyncio
-    async def test_the_stored_id_resolves(self, async_db_session: AsyncSession) -> None:
-        await self._catalog(async_db_session, "gemini/gemini-3")
-
-        found = await queries.llm_with_vendor(async_db_session, "gemini/gemini-3")
-
-        assert found is not None
-
-    @pytest.mark.asyncio
-    async def test_the_displayed_id_resolves_too(
-        self, async_db_session: AsyncSession
+    @pytest.mark.parametrize("asked", ["gemini/gemini-3", "gemini-3"])
+    async def test_the_stored_id_and_the_displayed_one_resolve(
+        self, async_db_session: AsyncSession, asked: str
     ) -> None:
         """Otherwise the table prints something that cannot be pasted back."""
         await self._catalog(async_db_session, "gemini/gemini-3")
 
-        found = await queries.llm_with_vendor(async_db_session, "gemini-3")
+        found = await queries.llm_with_vendor(async_db_session, asked)
 
         assert found is not None
         assert found.model_id == "gemini/gemini-3"
 
-    @pytest.mark.asyncio
     @pytest.mark.queryspy(allow_n_plus_one=True)  # two vendors' rows
     async def test_an_ambiguous_short_id_resolves_to_nothing(
         self, async_db_session: AsyncSession

@@ -7,29 +7,29 @@ not exist at all and every caller fell back to a hardcoded
 ``localhost:8000``: the port moved and the clients did not follow.
 """
 
+from typing import Any
+
 import pytest
+
 from app.core.config import Settings
 
 
-def test_it_follows_the_configured_port() -> None:
-    assert (
-        Settings(PORT=9123, WEBSERVER_HOST_PORT=None).API_BASE_URL
-        == "http://127.0.0.1:9123"
-    )
-
-
-def test_the_published_port_wins_over_the_container_port() -> None:
-    """``make serve`` publishes 8001 while the container serves 8000."""
-    settings = Settings(PORT=8000, WEBSERVER_HOST_PORT=8001)
-    assert settings.API_BASE_URL == "http://127.0.0.1:8001"
-
-
-def test_an_explicit_value_wins() -> None:
-    """A container or a tunnel names its own address."""
-    settings = Settings(
-        PORT=9123, WEBSERVER_HOST_PORT=8001, API_BASE_URL="https://api.example.test"
-    )
-    assert settings.API_BASE_URL == "https://api.example.test"
+@pytest.mark.parametrize(
+    ("given", "url"),
+    [
+        ({"WEBSERVER_HOST_PORT": None}, "http://127.0.0.1:9123"),
+        # ``make serve`` publishes 8001 while the container serves its own.
+        ({"WEBSERVER_HOST_PORT": 8001}, "http://127.0.0.1:8001"),
+        # A container or a tunnel names its own address.
+        (
+            {"WEBSERVER_HOST_PORT": 8001, "API_BASE_URL": "https://api.test"},
+            "https://api.test",
+        ),
+    ],
+    ids=["its_port", "the_published_port", "named"],
+)
+def test_it_is_the_published_port_unless_named(given: dict[str, Any], url: str) -> None:
+    assert Settings(PORT=9123, **given).API_BASE_URL == url
 
 
 def test_the_links_it_gives_out_follow_the_published_port_too() -> None:

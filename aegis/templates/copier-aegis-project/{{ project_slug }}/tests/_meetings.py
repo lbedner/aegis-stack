@@ -126,38 +126,32 @@ def hold_the_bot(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return ids
 
 
-def hold_the_writer(monkeypatch: pytest.MonkeyPatch) -> tuple[list[int], list[Any]]:
-    """A notes writer that only says which meetings it wrote, its runs held
-    rather than started, and no notes being written yet: the meetings
-    written, and the runs to await."""
+def held(
+    monkeypatch: pytest.MonkeyPatch, module: Any, writer: str, running: str
+) -> tuple[list[int], list[Any]]:
+    """``module``'s ``writer`` only says what it wrote (and is done with it in
+    ``running``), its runs held rather than started, and nothing being written
+    yet: the ids written, and the runs to await."""
     written: list[int] = []
+    busy: set[int] = set()
 
-    async def write(meeting_id: int) -> None:
-        written.append(meeting_id)
+    async def write(written_id: int) -> None:
+        written.append(written_id)
+        busy.discard(written_id)
 
     runs: list[Any] = []
-    monkeypatch.setattr(meetings_service, "notes_writer", lambda: write)
-    monkeypatch.setattr(meetings_service, "background", runs.append)
-    monkeypatch.setattr(meetings_service, "WRITING", set())
+    monkeypatch.setattr(module, writer, lambda: write)
+    monkeypatch.setattr(module, "background", runs.append)
+    monkeypatch.setattr(module, running, busy)
     return written, runs
 
 
+def hold_the_writer(monkeypatch: pytest.MonkeyPatch) -> tuple[list[int], list[Any]]:
+    return held(monkeypatch, meetings_service, "notes_writer", "WRITING")
+
+
 def hold_the_cleaner(monkeypatch: pytest.MonkeyPatch) -> tuple[list[int], list[Any]]:
-    """A question clean-up that only says which meetings it cleaned (done
-    with ``CLEANING`` after, as ``clean_up`` is), its runs held rather than
-    started, and none being cleaned yet: the meetings cleaned, and the runs
-    to await."""
-    cleaned: list[int] = []
-
-    async def clean(meeting_id: int) -> None:
-        cleaned.append(meeting_id)
-        tidy.CLEANING.discard(meeting_id)
-
-    runs: list[Any] = []
-    monkeypatch.setattr(tidy, "cleaner", lambda: clean)
-    monkeypatch.setattr(tidy, "background", runs.append)
-    monkeypatch.setattr(tidy, "CLEANING", set())
-    return cleaned, runs
+    return held(monkeypatch, tidy, "cleaner", "CLEANING")
 
 
 def hold_the_answers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -298,17 +292,7 @@ class FakeLive:
 
 
 def hold_the_series_writer(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """A series writer whose runs are held rather than started, and no
-    series being written yet: the runs to await."""
-
-    async def write(meeting_id: int) -> None:
-        return None
-
-    runs: list[Any] = []
-    monkeypatch.setattr(series_service, "themes_writer", lambda: write)
-    monkeypatch.setattr(series_service, "background", runs.append)
-    monkeypatch.setattr(series_service, "THEMING", set())
-    return runs
+    return held(monkeypatch, series_service, "themes_writer", "THEMING")[1]
 
 
 def answering(
@@ -607,3 +591,38 @@ class Calendar:
         if isinstance(self.ics, Exception):
             raise self.ics
         return self.ics
+
+
+def usage_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Each usage row a model run would write, in place of writing it."""
+    from app.services.ai.domains.spend import recording
+
+    rows: list[dict[str, Any]] = []
+
+    async def record_usage(**row: Any) -> float:
+        rows.append(row)
+        return 0.0
+
+    monkeypatch.setattr(recording, "record_usage", record_usage)
+    return rows
+
+
+def metering(module: Any) -> Any:
+    """An autouse fixture: ``module``'s model runs are on the test's own
+    session, and each usage row they would write is kept, as its value.
+    ``metered = metering(notes)``."""
+
+    @pytest.fixture(autouse=True)
+    def metered(
+        async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> list[dict[str, Any]]:
+        monkeypatch.setattr(module, "get_async_session", opens(async_db_session))
+        return usage_rows(monkeypatch)
+
+    return metered
+
+
+def prompt_of(messages: list[Any]) -> str:
+    """What a model was asked: the user's part of ``messages``."""
+    parts = [part for message in messages for part in message.parts]
+    return "\n".join(str(p.content) for p in parts if p.part_kind == "user-prompt")

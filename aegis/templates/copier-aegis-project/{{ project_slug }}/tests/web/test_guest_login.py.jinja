@@ -10,7 +10,6 @@ import pytest
 
 from app.components.backend.api.auth import guest as api_guest
 from app.components.backend.security import turnstile
-from app.components.web_frontend.routes import guest
 from app.core.config import settings
 
 
@@ -26,17 +25,10 @@ def test_the_page_offers_guest_sign_in(
 def test_an_app_whose_guests_start_elsewhere_keeps_the_page_to_members(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A chat panel can start the guest session itself; the page then
-    offers no button."""
+    """A chat panel can start the guest session itself: no button, and its
+    form closed too. The API stays the way in."""
     monkeypatch.setattr(settings, "GUEST_ON_SIGN_IN_PAGE", False)
     assert 'action="/login/guest"' not in client.get("/login").text
-
-
-def test_an_app_whose_guests_start_elsewhere_refuses_the_form(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Hiding the button closes its form too; the API stays the way in."""
-    monkeypatch.setattr(settings, "GUEST_ON_SIGN_IN_PAGE", False)
     assert client.post("/login/guest", follow_redirects=False).status_code == 404
 
 
@@ -53,21 +45,14 @@ def test_the_human_checks_key_is_blank_while_it_is_off(
 def test_with_its_keys_the_page_carries_the_human_check(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "GUEST_ON_SIGN_IN_PAGE", True)
-    monkeypatch.setattr(settings, "TURNSTILE_SITE_KEY", "site-key")
-    monkeypatch.setattr(settings, "TURNSTILE_SECRET_KEY", "secret")
-    assert 'data-sitekey="site-key"' in client.get("/login").text
-
-
-def test_the_human_check_shows_only_when_it_needs_a_click(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
     """Most visitors pass without a word; the widget appears only when
     Cloudflare wants an interaction."""
     monkeypatch.setattr(settings, "GUEST_ON_SIGN_IN_PAGE", True)
     monkeypatch.setattr(settings, "TURNSTILE_SITE_KEY", "site-key")
     monkeypatch.setattr(settings, "TURNSTILE_SECRET_KEY", "secret")
-    assert 'data-appearance="interaction-only"' in client.get("/login").text
+    page = client.get("/login").text
+    assert 'data-sitekey="site-key"' in page
+    assert 'data-appearance="interaction-only"' in page
 
 
 @pytest.mark.parametrize(

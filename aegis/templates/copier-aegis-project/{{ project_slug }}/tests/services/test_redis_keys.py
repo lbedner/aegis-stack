@@ -83,14 +83,14 @@ class TestEstimate:
     """Past the scan cap, a family's count is its share of the scan scaled
     to the database's real size."""
 
-    def test_a_full_scan_counts_exactly(self) -> None:
-        assert redis_keys.estimate(40, scanned=100, size=100) == 40
-
-    def test_a_capped_scan_scales_to_the_database(self) -> None:
-        assert redis_keys.estimate(40, scanned=10_000, size=1_000_000) == 4_000
-
-    def test_an_empty_scan_estimates_nothing(self) -> None:
-        assert redis_keys.estimate(0, scanned=0, size=0) == 0
+    @pytest.mark.parametrize(
+        ("found", "scanned", "size", "count"),
+        [(40, 100, 100, 40), (40, 10_000, 1_000_000, 4_000), (0, 0, 0, 0)],
+    )
+    def test_only_a_capped_scan_is_scaled(
+        self, found: int, scanned: int, size: int, count: int
+    ) -> None:
+        assert redis_keys.estimate(found, scanned=scanned, size=size) == count
 
 
 class TestProbe:

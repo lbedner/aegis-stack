@@ -165,27 +165,21 @@ class TestDialogHelpers:
     """One definition of how the modal is opened, posted to, and finished."""
 
     def test_open_and_post_attributes_name_the_one_body(self) -> None:
+        """The swap is stated, so it cannot be inherited: htmx takes
+        ``hx-swap`` from ancestors. An opener inside a form that swaps
+        ITSELF outerHTML borrowed that and replaced #dialog-body with the
+        dialog's content, so every later open failed against an element
+        that no longer existed - "I can't open a new one until I
+        refresh"."""
         opener = one(f"<button {hx_dialog('/accounts/new')}></button>", "button")
         assert opener.get("hx-get") == "/accounts/new"
-        assert opener.get("hx-target") == "#dialog-body"
-
         form = one(f"<form {hx_dialog_post('/accounts/new')}></form>", "form")
         assert form.get("hx-post") == "/accounts/new"
-        assert form.get("hx-target") == "#dialog-body"
+        for asks in (opener, form):
+            assert asks.get("hx-target") == "#dialog-body"
+            assert asks.get("hx-swap") == "innerHTML"
         # A dialog's form is a column in the wide modal, whichever form.
         assert form.get("data-narrow") is not None
-
-    def test_the_swap_is_stated_so_it_cannot_be_inherited(self) -> None:
-        """htmx inherits ``hx-swap`` from ancestors. An opener inside a
-        form that swaps ITSELF outerHTML borrowed that and replaced
-        #dialog-body with the dialog's content, so every later open
-        failed against an element that no longer existed - "I can't open
-        a new one until I refresh"."""
-        opener = one(f"<button {hx_dialog('/accounts/new')}></button>", "button")
-        assert opener.get("hx-swap") == "innerHTML"
-
-        form = one(f"<form {hx_dialog_post('/accounts/new')}></form>", "form")
-        assert form.get("hx-swap") == "innerHTML"
 
     def test_an_opener_can_carry_more(self) -> None:
         html = (

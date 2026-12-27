@@ -24,36 +24,27 @@ def config(page: str) -> dict[str, Any]:
     return json.loads(one(page, 'meta[name="htmx-config"]').get("content") or "")
 
 
-def rule_for(config: dict[str, Any], status: int) -> dict[str, Any]:
-    """The rule htmx would apply to ``status`` (``RegExp.test`` semantics)."""
-    for rule in config["responseHandling"]:
-        if re.search(rule["code"], str(status)):
-            return rule
-    raise AssertionError(f"no responseHandling rule matches {status}")
-
-
-class TestResponseHandling:
-    def test_validation_errors_swap(self, config: dict[str, Any]) -> None:
-        """Pattern 1: a 422 carries the re-rendered form and must land."""
-        assert rule_for(config, 422)["swap"] is True
-
-    def test_success_swaps(self, config: dict[str, Any]) -> None:
-        assert rule_for(config, 200)["swap"] is True
-
-    def test_no_content_does_not_swap(self, config: dict[str, Any]) -> None:
-        assert rule_for(config, 204)["swap"] is False
-
-    def test_server_errors_do_not_swap_and_raise_the_error_event(
-        self, config: dict[str, Any]
-    ) -> None:
-        """A 500 body is a traceback page, never content; the global
-        ``htmx:responseError`` listener turns it into a toast instead."""
-        rule = rule_for(config, 500)
-        assert rule["swap"] is False
-        assert rule.get("error") is True
-
-    def test_other_client_errors_do_not_swap(self, config: dict[str, Any]) -> None:
-        assert rule_for(config, 404)["swap"] is False
+@pytest.mark.parametrize(
+    ("status", "swaps", "errors"),
+    [
+        (200, True, False),
+        (204, False, False),
+        # Pattern 1: a 422 carries the re-rendered form and must land.
+        (422, True, False),
+        (404, False, True),
+        # A 500 body is a traceback page, never content; the global
+        # ``htmx:responseError`` listener turns it into a toast instead.
+        (500, False, True),
+    ],
+)
+def test_what_is_swapped_in_and_what_raises_the_error_event(
+    config: dict[str, Any], status: int, swaps: bool, errors: bool
+) -> None:
+    """The first rule matching is htmx's (``RegExp.test`` semantics)."""
+    rule = next(
+        r for r in config["responseHandling"] if re.search(r["code"], str(status))
+    )
+    assert (rule["swap"], rule.get("error", False)) == (swaps, errors)
 
 
 class TestSettling:

@@ -1,584 +1,247 @@
-"""
-Tests for APIClient.
+"""``APIClient`` and the SSE reader over it, against a server that is only a
+function: httpx's own transport carries each request to it, so what is
+asserted is the request that left and what came back for its answer."""
 
-SSE parsing (``stream_sse_post``) is covered at the bottom with a scripted
-line stream standing in for the chat endpoint.
-
-The client owns a long-lived ``httpx.AsyncClient`` (cookie jar lives on
-that instance), so tests patch ``client._client.request`` /
-``client._client.stream`` directly instead of patching the constructor.
-
-Async tests use the ``make_client`` factory fixture so every constructed
-``APIClient`` is ``aclose()``d in teardown — without that, each test
-leaks an httpx connection pool and pytest emits ``ResourceWarning``s.
-The 3 sync constructor tests build a client inline and don't need
-cleanup since they never make a request.
-"""
-
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from http.cookies import SimpleCookie
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from app.core.client import APIClient
 from app.core.client_session import REFRESH_COOKIE, SESSION_COOKIE, cookie_name
 from app.core.config import settings
+from app.core.constants import ComponentName
 from app.core.sse import stream_sse_post
+from app.services.system.ui import get_component_title
+
+REFRESH = "/api/v1/auth/refresh"
+OK = (200, {"data": "ok"})
+EXPIRED = (401, {"detail": "expired"})
+TIMEOUT = httpx.TimeoutException("timeout")
+REFUSED = httpx.ConnectError("refused")
+WAV = {"file": ("audio.wav", b"\x00\x01", "audio/wav")}
+
+# (status, json body), or the error the network raised.
+Answer = tuple[int, Any] | Exception
 
 
-def _mock_response(
-    status_code: int = 200,
-    json_payload: dict | list | None = None,
-    raise_status: Exception | None = None,
-    content: bytes = b"x",
-) -> MagicMock:
-    """Build a mock httpx.Response for a single request call."""
-    response = MagicMock()
-    response.status_code = status_code
-    response.content = content
-    response.json.return_value = json_payload if json_payload is not None else {}
-    if raise_status is None:
-        response.raise_for_status = MagicMock()
-    else:
-        response.raise_for_status = MagicMock(side_effect=raise_status)
-    return response
+class Server:
+    """Gives ``answers`` in turn, the last one from then on, and keeps every
+    request it was sent."""
+
+    def __init__(self, *answers: Answer) -> None:
+        self.answers = list(answers)
+        self.asked: list[httpx.Request] = []
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.asked.append(request)
+        await asyncio.sleep(0)  # as a network does: others get their turn
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        status, body = answer
+        if isinstance(body, str):
+            return httpx.Response(status, text=body)
+        return httpx.Response(status, json=body) if body else httpx.Response(status)
+
+
+Wire = Callable[..., tuple[APIClient, Server]]
 
 
 @pytest.fixture
-async def make_client() -> AsyncIterator[Callable[..., APIClient]]:
-    """Factory that builds APIClients and aclose's them on teardown.
-
-    Tests can call ``make_client(on_unauthorized=...)`` etc. to
-    customize, and the fixture guarantees cleanup whether the test
-    passes or fails.
-    """
+async def wire() -> AsyncIterator[Wire]:
+    """``wire(*answers, **client_options)``: a client and the server that
+    answers it, its connections closed after the test."""
     clients: list[APIClient] = []
 
-    def _make(**kwargs: Any) -> APIClient:
-        kwargs.setdefault("base_url", "http://test")
-        client = APIClient(**kwargs)
-        clients.append(client)
-        return client
+    def build(*answers: Answer, **options: Any) -> tuple[APIClient, Server]:
+        server = Server(*answers)
+        transport = httpx.MockTransport(server)
+        clients.append(APIClient("http://test", transport=transport, **options))
+        return clients[-1], server
 
-    yield _make
+    yield build
 
     for client in clients:
         await client.aclose()
 
 
-class TestAPIClient:
-    def test_default_base_url(self) -> None:
-        """It follows the configured address, not a literal port: the
-        published port moves when ``make serve`` finds 8000 taken."""
-        from app.core.config import settings
+@pytest.fixture
+def signed_out() -> list[bool]:
+    """Marked each time the client says it is no longer signed in."""
+    return []
 
-        assert APIClient().base_url == settings.API_BASE_URL
 
-    def test_custom_base_url(self) -> None:
-        client = APIClient(base_url="http://example.com")
-        assert client.base_url == "http://example.com"
+def test_the_default_base_url_is_the_configured_one() -> None:
+    """Not a literal port: the published one moves when ``make serve`` finds
+    8000 taken."""
+    assert APIClient().base_url == settings.API_BASE_URL
 
-    def test_custom_timeout(self) -> None:
-        client = APIClient(timeout=30.0)
-        assert client.timeout == 30.0
 
-    @pytest.mark.asyncio
-    async def test_get_success(self, make_client: Callable[..., APIClient]) -> None:
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            return_value=_mock_response(200, {"data": "ok"})
-        )
-
-        result = await client.get("/api/test")
-
-        assert result == {"data": "ok"}
-
-    @pytest.mark.asyncio
-    async def test_get_timeout_returns_none(
-        self, make_client: Callable[..., APIClient]
+class TestRequests:
+    async def test_a_get_answers_its_json_and_clears_the_last_error(
+        self, wire: Wire
     ) -> None:
-        import httpx
+        """It names itself, so its sessions list as the frontend that made
+        them (Overseer > Sessions), not as a bare ``python-httpx``. Cookies
+        carry its sign-in: it adds no Authorization header of its own."""
+        client, server = wire(OK)
+        client.last_error = "stale failure from a previous call"
 
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            side_effect=httpx.TimeoutException("timeout")
+        assert await client.get("/api/test") == {"data": "ok"}
+        assert client.last_error is None
+        (request,) = server.asked
+        assert str(request.url) == "http://test/api/test"
+        assert request.headers["user-agent"] == get_component_title(
+            ComponentName.FRONTEND
         )
+        assert "authorization" not in request.headers
+        assert request.extensions["timeout"]["read"] == client.timeout == 10.0
 
-        result = await client.get("/api/test")
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_get_connect_error_returns_none(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        import httpx
-
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            side_effect=httpx.ConnectError("refused")
-        )
-
-        result = await client.get("/api/test")
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_get_http_error_returns_none(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        import httpx
-
-        client = make_client()
-        response = _mock_response(
-            500,
-            raise_status=httpx.HTTPStatusError(
-                "500", request=MagicMock(), response=MagicMock(status_code=500)
+    # ``last_error`` is the log line's detail for a caller that just got None:
+    # without it the UI cannot say WHAT failed.
+    @pytest.mark.parametrize(
+        ("answer", "said"),
+        [
+            pytest.param((204, None), None, id="no_content"),
+            pytest.param(TIMEOUT, "POST /api/x timed out after 10s", id="timeout"),
+            pytest.param(
+                REFUSED, "Could not connect to the API (POST /api/x)", id="refused"
             ),
-        )
-        client._client.request = AsyncMock(return_value=response)  # type: ignore[method-assign]
-
-        result = await client.get("/api/test")
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_204_returns_none(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            return_value=_mock_response(204)
-        )
-
-        result = await client.get("/api/test")
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_no_authorization_header_attached_by_client(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        """
-        Cookies are the auth carrier for this client session, so the client
-        must NOT manually attach Authorization headers. Callers may still
-        pass explicit headers when needed.
-        """
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            return_value=_mock_response(200, {"ok": True})
-        )
-
-        await client.get("/api/test")
-
-        _, kwargs = client._client.request.call_args
-        headers = kwargs.get("headers") or {}
-        assert "Authorization" not in headers
-
-    @pytest.mark.asyncio
-    async def test_401_invokes_on_unauthorized_callback(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        import httpx
-
-        called: list[bool] = []
-
-        def on_unauthorized() -> None:
-            called.append(True)
-
-        client = make_client(on_unauthorized=on_unauthorized)
-        response = _mock_response(
-            401,
-            raise_status=httpx.HTTPStatusError(
-                "401", request=MagicMock(), response=MagicMock(status_code=401)
+            pytest.param(
+                (422, {"detail": "QIF import requires a target account_id."}),
+                "POST /api/x failed with HTTP 422: "
+                "QIF import requires a target account_id.",
+                id="an_error_with_its_detail",
             ),
-        )
-        client._client.request = AsyncMock(return_value=response)  # type: ignore[method-assign]
-
-        result = await client.get("/api/test")
-
-        assert result is None
-        assert called == [True]
-
-    @pytest.mark.asyncio
-    async def test_async_on_unauthorized_supported(
-        self, make_client: Callable[..., APIClient]
+        ],
+    )
+    async def test_no_answer_is_none_and_says_why(
+        self, wire: Wire, answer: Answer, said: str | None
     ) -> None:
-        import httpx
+        client, _ = wire(answer)
+        assert await client.post("/api/x") is None
+        assert client.last_error == said
 
-        called: list[bool] = []
+    async def test_a_form_is_sent_form_encoded(self, wire: Wire) -> None:
+        client, server = wire(OK)
+        form = {"username": "u@x.com", "password": "pw"}
+        assert await client.post_form("/api/v1/auth/token", form) == {"data": "ok"}
+        (request,) = server.asked
+        assert request.content == b"username=u%40x.com&password=pw"
+        assert request.headers["content-type"] == "application/x-www-form-urlencoded"
 
-        async def on_unauthorized() -> None:
-            called.append(True)
-
-        client = make_client(on_unauthorized=on_unauthorized)
-        response = _mock_response(
-            401,
-            raise_status=httpx.HTTPStatusError(
-                "401", request=MagicMock(), response=MagicMock(status_code=401)
-            ),
-        )
-        client._client.request = AsyncMock(return_value=response)  # type: ignore[method-assign]
-
-        await client.get("/api/test")
-
-        assert called == [True]
-
-    @pytest.mark.asyncio
-    async def test_on_unauthorized_recursion_guard_fires_handler_only_once(
-        self, make_client: Callable[..., APIClient]
+    async def test_an_upload_can_take_longer_than_the_client_allows(
+        self, wire: Wire
     ) -> None:
-        """
-        If the ``on_unauthorized`` handler itself triggers another 401
-        (canonical case: ``sign_out`` calls ``/auth/logout`` which 401s
-        on a stale cookie), the handler must NOT recurse forever — the
-        in-flight guard should suppress the nested ``_emit_unauthorized``
-        and let the handler complete normally.
-        """
-        import httpx
+        """An endpoint that works before it answers (the finance file import)
+        needs more than the client-wide 10s without loosening every other
+        call's budget; one that still runs out reports the budget it had."""
+        client, server = wire(OK, TIMEOUT)
+        for answered in ({"data": "ok"}, None):
+            body = await client.post_multipart("/api/x", files=WAV, timeout=300.0)
+            assert body == answered
+        assert client.last_error == "POST /api/x timed out after 300s"
+        request = server.asked[0]
+        assert request.extensions["timeout"]["read"] == 300.0
+        # httpx names the boundary: a Content-Type set by hand would lose it.
+        assert "boundary=" in request.headers["content-type"]
+        assert b"\x00\x01" in request.content
 
-        call_count = 0
+    def test_a_file_import_is_given_a_longer_budget(self) -> None:
+        """A 10s default silently killed real imports."""
+        imports_flow = pytest.importorskip(
+            "app.components.frontend.dashboard.modals.finance_modal"
+            ".transactions_panel.imports_flow",
+            reason="finance UI not part of this stack",
+        )
+        assert imports_flow._IMPORT_TIMEOUT_SECONDS > APIClient().timeout
 
-        async def on_unauthorized() -> None:
-            nonlocal call_count
-            call_count += 1
-            # Re-enter the client during the handler. The mocked
-            # request below also returns 401, which would otherwise
-            # fire on_unauthorized a second time.
+    @pytest.mark.parametrize(
+        ("answer", "status", "body"),
+        [
+            ((200, {"ok": True}), 200, {"ok": True}),
+            ((204, None), 204, None),
+            ((403, {"detail": "forbidden"}), 403, {"detail": "forbidden"}),
+            (REFUSED, 0, None),
+        ],
+        ids=["ok", "no_content", "refused", "unreachable"],
+    )
+    async def test_request_with_status_hides_neither_code_nor_body(
+        self, wire: Wire, answer: Answer, status: int, body: Any
+    ) -> None:
+        client, _ = wire(answer)
+        got = await client.request_with_status("DELETE", "/api/orgs/1")
+        assert got == (status, body)
+
+
+class TestSignedOut:
+    """A 401 is answered with one refresh and a retry; only when that fails
+    does the client say it is signed out."""
+
+    async def test_a_401_refreshes_and_the_caller_sees_the_retry(
+        self, wire: Wire, signed_out: list[bool]
+    ) -> None:
+        client, server = wire(
+            EXPIRED,
+            (200, {"access_token": "new"}),
+            OK,
+            on_unauthorized=lambda: signed_out.append(True),
+        )
+        assert await client.get("/api/test") == {"data": "ok"}
+        assert [r.url.path for r in server.asked] == ["/api/test", REFRESH, "/api/test"]
+        assert signed_out == []
+
+    @pytest.mark.parametrize(
+        "ask",
+        [
+            pytest.param(lambda c: c.get("/api/x"), id="get"),
+            pytest.param(lambda c: c.post_form("/api/x", {"x": "y"}), id="form"),
+            pytest.param(lambda c: c.post_multipart("/api/x", files=WAV), id="upload"),
+        ],
+    )
+    async def test_a_refresh_refused_too_says_so_once(
+        self, wire: Wire, signed_out: list[bool], ask: Callable[[APIClient], Any]
+    ) -> None:
+        client, server = wire(EXPIRED, on_unauthorized=lambda: signed_out.append(True))
+        assert await ask(client) is None
+        assert signed_out == [True]
+        assert [r.url.path for r in server.asked] == ["/api/x", REFRESH]
+
+    async def test_a_status_aware_request_and_a_stream_say_so_too(
+        self, wire: Wire, signed_out: list[bool]
+    ) -> None:
+        client, _ = wire(EXPIRED, on_unauthorized=lambda: signed_out.append(True))
+        assert await client.request_with_status("GET", "/api/x") == EXPIRED
+        assert signed_out == [True]
+        async with client.stream("GET", "/events/stream") as response:
+            assert response.status_code == 401
+        assert signed_out == [True, True]
+
+    async def test_a_handler_that_draws_another_401_runs_once(self, wire: Wire) -> None:
+        """``sign_out`` calls ``/auth/logout``, which 401s on a stale cookie:
+        without the guard the handler would call itself forever."""
+        calls: list[str] = []
+
+        async def sign_out() -> None:
+            calls.append("sign_out")
             await client.post("/api/v1/auth/logout")
 
-        client = make_client(on_unauthorized=on_unauthorized)
-        response = _mock_response(
-            401,
-            raise_status=httpx.HTTPStatusError(
-                "401", request=MagicMock(), response=MagicMock(status_code=401)
-            ),
-        )
-        client._client.request = AsyncMock(return_value=response)  # type: ignore[method-assign]
-
+        client, _ = wire(EXPIRED, on_unauthorized=sign_out)
         await client.get("/api/test")
+        assert calls == ["sign_out"]
 
-        assert call_count == 1, (
-            f"on_unauthorized fired {call_count} times — recursion guard "
-            "should clamp to 1 even when the handler triggers a nested 401."
-        )
+    async def test_a_refused_refresh_does_not_refresh_itself(self, wire: Wire) -> None:
+        client, server = wire(EXPIRED)
+        assert await client.post(REFRESH) is None
+        assert len(server.asked) == 1
 
-    @pytest.mark.asyncio
-    async def test_401_refreshes_and_retries(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        """First call 401s, refresh succeeds, retry returns 200.
-        ``on_unauthorized`` must NOT fire — the user sees a clean 200."""
-        import httpx
 
-        called: list[bool] = []
-
-        async def on_unauthorized() -> None:
-            called.append(True)
-
-        client = make_client(on_unauthorized=on_unauthorized)
-
-        # The mock sees three calls in order: original (401), refresh (200),
-        # retry (200). We script the responses by side_effect.
-        original_401 = _mock_response(
-            401,
-            raise_status=httpx.HTTPStatusError(
-                "401", request=MagicMock(), response=MagicMock(status_code=401)
-            ),
-        )
-        refresh_ok = _mock_response(200, {"access_token": "new"})
-        retry_ok = _mock_response(200, {"data": "ok"})
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            side_effect=[original_401, refresh_ok, retry_ok],
-        )
-
-        result = await client.get("/api/test")
-
-        assert result == {"data": "ok"}
-        assert called == []  # refresh succeeded, no logout fired
-        assert client._client.request.call_count == 3
-        # The middle call targeted /auth/refresh.
-        refresh_call_args = client._client.request.call_args_list[1]
-        assert "/api/v1/auth/refresh" in refresh_call_args.args[1]
-
-    @pytest.mark.asyncio
-    async def test_401_refresh_fails_fires_on_unauthorized(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        """If refresh itself returns non-200, fall back to the existing
-        ``on_unauthorized`` path — no infinite retry loop."""
-        import httpx
-
-        called: list[bool] = []
-
-        async def on_unauthorized() -> None:
-            called.append(True)
-
-        client = make_client(on_unauthorized=on_unauthorized)
-
-        original_401 = _mock_response(
-            401,
-            raise_status=httpx.HTTPStatusError(
-                "401", request=MagicMock(), response=MagicMock(status_code=401)
-            ),
-        )
-        # Refresh also 401s. _try_refresh reads status_code (no raise).
-        refresh_401 = _mock_response(401)
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            side_effect=[original_401, refresh_401],
-        )
-
-        result = await client.get("/api/test")
-
-        assert result is None
-        assert called == [True]
-
-    @pytest.mark.asyncio
-    async def test_refresh_endpoint_401_does_not_recurse(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        """A direct ``post('/api/v1/auth/refresh')`` that 401s must not try
-        to refresh itself — that would loop forever. The retry layer is
-        gated on the endpoint."""
-        import httpx
-
-        client = make_client()
-        response = _mock_response(
-            401,
-            raise_status=httpx.HTTPStatusError(
-                "401", request=MagicMock(), response=MagicMock(status_code=401)
-            ),
-        )
-        client._client.request = AsyncMock(return_value=response)  # type: ignore[method-assign]
-
-        result = await client.post("/api/v1/auth/refresh")
-
-        assert result is None
-        # Exactly one request — no refresh-and-retry of itself.
-        assert client._client.request.call_count == 1
-
-    @pytest.mark.asyncio
-    async def test_post_form_sends_form_encoded_body(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            return_value=_mock_response(200, {"access_token": "abc"})
-        )
-
-        result = await client.post_form(
-            "/api/v1/auth/token",
-            {"username": "u@x.com", "password": "pw"},
-        )
-
-        assert result == {"access_token": "abc"}
-        _, kwargs = client._client.request.call_args
-        assert kwargs["data"] == {"username": "u@x.com", "password": "pw"}
-        assert kwargs.get("json") is None
-        assert kwargs["headers"]["Content-Type"] == "application/x-www-form-urlencoded"
-
-    @pytest.mark.asyncio
-    async def test_post_form_returns_none_on_error(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        import httpx
-
-        client = make_client()
-        response = _mock_response(
-            401,
-            raise_status=httpx.HTTPStatusError(
-                "401", request=MagicMock(), response=MagicMock(status_code=401)
-            ),
-        )
-        client._client.request = AsyncMock(return_value=response)  # type: ignore[method-assign]
-
-        result = await client.post_form("/api/v1/auth/token", {"x": "y"})
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_stream_yields_response(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-
-        response = MagicMock()
-        response.status_code = 200
-
-        stream_ctx = AsyncMock()
-        stream_ctx.__aenter__ = AsyncMock(return_value=response)
-        stream_ctx.__aexit__ = AsyncMock(return_value=None)
-        client._client.stream = MagicMock(return_value=stream_ctx)  # type: ignore[method-assign]
-
-        async with client.stream("GET", "/events/stream") as resp:
-            assert resp is response
-
-        # No Authorization header is set by the stream() helper either.
-        args, kwargs = client._client.stream.call_args
-        # The shape is stream(method, url, **kwargs) — verify URL was built.
-        assert "/events/stream" in args[1]
-
-    @pytest.mark.asyncio
-    async def test_stream_emits_unauthorized_on_401(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        called: list[bool] = []
-
-        client = make_client(on_unauthorized=lambda: called.append(True))
-
-        response = MagicMock()
-        response.status_code = 401
-
-        stream_ctx = AsyncMock()
-        stream_ctx.__aenter__ = AsyncMock(return_value=response)
-        stream_ctx.__aexit__ = AsyncMock(return_value=None)
-        client._client.stream = MagicMock(return_value=stream_ctx)  # type: ignore[method-assign]
-
-        async with client.stream("GET", "/events/stream") as _:
-            pass
-
-        assert called == [True]
-
-    # ---- request_with_status ----
-
-    @pytest.mark.asyncio
-    async def test_request_with_status_returns_status_and_body_on_200(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            return_value=_mock_response(200, {"ok": True})
-        )
-
-        status, body = await client.request_with_status("GET", "/api/x")
-
-        assert status == 200
-        assert body == {"ok": True}
-
-    @pytest.mark.asyncio
-    async def test_request_with_status_returns_204_with_none_body(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            return_value=_mock_response(204, content=b"")
-        )
-
-        status, body = await client.request_with_status("DELETE", "/api/x")
-
-        assert status == 204
-        assert body is None
-
-    @pytest.mark.asyncio
-    async def test_request_with_status_returns_4xx_without_raising(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            return_value=_mock_response(403, {"detail": "forbidden"})
-        )
-
-        status, body = await client.request_with_status("DELETE", "/api/orgs/1")
-
-        assert status == 403
-        assert body == {"detail": "forbidden"}
-
-    @pytest.mark.asyncio
-    async def test_request_with_status_returns_zero_on_network_error(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        import httpx
-
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            side_effect=httpx.ConnectError("refused")
-        )
-
-        status, body = await client.request_with_status("GET", "/api/x")
-
-        assert status == 0
-        assert body is None
-
-    @pytest.mark.asyncio
-    async def test_request_with_status_fires_on_unauthorized_on_401(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        called: list[bool] = []
-
-        client = make_client(on_unauthorized=lambda: called.append(True))
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            return_value=_mock_response(401, {"detail": "expired"})
-        )
-
-        status, _body = await client.request_with_status("GET", "/api/x")
-
-        assert status == 401
-        assert called == [True]
-
-    # ---- post_multipart ----
-
-    @pytest.mark.asyncio
-    async def test_post_multipart_sends_files_without_setting_content_type(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            return_value=_mock_response(200, {"text": "hello"})
-        )
-
-        files = {"file": ("audio.wav", b"\x00\x01", "audio/wav")}
-        result = await client.post_multipart("/api/v1/transcribe", files=files)
-
-        assert result == {"text": "hello"}
-        _, kwargs = client._client.request.call_args
-        assert kwargs["files"] == files
-        # httpx infers multipart Content-Type from files=, so we must NOT
-        # set it manually (would clobber the boundary).
-        assert "Content-Type" not in kwargs.get("headers", {})
-
-    @pytest.mark.asyncio
-    async def test_post_multipart_fires_on_unauthorized_on_401(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        import httpx
-
-        called: list[bool] = []
-        client = make_client(on_unauthorized=lambda: called.append(True))
-        response = _mock_response(
-            401,
-            raise_status=httpx.HTTPStatusError(
-                "401", request=MagicMock(), response=MagicMock(status_code=401)
-            ),
-        )
-        client._client.request = AsyncMock(return_value=response)  # type: ignore[method-assign]
-
-        files = {"file": ("a.wav", b"\x00", "audio/wav")}
-        result = await client.post_multipart("/api/v1/transcribe", files=files)
-
-        assert result is None
-        assert called == [True]
-
-    @pytest.mark.asyncio
-    async def test_post_multipart_returns_none_on_network_error(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        import httpx
-
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            side_effect=httpx.ConnectError("refused")
-        )
-
-        files = {"file": ("a.wav", b"\x00", "audio/wav")}
-        result = await client.post_multipart("/api/v1/transcribe", files=files)
-
-        assert result is None
-
-    # ---- cookie jar lifecycle ----
-
-    def test_the_cookies_carry_the_projects_name(self) -> None:
+class TestCookies:
+    def test_they_carry_the_projects_name(self) -> None:
         """Browsers share cookies across a host's ports: two apps on
         localhost (:8000, :8002) named theirs alike and signed each other
         out, each refusing the other's refresh token."""
@@ -594,215 +257,20 @@ class TestAPIClient:
         monkeypatch.setattr(settings, "PROJECT_NAME", "Café app.v2")
         SimpleCookie()[cookie_name("session")] = "x"  # CookieError otherwise
 
-    @pytest.mark.asyncio
-    async def test_clear_cookies_drops_every_cookie_in_jar(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
+    async def test_clear_cookies_leaves_none_to_replay(self, wire: Wire) -> None:
         """``logout`` calls this so a stale cookie cannot be replayed."""
-        client = make_client()
-        client._client.cookies.set(SESSION_COOKIE, "tok-abc", domain="test")
-        assert SESSION_COOKIE in dict(client._client.cookies)
-
+        client, server = wire(OK)
+        client.set_cookie(SESSION_COOKIE, "tok-abc")
+        await client.get("/api/test")
         client.clear_cookies()
+        await client.get("/api/test")
+        sent = [r.headers.get("cookie") for r in server.asked]
+        assert sent == [f"{SESSION_COOKIE}=tok-abc", None]
 
-        assert dict(client._client.cookies) == {}
-
-    @pytest.mark.asyncio
-    async def test_aclose_releases_underlying_client(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        """Session teardown must release the connection pool."""
-        client = make_client()
-        client._client.aclose = AsyncMock()  # type: ignore[method-assign]
-
+    async def test_aclose_releases_the_connection_pool(self, wire: Wire) -> None:
+        client, _ = wire(OK)
         await client.aclose()
-
-        client._client.aclose.assert_awaited_once()
-
-
-class TestPerRequestTimeout:
-    """Long-running endpoints (the finance file import) need more than the
-    client-wide 10s without loosening every other call's budget."""
-
-    @pytest.mark.asyncio
-    async def test_multipart_timeout_override_reaches_httpx(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            return_value=_mock_response(200, {"ok": True})
-        )
-
-        await client.post_multipart(
-            "/api/v1/finance/import",
-            files={"file": ("a.qif", b"x", "application/octet-stream")},
-            timeout=300.0,
-        )
-
-        assert client._client.request.call_args.kwargs["timeout"] == 300.0
-
-    @pytest.mark.asyncio
-    async def test_without_override_the_client_default_applies(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            return_value=_mock_response(200, {"ok": True})
-        )
-
-        await client.get("/api/test")
-
-        # No per-request timeout kwarg: the AsyncClient's own default rules.
-        assert "timeout" not in client._client.request.call_args.kwargs
-
-    @pytest.mark.asyncio
-    async def test_timeout_error_reports_the_effective_budget(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        import httpx
-
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            side_effect=httpx.TimeoutException("timeout")
-        )
-
-        await client.post_multipart(
-            "/api/v1/finance/import",
-            files={"file": ("a.qif", b"x", "application/octet-stream")},
-            timeout=300.0,
-        )
-
-        assert client.last_error is not None
-        assert "300" in client.last_error
-        assert "10" not in client.last_error.split("300")[0]
-
-
-class TestImportUploadsGetALongerBudget:
-    """The finance import call sites must actually USE the override.
-
-    The plumbing below is tested above; this pins the call sites, which is
-    where a 10s default silently killed real imports.
-    """
-
-    def test_import_budget_exceeds_the_client_default(self) -> None:
-        imports_flow = pytest.importorskip(
-            "app.components.frontend.dashboard.modals.finance_modal"
-            ".transactions_panel.imports_flow",
-            reason="finance UI not part of this stack",
-        )
-
-        assert imports_flow._IMPORT_TIMEOUT_SECONDS > APIClient().timeout
-
-    @pytest.mark.asyncio
-    async def test_in_request_import_calls_pass_the_budget(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        # The endpoints that parse the file and run the plan before
-        # responding. (/api/v1/finance/import is exempt: it returns a job
-        # id immediately and streams progress.)
-        imports_flow = pytest.importorskip(
-            "app.components.frontend.dashboard.modals.finance_modal"
-            ".transactions_panel.imports_flow",
-            reason="finance UI not part of this stack",
-        )
-        budget = imports_flow._IMPORT_TIMEOUT_SECONDS
-
-        for endpoint in (
-            "/api/v1/finance/import/preview",
-            "/api/v1/finance/import-investments/preview",
-            "/api/v1/finance/import-investments",
-        ):
-            client = make_client()
-            client._client.request = AsyncMock(  # type: ignore[method-assign]
-                return_value=_mock_response(200, {"ok": True})
-            )
-            await client.post_multipart(
-                endpoint,
-                files={"file": ("a.csv", b"x", "application/octet-stream")},
-                timeout=budget,
-            )
-            sent = client._client.request.call_args.kwargs["timeout"]
-            assert sent == budget, endpoint
-
-
-class TestLastError:
-    """``last_error`` keeps the real failure reason for UI surfaces.
-
-    The client's contract is "None on error, details in the log" - which
-    leaves the UI unable to say WHAT failed. ``last_error`` carries the
-    same detail the log line gets, for the caller that just got None.
-    """
-
-    @pytest.mark.asyncio
-    async def test_success_clears_last_error(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            return_value=_mock_response(200, {"ok": True})
-        )
-        client.last_error = "stale failure from a previous call"
-
-        await client.get("/api/test")
-
-        assert client.last_error is None
-
-    @pytest.mark.asyncio
-    async def test_timeout_records_endpoint_and_budget(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        import httpx
-
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            side_effect=httpx.TimeoutException("timeout")
-        )
-
-        await client.post("/api/v1/finance/import")
-
-        assert client.last_error is not None
-        assert "timed out" in client.last_error
-        assert "/api/v1/finance/import" in client.last_error
-        assert "10" in client.last_error  # the default timeout budget
-
-    @pytest.mark.asyncio
-    async def test_http_error_records_status_and_response_detail(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        import httpx
-
-        client = make_client()
-        response = _mock_response(
-            422, {"detail": "QIF import requires a target account_id."}
-        )
-        response.raise_for_status = MagicMock(
-            side_effect=httpx.HTTPStatusError(
-                "422", request=MagicMock(), response=response
-            )
-        )
-        client._client.request = AsyncMock(return_value=response)  # type: ignore[method-assign]
-
-        await client.post("/api/v1/finance/import")
-
-        assert client.last_error is not None
-        assert "422" in client.last_error
-        assert "QIF import requires a target account_id." in client.last_error
-
-    @pytest.mark.asyncio
-    async def test_connect_error_records_last_error(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        import httpx
-
-        client = make_client()
-        client._client.request = AsyncMock(  # type: ignore[method-assign]
-            side_effect=httpx.ConnectError("refused")
-        )
-
-        await client.get("/api/test")
-
-        assert client.last_error is not None
-        assert "connect" in client.last_error.lower()
+        assert client._client.is_closed
 
 
 class TestGetCache:
@@ -815,214 +283,75 @@ class TestGetCache:
     read its own write stale.
     """
 
-    @pytest.mark.asyncio
-    async def test_second_read_within_ttl_does_not_refetch(
-        self, make_client: Callable[..., APIClient]
+    async def test_a_burst_and_a_later_read_share_one_request(self, wire: Wire) -> None:
+        client, server = wire(OK)
+        burst = [client.get("/api/x", cache_ttl=30) for _ in range(8)]
+        assert await asyncio.gather(*burst) == [{"data": "ok"}] * 8
+        assert await client.get("/api/x", cache_ttl=30) == {"data": "ok"}
+        assert len(server.asked) == 1
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            pytest.param(
+                {"params": {"days": 30}, "cache_ttl": 30},
+                {"params": {"days": 90}, "cache_ttl": 30},
+                id="other_params",
+            ),
+            pytest.param({}, {}, id="nobody_asked_for_the_cache"),
+        ],
+    )
+    async def test_every_other_read_is_its_own_request(
+        self, wire: Wire, first: dict[str, Any], second: dict[str, Any]
     ) -> None:
-        client = make_client()
-        fetch = AsyncMock(return_value={"items": [1]})
-        client._perform_request = fetch  # type: ignore[method-assign]
+        client, server = wire(OK)
+        await client.get("/api/x", **first)
+        await client.get("/api/x", **second)
+        assert len(server.asked) == 2
 
-        first = await client.get("/api/v1/finance/accounts", cache_ttl=30)
-        second = await client.get("/api/v1/finance/accounts", cache_ttl=30)
+    async def test_a_write_drops_what_was_kept(self, wire: Wire) -> None:
+        client, server = wire(OK)
+        await client.get("/api/x", cache_ttl=30)
+        await client.post("/api/x", json={"name": "New"})
+        await client.get("/api/x", cache_ttl=30)
+        assert [r.method for r in server.asked] == ["GET", "POST", "GET"]
 
-        assert first == second == {"items": [1]}
-        assert fetch.await_count == 1
-
-    @pytest.mark.asyncio
-    async def test_distinct_params_are_distinct_entries(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        fetch = AsyncMock(return_value={"items": []})
-        client._perform_request = fetch  # type: ignore[method-assign]
-
-        await client.get("/api/x", params={"days": 30}, cache_ttl=30)
-        await client.get("/api/x", params={"days": 90}, cache_ttl=30)
-
-        assert fetch.await_count == 2
-
-    @pytest.mark.asyncio
-    async def test_concurrent_burst_coalesces_to_one_request(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        import asyncio
-
-        client = make_client()
-
-        async def slow_fetch(*args: Any, **kwargs: Any) -> dict:
-            await asyncio.sleep(0)
-            return {"items": [1]}
-
-        fetch = AsyncMock(side_effect=slow_fetch)
-        client._perform_request = fetch  # type: ignore[method-assign]
-
-        results = await asyncio.gather(
-            *(client.get("/api/v1/finance/accounts", cache_ttl=30) for _ in range(8))
-        )
-
-        assert all(r == {"items": [1]} for r in results)
-        assert fetch.await_count == 1
-
-    @pytest.mark.asyncio
-    async def test_a_write_invalidates_the_cache(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        fetch = AsyncMock(return_value={"items": [1]})
-        client._perform_request = fetch  # type: ignore[method-assign]
-
-        await client.get("/api/v1/finance/accounts", cache_ttl=30)
-        await client.post("/api/v1/finance/accounts", json={"name": "New"})
-        await client.get("/api/v1/finance/accounts", cache_ttl=30)
-
-        get_calls = [c for c in fetch.await_args_list if c.args[0] == "GET"]
-        assert len(get_calls) == 2
-
-    @pytest.mark.asyncio
-    async def test_an_error_result_is_not_cached(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        fetch = AsyncMock(side_effect=[None, {"items": [1]}])
-        client._perform_request = fetch  # type: ignore[method-assign]
-
-        first = await client.get("/api/v1/finance/accounts", cache_ttl=30)
-        second = await client.get("/api/v1/finance/accounts", cache_ttl=30)
-
-        assert first is None
-        assert second == {"items": [1]}
-        assert fetch.await_count == 2
-
-    @pytest.mark.asyncio
-    async def test_uncached_get_always_fetches(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        fetch = AsyncMock(return_value={"items": [1]})
-        client._perform_request = fetch  # type: ignore[method-assign]
-
-        await client.get("/api/v1/finance/accounts")
-        await client.get("/api/v1/finance/accounts")
-
-        assert fetch.await_count == 2
+    async def test_a_failed_read_is_not_kept(self, wire: Wire) -> None:
+        client, _ = wire(REFUSED, OK)
+        read = [await client.get("/api/x", cache_ttl=30) for _ in range(2)]
+        assert read == [None, {"data": "ok"}]
 
 
 class TestStreamSsePost:
     """SSE parsing: event/data line pairs become (event, payload) tuples."""
 
-    def _streaming_response(self, lines: list[str]) -> MagicMock:
-        response = MagicMock()
-        response.status_code = 200
-
-        async def aiter_lines() -> AsyncIterator[str]:
-            for line in lines:
-                yield line
-
-        response.aiter_lines = aiter_lines
-        return response
-
-    def _wire(self, client: APIClient, response: MagicMock) -> None:
-        stream_ctx = AsyncMock()
-        stream_ctx.__aenter__ = AsyncMock(return_value=response)
-        stream_ctx.__aexit__ = AsyncMock(return_value=None)
-        client._client.stream = MagicMock(return_value=stream_ctx)  # type: ignore[method-assign]
-
-    @pytest.mark.asyncio
-    async def test_parses_sse_event_data_pairs(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        self._wire(
-            client,
-            self._streaming_response(
-                [
-                    "event: connect",
-                    'data: {"status": "connected"}',
-                    "",
-                    "event: chunk",
-                    'data: {"content": "Hel", "is_final": false}',
-                    "",
-                    "event: chunk",
-                    'data: {"content": "lo", "is_final": false}',
-                    "",
-                    "event: final",
-                    'data: {"content": "Hello", "is_final": true}',
-                    "",
-                ]
-            ),
-        )
-
-        events = [
-            (event, payload)
-            async for event, payload in stream_sse_post(
-                client, "/api/v1/ai/chat/stream", {"message": "hi"}
+    async def test_each_event_comes_with_its_payload(self, wire: Wire) -> None:
+        """A line that is not JSON is skipped, not the end of the turn."""
+        client, server = wire(
+            (
+                200,
+                "event: connect\n"
+                'data: {"status": "connected"}\n\n'
+                "event: chunk\n"
+                "data: {not json\n\n"
+                "event: chunk\n"
+                'data: {"content": "Hello", "is_final": false}\n\n'
+                "event: final\n"
+                'data: {"content": "Hello", "is_final": true}\n\n',
             )
-        ]
-
-        assert [event for event, _payload in events] == [
-            "connect",
-            "chunk",
-            "chunk",
-            "final",
-        ]
-        assert events[1][1]["content"] == "Hel"
-        assert events[3][1]["is_final"] is True
-
-    @pytest.mark.asyncio
-    async def test_bad_json_lines_are_skipped(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        self._wire(
-            client,
-            self._streaming_response(
-                [
-                    "event: chunk",
-                    "data: {not json",
-                    "event: chunk",
-                    'data: {"content": "ok"}',
-                ]
-            ),
         )
+        events = [e async for e in stream_sse_post(client, "/x", {"message": "hi"})]
+        assert events == [
+            ("connect", {"status": "connected"}),
+            ("chunk", {"content": "Hello", "is_final": False}),
+            ("final", {"content": "Hello", "is_final": True}),
+        ]
+        (request,) = server.asked
+        assert (str(request.url), request.method) == ("http://test/x", "POST")
+        # A chat turn is open-ended: only the server ends it.
+        assert request.extensions["timeout"]["read"] is None
 
-        events = [pair async for pair in stream_sse_post(client, "/x", {})]
-
-        assert len(events) == 1
-        assert events[0][1]["content"] == "ok"
-
-    @pytest.mark.asyncio
-    async def test_http_error_status_ends_stream_with_last_error(
-        self, make_client: Callable[..., APIClient]
-    ) -> None:
-        client = make_client()
-        response = self._streaming_response([])
-        response.status_code = 500
-        self._wire(client, response)
-
-        events = [pair async for pair in stream_sse_post(client, "/x", {})]
-
-        assert events == []
+    async def test_an_error_status_ends_it_and_says_which(self, wire: Wire) -> None:
+        client, _ = wire((500, None))
+        assert [e async for e in stream_sse_post(client, "/x", {})] == []
         assert client.last_error == "HTTP 500"
-
-
-@pytest.mark.asyncio
-async def test_the_client_names_itself_to_the_api(
-    make_client: Callable[..., APIClient],
-) -> None:
-    """Its sessions list as the frontend that made them (Overseer > Sessions),
-    not as a bare ``python-httpx``: the name registry's own name for it."""
-    import httpx
-
-    from app.core.constants import ComponentName
-    from app.services.system.ui import get_component_title
-
-    seen: list[str] = []
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        seen.append(request.headers["user-agent"])
-        return httpx.Response(200, json={})
-
-    client = make_client(transport=httpx.MockTransport(answer))
-    await client.get("/anything")
-    assert seen == [get_component_title(ComponentName.FRONTEND)]

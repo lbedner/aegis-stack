@@ -26,6 +26,7 @@ from app.services.mail.arrivals import arrivals
 from app.services.mail.models import MailBatch, MailMailbox, MailMessage
 from tests._mbox import message
 from tests._secret_settings import secret_settings
+from tests._services import Reruns
 from tests._session import rows_of
 
 PASSWORD = "abcd efgh ijkl mnop"
@@ -33,7 +34,7 @@ PASSWORD = "abcd efgh ijkl mnop"
 # then for what arrived after.
 pytestmark = [
     pytest.mark.queryspy(threshold=5),
-    pytest.mark.usefixtures("no_mail_hooks"),
+    pytest.mark.usefixtures("no_mail_hooks", "dispatched"),
 ]
 BOX = pull.Mailbox("imap.example.com", "sam@example.com", "Receipts", PASSWORD)
 
@@ -108,13 +109,25 @@ async def primed(open_session: OpenSession, imap: type[FakeIMAP]) -> None:
     imap.arrives(7, "receipt")
 
 
+class TestPulledAgain(Reruns):
+    writes = (MailBatch, MailMessage, MailMailbox)
+    touches = {"updated_at", "last_pulled_at"}
+
+    @pytest.fixture(autouse=True)
+    async def _primed(self, open_session: OpenSession, imap: type[FakeIMAP]) -> None:
+        self.open_session = open_session
+        await primed(open_session, imap)
+
+    async def run(self, db: AsyncSession) -> None:
+        await pull.pull_mailbox(self.open_session, BOX)
+
+
 class TestEachMessageLandsOnce:
     async def test_the_first_sight_only_notes_where_the_folder_ends(
         self,
         async_db_session: AsyncSession,
         open_session: OpenSession,
         imap: type[FakeIMAP],
-        dispatched: list[int],
     ) -> None:
         """History stays in the mailbox: a folder of years is not a day
         of model calls."""
@@ -134,7 +147,6 @@ class TestEachMessageLandsOnce:
         async_db_session: AsyncSession,
         open_session: OpenSession,
         imap: type[FakeIMAP],
-        dispatched: list[int],
     ) -> None:
         await primed(open_session, imap)
         result = await pull.pull_mailbox(open_session, BOX)
@@ -149,13 +161,11 @@ class TestEachMessageLandsOnce:
         [box] = await rows_of(async_db_session, MailMailbox)
         assert (box.uidvalidity, box.uid_last) == (100, 7)
         assert box.last_pulled_at is not None and box.last_error is None
+        [day] = await arrivals(async_db_session, owner_user_id=None)
+        assert {m.via for m in day.messages} == {f"pulled from {BOX.label}"}
 
     async def test_a_second_pull_fetches_nothing_already_seen(
-        self,
-        async_db_session: AsyncSession,
-        open_session: OpenSession,
-        imap: type[FakeIMAP],
-        dispatched: list[int],
+        self, open_session: OpenSession, imap: type[FakeIMAP]
     ) -> None:
         await primed(open_session, imap)
         await pull.pull_mailbox(open_session, BOX)
@@ -164,15 +174,12 @@ class TestEachMessageLandsOnce:
         assert await pull.pull_mailbox(open_session, BOX) is None
         assert ("SEARCH", None, "UID 8:*") in imap.calls
         assert not [c for c in imap.calls if c[0] == "FETCH"]
-        assert len(await rows_of(async_db_session, MailMessage)) == 2
-        assert len(await rows_of(async_db_session, MailBatch)) == 1
 
     async def test_a_new_uidvalidity_starts_from_now_again(
         self,
         async_db_session: AsyncSession,
         open_session: OpenSession,
         imap: type[FakeIMAP],
-        dispatched: list[int],
     ) -> None:
         """The server renumbered (a label recreated): UIDs mean
         nothing any more, so the pull notes the new end and reads what
@@ -191,23 +198,10 @@ class TestEachMessageLandsOnce:
         [box] = await rows_of(async_db_session, MailMailbox)
         assert (box.uidvalidity, box.uid_last) == (101, 3)
 
-    async def test_the_rows_say_they_were_pulled_and_from_where(
-        self,
-        async_db_session: AsyncSession,
-        open_session: OpenSession,
-        imap: type[FakeIMAP],
-        dispatched: list[int],
-    ) -> None:
-        await primed(open_session, imap)
-        await pull.pull_mailbox(open_session, BOX)
-
-        [day] = await arrivals(async_db_session, owner_user_id=None)
-        assert {m.via for m in day.messages} == {f"pulled from {BOX.label}"}
-
 
 class TestTheMailboxIsOnlyRead:
     async def test_examine_and_peek_never_a_write(
-        self, open_session: OpenSession, imap: type[FakeIMAP], dispatched: list[int]
+        self, open_session: OpenSession, imap: type[FakeIMAP]
     ) -> None:
         await primed(open_session, imap)
         await pull.pull_mailbox(open_session, BOX)
@@ -241,7 +235,6 @@ class TestWhenTheMailboxSaysNo:
         async_db_session: AsyncSession,
         open_session: OpenSession,
         imap: type[FakeIMAP],
-        dispatched: list[int],
     ) -> None:
         imap.down = True
         await pull.pull_mailbox(open_session, BOX)
@@ -267,18 +260,25 @@ class TestTheAppPassword:
         await pull.verify_password(PASSWORD)
         assert ("LOGOUT",) in imap.calls
 
-    async def test_a_refused_password_is_rejected_at_the_paste(
-        self, imap: type[FakeIMAP], named: None
+    @pytest.mark.parametrize(
+        ("down", "password", "refusal"),
+        [
+            (False, "nope nope nope nope", SecretRejectedError),
+            (True, PASSWORD, SecretUncheckedError),
+        ],
+        ids=["refused", "cannot-say"],
+    )
+    async def test_a_password_is_checked_at_the_paste(
+        self,
+        imap: type[FakeIMAP],
+        named: None,
+        down: bool,
+        password: str,
+        refusal: type[Exception],
     ) -> None:
-        with pytest.raises(SecretRejectedError):
-            await pull.verify_password("nope nope nope nope")
-
-    async def test_an_unreachable_server_cannot_say(
-        self, imap: type[FakeIMAP], named: None
-    ) -> None:
-        imap.down = True
-        with pytest.raises(SecretUncheckedError):
-            await pull.verify_password(PASSWORD)
+        imap.down = down
+        with pytest.raises(refusal):
+            await pull.verify_password(password)
 
     async def test_host_and_user_come_first(self, imap: type[FakeIMAP]) -> None:
         with secret_settings(pull.HOST, pull.USER, pull.PASSWORD):

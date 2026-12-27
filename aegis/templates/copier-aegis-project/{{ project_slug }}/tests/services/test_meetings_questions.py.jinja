@@ -6,29 +6,17 @@ code or its data could answer, names it by its topic (cards on one topic
 become one), and drops the rest, unless something was asked of it. The
 model is pydantic-ai's ``TestModel``: what is under test is the plumbing."""
 
-from typing import Any
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.services.ai.domains.spend import recording
 from app.services.meetings.domains.actions.runs import ask
 from app.services.meetings.domains.moments import clean
 from app.services.meetings.domains.moments.service import moments_of
-from tests._meetings import a_meeting, answering, said
-from tests._session import opens
+from tests._meetings import a_meeting, answering, metering, said
 
 
-@pytest.fixture(autouse=True)
-def _on_the_test_session(
-    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(clean, "get_async_session", opens(async_db_session))
-
-    async def record_usage(**_: Any) -> float:
-        return 0.0
-
-    monkeypatch.setattr(recording, "record_usage", record_usage)
+metered = metering(clean)
 
 
 async def test_the_cards_worth_asking_are_kept_and_named_by_topic(

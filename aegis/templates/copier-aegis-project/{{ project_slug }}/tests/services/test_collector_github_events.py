@@ -1,270 +1,99 @@
 """
-Tests for GitHubEventsCollector — ClickHouse-based event collection.
+Tests for GitHubEventsCollector: ClickHouse-based event collection.
 """
 
-from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
 
+import httpx
 import pytest
-from app.services.insights.adapters.collectors.github_events import GitHubEventsCollector
-from app.services.insights.constants import MetricKeys, Periods, SourceKeys
-from app.services.insights.models import InsightMetric, InsightMetricType, InsightSource
-
-from ._collector_fixtures import collector_kwargs, seed_project_for_collector
-from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+from app.services.insights.adapters.collectors import github_events
+from app.services.insights.adapters.collectors.github_events import (
+    GitHubEventsCollector,
+)
+from app.services.insights.constants import MetricKeys, SourceKeys
+from tests._fake_dns import web_answers
+from tests._session import in_turn
+
+from ._collector_fixtures import collector_kwargs, seed_project_for_collector
+from .test_collector_service import seed_source, written
 
 
-async def _seed_github_events(
-    session: AsyncSession,
-) -> tuple[InsightSource, dict[str, InsightMetricType]]:
-    """Seed github_events source with all metric types."""
-    source = InsightSource(
-        key=SourceKeys.GITHUB_EVENTS,
-        display_name="GitHub Events",
-        collection_interval_hours=6,
-        enabled=True,
-    )
-    session.add(source)
-    await session.flush()
-
-    metric_types: dict[str, InsightMetricType] = {}
-    for key in [
-        MetricKeys.FORKS,
-        MetricKeys.RELEASES,
-        MetricKeys.STAR_EVENTS,
-        MetricKeys.ACTIVITY_SUMMARY,
-    ]:
-        mt = InsightMetricType(
-            source_id=source.id,  # type: ignore[arg-type]
-            key=key,
-            display_name=key.replace("_", " ").title(),
-            unit="json" if key == MetricKeys.ACTIVITY_SUMMARY else "count",
-        )
-        session.add(mt)
-        await session.flush()
-        metric_types[key] = mt
-
-    return source, metric_types
+def _events(request: httpx.Request) -> httpx.Response:
+    """ClickHouse, each query its rows."""
+    rows: dict[str, list[list[object]]] = {
+        "ForkEvent": [["user1", "2026-04-11"], ["user2", "2026-04-10"]],
+        "ReleaseEvent": [["bot", "v1.0.0", "Version 1.0.0", "2026-04-10"]],
+        "WatchEvent": [["2026-04-10", 3], ["2026-04-11", 5]],
+        # Every type, by day; one nothing is kept for is left out.
+        "": [
+            ["2026-04-10", "IssuesEvent", 1],
+            ["2026-04-11", "PushEvent", 10],
+            ["2026-04-11", "PullRequestEvent", 2],
+            ["2026-04-11", "GollumEvent", 7],
+        ],
+    }
+    query = request.content.decode()
+    assert "repo_name = 'lbedner/aegis-stack'" in query
+    return httpx.Response(200, json={"data": next(rows[k] for k in rows if k in query)})
 
 
-# ---------------------------------------------------------------------------
-# Tests: GitHubEventsCollector
-# ---------------------------------------------------------------------------
+async def _collector(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, repo: str | None = "aegis-stack"
+) -> GitHubEventsCollector:
+    env = SimpleNamespace(INSIGHT_GITHUB_OWNER="lbedner", INSIGHT_GITHUB_REPO=repo)
+    monkeypatch.setattr(github_events, "settings", env)
+    await seed_source(db, SourceKeys.GITHUB_EVENTS)
+    project = await seed_project_for_collector(db, github_repo=repo)
+    return GitHubEventsCollector(db, **collector_kwargs(project))
 
 
-class TestGitHubEventsCollectorSuccess:
-    """Test successful collection."""
+@in_turn
+async def test_what_it_reads_is_kept_once(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web_answers(monkeypatch, _events)
+    events = await _collector(async_db_session, monkeypatch)
 
-    @pytest.mark.asyncio
-    async def test_collect_success(self, async_db_session: AsyncSession) -> None:
-        """Happy path: collect forks, releases, stars, activity summary."""
-        await _seed_github_events(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack")
+    first, second = [await events.collect() for _ in range(2)]
 
-        # Mock httpx.AsyncClient
-        mock_client = AsyncMock()
+    assert first.success and first.source_key == SourceKeys.GITHUB_EVENTS
+    assert (first.rows_written, first.rows_skipped) == (7, 0)
+    assert (second.success, second.rows_written, second.rows_skipped) == (True, 0, 7)
+    rows = await written(async_db_session)
+    assert {key: [row.value for row in its] for key, its in rows.items()} == {
+        MetricKeys.FORKS: [1, 1],
+        MetricKeys.RELEASES: [1],
+        MetricKeys.STAR_EVENTS: [3, 5],
+        MetricKeys.ACTIVITY_SUMMARY: [1, 12],
+    }
+    assert [row.metadata_["actor"] for row in rows[MetricKeys.FORKS]] == [
+        "user1",
+        "user2",
+    ]
+    assert rows[MetricKeys.RELEASES][0].metadata_["tag"] == "v1.0.0"
+    busiest = rows[MetricKeys.ACTIVITY_SUMMARY][1].metadata_
+    assert (busiest["push"], busiest["pull_requests"]) == (10, 2)
 
-        async def mock_post(url: str, **kwargs):
-            """Mock ClickHouse API responses."""
-            content = kwargs.get("content", "")
 
-            if "ForkEvent" in content:
-                # Forks: actor, day
-                return MagicMock(
-                    json=lambda: {
-                        "data": [
-                            ["user1", "2026-04-11"],
-                            ["user2", "2026-04-10"],
-                        ]
-                    },
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
-            elif "ReleaseEvent" in content:
-                # Releases: actor, tag, name, day
-                return MagicMock(
-                    json=lambda: {
-                        "data": [
-                            ["bot", "v1.0.0", "Version 1.0.0", "2026-04-10"],
-                        ]
-                    },
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
-            elif "WatchEvent" in content:
-                # Stars: day, count
-                return MagicMock(
-                    json=lambda: {
-                        "data": [
-                            ["2026-04-11", 5],
-                            ["2026-04-10", 3],
-                        ]
-                    },
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
-            else:  # Activity summary
-                # Activity: day, event_type, count
-                return MagicMock(
-                    json=lambda: {
-                        "data": [
-                            ["2026-04-11", "PushEvent", 10],
-                            ["2026-04-11", "PullRequestEvent", 2],
-                            ["2026-04-10", "IssuesEvent", 1],
-                        ]
-                    },
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
+async def test_it_is_not_collected_without_a_repo(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = web_answers(monkeypatch, _events)
 
-        mock_client.post = mock_post
+    result = await (await _collector(async_db_session, monkeypatch, None)).collect()
 
-        with patch(
-            "app.services.insights.adapters.collectors.github_events.httpx.AsyncClient"
-        ) as mock_async_client:
-            mock_async_client.return_value.__aenter__.return_value = mock_client
+    assert (result.success, asked) == (False, [])
+    assert result.error == "Missing INSIGHT_GITHUB_REPO"
 
-            with patch(
-                "app.services.insights.adapters.collectors.github_events.settings"
-            ) as mock_settings:
-                mock_settings.INSIGHT_GITHUB_TOKEN = ""
-                mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-                mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
 
-                collector = GitHubEventsCollector(async_db_session, **collector_kwargs(project))
-                result = await collector.collect()
+async def test_a_refused_query_is_told(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web_answers(monkeypatch, lambda _: httpx.Response(400))
 
-        assert result.success is True
-        assert result.source_key == SourceKeys.GITHUB_EVENTS
-        assert result.rows_written > 0
+    result = await (await _collector(async_db_session, monkeypatch)).collect()
 
-        # Verify metrics were written
-        metrics = await async_db_session.exec(select(InsightMetric))
-        assert len(metrics.all()) > 0
-
-    @pytest.mark.asyncio
-    async def test_collect_missing_config(self, async_db_session: AsyncSession) -> None:
-        """Missing INSIGHT_GITHUB_OWNER or INSIGHT_GITHUB_REPO returns error."""
-        await _seed_github_events(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner=None, github_repo=None)
-
-        with patch(
-            "app.services.insights.adapters.collectors.github_events.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_OWNER = None
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            collector = GitHubEventsCollector(async_db_session, **collector_kwargs(project))
-            result = await collector.collect()
-
-        assert result.success is False
-        assert "Missing INSIGHT_GITHUB_OWNER" in result.error
-
-    @pytest.mark.asyncio
-    async def test_collect_api_error(self, async_db_session: AsyncSession) -> None:
-        """HTTP error from ClickHouse is handled gracefully."""
-        await _seed_github_events(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack")
-
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(
-            side_effect=Exception("ClickHouse connection failed")
-        )
-
-        with patch(
-            "app.services.insights.adapters.collectors.github_events.httpx.AsyncClient"
-        ) as mock_async_client:
-            mock_async_client.return_value.__aenter__.return_value = mock_client
-
-            with patch(
-                "app.services.insights.adapters.collectors.github_events.settings"
-            ) as mock_settings:
-                mock_settings.INSIGHT_GITHUB_TOKEN = ""
-                mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-                mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-                collector = GitHubEventsCollector(async_db_session, **collector_kwargs(project))
-                result = await collector.collect()
-
-        assert result.success is False
-        assert "GitHub events collection failed" in result.error
-
-    @pytest.mark.asyncio
-    async def test_deduplication_forks(self, async_db_session: AsyncSession) -> None:
-        """Second collect doesn't duplicate fork rows."""
-        source, metric_types = await _seed_github_events(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack")
-        forks_type = metric_types[MetricKeys.FORKS]
-
-        # Pre-populate an existing fork
-        project_kwargs = {'project_id': project.id} if project is not None else {}
-        existing_fork = InsightMetric(
-            date=datetime(2026, 4, 11),
-            metric_type_id=forks_type.id,  # type: ignore[arg-type]
-            value=1.0,
-            period=Periods.EVENT,
-            metadata_={"actor": "user1", "date": "2026-04-11"},
-            **project_kwargs,
-        )
-        async_db_session.add(existing_fork)
-        await async_db_session.commit()
-
-        # Now collect with user1 already in DB
-        mock_client = AsyncMock()
-
-        async def mock_post(url: str, **kwargs):
-            content = kwargs.get("content", "")
-            if "ForkEvent" in content:
-                return MagicMock(
-                    json=lambda: {
-                        "data": [["user1", "2026-04-11"], ["user2", "2026-04-10"]]
-                    },
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
-            elif "ReleaseEvent" in content or "WatchEvent" in content:
-                return MagicMock(
-                    json=lambda: {"data": []},
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
-            else:
-                return MagicMock(
-                    json=lambda: {"data": []},
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
-
-        mock_client.post = mock_post
-
-        with patch(
-            "app.services.insights.adapters.collectors.github_events.httpx.AsyncClient"
-        ) as mock_async_client:
-            mock_async_client.return_value.__aenter__.return_value = mock_client
-
-            with patch(
-                "app.services.insights.adapters.collectors.github_events.settings"
-            ) as mock_settings:
-                mock_settings.INSIGHT_GITHUB_TOKEN = ""
-                mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-                mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-                collector = GitHubEventsCollector(async_db_session, **collector_kwargs(project))
-                result = await collector.collect()
-
-        assert result.success is True
-        # user1 should be skipped (already in DB), user2 should be new
-        assert result.rows_skipped == 1
-        assert result.rows_written >= 1
-
-        # Verify only 2 fork rows exist (original + new user2)
-        fork_metrics = await async_db_session.exec(
-            select(InsightMetric).where(InsightMetric.metric_type_id == forks_type.id)
-        )
-        fork_count = len(fork_metrics.all())
-        assert fork_count == 2
+    assert result.success is False
+    assert "GitHub events collection failed" in (result.error or "")

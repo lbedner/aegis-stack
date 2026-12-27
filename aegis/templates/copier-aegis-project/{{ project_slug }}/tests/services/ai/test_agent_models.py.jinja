@@ -1,13 +1,18 @@
 """Tests for the agent registry models and seed fixtures."""
 {% if ai_backend != "memory" %}
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import inspect
 import subprocess
 import sys
 
 import pytest
 from sqlmodel import Session, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.components.backend.startup.agent_registry import seed_agent_registry
+import app.core.db as core_db
 from app.core.tools import register_tool, unregister_tool
 from app.services.ai.domains.chat.builtin_fetchers import APP_MAP
 from app.services.ai.domains.chat.prompts import (
@@ -22,6 +27,7 @@ from app.services.ai.domains.chat.sentiment import (
 from app.services.ai.domains.chat.summary import SUMMARIZER, SUMMARY_PROMPT
 {%- endif %}
 from app.services.ai.domains.chat.tools import resolve_tools
+from app.services.ai.fixtures import load_agent_registry_fixtures
 from app.services.ai.fixtures.agent_fixtures import (
     DEFAULT_AGENT_SLUG,
     VOICE_AGENT_SLUG,
@@ -29,7 +35,8 @@ from app.services.ai.fixtures.agent_fixtures import (
     load_agent_fixtures,
 )
 from app.services.ai.models import Agent, AgentTool, Tool
-from app.services.ai.models.agents import ContextModule
+from app.services.ai.models.agents import AgentPromptChange, ContextModule
+from tests._services import Reruns
 
 
 @pytest.fixture
@@ -43,29 +50,58 @@ def session(db_session: Session) -> Session:
     return db_session
 
 
+def _agent(session: Session, slug: str = DEFAULT_AGENT_SLUG) -> Agent:
+    return session.exec(select(Agent).where(Agent.slug == slug)).one()
+
+
+HELPER = {"slug": "helper", "name": "Helper", "system_prompt": "Hi."}
+
+
+async def probe() -> str:
+    """Probe tool."""
+    return "ok"
+
+
+class TestSeededAgain(Reruns):
+    """Every boot seeds: the second gives nothing twice."""
+
+    writes = (Agent, Tool, ContextModule, AgentTool, AgentPromptChange)
+
+    async def run(self, db: AsyncSession) -> None:
+        await db.run_sync(load_agent_registry_fixtures)
+
+
 class TestAgentSeed:
-    """The default agent seed is present, correct, and idempotent."""
+    """The default agent seed is present and correct."""
 
     def test_seeds_default_agent(self, session: Session) -> None:
         counts = load_agent_fixtures(session)
 
         assert counts["agents"] == len(built_in_agents())
-        agent = session.exec(
-            select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
-        ).one()
+        agent = _agent(session)
         assert agent.is_active
         assert agent.system_prompt == get_default_system_prompt()
         # None = "use the service's active model".
         assert agent.model_id is None
 
-    def test_seeds_the_sentiment_agent(self, session: Session) -> None:
-        """Its own row, so the batch scorer's model is picked in Agents: the
-        active model until someone chooses a faster one."""
+    @pytest.mark.parametrize(
+        ("slug", "prompt"),
+        [
+            (SENTIMENT_AGENT_SLUG, SENTIMENT_SYSTEM_PROMPT),
+{%- if ai_framework == "pydantic-ai" %}
+            (SUMMARIZER, SUMMARY_PROMPT),
+{%- endif %}
+        ],
+    )
+    def test_seeds_a_background_jobs_agent(
+        self, session: Session, slug: str, prompt: str
+    ) -> None:
+        """Its own row, so the job's model is picked in Agents: the active
+        model until someone chooses a faster one."""
         load_agent_fixtures(session)
-        agent = session.exec(
-            select(Agent).where(Agent.slug == SENTIMENT_AGENT_SLUG)
-        ).one()
-        assert agent.system_prompt == SENTIMENT_SYSTEM_PROMPT
+
+        agent = _agent(session, slug)
+        assert agent.system_prompt == prompt
         assert agent.model_id is None and agent.is_active
 
     def test_seeds_her_voice(self, session: Session) -> None:
@@ -74,7 +110,7 @@ class TestAgentSeed:
         long prompt, the call's rules were passed over, 2026-12-17), and
         her grants are left empty, so the default agent's are hers."""
         load_agent_fixtures(session)
-        agent = session.exec(select(Agent).where(Agent.slug == VOICE_AGENT_SLUG)).one()
+        agent = _agent(session, VOICE_AGENT_SLUG)
         assert agent.extends == DEFAULT_AGENT_SLUG and agent.is_active
         assert agent.system_prompt == SPOKEN_SECTION
         assert (agent.tools, agent.context_modules, agent.knowledge_base_ids) == (
@@ -83,16 +119,6 @@ class TestAgentSeed:
             [],
         )
 
-{%- if ai_framework == "pydantic-ai" %}
-
-    def test_seeds_the_summarizer(self, session: Session) -> None:
-        """Its own row, so the conversation fold's model is picked in Agents
-        like any job's: the active model until someone pins one."""
-        load_agent_fixtures(session)
-        agent = session.exec(select(Agent).where(Agent.slug == SUMMARIZER)).one()
-        assert agent.system_prompt == SUMMARY_PROMPT
-        assert agent.model_id is None and agent.is_active
-{%- endif %}
 
     def test_seeds_the_pull_request_reviewer(self, session: Session) -> None:
         """Illiana reviewing (``patterns review``): her persona and the
@@ -101,7 +127,7 @@ class TestAgentSeed:
         from app.services.system.pattern_review import REVIEWER
 
         load_agent_fixtures(session)
-        agent = session.exec(select(Agent).where(Agent.slug == REVIEWER)).one()
+        agent = _agent(session, REVIEWER)
         assert agent.system_prompt.startswith(get_default_system_prompt().rstrip())
         assert "pull request" in agent.system_prompt
         # More room than the shipped default, not than this project's .env
@@ -115,9 +141,6 @@ class TestAgentSeed:
     def test_every_seeded_agent_records_its_seed(self, session: Session) -> None:
         """The seed is the first recorded change, so an agent's
         history starts at the text it was born with."""
-        from app.services.ai.fixtures import load_agent_registry_fixtures
-        from app.services.ai.models.agents import AgentPromptChange
-
         load_agent_registry_fixtures(session)
 
         agents = session.exec(select(Agent)).all()
@@ -132,9 +155,7 @@ class TestAgentSeed:
         """Her tools and modules are granted when she is seeded, once: one
         taken off her stays off, and the next boot gives nothing back."""
         load_agent_fixtures(session)
-        agent = session.exec(
-            select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
-        ).one()
+        agent = _agent(session)
         assert "ontology" in {t.name for t in agent.tools}
 
         agent.tools = []
@@ -153,9 +174,7 @@ class TestAgentSeed:
         """Her knowledge base, when she is seeded; an edit to it is her
         row's, and the next boot gives nothing back."""
         load_agent_fixtures(session)
-        agent = session.exec(
-            select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
-        ).one()
+        agent = _agent(session)
         assert agent.knowledge_base_ids == ["default"]
 
         agent.knowledge_base_ids = ["policies"]
@@ -173,10 +192,7 @@ class TestAgentSeed:
         blocks in every prompt."""
         load_agent_fixtures(session)
 
-        agent = session.exec(
-            select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
-        ).one()
-        assert {"catalog", "health"} <= {t.name for t in agent.tools}
+        assert {"catalog", "health"} <= {t.name for t in _agent(session).tools}
 
     def test_the_default_agent_knows_the_app_without_asking(
         self, session: Session
@@ -186,20 +202,8 @@ class TestAgentSeed:
 
         modules = {m.slug: m for m in session.exec(select(ContextModule)).all()}
         assert modules[APP_MAP].fetch_function == APP_MAP
-        agent = session.exec(
-            select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
-        ).one()
+        agent = _agent(session)
         assert APP_MAP in agent.context_modules
-
-    @pytest.mark.queryspy(allow_n_plus_one=True)  # seeds twice
-    def test_seed_is_idempotent(self, session: Session) -> None:
-        load_agent_fixtures(session)
-        counts = load_agent_fixtures(session)
-
-        assert counts["agents"] == 0
-        assert counts["tools"] == 0
-        agents = session.exec(select(Agent)).all()
-        assert len(agents) == len(built_in_agents())
 
     @pytest.mark.queryspy(allow_n_plus_one=True)  # three boots in turn
     def test_a_tool_new_to_the_install_reaches_an_existing_agent(
@@ -210,32 +214,25 @@ class TestAgentSeed:
         one seeded before it included, the default agent given it by
         another service (``assistant_tools``), each stamped edited so a
         warm loader cache lets it go; once taken off, it stays off."""
-        helper = {"slug": "helper", "name": "Helper", "system_prompt": "Hi."}
-        load_agent_fixtures(session, [helper])
-        agent = session.exec(select(Agent).where(Agent.slug == "helper")).one()
+        load_agent_fixtures(session, [HELPER])
+        agent = _agent(session, "helper")
         seeded = agent.updated_at
-
-        async def probe() -> str:
-            """Probe tool."""
-            return "ok"
 
         register_tool("cm_new", probe, effect="read", replace=True)
         try:
             load_agent_fixtures(
-                session, [helper | {"tools": ["cm_new"]}], assistant_tools=["cm_new"]
+                session, [HELPER | {"tools": ["cm_new"]}], assistant_tools=["cm_new"]
             )
             session.refresh(agent)
             assert [t.name for t in agent.tools] == ["cm_new"]
             assert agent.updated_at > seeded
-            default = session.exec(
-                select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
-            ).one()
+            default = _agent(session)
             assert "cm_new" in [t.name for t in default.tools]
 
             agent.tools = []
             session.add(agent)
             session.commit()
-            load_agent_fixtures(session, [helper | {"tools": ["cm_new"]}])
+            load_agent_fixtures(session, [HELPER | {"tools": ["cm_new"]}])
             session.refresh(agent)
             assert agent.tools == []
         finally:
@@ -247,13 +244,12 @@ class TestAgentSeed:
     ) -> None:
         """The same for a context module: granted when its row is first
         seeded, never again once taken off."""
-        helper = {"slug": "helper", "name": "Helper", "system_prompt": "Hi."}
         notes = {"slug": "notes", "name": "Notes", "prompt_content": "x", "context_key": "notes"}
-        load_agent_fixtures(session, [helper])
+        load_agent_fixtures(session, [HELPER])
 
-        later = [helper | {"context_modules": ["notes"]}]
+        later = [HELPER | {"context_modules": ["notes"]}]
         load_agent_fixtures(session, later, [notes])
-        agent = session.exec(select(Agent).where(Agent.slug == "helper")).one()
+        agent = _agent(session, "helper")
         assert agent.context_modules == ["notes"]
 
         agent.context_modules = []
@@ -266,10 +262,6 @@ class TestAgentSeed:
     @pytest.mark.queryspy(threshold=3)  # seeds, then reads the rows back
     def test_registered_tools_get_grantable_rows(self, session: Session) -> None:
         """Every name in the Python tool registry gets a ``tool`` row."""
-
-        async def probe() -> str:
-            """Probe tool."""
-            return "ok"
 
         register_tool(
             "cm_probe", probe, description="Probe tool", effect="read", replace=True
@@ -286,18 +278,14 @@ class TestAgentSeed:
     @pytest.mark.queryspy(allow_n_plus_one=True)  # the row read before and after
     def test_seed_never_overwrites_edited_agent(self, session: Session) -> None:
         load_agent_fixtures(session)
-        agent = session.exec(
-            select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
-        ).one()
+        agent = _agent(session)
         agent.system_prompt = "Customized prompt"
         session.add(agent)
         session.commit()
 
         load_agent_fixtures(session)
 
-        refreshed = session.exec(
-            select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
-        ).one()
+        refreshed = _agent(session)
         assert refreshed.system_prompt == "Customized prompt"
 
 
@@ -310,13 +298,8 @@ class TestStartupSeedsTheRegistry:
     def test_startup_helper_seeds_agents_and_tool_rows(
         self, session: Session, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from contextlib import contextmanager
-
-        from app.components.backend.startup.agent_registry import seed_agent_registry
-        import app.core.db as core_db
-
         @contextmanager
-        def _test_session(autocommit: bool = True):  # type: ignore[no-untyped-def]
+        def _test_session(autocommit: bool = True) -> Iterator[Session]:
             yield session
 
         monkeypatch.setattr(core_db, "db_session", _test_session)
@@ -328,26 +311,6 @@ class TestStartupSeedsTheRegistry:
             session.exec(select(Tool).where(Tool.name == "save_memory")).first()
             is not None
         )
-
-    def test_reseeding_changes_nothing(
-        self, session: Session, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from contextlib import contextmanager
-
-        from app.components.backend.startup.agent_registry import seed_agent_registry
-        import app.core.db as core_db
-
-        @contextmanager
-        def _test_session(autocommit: bool = True):  # type: ignore[no-untyped-def]
-            yield session
-
-        monkeypatch.setattr(core_db, "db_session", _test_session)
-
-        seed_agent_registry()
-        again = seed_agent_registry()
-
-        assert again["agents"] == 0
-        assert again["tools"] == 0
 
 
 class TestBuiltinToolRowsSeed:
@@ -382,9 +345,7 @@ class TestAgentToolLink:
 
     def test_tool_attachment_round_trips(self, session: Session) -> None:
         load_agent_fixtures(session)
-        agent = session.exec(
-            select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
-        ).one()
+        agent = _agent(session)
         # The registry sync seeded the row; attaching reuses it by name.
         tool = session.exec(select(Tool).where(Tool.name == "save_memory")).one()
         session.add(AgentTool(agent_id=agent.id, tool_id=tool.id))
@@ -405,9 +366,7 @@ class TestAgentToolLink:
         register_tool("greet", greet, effect="read")
         try:
             load_agent_fixtures(session)
-            agent = session.exec(
-                select(Agent).where(Agent.slug == DEFAULT_AGENT_SLUG)
-            ).one()
+            agent = _agent(session)
             # Registered before the seed ran, so the sync created its row.
             tool = session.exec(select(Tool).where(Tool.name == "greet")).one()
             session.add(AgentTool(agent_id=agent.id, tool_id=tool.id))

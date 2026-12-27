@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import importlib
 
-
 # What `rag --help` must offer. Names, not function names: these are the
 # strings a user types, so renaming one is a user-visible change that
 # should fail here and be decided deliberately.
@@ -43,20 +42,11 @@ def _registered() -> set[str]:
     return {command.name for command in package.app.registered_commands}
 
 
-def test_every_command_is_registered() -> None:
-    missing = sorted(EXPECTED_COMMANDS - _registered())
-    assert not missing, (
-        f"{missing} are not registered on the rag group. The most likely "
-        f"cause is a dropped import in app/cli/rag/__init__.py - those "
-        f"imports are what run the @app.command decorators."
-    )
-
-
-def test_no_command_appeared_unannounced() -> None:
-    """A new command is fine; it just has to be named here, so the set
-    stays the record of what the group offers."""
-    extra = sorted(_registered() - EXPECTED_COMMANDS)
-    assert not extra, f"new rag commands not recorded in this test: {extra}"
+def test_the_group_offers_these_commands() -> None:
+    """One missing is most likely an import dropped from
+    ``app/cli/rag/__init__.py``: those run the decorators. A new one is fine:
+    it is named here."""
+    assert _registered() == EXPECTED_COMMANDS
 
 
 def test_the_group_is_the_one_shared_defines() -> None:

@@ -6,131 +6,91 @@ end through ``authenticated_client``, rows seeded owner-scoped with
 """
 
 from datetime import date
+from typing import Any, NamedTuple
 
 from fastapi.testclient import TestClient
+from httpx import Response
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.service import FinanceService
+from tests.services._finance_factories import seed_account, seed_txn
+
+TRANSACTIONS = "/api/v1/finance/transactions"
 
 
-async def _seeded_target_run(
-    db: AsyncSession, owner: int | None
-) -> tuple[int, int, int]:
-    """(transaction_id, shopping_id, food_id) - a $76 categorized purchase."""
-    service = FinanceService(db)
+class Run(NamedTuple):
+    """A $76 purchase, filed under shopping."""
+
+    at: str
+    shopping: int
+    food: int
+
+
+@pytest.fixture
+async def run(async_db_session: AsyncSession, acting_owner_user_id: int | None) -> Run:
+    service = FinanceService(async_db_session)
     shopping = await service.get_or_create_category_from_hint("Shopping")
     food = await service.get_or_create_category_from_hint("Food:Groceries")
-    account = await service.create_manual_account(
-        owner_user_id=owner,
-        name="Chase Checking",
-        account_type="checking",
-        classification="asset",
-    )
-    txn = await service.create_transaction(
-        account_id=account.id,
-        amount=-7_600,
-        txn_date=date(2026, 8, 15),
-        owner_user_id=owner,
+    account = await seed_account(service, owner_user_id=acting_owner_user_id)
+    txn = await seed_txn(
+        service,
+        account.id,
+        -7_600,
+        date(2026, 8, 15),
         name="Target",
         category_id=shopping.id,
+        owner_user_id=acting_owner_user_id,
     )
-    await db.commit()
-    return txn.id, shopping.id, food.id
+    return Run(f"{TRANSACTIONS}/{txn.id}/split", shopping.id, food.id)
 
 
-@pytest.mark.asyncio
-async def test_split_endpoint_creates_lines_and_fills_the_difference(
-    authenticated_client: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
+def _split(client: TestClient, at: str, amount: int, food: int) -> Response:
+    part = {"amount": amount, "category_id": food, "memo": "food"}
+    return client.post(at, json={"parts": [part]})
+
+
+def _row(client: TestClient) -> dict[str, Any]:
+    """The one purchase, as the register shows it."""
+    [row] = client.get(TRANSACTIONS).json()["items"]
+    return row
+
+
+def test_a_split_fills_the_difference_and_shows_on_its_row(
+    authenticated_client: TestClient, run: Run
 ) -> None:
-    txn_id, shopping_id, food_id = await _seeded_target_run(
-        async_db_session, acting_owner_user_id
-    )
+    answer = _split(authenticated_client, run.at, 2_500, run.food)
 
-    response = authenticated_client.post(
-        f"/api/v1/finance/transactions/{txn_id}/split",
-        json={"parts": [{"amount": 2_500, "category_id": food_id}]},
-    )
-
-    assert response.status_code == 200
-    lines = response.json()["items"]
-    assert [(line["amount"], line["category_id"]) for line in lines] == [
-        (-2_500, food_id),
-        (-5_100, shopping_id),
-    ]
-    assert [line["category"] for line in lines] == ["Food:Groceries", "Shopping"]
+    assert answer.status_code == 200
+    row = _row(authenticated_client)
+    for lines in (answer.json()["items"], row["splits"]):
+        assert [
+            (line["amount"], line["category_id"], line["category"], line["memo"])
+            for line in lines
+        ] == [
+            (-2_500, run.food, "Food:Groceries", "food"),
+            (-5_100, run.shopping, "Shopping", None),
+        ]
+    assert (row["is_split"], row["amount"]) == (True, -7_600)
 
 
-@pytest.mark.asyncio
-async def test_register_rows_carry_their_split_lines(
-    authenticated_client: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
+def test_a_split_undone_leaves_no_lines(
+    authenticated_client: TestClient, run: Run
 ) -> None:
-    txn_id, _, food_id = await _seeded_target_run(
-        async_db_session, acting_owner_user_id
-    )
-    authenticated_client.post(
-        f"/api/v1/finance/transactions/{txn_id}/split",
-        json={"parts": [{"amount": 2_500, "category_id": food_id, "memo": "food"}]},
-    )
+    _split(authenticated_client, run.at, 2_500, run.food)
 
-    response = authenticated_client.get("/api/v1/finance/transactions")
+    undone = authenticated_client.delete(run.at)
 
-    assert response.status_code == 200
-    (row,) = response.json()["items"]
-    assert row["is_split"] is True
-    assert row["amount"] == -7_600
-    assert [s["amount"] for s in row["splits"]] == [-2_500, -5_100]
-    assert row["splits"][0]["category"] == "Food:Groceries"
-    assert row["splits"][0]["memo"] == "food"
+    assert (undone.status_code, undone.json()["removed"]) == (200, 2)
+    row = _row(authenticated_client)
+    assert (row["is_split"], row["splits"]) == (False, [])
 
 
-@pytest.mark.asyncio
-async def test_unsplit_endpoint_removes_the_lines(
-    authenticated_client: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
+def test_bad_split_requests_are_rejected(
+    authenticated_client: TestClient, run: Run
 ) -> None:
-    txn_id, _, food_id = await _seeded_target_run(
-        async_db_session, acting_owner_user_id
-    )
-    authenticated_client.post(
-        f"/api/v1/finance/transactions/{txn_id}/split",
-        json={"parts": [{"amount": 2_500, "category_id": food_id}]},
-    )
-
-    response = authenticated_client.delete(
-        f"/api/v1/finance/transactions/{txn_id}/split"
-    )
-
-    assert response.status_code == 200
-    assert response.json()["removed"] == 2
-    rows = authenticated_client.get("/api/v1/finance/transactions").json()["items"]
-    assert rows[0]["is_split"] is False
-    assert rows[0]["splits"] == []
-
-
-@pytest.mark.asyncio
-async def test_bad_split_requests_are_rejected(
-    authenticated_client: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
-) -> None:
-    txn_id, _, food_id = await _seeded_target_run(
-        async_db_session, acting_owner_user_id
-    )
-
-    overflow = authenticated_client.post(
-        f"/api/v1/finance/transactions/{txn_id}/split",
-        json={"parts": [{"amount": 9_999_999, "category_id": food_id}]},
-    )
-    missing = authenticated_client.post(
-        "/api/v1/finance/transactions/999999/split",
-        json={"parts": [{"amount": 100, "category_id": food_id}]},
-    )
+    overflow = _split(authenticated_client, run.at, 9_999_999, run.food)
+    missing = _split(authenticated_client, f"{TRANSACTIONS}/999999/split", 1, run.food)
 
     assert overflow.status_code == 400
     assert "exceed" in overflow.json()["detail"]

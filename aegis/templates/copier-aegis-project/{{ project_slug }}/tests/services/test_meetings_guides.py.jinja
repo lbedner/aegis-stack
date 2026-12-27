@@ -11,33 +11,14 @@ from pydantic_ai import capture_run_messages
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.services.ai.domains.spend import recording
 from app.services.meetings.domains.people import guides
 from app.services.meetings.domains.people.service import GUIDING, PeopleService
 from app.services.meetings.models import GuideRow, Notes
 from app.services.meetings.service import MeetingsService
-from tests._meetings import answering, ended, guide_of, person_id
-from tests._session import opens
+from tests._meetings import answering, ended, guide_of, metering, person_id, prompt_of
 
 
-@pytest.fixture(autouse=True)
-def _on_the_test_session(
-    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(guides, "get_async_session", opens(async_db_session))
-
-
-@pytest.fixture
-def metered(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Each usage row the run would write."""
-    rows: list[dict[str, Any]] = []
-
-    async def record_usage(**row: Any) -> float:
-        rows.append(row)
-        return 0.0
-
-    monkeypatch.setattr(recording, "record_usage", record_usage)
-    return rows
+metered = metering(guides)
 
 
 async def _met(
@@ -49,15 +30,6 @@ async def _met(
 
 # Enough for a guide (``guides.MIN_LINES``).
 ADA = (("Ada", "Ship it."), ("Ada", "Today."), ("Ada", "No later."))
-
-
-def _prompt(messages: list[Any]) -> str:
-    return "\n".join(
-        str(part.content)
-        for message in messages
-        for part in message.parts
-        if part.part_kind == "user-prompt"
-    )
 
 
 async def _kept(session: AsyncSession, owner: int | None) -> GuideRow:
@@ -114,7 +86,7 @@ async def test_only_this_owners_meetings_with_them_are_read(
     with capture_run_messages() as messages:
         await guides.write_guide(await person_id(async_db_session, 1, "Ada"))
 
-    prompt = _prompt(messages)
+    prompt = prompt_of(messages)
     assert "Ship it." in prompt
     assert "Another owner's call." not in prompt
     assert "A call Ada was not in." not in prompt
@@ -136,7 +108,7 @@ async def test_the_owners_note_is_read_with_them_and_kept(
     with capture_run_messages() as messages:
         await guides.write_guide(await person_id(async_db_session, 1, "Ada"))
 
-    assert "Calls, not email." in _prompt(messages)
+    assert "Calls, not email." in prompt_of(messages)
     assert (await _kept(async_db_session, 1)).guide.note == "Calls, not email."
 
 

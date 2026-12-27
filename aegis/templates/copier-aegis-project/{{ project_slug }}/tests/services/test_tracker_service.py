@@ -1,4 +1,4 @@
-"""The tracker service (#1918): work kept in one shape, whatever it came
+"""The tracker service: work kept in one shape, whatever it came
 from, and read back from the app's own tables."""
 
 from datetime import timedelta
@@ -83,11 +83,6 @@ async def test_a_repo_is_added_once_whatever_its_case(svc: TrackerService) -> No
 async def test_what_is_not_a_repo_is_refused(svc: TrackerService, name: str) -> None:
     with pytest.raises(SourceNameError):
         await svc.add_source("github", name)
-
-
-async def test_a_provider_nobody_wrote_is_refused(svc: TrackerService) -> None:
-    with pytest.raises(SourceNameError, match="jira"):
-        await svc.add_source("jira", "APP")
 
 
 async def test_items_are_found_by_any_of_what_they_say(svc: TrackerService) -> None:

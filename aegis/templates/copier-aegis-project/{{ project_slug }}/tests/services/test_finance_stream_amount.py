@@ -29,16 +29,20 @@ UI - a stale number looks exactly like a fresh one.
 """
 
 from datetime import date, timedelta
-import statistics
 from typing import Any
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.domains.detection.recurring.cadence import amount_profile
-from app.services.finance.models import FinanceTransaction
+from app.services.finance.domains.planning.recurring import queries
+from app.services.finance.models import (
+    FinanceRecurringStream,
+    FinanceTransaction,
+)
 from app.services.finance.service import FinanceService
 from app.services.finance.utils import current_date, utcnow
+from tests._services import Reruns
 from tests.services._finance_factories import declare_bill, seed_stream, seed_txn
 from tests.services._finance_factories import seed_account as _account
 
@@ -53,188 +57,137 @@ def _paid(day: date, cents: int, **overrides: Any) -> FinanceTransaction:
     )
 
 
-def _series(count: int, cents: int, *, ending: date, every: int = 30):
-    """``count`` payments of ``cents`` every ``every`` days, last one on
-    ``ending`` - the shape of a subscription at one price."""
+def _series(*cents: int, ending: date = TODAY) -> list[FinanceTransaction]:
+    """A payment every 30 days, the last one on ``ending``."""
+    last = len(cents) - 1
     return [
-        _paid(ending - timedelta(days=every * i), cents)
-        for i in range(count - 1, -1, -1)
+        _paid(ending - timedelta(days=30 * (last - i)), paid)
+        for i, paid in enumerate(cents)
     ]
 
 
-class TestTheAmountIsWhatItCostsNow:
-    def test_a_price_rise_moves_the_amount(self) -> None:
-        """The Netflix shape: four years at one price, one year at
-        another. The all-history median answers a question nobody asked
-        - what this bill USED to cost."""
-        history = _series(48, 999, ending=TODAY - timedelta(days=395)) + _series(
-            12, 2918, ending=TODAY
+@pytest.mark.parametrize(
+    ("history", "profile"),
+    [
+        # The Netflix shape: four years at one price, one year at another.
+        # The all-history median ($9.99) answers a question nobody asked -
+        # what this bill USED to cost - and its spread is entirely
+        # historical, so "variable" would cost it its subscription flag.
+        (
+            _series(*[999] * 48, ending=TODAY - timedelta(days=395))
+            + _series(*[2918] * 12),
+            (2918, False),
+        ),
+        # The window narrows what is looked at, not what counts as variable:
+        # a utility bill must not come out "fixed".
+        (_series(7_800, 13_700, 9_100, 15_200, 8_450, 12_000), (10_550, True)),
+        # A year's window holds at most one annual charge, and the median of
+        # one number is that number - one odd renewal would become the bill.
+        # Below three samples it gives way to the last three occurrences.
+        (
+            [_paid(date(2021 + n, 3, 1), 1_000 + 100 * n) for n in range(6)],
+            (1_400, False),
+        ),
+        # A purged stream must not take the nightly pass down with it.
+        ([], (0, False)),
+        # Detection pre-filters deleted rows; the attach path and the
+        # recompute read a stream's members whole.
+        (
+            [*_series(*[999] * 6), _paid(TODAY, 50_000, deleted_at=utcnow())],
+            (999, False),
+        ),
+    ],
+    ids=["price-rise", "utility", "annual", "no-members", "deleted-member"],
+)
+def test_the_amount_is_what_it_costs_now(
+    history: list[FinanceTransaction], profile: tuple[int, bool]
+) -> None:
+    assert amount_profile(history, today=TODAY) == profile
+
+
+async def _bill(
+    db: AsyncSession, *days_ago: int, cents: int = -999
+) -> FinanceRecurringStream:
+    """A confirmed bill, which the detector will never look at again."""
+    svc = FinanceService(db)
+    account = await _account(svc)
+    days = [current_date() - timedelta(days=d) for d in days_ago]
+    stream, _ = await declare_bill(
+        svc, db, account.id, "STREAMING CO", days, cents=cents
+    )
+    assert stream.average_amount == -cents
+    return stream
+
+
+async def _payments(
+    db: AsyncSession, stream: FinanceRecurringStream, *days_ago: int, cents: int
+) -> list[FinanceTransaction]:
+    """More of them, that no stream has claimed yet."""
+    return [
+        await seed_txn(
+            FinanceService(db),
+            stream.account_id,
+            cents,
+            current_date() - timedelta(days=d),
+            name="STREAMING CO",
         )
-
-        amount, _ = amount_profile(history, today=TODAY)
-
-        assert amount == 2918
-        assert statistics.median([abs(t.amount) for t in history]) == 999
-
-    def test_a_price_rise_does_not_make_a_fixed_bill_variable(self) -> None:
-        """Every recent charge is identical; the spread is entirely
-        historical. Marking this "variable" costs the stream its
-        subscription flag and loosens every amount check downstream."""
-        history = _series(48, 999, ending=TODAY - timedelta(days=395)) + _series(
-            12, 2918, ending=TODAY
-        )
-
-        _, variable = amount_profile(history, today=TODAY)
-
-        assert variable is False
-
-    def test_a_bill_that_really_does_vary_is_still_variable(self) -> None:
-        """The window narrows what is looked at, not what counts as
-        variable - a utility bill must not come out "fixed"."""
-        history = [
-            _paid(TODAY - timedelta(days=30 * i), cents)
-            for i, cents in enumerate([11999, 8450, 15200, 9100, 13700, 7800])
-        ]
-
-        _, variable = amount_profile(history, today=TODAY)
-
-        assert variable is True
-
-    def test_an_annual_bill_falls_back_to_its_last_few_occurrences(self) -> None:
-        """A year's window holds at most one annual charge, and the
-        median of one number is that number - one odd renewal would
-        become the bill. Below three samples the window gives way to the
-        last three occurrences, however long they took."""
-        history = [
-            _paid(date(year, 3, 1), cents)
-            for year, cents in zip(
-                range(2021, 2027), [1000, 1100, 1200, 1300, 1400, 1500]
-            )
-        ]
-
-        amount, _ = amount_profile(history, today=TODAY)
-
-        assert amount == 1400
-
-    def test_a_stream_with_no_members_has_no_amount(self) -> None:
-        """``statistics.median([])`` raises; a purged stream must not
-        take the nightly pass down with it."""
-        assert amount_profile([], today=TODAY) == (0, False)
+        for d in days_ago
+    ]
 
 
-class TestAConfirmedBillsAmountKeepsUp:
-    @pytest.mark.asyncio
-    async def test_attaching_payments_refreshes_what_the_bill_costs(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The detector will never look at this stream again. If the
-        attach does not recompute, the bill quotes its 2024 price for
-        the rest of its life."""
-        today = current_date()
-        account = await _account(svc)
-        stream, _ = await declare_bill(
-            svc,
-            async_db_session,
-            account.id,
-            "STREAMING CO",
-            [today - timedelta(days=d) for d in (900, 870, 840, 810)],
-            cents=-999,
-        )
-        assert stream.average_amount == 999
+async def test_attaching_payments_refreshes_what_the_bill_costs(
+    svc: FinanceService, async_db_session: AsyncSession
+) -> None:
+    """If the attach does not recompute, the bill quotes its 2024 price for
+    the rest of its life."""
+    stream = await _bill(async_db_session, 900, 870, 840, 810)
 
-        for days_ago in (70, 40, 10):
-            txn = await seed_txn(
-                svc,
-                account.id,
-                -2918,
-                today - timedelta(days=days_ago),
-                name="STREAMING CO",
-            )
-            await svc.attach_transaction_to_stream(txn.id, stream.id, owner_user_id=1)
+    for txn in await _payments(async_db_session, stream, 70, 40, 10, cents=-2918):
+        await svc.attach_transaction_to_stream(txn.id, stream.id, owner_user_id=1)
 
-        await async_db_session.refresh(stream)
-        assert stream.average_amount == 2918
+    await async_db_session.refresh(stream)
+    assert stream.average_amount == 2918
 
 
-class TestADeletedRowDoesNotSetThePrice:
-    def test_deleted_members_are_ignored(self) -> None:
-        """Detection pre-filters them; the attach path and the recompute
-        read a stream's members whole, so the rule lives in one place."""
-        history = _series(6, 999, ending=TODAY)
-        history.append(_paid(TODAY, 50_000, deleted_at=utcnow()))
-
-        assert amount_profile(history, today=TODAY) == (999, False)
-
-
-class TestTheRecomputeUnsticksTheFrozenOnes:
+class TestTheRecompute(Reruns):
     """The attach fix only helps a bill from its next payment onward. The
     ones already frozen need to be re-read once, and the same verb is
     right again after a restore or a bulk re-match - so a recompute,
     answering to the member transactions, not a one-off backfill."""
 
-    @pytest.mark.asyncio
+    writes = (FinanceRecurringStream, FinanceTransaction)
+
+    async def given(self, db: AsyncSession) -> None:
+        """The frozen state: members arrived without anything re-reading the
+        amount, which is exactly what the detector's skip produces."""
+        self.stream = await _bill(db, 900, 870, 840, 810)
+        for txn in await _payments(db, self.stream, 70, 40, 10, cents=-2918):
+            txn.recurring_stream_id = self.stream.id
+        await db.flush()
+
+    async def run(self, db: AsyncSession) -> None:
+        self.counts = await FinanceService(db).recompute_stream_amounts(owner_user_id=1)
+
     async def test_it_re_reads_a_frozen_bill_from_its_members(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession
     ) -> None:
-        today = current_date()
-        account = await _account(svc)
-        stream, _ = await declare_bill(
-            svc,
-            async_db_session,
-            account.id,
-            "STREAMING CO",
-            [today - timedelta(days=d) for d in (900, 870, 840, 810)],
-            cents=-999,
-        )
-        # The frozen state: members arrived without anything re-reading
-        # the amount, which is exactly what the detector's skip produces.
-        for days_ago in (70, 40, 10):
-            txn = await seed_txn(
-                svc, account.id, -2918, today - timedelta(days=days_ago)
-            )
-            txn.recurring_stream_id = stream.id
-            async_db_session.add(txn)
-        await async_db_session.flush()
-        assert stream.average_amount == 999
+        await self.given(async_db_session)
 
-        counts = await svc.recompute_stream_amounts(owner_user_id=1)
+        await self.run(async_db_session)
 
-        await async_db_session.refresh(stream)
-        assert stream.average_amount == 2918
-        assert counts["changed"] == 1
+        await async_db_session.refresh(self.stream)
+        assert self.stream.average_amount == 2918
+        assert (self.counts["changed"], self.counts["released"]) == (1, 0)
 
-    @pytest.mark.asyncio
-    async def test_running_it_again_changes_nothing(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    async def test_a_settled_bill_is_counted_as_left_alone(
+        self, async_db_session: AsyncSession
     ) -> None:
-        """Idempotent, or it is a migration pretending to be a command.
+        await _bill(async_db_session, 90, 60, 30)
 
-        Stated as "a stream already settled is left alone" rather than
-        by invoking the command twice: two runs in one test issue the
-        same SELECT twice, which the N+1 gate reads as a repeated
-        statement - correctly, since it cannot know the second run is
-        the assertion. The claim is the same and the setup is honest,
-        because ``declare_recurring`` writes the amount through the very
-        profile the recompute re-reads.
-        """
-        account = await _account(svc)
-        today = current_date()
-        stream, _ = await declare_bill(
-            svc,
-            async_db_session,
-            account.id,
-            "STREAMING CO",
-            [today - timedelta(days=d) for d in (90, 60, 30)],
-            cents=-999,
-        )
-        assert stream.average_amount == 999
+        await self.run(async_db_session)
 
-        counts = await svc.recompute_stream_amounts(owner_user_id=1)
+        assert (self.counts["changed"], self.counts["released"]) == (0, 0)
 
-        assert counts["changed"] == 0
-        assert counts["released"] == 0
-
-    @pytest.mark.asyncio
     async def test_a_bill_with_no_payments_keeps_what_it_was_told(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
@@ -247,59 +200,35 @@ class TestTheRecomputeUnsticksTheFrozenOnes:
             next_expected_date=current_date() + timedelta(days=10),
         )
 
-        await svc.recompute_stream_amounts(owner_user_id=1)
+        await self.run(async_db_session)
 
         await async_db_session.refresh(stream)
         assert stream.average_amount == 250_000
 
-
-class TestTheRecomputeRepairsMembershipFirst:
-    """The amount is read off the membership, so a stream holding rows
-    that were never payments cannot be fixed by re-reading alone. The
-    repair drops the amount band that the live attach path uses: it is
-    re-reading streams whose amount is KNOWN to be wrong, so banding on
-    that figure would throw away real payments to protect a number
-    nobody trusts (American Express lost 67 of its 83 payments that
-    way). One-per-period holds regardless - a monthly bill is paid once
-    a month whatever it costs."""
-
-    @pytest.mark.asyncio
     async def test_it_releases_the_rows_that_were_never_payments(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession
     ) -> None:
-        """The Citi shape, already in the ledger: three lines a
-        statement, so the median describes none of them."""
-        today = current_date()
-        account = await _account(svc)
-        stream, _ = await declare_bill(
-            svc,
-            async_db_session,
-            account.id,
-            "CARD CO",
-            [today - timedelta(days=d) for d in (90, 60, 30)],
-            cents=-11_790,
-        )
-        extras = []
-        for days_ago in (90, 60, 30):
-            row = await seed_txn(
-                svc, account.id, -2_924, today - timedelta(days=days_ago)
-            )
+        """The amount is read off the membership, so a stream holding rows
+        that were never payments cannot be fixed by re-reading alone. The
+        repair drops the amount band that the live attach path uses: it is
+        re-reading streams whose amount is KNOWN to be wrong, so banding on
+        that figure would throw away real payments to protect a number
+        nobody trusts (American Express lost 67 of its 83 payments that
+        way). One-per-period holds regardless - a monthly bill is paid once
+        a month whatever it costs.
+
+        The Citi shape: more than one line a statement, so the median
+        describes none of them."""
+        stream = await _bill(async_db_session, 90, 60, 30, cents=-11_790)
+        extras = await _payments(async_db_session, stream, 90, 60, 30, cents=-2_924)
+        for row in extras:
             row.recurring_stream_id = stream.id
-            async_db_session.add(row)
-            extras.append(row)
         await async_db_session.flush()
 
-        counts = await svc.recompute_stream_amounts(owner_user_id=1)
+        await self.run(async_db_session)
 
-        assert counts["released"] == 3
-        # Read the membership back in ONE query: refreshing rows one by
-        # one re-loads a column per object, which is an N+1 and which
-        # the queryspy gate is right to fail on.
-        from app.services.finance.domains.planning.recurring import queries
-
-        claimed = {
-            t.id for t in await queries.stream_members(async_db_session, stream.id)
-        }
-        assert claimed.isdisjoint({row.id for row in extras})
+        assert self.counts["released"] == 3
+        members = await queries.stream_members(async_db_session, stream.id)
+        assert {t.amount for t in members} == {-11_790}
         await async_db_session.refresh(stream)
         assert stream.average_amount == 11_790

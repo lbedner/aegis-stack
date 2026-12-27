@@ -6,6 +6,8 @@ a value set in ``.env`` still wins over it. Nothing here ever hands back a
 stored value except ``get`` to the code that uses it.
 """
 
+from collections.abc import Awaitable, Callable
+
 import httpx
 from pydantic import Field
 from pydantic_settings import BaseSettings
@@ -36,32 +38,40 @@ def env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     secrets.set_store(None)
 
 
-async def test_a_value_in_env_resolves(env: pytest.MonkeyPatch) -> None:
-    env.setitem(settings.__dict__, "OPENAI_API_KEY", KEY)
-    assert await secrets.get("OPENAI_API_KEY") == KEY
-
-
-async def test_unset_and_blank_are_none(env: pytest.MonkeyPatch) -> None:
-    assert await secrets.get("OPENAI_API_KEY") is None
-    env.setitem(settings.__dict__, "OPENAI_API_KEY", "  ")
-    assert await secrets.get("OPENAI_API_KEY") is None
-
-
-async def test_env_wins_over_a_stored_value(env: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def store(env: pytest.MonkeyPatch) -> FakeStore:
+    """A writable store, empty."""
     store = FakeStore()
-    store.values["OPENAI_API_KEY"] = "sk-stored-zzzz"
     secrets.set_store(store)
+    return store
+
+
+async def _row() -> secrets.SecretStatus:
+    """What is said of the key."""
+    return next(row for row in await secrets.status() if row.name == "OPENAI_API_KEY")
+
+
+@pytest.mark.parametrize(("value", "read"), [(KEY, KEY), (None, None), ("  ", None)])
+async def test_a_value_in_env_resolves_and_a_blank_is_none(
+    env: pytest.MonkeyPatch, value: str | None, read: str | None
+) -> None:
+    env.setitem(settings.__dict__, "OPENAI_API_KEY", value)
+    assert await secrets.get("OPENAI_API_KEY") == read
+
+
+async def test_env_wins_over_a_stored_value(
+    env: pytest.MonkeyPatch, store: FakeStore
+) -> None:
+    store.values["OPENAI_API_KEY"] = "sk-stored-zzzz"
     assert await secrets.get("OPENAI_API_KEY") == "sk-stored-zzzz"
     env.setitem(settings.__dict__, "OPENAI_API_KEY", KEY)
     assert await secrets.get("OPENAI_API_KEY") == KEY
 
 
 async def test_get_many_reads_env_first_then_the_store_in_one_go(
-    env: pytest.MonkeyPatch,
+    env: pytest.MonkeyPatch, store: FakeStore
 ) -> None:
-    store = FakeStore()
     store.values |= {"OPENAI_API_KEY": "sk-stored-zzzz", "RESEND_FROM_EMAIL": "a@b.co"}
-    secrets.set_store(store)
     env.setitem(settings.__dict__, "OPENAI_API_KEY", KEY)
     assert await secrets.get_many("OPENAI_API_KEY", "RESEND_FROM_EMAIL", "NOPE") == {
         "OPENAI_API_KEY": KEY,
@@ -83,27 +93,25 @@ async def test_without_a_store_writes_refuse_and_say_why() -> None:
         await secrets.put("OPENAI_API_KEY", KEY, actor="ops")
 
 
-async def test_a_name_set_in_env_refuses_writes(env: pytest.MonkeyPatch) -> None:
-    secrets.set_store(FakeStore())
+async def test_a_name_set_in_env_refuses_writes(
+    env: pytest.MonkeyPatch, store: FakeStore
+) -> None:
     env.setitem(settings.__dict__, "OPENAI_API_KEY", KEY)
     with pytest.raises(secrets.SecretsReadOnlyError, match="set in .env"):
         await secrets.put("OPENAI_API_KEY", "sk-other", actor="ops")
 
 
-async def test_only_declared_names_are_written() -> None:
-    secrets.set_store(FakeStore())
+async def test_only_declared_names_are_written(store: FakeStore) -> None:
     with pytest.raises(secrets.UnknownSecretError):
         await secrets.put("PATH", "x", actor="ops")
 
 
 async def test_a_family_keeps_one_value_per_member_under_its_rules(
-    env: pytest.MonkeyPatch,
+    env: pytest.MonkeyPatch, store: FakeStore
 ) -> None:
     """One per thing of a kind (each meeting agent's sign-in): written and
     read like the declared name, never listed on its own."""
     _declare(env, Secret("OPENAI_API_KEY", owner="AI", family=True))
-    store = FakeStore()
-    secrets.set_store(store)
 
     await secrets.put("OPENAI_API_KEY__WORK", KEY, actor="ops")
 
@@ -129,30 +137,31 @@ async def test_status_says_where_each_comes_from_never_the_value(
     assert rows["RESEND_FROM_EMAIL"].hint == "hi@example.com"
 
 
-async def test_status_reports_a_stored_secret_with_who_and_when() -> None:
-    store = FakeStore()
+async def test_status_reports_a_stored_secret_with_who_and_when(
+    store: FakeStore,
+) -> None:
     store.values["OPENAI_API_KEY"] = KEY
-    secrets.set_store(store)
-    row = next(r for r in await secrets.status() if r.name == "OPENAI_API_KEY")
+    row = await _row()
     assert (row.source, row.hint, row.set_by) == ("database", "abcd", "ops")
 
 
-async def test_a_missing_secret_is_unset() -> None:
-    row = next(r for r in await secrets.status() if r.name == "OPENAI_API_KEY")
-    assert row.source is None and row.hint is None and not row.is_set
+@pytest.mark.parametrize(
+    ("value", "source", "is_set"),
+    [
+        (None, None, False),
+        ("abc123", "env", True),  # four characters of it are most of it
+    ],
+)
+async def test_a_missing_or_a_short_secret_shows_no_hint(
+    env: pytest.MonkeyPatch, value: str | None, source: str | None, is_set: bool
+) -> None:
+    env.setitem(settings.__dict__, "OPENAI_API_KEY", value)
+    row = await _row()
+    assert (row.source, row.is_set, row.hint) == (source, is_set, None)
 
 
-async def test_a_short_secret_shows_no_hint(env: pytest.MonkeyPatch) -> None:
-    """Four characters of a six-character value is most of it."""
-    env.setitem(settings.__dict__, "OPENAI_API_KEY", "abc123")
-    row = next(r for r in await secrets.status() if r.name == "OPENAI_API_KEY")
-    assert row.is_set and row.hint is None
-
-
-async def test_core_computes_the_hint_the_store_keeps() -> None:
+async def test_core_computes_the_hint_the_store_keeps(store: FakeStore) -> None:
     """One rule for hints: the last four of a secret, all of plain config."""
-    store = FakeStore()
-    secrets.set_store(store)
     await secrets.put("OPENAI_API_KEY", KEY, actor="ops")
     await secrets.put("RESEND_FROM_EMAIL", "hi@example.com", actor="ops")
     assert store.hints == {
@@ -184,8 +193,7 @@ async def test_a_stored_secret_says_which_backend_holds_it() -> None:
     store = ReadOnlyStore()
     store.values["OPENAI_API_KEY"] = KEY
     secrets.set_store(store)
-    row = next(r for r in await secrets.status() if r.name == "OPENAI_API_KEY")
-    assert row.source == "vault"
+    assert (await _row()).source == "vault"
 
 
 async def test_a_read_only_backend_refuses_writes_and_says_where() -> None:
@@ -274,40 +282,33 @@ async def test_needed_is_decided_by_config_not_a_flag(env: pytest.MonkeyPatch) -
 
 
 async def test_a_value_the_provider_refuses_is_never_stored(
-    env: pytest.MonkeyPatch,
+    env: pytest.MonkeyPatch, store: FakeStore
 ) -> None:
     _declare(env, Secret("OPENAI_API_KEY", owner="AI", verify=_refuses))
-    store = FakeStore()
-    secrets.set_store(store)
     with pytest.raises(secrets.SecretRejectedError, match="refused"):
         await secrets.put("OPENAI_API_KEY", KEY, actor="ops")
     assert store.values == {}
 
 
-async def test_a_verified_value_is_stored_and_says_so(env: pytest.MonkeyPatch) -> None:
-    _declare(env, Secret("OPENAI_API_KEY", owner="AI", verify=_accepts))
-    store = FakeStore()
-    secrets.set_store(store)
-    verdict = await secrets.put("OPENAI_API_KEY", KEY, actor="ops")
-    assert verdict is not None and verdict.result == secrets.VERIFIED
-    assert store.values == {"OPENAI_API_KEY": KEY}
-
-
-async def test_an_unreachable_provider_stores_it_unverified(
+@pytest.mark.parametrize(
+    ("verify", "result"),
+    [
+        (_accepts, secrets.VERIFIED),
+        # A network blip must not block a correct key.
+        (_unreachable, secrets.UNVERIFIED),
+        (None, None),
+    ],
+)
+async def test_any_other_value_is_stored_and_says_how_it_was_checked(
     env: pytest.MonkeyPatch,
+    store: FakeStore,
+    verify: Callable[[str], Awaitable[None]] | None,
+    result: str | None,
 ) -> None:
-    """A network blip must not block a correct key."""
-    _declare(env, Secret("OPENAI_API_KEY", owner="AI", verify=_unreachable))
-    store = FakeStore()
-    secrets.set_store(store)
+    _declare(env, Secret("OPENAI_API_KEY", owner="AI", verify=verify))
     verdict = await secrets.put("OPENAI_API_KEY", KEY, actor="ops")
-    assert verdict is not None and verdict.result == secrets.UNVERIFIED
+    assert (verdict.result if verdict else None) == result
     assert store.values == {"OPENAI_API_KEY": KEY}
-
-
-async def test_without_a_check_there_is_no_verdict() -> None:
-    secrets.set_store(FakeStore())
-    assert await secrets.put("OPENAI_API_KEY", KEY, actor="ops") is None
 
 
 async def test_test_checks_the_value_in_effect_wherever_it_lives(
@@ -333,15 +334,9 @@ async def test_test_reports_a_refusal_and_an_unset_key(env: pytest.MonkeyPatch) 
 
 
 async def test_status_says_which_can_be_checked(env: pytest.MonkeyPatch) -> None:
-    _declare(
-        env,
-        Secret("OPENAI_API_KEY", owner="AI", verify=_accepts),
-        Secret("RESEND_FROM_EMAIL", owner="Email", secret=False),
-    )
-    rows = {row.name: row for row in await secrets.status()}
-    assert (
-        rows["OPENAI_API_KEY"].verifiable and not rows["RESEND_FROM_EMAIL"].verifiable
-    )
+    _declare(env, *DECLARED[1:], Secret("OPENAI_API_KEY", owner="AI", verify=_accepts))
+    rows = {row.name: row.verifiable for row in await secrets.status()}
+    assert rows == {"RESEND_FROM_EMAIL": False, "OPENAI_API_KEY": True}
 
 
 async def test_probe_passes_on_success(env: pytest.MonkeyPatch) -> None:
@@ -357,9 +352,9 @@ async def test_probe_rejects_on_a_refusal_without_echoing_the_body(
 ) -> None:
     """Providers echo part of a bad key in their 401 body; never repeat it."""
     answering(env, 401, "Incorrect API key provided: sk-abc***wxyz")
-    with pytest.raises(secrets.SecretRejectedError) as raised:
+    with pytest.raises(secrets.SecretRejectedError, match=r"api\.example\.com") as raised:
         await secrets.probe("https://api.example.com/models")
-    assert "api.example.com" in str(raised.value) and "wxyz" not in str(raised.value)
+    assert "wxyz" not in str(raised.value)
 
 
 async def test_probe_cannot_tell_on_a_server_error(env: pytest.MonkeyPatch) -> None:
@@ -412,7 +407,7 @@ def test_a_credential_typed_setting_is_listed_without_declaring_it(
 
 
 async def test_a_setting_read_through_settings_cannot_be_set_here(
-    env: pytest.MonkeyPatch,
+    env: pytest.MonkeyPatch, store: FakeStore
 ) -> None:
     """``settings`` only sees ``.env``: a stored value would never reach it."""
     env.setattr(
@@ -420,7 +415,6 @@ async def test_a_setting_read_through_settings_cannot_be_set_here(
         "declared",
         lambda: (Secret("SENDGRID_API_KEY", owner="App", live=False),),
     )
-    secrets.set_store(FakeStore())
     with pytest.raises(secrets.SecretsReadOnlyError, match=".env"):
         await secrets.put("SENDGRID_API_KEY", KEY, actor="ops")
     (row,) = await secrets.status()

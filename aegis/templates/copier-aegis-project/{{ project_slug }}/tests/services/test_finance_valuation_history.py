@@ -7,181 +7,127 @@ to answer it deterministically rather than by write order.
 """
 
 from datetime import date
+from typing import ClassVar
 
 import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.domains.ledger.properties import (
     PROPERTY_ACCOUNT_TYPE,
     property_metadata,
 )
+from app.services.finance.models import FinanceAccount, FinanceValuation
 from app.services.finance.service import FinanceService
+from tests._services import Reruns
+from tests._session import in_turn
+from tests.services._finance_factories import seed_account
+
+JUN, JUL, AUG = (date(2026, month, 1) for month in (6, 7, 8))
 
 
-async def _house(svc: FinanceService, name: str = "House Bedner"):
-    return await svc.create_manual_account(
-        name=name,
-        account_type=PROPERTY_ACCOUNT_TYPE,
-        classification="asset",
-        owner_user_id=1,
-    )
+async def _house(svc: FinanceService) -> FinanceAccount:
+    return await seed_account(svc, "The house", PROPERTY_ACCOUNT_TYPE)
 
 
-class TestBulkIngest:
-    @pytest.mark.asyncio
-    async def test_a_series_lands_as_dated_rows(self, svc: FinanceService) -> None:
-        house = await _house(svc)
+@pytest.fixture
+async def house(svc: FinanceService) -> FinanceAccount:
+    return await _house(svc)
 
-        result = await svc.ingest_valuations(
-            house.id,
+
+class TestBulkIngest(Reruns):
+    """A re-paste of a longer window must not double the history."""
+
+    writes = (FinanceValuation, FinanceAccount)
+    # When the balance was last set moves with each paste.
+    touches: ClassVar[set[str]] = {"updated_at", "balance_as_of"}
+
+    async def given(self, db: AsyncSession) -> None:
+        self.house = await _house(FinanceService(db))
+
+    async def run(self, db: AsyncSession) -> None:
+        self.result = await FinanceService(db).ingest_valuations(
+            self.house.id,
             owner_user_id=1,
-            rows=[
-                (date(2026, 8, 1), 71_120_000),
-                (date(2026, 7, 1), 70_850_000),
-                (date(2026, 6, 1), 71_150_000),
-            ],
+            rows=[(AUG, 71_120_000), (JUL, 70_850_000), (JUN, 71_150_000)],
             source="zillow",
             is_estimate=True,
         )
 
-        assert result.added == 3
-        series = await svc.list_valuations(house.id, owner_user_id=1)
-        assert [v.as_of_date for v in series] == [
-            date(2026, 6, 1),
-            date(2026, 7, 1),
-            date(2026, 8, 1),
+    async def test_a_series_lands_as_dated_rows_that_a_later_one_corrects(
+        self, svc: FinanceService, async_db_session: AsyncSession
+    ) -> None:
+        await self.given(async_db_session)
+        await self.run(async_db_session)
+        assert self.result.added == 3
+
+        again = await svc.ingest_valuations(
+            self.house.id, owner_user_id=1, rows=[(AUG, 71_500_000)], source="zillow"
+        )
+
+        assert (again.added, again.updated) == (0, 1)
+        series = await svc.list_valuations(self.house.id, owner_user_id=1)
+        assert [(v.as_of_date, v.value) for v in series] == [
+            (JUN, 71_150_000),
+            (JUL, 70_850_000),
+            (AUG, 71_500_000),
         ]
         assert {v.source for v in series} == {"zillow"}
-        assert all(v.is_estimate for v in series)
+        assert all(v.is_estimate for v in series[:2])
 
-    @pytest.mark.asyncio
-    async def test_reingesting_the_same_series_updates_in_place(
-        self, svc: FinanceService
+    @in_turn
+    async def test_two_sources_coexist_on_one_date(
+        self, svc: FinanceService, house: FinanceAccount
     ) -> None:
-        """A re-paste of a longer window must not double the history."""
-        house = await _house(svc)
-        rows = [(date(2026, 8, 1), 71_120_000)]
-
-        await svc.ingest_valuations(
-            house.id, owner_user_id=1, rows=rows, source="zillow"
-        )
-        again = await svc.ingest_valuations(
-            house.id,
-            owner_user_id=1,
-            rows=[(date(2026, 8, 1), 71_500_000)],
-            source="zillow",
-        )
-
-        series = await svc.list_valuations(house.id, owner_user_id=1)
-        assert len(series) == 1
-        assert series[0].value == 71_500_000
-        assert again.added == 0 and again.updated == 1
-
-    @pytest.mark.asyncio
-    async def test_two_sources_coexist_on_one_date(self, svc: FinanceService) -> None:
         """Your own figure and a Zestimate for the same day are two rows,
         not a fight over one."""
-        house = await _house(svc)
-
-        await svc.ingest_valuations(
-            house.id,
-            owner_user_id=1,
-            rows=[(date(2026, 8, 1), 71_120_000)],
-            source="zillow",
-        )
-        await svc.ingest_valuations(
-            house.id,
-            owner_user_id=1,
-            rows=[(date(2026, 8, 1), 69_000_000)],
-            source="manual",
-        )
+        for source, cents in (("zillow", 71_120_000), ("manual", 69_000_000)):
+            await svc.ingest_valuations(
+                house.id, owner_user_id=1, rows=[(AUG, cents)], source=source
+            )
 
         series = await svc.list_valuations(house.id, owner_user_id=1)
-        assert len(series) == 2
+        assert {v.source: v.value for v in series} == {
+            "zillow": 71_120_000,
+            "manual": 69_000_000,
+        }
 
 
-class TestSourcePrecedence:
-    """Which opinion the balance believes."""
-
-    @pytest.mark.asyncio
-    async def test_without_a_preference_the_newest_row_wins(
-        self, svc: FinanceService, async_db_session
-    ) -> None:
-        house = await _house(svc)
-
-        await svc.ingest_valuations(
-            house.id,
-            owner_user_id=1,
-            rows=[(date(2026, 7, 1), 70_850_000)],
-            source="zillow",
-        )
-        await svc.ingest_valuations(
-            house.id,
-            owner_user_id=1,
-            rows=[(date(2026, 8, 1), 69_000_000)],
-            source="manual",
-        )
-
-        await async_db_session.refresh(house)
-        assert house.current_balance == 69_000_000
-
-    @pytest.mark.asyncio
-    async def test_a_preferred_source_decides_regardless_of_write_order(
-        self, svc: FinanceService, async_db_session
-    ) -> None:
-        """The bug this prevents: a second source landing later and
-        silently repricing the largest asset on the balance sheet."""
-        house = await _house(svc)
+@in_turn
+@pytest.mark.parametrize(
+    ("preferred", "balance"),
+    [
+        # The newest row wins.
+        (None, 69_000_000),
+        # A second source landing later must not silently reprice the largest
+        # asset on the balance sheet.
+        ("zillow", 71_120_000),
+        # A preference set before that source has ever posted must not blank
+        # the balance.
+        ("kbb", 69_000_000),
+    ],
+)
+async def test_the_preferred_source_decides_the_balance_if_it_has_spoken(
+    preferred: str | None,
+    balance: int,
+    svc: FinanceService,
+    async_db_session: AsyncSession,
+    house: FinanceAccount,
+) -> None:
+    if preferred is not None:
         await svc.set_property_details(
-            house.id, owner_user_id=1, preferred_valuation_source="zillow"
+            house.id, owner_user_id=1, preferred_valuation_source=preferred
         )
-
-        await svc.ingest_valuations(
-            house.id,
-            owner_user_id=1,
-            rows=[(date(2026, 8, 1), 71_120_000)],
-            source="zillow",
-        )
-        await svc.ingest_valuations(
-            house.id,
-            owner_user_id=1,
-            rows=[(date(2026, 8, 15), 69_000_000)],
-            source="manual",
-        )
-
-        await async_db_session.refresh(house)
-        assert house.current_balance == 71_120_000  # the preferred source
-
-    @pytest.mark.asyncio
-    async def test_the_preference_falls_back_when_it_has_nothing(
-        self, svc: FinanceService, async_db_session
-    ) -> None:
-        """A preference set before that source has ever posted must not
-        blank the balance."""
-        house = await _house(svc)
-        await svc.set_property_details(
-            house.id, owner_user_id=1, preferred_valuation_source="kbb"
-        )
-
-        await svc.ingest_valuations(
-            house.id,
-            owner_user_id=1,
-            rows=[(date(2026, 8, 1), 71_120_000)],
-            source="zillow",
-        )
-
-        await async_db_session.refresh(house)
-        assert house.current_balance == 71_120_000
-
-    @pytest.mark.asyncio
-    async def test_the_preference_is_stored_on_the_property(
-        self, svc: FinanceService
-    ) -> None:
-        house = await _house(svc)
-
-        await svc.set_property_details(
-            house.id, owner_user_id=1, preferred_valuation_source="zillow"
-        )
-
         meta = property_metadata(house.metadata_)
         assert meta is not None
-        assert meta.preferred_valuation_source == "zillow"
+        assert meta.preferred_valuation_source == preferred
+
+    for source, day, cents in (
+        ("zillow", JUL, 71_120_000),
+        ("manual", AUG, 69_000_000),
+    ):
+        await svc.ingest_valuations(
+            house.id, owner_user_id=1, rows=[(day, cents)], source=source
+        )
+
+    await async_db_session.refresh(house)
+    assert house.current_balance == balance

@@ -12,6 +12,18 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.service import FinanceService
 from tests.services._finance_factories import seed_account as _account
+from tests.services._finance_factories import seed_txn as _txn
+
+
+async def _settled(
+    svc: FinanceService, account_id: int, name: str, *category_ids: int
+) -> None:
+    """A payment to ``name`` already filed under each category."""
+    for day, category_id in enumerate(category_ids, start=1):
+        past = await _txn(svc, account_id, -1000, date(2026, 6, day), name=name)
+        await svc.categorize_transaction(
+            past.id, category_id, owner_user_id=1, source="user"
+        )
 
 
 class TestCategorizeTransaction:
@@ -19,15 +31,9 @@ class TestCategorizeTransaction:
     async def test_manual_categorize_sets_source_and_flags(
         self, svc: FinanceService
     ) -> None:
-        checking = await _account(svc, "Checking", "checking", "asset")
+        checking = await _account(svc)
         groceries = await svc.get_or_create_category_from_hint("Food:Groceries")
-        txn = await svc.create_transaction(
-            account_id=checking.id,
-            amount=-1200,
-            txn_date=date(2026, 7, 1),
-            owner_user_id=1,
-            name="Trader Joes",
-        )
+        txn = await _txn(svc, checking.id, -1200, date(2026, 7, 1), name="Trader Joes")
 
         result = await svc.categorize_transaction(
             txn.id, groceries.id, owner_user_id=1, source="user"
@@ -47,13 +53,7 @@ class TestCategorizeTransaction:
     async def test_wrong_owner_cannot_categorize(self, svc: FinanceService) -> None:
         checking = await _account(svc, "Checking", "checking", "asset", owner_user_id=1)
         category = await svc.get_or_create_category_from_hint("Food:Groceries")
-        txn = await svc.create_transaction(
-            account_id=checking.id,
-            amount=-1200,
-            txn_date=date(2026, 7, 1),
-            owner_user_id=1,
-            name="Trader Joes",
-        )
+        txn = await _txn(svc, checking.id, -1200, date(2026, 7, 1), name="Trader Joes")
 
         result = await svc.categorize_transaction(txn.id, category.id, owner_user_id=2)
         assert result is None
@@ -68,28 +68,14 @@ class TestSuggestCategories:
     async def test_suggests_dominant_prior_category_by_payee_without_writing(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
-        checking = await _account(svc, "Checking", "checking", "asset")
+        checking = await _account(svc)
         groceries = await svc.get_or_create_category_from_hint("Food:Groceries")
 
         # Two prior corrections agree on the payee's category...
-        for i in range(2):
-            past = await svc.create_transaction(
-                account_id=checking.id,
-                amount=-1000,
-                txn_date=date(2026, 6, i + 1),
-                owner_user_id=1,
-                name="Trader Joes",
-            )
-            await svc.categorize_transaction(
-                past.id, groceries.id, owner_user_id=1, source="user"
-            )
+        await _settled(svc, checking.id, "Trader Joes", groceries.id, groceries.id)
         # ...then a fresh, still-uncategorized transaction from the same payee.
-        fresh = await svc.create_transaction(
-            account_id=checking.id,
-            amount=-1500,
-            txn_date=date(2026, 7, 1),
-            owner_user_id=1,
-            name="Trader Joes",
+        fresh = await _txn(
+            svc, checking.id, -1500, date(2026, 7, 1), name="Trader Joes"
         )
 
         result = await svc.suggest_categories(owner_user_id=1)
@@ -107,14 +93,8 @@ class TestSuggestCategories:
 
     @pytest.mark.asyncio
     async def test_no_history_is_skipped(self, svc: FinanceService) -> None:
-        checking = await _account(svc, "Checking", "checking", "asset")
-        await svc.create_transaction(
-            account_id=checking.id,
-            amount=-1500,
-            txn_date=date(2026, 7, 1),
-            owner_user_id=1,
-            name="Brand New Payee",
-        )
+        checking = await _account(svc)
+        await _txn(svc, checking.id, -1500, date(2026, 7, 1), name="Brand New Payee")
 
         result = await svc.suggest_categories(owner_user_id=1)
         assert result.items == []
@@ -124,37 +104,11 @@ class TestSuggestCategories:
     async def test_tied_precedent_is_skipped_not_guessed(
         self, svc: FinanceService
     ) -> None:
-        checking = await _account(svc, "Checking", "checking", "asset")
+        checking = await _account(svc)
         groceries = await svc.get_or_create_category_from_hint("Food:Groceries")
         other = await svc.get_or_create_category_from_hint("Shopping:General")
-
-        one = await svc.create_transaction(
-            account_id=checking.id,
-            amount=-1000,
-            txn_date=date(2026, 6, 1),
-            owner_user_id=1,
-            name="Amazon",
-        )
-        await svc.categorize_transaction(
-            one.id, groceries.id, owner_user_id=1, source="user"
-        )
-        two = await svc.create_transaction(
-            account_id=checking.id,
-            amount=-1000,
-            txn_date=date(2026, 6, 2),
-            owner_user_id=1,
-            name="Amazon",
-        )
-        await svc.categorize_transaction(
-            two.id, other.id, owner_user_id=1, source="user"
-        )
-        await svc.create_transaction(
-            account_id=checking.id,
-            amount=-1500,
-            txn_date=date(2026, 7, 1),
-            owner_user_id=1,
-            name="Amazon",
-        )
+        await _settled(svc, checking.id, "Amazon", groceries.id, other.id)
+        await _txn(svc, checking.id, -1500, date(2026, 7, 1), name="Amazon")
 
         result = await svc.suggest_categories(owner_user_id=1)
         assert result.items == []
@@ -165,45 +119,17 @@ class TestSuggestCategories:
         """A checkbox selection: candidates are narrowed to the given ids,
         but the precedent tally still draws on the owner's full history -
         a narrower selection isn't weaker evidence for the payees in it."""
-        checking = await _account(svc, "Checking", "checking", "asset")
+        checking = await _account(svc)
         groceries = await svc.get_or_create_category_from_hint("Food:Groceries")
         coffee = await svc.get_or_create_category_from_hint("Food:Coffee")
 
-        for i in range(2):
-            past = await svc.create_transaction(
-                account_id=checking.id,
-                amount=-1000,
-                txn_date=date(2026, 6, i + 1),
-                owner_user_id=1,
-                name="Trader Joes",
-            )
-            await svc.categorize_transaction(
-                past.id, groceries.id, owner_user_id=1, source="user"
-            )
-        for i in range(2):
-            past = await svc.create_transaction(
-                account_id=checking.id,
-                amount=-500,
-                txn_date=date(2026, 6, i + 1),
-                owner_user_id=1,
-                name="Starbucks",
-            )
-            await svc.categorize_transaction(
-                past.id, coffee.id, owner_user_id=1, source="user"
-            )
-        joes_fresh = await svc.create_transaction(
-            account_id=checking.id,
-            amount=-1500,
-            txn_date=date(2026, 7, 1),
-            owner_user_id=1,
-            name="Trader Joes",
+        await _settled(svc, checking.id, "Trader Joes", groceries.id, groceries.id)
+        await _settled(svc, checking.id, "Starbucks", coffee.id, coffee.id)
+        joes_fresh = await _txn(
+            svc, checking.id, -1500, date(2026, 7, 1), name="Trader Joes"
         )
-        starbucks_fresh = await svc.create_transaction(
-            account_id=checking.id,
-            amount=-600,
-            txn_date=date(2026, 7, 2),
-            owner_user_id=1,
-            name="Starbucks",
+        starbucks_fresh = await _txn(
+            svc, checking.id, -600, date(2026, 7, 2), name="Starbucks"
         )
 
         result = await svc.suggest_categories(
@@ -236,22 +162,12 @@ class TestExcludedRowsStayOutOfTheQueue:
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
         card = await _account(svc, "Amex", "credit_card", "liability")
-        excluded = await svc.create_transaction(
-            account_id=card.id,
-            amount=23_171,
-            txn_date=date(2026, 7, 17),
-            owner_user_id=1,
-            name="Adj Redist Bal",
+        excluded = await _txn(
+            svc, card.id, 23_171, date(2026, 7, 17), name="Adj Redist Bal"
         )
         excluded.excluded_from_reports = True
         async_db_session.add(excluded)
-        await svc.create_transaction(
-            account_id=card.id,
-            amount=-1_500,
-            txn_date=date(2026, 7, 18),
-            owner_user_id=1,
-            name="Coffee Cart",
-        )
+        await _txn(svc, card.id, -1_500, date(2026, 7, 18), name="Coffee Cart")
         await async_db_session.flush()
 
         items, total = await svc.uncategorized_transactions(owner_user_id=1, limit=None)
@@ -267,13 +183,9 @@ class TestExcludedRowsStayOutOfTheQueue:
     ) -> None:
         """Same reasoning: a paired card-payment leg is excluded from
         every figure, so categorizing it is busywork."""
-        checking = await _account(svc, "Checking", "checking", "asset")
-        leg = await svc.create_transaction(
-            account_id=checking.id,
-            amount=-190_000,
-            txn_date=date(2026, 7, 17),
-            owner_user_id=1,
-            name="AMEX EPAYMENT",
+        checking = await _account(svc)
+        leg = await _txn(
+            svc, checking.id, -190_000, date(2026, 7, 17), name="AMEX EPAYMENT"
         )
         leg.is_transfer = True
         leg.excluded_from_reports = True

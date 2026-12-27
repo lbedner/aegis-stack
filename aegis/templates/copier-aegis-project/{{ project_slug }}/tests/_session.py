@@ -2,20 +2,21 @@
 reads back what landed in it, and flushes a row in a process of its own; and
 the home of a test's own tables."""
 
-from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 import subprocess
 import sys
 from typing import Any
 
 import pytest
+from sqlalchemy import Engine, event
 from sqlalchemy.orm import registry
 from sqlmodel import SQLModel, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-
-# A test that does a thing twice, so the same reads repeat. Said of each test,
-# not its class: what is added to the class is held to the gate.
+# A test that asks in a loop, so the same reads repeat; two requests in turn are
+# not one. Said of each test, not its class: what is added to the class is held
+# to the gate.
 in_turn = pytest.mark.queryspy(allow_n_plus_one=True)
 
 
@@ -40,6 +41,23 @@ def opens(
         yield session
 
     return opener
+
+
+@contextmanager
+def statements(containing: str = "") -> Iterator[list[str]]:
+    """The SQL run inside the block, in order, of what has ``containing`` in
+    it: counted at the cursor, so no cache of the ORM's hides a round trip."""
+    ran: list[str] = []
+
+    def keep(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        if containing in statement:
+            ran.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", keep)
+    try:
+        yield ran
+    finally:
+        event.remove(Engine, "before_cursor_execute", keep)
 
 
 async def rows_of(db: AsyncSession, model: Any) -> list[Any]:

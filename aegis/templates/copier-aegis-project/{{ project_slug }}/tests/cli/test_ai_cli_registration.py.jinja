@@ -53,20 +53,11 @@ def _registered() -> set[str]:
     }
 
 
-def test_every_command_is_registered() -> None:
-    missing = sorted(EXPECTED_COMMANDS - _registered())
-    assert not missing, (
-        f"{missing} are not registered on the ai group. The most likely "
-        f"cause is a dropped import in app/cli/ai/__init__.py - those "
-        f"imports are what run the @app.command decorators."
-    )
-
-
-def test_no_command_appeared_unannounced() -> None:
-    """A new command is fine; it just has to be named here, so the set
-    stays the record of what the group offers."""
-    extra = sorted(_registered() - EXPECTED_COMMANDS)
-    assert not extra, f"new ai commands not recorded in this test: {extra}"
+def test_the_group_offers_these_commands() -> None:
+    """One missing is most likely an import dropped from
+    ``app/cli/ai/__init__.py``: those run the decorators. A new one is fine:
+    it is named here."""
+    assert _registered() == EXPECTED_COMMANDS
 
 
 def test_the_group_is_the_one_shared_defines() -> None:

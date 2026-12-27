@@ -12,38 +12,36 @@ prefer it when it is already a human-written name rather than a bank's
 all-caps blob.
 """
 
+import pytest
+
 from app.services.finance.utils import suggested_payee_name
 
 
-class TestSuggestedPayeeName:
-    def test_a_clean_sample_keeps_its_apostrophe(self) -> None:
-        assert suggested_payee_name("MCDONALD S", "McDonald's") == "McDonald's"
-        assert suggested_payee_name("WENDY S", "Wendy's") == "Wendy's"
-
-    def test_a_clean_sample_keeps_its_interior_capitals(self) -> None:
-        """``str.capitalize`` would flatten these to "Shoprite"/"Iheartmedia"."""
-        assert suggested_payee_name("SHOPRITE", "ShopRite") == "ShopRite"
-        assert suggested_payee_name("IHEARTMEDIA", "iHeartMedia") == "iHeartMedia"
-
-    def test_a_shouty_bank_descriptor_falls_back_to_the_key(self) -> None:
-        """An all-caps sample carries no case information worth keeping,
-        and usually trails a store number and a city."""
-        assert suggested_payee_name("TARGET", "TARGET POUGHKEEPSIE NY") == "Target"
-
-    def test_a_noisy_descriptor_falls_back_to_the_key(self) -> None:
-        """Mixed case is not enough on its own - this one has it, and is
-        still not a name anybody would choose."""
-        sample = "DOORDASH*CROWN FRIEDSAN FRANCIS NT_KBVL6WXU +16506819470"
-        assert suggested_payee_name("DOORDASH CROWN FRIEDSAN FRANCIS", sample) == (
-            "Doordash Crown Friedsan Francis"
-        )
-
-    def test_a_sample_with_a_card_or_store_number_is_rejected(self) -> None:
-        assert suggested_payee_name("SQ JOES", "Sq *Joes 0093") == "Sq Joes"
-
-    def test_no_sample_still_yields_the_key(self) -> None:
-        assert suggested_payee_name("TARGET", None) == "Target"
-        assert suggested_payee_name("TARGET", "") == "Target"
-
-    def test_an_empty_key_is_empty(self) -> None:
-        assert suggested_payee_name("", "") == ""
+@pytest.mark.parametrize(
+    ("key", "sample", "name"),
+    [
+        ("MCDONALD S", "McDonald's", "McDonald's"),
+        ("WENDY S", "Wendy's", "Wendy's"),
+        # ``str.capitalize`` would flatten these.
+        ("SHOPRITE", "ShopRite", "ShopRite"),
+        ("IHEARTMEDIA", "iHeartMedia", "iHeartMedia"),
+        # An all-caps sample carries no case worth keeping, and usually
+        # trails a store number and a city.
+        ("TARGET", "TARGET POUGHKEEPSIE NY", "Target"),
+        # Mixed case, and still not a name anybody would choose.
+        (
+            "DOORDASH CROWN FRIEDSAN FRANCIS",
+            "DOORDASH*CROWN FRIEDSAN FRANCIS NT_KBVL6WXU +16506819470",
+            "Doordash Crown Friedsan Francis",
+        ),
+        # A card or store number.
+        ("SQ JOES", "Sq *Joes 0093", "Sq Joes"),
+        ("TARGET", None, "Target"),
+        ("TARGET", "", "Target"),
+        ("", "", ""),
+    ],
+)
+def test_the_sample_is_kept_only_when_it_is_a_name(
+    key: str, sample: str | None, name: str
+) -> None:
+    assert suggested_payee_name(key, sample) == name

@@ -5,16 +5,18 @@ loop, and this directory is what langchain-framework and memory-backend
 stacks prune.
 """
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
+from functools import partial
 import json
 from typing import Any
 
+from pydantic import BaseModel, TypeAdapter, create_model
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
 import pytest
 
-from app.core.tools import register_tool, unregister_tool
+from app.core.tools import Refused, register_tool, unregister_tool
 from app.services.ai.domains.chat.agent_loader import AgentConfig, build_chat_agent
 from app.services.ai.domains.chat.chat_kit import (
     ChatScope,
@@ -24,6 +26,8 @@ from app.services.ai.domains.chat.chat_kit import (
     ToolChatAgent,
 )
 import app.services.ai.domains.chat.chat_kit.agent as kit_agent
+from app.services.ai.domains.chat.chat_kit.run_code_guard import as_answered
+from tests.services.ai._agents import agent_config
 
 
 @dataclass
@@ -51,80 +55,6 @@ def recording_agent(monkeypatch: pytest.MonkeyPatch) -> Generator[type]:
     yield _RecordingAgent
 
 
-def _config(**overrides: object) -> AgentConfig:
-    data: dict[str, object] = {
-        "slug": "assistant",
-        "name": "Assistant",
-        "system_prompt": "You are a test persona.",
-        "model_id": None,
-        "temperature": 0.3,
-        "max_tokens": 256,
-    }
-    data.update(overrides)
-    return AgentConfig(**data)  # type: ignore[arg-type]
-
-
-def test_kit_forwards_capabilities_to_the_agent(recording_agent: type) -> None:
-    """Capabilities handed to the kit reach the pydantic-ai constructor."""
-    cap = _FakeCapability()
-    ToolChatAgent(
-        model=TestModel(),
-        model_name="test",
-        instructions="persona",
-        deps_type=_Deps,
-        capabilities=[cap],
-    )
-    assert recording_agent.captured.get("capabilities") == [cap]
-
-
-def test_kit_omits_capabilities_when_none_given(recording_agent: type) -> None:
-    """No capabilities -> the kwarg is not sent at all (old-version safety)."""
-    ToolChatAgent(
-        model=TestModel(),
-        model_name="test",
-        instructions="persona",
-        deps_type=_Deps,
-    )
-    assert "capabilities" not in recording_agent.captured
-
-
-def test_build_chat_agent_forwards_capabilities(recording_agent: type) -> None:
-    """The hydrator threads capabilities through to the kit."""
-    cap = _FakeCapability()
-    build_chat_agent(
-        _config(),
-        model=TestModel(),
-        model_name="test",
-        deps_type=_Deps,
-        capabilities=[cap],
-    )
-    assert recording_agent.captured.get("capabilities") == [cap]
-
-
-def test_kit_names_the_agent_for_telemetry(recording_agent: type) -> None:
-    """The name lands on the pydantic-ai Agent (gen_ai.agent.name in traces)."""
-    ToolChatAgent(
-        model=TestModel(),
-        model_name="test",
-        instructions="persona",
-        deps_type=_Deps,
-        name="support",
-    )
-    assert recording_agent.captured.get("name") == "support"
-
-
-def test_build_chat_agent_names_the_agent_after_its_slug(
-    recording_agent: type,
-) -> None:
-    build_chat_agent(
-        _config(slug="finance-assistant"),
-        model=TestModel(),
-        model_name="test",
-        deps_type=_Deps,
-    )
-    assert recording_agent.captured.get("name") == "finance-assistant"
-
-
 def _build(config: AgentConfig, **kwargs: Any) -> Any:
     return build_chat_agent(
         config,
@@ -133,6 +63,43 @@ def _build(config: AgentConfig, **kwargs: Any) -> Any:
         deps_type=_Deps,
         **kwargs,
     )
+
+
+def _kit(**kwargs: Any) -> Any:
+    return ToolChatAgent(
+        model=TestModel(),
+        model_name="test",
+        instructions="persona",
+        deps_type=_Deps,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("build", [_kit, partial(_build, agent_config())])
+def test_capabilities_reach_the_agent(
+    recording_agent: type, build: Callable[..., Any]
+) -> None:
+    cap = _FakeCapability()
+
+    build(capabilities=[cap])
+
+    assert recording_agent.captured.get("capabilities") == [cap]
+
+
+def test_kit_omits_capabilities_when_none_given(recording_agent: type) -> None:
+    """No capabilities -> the kwarg is not sent at all (old-version safety)."""
+    _kit()
+    assert "capabilities" not in recording_agent.captured
+
+
+def test_the_agent_is_named_for_telemetry(recording_agent: type) -> None:
+    """The name lands on the pydantic-ai Agent (gen_ai.agent.name in
+    traces): the one given the kit, a built agent's its slug."""
+    _kit(name="support")
+    assert recording_agent.captured.get("name") == "support"
+
+    _build(agent_config(slug="finance-assistant"))
+    assert recording_agent.captured.get("name") == "finance-assistant"
 
 
 def _caps_by_type(recording_agent: type) -> dict[str, Any]:
@@ -146,7 +113,7 @@ def test_code_mode_config_grants_scoped_code_execution(
     recording_agent: type,
 ) -> None:
     """A code_mode row yields a CodeMode capability scoped to granted tools."""
-    _build(_config(code_mode=True, tool_names=("lookup", "quote")))
+    _build(agent_config(code_mode=True, tool_names=("lookup", "quote")))
 
     caps = _caps_by_type(recording_agent)
     assert list(caps["CodeMode"].tools) == ["lookup", "quote"]
@@ -158,7 +125,7 @@ def test_code_mode_config_caps_run_code_output_only(
     """Code mode's cap scopes to run_code alone: the sandbox must receive
     every dispatched tool's full payload (slicing it in code is the whole
     point); only the surface that reaches the model gets clamped."""
-    _build(_config(code_mode=True, tool_names=("lookup",)))
+    _build(agent_config(code_mode=True, tool_names=("lookup",)))
 
     limits = _caps_by_type(recording_agent)["ToolOutputLimits"]
     assert limits.tools == ["run_code"]
@@ -169,7 +136,7 @@ def test_tool_granted_config_caps_all_tool_output_without_code_mode(
 ) -> None:
     """Plain tool grants cap every tool - a direct tool call returns
     straight into the model's context."""
-    _build(_config(tool_names=("lookup",)))
+    _build(agent_config(tool_names=("lookup",)))
 
     caps = _caps_by_type(recording_agent)
     assert caps["ToolOutputLimits"].tools == "all"
@@ -182,7 +149,7 @@ def test_code_mode_raises_the_default_tool_call_budget(
     """The script -> observe -> script loop needs more turns than chat's 4,
     counted as the model's own moves (sixteen scripts, then the answer): a
     script's lookups are not moves."""
-    kit = _build(_config(code_mode=True))
+    kit = _build(agent_config(code_mode=True))
 
     assert kit._limits.request_limit == 17
     assert kit._limits.tool_calls_limit is None
@@ -191,7 +158,7 @@ def test_code_mode_raises_the_default_tool_call_budget(
 def test_explicit_limit_wins_over_the_code_mode_default(
     recording_agent: type,
 ) -> None:
-    kit = _build(_config(code_mode=True), tool_calls_limit=6)
+    kit = _build(agent_config(code_mode=True), tool_calls_limit=6)
 
     assert kit._limits.tool_calls_limit == 6
 
@@ -199,7 +166,7 @@ def test_explicit_limit_wins_over_the_code_mode_default(
 def test_plain_config_gets_no_capability_and_keeps_the_chat_budget(
     recording_agent: type,
 ) -> None:
-    kit = _build(_config())
+    kit = _build(agent_config())
 
     assert "capabilities" not in recording_agent.captured
     assert kit._limits.tool_calls_limit == 4
@@ -209,23 +176,38 @@ def test_plain_config_gets_no_capability_and_keeps_the_chat_budget(
 
 
 @pytest.fixture
-def registered_lookup() -> Generator[str]:
+def looked_up() -> Generator[list[str]]:
+    """``lookup``, noting each key it is run with."""
+    ran: list[str] = []
+
     async def lookup(key: str) -> str:
         """Look up a value for a key."""
+        ran.append(key)
         return f"val-{key}"
 
     register_tool("lookup", lookup, effect="read", replace=True)
-    yield "lookup"
+    yield ran
     unregister_tool("lookup")
 
 
-async def _drain(agent: ToolChatAgent[Any], message: str) -> list[Any]:
+async def _turn(
+    scripted: Callable[[Any, AgentInfo], Any],
+    recorder: Callable[..., float] = lambda **_: 0.0,
+) -> list[Any]:
+    """The frames of one turn of a code-mode agent played by ``scripted``."""
+    agent = build_chat_agent(
+        agent_config(code_mode=True, tool_names=("lookup",)),
+        model=FunctionModel(stream_function=scripted),
+        model_name="scripted",
+        deps_type=_Deps,
+        recorder=recorder,
+    )
     return [
         frame
         async for frame in agent.stream_turn(
             scope=ChatScope(user_id="u1", surface="test"),
             deps=_Deps(1),
-            message=message,
+            message="look up a for me",
         )
     ]
 
@@ -235,7 +217,7 @@ FIXED_SCRIPT = '{"code": "v = await lookup(key=\\"a\\")\\nv"}'
 
 
 async def test_failing_script_recovers_inside_one_turn(
-    registered_lookup: str,
+    looked_up: list[str],
 ) -> None:
     """Bad script -> traceback -> corrected script -> answer, one turn."""
     requests: list[int] = []
@@ -256,15 +238,7 @@ async def test_failing_script_recovers_inside_one_turn(
         recorded.append(kwargs)
         return 0.0
 
-    agent = build_chat_agent(
-        _config(code_mode=True, tool_names=(registered_lookup,)),
-        model=FunctionModel(stream_function=scripted),
-        model_name="scripted",
-        deps_type=_Deps,
-        recorder=recorder,
-    )
-
-    frames = await _drain(agent, "look up a for me")
+    frames = await _turn(scripted, recorder)
 
     assert isinstance(frames[-1], DoneFrame)
     assert frames[-1].answer == "the value is val-a"
@@ -274,7 +248,7 @@ async def test_failing_script_recovers_inside_one_turn(
 
 
 async def test_preamble_before_a_tool_call_keeps_the_turn_alive(
-    registered_lookup: str,
+    looked_up: list[str],
 ) -> None:
     """Narration before run_code must not end the turn (local models love
     "let me pull that together" before the tool call)."""
@@ -288,15 +262,7 @@ async def test_preamble_before_a_tool_call_keeps_the_turn_alive(
         else:
             yield "the value is val-a"
 
-    agent = build_chat_agent(
-        _config(code_mode=True, tool_names=(registered_lookup,)),
-        model=FunctionModel(stream_function=scripted),
-        model_name="scripted",
-        deps_type=_Deps,
-        recorder=lambda **kwargs: 0.0,
-    )
-
-    frames = await _drain(agent, "look up a for me")
+    frames = await _turn(scripted)
 
     assert isinstance(frames[-1], DoneFrame)
     assert frames[-1].answer == "On it. the value is val-a"
@@ -304,7 +270,7 @@ async def test_preamble_before_a_tool_call_keeps_the_turn_alive(
 
 
 async def test_class_valued_script_result_does_not_kill_the_turn(
-    registered_lookup: str,
+    looked_up: list[str],
 ) -> None:
     """A script ending on ``type(x)`` makes run_code return a live Python
     class; the output cap must pass it through, not crash the turn."""
@@ -320,46 +286,26 @@ async def test_class_valued_script_result_does_not_kill_the_turn(
         else:
             yield "it is a string"
 
-    agent = build_chat_agent(
-        _config(code_mode=True, tool_names=(registered_lookup,)),
-        model=FunctionModel(stream_function=scripted),
-        model_name="scripted",
-        deps_type=_Deps,
-        recorder=lambda **kwargs: 0.0,
-    )
-
-    frames = await _drain(agent, "what type is it")
+    frames = await _turn(scripted)
 
     assert isinstance(frames[-1], DoneFrame)
     assert frames[-1].answer == "it is a string"
 
 
 async def test_unrecoverable_script_surfaces_an_error_frame(
-    registered_lookup: str,
+    looked_up: list[str],
 ) -> None:
     """A model that never fixes its script ends in ErrorFrame, not a raise."""
 
     async def hopeless(messages: Any, info: AgentInfo) -> Any:
         yield {0: DeltaToolCall(name="run_code", json_args=BROKEN_SCRIPT)}
 
-    agent = build_chat_agent(
-        _config(code_mode=True, tool_names=(registered_lookup,)),
-        model=FunctionModel(stream_function=hopeless),
-        model_name="scripted",
-        deps_type=_Deps,
-        recorder=lambda **kwargs: 0.0,
-    )
-
-    frames = await _drain(agent, "look up a for me")
+    frames = await _turn(hopeless)
 
     assert isinstance(frames[-1], ErrorFrame)
 
 
 def _union(*names: str) -> dict[str, Any]:
-    from pydantic import BaseModel, create_model
-
-    from app.core.tools import Refused
-
     class Leaf(BaseModel):
         name: str
 
@@ -369,8 +315,6 @@ def _union(*names: str) -> dict[str, Any]:
             made[name] = create_model(
                 name, leaf=(Leaf, ...), **{name.lower(): (str, ...)}
             )
-    from pydantic import TypeAdapter
-
     union: Any = made[names[0]]
     for name in names[1:]:
         union = union | made[name]
@@ -380,8 +324,6 @@ def _union(*names: str) -> dict[str, Any]:
 def test_a_merged_answer_keeps_what_its_shapes_refer_to() -> None:
     """A shape's own key may refer to another model by ``$ref``; merged,
     every one it names is still there, and the refusal is gone."""
-    from app.services.ai.domains.chat.chat_kit.run_code_guard import as_answered
-
     one, fills = as_answered(_union("Built", "Blocked", "Refused"))
     assert one is not None
     refs = {
@@ -396,7 +338,6 @@ def test_a_merged_answer_keeps_what_its_shapes_refer_to() -> None:
 
 def test_an_answer_that_is_only_a_refusal_is_left_as_it_is() -> None:
     from app.core.tools import Refused
-    from app.services.ai.domains.chat.chat_kit.run_code_guard import as_answered
 
     schema = {"anyOf": [Refused.model_json_schema()]}
     assert as_answered(schema) == (schema, {})
@@ -405,23 +346,8 @@ def test_an_answer_that_is_only_a_refusal_is_left_as_it_is() -> None:
 # --- A model asking the same thing again (2026-12-16) --------------------
 
 
-@pytest.fixture
-def counted_lookup() -> Generator[list[str]]:
-    """``lookup``, noting each key it is run with."""
-    ran: list[str] = []
-
-    async def lookup(key: str) -> str:
-        """Look up a value for a key."""
-        ran.append(key)
-        return f"val-{key}"
-
-    register_tool("lookup", lookup, effect="read", replace=True)
-    yield ran
-    unregister_tool("lookup")
-
-
 async def test_the_same_script_again_is_not_run_and_the_turn_still_ends(
-    counted_lookup: list[str],
+    looked_up: list[str],
 ) -> None:
     """A local Qwen sent one script 26 times in a turn, its answer the same
     each time. Asked again, the script's answer is the one it had, with word
@@ -430,22 +356,14 @@ async def test_the_same_script_again_is_not_run_and_the_turn_still_ends(
     async def asks_forever(messages: Any, info: AgentInfo) -> Any:
         yield {0: DeltaToolCall(name="run_code", json_args=FIXED_SCRIPT)}
 
-    agent = build_chat_agent(
-        _config(code_mode=True, tool_names=("lookup",)),
-        model=FunctionModel(stream_function=asks_forever),
-        model_name="scripted",
-        deps_type=_Deps,
-        recorder=lambda **kwargs: 0.0,
-    )
+    frames = await _turn(asks_forever)
 
-    frames = await _drain(agent, "look up a for me")
-
-    assert counted_lookup == ["a"]
+    assert looked_up == ["a"]
     assert not isinstance(frames[-1], DeltaFrame)  # the turn ended
 
 
 async def test_a_scripts_lookups_do_not_count_as_moves(
-    counted_lookup: list[str],
+    looked_up: list[str],
 ) -> None:
     """Asked which functions talk to a provider, she looped a lookup over
     eighteen of them in one script; counted as eighteen tool calls, the
@@ -460,15 +378,7 @@ async def test_a_scripts_lookups_do_not_count_as_moves(
         else:
             yield "twenty read"
 
-    agent = build_chat_agent(
-        _config(code_mode=True, tool_names=("lookup",)),
-        model=FunctionModel(stream_function=scripted),
-        model_name="scripted",
-        deps_type=_Deps,
-        recorder=lambda **kwargs: 0.0,
-    )
+    frames = await _turn(scripted)
 
-    frames = await _drain(agent, "read twenty")
-
-    assert len(counted_lookup) == 20
+    assert len(looked_up) == 20
     assert "".join(f.text for f in frames if isinstance(f, DeltaFrame)) == "twenty read"

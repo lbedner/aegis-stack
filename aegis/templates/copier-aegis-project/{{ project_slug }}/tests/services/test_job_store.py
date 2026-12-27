@@ -109,8 +109,8 @@ class TestListingEveryJob:
         assert {j.job_id for j in listed} == {"a", "b"}
         assert all(j.started_at for j in listed)
 
-    def test_the_runner_merges_local_and_remote_newest_first(self, store) -> None:
-        async def scenario() -> list[str]:
+    def test_the_runner_lists_its_own_and_the_stores_running_first(self, store) -> None:
+        async def scenario() -> tuple[str, list[str]]:
             runner = JobRunner()
             runner.attach_remote(store)
             await store.create("remote", "documents-extract:9", "Queued...")
@@ -120,15 +120,11 @@ class TestListingEveryJob:
 
             local = runner.start("documents-extract:1", work)
             await runner.wait(local)
-            return [j.job_id for j in await runner.list_all()]
+            return local, [j.job_id for j in await runner.list_all()]
 
-        ids = asyncio.run(scenario())
+        finished, ids = asyncio.run(scenario())
 
-        assert ids[0] == ids[0] and set(ids) == {
-            "remote",
-            ids[0] if ids[0] != "remote" else ids[1],
-        }
-        assert len(ids) == 2
+        assert ids == ["remote", finished]
 
     def test_subscribe_all_sees_a_new_local_job_and_its_end(self, store) -> None:
         async def scenario() -> list[Any]:
@@ -357,7 +353,9 @@ class TestStartingAJob:
         assert (snapshot.status, snapshot.result) == ("done", {"read": 2})
         assert written == ["1 of 2", "2 of 2"]
 
-    async def test_work_that_fails_fails_the_record(self, shared: RedisJobStore) -> None:
+    async def test_work_that_fails_fails_the_record(
+        self, shared: RedisJobStore
+    ) -> None:
         await shared.create("j1", "x:1", "Queued...")
 
         async def work(report: Any) -> dict[str, Any]:

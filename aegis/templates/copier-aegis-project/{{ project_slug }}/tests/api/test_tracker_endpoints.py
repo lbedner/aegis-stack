@@ -5,11 +5,18 @@ import pytest
 
 from app.core.config import settings
 from tests._audit import as_admin
+from tests._crud import AnOperators, Creates, Deletes, with_sign_in
 from tests._tracker import REPO, FakeRepo, issue, milestone
 
 # Each test adds a source, syncs it and reads it back.
 pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
 TRACKER = "/api/v1/tracker"
+
+
+class TestSources(AnOperators, Creates, Deletes):
+    path = f"{TRACKER}/sources"
+    needs = {"location": REPO}
+    refuses = ({"location": "nonsense"}, {"provider": "nowhere"})
 
 
 @pytest.fixture
@@ -40,18 +47,12 @@ def test_a_repo_is_added_synced_and_read_back(
     (source,) = client.get(f"{TRACKER}/sources").json()
     assert "cursor" not in source
 
-    assert client.delete(f"{TRACKER}/sources/{source_id}").status_code == 204
-    assert client.get(f"{TRACKER}/sources").json() == []
-
 
 def test_what_cannot_be_done_says_why(
     authenticated_client: TestClient, repo: FakeRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = as_admin(authenticated_client)
-    bad = client.post(f"{TRACKER}/sources", json={"location": "nonsense"})
-    assert bad.status_code == 400
     assert client.post(f"{TRACKER}/sources/999/sync").status_code == 404
-    assert client.delete(f"{TRACKER}/sources/999").status_code == 404
 
     source_id = _add(client)
     repo.refuse = 401
@@ -61,10 +62,9 @@ def test_what_cannot_be_done_says_why(
     assert client.delete(f"{TRACKER}/sources/{source_id}").status_code == 409
 
 
-def test_a_stranger_reads_and_changes_nothing(client: TestClient) -> None:
+@with_sign_in
+def test_a_stranger_reads_nothing(client: TestClient) -> None:
     """The tracker holds what the operator's token can read, private repos
     included."""
-    pytest.importorskip("app.models.user")
-    for path in ("sources", "milestones", "items"):
+    for path in ("milestones", "items"):
         assert client.get(f"{TRACKER}/{path}").status_code == 401
-    assert client.post(f"{TRACKER}/sources", json={"location": REPO}).status_code == 401

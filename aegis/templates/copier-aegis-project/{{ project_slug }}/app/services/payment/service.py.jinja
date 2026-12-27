@@ -199,17 +199,18 @@ class PaymentService(
             )
         )
         customer = result.first()
-        if customer is None:
-            return None
-        if customer.email:
-            return customer.email
-        if customer.user_id:
+        return None if customer is None else await self._email_of(customer)
+
+    async def _email_of(self, customer: PaymentCustomer) -> str | None:
+        """The customer's own address, else that of the user it is for."""
+{%- if include_auth %}
+        if not customer.email and customer.user_id:
             from app.models.user import User as _User
 
             user = await self.db.get(_User, customer.user_id)
-            if user is not None:
-                return user.email
-        return None
+            return None if user is None else user.email
+{%- endif %}
+        return customer.email or None
 
     async def _ensure_customer_for_user(
         self, user_id: int | None, user_email: str | None

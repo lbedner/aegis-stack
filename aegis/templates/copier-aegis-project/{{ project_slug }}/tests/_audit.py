@@ -15,6 +15,16 @@ from app.services.shared.deps import Actor, get_admin_actor, get_admin_reader
 ADMIN = Actor(7, "ops@example.com", "ops@example.com")
 
 
+def has_roles() -> bool:
+    """Whether users have roles here (``auth[rbac]`` and up): without them,
+    everyone signed in may do what a role would guard."""
+    if find_spec("app.models.user") is None:
+        return False
+    from app.models.user import User
+
+    return "role" in User.model_fields
+
+
 class Recorded:
     """The audit emitter, keeping what it was told."""
 
@@ -51,7 +61,8 @@ def as_stranger(client: TestClient) -> TestClient:
     def refused() -> None:
         raise HTTPException(status_code=403)
 
-    client.app.dependency_overrides[get_admin_actor] = refused
+    overrides = client.app.dependency_overrides
+    overrides[get_admin_actor] = overrides[get_admin_reader] = refused
     return client
 
 

@@ -6,12 +6,13 @@ bootstrap default. The override has to take effect without a restart, which
 is what these tests pin.
 """
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.services.ai.domains.llm import active_model
+from app.services.ai.domains.llm import active_model, providers
 from app.services.ai.domains.llm.config import get_ai_config
 from tests._session import opens
 
@@ -27,85 +28,52 @@ class _Settings:
         self.AI_MAX_TOKENS = 1000
 
 
+async def _pick(
+    db: AsyncSession,
+    model_id: str,
+    provider: str = "openai",
+    owner_user_id: int | None = None,
+) -> None:
+    await active_model.set_active_override(
+        db, model_id=model_id, provider=provider, owner_user_id=owner_user_id
+    )
+    await db.commit()
+
+
+async def _picks(db: AsyncSession) -> set[tuple[str, str | None, int | None]]:
+    rows = await active_model.list_overrides(db)
+    picks = {(row.model_id, row.provider, row.owner_user_id) for row in rows}
+    assert len(picks) == len(rows)
+    return picks
+
+
 class TestOverrideStorage:
-    @pytest.mark.asyncio
+    """One pick each: the install's (no owner, the only one a stack without
+    sign-in writes) and each user's own."""
+
     async def test_absent_by_default(self, async_db_session: AsyncSession) -> None:
         assert await active_model.get_active_override(async_db_session) is None
 
-    @pytest.mark.asyncio
-    async def test_set_then_read_round_trips(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        await active_model.set_active_override(
-            async_db_session, model_id="gpt-4.1", provider="openai"
-        )
-        await async_db_session.commit()
-
-        stored = await active_model.get_active_override(async_db_session)
-        assert stored is not None
-        assert stored.model_id == "gpt-4.1"
-        assert stored.provider == "openai"
-
-    @pytest.mark.asyncio
+    @pytest.mark.parametrize("owner", [None, 7])
     async def test_switching_replaces_rather_than_appends(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, owner: int | None
     ) -> None:
         """One active model at a time, however many times you switch."""
-        for model_id, provider in (
-            ("gpt-4.1", "openai"),
-            ("claude-sonnet-4", "anthropic"),
-            ("llama3.1", "ollama"),
-        ):
-            await active_model.set_active_override(
-                async_db_session, model_id=model_id, provider=provider
-            )
-        await async_db_session.commit()
+        await _pick(async_db_session, "gpt-4.1", owner_user_id=owner)
+        await _pick(async_db_session, "llama3.1", "ollama", owner_user_id=owner)
 
-        rows = await active_model.list_overrides(async_db_session)
-        assert len(rows) == 1
-        assert rows[0].model_id == "llama3.1"
-        assert rows[0].provider == "ollama"
+        assert await _picks(async_db_session) == {("llama3.1", "ollama", owner)}
 
-
-class TestOwnerScoping:
-    """The row carries a nullable owner from day one.
-
-    NULL is the install-wide default and the only value a no-auth stack ever
-    writes. Carrying the column now means per-user selection later is a
-    resolution change rather than a migration on a shipped table - the same
-    split the finance service uses, where the column always exists and only
-    the FK to ``user`` is added when auth is present.
-    """
-
-    @pytest.mark.asyncio
-    async def test_default_selection_has_no_owner(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        await active_model.set_active_override(
-            async_db_session, model_id="gpt-4.1", provider="openai"
-        )
-        await async_db_session.commit()
-
-        stored = await active_model.get_active_override(async_db_session)
-        assert stored is not None
-        assert stored.owner_user_id is None
-
-    @pytest.mark.asyncio
     async def test_owners_do_not_clobber_each_other(
         self, async_db_session: AsyncSession
     ) -> None:
-        await active_model.set_active_override(
-            async_db_session, model_id="gpt-4.1", provider="openai"
-        )
-        await active_model.set_active_override(
-            async_db_session,
-            model_id="claude-sonnet-4",
-            provider="anthropic",
-            owner_user_id=7,
-        )
-        await async_db_session.commit()
+        await _pick(async_db_session, "gpt-4.1")
+        await _pick(async_db_session, "claude-sonnet-4", "anthropic", owner_user_id=7)
 
-        assert len(await active_model.list_overrides(async_db_session)) == 2
+        assert await _picks(async_db_session) == {
+            ("gpt-4.1", "openai", None),
+            ("claude-sonnet-4", "anthropic", 7),
+        }
         default = await active_model.get_active_override(async_db_session)
         owned = await active_model.get_active_override(
             async_db_session, owner_user_id=7
@@ -113,94 +81,56 @@ class TestOwnerScoping:
         assert default is not None and default.model_id == "gpt-4.1"
         assert owned is not None and owned.model_id == "claude-sonnet-4"
 
-    @pytest.mark.asyncio
-    async def test_switching_replaces_only_that_owners_row(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        for model_id in ("gpt-4.1", "gpt-4o"):
-            await active_model.set_active_override(
-                async_db_session,
-                model_id=model_id,
-                provider="openai",
-                owner_user_id=7,
-            )
-        await async_db_session.commit()
-
-        rows = await active_model.list_overrides(async_db_session)
-        assert len(rows) == 1
-        assert rows[0].model_id == "gpt-4o"
-
-    @pytest.mark.asyncio
     async def test_an_owner_without_a_row_falls_back_to_the_default(
         self, async_db_session: AsyncSession
     ) -> None:
         """Resolution order: the user's row, then the install-wide one."""
-        await active_model.set_active_override(
-            async_db_session, model_id="gpt-4.1", provider="openai"
-        )
-        await async_db_session.commit()
+        await _pick(async_db_session, "gpt-4.1")
 
         resolved = await active_model.resolve_override(
             async_db_session, owner_user_id=99
         )
         assert resolved is not None
-        assert resolved.model_id == "gpt-4.1"
-        assert resolved.owner_user_id is None
+        assert (resolved.model_id, resolved.owner_user_id) == ("gpt-4.1", None)
 
 
 class TestSettingsApplication:
-    def test_apply_mutates_the_live_settings(self) -> None:
-        """The point of the override: no restart, no .env rewrite."""
-        settings = _Settings()
-        active_model.apply_to_settings(settings, model_id="gpt-4.1", provider="openai")
-        assert settings.AI_MODEL == "gpt-4.1"
-        assert settings.AI_PROVIDER == "openai"
-
-    def test_apply_without_a_provider_leaves_it_alone(self) -> None:
-        """An Ollama-only or catalog-less model must not blank the provider."""
+    @pytest.mark.parametrize(
+        ("provider", "runs_on"), [("openai", "openai"), (None, "anthropic")]
+    )
+    def test_a_pick_is_in_the_live_settings_and_the_config_read_from_them(
+        self, provider: str | None, runs_on: str
+    ) -> None:
+        """No restart, no .env rewrite; a model with no provider (an
+        Ollama-only or catalog-less one) leaves the provider as it was."""
         settings = _Settings()
         settings.AI_PROVIDER = "anthropic"
-        active_model.apply_to_settings(settings, model_id="some-model", provider=None)
-        assert settings.AI_MODEL == "some-model"
-        assert settings.AI_PROVIDER == "anthropic"
 
-    def test_applied_override_reaches_the_resolved_ai_config(self) -> None:
-        """``get_ai_config`` stays sync; the override arrives through settings."""
-        settings = _Settings()
-        active_model.apply_to_settings(
-            settings, model_id="claude-sonnet-4", provider="anthropic"
-        )
+        active_model.apply_to_settings(settings, model_id="a-model", provider=provider)
+
+        assert (settings.AI_MODEL, settings.AI_PROVIDER) == ("a-model", runs_on)
         config = get_ai_config(settings)
-        assert config.model == "claude-sonnet-4"
-        assert config.provider.value == "anthropic"
+        assert (config.model, config.provider.value) == ("a-model", runs_on)
 
-    @pytest.mark.asyncio
     async def test_load_into_settings_applies_the_stored_override(
         self, async_db_session: AsyncSession
     ) -> None:
         """What the startup hook does, so a restart keeps the choice."""
-        await active_model.set_active_override(
-            async_db_session, model_id="gpt-4.1", provider="openai"
-        )
-        await async_db_session.commit()
+        await _pick(async_db_session, "gpt-4.1")
 
         settings = _Settings()
         applied = await active_model.load_into_settings(async_db_session, settings)
         assert applied is True
-        assert settings.AI_MODEL == "gpt-4.1"
-        assert settings.AI_PROVIDER == "openai"
+        assert (settings.AI_MODEL, settings.AI_PROVIDER) == ("gpt-4.1", "openai")
 
-    @pytest.mark.asyncio
     async def test_load_into_settings_is_a_noop_without_an_override(
         self, async_db_session: AsyncSession
     ) -> None:
         settings = _Settings()
         applied = await active_model.load_into_settings(async_db_session, settings)
         assert applied is False
-        assert settings.AI_MODEL == "auto"
-        assert settings.AI_PROVIDER == "public"
+        assert (settings.AI_MODEL, settings.AI_PROVIDER) == ("auto", "public")
 
-    @pytest.mark.asyncio
     async def test_adopting_the_selection_takes_no_write_lock(
         self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -228,15 +158,11 @@ class TestClearOverride:
     exactly the confusion that costs an hour.
     """
 
-    @pytest.mark.asyncio
     async def test_clear_deletes_the_row_and_restores_env_values(
         self, async_db_session: AsyncSession
     ) -> None:
         settings = _Settings()
-        await active_model.set_active_override(
-            async_db_session, model_id="qwen2.5-coder:32b", provider="ollama"
-        )
-        await async_db_session.commit()
+        await _pick(async_db_session, "qwen2.5-coder:32b", "ollama")
         # Boot: the startup hook captures .env before applying the override.
         await active_model.load_into_settings(async_db_session, settings)
         assert settings.AI_MODEL == "qwen2.5-coder:32b"
@@ -246,10 +172,8 @@ class TestClearOverride:
 
         assert cleared is True
         assert await active_model.get_active_override(async_db_session) is None
-        assert settings.AI_MODEL == "auto"
-        assert settings.AI_PROVIDER == "public"
+        assert (settings.AI_MODEL, settings.AI_PROVIDER) == ("auto", "public")
 
-    @pytest.mark.asyncio
     async def test_a_selection_cleared_elsewhere_hands_back_to_env(
         self, async_db_session: AsyncSession
     ) -> None:
@@ -257,10 +181,7 @@ class TestClearOverride:
         it answers from .env again, not the pick it had, which would keep
         it on that pick's engine too (``inference_engine_class``)."""
         settings = _Settings()
-        await active_model.set_active_override(
-            async_db_session, model_id="qwen4-gguf", provider="llamacpp"
-        )
-        await async_db_session.flush()
+        await _pick(async_db_session, "qwen4-gguf", "llamacpp")
         await active_model.load_into_settings(async_db_session, settings)
         await active_model.clear_active_override(async_db_session, _Settings())
 
@@ -269,17 +190,14 @@ class TestClearOverride:
         )
         assert (settings.AI_MODEL, settings.AI_PROVIDER) == ("auto", "public")
 
-    @pytest.mark.asyncio
     async def test_clear_without_a_row_is_a_quiet_noop(
         self, async_db_session: AsyncSession
     ) -> None:
         settings = _Settings()
         cleared = await active_model.clear_active_override(async_db_session, settings)
         assert cleared is False
-        assert settings.AI_MODEL == "auto"
-        assert settings.AI_PROVIDER == "public"
+        assert (settings.AI_MODEL, settings.AI_PROVIDER) == ("auto", "public")
 
-    @pytest.mark.asyncio
     async def test_env_capture_survives_repeated_switches(
         self, async_db_session: AsyncSession
     ) -> None:
@@ -289,17 +207,13 @@ class TestClearOverride:
             active_model.apply_to_settings(
                 settings, model_id=model_id, provider="ollama"
             )
-            await active_model.set_active_override(
-                async_db_session, model_id=model_id, provider="ollama"
-            )
-        await async_db_session.commit()
+            await _pick(async_db_session, model_id, "ollama")
         assert settings.AI_MODEL == "qwen3:30b-a3b"
 
         await active_model.clear_active_override(async_db_session, settings)
         await async_db_session.commit()
 
-        assert settings.AI_MODEL == "auto"
-        assert settings.AI_PROVIDER == "public"
+        assert (settings.AI_MODEL, settings.AI_PROVIDER) == ("auto", "public")
 
     def test_env_default_model_reports_the_capture(self) -> None:
         settings = _Settings()
@@ -317,60 +231,41 @@ class TestHeadlessResolution:
     model while the dashboard shows the one that was actually chosen.
     """
 
-    @pytest.mark.asyncio
-    async def test_resolution_adopts_the_stored_selection(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from app.services.ai.domains.llm import providers
-
-        settings = _Settings()
-        settings.AI_PROVIDER = "ollama"
-        settings.AI_MODEL = "env-default"
-
-        async def _sync(target: object) -> bool:
+    @pytest.fixture(autouse=True)
+    def chosen(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def sync(target: object) -> bool:
             active_model.apply_to_settings(
                 target, model_id="chosen-model", provider="ollama"
             )
             return True
 
-        seen: dict[str, str] = {}
+        monkeypatch.setattr(active_model, "sync_from_db", sync)
 
-        async def _model_for(config: object, _settings: object) -> tuple[str, str]:
-            seen["model"] = config.model  # type: ignore[attr-defined]
-            return "model-instance", config.model  # type: ignore[attr-defined]
+    async def test_resolution_adopts_the_stored_selection(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def model_for(config: Any, _settings: object) -> tuple[str, str]:
+            return "model-instance", config.model
 
-        monkeypatch.setattr(active_model, "sync_from_db", _sync)
-        monkeypatch.setattr(providers, "model_for", _model_for)
+        monkeypatch.setattr(providers, "model_for", model_for)
 
-        model, model_name = await active_model.model_for_active(settings)
+        assert await active_model.model_for_active(_Settings()) == (
+            "model-instance",
+            "chosen-model",
+        )
 
-        assert seen["model"] == "chosen-model"
-        assert (model, model_name) == ("model-instance", "chosen-model")
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("pinned", "expected"), [(None, "chosen-model"), ("qwen3:4b", "qwen3:4b")]
     )
     async def test_an_agent_runs_on_the_stored_selection_unless_it_pins_one(
-        self, monkeypatch: pytest.MonkeyPatch, pinned: str | None, expected: str
+        self, pinned: str | None, expected: str
     ) -> None:
         """A background runner's agent (the analyst, the sentiment scorer):
         the selection in force, then the agent's own sampling and model."""
-        from types import SimpleNamespace
-
-        settings = _Settings()
-
-        async def _sync(target: object) -> bool:
-            active_model.apply_to_settings(
-                target, model_id="chosen-model", provider="ollama"
-            )
-            return True
-
-        monkeypatch.setattr(active_model, "sync_from_db", _sync)
         agent = SimpleNamespace(
             temperature=0.0, max_tokens=400, model_id=pinned, provider=None
         )
-        config = await active_model.config_for_active(settings, agent)
+        config = await active_model.config_for_active(_Settings(), agent)
         assert (config.model, config.temperature, config.max_tokens) == (
             expected,
             0.0,

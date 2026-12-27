@@ -27,21 +27,14 @@ def _image(icon: ProviderIcon) -> ft.Image:
 
 class TestTheIconIsCacheable:
     def test_the_bytes_ride_as_a_data_uri_not_a_buffer(self) -> None:
-        image = _image(ProviderIcon("Amex", "aGVsbG8="))
-        assert image.src == "data:image/png;base64,aGVsbG8="
-        assert image.src_base64 is None
-
-    def test_the_uri_is_stable_across_builds(self) -> None:
-        """String equality is the whole mechanism - two renders of the
-        same icon must produce the identical cache key."""
-        a = _image(ProviderIcon("Amex", "aGVsbG8="))
-        b = _image(ProviderIcon("Amex", "aGVsbG8="))
-        assert a.src == b.src
+        """The same string for the same icon every time it is built: the
+        cache's key. A broken one still has its error fallback."""
+        for _ in range(2):
+            image = _image(ProviderIcon("Amex", "aGVsbG8="))
+            assert image.src == "data:image/png;base64,aGVsbG8="
+            assert image.src_base64 is None
+            assert image.error_content is not None
 
     def test_no_icon_still_falls_back_to_the_initial(self) -> None:
         icon = ProviderIcon("Amex", None)
         assert not isinstance(icon.content.content, ft.Image)
-
-    def test_a_broken_icon_still_has_its_error_fallback(self) -> None:
-        image = _image(ProviderIcon("Amex", "aGVsbG8="))
-        assert image.error_content is not None

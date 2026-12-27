@@ -3,7 +3,6 @@ back to, every owner's for the admin. A row opens one series in the
 drawer, its summary over time and each theme with the lines it was said
 in; it is written again from there."""
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -11,24 +10,16 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.components.web_frontend import overseer_meetings
 from app.services.meetings.domains.series import service as series_service
 from app.services.meetings.models import NoteItem, Theme
-from app.services.system.models import ComponentStatus
 from tests._meetings import THEIRS, asked_twice, hold_the_series_writer, kept_series
 from tests.web.dom import none, one, select, text
-from tests.web.overseer import page_html, sign_in, status_with
+from tests.web.overseer import MEETINGS, overseer_with, page_html
 
 SERIES = f"{overseer_meetings.PAGE}/series"
 PARTIALS = f"{overseer_meetings.PARTIALS}/series"
-MEETINGS = ComponentStatus(name="meetings", message="Meetings ready")
 HX = {"HX-Request": "true"}
 
 
-@pytest.fixture
-def overseer(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_client_with_db: TestClient
-) -> TestClient:
-    """Signed in as an admin, on the test's own session."""
-    sign_in(app, monkeypatch, status_with(services=[MEETINGS]))
-    return async_client_with_db
+overseer = overseer_with(services=[MEETINGS])
 
 
 async def _series(session: AsyncSession) -> tuple[int, list[int]]:

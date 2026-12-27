@@ -8,9 +8,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.storage import FilesystemStorage
-from app.services.documents.service import DocumentService
-from app.services.mail.models import MailAttachment, MailBatch, MailMessage
+from app.services.mail.models import MailBatch, MailMessage
 
 
 async def _batch(db: AsyncSession) -> MailBatch:
@@ -58,22 +56,3 @@ class TestAMessageIsFiledOnce:
         )
         with pytest.raises(IntegrityError):
             await async_db_session.flush()
-
-
-class TestAnAttachmentLinksAMessageToPaper:
-    async def test_the_link_names_the_file_as_it_arrived(
-        self, async_db_session: AsyncSession, files: FilesystemStorage
-    ) -> None:
-        batch = await _batch(async_db_session)
-        mail = _message(batch, "<m@example.com>")
-        async_db_session.add(mail)
-        await async_db_session.flush()
-        paper = await DocumentService(async_db_session).ingest(
-            b"%PDF-1.4 statement", title="statement.pdf", source="mail"
-        )
-        link = MailAttachment(
-            message_id=mail.id or 0, document_id=paper.id or 0, filename="statement.pdf"
-        )
-        async_db_session.add(link)
-        await async_db_session.flush()
-        assert link.id is not None

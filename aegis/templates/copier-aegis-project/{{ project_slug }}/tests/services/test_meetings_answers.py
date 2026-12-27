@@ -72,6 +72,19 @@ async def _took(db: AsyncSession, transcript: Any, captions: list[Any]) -> list[
     return await transcript.write(db, writing) if writing else []
 
 
+async def _hearing(
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    beat: float = 0.0,
+    settle: float = 0.0,
+) -> captions.Transcript:
+    """What the bot ("Notes") hears of a meeting: written at least every
+    ``beat`` seconds, and a line for it once unchanged for ``settle``."""
+    monkeypatch.setattr(captions, "BEAT_SECONDS", beat)
+    monkeypatch.setattr(captions, "SETTLE_SECONDS", settle)
+    return captions.Transcript(await a_meeting(db), "Notes")
+
+
 async def test_a_quick_answer_is_said_without_looking_it_up_first(
     async_db_session: AsyncSession, voiced: None
 ) -> None:
@@ -305,10 +318,7 @@ async def test_a_stop_is_written_the_moment_it_is_heard(
     """A stop waits on neither the beat nor its speaker's pause: named or
     not, it is written (and stops her) at the next look."""
 
-    monkeypatch.setattr(captions, "BEAT_SECONDS", 3600.0)
-    monkeypatch.setattr(captions, "SETTLE_SECONDS", 60.0)
-    meeting_id = await a_meeting(async_db_session)
-    transcript = captions.Transcript(meeting_id, "Notes")
+    transcript = await _hearing(async_db_session, monkeypatch, beat=3600.0, settle=60.0)
 
     plain = await _took(async_db_session, transcript, [Caption("1", "Dana", "Stop.")])
     named = await _took(
@@ -332,10 +342,7 @@ async def test_a_stop_calls_off_what_its_speaker_was_still_asking(
     "Actually, Illiana, stop") was asked after the stop, and answered.
     Called off, it is in the transcript, never asked."""
 
-    monkeypatch.setattr(captions, "BEAT_SECONDS", 3600.0)
-    monkeypatch.setattr(captions, "SETTLE_SECONDS", 60.0)
-    meeting_id = await a_meeting(async_db_session)
-    transcript = captions.Transcript(meeting_id, "Notes")
+    transcript = await _hearing(async_db_session, monkeypatch, beat=3600.0, settle=60.0)
     asking = Caption("1", "Dana", "Notes, what are all the open questions?")
     stop = Caption("2", "Dana", "Actually, Notes, stop.")
 
@@ -356,10 +363,7 @@ async def test_a_line_begun_over_her_is_written_at_once_and_cuts_in(
     """Talking over her waits on neither the beat nor a pause: it is written,
     and cuts in, at the next look. Her echo meanwhile waits as ever."""
 
-    monkeypatch.setattr(captions, "BEAT_SECONDS", 3600.0)
-    monkeypatch.setattr(captions, "SETTLE_SECONDS", 60.0)
-    meeting_id = await a_meeting(async_db_session)
-    transcript = captions.Transcript(meeting_id, "Notes")
+    transcript = await _hearing(async_db_session, monkeypatch, beat=3600.0, settle=60.0)
     words = "The deploy failed at four because the cache was cold."
     now = asyncio.get_running_loop().time
     transcript.her = lambda: (now() + 60, words)  # playing
@@ -409,10 +413,7 @@ async def test_a_question_begun_over_her_cuts_in_at_once_and_is_asked_in_full(
     """Begun over her, a question cuts in at once but is asked only once it
     is said in full: meeting 63's "Can you tell me?" was answered before
     "if we're using SQLite?" was said."""
-    monkeypatch.setattr(captions, "BEAT_SECONDS", 3600.0)
-    monkeypatch.setattr(captions, "SETTLE_SECONDS", 60.0)
-    meeting_id = await a_meeting(async_db_session)
-    transcript = captions.Transcript(meeting_id, "Notes")
+    transcript = await _hearing(async_db_session, monkeypatch, beat=3600.0, settle=60.0)
     now = asyncio.get_running_loop().time
     transcript.her = lambda: (now() + 60, "The inventory has fourteen components.")
 
@@ -454,10 +455,7 @@ async def test_her_own_words_heard_back_through_a_mic_are_not_put_to_her(
     echo, not asked of her again. The same words said once she is done are
     a reply."""
 
-    monkeypatch.setattr(captions, "BEAT_SECONDS", 0.0)
-    monkeypatch.setattr(captions, "SETTLE_SECONDS", 0.0)
-    meeting_id = await a_meeting(async_db_session)
-    transcript = captions.Transcript(meeting_id, "Notes")
+    transcript = await _hearing(async_db_session, monkeypatch)
     asked = Caption("1", "Dana", "Hey Notes, which part should I look at?")
     her = Caption("2", "You", "Let me look that up. The scheduler or the worker?")
     await _took(async_db_session, transcript, [asked])
@@ -484,10 +482,7 @@ async def test_her_echo_is_told_by_her_words_as_both_are_captioned(
     echo, first seen at "Yes,", is held until it settles and then told by
     all she has said by then, not by her first word."""
 
-    monkeypatch.setattr(captions, "BEAT_SECONDS", 0.0)
-    monkeypatch.setattr(captions, "SETTLE_SECONDS", 0.0)
-    meeting_id = await a_meeting(async_db_session)
-    transcript = captions.Transcript(meeting_id, "Notes")
+    transcript = await _hearing(async_db_session, monkeypatch)
     asked = Caption("1", "Dana", "Notes, can you hear me?")
     await _took(async_db_session, transcript, [asked])
 
@@ -516,10 +511,7 @@ async def test_her_words_heard_back_while_her_voice_plays_are_her_echo(
     when is the bot's own (``her``). Her words heard back while it plays
     are her echo; said back once it has played, a reply."""
 
-    monkeypatch.setattr(captions, "BEAT_SECONDS", 0.0)
-    monkeypatch.setattr(captions, "SETTLE_SECONDS", 0.0)
-    meeting_id = await a_meeting(async_db_session)
-    transcript = captions.Transcript(meeting_id, "Notes")
+    transcript = await _hearing(async_db_session, monkeypatch)
     words = "Let me look that up. The scheduler or the worker?"
     now = asyncio.get_running_loop().time
     asked = Caption("1", "Dana", "Hey Notes, which part should I look at?")
@@ -549,11 +541,8 @@ async def test_a_question_put_to_her_again_at_once_is_asked_once(
     within ``AGAIN_SECONDS`` is that line again, written over it and asked
     once. Asked again later, it is asked again."""
 
-    monkeypatch.setattr(captions, "BEAT_SECONDS", 0.0)
-    monkeypatch.setattr(captions, "SETTLE_SECONDS", 0.0)
     monkeypatch.setattr(captions.Transcript, "_drawn_again", lambda *a: None)
-    meeting_id = await a_meeting(async_db_session)
-    transcript = captions.Transcript(meeting_id, "Notes")
+    transcript = await _hearing(async_db_session, monkeypatch)
     first = Caption("1", "Dana", "Notes, how does a request hit the database?")
     again = Caption("2", "Dana", "Nodes, how does a request hit the database?")
 
@@ -566,7 +555,7 @@ async def test_a_question_put_to_her_again_at_once_is_asked_once(
 
     assert [kind for _, kind in made] == ["addressed", "addressed"]
     assert len(lines) == 1  # one transcript line, Meet's later words
-    assert len(await moments_of(async_db_session, meeting_id)) == 2
+    assert len(await moments_of(async_db_session, transcript.meeting_id)) == 2
 
 
 async def test_a_long_question_drawn_again_as_it_ends_is_asked_once(
@@ -576,11 +565,8 @@ async def test_a_long_question_drawn_again_as_it_ends_is_asked_once(
     speaker finished: begun long after the first block, but moments after
     it last moved. It was answered twice."""
 
-    monkeypatch.setattr(captions, "BEAT_SECONDS", 0.0)
-    monkeypatch.setattr(captions, "SETTLE_SECONDS", 0.0)
     monkeypatch.setattr(captions.Transcript, "_drawn_again", lambda *a: None)
-    meeting_id = await a_meeting(async_db_session)
-    transcript = captions.Transcript(meeting_id, "Notes")
+    transcript = await _hearing(async_db_session, monkeypatch)
     first = Caption("1", "Dana", "Notes, do you have access to all of our meetings?")
     again = Caption("2", "Dana", "Nodes, do you have access to all of our meetings?")
 
@@ -589,7 +575,7 @@ async def test_a_long_question_drawn_again_as_it_ends_is_asked_once(
     made += await _took(async_db_session, transcript, [first, again])
 
     assert [kind for _, kind in made] == ["addressed"]
-    assert len(await moments_of(async_db_session, meeting_id)) == 1
+    assert len(await moments_of(async_db_session, transcript.meeting_id)) == 1
 
 
 async def test_a_line_for_her_is_heard_before_it_is_said_in_full(
@@ -665,10 +651,7 @@ async def test_a_caption_meet_draws_again_is_the_same_line(
     saying (the name spelled anew, the rest run on): it is that line drawn
     again, asked once, never two questions."""
 
-    monkeypatch.setattr(captions, "BEAT_SECONDS", 0.0)
-    monkeypatch.setattr(captions, "SETTLE_SECONDS", 0.0)
-    meeting_id = await a_meeting(async_db_session)
-    transcript = captions.Transcript(meeting_id, "Notes")
+    transcript = await _hearing(async_db_session, monkeypatch)
     first = Caption("1", "Dana", "Notes, can you tell me how a?")
     again = Caption("2", "Dana", "Nodes, can you tell me how a? Uh, a request gets in.")
 
@@ -679,7 +662,7 @@ async def test_a_caption_meet_draws_again_is_the_same_line(
     made += await _took(async_db_session, transcript, [first, again])
     made += await _took(async_db_session, transcript, [first, again])
 
-    (moment,) = await moments_of(async_db_session, meeting_id)
+    (moment,) = await moments_of(async_db_session, transcript.meeting_id)
     assert [kind for _, kind in made] == ["addressed"]
     assert moment.text.endswith("a request gets in.")
 

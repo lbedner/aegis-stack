@@ -2,31 +2,21 @@
 searched for the admin, each hit opening its meeting in the drawer at the
 line it is; the link Overseer's chat gives a hit opens it the same way."""
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
-import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.web_frontend import overseer_meetings
 from app.services.meetings.domains.search.service import meeting_link, search_meetings
 from app.services.meetings.models import NoteItem, Notes
-from app.services.system.models import ComponentStatus
 from tests._meetings import THEIRS, ended
 from tests.web.dom import none, one, select, text
-from tests.web.overseer import page_html, sign_in, status_with
+from tests.web.overseer import MEETINGS, overseer_with, page_html
 
 PAGE = overseer_meetings.PAGE
 PARTIALS = overseer_meetings.PARTIALS
-MEETINGS = ComponentStatus(name="meetings", message="Meetings ready")
 
 
-@pytest.fixture
-def overseer(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_client_with_db: TestClient
-) -> TestClient:
-    """Signed in as an admin, on the test's own session."""
-    sign_in(app, monkeypatch, status_with(services=[MEETINGS]))
-    return async_client_with_db
+overseer = overseer_with(services=[MEETINGS])
 
 
 async def test_a_word_finds_every_owners_lines_and_notes(

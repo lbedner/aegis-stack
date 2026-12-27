@@ -3,303 +3,185 @@
 Upload is idempotent because storage keys are content-derived, which is
 the property a retrying client depends on: the same file twice is one
 document, not two.
-
-Requests go through ``authenticated_app_client`` rather than ``client``
-because these routes sit behind the auth dependency whenever the auth
-service is present, and this suite ships in stacks with and without it.
-That conftest fixture already resolves both: it signs as the seeded
-user when there is auth to satisfy, and is a passthrough when there is
-not — so the suite needs no branch of its own. It is the ``_app_``
-variant because extraction hands work to a background job on its own
-session, which cannot see rows written inside a test transaction.
 """
 
+from typing import Any
+
 from fastapi.testclient import TestClient
+from httpx import Response
+import pytest
+
+from tests._crud import Body, Creates, Deletes, Lists, Reads, Updates, with_sign_in
+from tests._session import in_turn
+
+DOCUMENTS = "/api/v1/documents"
 
 
-class TestDocumentEndpoints:
-    def test_upload_stores_the_file_and_returns_it(self, authenticated_app_client: TestClient) -> None:
-        response = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("scan.pdf", b"%PDF-1.7 scan", "application/pdf")},
-            data={"title": "Renewal request", "kind": "letter"},
-        )
+def _file(client: TestClient, data: bytes, **form: str) -> dict[str, Any]:
+    """``data``, filed: its document."""
+    answer = client.post(DOCUMENTS, data=form, files={"file": ("scan.pdf", data)})
+    assert answer.status_code == 201, answer.text
+    return answer.json()
 
-        assert response.status_code == 201
-        body = response.json()
-        assert body["title"] == "Renewal request"
-        assert body["storage_key"].startswith("sha256/")
-        assert body["byte_size"] == len(b"%PDF-1.7 scan")
 
-    def test_uploading_the_same_file_twice_is_one_document(
-        self, authenticated_app_client: TestClient
-    ) -> None:
-        """A retried upload must not double the file cabinet."""
-        payload = b"identical bytes for the retry case"
-        first = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("scan.pdf", payload, "application/pdf")},
-            data={"title": "S", "kind": "identification"},
-        )
-        second = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("scan.pdf", payload, "application/pdf")},
-            data={"title": "S", "kind": "identification"},
-        )
+def _titles(client: TestClient, **asked: str | bool) -> set[str]:
+    listed = client.get(DOCUMENTS, params=asked).json()
+    assert listed["total"] == len(listed["items"])
+    return {document["title"] for document in listed["items"]}
 
-        assert first.json()["id"] == second.json()["id"]
-        # Scoped by kind rather than counting everything: this store is
-        # shared with whatever else the suite has filed.
-        listed = authenticated_app_client.get("/api/v1/documents", params={"kind": "identification"})
-        assert listed.json()["total"] == 1
 
-    def test_download_returns_the_stored_bytes(self, authenticated_app_client: TestClient) -> None:
-        created = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("a.txt", b"the bytes", "text/plain")},
-            data={"title": "A"},
-        ).json()
+class TestUploads(Creates, Lists, Reads, Updates, Deletes):
+    path = DOCUMENTS
+    needs = {"file": b"%PDF-1.7 scan"}
+    takes = {
+        "title": "Renewal request",
+        "kind": "letter",
+        "note": "Due Sep 8",
+        "channel": "mail",
+    }
+    refuses = ({"kind": "invoice-ish"},)
+    hides = ("file",)
+    filters = ("kind", "channel")
+    another = {"file": b"%PDF-1.7 another"}
+    changes = {
+        "title": "Renewed",
+        "kind": "form",
+        "note": "Done",
+        "channel": "email",
+        "document_date": "2026-08-27",
+    }
 
-        response = authenticated_app_client.get(f"/api/v1/documents/{created['id']}/content")
+    def send(self, caller: TestClient, at: str, body: Body) -> Response:
+        form = {name: value for name, value in body.items() if name != "file"}
+        file = {"file": ("scan.pdf", body["file"])} if "file" in body else None
+        return caller.post(at, data=form, files=file)
 
-        assert response.status_code == 200
-        assert response.content == b"the bytes"
+    def test_the_bytes_come_back_as_they_were_sent(self, caller: TestClient) -> None:
+        at, _, made = self._whole(caller)
 
-    def test_an_uploaded_page_never_runs_as_this_app(self, authenticated_app_client: TestClient) -> None:
-        """Served inline as the type it was uploaded with: an SVG's or an
-        HTML file's script would run on this app's origin, signed in."""
-        svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
-        created = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("a.svg", svg, "image/svg+xml")},
-            data={"title": "A"},
-        ).json()
+        content = caller.get(f"{at}/content")
 
-        response = authenticated_app_client.get(f"/api/v1/documents/{created['id']}/content")
+        assert content.status_code == 200
+        assert content.content == self.needs["file"]
+        assert made["storage_key"].startswith("sha256/")
+        assert made["byte_size"] == len(self.needs["file"])
 
-        assert "sandbox" in response.headers["content-security-policy"]
-        assert response.headers["x-content-type-options"] == "nosniff"
-
-    def test_an_unknown_kind_is_a_client_error(self, authenticated_app_client: TestClient) -> None:
-        response = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("a.txt", b"x", "text/plain")},
-            data={"title": "A", "kind": "invoice-ish"},
-        )
-
-        assert response.status_code == 400
-        assert "kind" in response.json()["detail"]
-
-    def test_tagging_then_filtering_finds_it(self, authenticated_app_client: TestClient) -> None:
-        created = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("a.txt", b"tagged", "text/plain")},
-            data={"title": "Tagged"},
-        ).json()
-        authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("b.txt", b"untagged", "text/plain")},
-            data={"title": "Untagged"},
-        )
-
-        authenticated_app_client.post(
-            f"/api/v1/documents/{created['id']}/tags", json={"label": "medicaid"}
-        )
-        listed = authenticated_app_client.get("/api/v1/documents", params={"tag": "medicaid"}).json()
-
-        assert listed["total"] == 1
-        assert listed["items"][0]["tags"] == ["medicaid"]
-
-    def test_a_missing_document_is_a_404(self, authenticated_app_client: TestClient) -> None:
-        assert authenticated_app_client.get("/api/v1/documents/9999").status_code == 404
-
-    def test_delete_retires_it(self, authenticated_app_client: TestClient) -> None:
-        created = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("a.txt", b"gone", "text/plain")},
-            data={"title": "Old"},
-        ).json()
-
-        assert authenticated_app_client.delete(f"/api/v1/documents/{created['id']}").status_code == 204
-        assert authenticated_app_client.get(f"/api/v1/documents/{created['id']}").status_code == 404
-
-    def test_a_deduped_upload_says_so_with_200_not_201(
-        self, authenticated_app_client: TestClient
-    ) -> None:
+    def test_the_same_file_again_is_the_same_document(self, caller: TestClient) -> None:
         """The UI tells the user "already stored" instead of pretending a
         second copy landed - the status code is how it knows."""
-        payload = b"bytes the client will send twice"
-        first = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("scan.pdf", payload, "application/pdf")},
-            data={"title": "S", "kind": "receipt"},
-        )
-        second = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("scan.pdf", payload, "application/pdf")},
-            data={"title": "S", "kind": "receipt"},
-        )
+        first, second = [self.send(caller, self.path, self._all) for _ in range(2)]
 
-        assert first.status_code == 201
-        assert second.status_code == 200
+        assert (first.status_code, second.status_code) == (201, 200)
         assert first.json()["id"] == second.json()["id"]
+        assert _titles(caller) == {self.takes["title"]}
 
-    def test_patch_renames_and_dates_the_paper(self, authenticated_app_client: TestClient) -> None:
-        created = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("a.txt", b"patch me", "text/plain")},
-            data={"title": "Untitled"},
-        ).json()
-
-        response = authenticated_app_client.patch(
-            f"/api/v1/documents/{created['id']}",
-            json={
-                "title": "Renewal request",
-                "kind": "letter",
-                "document_date": "2026-08-27",
-                "note": "Due Sep 8",
-            },
-        )
-
-        assert response.status_code == 200
-        body = response.json()
-        assert body["title"] == "Renewal request"
-        assert body["kind"] == "letter"
-        assert body["document_date"] == "2026-08-27"
-        assert body["note"] == "Due Sep 8"
-
-    def test_patch_with_a_bad_kind_is_a_client_error(self, authenticated_app_client: TestClient) -> None:
-        created = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("a.txt", b"bad kind", "text/plain")},
-            data={"title": "A"},
-        ).json()
-
-        response = authenticated_app_client.patch(
-            f"/api/v1/documents/{created['id']}", json={"kind": "invoice-ish"}
-        )
-
-        assert response.status_code == 400
-
-    def test_tags_lists_labels_with_counts(self, authenticated_app_client: TestClient) -> None:
-        a = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("a.txt", b"tag count a", "text/plain")},
-            data={"title": "A"},
-        ).json()
-        b = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("b.txt", b"tag count b", "text/plain")},
-            data={"title": "B"},
-        ).json()
-        authenticated_app_client.post(f"/api/v1/documents/{a['id']}/tags", json={"label": "estate"})
-        authenticated_app_client.post(f"/api/v1/documents/{b['id']}/tags", json={"label": "estate"})
-
-        response = authenticated_app_client.get("/api/v1/documents/tags")
-
-        assert response.status_code == 200
-        by_label = {row["label"]: row["count"] for row in response.json()}
-        assert by_label["estate"] == 2
-
-    def test_untag_removes_the_label(self, authenticated_app_client: TestClient) -> None:
-        created = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("a.txt", b"untag me", "text/plain")},
-            data={"title": "A"},
-        ).json()
-        authenticated_app_client.post(f"/api/v1/documents/{created['id']}/tags", json={"label": "tmp"})
-
-        response = authenticated_app_client.delete(f"/api/v1/documents/{created['id']}/tags/tmp")
-
-        assert response.status_code == 200
-        assert response.json()["tags"] == []
-        assert (
-            authenticated_app_client.delete(f"/api/v1/documents/{created['id']}/tags/tmp").status_code
-            == 404
-        )
-
-    def test_a_protected_document_refuses_a_bare_delete(
-        self, authenticated_app_client: TestClient
+    @with_sign_in
+    @pytest.mark.parametrize(
+        ("method", "part", "body"),
+        [
+            ("GET", "content", None),
+            ("GET", "pages", None),
+            ("GET", "pages/1", None),
+            ("POST", "extract", None),
+            ("POST", "tags", {"label": "mine"}),
+            ("DELETE", "tags/estate", None),
+        ],
+    )
+    def test_only_who_it_is_for_reaches_what_is_in_it(
+        self, caller: TestClient, method: str, part: str, body: Body | None
     ) -> None:
-        created = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("poa.pdf", b"executed poa bytes", "application/pdf")},
-            data={"title": "Executed POA"},
-        ).json()
-        authenticated_app_client.patch(f"/api/v1/documents/{created['id']}", json={"protected": True})
+        at, _, _ = self._whole(caller)
+        caller.post(f"{at}/tags", json={"label": "estate"})
 
-        assert authenticated_app_client.delete(f"/api/v1/documents/{created['id']}").status_code == 409
-        assert (
-            authenticated_app_client.delete(
-                f"/api/v1/documents/{created['id']}", params={"confirm": "wrong"}
-            ).status_code
-            == 409
-        )
-        assert (
-            authenticated_app_client.delete(
-                f"/api/v1/documents/{created['id']}",
-                params={"confirm": "Executed POA"},
-            ).status_code
-            == 204
+        answers = self._others(
+            caller, lambda: caller.request(method, f"{at}/{part}", json=body)
         )
 
-    def test_superseded_documents_leave_the_default_listing(
-        self, authenticated_app_client: TestClient
-    ) -> None:
-        draft = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("d.pdf", b"draft bytes", "application/pdf")},
-            data={"title": "Draft", "kind": "form"},
-        ).json()
-        final = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("f.pdf", b"final bytes", "application/pdf")},
-            data={"title": "Final", "kind": "form"},
-        ).json()
+        assert answers == [401, 404]
 
-        patched = authenticated_app_client.patch(
-            f"/api/v1/documents/{final['id']}", json={"supersedes_id": draft["id"]}
-        )
 
-        assert patched.status_code == 200
-        assert patched.json()["supersedes_id"] == draft["id"]
-        titles = [
-            d["title"]
-            for d in authenticated_app_client.get("/api/v1/documents", params={"kind": "form"}).json()[
-                "items"
-            ]
-        ]
-        assert titles == ["Final"]
-        both = authenticated_app_client.get(
-            "/api/v1/documents", params={"kind": "form", "include_superseded": True}
-        ).json()
-        assert both["total"] == 2
+def test_an_uploaded_page_never_runs_as_this_app(
+    authenticated_client: TestClient,
+) -> None:
+    """Served inline as the type it was uploaded with: an SVG's or an HTML
+    file's script would run on this app's origin, signed in."""
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    made = authenticated_client.post(
+        DOCUMENTS, files={"file": ("a.svg", svg, "image/svg+xml")}
+    ).json()
 
-    def test_protected_cannot_be_unset_to_null(self, authenticated_app_client: TestClient) -> None:
-        created = authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("n.pdf", b"null protected", "application/pdf")},
-            data={"title": "N"},
-        ).json()
+    response = authenticated_client.get(f"{DOCUMENTS}/{made['id']}/content")
 
-        response = authenticated_app_client.patch(
-            f"/api/v1/documents/{created['id']}", json={"protected": None}
-        )
+    assert "sandbox" in response.headers["content-security-policy"]
+    assert response.headers["x-content-type-options"] == "nosniff"
 
-        assert response.status_code == 400
-        assert (
-            authenticated_app_client.get(f"/api/v1/documents/{created['id']}").json()["protected"]
-            is False
-        )
 
-    def test_channel_is_filed_and_filterable(self, authenticated_app_client: TestClient) -> None:
-        authenticated_app_client.post(
-            "/api/v1/documents",
-            files={"file": ("m.pdf", b"mailed bytes", "application/pdf")},
-            data={"title": "Mailed", "channel": "mail"},
-        )
+@in_turn
+def test_a_tag_finds_what_has_it_until_it_is_taken_off(
+    authenticated_client: TestClient,
+) -> None:
+    client = authenticated_client
+    one, two, _ = [_file(client, t.encode(), title=t) for t in ("One", "Two", "Three")]
+    at = f"{DOCUMENTS}/{one['id']}/tags"
+    for tags, label in (
+        (at, "medicaid"),
+        (at, "medicaid"),
+        (at, "2026"),
+        (f"{DOCUMENTS}/{two['id']}/tags", "medicaid"),
+    ):
+        tagged = client.post(tags, json={"label": label})
+        assert tagged.status_code == 200, tagged.text
 
-        listed = authenticated_app_client.get("/api/v1/documents", params={"channel": "mail"}).json()
+    found = client.get(DOCUMENTS, params={"tag": "2026"}).json()
+    counts = client.get(f"{DOCUMENTS}/tags").json()
+    left, again = [client.delete(f"{at}/medicaid") for _ in range(2)]
 
-        assert listed["total"] == 1
-        assert listed["items"][0]["channel"] == "mail"
+    assert [(d["title"], d["tags"]) for d in found["items"]] == [
+        ("One", ["2026", "medicaid"])
+    ]
+    assert counts == [
+        {"label": "medicaid", "count": 2},
+        {"label": "2026", "count": 1},
+    ]
+    assert (left.status_code, left.json()["tags"]) == (200, ["2026"])
+    assert again.status_code == 404
+    assert _titles(client, tag="medicaid") == {"Two"}
+
+
+@in_turn
+def test_a_protected_document_goes_only_by_its_exact_title(
+    authenticated_client: TestClient,
+) -> None:
+    made = _file(authenticated_client, b"executed poa", title="Executed POA")
+    at = f"{DOCUMENTS}/{made['id']}"
+    authenticated_client.patch(at, json={"protected": True})
+    confirms = [{}, {"confirm": "executed poa"}, {"confirm": "Executed POA"}]
+
+    answers = [authenticated_client.delete(at, params=said) for said in confirms]
+
+    assert [answer.status_code for answer in answers] == [409, 409, 204]
+
+
+def test_a_newer_version_hides_the_one_it_replaces(
+    authenticated_client: TestClient,
+) -> None:
+    client = authenticated_client
+    draft, final = [_file(client, t.encode(), title=t) for t in ("Draft", "Final")]
+
+    patched = client.patch(
+        f"{DOCUMENTS}/{final['id']}", json={"supersedes_id": draft["id"]}
+    )
+
+    assert patched.json()["supersedes_id"] == draft["id"]
+    assert _titles(client) == {"Final"}
+    assert _titles(client, include_superseded=True) == {"Draft", "Final"}
+
+
+def test_protected_cannot_be_unset_to_null(authenticated_client: TestClient) -> None:
+    made = _file(authenticated_client, b"null protected")
+    at = f"{DOCUMENTS}/{made['id']}"
+
+    response = authenticated_client.patch(at, json={"protected": None})
+
+    assert response.status_code == 400
+    assert authenticated_client.get(at).json()["protected"] is False

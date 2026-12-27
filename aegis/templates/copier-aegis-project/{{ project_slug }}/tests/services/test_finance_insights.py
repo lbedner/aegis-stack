@@ -1,12 +1,10 @@
-"""Tests for recurring-stream detection + "wasting money" insights (FIN-27).
-
-Covers the ticket's acceptance scenarios: a Netflix-style subscription with a
-price bump → stream detected + a single price_hike (idempotent, mutable); a
-bank fee → fee insight; a 2x category month → overspend insight; too little
-history → no insight, no crash; dismissal survives a re-run.
+"""Tests for recurring-stream detection and the insight rules that read it:
+what each rule tells, what it stays silent about, and that a day later it says
+nothing twice.
 """
 
 from datetime import date, timedelta
+from typing import Any
 
 import pytest
 from sqlmodel import select
@@ -18,65 +16,56 @@ from app.services.finance.domains.detection import (
     stream_staleness,
 )
 from app.services.finance.models import (
-    FinanceCategory,
+    FinanceAccount,
     FinanceInsight,
+    FinanceLiabilityDetail,
     FinanceRecurringStream,
+    FinanceTransaction,
 )
 from app.services.finance.seeds import demo_seed
 from app.services.finance.service import FinanceService
+from tests._services import Reruns
+from tests._session import rows_of
+from tests.services._finance_factories import (
+    live_streams,
+    seed_category,
+    seed_spend_series,
+    seed_stream,
+    seed_txn,
+)
 from tests.services._finance_factories import seed_account as _account
-from tests.services._finance_factories import seed_stream, seed_txn
 
 _MONTH_STARTS = [date(2026, m, 15) for m in range(1, 8)]  # Jan..Jul 15th
 _TODAY = date(2026, 7, 20)
 
 
-async def _txn(svc, account_id, amount, day, name, category_id=None):
-    return await seed_txn(
-        svc, account_id, amount, day, name=name, category_id=category_id
-    )
+def _bill(**fields: Any) -> FinanceRecurringStream:
+    """A mature monthly bill of a REAL household, so confirmed: under the
+    record/proposal split an unconfirmed outflow counts for nothing. Built
+    directly so cadence is under test control (detection's own date math is
+    covered by its own tests)."""
+    amount = fields.pop("amount", 5_000)
+    name = fields.setdefault("name", "ACME UTILITIES")
+    least = {
+        "owner_user_id": 1,
+        "direction": "outflow",
+        "normalized_payee": name.lower(),
+        "frequency": "monthly",
+        "average_amount": amount,
+        "last_amount": amount,
+        "expected_amount": amount,
+        "last_date": date(2026, 6, 1),
+        "next_expected_date": date(2026, 7, 1),
+        "occurrence_count": 6,
+        "status": "mature",
+        "source": "derived",
+        "is_user_confirmed": True,
+    }
+    return FinanceRecurringStream(**least | fields)
 
 
-async def _stream(
-    session: AsyncSession,
-    *,
-    account_id: int,
-    last_date: date,
-    next_expected_date: date,
-    name: str = "ACME UTILITIES",
-    direction: str = "outflow",
-    frequency: str = "monthly",
-    amount: int = 5_000,
-    is_muted: bool = False,
-    is_user_confirmed: bool = False,
-) -> FinanceRecurringStream:
-    """A mature detected stream, written directly so cadence is under test
-    control (detection's own date math is covered by its own tests).
-
-    Tests that model a REAL household bill pass ``is_user_confirmed`` -
-    under the record/proposal split, an unconfirmed stream counts for
-    nothing (no missed-payment nag, no runway math, no forecast)."""
-    stream = FinanceRecurringStream(
-        owner_user_id=1,
-        account_id=account_id,
-        direction=direction,
-        normalized_payee=name.lower(),
-        name=name,
-        frequency=frequency,
-        average_amount=amount,
-        last_amount=amount,
-        expected_amount=amount,
-        currency="usd",
-        first_date=last_date,
-        last_date=last_date,
-        next_expected_date=next_expected_date,
-        occurrence_count=6,
-        status="mature",
-        source="derived",
-        is_user_confirmed=is_user_confirmed,
-        is_muted=is_muted,
-    )
-    session.add(stream)
+async def _stream(session: AsyncSession, **fields: Any) -> FinanceRecurringStream:
+    session.add(stream := _bill(**fields))
     await session.flush()
     return stream
 
@@ -84,27 +73,58 @@ async def _stream(
 async def _insights_of(
     session: AsyncSession, insight_type: str
 ) -> list[FinanceInsight]:
-    return list(
-        (
-            await session.exec(
-                select(FinanceInsight).where(
-                    FinanceInsight.insight_type == insight_type
-                )
-            )
-        ).all()
-    )
+    of_type = FinanceInsight.insight_type == insight_type
+    return list((await session.exec(select(FinanceInsight).where(of_type))).all())
+
+
+async def _told(
+    session: AsyncSession, insight_type: str, today: date = _TODAY, **how: int
+) -> list[FinanceInsight]:
+    """What stands of one kind once the rules have run."""
+    await generate_insights(session, owner_user_id=1, today=today, **how)
+    return await _insights_of(session, insight_type)
+
+
+async def _detect(session: AsyncSession) -> Any:
+    return await detect_recurring(session, owner_user_id=1, today=_TODAY)
+
+
+@pytest.fixture
+async def usd(svc: FinanceService) -> None:
+    """The currency a stream is in, for a test that has no account."""
+    await svc.get_or_create_currency("usd")
+
+
+@pytest.fixture
+async def account(svc: FinanceService) -> FinanceAccount:
+    return await _account(svc)
 
 
 class TestRecurringDetectionByPayee:
     """An assigned payee (FinanceMerchant) is the grouping key, so a bank
     descriptor that drifts no longer splits one bill into several."""
 
-    @pytest.mark.asyncio
+    @staticmethod
+    async def _name_payee(
+        svc: FinanceService,
+        session: AsyncSession,
+        txns: list[FinanceTransaction],
+        name: str,
+    ) -> int:
+        """Exactly what the register's picker does."""
+        merchant = await svc.create_merchant(name, owner_user_id=1)
+        for txn in txns:
+            txn.merchant_id = merchant.id
+            session.add(txn)
+        await session.flush()
+        return merchant.id
+
     async def test_drifting_descriptors_with_one_payee_are_one_stream(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
-        account = await _account(svc)
-        merchant = await svc.create_merchant("Google", owner_user_id=1)
         # The real shapes this failed on: a moved space, a changed card
         # ref, and an embedded statement date that made every month unique.
         descriptors = [
@@ -113,126 +133,83 @@ class TestRecurringDetectionByPayee:
             "YouTubePremi g.co/helppay# CA 05/19",
             "YouTubePremi g.co/helppay# CA 06/19",
         ]
-        for day, desc in zip(_MONTH_STARTS[:4], descriptors):
-            txn = await _txn(svc, account.id, -2299, day, desc)
-            txn.merchant_id = merchant.id
-            async_db_session.add(txn)
-        await async_db_session.flush()
+        txns = [
+            await seed_txn(svc, account.id, -2299, day, name=desc)
+            for day, desc in zip(_MONTH_STARTS, descriptors, strict=False)
+        ]
+        google = await self._name_payee(svc, async_db_session, txns, "Google")
 
-        detected = await detect_recurring(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
+        detected = await _detect(async_db_session)
 
         assert detected.detected == 1
-        stream = (await async_db_session.exec(select(FinanceRecurringStream))).one()
-        assert stream.merchant_id == merchant.id
+        (stream,) = await rows_of(async_db_session, FinanceRecurringStream)
+        assert stream.merchant_id == google
         # Named for the payee, not whichever descriptor happened to be last.
         assert stream.name == "Google"
         assert stream.occurrence_count == 4
         assert stream.frequency == "monthly"
 
-    @pytest.mark.asyncio
     async def test_rekeying_retires_the_stream_it_left_behind(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
         """The old descriptor-keyed row must not linger: it would show as a
         permanent duplicate in Bills & Income and double-count in the
         monthly rollup."""
-        account = await _account(svc)
-        txns = [
-            await _txn(svc, account.id, -2299, day, "ACME SUBSCRIPTION")
-            for day in _MONTH_STARTS[:4]
-        ]
-        await detect_recurring(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-        original = (await async_db_session.exec(select(FinanceRecurringStream))).one()
+        txns = await seed_spend_series(svc, account.id, _MONTH_STARTS[:4], name="ACME")
+        await _detect(async_db_session)
+        (original,) = await live_streams(async_db_session)
 
-        # Now name a payee for them - exactly what the register's picker does.
-        merchant = await svc.create_merchant("Acme", owner_user_id=1)
-        for txn in txns:
-            txn.merchant_id = merchant.id
-            async_db_session.add(txn)
-        await async_db_session.flush()
-        result = await detect_recurring(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
+        await self._name_payee(svc, async_db_session, txns, "Acme Inc")
+        result = await _detect(async_db_session)
 
         assert result.pruned == 1
-        live = (
-            await async_db_session.exec(
-                select(FinanceRecurringStream).where(
-                    FinanceRecurringStream.deleted_at.is_(None)
-                )
-            )
-        ).all()
-        assert [s.name for s in live] == ["Acme"]
         # HARD-deleted, not soft: a proposal row is never load-bearing,
-        # and the soft-deleted ghost this used to assert is exactly what
-        # kept unique keys occupied and enabled resurrection.
-        assert (await async_db_session.get(FinanceRecurringStream, original.id)) is None
+        # and a soft-deleted ghost keeps unique keys occupied and enables
+        # resurrection.
+        kept = await rows_of(async_db_session, FinanceRecurringStream)
+        assert [s.name for s in kept] == ["Acme Inc"]
+        assert kept[0].id != original.id
 
-    @pytest.mark.asyncio
-    async def test_rekeying_keeps_the_curation_the_user_gave_it(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    async def test_rekeying_leaves_a_confirmed_bill_alone(
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
-        """A CONFIRMED bill is off limits to detection entirely.
-
-        This used to assert the opposite - that naming a payee re-keys and
-        renames the bill - and that was the right call while detection was
-        allowed to maintain curated rows. It is not any more: a re-scan
-        must not be able to touch a bill the user settled, because "it
-        only ever improves things" is not a promise worth betting a
-        forecast on. Renaming a real bill is now an explicit act (the
-        bill's own edit dialog).
-
-        An UNCONFIRMED stream is still re-keyed and renamed freely - see
-        test_rekeying_retires_the_stream_it_left_behind just above.
+        """A CONFIRMED bill is off limits to detection entirely: a re-scan
+        must not be able to touch a bill the user settled, because "it only
+        ever improves things" is not a promise worth betting a forecast on.
+        Renaming a real bill is an explicit act (the bill's own edit dialog).
         """
-        account = await _account(svc)
-        txns = [
-            await _txn(svc, account.id, -2299, day, "ACME SUBSCRIPTION")
-            for day in _MONTH_STARTS[:4]
-        ]
-        await detect_recurring(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-        original = (await async_db_session.exec(select(FinanceRecurringStream))).one()
+        txns = await seed_spend_series(svc, account.id, _MONTH_STARTS[:4], name="ACME")
+        await _detect(async_db_session)
+        (original,) = await live_streams(async_db_session)
         original.is_user_confirmed = True
         original.is_muted = True
         async_db_session.add(original)
         await async_db_session.flush()
 
-        merchant = await svc.create_merchant("Acme", owner_user_id=1)
-        for txn in txns:
-            txn.merchant_id = merchant.id
-            async_db_session.add(txn)
-        await async_db_session.flush()
-        await detect_recurring(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
+        await self._name_payee(svc, async_db_session, txns, "Acme Inc")
+        await _detect(async_db_session)
 
-        live = (
-            await async_db_session.exec(
-                select(FinanceRecurringStream).where(
-                    FinanceRecurringStream.deleted_at.is_(None)
-                )
-            )
-        ).all()
-        assert len(live) == 1
-        assert live[0].id == original.id  # the same row, untouched
-        assert live[0].name == "ACME SUBSCRIPTION"  # not renamed to "Acme"
-        assert live[0].is_user_confirmed is True
-        assert live[0].is_muted is True
+        (live,) = await live_streams(async_db_session)
+        assert live.id == original.id  # the same row, untouched
+        assert live.name == "ACME"  # not renamed to "Acme Inc"
+        assert live.is_user_confirmed is True
+        assert live.is_muted is True
 
-    @pytest.mark.asyncio
     async def test_pruning_spares_a_hand_entered_bill(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
         """A bill the user typed in has no matched transactions yet by
         design - retiring it would throw away something only they could
         recreate."""
-        account = await _account(svc)
         manual = await seed_stream(
             svc,
             name="Rent",
@@ -241,782 +218,409 @@ class TestRecurringDetectionByPayee:
             account_id=account.id,
         )
 
-        result = await detect_recurring(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
+        result = await _detect(async_db_session)
 
         assert result.pruned == 0
-        kept = await async_db_session.get(FinanceRecurringStream, manual.id)
-        assert kept.deleted_at is None
+        assert [s.id for s in await live_streams(async_db_session)] == [manual.id]
 
-    @pytest.mark.asyncio
     async def test_churned_descriptors_without_a_payee_now_group(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
         """The descriptor fallback strips embedded dates and reference
         numbers before keying, so the exact case payee assignment was
         built for - a statement date making every month a unique string -
         detects on its own now. Assigning a payee is still the stronger
         identity; it is just no longer the only way this bill exists."""
-        account = await _account(svc)
         for day in _MONTH_STARTS[:4]:
-            await _txn(svc, account.id, -2299, day, f"YouTubePremi CA {day:%m/%d}")
+            name = f"YouTubePremi CA {day:%m/%d}"
+            await seed_txn(svc, account.id, -2299, day, name=name)
 
-        detected = await detect_recurring(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        assert detected.detected == 1
+        assert (await _detect(async_db_session)).detected == 1
 
 
 class TestRecurringDetection:
-    @pytest.mark.asyncio
-    async def test_netflix_subscription_detected_with_price_hike(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    async def test_a_subscription_is_detected_with_its_price_hike(
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
-        account = await _account(svc)
-        for day in _MONTH_STARTS[:6]:
-            await _txn(svc, account.id, -1549, day, "NETFLIX")
-        await _txn(svc, account.id, -1799, _MONTH_STARTS[6], "NETFLIX")
+        *before, latest = _MONTH_STARTS
+        await seed_spend_series(svc, account.id, before, -1549, "NETFLIX")
+        await seed_spend_series(svc, account.id, [latest], -1799, "NETFLIX")
 
-        detected = await detect_recurring(
-            async_db_session, owner_user_id=1, today=_TODAY
-        )
-        assert detected.detected == 1
-        stream = (await async_db_session.exec(select(FinanceRecurringStream))).one()
+        assert (await _detect(async_db_session)).detected == 1
+
+        (stream,) = await rows_of(async_db_session, FinanceRecurringStream)
         assert stream.frequency == "monthly"
         assert stream.is_subscription is True
         assert stream.average_amount == 1549
         assert stream.last_amount == 1799
-
-        first = await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-        assert first.created == 1
-        hike = (
-            await async_db_session.exec(
-                select(FinanceInsight).where(
-                    FinanceInsight.insight_type == "price_hike"
-                )
-            )
-        ).one()
+        (hike,) = await _told(async_db_session, "price_hike")
         assert hike.detected_amount == 1799
 
-        # Idempotent: the same price does not re-alert.
-        again = await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-        assert again.created == 0
-
-    @pytest.mark.asyncio
     async def test_muting_suppresses_price_hike(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, svc: FinanceService, async_db_session: AsyncSession, usd: None
     ) -> None:
-        account = await _account(svc)
-        for day in _MONTH_STARTS[:6]:
-            await _txn(svc, account.id, -1549, day, "NETFLIX")
-        await _txn(svc, account.id, -1799, _MONTH_STARTS[6], "NETFLIX")
-        await detect_recurring(async_db_session, owner_user_id=1, today=_TODAY)
-        stream = (await async_db_session.exec(select(FinanceRecurringStream))).one()
-
+        stream = await _stream(async_db_session, average_amount=1549, last_amount=1799)
         await svc.mute_recurring(stream.id, owner_user_id=1)
-        result = await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-        assert result.created == 0  # muted -> no hike
 
-    @pytest.mark.asyncio
+        assert await _told(async_db_session, "price_hike") == []
+
     async def test_irregular_payee_not_a_stream(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
-        account = await _account(svc)
         # Three charges, but wildly irregular gaps -> no stable cadence.
-        for day, amt in [
-            (date(2026, 1, 1), -500),
-            (date(2026, 1, 3), -500),
-            (date(2026, 5, 20), -500),
-        ]:
-            await _txn(svc, account.id, amt, day, "RANDOM SHOP")
-        result = await detect_recurring(async_db_session, owner_user_id=1, today=_TODAY)
-        assert result.detected == 0
+        days = [date(2026, 1, 1), date(2026, 1, 3), date(2026, 5, 20)]
+        await seed_spend_series(svc, account.id, days, -500, "RANDOM SHOP")
+
+        assert (await _detect(async_db_session)).detected == 0
 
 
-class TestInsights:
-    @pytest.mark.asyncio
-    async def test_fee_insight(
-        self, svc: FinanceService, async_db_session: AsyncSession
+class TestFees:
+    async def test_a_fee_is_told_until_it_is_dismissed(
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
-        account = await _account(svc)
-        await _txn(svc, account.id, -3500, date(2026, 7, 3), "MONTHLY SERVICE FEE")
-        result = await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-        assert result.created == 1
-        fee = (
-            await async_db_session.exec(
-                select(FinanceInsight).where(
-                    FinanceInsight.insight_type == "fee_charged"
-                )
-            )
-        ).one()
+        day = date(2026, 7, 3)
+        await seed_txn(svc, account.id, -3500, day, name="MONTHLY SERVICE FEE")
+        (fee,) = await _told(async_db_session, "fee_charged")
         assert fee.detected_amount == -3500
 
-    @pytest.mark.asyncio
+        dismissed = await svc.dismiss_insight(fee.id, owner_user_id=1)
+
+        assert dismissed is not None and dismissed.status == "dismissed"
+        # Running again must not resurrect it.
+        (left,) = await _told(async_db_session, "fee_charged")
+        assert left.status == "dismissed"
+
     async def test_an_old_fee_outside_the_lookback_stays_silent(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
         """A historical import carries years of old fees; alerting on all of
         them buries the real, recent ones."""
-        account = await _account(svc)
-        await _txn(svc, account.id, -3500, date(2026, 1, 5), "MONTHLY SERVICE FEE")
+        day = date(2026, 1, 5)
+        await seed_txn(svc, account.id, -3500, day, name="MONTHLY SERVICE FEE")
 
-        result = await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-        assert result.created == 0
-
+        assert await _told(async_db_session, "fee_charged") == []
         # 0 disables the window and processes full history.
-        result = await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20), lookback_days=0
-        )
-        assert result.created == 1
+        assert len(await _told(async_db_session, "fee_charged", lookback_days=0)) == 1
 
-    @pytest.mark.asyncio
-    async def test_overspend_insight(
-        self, svc: FinanceService, async_db_session: AsyncSession
+
+class TestOverspend:
+    """ "More than usual" has to mean "more than usual BY NOW": prior months
+    are measured to the same day of the month. Against whole ones the rule
+    could barely fire until the month was nearly over, by which point the
+    money is spent and the warning is a post-mortem."""
+
+    @pytest.mark.parametrize(
+        ("months", "each", "now", "today", "told"),
+        [
+            # ~$100 in each of three prior months, $250 now (> 1.5x).
+            ((4, 5, 6), {10: 10_000}, {10: 25_000}, _TODAY, [25_000]),
+            # Only one prior month: not enough history.
+            ((6,), {10: 10_000}, {10: 25_000}, _TODAY, []),
+            # $100 by the 20th in a normal month, $250 this time. Against
+            # whole prior months ($300) this never crossed 1.5x.
+            ((4, 5, 6), {5: 10_000, 25: 20_000}, {5: 25_000}, _TODAY, [25_000]),
+            # A baseline measured over three days is mostly noise, and one
+            # early grocery run would read as a spending emergency.
+            ((4, 5, 6), {2: 10_000}, {1: 90_000}, date(2026, 7, 3), []),
+            # Ratios against a few dollars are arithmetic, not information.
+            ((4, 5, 6), {5: 300}, {5: 4_000}, _TODAY, []),
+        ],
+        ids=["over", "one-month", "on-pace", "first-days", "small-change"],
+    )
+    async def test_a_month_is_judged_by_its_like(
+        self,
+        months: tuple[int, ...],
+        each: dict[int, int],
+        now: dict[int, int],
+        today: date,
+        told: list[int],
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
-        account = await _account(svc)
-        category = FinanceCategory(
-            owner_user_id=1, name="Dining", slug="dining", classification="expense"
-        )
-        async_db_session.add(category)
-        await async_db_session.flush()
-        # 3 prior full months at ~$100, current month at $250 (> 1.5x).
-        for month in (4, 5, 6):
-            await _txn(
-                svc,
-                account.id,
-                -10000,
-                date(2026, month, 10),
-                "DINING",
-                category_id=category.id,
-            )
-        await _txn(
-            svc,
-            account.id,
-            -25000,
-            date(2026, 7, 10),
-            "DINING",
-            category_id=category.id,
-        )
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-        overspend = (
-            await async_db_session.exec(
-                select(FinanceInsight).where(
-                    FinanceInsight.insight_type == "overspend_category"
+        dining = await seed_category(async_db_session, "Dining")
+        for month, days in [*((m, each) for m in months), (7, now)]:
+            for day, cents in days.items():
+                await seed_txn(
+                    svc,
+                    account.id,
+                    -cents,
+                    date(2026, month, day),
+                    name="DINING",
+                    category_id=dining.id,
                 )
-            )
-        ).all()
-        assert len(overspend) == 1
-        assert overspend[0].detected_amount == 25000
 
-    @pytest.mark.asyncio
-    async def test_insufficient_history_no_overspend(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        category = FinanceCategory(
-            owner_user_id=1, name="Dining", slug="dining", classification="expense"
-        )
-        async_db_session.add(category)
-        await async_db_session.flush()
-        # Only 1 prior month + current -> not enough history, no crash.
-        await _txn(
-            svc,
-            account.id,
-            -10000,
-            date(2026, 6, 10),
-            "DINING",
-            category_id=category.id,
-        )
-        await _txn(
-            svc,
-            account.id,
-            -25000,
-            date(2026, 7, 10),
-            "DINING",
-            category_id=category.id,
-        )
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-        overspend = (
-            await async_db_session.exec(
-                select(FinanceInsight).where(
-                    FinanceInsight.insight_type == "overspend_category"
-                )
-            )
-        ).all()
-        assert overspend == []
+        rows = await _told(async_db_session, "overspend_category", today)
 
-    @pytest.mark.asyncio
-    async def test_dismiss_survives_rerun(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        await _txn(svc, account.id, -3500, date(2026, 7, 3), "SERVICE FEE")
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-        fee = (
-            await async_db_session.exec(
-                select(FinanceInsight).where(
-                    FinanceInsight.insight_type == "fee_charged"
-                )
-            )
-        ).one()
-        dismissed = await svc.dismiss_insight(fee.id, owner_user_id=1)
-        assert dismissed is not None and dismissed.status == "dismissed"
+        assert [row.detected_amount for row in rows] == told
 
-        # Re-running must not resurrect the dismissed insight.
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-        rows = (
-            await async_db_session.exec(
-                select(FinanceInsight).where(
-                    FinanceInsight.insight_type == "fee_charged"
-                )
-            )
-        ).all()
-        assert len(rows) == 1
-        assert rows[0].status == "dismissed"
+
+async def _baseline(svc: FinanceService, count: int = 12, cash: int = 0) -> int:
+    """An account carrying ``count`` ordinary $50 outflows, all older than
+    the candidate window so they only ever act as the baseline."""
+    account = await _account(svc, current_balance=cash)
+    for index in range(count):
+        day = _TODAY - timedelta(days=40 + index * 4)
+        await seed_txn(svc, account.id, -5_000, day, name=f"CORNER STORE {index}")
+    return account.id
 
 
 class TestLargeTransaction:
     """A single outflow far outside the account's own recent norm."""
 
-    async def _with_baseline(self, svc, count: int = 12) -> int:
-        """An account carrying ``count`` ordinary $50 outflows, all older than
-        the candidate window so they only ever act as the baseline."""
-        account = await _account(svc)
-        for index in range(count):
-            await _txn(
-                svc,
-                account.id,
-                -5_000,
-                _TODAY - timedelta(days=40 + index * 4),
-                f"CORNER STORE {index}",
-            )
-        return account.id
-
-    @pytest.mark.asyncio
-    async def test_outlier_against_a_solid_baseline_is_flagged(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    @pytest.mark.parametrize(
+        ("peers", "cents", "severities"),
+        [
+            (12, -40_000, ["warning"]),
+            (12, -60_000, ["critical"]),
+            # Above the account's median but under the absolute floor: a $150
+            # charge is not news, however quiet the account usually is.
+            (12, -15_000, []),
+            # Six times the median, but too little history to trust that
+            # median: only the absolute floor counts.
+            (3, -30_000, []),
+            (3, -60_000, ["warning"]),
+        ],
+    )
+    async def test_a_charge_is_judged_by_its_own_account(
+        self,
+        peers: int,
+        cents: int,
+        severities: list[str],
+        svc: FinanceService,
+        async_db_session: AsyncSession,
     ) -> None:
-        account_id = await self._with_baseline(svc)
-        await _txn(
-            svc, account_id, -40_000, _TODAY - timedelta(days=5), "APPLIANCE WORLD"
-        )
+        account_id = await _baseline(svc, peers)
+        day = _TODAY - timedelta(days=5)
+        await seed_txn(svc, account_id, cents, day, name="APPLIANCE WORLD")
 
-        await generate_insights(async_db_session, owner_user_id=1, today=_TODAY)
+        rows = await _told(async_db_session, "large_transaction")
 
-        rows = await _insights_of(async_db_session, "large_transaction")
-        assert len(rows) == 1
-        assert rows[0].severity == "warning"
-        assert rows[0].detected_amount == -40_000
-        assert rows[0].related_account_id == account_id
+        assert [
+            (r.severity, r.detected_amount, r.related_account_id) for r in rows
+        ] == [(severity, cents, account_id) for severity in severities]
 
-    @pytest.mark.asyncio
-    async def test_extreme_outlier_is_critical(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account_id = await self._with_baseline(svc)
-        await _txn(
-            svc, account_id, -60_000, _TODAY - timedelta(days=5), "APPLIANCE WORLD"
-        )
-
-        await generate_insights(async_db_session, owner_user_id=1, today=_TODAY)
-
-        rows = await _insights_of(async_db_session, "large_transaction")
-        assert len(rows) == 1
-        assert rows[0].severity == "critical"
-
-    @pytest.mark.asyncio
-    async def test_ordinary_spend_stays_silent(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Above the account's median but under the absolute floor: a $150
-        charge is not news, however quiet the account usually is."""
-        account_id = await self._with_baseline(svc)
-        await _txn(
-            svc, account_id, -15_000, _TODAY - timedelta(days=5), "APPLIANCE WORLD"
-        )
-
-        await generate_insights(async_db_session, owner_user_id=1, today=_TODAY)
-
-        assert await _insights_of(async_db_session, "large_transaction") == []
-
-    @pytest.mark.asyncio
-    async def test_thin_history_falls_back_to_the_absolute_floor(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account_id = await self._with_baseline(svc, count=3)
-        # Four times the median, but too little history to trust that median.
-        await _txn(svc, account_id, -30_000, _TODAY - timedelta(days=5), "FURNITURE")
-
-        await generate_insights(async_db_session, owner_user_id=1, today=_TODAY)
-        assert await _insights_of(async_db_session, "large_transaction") == []
-
-        await _txn(svc, account_id, -60_000, _TODAY - timedelta(days=4), "FURNITURE")
-        await generate_insights(async_db_session, owner_user_id=1, today=_TODAY)
-
-        rows = await _insights_of(async_db_session, "large_transaction")
-        assert len(rows) == 1
-        assert rows[0].detected_amount == -60_000
-
-    @pytest.mark.asyncio
     async def test_recurring_members_are_never_outliers(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
         """A mortgage payment is large every month; price_hike owns streams."""
-        account_id = await self._with_baseline(svc)
-        big = await _txn(
-            svc, account_id, -218_400, _TODAY - timedelta(days=5), "MORTGAGE"
-        )
-        stream = await _stream(
-            async_db_session,
-            account_id=account_id,
-            name="MORTGAGE",
-            last_date=_TODAY - timedelta(days=5),
-            next_expected_date=_TODAY + timedelta(days=25),
-            amount=218_400,
-        )
+        account_id = await _baseline(svc)
+        day = _TODAY - timedelta(days=5)
+        big = await seed_txn(svc, account_id, -218_400, day, name="MORTGAGE")
+        stream = await _stream(async_db_session, name="MORTGAGE", amount=218_400)
         big.recurring_stream_id = stream.id
         async_db_session.add(big)
         await async_db_session.flush()
 
-        await generate_insights(async_db_session, owner_user_id=1, today=_TODAY)
-
-        assert await _insights_of(async_db_session, "large_transaction") == []
-
-    @pytest.mark.asyncio
-    async def test_rerun_does_not_duplicate(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account_id = await self._with_baseline(svc)
-        await _txn(
-            svc, account_id, -40_000, _TODAY - timedelta(days=5), "APPLIANCE WORLD"
-        )
-
-        first = await generate_insights(async_db_session, owner_user_id=1, today=_TODAY)
-        again = await generate_insights(async_db_session, owner_user_id=1, today=_TODAY)
-
-        assert first.created == 1
-        assert again.created == 0
-        assert len(await _insights_of(async_db_session, "large_transaction")) == 1
+        assert await _told(async_db_session, "large_transaction") == []
 
 
+@pytest.mark.usefixtures("usd")
 class TestMissedRecurring:
-    """A mature stream whose expected charge never showed up."""
+    """A mature stream whose expected charge never showed up. Only
+    commitments are chased: a shopping habit that happens to tick at a
+    bill-like cadence is not a bill."""
 
-    @pytest.mark.asyncio
-    async def test_overdue_outflow_fires_after_the_grace_window(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    async def test_an_overdue_bill_says_which_and_how_much(
+        self, async_db_session: AsyncSession
     ) -> None:
-        account = await _account(svc)
-        stream = await _stream(
-            async_db_session,
-            is_user_confirmed=True,
-            account_id=account.id,
-            last_date=date(2026, 6, 1),
-            next_expected_date=date(2026, 7, 1),
-        )
+        stream = await _stream(async_db_session)
 
-        # 2026-07-10 is nine days past due; monthly grace is five.
-        result = await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 10)
-        )
+        # Nine days past due; monthly grace is five.
+        (row,) = await _told(async_db_session, "missed_recurring", date(2026, 7, 10))
 
-        rows = await _insights_of(async_db_session, "missed_recurring")
-        assert result.created == 1
-        assert len(rows) == 1
-        assert rows[0].severity == "warning"
-        assert rows[0].related_stream_id == stream.id
-        assert rows[0].detected_amount == 5_000
+        assert row.severity == "warning"
+        assert row.related_stream_id == stream.id
+        assert row.detected_amount == 5_000
 
-    @pytest.mark.asyncio
-    async def test_inside_the_grace_window_stays_silent(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    @pytest.mark.parametrize(
+        ("fields", "today", "severities"),
+        [
+            # Inside the grace window.
+            ({}, date(2026, 7, 4), []),
+            # Four days late: past the weekly grace of three, inside the
+            # monthly five.
+            ({"frequency": "weekly"}, date(2026, 7, 5), ["warning"]),
+            # Imported history leaves zombie streams whose expected date
+            # passed years ago: cancelled subscriptions, not missed bills.
+            (
+                {
+                    "last_date": date(2021, 2, 15),
+                    "next_expected_date": date(2021, 3, 18),
+                },
+                _TODAY,
+                [],
+            ),
+            # Its last charge is at or after the due date, so it is current.
+            ({"last_date": date(2026, 7, 2)}, _TODAY, []),
+            ({"is_muted": True}, date(2026, 7, 10), []),
+            # Missing income is worse than a missed bill, and needs no
+            # confirming.
+            (
+                {"direction": "inflow", "is_user_confirmed": False},
+                date(2026, 7, 10),
+                ["critical"],
+            ),
+            # "You have not been to Starbucks" is not an alert, however
+            # overdue it looks.
+            (
+                {"name": "STARBUCKS", "is_user_confirmed": False},
+                date(2026, 7, 10),
+                [],
+            ),
+            # Confirming outranks a variable amount.
+            (
+                {"amount_is_variable": True, "frequency": "semi_monthly"},
+                date(2026, 7, 10),
+                ["warning"],
+            ),
+            # A bill typed in by hand is one, at any cadence.
+            (
+                {"source": "user", "frequency": "weekly", "is_user_confirmed": False},
+                date(2026, 7, 10),
+                ["warning"],
+            ),
+        ],
+        ids=[
+            "in-grace",
+            "weekly-grace",
+            "zombie",
+            "paid",
+            "muted",
+            "income",
+            "habit",
+            "variable",
+            "typed-in",
+        ],
+    )
+    async def test_what_is_chased(
+        self,
+        fields: dict[str, Any],
+        today: date,
+        severities: list[str],
+        async_db_session: AsyncSession,
     ) -> None:
-        account = await _account(svc)
-        await _stream(
-            async_db_session,
-            account_id=account.id,
-            last_date=date(2026, 6, 1),
-            next_expected_date=date(2026, 7, 1),
-        )
+        await _stream(async_db_session, **fields)
 
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 4)
-        )
+        rows = await _told(async_db_session, "missed_recurring", today)
 
-        assert await _insights_of(async_db_session, "missed_recurring") == []
+        assert [row.severity for row in rows] == severities
 
-    @pytest.mark.asyncio
-    async def test_weekly_streams_get_a_tighter_grace(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    @pytest.mark.parametrize(
+        "change",
+        [
+            # The payment lands late (a later import) and detection advances
+            # the stream. Left alone, the alert sat as "new" forever, telling
+            # every reader the bill was still missed.
+            {
+                "last_date": date(2026, 7, 12),
+                "next_expected_date": date(2026, 8, 12),
+            },
+            # Pausing means "stop expecting this for a while", and the paused
+            # stream never re-enters the rule's fetch to clear its alert.
+            {"paused_until": date(9999, 12, 31)},
+        ],
+        ids=["paid", "paused"],
+    )
+    async def test_an_alert_that_stopped_being_true_is_taken_back(
+        self, change: dict[str, date], async_db_session: AsyncSession
     ) -> None:
-        account = await _account(svc)
-        await _stream(
-            async_db_session,
-            account_id=account.id,
-            name="WEEKLY PAYOUT",
-            direction="inflow",
-            frequency="weekly",
-            last_date=date(2026, 6, 24),
-            next_expected_date=date(2026, 7, 1),
-        )
-
-        # Four days late: past the weekly grace of three, inside the monthly five.
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 5)
-        )
-
-        assert len(await _insights_of(async_db_session, "missed_recurring")) == 1
-
-    @pytest.mark.asyncio
-    async def test_a_stream_dead_since_before_the_lookback_is_not_chased(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Imported history leaves zombie streams whose expected date passed
-        years ago. Those are cancelled subscriptions, not missed bills."""
-        account = await _account(svc)
-        await _stream(
-            async_db_session,
-            account_id=account.id,
-            last_date=date(2021, 2, 15),
-            next_expected_date=date(2021, 3, 18),
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        assert await _insights_of(async_db_session, "missed_recurring") == []
-
-    @pytest.mark.asyncio
-    async def test_a_weekly_spending_habit_is_not_a_missed_bill(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Detection finds a weekly cadence in a coffee habit. "You have not
-        been to Starbucks" is not an alert, however overdue it looks."""
-        account = await _account(svc)
-        await _stream(
-            async_db_session,
-            account_id=account.id,
-            name="STARBUCKS",
-            frequency="weekly",
-            last_date=date(2026, 6, 1),
-            next_expected_date=date(2026, 6, 8),
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        assert await _insights_of(async_db_session, "missed_recurring") == []
-
-    @pytest.mark.asyncio
-    async def test_missing_income_is_critical(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        await _stream(
-            async_db_session,
-            account_id=account.id,
-            name="PAYROLL DIRECT DEPOSIT",
-            direction="inflow",
-            last_date=date(2026, 6, 1),
-            next_expected_date=date(2026, 7, 1),
-            amount=419_500,
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 10)
-        )
-
-        rows = await _insights_of(async_db_session, "missed_recurring")
-        assert len(rows) == 1
-        assert rows[0].severity == "critical"
-
-    @pytest.mark.asyncio
-    async def test_a_stream_paid_on_time_never_fires(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Detection advances ``next_expected_date`` when a charge lands; a
-        stream whose last charge is at or after the due date is current."""
-        account = await _account(svc)
-        await _stream(
-            async_db_session,
-            account_id=account.id,
-            last_date=date(2026, 7, 2),
-            next_expected_date=date(2026, 7, 1),
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        assert await _insights_of(async_db_session, "missed_recurring") == []
-
-    @pytest.mark.asyncio
-    async def test_muted_streams_are_skipped(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        await _stream(
-            async_db_session,
-            account_id=account.id,
-            last_date=date(2026, 6, 1),
-            next_expected_date=date(2026, 7, 1),
-            is_muted=True,
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 10)
-        )
-
-        assert await _insights_of(async_db_session, "missed_recurring") == []
-
-    @pytest.mark.asyncio
-    async def test_alert_is_retracted_once_the_payment_arrives(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The rule fires while a bill is overdue; when the payment then
-        lands (a later import, detection advances the stream), the alert
-        is factually wrong and must be retracted - it used to sit as
-        'new' forever, telling every reader the bill was still missed."""
-        account = await _account(svc)
-        stream = await _stream(
-            async_db_session,
-            is_user_confirmed=True,
-            account_id=account.id,
-            last_date=date(2026, 6, 1),
-            next_expected_date=date(2026, 7, 1),
-        )
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 10)
-        )
-        assert len(await _insights_of(async_db_session, "missed_recurring")) == 1
-
-        # The payment arrives late; detection advances the stream.
-        stream.last_date = date(2026, 7, 12)
-        stream.next_expected_date = date(2026, 8, 12)
+        stream = await _stream(async_db_session)
+        before = await _told(async_db_session, "missed_recurring", date(2026, 7, 10))
+        assert len(before) == 1
+        stream.sqlmodel_update(change)
         async_db_session.add(stream)
         await async_db_session.flush()
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 13)
-        )
 
-        assert await _insights_of(async_db_session, "missed_recurring") == []
+        after = await _told(async_db_session, "missed_recurring", date(2026, 7, 13))
 
-    @pytest.mark.asyncio
-    async def test_pausing_a_stream_retracts_its_outstanding_alert(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Pausing means "stop expecting this for a while" - an alert
-        left over from before the pause keeps claiming the bill is
-        missed, and the paused stream never re-enters the rule's fetch
-        to clear it."""
-        account = await _account(svc)
-        stream = await _stream(
-            async_db_session,
-            is_user_confirmed=True,
-            account_id=account.id,
-            last_date=date(2026, 6, 1),
-            next_expected_date=date(2026, 7, 1),
-        )
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 10)
-        )
-        assert len(await _insights_of(async_db_session, "missed_recurring")) == 1
+        assert after == []
 
-        stream.paused_until = date(9999, 12, 31)
-        async_db_session.add(stream)
-        await async_db_session.flush()
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 11)
-        )
-
-        assert await _insights_of(async_db_session, "missed_recurring") == []
-
-    @pytest.mark.asyncio
+    @pytest.mark.parametrize("already_told", [False, True])
     async def test_a_bill_that_moved_accounts_does_not_ghost_alert(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, already_told: bool, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
         """A commitment migrating accounts (card bill moved to checking)
         leaves the old stream permanently 'overdue'; a live sibling stream
-        with the same payee proves the bill is still being paid."""
+        with the same payee proves the bill is still being paid. Learned only
+        AFTER a pass already alerted, the wrong alert is taken back."""
         old_card = await _account(svc, name="AMEX", account_type="credit_card")
-        checking = await _account(svc)
-        # The ghost: last seen in May on the card, due June, never again.
-        await _stream(
-            async_db_session,
-            is_user_confirmed=True,
-            account_id=old_card.id,
-            name="ELEANOR",
-            last_date=date(2026, 6, 1),
-            next_expected_date=date(2026, 7, 1),
-        )
-        # The living stream: same payee, now paid from checking.
-        await _stream(
-            async_db_session,
-            is_user_confirmed=True,
-            account_id=checking.id,
-            name="ELEANOR",
-            last_date=date(2026, 7, 3),
-            next_expected_date=date(2026, 8, 3),
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 15)
-        )
-
-        assert await _insights_of(async_db_session, "missed_recurring") == []
-
-    @pytest.mark.asyncio
-    async def test_supersession_retracts_an_earlier_ghost_alert(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The living sibling can be detected AFTER a pass already alerted
-        (a later import); the wrong alert is retracted, not merely left."""
-        old_card = await _account(svc, name="AMEX", account_type="credit_card")
-        await _stream(
-            async_db_session,
-            is_user_confirmed=True,
-            account_id=old_card.id,
-            name="ELEANOR",
-            last_date=date(2026, 6, 1),
-            next_expected_date=date(2026, 7, 1),
-        )
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 15)
-        )
-        assert len(await _insights_of(async_db_session, "missed_recurring")) == 1
+        await _stream(async_db_session, name="ELEANOR", account_id=old_card.id)
+        if already_told:
+            told = await _told(async_db_session, "missed_recurring", date(2026, 7, 15))
+            assert len(told) == 1
 
         checking = await _account(svc)
         await _stream(
             async_db_session,
-            is_user_confirmed=True,
-            account_id=checking.id,
             name="ELEANOR",
+            account_id=checking.id,
             last_date=date(2026, 7, 3),
             next_expected_date=date(2026, 8, 3),
         )
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 16)
-        )
 
-        assert await _insights_of(async_db_session, "missed_recurring") == []
+        day = date(2026, 7, 16)
+        assert await _told(async_db_session, "missed_recurring", day) == []
 
-    @pytest.mark.asyncio
-    async def test_rerun_does_not_duplicate(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        await _stream(
-            async_db_session,
-            is_user_confirmed=True,
-            account_id=account.id,
-            last_date=date(2026, 6, 1),
-            next_expected_date=date(2026, 7, 1),
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 10)
-        )
-        again = await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 11)
-        )
-
-        assert again.created == 0
-        assert len(await _insights_of(async_db_session, "missed_recurring")) == 1
-
-
-class TestStreamStaleness:
-    """Pure function, no DB - a FinanceRecurringStream built in memory is
-    enough. Same recency logic TestMissedRecurring exercises indirectly
-    through generate_insights; these pin the "fresh"/"overdue"/"stale"
-    boundary the Bills & Income tab's dot now reads directly."""
-
-    def _stream(
+    async def test_an_internal_transfer_rhythm_is_never_a_missed_bill(
         self,
-        *,
-        next_expected_date: date | None,
-        last_date: date | None,
-        frequency: str = "monthly",
-    ) -> FinanceRecurringStream:
-        return FinanceRecurringStream(
-            owner_user_id=1,
-            account_id=1,
-            direction="outflow",
-            normalized_payee="acme",
-            name="ACME UTILITIES",
-            frequency=frequency,
-            average_amount=5_000,
-            last_amount=5_000,
-            expected_amount=5_000,
-            currency="usd",
-            first_date=last_date,
-            last_date=last_date,
-            next_expected_date=next_expected_date,
-            occurrence_count=6,
-            status="mature",
-            source="derived",
-        )
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
+    ) -> None:
+        """A monthly checking->savings sweep is money moved, not money owed."""
+        stream = await _stream(async_db_session, name="Transfer to Savings")
+        leg = await seed_txn(svc, account.id, -75_000, date(2026, 6, 1), name="Sweep")
+        leg.is_transfer = True
+        leg.recurring_stream_id = stream.id
+        async_db_session.add(leg)
+        await async_db_session.flush()
 
-    def test_no_next_expected_date_is_fresh(self) -> None:
-        """early_detection streams have no resolved cadence yet - nothing
-        to be overdue against."""
-        stream = self._stream(next_expected_date=None, last_date=None)
-        assert stream_staleness(stream, date(2026, 7, 20), None) == "fresh"
+        assert await _told(async_db_session, "missed_recurring") == []
 
-    def test_within_grace_window_is_fresh(self) -> None:
-        stream = self._stream(
-            next_expected_date=date(2026, 7, 1), last_date=date(2026, 6, 1)
-        )
-        assert stream_staleness(stream, date(2026, 7, 4), None) == "fresh"
 
-    def test_arrived_late_is_still_fresh(self) -> None:
-        stream = self._stream(
-            next_expected_date=date(2026, 7, 1), last_date=date(2026, 7, 8)
-        )
-        assert stream_staleness(stream, date(2026, 7, 10), None) == "fresh"
-
-    def test_past_grace_with_no_match_is_overdue(self) -> None:
-        stream = self._stream(
-            next_expected_date=date(2026, 7, 1), last_date=date(2026, 6, 1)
-        )
-        assert stream_staleness(stream, date(2026, 7, 10), None) == "overdue"
-
-    def test_past_the_lookback_floor_is_stale(self) -> None:
-        stream = self._stream(
-            next_expected_date=date(2021, 3, 18), last_date=date(2021, 2, 15)
-        )
-        floor = date(2026, 7, 20) - timedelta(days=90)
-        assert stream_staleness(stream, date(2026, 7, 20), floor) == "stale"
-
-    def test_no_floor_never_reads_stale(self) -> None:
-        """lookback disabled (floor=None) - even a years-dead stream reads
-        overdue, not stale, matching _missed_recurring's own floor=None
-        behavior (no zombie skip at all)."""
-        stream = self._stream(
-            next_expected_date=date(2021, 3, 18), last_date=date(2021, 2, 15)
-        )
-        assert stream_staleness(stream, date(2026, 7, 20), None) == "overdue"
+@pytest.mark.parametrize(
+    ("due", "last", "today", "floor", "reads"),
+    [
+        # No resolved cadence yet: nothing to be overdue against.
+        (None, None, _TODAY, None, "fresh"),
+        (date(2026, 7, 1), date(2026, 6, 1), date(2026, 7, 4), None, "fresh"),
+        # Arrived late.
+        (date(2026, 7, 1), date(2026, 7, 8), date(2026, 7, 10), None, "fresh"),
+        (date(2026, 7, 1), date(2026, 6, 1), date(2026, 7, 10), None, "overdue"),
+        (
+            date(2021, 3, 18),
+            date(2021, 2, 15),
+            _TODAY,
+            _TODAY - timedelta(days=90),
+            "stale",
+        ),
+        # With the lookback off even a years-dead stream reads overdue, as the
+        # rule itself then has no zombie skip.
+        (date(2021, 3, 18), date(2021, 2, 15), _TODAY, None, "overdue"),
+    ],
+)
+def test_how_a_stream_reads_on_a_day(
+    due: date | None, last: date | None, today: date, floor: date | None, reads: str
+) -> None:
+    """The boundary the Bills & Income tab's dot reads directly."""
+    stream = _bill(next_expected_date=due, last_date=last)
+    assert stream_staleness(stream, today, floor) == reads
 
 
 class TestAgainstTheDemoDataset:
@@ -1030,22 +634,18 @@ class TestAgainstTheDemoDataset:
     silence and the exact set of alerts the plants are allowed to raise.
     """
 
-    @pytest.mark.asyncio
     async def test_ordinary_activity_does_not_produce_an_alert_storm(
         self, async_db_session: AsyncSession
     ) -> None:
         await demo_seed.seed_demo(async_db_session, owner_user_id=1)
         await async_db_session.commit()
 
-        first = await generate_insights(async_db_session, owner_user_id=1)
-        second = await generate_insights(async_db_session, owner_user_id=1)
-        await async_db_session.commit()
+        # Seeding runs the rules on its way through the import lane, so this
+        # pass is already a repeat and must add nothing.
+        again = await generate_insights(async_db_session, owner_user_id=1)
 
-        rows = (await async_db_session.exec(select(FinanceInsight))).all()
-        # Seeding runs the rules on its way through the import lane, so both
-        # passes here are already repeats and must add nothing.
-        assert first.created == 0
-        assert second.created == 0
+        rows = await rows_of(async_db_session, FinanceInsight)
+        assert again.created == 0
         assert len(rows) <= 8, (
             f"rules are firing on ordinary activity: {[r.title for r in rows]}"
         )
@@ -1059,112 +659,32 @@ class TestAgainstTheDemoDataset:
         assert await _insights_of(async_db_session, "missed_recurring") == []
 
 
-class TestMissedRecurringCommitmentGate:
-    """Only commitments are chased. A shopping habit that happens to tick at
-    a bill-like cadence (Dollar General, twice a month) is not a bill; the
-    stream's own signals (variable amount, not a subscription, never
-    confirmed) say so."""
+def _apr(bps: int, carried: int | None = None) -> list[dict[str, Any]]:
+    apr = {"apr_type": "purchase_apr", "apr_percentage_bps": bps}
+    return [apr | ({"balance_subject_to_apr": carried} if carried else {})]
 
-    @pytest.mark.asyncio
-    async def test_a_variable_amount_merchant_habit_is_not_chased(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        stream = await _stream(
-            async_db_session,
-            account_id=account.id,
-            name="DOLLAR GENERAL",
-            frequency="semi_monthly",
-            last_date=date(2026, 6, 29),
-            next_expected_date=date(2026, 7, 16),
-        )
-        stream.amount_is_variable = True
-        stream.expected_amount = None
-        async_db_session.add(stream)
-        await async_db_session.flush()
 
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 26)
-        )
-
-        assert await _insights_of(async_db_session, "missed_recurring") == []
-
-    @pytest.mark.asyncio
-    async def test_a_confirmed_variable_stream_is_chased_again(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """User confirmation outranks the variable-amount heuristic."""
-        account = await _account(svc)
-        stream = await _stream(
-            async_db_session,
-            account_id=account.id,
-            name="CLEANING SERVICE",
-            frequency="semi_monthly",
-            last_date=date(2026, 6, 29),
-            next_expected_date=date(2026, 7, 16),
-        )
-        stream.amount_is_variable = True
-        stream.is_user_confirmed = True
-        async_db_session.add(stream)
-        await async_db_session.flush()
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 26)
-        )
-
-        assert len(await _insights_of(async_db_session, "missed_recurring")) == 1
-
-    @pytest.mark.asyncio
-    async def test_a_user_created_bill_is_chased_at_any_cadence(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """A hand-entered weekly bill must not be dismissed as a habit."""
-        account = await _account(svc)
-        stream = await _stream(
-            async_db_session,
-            account_id=account.id,
-            name="LAWN CARE",
-            frequency="weekly",
-            last_date=date(2026, 7, 10),
-            next_expected_date=date(2026, 7, 17),
-        )
-        stream.source = "user"
-        stream.is_user_confirmed = True
-        async_db_session.add(stream)
-        await async_db_session.flush()
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 26)
-        )
-
-        assert len(await _insights_of(async_db_session, "missed_recurring")) == 1
-
-    @pytest.mark.asyncio
-    async def test_an_internal_transfer_rhythm_is_never_a_missed_bill(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """A monthly checking->savings sweep is money moved, not money owed."""
-        account = await _account(svc)
-        stream = await _stream(
-            async_db_session,
-            account_id=account.id,
-            name="Transfer to Savings",
-            last_date=date(2026, 6, 20),
-            next_expected_date=date(2026, 7, 21),
-        )
-        leg = await _txn(
-            svc, account.id, -75_000, date(2026, 6, 20), "Transfer to Savings"
-        )
-        leg.is_transfer = True
-        leg.recurring_stream_id = stream.id
-        async_db_session.add(leg)
-        await async_db_session.flush()
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 28)
-        )
-
-        assert await _insights_of(async_db_session, "missed_recurring") == []
+async def _card(
+    session: AsyncSession,
+    svc: FinanceService,
+    *,
+    balance: int = 4_429_651,
+    credit_limit: int | None = None,
+    **detail: Any,
+) -> None:
+    card = await _account(
+        svc, "Amex Gold", "credit_card", "liability", current_balance=balance
+    )
+    card.credit_limit = credit_limit
+    session.add_all(
+        [
+            card,
+            FinanceLiabilityDetail(
+                owner_user_id=1, account_id=card.id, liability_type="credit", **detail
+            ),
+        ]
+    )
+    await session.flush()
 
 
 class TestCreditCardRules:
@@ -1175,607 +695,255 @@ class TestCreditCardRules:
     happen to notice.
     """
 
-    async def _cash(self, svc, *, available: int):
-        account = await svc.create_manual_account(
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-            owner_user_id=1,
-            current_balance=available,
-        )
-        return account
-
-    async def _card(
+    @pytest.mark.parametrize(
+        ("kind", "cash", "card", "told"),
+        [
+            # $1,801.11 due against $1,203.96 of cash.
+            (
+                "min_payment_gap",
+                120_396,
+                {
+                    "minimum_payment_amount": 180_111,
+                    "next_payment_due_date": date(2026, 7, 25),
+                },
+                ("critical", "short $597.15"),
+            ),
+            (
+                "min_payment_gap",
+                500_000,
+                {
+                    "minimum_payment_amount": 180_111,
+                    "next_payment_due_date": date(2026, 7, 25),
+                },
+                None,
+            ),
+            # A payday can land before a due date months out.
+            (
+                "min_payment_gap",
+                100,
+                {
+                    "minimum_payment_amount": 180_111,
+                    "next_payment_due_date": date(2026, 9, 20),
+                },
+                None,
+            ),
+            (
+                "high_apr_carry",
+                0,
+                {"aprs": _apr(2_999, carried=4_341_575)},
+                ("warning", "29.99%"),
+            ),
+            # A 30% APR on a card that never carries a balance costs nothing.
+            (
+                "high_apr_carry",
+                0,
+                {
+                    "aprs": _apr(2_999),
+                    "last_statement_balance": 250_000,
+                    "last_payment_amount": 250_000,
+                },
+                None,
+            ),
+            # AMEX-style institutions omit balance_subject_to_apr; a statement
+            # not paid in full is the fallback proof.
+            (
+                "high_apr_carry",
+                0,
+                {
+                    "aprs": _apr(2_999),
+                    "last_statement_balance": 4_341_575,
+                    "last_payment_amount": 180_111,
+                },
+                ("warning", "29.99%"),
+            ),
+            ("high_apr_carry", 0, {"aprs": _apr(799, carried=4_341_575)}, None),
+            (
+                "credit_utilization",
+                0,
+                {"balance": 85_000, "credit_limit": 100_000},
+                ("warning", "85%"),
+            ),
+            (
+                "credit_utilization",
+                0,
+                {"balance": 96_000, "credit_limit": 100_000},
+                ("critical", "96%"),
+            ),
+            (
+                "credit_utilization",
+                0,
+                {"balance": 20_000, "credit_limit": 100_000},
+                None,
+            ),
+            (
+                "card_overdue",
+                0,
+                {
+                    "minimum_payment_amount": 180_111,
+                    "next_payment_due_date": date(2026, 7, 11),
+                    "is_overdue": True,
+                },
+                ("critical", "$1,801.11"),
+            ),
+        ],
+    )
+    async def test_a_card_in_trouble_is_told(
         self,
-        session: AsyncSession,
-        svc,
-        *,
-        balance: int = 4_429_651,
-        credit_limit: int | None = None,
-        minimum: int | None = None,
-        due: date | None = None,
-        aprs: list | None = None,
-        is_overdue: bool | None = None,
-        last_statement: int | None = None,
-        last_payment: int | None = None,
-    ):
-        from app.services.finance.models import FinanceLiabilityDetail
-
-        card = await svc.create_manual_account(
-            name="Amex Gold",
-            account_type="credit_card",
-            classification="liability",
-            owner_user_id=1,
-            current_balance=balance,
-        )
-        if credit_limit is not None:
-            card.credit_limit = credit_limit
-            session.add(card)
-        session.add(
-            FinanceLiabilityDetail(
-                owner_user_id=1,
-                account_id=card.id,
-                liability_type="credit",
-                minimum_payment_amount=minimum,
-                next_payment_due_date=due,
-                aprs=aprs or [],
-                is_overdue=is_overdue,
-                last_statement_balance=last_statement,
-                last_payment_amount=last_payment,
-            )
-        )
-        await session.flush()
-        return card
-
-    @pytest.mark.asyncio
-    async def test_minimum_payment_beyond_cash_is_critical(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        kind: str,
+        cash: int,
+        card: dict[str, Any],
+        told: tuple[str, str] | None,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
     ) -> None:
-        """The AmEx scenario: $1,801.11 due against $1,203.96 of cash."""
-        await self._cash(svc, available=120_396)
-        await self._card(
-            async_db_session,
-            svc,
-            minimum=180_111,
-            due=date(2026, 7, 25),
-        )
+        await _account(svc, current_balance=cash)
+        await _card(async_db_session, svc, **card)
 
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
+        rows = await _told(async_db_session, kind)
 
-        rows = await _insights_of(async_db_session, "min_payment_gap")
-        assert len(rows) == 1
-        assert rows[0].severity == "critical"
-        assert "short $597.15" in rows[0].body
-
-    @pytest.mark.asyncio
-    async def test_a_covered_minimum_stays_silent(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        await self._cash(svc, available=500_000)
-        await self._card(async_db_session, svc, minimum=180_111, due=date(2026, 7, 25))
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        assert await _insights_of(async_db_session, "min_payment_gap") == []
-
-    @pytest.mark.asyncio
-    async def test_a_far_off_due_date_is_not_yet_a_gap(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """A payday can land before a due date a month out; alerting now
-        would be noise."""
-        await self._cash(svc, available=100)
-        await self._card(async_db_session, svc, minimum=180_111, due=date(2026, 9, 20))
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        assert await _insights_of(async_db_session, "min_payment_gap") == []
-
-    @pytest.mark.asyncio
-    async def test_an_expensive_carried_balance_is_flagged(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        await self._card(
-            async_db_session,
-            svc,
-            aprs=[
-                {
-                    "apr_type": "purchase_apr",
-                    "apr_percentage_bps": 2_999,
-                    "balance_subject_to_apr": 4_341_575,
-                }
-            ],
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        rows = await _insights_of(async_db_session, "high_apr_carry")
-        assert len(rows) == 1
-        assert "29.99%" in rows[0].title
-
-    @pytest.mark.asyncio
-    async def test_a_card_paid_in_full_is_never_flagged_for_apr(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """A 30% APR on a card that never carries a balance costs nothing."""
-        await self._card(
-            async_db_session,
-            svc,
-            aprs=[{"apr_type": "purchase_apr", "apr_percentage_bps": 2_999}],
-            last_statement=250_000,
-            last_payment=250_000,
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        assert await _insights_of(async_db_session, "high_apr_carry") == []
-
-    @pytest.mark.asyncio
-    async def test_an_unpaid_statement_is_proof_of_carrying(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """AMEX-style institutions omit balance_subject_to_apr; a statement
-        not paid in full is the fallback proof."""
-        await self._card(
-            async_db_session,
-            svc,
-            aprs=[{"apr_type": "purchase_apr", "apr_percentage_bps": 2_999}],
-            last_statement=4_341_575,
-            last_payment=180_111,
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        assert len(await _insights_of(async_db_session, "high_apr_carry")) == 1
-
-    @pytest.mark.asyncio
-    async def test_a_cheap_rate_stays_silent(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        await self._card(
-            async_db_session,
-            svc,
-            aprs=[
-                {
-                    "apr_type": "purchase_apr",
-                    "apr_percentage_bps": 799,
-                    "balance_subject_to_apr": 4_341_575,
-                }
-            ],
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        assert await _insights_of(async_db_session, "high_apr_carry") == []
-
-    @pytest.mark.asyncio
-    async def test_a_nearly_maxed_card_warns_then_goes_critical(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        await self._card(async_db_session, svc, balance=85_000, credit_limit=100_000)
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        rows = await _insights_of(async_db_session, "credit_utilization")
-        assert [r.severity for r in rows] == ["warning"]
-        assert "85%" in rows[0].title
-
-        card = await svc.create_manual_account(
-            name="Visa",
-            account_type="credit_card",
-            classification="liability",
-            owner_user_id=1,
-            current_balance=96_000,
-        )
-        card.credit_limit = 100_000
-        async_db_session.add(card)
-        await async_db_session.flush()
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        rows = await _insights_of(async_db_session, "credit_utilization")
-        assert sorted(r.severity for r in rows) == ["critical", "warning"]
-
-    @pytest.mark.asyncio
-    async def test_a_lightly_used_card_stays_silent(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        await self._card(async_db_session, svc, balance=20_000, credit_limit=100_000)
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        assert await _insights_of(async_db_session, "credit_utilization") == []
-
-    @pytest.mark.asyncio
-    async def test_a_past_due_card_is_critical(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        await self._card(
-            async_db_session,
-            svc,
-            minimum=180_111,
-            due=date(2026, 7, 11),
-            is_overdue=True,
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        rows = await _insights_of(async_db_session, "card_overdue")
-        assert len(rows) == 1
-        assert rows[0].severity == "critical"
-        assert "$1,801.11" in rows[0].body
-
-    @pytest.mark.asyncio
-    async def test_rerun_does_not_duplicate(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        await self._cash(svc, available=100)
-        await self._card(
-            async_db_session,
-            svc,
-            credit_limit=5_000_000,
-            minimum=180_111,
-            due=date(2026, 7, 25),
-            is_overdue=True,
-            aprs=[
-                {
-                    "apr_type": "purchase_apr",
-                    "apr_percentage_bps": 2_999,
-                    "balance_subject_to_apr": 4_341_575,
-                }
-            ],
-        )
-
-        for _ in range(2):
-            await generate_insights(
-                async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-            )
-
-        for kind in (
-            "min_payment_gap",
-            "high_apr_carry",
-            "credit_utilization",
-            "card_overdue",
-        ):
-            assert len(await _insights_of(async_db_session, kind)) == 1, kind
+        assert [row.severity for row in rows] == ([told[0]] if told else [])
+        assert all(told and told[1] in f"{row.title} {row.body}" for row in rows)
 
 
-class TestCashRunway:
-    @pytest.mark.asyncio
-    async def test_bills_outrunning_cash_is_critical(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await svc.create_manual_account(
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-            owner_user_id=1,
-            current_balance=100_000,
-        )
-        await _stream(
-            async_db_session,
-            is_user_confirmed=True,
-            account_id=account.id,
-            name="RENT",
-            amount=200_000,
-            last_date=date(2026, 6, 30),
-            next_expected_date=date(2026, 7, 30),
-        )
+async def _rent(session: AsyncSession, account_id: int) -> None:
+    await _stream(
+        session,
+        name="RENT",
+        amount=200_000,
+        account_id=account_id,
+        last_date=date(2026, 6, 30),
+        next_expected_date=date(2026, 7, 30),
+    )
 
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
 
-        rows = await _insights_of(async_db_session, "cash_runway")
-        assert len(rows) == 1
-        assert rows[0].severity == "critical"
-        assert "2026-07-30" in rows[0].title
+@pytest.mark.parametrize(
+    ("cash", "severities"), [(100_000, ["critical"]), (1_000_000, [])]
+)
+async def test_bills_that_outrun_the_cash_are_told_with_the_day(
+    cash: int,
+    severities: list[str],
+    svc: FinanceService,
+    async_db_session: AsyncSession,
+) -> None:
+    account = await _account(svc, current_balance=cash)
+    await _rent(async_db_session, account.id)
 
-    @pytest.mark.asyncio
-    async def test_covered_bills_stay_silent(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await svc.create_manual_account(
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-            owner_user_id=1,
-            current_balance=1_000_000,
-        )
-        await _stream(
-            async_db_session,
-            account_id=account.id,
-            name="RENT",
-            amount=200_000,
-            last_date=date(2026, 6, 30),
-            next_expected_date=date(2026, 7, 30),
-        )
+    rows = await _told(async_db_session, "cash_runway")
 
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
+    assert [row.severity for row in rows] == severities
+    assert all("2026-07-30" in row.title for row in rows)
 
-        assert await _insights_of(async_db_session, "cash_runway") == []
 
-    @pytest.mark.asyncio
-    async def test_one_alert_per_month(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await svc.create_manual_account(
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-            owner_user_id=1,
-            current_balance=100_000,
-        )
-        await _stream(
-            async_db_session,
-            is_user_confirmed=True,
-            account_id=account.id,
-            name="RENT",
-            amount=200_000,
-            last_date=date(2026, 6, 30),
-            next_expected_date=date(2026, 7, 30),
-        )
-
-        for day in (date(2026, 7, 20), date(2026, 7, 21)):
-            await generate_insights(async_db_session, owner_user_id=1, today=day)
-
-        assert len(await _insights_of(async_db_session, "cash_runway")) == 1
+async def _subscribed(
+    session: AsyncSession,
+    svc: FinanceService,
+    account_id: int,
+    name: str,
+    amount: int,
+    days: list[date],
+) -> None:
+    stream = await _stream(
+        session,
+        name=name,
+        amount=amount,
+        last_date=days[-1],
+        next_expected_date=days[-1] + timedelta(days=30),
+        is_subscription=True,
+    )
+    for txn in await seed_spend_series(svc, account_id, days, -amount, name):
+        txn.recurring_stream_id = stream.id
+        session.add(txn)
+    await session.flush()
 
 
 class TestSubscriptionCreep:
-    async def _subscribed_months(
-        self,
-        session: AsyncSession,
-        svc,
-        account_id: int,
-        *,
-        name: str,
-        amount: int,
-        months: list[date],
-    ):
-        stream = await _stream(
-            session,
-            is_user_confirmed=True,
-            account_id=account_id,
-            name=name,
-            amount=amount,
-            last_date=months[-1],
-            next_expected_date=months[-1] + timedelta(days=30),
-        )
-        stream.is_subscription = True
-        session.add(stream)
-        for day in months:
-            txn = await _txn(svc, account_id, -amount, day, name)
-            txn.recurring_stream_id = stream.id
-            session.add(txn)
-        await session.flush()
-        return stream
-
-    @pytest.mark.asyncio
     async def test_a_new_service_on_top_of_the_pile_is_flagged(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
         """No single price hike, but the total drifted: a second streaming
         service appeared in July."""
-        account = await _account(svc)
-        await self._subscribed_months(
-            async_db_session,
-            svc,
-            account.id,
-            name="NETFLIX",
-            amount=1_549,
-            months=[date(2026, m, 6) for m in (4, 5, 6, 7)],
-        )
-        await self._subscribed_months(
-            async_db_session,
-            svc,
-            account.id,
-            name="HBO MAX",
-            amount=1_849,
-            months=[date(2026, 7, 10)],
-        )
+        months = [date(2026, m, 6) for m in (4, 5, 6, 7)]
+        for name, amount, days in [
+            ("NETFLIX", 1_549, months),
+            ("HBO MAX", 1_849, [date(2026, 7, 10)]),
+        ]:
+            await _subscribed(async_db_session, svc, account.id, name, amount, days)
 
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
+        (row,) = await _told(async_db_session, "subscription_creep")
 
-        rows = await _insights_of(async_db_session, "subscription_creep")
-        assert len(rows) == 1
-        assert "$33.98" in rows[0].title
-        assert "typical $15.49" in rows[0].body
+        assert "$33.98" in row.title
+        assert "typical $15.49" in row.body
 
-    @pytest.mark.asyncio
-    async def test_a_steady_pile_stays_silent(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        await self._subscribed_months(
-            async_db_session,
-            svc,
-            account.id,
-            name="NETFLIX",
-            amount=1_549,
-            months=[date(2026, m, 6) for m in (4, 5, 6, 7)],
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        assert await _insights_of(async_db_session, "subscription_creep") == []
-
-    @pytest.mark.asyncio
-    async def test_partial_history_never_trips_the_rule(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    @pytest.mark.parametrize("since", [4, 6], ids=["steady", "no-norm-yet"])
+    async def test_a_pile_that_did_not_grow_stays_silent(
+        self,
+        since: int,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
         """A brand-new subscriber has no norm to drift from."""
-        account = await _account(svc)
-        await self._subscribed_months(
-            async_db_session,
+        days = [date(2026, m, 6) for m in range(since, 8)]
+        await _subscribed(async_db_session, svc, account.id, "NETFLIX", 1_549, days)
+
+        assert await _told(async_db_session, "subscription_creep") == []
+
+
+class TestTheRulesTheDayAfter(Reruns):
+    """A household with something for every rule, read again each day."""
+
+    writes = (FinanceInsight,)
+
+    async def given(self, db: AsyncSession) -> None:
+        self.today = _TODAY
+        svc = FinanceService(db)
+        account_id = await _baseline(svc, cash=100_000)
+        dining = await seed_category(db, "Dining")
+        await seed_txn(svc, account_id, -40_000, date(2026, 7, 15), name="APPLIANCE")
+        await seed_txn(svc, account_id, -3_500, date(2026, 7, 3), name="SERVICE FEE")
+        for month, cents in ((4, 10_000), (5, 10_000), (6, 10_000), (7, 25_000)):
+            day = date(2026, month, 10)
+            await seed_txn(svc, account_id, -cents, day, category_id=dining.id)
+        await _stream(db)
+        await _stream(db, name="NETFLIX", average_amount=1_549, last_amount=1_799)
+        await _rent(db, account_id)
+        months = [date(2026, m, 6) for m in (4, 5, 6, 7)]
+        await _subscribed(db, svc, account_id, "HULU", 1_549, months)
+        await _subscribed(db, svc, account_id, "HBO MAX", 1_849, [date(2026, 7, 10)])
+        await _card(
+            db,
             svc,
-            account.id,
-            name="NETFLIX",
-            amount=1_549,
-            months=[date(2026, 6, 6), date(2026, 7, 6)],
+            credit_limit=5_000_000,
+            minimum_payment_amount=180_111,
+            next_payment_due_date=date(2026, 7, 25),
+            is_overdue=True,
+            aprs=_apr(2_999, carried=4_341_575),
         )
 
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
+    async def run(self, db: AsyncSession) -> None:
+        await generate_insights(db, owner_user_id=1, today=self.today)
+        self.today += timedelta(days=1)
 
-        assert await _insights_of(async_db_session, "subscription_creep") == []
-
-
-class TestOverspendOnPace:
-    """ "More than usual" has to mean "more than usual BY NOW".
-
-    The rule compared a part-finished month against whole prior months, so
-    it could barely fire until the month was nearly over - by which point
-    the money is spent and the warning is a post-mortem. Prior months are
-    now measured to the same day of the month.
-    """
-
-    async def _dining(self, db):
-        category = FinanceCategory(
-            owner_user_id=1, name="Dining", slug="dining", classification="expense"
-        )
-        db.add(category)
-        await db.flush()
-        return category
-
-    async def _overspend_rows(self, db):
-        return (
-            await db.exec(
-                select(FinanceInsight).where(
-                    FinanceInsight.insight_type == "overspend_category"
-                )
-            )
-        ).all()
-
-    @pytest.mark.asyncio
-    async def test_it_catches_a_month_going_wrong_while_it_can_still_matter(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    async def test_the_household_has_something_for_every_rule(
+        self, async_db_session: AsyncSession
     ) -> None:
-        """$100 by the 20th in a normal month, $250 this time. Against whole
-        prior months ($300) this never crossed 1.5x and the reader heard
-        nothing."""
-        account = await _account(svc)
-        category = await self._dining(async_db_session)
-        for month in (4, 5, 6):
-            await _txn(
-                svc,
-                account.id,
-                -10000,
-                date(2026, month, 5),
-                "DINING",
-                category_id=category.id,
-            )
-            await _txn(
-                svc,
-                account.id,
-                -20000,
-                date(2026, month, 25),
-                "DINING",
-                category_id=category.id,
-            )
-        await _txn(
-            svc,
-            account.id,
-            -25000,
-            date(2026, 7, 5),
-            "DINING",
-            category_id=category.id,
-        )
+        await self.given(async_db_session)
+        await self.run(async_db_session)
 
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        assert len(await self._overspend_rows(async_db_session)) == 1
-
-    @pytest.mark.asyncio
-    async def test_the_first_days_of_a_month_are_not_judged(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """A baseline measured over three days is mostly noise, and one
-        early grocery run would read as a spending emergency."""
-        account = await _account(svc)
-        category = await self._dining(async_db_session)
-        for month in (4, 5, 6):
-            await _txn(
-                svc,
-                account.id,
-                -10000,
-                date(2026, month, 2),
-                "DINING",
-                category_id=category.id,
-            )
-        await _txn(
-            svc,
-            account.id,
-            -90000,
-            date(2026, 7, 1),
-            "DINING",
-            category_id=category.id,
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 3)
-        )
-
-        assert await self._overspend_rows(async_db_session) == []
-
-    @pytest.mark.asyncio
-    async def test_a_baseline_too_small_to_multiply_is_ignored(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Ratios against a few dollars are arithmetic, not information."""
-        account = await _account(svc)
-        category = await self._dining(async_db_session)
-        for month in (4, 5, 6):
-            await _txn(
-                svc,
-                account.id,
-                -300,
-                date(2026, month, 5),
-                "DINING",
-                category_id=category.id,
-            )
-        await _txn(
-            svc,
-            account.id,
-            -4000,
-            date(2026, 7, 5),
-            "DINING",
-            category_id=category.id,
-        )
-
-        await generate_insights(
-            async_db_session, owner_user_id=1, today=date(2026, 7, 20)
-        )
-
-        assert await self._overspend_rows(async_db_session) == []
+        rows = await rows_of(async_db_session, FinanceInsight)
+        assert {row.insight_type for row in rows} == {
+            "price_hike",
+            "fee_charged",
+            "overspend_category",
+            "large_transaction",
+            "missed_recurring",
+            "credit_utilization",
+            "card_overdue",
+            "min_payment_gap",
+            "high_apr_carry",
+            "cash_runway",
+            "subscription_creep",
+        }

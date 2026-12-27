@@ -11,8 +11,8 @@ import pytest
 
 from app.components.web_frontend import overseer_ingress
 from app.services.system.models import ComponentStatus
-from tests.web.dom import one, select, text
-from tests.web.overseer import sign_in, status_with
+from tests.web.dom import figures, one, select, text
+from tests.web.overseer import page_html, sign_in, status_with
 
 SERVER = "http://172.18.0.5:8000"
 
@@ -115,11 +115,7 @@ def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClien
 
 
 def _get(client: TestClient, section: str = "") -> str:
-    response = client.get(
-        "/overseer/components/ingress" + (f"/{section}" if section else "")
-    )
-    assert response.status_code == 200
-    return response.text
+    return page_html(client, "/overseer/components/ingress", section)
 
 
 def test_sections(client: TestClient) -> None:
@@ -134,18 +130,16 @@ def test_sections(client: TestClient) -> None:
 
 
 def test_overview_counts_what_traefik_runs(client: TestClient) -> None:
-    figures = {
-        text(one(cell, "dt")): text(select(cell, "dd")[0])
-        for cell in select(_get(client), "#ingress-figures > div")
-    }
-    assert figures["Routers"] == "3"
-    assert figures["Services"] == "2"
-    assert figures["Middlewares"] == "2"
-    assert figures["Entrypoints"] == "2"
+    shown = figures(_get(client), "#ingress-figures")
+    assert shown["Routers"] == "3"
+    assert shown["Services"] == "2"
+    assert shown["Middlewares"] == "2"
+    assert shown["Entrypoints"] == "2"
 
 
 def test_each_app_router_shows_how_a_request_travels(client: TestClient) -> None:
-    flow = one(_get(client), "[data-flow='webserver']")
+    html = _get(client)
+    flow = one(html, "[data-flow='webserver']")
     steps = [text(s) for s in select(flow, "[data-step-label]")]
     assert steps == [
         "web",
@@ -155,9 +149,12 @@ def test_each_app_router_shows_how_a_request_travels(client: TestClient) -> None
         f"{SERVER}",
     ]
 
+    assert not select(html, "[data-flow='api']")
 
-def test_traefiks_own_routers_are_not_drawn_as_app_traffic(client: TestClient) -> None:
-    assert not select(_get(client), "[data-flow='api']")
+    flow = one(html, "[data-flow='webserver-admin']")
+    step = [s for s in select(flow, "[data-step]") if "admin-ipallowlist" in text(s)][0]
+    assert step.get("data-tone") == "warn"
+    assert "allows all" in text(step)
 
 
 def _row(html: str, table: str, name: str) -> str:
@@ -165,16 +162,22 @@ def _row(html: str, table: str, name: str) -> str:
     return next(r for r in rows if r.split()[0] == name)
 
 
-def test_routers_show_which_wins_on_each_entrypoint(client: TestClient) -> None:
-    """Traefik tries the highest priority first (by default the longest
-    rule), so /docs reaches webserver-admin before webserver's /."""
+def test_routers_show_which_wins_and_which_has_no_auth(client: TestClient) -> None:
     html = _get(client, "routers")
+    # Traefik tries the highest priority first (by default the longest rule), so
+    # /docs reaches webserver-admin before webserver's /.
     names = [text(r).split()[0] for r in select(html, "#ingress-routers tbody tr")]
     assert names == ["api", "webserver-admin", "webserver"]
     admin = _row(html, "ingress-routers", "webserver-admin")
     assert "PathPrefix(`/dashboard`) || PathPrefix(`/docs`)" in admin
     assert "admin-ipallowlist" in admin and "102" in admin
     assert "Highest" in _row(html, "ingress-routers", "api")
+
+    # Posture is its own tag; the status still says the router runs.
+    row, warnings = _cells(html, "ingress-routers", "api")
+    assert [text(w) for w in warnings] == ["no auth"]
+    assert warnings[0].get("data-tone") == "warn"
+    assert _status(row) == "enabled"
 
 
 def _cells(html: str, table: str, name: str) -> tuple[Any, list[Any]]:
@@ -185,16 +188,6 @@ def _cells(html: str, table: str, name: str) -> tuple[Any, list[Any]]:
 
 def _status(row: Any) -> str:
     return text(select(row, "td")[-1])
-
-
-def test_traefiks_own_api_without_auth_is_flagged_beside_its_name(
-    client: TestClient,
-) -> None:
-    """Posture is its own tag; the status still says the router runs."""
-    row, warnings = _cells(_get(client, "routers"), "ingress-routers", "api")
-    assert [text(w) for w in warnings] == ["no auth"]
-    assert warnings[0].get("data-tone") == "warn"
-    assert _status(row) == "enabled"
 
 
 def test_services_mark_each_server_up_or_down(client: TestClient) -> None:
@@ -215,9 +208,16 @@ def test_a_down_server_is_marked_as_an_error(
     assert badge.get("data-tone") == "error"
 
 
-def test_middlewares_show_type_settings_and_users(client: TestClient) -> None:
-    retry = _row(_get(client, "middlewares"), "ingress-middlewares", "webserver-retry")
+def test_middlewares_show_type_settings_users_and_an_open_allowlist(
+    client: TestClient,
+) -> None:
+    html = _get(client, "middlewares")
+    retry = _row(html, "ingress-middlewares", "webserver-retry")
     assert "retry" in retry and "attempts 5" in retry and "2" in retry
+
+    row, warnings = _cells(html, "ingress-middlewares", "admin-ipallowlist")
+    assert [text(w) for w in warnings] == ["allows all"]
+    assert _status(row) == "enabled"
 
 
 def test_an_unreachable_traefik_says_so(
@@ -225,14 +225,6 @@ def test_an_unreachable_traefik_says_so(
 ) -> None:
     _serve(monkeypatch, ConnectionError("traefik:8080 refused"))
     assert "refused" in text(one(_get(client, "routers"), "[role=alert]"))
-
-
-def test_an_allowlist_that_allows_everyone_is_tagged(client: TestClient) -> None:
-    row, warnings = _cells(
-        _get(client, "middlewares"), "ingress-middlewares", "admin-ipallowlist"
-    )
-    assert [text(w) for w in warnings] == ["allows all"]
-    assert _status(row) == "enabled"
 
 
 def test_a_restricted_allowlist_has_no_tag(
@@ -258,10 +250,3 @@ def test_a_disabled_open_router_says_both(
     _serve(monkeypatch, {**TRAEFIK, "routers": [*TRAEFIK["routers"][:2], api]})
     row, warnings = _cells(_get(client, "routers"), "ingress-routers", "api")
     assert _status(row) == "disabled" and [text(w) for w in warnings] == ["no auth"]
-
-
-def test_the_flow_marks_a_middleware_that_does_nothing(client: TestClient) -> None:
-    flow = one(_get(client), "[data-flow='webserver-admin']")
-    step = [s for s in select(flow, "[data-step]") if "admin-ipallowlist" in text(s)][0]
-    assert step.get("data-tone") == "warn"
-    assert "allows all" in text(step)

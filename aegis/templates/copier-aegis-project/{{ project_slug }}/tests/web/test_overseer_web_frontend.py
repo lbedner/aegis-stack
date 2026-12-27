@@ -8,7 +8,7 @@ import pytest
 
 from app.services.system.models import ComponentStatus
 from tests.web.dom import one, select, text
-from tests.web.overseer import sign_in, status_with
+from tests.web.overseer import page_html, sign_in, status_with
 
 WEB_FRONTEND = ComponentStatus(
     name="web_frontend",
@@ -37,10 +37,7 @@ def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClien
 
 
 def _get(client: TestClient, section: str = "") -> str:
-    url = "/overseer/components/web_frontend" + (f"/{section}" if section else "")
-    response = client.get(url)
-    assert response.status_code == 200
-    return response.text
+    return page_html(client, "/overseer/components/web_frontend", section)
 
 
 def test_sections_are_overview_routes_and_its_settings(client: TestClient) -> None:
@@ -58,7 +55,10 @@ def test_overview_keeps_the_status_and_details(client: TestClient) -> None:
 
 def test_routes_are_the_web_and_overseer_ones_only(client: TestClient) -> None:
     groups = select(_get(client, "routes"), "[data-route-group]")
-    assert {text(one(g, "h2")): len(select(g, "tbody tr:not([data-detail])")) for g in groups} == {
+    assert {
+        text(one(g, "h2")): len(select(g, "tbody tr:not([data-detail])"))
+        for g in groups
+    } == {
         "overseer": 2,
         "web": 1,
     }

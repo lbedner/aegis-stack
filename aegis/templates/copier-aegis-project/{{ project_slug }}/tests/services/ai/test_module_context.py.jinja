@@ -2,12 +2,15 @@
 {% if ai_backend != "memory" %}
 
 from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.tools import acting_as, current_admin
 from app.services.ai.domains.chat.context_modules import (
     create_context_module,
     set_context_entry,
@@ -18,11 +21,13 @@ from app.services.ai.domains.chat.fetchers import (
     registered_fetcher_names,
     unregister_fetcher,
 )
+import app.services.ai.domains.chat.module_context as module_context_module
 from app.services.ai.domains.chat.module_context import (
     ContextModuleProvider,
     render_context_modules,
 )
-from app.services.ai.models.agents import ContextModuleEntry
+from app.services.ai.models.agents import ContextModule, ContextModuleEntry
+from tests._session import opens
 
 
 @dataclass
@@ -39,27 +44,26 @@ def clean_fetchers() -> Generator[None]:
         unregister_fetcher(name)
 
 
-@pytest.fixture
-def session(async_db_session: AsyncSession) -> AsyncSession:
-    """The root conftest's transactional async session (rolled back per
-    test). A bare local engine cannot create this project's schema-qualified
-    tables (finance, scheduler, ...)."""
-    return async_db_session
+async def _module(session: AsyncSession, slug: str, **fields: Any) -> ContextModule:
+    return await create_context_module(slug=slug, name=slug, session=session, **fields)
+
+
+def _live(says: str) -> str:
+    """A fetcher that answers ``says`` and who asked; its name."""
+
+    async def live(ctx: FetchContext) -> str | None:
+        """Live half."""
+        return f"{says} for {ctx.user_id}"
+
+    register_fetcher("live", live)
+    return "live"
 
 
 class TestHybridRendering:
     async def test_static_renders_before_live_data(self, session: AsyncSession) -> None:
-        async def live(ctx: FetchContext) -> str | None:
-            """Live half."""
-            return f"LIVE DATA for {ctx.user_id}"
-
-        register_fetcher("live", live)
-        await create_context_module(
-            slug="diet",
-            name="Diet",
-            prompt_content="STATIC RULES",
-            fetch_function="live",
-            session=session,
+        _live("LIVE DATA")
+        await _module(
+            session, "diet", prompt_content="STATIC RULES", fetch_function="live"
         )
 
         block = await render_context_modules(["diet"], user_id="u1", session=session)
@@ -77,13 +81,12 @@ class TestHybridRendering:
             return "data"
 
         register_fetcher("live", live)
-        await create_context_module(
-            slug="orders",
-            name="Orders",
+        await _module(
+            session,
+            "orders",
             fetch_function="live",
             supports_days_back=True,
             default_days_back=14,
-            session=session,
         )
 
         await render_context_modules(["orders"], user_id="u1", session=session)
@@ -91,20 +94,8 @@ class TestHybridRendering:
         assert seen["days_back"] == 14
 
     async def test_priority_orders_modules(self, session: AsyncSession) -> None:
-        await create_context_module(
-            slug="later",
-            name="Later",
-            prompt_content="SECOND",
-            priority=200,
-            session=session,
-        )
-        await create_context_module(
-            slug="first",
-            name="First",
-            prompt_content="FIRST",
-            priority=1,
-            session=session,
-        )
+        await _module(session, "later", prompt_content="SECOND", priority=200)
+        await _module(session, "first", prompt_content="FIRST", priority=1)
 
         block = await render_context_modules(
             ["later", "first"], user_id="u1", session=session
@@ -118,29 +109,22 @@ class TestTokenBudget:
     async def test_over_budget_drops_lowest_priority_first(
         self, session: AsyncSession
     ) -> None:
-        await create_context_module(
-            slug="core",
-            name="Core",
-            prompt_content="core rules",
-            priority=1,
-            token_estimate=100,
-            session=session,
+        await _module(
+            session, "core", prompt_content="core rules", priority=1, token_estimate=100
         )
-        await create_context_module(
-            slug="extra",
-            name="Extra",
+        await _module(
+            session,
+            "extra",
             prompt_content="extra rules",
             priority=50,
             token_estimate=100,
-            session=session,
         )
-        await create_context_module(
-            slug="fluff",
-            name="Fluff",
+        await _module(
+            session,
+            "fluff",
             prompt_content="fluff rules",
             priority=99,
             token_estimate=100,
-            session=session,
         )
 
         block = await render_context_modules(
@@ -160,28 +144,16 @@ class TestTokenBudget:
         self, session: AsyncSession
     ) -> None:
         """A hybrid's estimate covers static + dynamic, not just static."""
-
-        async def live(ctx: FetchContext) -> str | None:
-            """Emit a big dynamic half."""
-            return "x" * 400
-
-        register_fetcher("live", live)
+        _live("x" * 400)
         # No explicit token_estimate: estimated from rendered content.
-        await create_context_module(
-            slug="big-hybrid",
-            name="Big Hybrid",
+        await _module(
+            session,
+            "big-hybrid",
             prompt_content="y" * 400,
             fetch_function="live",
             priority=1,
-            session=session,
         )
-        await create_context_module(
-            slug="small",
-            name="Small",
-            prompt_content="z" * 40,
-            priority=50,
-            session=session,
-        )
+        await _module(session, "small", prompt_content="z" * 40, priority=50)
 
         # ~200 tokens of hybrid (800 chars) exceeds a 150-token budget even
         # though the static half alone (100 tokens) would fit.
@@ -201,13 +173,9 @@ class TestDegradation:
     async def test_unknown_module_slug_is_skipped(
         self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import app.services.ai.domains.chat.module_context as module_context_module
-
         warned = MagicMock()
         monkeypatch.setattr(module_context_module.logger, "warning", warned)
-        await create_context_module(
-            slug="real", name="Real", prompt_content="REAL", session=session
-        )
+        await _module(session, "real", prompt_content="REAL")
 
         block = await render_context_modules(
             ["real", "ghost-module"], user_id="u1", session=session
@@ -226,10 +194,6 @@ class TestDegradation:
         self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Without a caller session, ONE session serves the whole render."""
-        from contextlib import asynccontextmanager
-
-        import app.services.ai.domains.chat.module_context as module_context_module
-
         seen: list[object] = []
 
         async def capture(ctx: FetchContext) -> str | None:
@@ -238,12 +202,8 @@ class TestDegradation:
             return "data"
 
         register_fetcher("capture", capture)
-        await create_context_module(
-            slug="live-a", name="A", fetch_function="capture", session=session
-        )
-        await create_context_module(
-            slug="live-b", name="B", fetch_function="capture", session=session
-        )
+        await _module(session, "live-a", fetch_function="capture")
+        await _module(session, "live-b", fetch_function="capture")
 
         opened = {"count": 0}
 
@@ -266,15 +226,7 @@ def provider_session(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncSession:
     """The session the provider's render opens: the test's own."""
-    from contextlib import asynccontextmanager
-
-    import app.services.ai.domains.chat.module_context as module_context_module
-
-    @asynccontextmanager
-    async def fake_session() -> AsyncGenerator[AsyncSession]:
-        yield session
-
-    monkeypatch.setattr(module_context_module, "get_async_session", fake_session)
+    monkeypatch.setattr(module_context_module, "get_async_session", opens(session))
     return session
 
 
@@ -282,12 +234,7 @@ class TestProvider:
     async def test_provider_builds_block_from_deps_user_id(
         self, provider_session: AsyncSession
     ) -> None:
-        await create_context_module(
-            slug="rules",
-            name="Rules",
-            prompt_content="THE RULES",
-            session=provider_session,
-        )
+        await _module(provider_session, "rules", prompt_content="THE RULES")
 
         provider = ContextModuleProvider(("rules",))
         block = await provider.build(_Deps(user_id="u1"))
@@ -310,11 +257,6 @@ class TestTheCaller:
         """A fetcher asking whether the caller is an admin (the app map)
         finds it settled: looked up inside the render's session, it would
         open a second one and wait out the first's write lock (SQLite)."""
-        from contextlib import asynccontextmanager
-
-        from app.core.tools import acting_as, current_admin
-        import app.services.ai.domains.chat.module_context as module_context_module
-
         opened: list[str] = []
         seen: list[bool | None] = []
 
@@ -334,9 +276,7 @@ class TestTheCaller:
         monkeypatch.setattr(module_context_module, "get_async_session", fake_session)
         monkeypatch.setattr(module_context_module, "caller_is_admin", admin_lookup)
         register_fetcher("asks", asks)
-        await create_context_module(
-            slug="map", name="Map", fetch_function="asks", session=session
-        )
+        await _module(session, "map", fetch_function="asks")
 
         with acting_as(1, "assistant"):
             await render_context_modules(["map"], user_id="u1")
@@ -350,18 +290,13 @@ class TestPerSubject:
     async def test_a_subjects_text_renders_between_static_and_live(
         self, session: AsyncSession
     ) -> None:
-        async def live(ctx: FetchContext) -> str | None:
-            """Live half."""
-            return "LIVE DATA"
-
-        register_fetcher("live", live)
-        await create_context_module(
-            slug="notes",
-            name="Notes",
+        _live("LIVE DATA")
+        await _module(
+            session,
+            "notes",
             prompt_content="STATIC RULES",
             fetch_function="live",
             per_subject=True,
-            session=session,
         )
         await set_context_entry("notes", "3", "NOTES FOR 3", session=session)
 
@@ -377,12 +312,8 @@ class TestPerSubject:
         )
 
     async def test_each_subject_reads_only_its_own(self, session: AsyncSession) -> None:
-        notes = await create_context_module(
-            slug="notes", name="Notes", per_subject=True, session=session
-        )
-        audience = await create_context_module(
-            slug="audience", name="Audience", per_subject=True, session=session
-        )
+        notes = await _module(session, "notes", per_subject=True)
+        audience = await _module(session, "audience", per_subject=True)
         # Written as rows, so the render's own reads are all the gate sees.
         for module, subject, text in (
             (notes, "3", "NOTES FOR 3"),
@@ -405,9 +336,7 @@ class TestPerSubject:
     async def test_a_turn_about_nothing_reads_no_subjects_text(
         self, session: AsyncSession
     ) -> None:
-        notes = await create_context_module(
-            slug="notes", name="Notes", per_subject=True, session=session
-        )
+        notes = await _module(session, "notes", per_subject=True)
         session.add(ContextModuleEntry(module_id=notes.id, subject="3", content="x"))
         await session.flush()
 
@@ -419,9 +348,7 @@ class TestPerSubject:
     async def test_the_provider_renders_the_subject_its_deps_carry(
         self, provider_session: AsyncSession
     ) -> None:
-        await create_context_module(
-            slug="notes", name="Notes", per_subject=True, session=provider_session
-        )
+        await _module(provider_session, "notes", per_subject=True)
         await set_context_entry("notes", "3", "NOTES FOR 3", session=provider_session)
 
         block = await ContextModuleProvider(("notes",)).build(
@@ -429,4 +356,6 @@ class TestPerSubject:
         )
 
         assert block is not None and "NOTES FOR 3" in block
+
+
 {% endif %}

@@ -1,8 +1,6 @@
 """The built-in save_memory tool works end-to-end in the tool loop: it
 files an approval card for the turn's user, and remembers nothing yet."""
 
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from pydantic_ai.models.test import TestModel
@@ -17,6 +15,7 @@ from app.services.ai.domains.chat.user_memory import current_user_id
 from app.services.ai.models.agents import AgentUserMemory
 from app.services.change_queue import PendingChange
 from tests._change_queue import queue_tools_on
+from tests._session import opens
 
 
 @dataclass
@@ -31,11 +30,9 @@ async def test_model_driven_save_memory_persists_a_fact(
 ) -> None:
     # The root conftest's session: a bare local engine cannot create the
     # project's schema-qualified tables (finance, scheduler, ...).
-    @asynccontextmanager
-    async def fake_session() -> AsyncGenerator[AsyncSession]:
-        yield async_db_session
-
-    monkeypatch.setattr(user_memory_module, "get_async_session", fake_session)
+    monkeypatch.setattr(
+        user_memory_module, "get_async_session", opens(async_db_session)
+    )
     queue_tools_on(async_db_session, monkeypatch)
 
     agent: ToolChatAgent[_Deps] = ToolChatAgent(

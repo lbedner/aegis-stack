@@ -9,11 +9,13 @@ transform from (summary, endpoints) dicts to the body's child tree.
 """
 
 import flet as ft
+import pytest
 
 from app.components.frontend.dashboard.modals.backend_modal import (
     PerformanceTab,
 )
 from app.services.system.models import ComponentStatus, ComponentStatusType
+from tests.components.frontend._tree import texts, walk
 
 
 def _make_component(metadata: dict) -> ComponentStatus:
@@ -30,8 +32,7 @@ class TestPerformanceTabConstruction:
     def test_initial_content_is_loading_shell(self) -> None:
         """Before _load runs, the tab shows a centered ProgressRing."""
         tab = PerformanceTab(_make_component({}))
-        # Outer is the tab itself; inner _body is what we replace.
-        assert isinstance(tab.content, ft.Container)
+        assert any(isinstance(shown, ft.ProgressRing) for shown in walk(tab))
 
     def test_initial_seed_from_metadata(self) -> None:
         """Snapshot from health-poll metadata is stashed for fallback."""
@@ -47,26 +48,13 @@ class TestPerformanceTabConstruction:
         assert tab._initial_endpoints == {"GET /x": {"count": 7}}
 
 
-class TestPerformanceTabRenderEmpty:
-    def test_zero_requests_renders_empty_message(self) -> None:
-        tab = PerformanceTab(_make_component({}))
-        tab._render(
-            summary={
-                "total_requests": 0,
-                "tracked_endpoints": 0,
-                "avg_ms": 0.0,
-                "p95_ms": 0.0,
-                "slowest_endpoint": None,
-            },
-            endpoints={},
-        )
-        # Empty-state body is a Column (H3 + secondary text), not a tab layout.
-        assert isinstance(tab._body.content, ft.Column)
+@pytest.mark.parametrize("requests", [0, 50])
+def test_with_no_endpoint_to_show_it_says_so(requests: int) -> None:
+    tab = PerformanceTab(_make_component({}))
 
-    def test_no_endpoints_renders_empty_message(self) -> None:
-        tab = PerformanceTab(_make_component({}))
-        tab._render(summary={"total_requests": 50}, endpoints={})
-        assert isinstance(tab._body.content, ft.Column)
+    tab._render(summary={"total_requests": requests}, endpoints={})
+
+    assert "No requests recorded yet" in texts(tab)
 
 
 class TestPerformanceTabRenderPopulated:
@@ -107,7 +95,6 @@ class TestPerformanceTabRenderPopulated:
             },
         )
 
-        # Populated body is a Column with summary row + slowest + spacer +
-        # H3 + table container.
-        assert isinstance(tab._body.content, ft.Column)
-        assert len(tab._body.content.controls) >= 4
+        shown = " ".join(texts(tab))
+        assert "50" in texts(tab)
+        assert "/users/{id}" in shown and "/health/" in shown

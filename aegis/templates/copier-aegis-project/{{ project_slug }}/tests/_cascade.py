@@ -13,7 +13,6 @@ from app.services.ai.domains.voice.cascade import turns
 from app.services.ai.domains.voice.cascade.call import CascadeRealtimeModel
 
 LOUD, QUIET = 1000, 0
-WINDOW_BYTES = turns.WINDOW * 2  # PCM16
 
 
 def windows(*levels: int) -> bytes:

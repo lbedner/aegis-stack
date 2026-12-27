@@ -1,237 +1,127 @@
-"""
-Tests for communications service API endpoints.
-"""
-{%- if include_comms %}
+"""The communications API: what is set up, the three sends, and Resend's
+sending domains. Nothing here reaches Resend or Twilio."""
 
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import patch
 
-import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
-{%- if include_auth and include_database %}
+from app.core.config import settings
+from app.services.comms import service as comms
+from app.services.ops.adapters.resend import ResendAdapter
+from app.services.ops.types import DnsRecord, DomainAddResult, DomainStatus
+from tests.services.comms._settings import secret_settings
+
+COMMS = "/api/v1/comms"
+PHONE = "+15559876543"
+EMAIL = {"to": ["user@example.com"], "subject": "Hello", "text": "Hi"}
+SMS = {"to": PHONE, "body": "Hi"}
+CALL = {"to": PHONE, "twiml_url": "https://example.com/twiml"}
 
 
 @pytest.fixture
-def test_client(app: FastAPI, async_db_session) -> TestClient:
-    """Create a test client with the test DB wired into async deps.
-
-    Uses the top-level ``app`` fixture from ``tests/conftest.py``. Also
-    overrides ``get_async_db`` with the in-memory ``async_db_session``
-    so admin-gated send endpoints can resolve the bearer-token user
-    against the test DB (where ``auth_headers``'s user actually lives)
-    instead of the real asyncpg pool. Without this override the gate
-    fires before ``mock_send`` is reached and the tests 401.
-    """
-    from app.core.db import get_async_db
-
-    async def _get_test_async_db():
-        yield async_db_session
-
-    app.dependency_overrides[get_async_db] = _get_test_async_db
-    client = TestClient(app)
-    try:
-        yield client
-    finally:
-        app.dependency_overrides.clear()
+{%- if include_auth %}
+def api(authenticated_client: TestClient) -> TestClient:
+    """An admin: what sends or adds is admin-only with auth."""
+    return authenticated_client
 {%- else %}
-
-
-@pytest.fixture
-def test_client(app: FastAPI) -> TestClient:
-    """Create a test client for the FastAPI app.
-
-    No admin gate in non-auth stacks, so no async-db override needed —
-    the send endpoints are reachable without a bearer token.
-    """
-    return TestClient(app)
+def api(client: TestClient) -> TestClient:
+    return client
 {%- endif %}
 
 
-class TestCommsHealthEndpoints:
-    """Test communications service health endpoints."""
-
-    def test_comms_health_endpoint(self, test_client: TestClient) -> None:
-        """Test the /comms/health endpoint."""
-        response = test_client.get("/api/v1/comms/health")
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["service"] == "communications"
-        assert "status" in data
-        assert "channels" in data
-        assert "email" in data["channels"]
-        assert "sms" in data["channels"]
-        assert "voice" in data["channels"]
-
-    def test_comms_status_endpoint(self, test_client: TestClient) -> None:
-        """Test the /comms/status endpoint."""
-        response = test_client.get("/api/v1/comms/status")
-
-        assert response.status_code == 200
-        data = response.json()
-        assert "email" in data
-        assert "sms" in data
-        assert "voice" in data
-
-    def test_comms_version_endpoint(self, test_client: TestClient) -> None:
-        """Test the /comms/version endpoint."""
-        response = test_client.get("/api/v1/comms/version")
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["service"] == "communications"
-        assert "version" in data
-        assert "features" in data
-        assert "providers" in data
+@pytest.fixture
+def keys() -> Iterator[Any]:
+    """No comms key set, for the test to set."""
+    with secret_settings() as said:
+        yield said
 
 
-class TestEmailSendEndpoint:
-    """Test email send endpoint."""
+def test_it_is_healthy_once_a_channel_is_set_up(api: TestClient, keys: Any) -> None:
+    bare = api.get(f"{COMMS}/health").json()
+    keys.RESEND_API_KEY, keys.RESEND_FROM_EMAIL = "re_test", "a@example.com"
+    health, status = [api.get(f"{COMMS}/{at}").json() for at in ("health", "status")]
 
-    def test_send_email_success(
-        self,
-        test_client: TestClient,
-        auth_headers: dict[str, str],
-    ) -> None:
-        """Test successful email send via API."""
-        with patch("app.components.backend.api.comms.router.send_email") as mock_send:
-            from datetime import UTC, datetime
-
-            from app.services.comms.models import EmailResponse, MessageStatus
-
-            mock_send.return_value = EmailResponse(
-                id="email-123",
-                to=["user@example.com"],
-                status=MessageStatus.SENT,
-                sent_at=datetime.now(UTC),
-            )
-
-            response = test_client.post(
-                "/api/v1/comms/email/send",
-                json={
-                    "to": ["user@example.com"],
-                    "subject": "Test Subject",
-                    "text": "Test body",
-                },
-                headers=auth_headers,
-            )
-
-            assert response.status_code == 200
-            data = response.json()
-            assert data["id"] == "email-123"
-            assert data["to"] == ["user@example.com"]
-            assert data["message"] == "Email sent successfully"
-
-    def test_send_email_validation_error(
-        self,
-        test_client: TestClient,
-        auth_headers: dict[str, str],
-    ) -> None:
-        """Test email send with invalid request."""
-        response = test_client.post(
-            "/api/v1/comms/email/send",
-            json={
-                # Missing required fields
-                "to": "invalid-email",  # Invalid format
-            },
-            headers=auth_headers,
-        )
-
-        assert response.status_code == 422  # Validation error
+    assert (bare["status"], bare["total_errors"]) == ("unhealthy", 8)
+    assert (health["status"], health["total_errors"]) == ("healthy", 6)
+    up = {"email": True, "sms": False, "voice": False}
+    assert {of: said["configured"] for of, said in health["channels"].items()} == up
+    assert {of: said["configured"] for of, said in status.items()} == up
 
 
-class TestSMSSendEndpoint:
-    """Test SMS send endpoint."""
+def test_the_version_names_each_channels_provider(api: TestClient) -> None:
+    providers = api.get(f"{COMMS}/version").json()["providers"]
 
-    def test_send_sms_success(
-        self,
-        test_client: TestClient,
-        auth_headers: dict[str, str],
-    ) -> None:
-        """Test successful SMS send via API."""
-        with patch("app.components.backend.api.comms.router.send_sms") as mock_send:
-            from datetime import UTC, datetime
-
-            from app.services.comms.models import MessageStatus, SMSResponse
-
-            mock_send.return_value = SMSResponse(
-                sid="SM123456",
-                to="+15559876543",
-                status=MessageStatus.SENT,
-                sent_at=datetime.now(UTC),
-                segments=1,
-            )
-
-            response = test_client.post(
-                "/api/v1/comms/sms/send",
-                json={
-                    "to": "+15559876543",
-                    "body": "Test SMS message",
-                },
-                headers=auth_headers,
-            )
-
-            assert response.status_code == 200
-            data = response.json()
-            assert data["sid"] == "SM123456"
-            assert data["to"] == "+15559876543"
-            assert data["segments"] == 1
+    assert providers == {"email": "resend", "sms": "twilio", "voice": "twilio"}
 
 
-class TestCallMakeEndpoint:
-    """Test call make endpoint."""
+SENDS = [
+    (
+        "email/send",
+        "send_email",
+        EMAIL,
+        comms.EmailResponse(id="email-123", to=["user@example.com"]),
+        {"id": "email-123", "to": ["user@example.com"], "status": "sent"},
+    ),
+    (
+        "sms/send",
+        "send_sms",
+        SMS,
+        comms.SMSResponse(sid="SM1", to=PHONE, segments=2),
+        {"sid": "SM1", "to": PHONE, "segments": 2, "status": "sent"},
+    ),
+    (
+        "call/make",
+        "make_call",
+        CALL,
+        comms.CallResponse(sid="CA1", to=PHONE),
+        {"sid": "CA1", "to": PHONE, "status": "queued"},
+    ),
+]
 
-    def test_make_call_success(
-        self,
-        test_client: TestClient,
-        auth_headers: dict[str, str],
-    ) -> None:
-        """Test successful call initiation via API."""
-        with patch("app.components.backend.api.comms.router.make_call") as mock_make:
-            from datetime import UTC, datetime
 
-            from app.services.comms.models import CallResponse, CallStatus
+@pytest.mark.parametrize(("at", "does", "body", "answer", "told"), SENDS)
+def test_what_is_sent_is_told_back(
+    api: TestClient, at: str, does: str, body: Any, answer: Any, told: dict[str, Any]
+) -> None:
+    with patch(f"app.components.backend.api.comms.router.{does}") as send:
+        send.return_value = answer
+        response = api.post(f"{COMMS}/{at}", json=body)
 
-            mock_make.return_value = CallResponse(
-                sid="CA123456",
-                to="+15559876543",
-                status=CallStatus.QUEUED,
-                started_at=datetime.now(UTC),
-            )
+    assert response.status_code == 200
+    assert response.json().items() >= told.items()
+    assert send.call_args.args[0].model_dump().items() >= body.items()
 
-            response = test_client.post(
-                "/api/v1/comms/call/make",
-                json={
-                    "to": "+15559876543",
-                    "twiml_url": "https://example.com/twiml",
-                },
-                headers=auth_headers,
-            )
 
-            assert response.status_code == 200
-            data = response.json()
-            assert data["sid"] == "CA123456"
-            assert data["to"] == "+15559876543"
-{% endif %}
+def test_an_address_that_is_not_one_is_refused(api: TestClient) -> None:
+    bad = EMAIL | {"to": ["invalid-email"]}
+
+    assert api.post(f"{COMMS}/email/send", json=bad).status_code == 422
+{%- if include_auth %}
+
+
+def test_signed_out_nobody_spends_the_accounts_money(client: TestClient) -> None:
+    asked = {at: client.post(f"{COMMS}/{at}", json=body) for at, _, body, *_ in SENDS}
+
+    assert {at: a.status_code for at, a in asked.items()} == dict.fromkeys(asked, 401)
+{%- endif %}
 
 
 class TestSendingDomains:
     """Resend sending domains, for the Flet dashboard's Email tab."""
 
-    @pytest.fixture
-    def domains(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from datetime import UTC, datetime
-
-        from app.core.config import settings
-        from app.services.ops.adapters.resend import ResendAdapter
-        from app.services.ops.types import DnsRecord, DomainAddResult, DomainStatus
-
+    @pytest.fixture(autouse=True)
+    def _domains(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def list_domains(self: object) -> list[DomainStatus]:
-            return [DomainStatus("mail.example.com", True, "verified", datetime.now(UTC))]
+            now = datetime.now(UTC)
+            return [DomainStatus("mail.example.com", True, "verified", now)]
 
         async def add_domain(self: object, domain: str) -> DomainAddResult:
-            return DomainAddResult(domain, [DnsRecord("resend._domainkey", "TXT", "p=MIGf")], "d1")
+            record = DnsRecord("resend._domainkey", "TXT", "p=MIGf")
+            return DomainAddResult(domain, [record], "d1")
 
         async def check_domain(self: object, domain: str) -> DomainStatus:
             return DomainStatus(domain, False, "pending", datetime.now(UTC))
@@ -241,33 +131,21 @@ class TestSendingDomains:
         monkeypatch.setattr(ResendAdapter, "add_domain", add_domain)
         monkeypatch.setattr(ResendAdapter, "check_domain", check_domain)
 
-    @pytest.fixture
-{%- if include_auth %}
-    def api(self, authenticated_client: TestClient) -> TestClient:
-        """An admin: the domain routes are admin-only with auth."""
-        return authenticated_client
-{%- else %}
-    def api(self, test_client: TestClient) -> TestClient:
-        return test_client
-{%- endif %}
+    def test_lists_domains(self, api: TestClient) -> None:
+        assert api.get(f"{COMMS}/domains").json() == [
+            {"name": "mail.example.com", "status": "verified", "verified": True}
+        ]
 
-    def test_lists_domains(self, api: TestClient, domains: None) -> None:
-        response = api.get("/api/v1/comms/domains")
-        assert response.status_code == 200, response.text
-        assert response.json() == [{"name": "mail.example.com", "status": "verified", "verified": True}]
+    def test_adding_returns_the_dns_records(self, api: TestClient) -> None:
+        added = api.post(f"{COMMS}/domains", json={"domain": "new.example.com"})
 
-    def test_adding_returns_the_dns_records(
-        self, api: TestClient, domains: None
-    ) -> None:
-        response = api.post(
-            "/api/v1/comms/domains", json={"domain": "new.example.com"}
-        )
-        assert response.status_code == 200, response.text
-        (record,) = response.json()["records"]
-        assert (record["type"], record["host"], record["value"]) == ("TXT", "resend._domainkey", "p=MIGf")
+        (record,) = added.json()["records"]
+        assert (record["type"], record["host"]) == ("TXT", "resend._domainkey")
+        assert record["value"] == "p=MIGf"
 
-    def test_check_returns_the_status(
-        self, api: TestClient, domains: None
-    ) -> None:
-        response = api.post("/api/v1/comms/domains/new.example.com/check")
-        assert response.json() == {"name": "new.example.com", "status": "pending", "verified": False}
+    def test_check_returns_the_status(self, api: TestClient) -> None:
+        assert api.post(f"{COMMS}/domains/new.example.com/check").json() == {
+            "name": "new.example.com",
+            "status": "pending",
+            "verified": False,
+        }

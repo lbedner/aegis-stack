@@ -3,7 +3,7 @@
 Tests for worker event streaming infrastructure.
 
 Tests publish_event, EventPublishMiddleware (TaskIQ only), and
-pure helper functions _format_eta and _compute_queue_values.
+what the worker modal shows of a queue.
 """
 
 from typing import Any
@@ -11,11 +11,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.components.worker.events import (
-    WORKER_EVENT_STREAM,
-    WORKER_EVENT_STREAM_MAXLEN,
-    publish_event,
-)
+from app.components.worker import events
+from app.components.worker.events import WORKER_EVENT_STREAM, publish_event
+from tests._fake_redis import FakeRedis
+from tests._fake_runtime import queue_status
 
 
 # ---------------------------------------------------------------------------
@@ -24,44 +23,39 @@ from app.components.worker.events import (
 
 
 @pytest.mark.asyncio
-async def test_publish_event_calls_xadd() -> None:
-    """publish_event should call xadd on the Redis Stream with correct fields."""
-    redis = AsyncMock()
-    await publish_event(redis, "job.started", "system")
+async def test_an_event_is_added_with_its_queue_its_time_and_what_it_is_of() -> None:
+    redis = FakeRedis()
 
-    redis.xadd.assert_called_once()
-    call_args = redis.xadd.call_args
-    assert call_args[0][0] == WORKER_EVENT_STREAM
-    fields = call_args[0][1]
-    assert fields["type"] == "job.started"
-    assert fields["queue"] == "system"
-    assert "timestamp" in fields
+    await publish_event(redis, "job.completed", "load_test", {"job_id": 7})
+
+    [(_, fields)] = redis.streams[WORKER_EVENT_STREAM]
+    assert fields.pop("timestamp")
+    assert fields == {"type": "job.completed", "queue": "load_test", "job_id": "7"}
 
 
 @pytest.mark.asyncio
-async def test_publish_event_caps_the_stream() -> None:
+async def test_the_stream_keeps_only_its_newest_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The stream is trimmed as it grows, so it cannot fill Redis: the SSE
     feed tails new entries only, and nothing reads history past the cap."""
-    redis = AsyncMock()
-    await publish_event(redis, "job.started", "system")
+    monkeypatch.setattr(events, "WORKER_EVENT_STREAM_MAXLEN", 2)
+    redis = FakeRedis()
+    trimmed: list[Any] = []
+    xadd = redis.xadd
 
-    kwargs = redis.xadd.call_args.kwargs
-    assert kwargs["maxlen"] == WORKER_EVENT_STREAM_MAXLEN
-    assert kwargs["approximate"] is True
+    async def noting(*args: Any, approximate: bool = False, **kwargs: Any) -> str:
+        trimmed.append(approximate)
+        return await xadd(*args, **kwargs)
 
+    monkeypatch.setattr(redis, "xadd", noting)
 
-@pytest.mark.asyncio
-async def test_publish_event_includes_metadata() -> None:
-    """Extra metadata should be merged into the event fields."""
-    redis = AsyncMock()
-    await publish_event(
-        redis, "job.completed", "load_test", {"job_id": "abc123", "task": "cpu"}
-    )
+    for queue in ("a", "b", "c"):
+        await publish_event(redis, "job.started", queue)
 
-    fields = redis.xadd.call_args[0][1]
-    assert fields["job_id"] == "abc123"
-    assert fields["task"] == "cpu"
-    assert fields["type"] == "job.completed"
+    kept = [fields["queue"] for _, fields in redis.streams[WORKER_EVENT_STREAM]]
+    assert kept == ["b", "c"]
+    assert trimmed == [True] * 3  # in whole blocks: an exact trim is slow
 
 
 @pytest.mark.asyncio
@@ -401,54 +395,28 @@ def test_every_queue_carries_the_shared_hooks(queue: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("queue", _arq_queues())
-async def test_every_queue_records_its_jobs_in_task_history(
-    queue: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from app.components.worker import arq_hooks
-    from app.components.worker.registry import get_worker_settings
-
-    started, finished = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(arq_hooks, "publish_event", AsyncMock())
-    monkeypatch.setattr(arq_hooks, "resolve_arq_task_name", AsyncMock(return_value="t"))
-    monkeypatch.setattr(arq_hooks, "record_task_started", started)
-    monkeypatch.setattr(arq_hooks, "record_task_finished", finished)
-    redis = AsyncMock()
-    redis.get.return_value = None
-    ctx = {"events_redis": redis, "job_id": "job-1"}
-    settings_class = get_worker_settings(queue)
-
-    await settings_class.on_job_start(ctx)
-    await settings_class.after_job_end(ctx)
-
-    assert started.call_args.kwargs["queue_name"] == queue
-    assert finished.call_args.kwargs["queue_name"] == queue
-
-
-@pytest.mark.asyncio
-async def test_a_job_marks_its_process_busy_until_it_ends(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_job_is_in_its_queues_history_and_busy_until_it_ends(
+    queue: str,
 ) -> None:
     """The busy key is how a rolling deploy waits for jobs to drain, and how
     Overseer counts each process's running jobs; arq sets it like the others."""
-    from app.components.worker import arq_hooks
-    from app.components.worker.queues import system
+    from app.components.worker.heartbeat import busy_key
+    from app.components.worker.registry import get_worker_settings
+    from app.components.worker.task_history import list_tasks_by_queue
 
-    busy, idle = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(arq_hooks, "publish_event", AsyncMock())
-    monkeypatch.setattr(arq_hooks, "resolve_arq_task_name", AsyncMock(return_value="t"))
-    monkeypatch.setattr(arq_hooks, "record_task_started", AsyncMock())
-    monkeypatch.setattr(arq_hooks, "record_task_finished", AsyncMock())
-    monkeypatch.setattr(arq_hooks, "mark_busy", busy)
-    monkeypatch.setattr(arq_hooks, "mark_idle", idle)
-    redis = AsyncMock()
-    redis.get.return_value = None
+    redis = FakeRedis()
     ctx = {"events_redis": redis, "job_id": "job-1"}
+    hooks = get_worker_settings(queue)
+    seen = []
 
-    await system.WorkerSettings.on_job_start(ctx)
-    busy.assert_awaited_once_with(redis)
-    idle.assert_not_awaited()
-    await system.WorkerSettings.after_job_end(ctx)
-    idle.assert_awaited_once_with(redis)
+    for hook in (hooks.on_job_start, hooks.after_job_end):
+        await hook(ctx)
+        [task], _ = await list_tasks_by_queue(redis, queue)
+        seen.append((task["job_id"], task["status"], redis.strings.get(busy_key())))
+
+    assert seen == [("job-1", "running", "1"), ("job-1", "completed", None)]
+    told = [(e["type"], e["queue"]) for _, e in redis.streams[WORKER_EVENT_STREAM]]
+    assert told == [("job.started", queue), ("job.completed", queue)]
 
 
 @pytest.mark.asyncio
@@ -462,7 +430,6 @@ async def test_a_paused_queue_stops_arq_taking_jobs_until_resumed(
 
     from app.components.worker import arq_hooks
     from app.components.worker.heartbeat import PAUSE_KEY
-    from tests._fake_redis import FakeRedis
 
     monkeypatch.setattr(arq_hooks, "PAUSE_POLL_SECONDS", 0)
     redis = FakeRedis()
@@ -515,7 +482,6 @@ async def test_the_sse_baseline_counts_running_jobs_as_running() -> None:
 
     from app.components.worker.events import read_queue_totals_and_cursor
     from app.components.worker.registry import get_all_queue_metadata
-    from tests._fake_redis import FakeRedis
 
     queue_type, meta = next(iter(get_all_queue_metadata().items()))
     redis = FakeRedis()
@@ -534,124 +500,47 @@ async def test_the_sse_baseline_counts_running_jobs_as_running() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Group 3: _format_eta()
-# ---------------------------------------------------------------------------
-
-from app.components.frontend.dashboard.modals.worker_modal import (  # noqa: E402
-    _format_eta,
-)
-
-
-def test_format_eta_subsecond() -> None:
-    """Sub-second values should display as dash."""
-    assert _format_eta(0.5) == "—"
-
-
-def test_format_eta_seconds() -> None:
-    """Values under 60s should display as whole seconds."""
-    assert _format_eta(42) == "42s"
-
-
-def test_format_eta_minutes() -> None:
-    """Values under 1h should display as minutes and seconds."""
-    assert _format_eta(195) == "3m 15s"
-
-
-def test_format_eta_hours() -> None:
-    """Values over 1h should display as hours and minutes."""
-    assert _format_eta(9000) == "2h 30m"
-
-
-# ---------------------------------------------------------------------------
-# Group 4: _compute_queue_values()
+# Group 3: what the worker modal shows of a queue
 # ---------------------------------------------------------------------------
 
 from app.components.frontend.dashboard.modals.worker_modal import (  # noqa: E402
     _compute_queue_values,
+    _format_eta,
 )
 from app.components.frontend.theme import AegisTheme as Theme  # noqa: E402
 from app.services.system.models import ComponentStatus  # noqa: E402
 
 
-def _make_queue_status(
-    *,
-    worker_alive: bool = True,
-    queued_jobs: int = 0,
-    jobs_ongoing: int = 0,
-    jobs_completed: int = 0,
-    jobs_failed: int = 0,
-    failure_rate_percent: float = 0.0,
-    message: str = "",
-) -> ComponentStatus:
-    """Build a ComponentStatus for a queue with the given metadata."""
-    return ComponentStatus(
-        name="test_queue",
-        status="healthy",
-        message=message,
-        metadata={
-            "worker_alive": worker_alive,
-            "queued_jobs": queued_jobs,
-            "jobs_ongoing": jobs_ongoing,
-            "jobs_completed": jobs_completed,
-            "jobs_failed": jobs_failed,
-            "failure_rate_percent": failure_rate_percent,
-        },
-    )
+@pytest.mark.parametrize(
+    ("seconds", "shown"),
+    [(0.5, "\u2014"), (42, "42s"), (195, "3m 15s"), (9000, "2h 30m")],
+)
+def test_an_eta_reads_in_its_two_largest_units(seconds: float, shown: str) -> None:
+    assert _format_eta(seconds) == shown
 
 
-def test_queue_values_online() -> None:
-    """Alive worker with no active jobs should show Online / green."""
-    vals = _compute_queue_values(_make_queue_status(worker_alive=True))
-    assert vals["status_text"] == "Online"
-    assert vals["status_color"] == Theme.Colors.SUCCESS
+@pytest.mark.parametrize(
+    ("reported", "text", "color"),
+    [
+        ({}, "Online", Theme.Colors.SUCCESS),
+        ({"jobs_ongoing": 3}, "Active", Theme.Colors.WARNING),
+        ({"worker_alive": False}, "Offline", Theme.Colors.ERROR),
+        ({"failure_rate_percent": 15.0}, "Degraded", Theme.Colors.WARNING),
+        ({"failure_rate_percent": 30.0}, "Failing", Theme.Colors.ERROR),
+    ],
+)
+def test_a_queues_state_is_shown_in_its_colour(
+    reported: dict[str, Any], text: str, color: str
+) -> None:
+    shown = _compute_queue_values(queue_status("q", **reported))
 
-
-def test_queue_values_active() -> None:
-    """Alive worker with ongoing jobs should show Active / amber."""
-    vals = _compute_queue_values(
-        _make_queue_status(worker_alive=True, jobs_ongoing=3)
-    )
-    assert vals["status_text"] == "Active"
-    assert vals["status_color"] == Theme.Colors.WARNING
-
-
-def test_queue_values_offline() -> None:
-    """Dead worker should show Offline / red."""
-    vals = _compute_queue_values(_make_queue_status(worker_alive=False))
-    assert vals["status_text"] == "Offline"
-    assert vals["status_color"] == Theme.Colors.ERROR
-
-
-def test_queue_values_degraded() -> None:
-    """Failure rate above warning threshold should show Degraded."""
-    vals = _compute_queue_values(
-        _make_queue_status(
-            worker_alive=True,
-            jobs_completed=85,
-            jobs_failed=15,
-            failure_rate_percent=15.0,
-        )
-    )
-    assert vals["status_text"] == "Degraded"
-
-
-def test_queue_values_failing() -> None:
-    """Failure rate above critical threshold should show Failing."""
-    vals = _compute_queue_values(
-        _make_queue_status(
-            worker_alive=True,
-            jobs_completed=70,
-            jobs_failed=30,
-            failure_rate_percent=30.0,
-        )
-    )
-    assert vals["status_text"] == "Failing"
+    assert (shown["status_text"], shown["status_color"]) == (text, color)
 
 {%- if include_redis %}
 
 
 # ---------------------------------------------------------------------------
-# Group 5: the worker modal's live feed runs only while the modal is open
+# Group 4: the worker modal's live feed runs only while the modal is open
 # ---------------------------------------------------------------------------
 #
 # The SSE listener and its 10 Hz flush loop only ever serve the worker
@@ -781,7 +670,7 @@ def test_the_dialog_drives_the_feed() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Group 6: SSE stream cursor starts from newest id and never drops events
+# Group 5: SSE stream cursor starts from newest id and never drops events
 # ---------------------------------------------------------------------------
 
 
@@ -798,8 +687,6 @@ async def test_worker_stream_forwards_event_added_between_reads(
     import json
 
     from app.components.backend.api import events as api_events
-    from app.components.worker.events import WORKER_EVENT_STREAM
-    from tests._fake_redis import FakeRedis
 
     redis = FakeRedis()
     await redis.xadd(
@@ -863,7 +750,6 @@ async def test_the_baseline_is_read_in_one_multi_from_an_empty_stream() -> None:
     falls between them; an empty stream tails from ``0-0``, so the first
     event ever published is forwarded."""
     from app.components.worker.events import read_queue_totals_and_cursor
-    from tests._fake_redis import FakeRedis
 
     redis = FakeRedis()
     transactions: list[bool] = []

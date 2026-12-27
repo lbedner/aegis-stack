@@ -5,6 +5,8 @@ a solid block: where the y-axis floor sits, how coarse the tick interval is,
 and which x-positions get a label.
 """
 
+import pytest
+
 from app.components.frontend.dashboard.modals.modal_sections import (
     LineChartCard,
     axis_label_positions,
@@ -106,14 +108,9 @@ class TestAxisLabelPositions:
             assert positions == sorted(set(positions))
             assert all(0 <= p < count for p in positions)
 
-    def test_a_short_series_labels_every_point(self) -> None:
-        assert axis_label_positions(3) == [0, 1, 2]
-
-    def test_a_single_point_is_labelled_once(self) -> None:
-        assert axis_label_positions(1) == [0]
-
-    def test_no_points_produces_no_labels(self) -> None:
-        assert axis_label_positions(0) == []
+    @pytest.mark.parametrize("count", [0, 1, 3])
+    def test_a_short_series_labels_every_point(self, count: int) -> None:
+        assert axis_label_positions(count) == list(range(count))
 
     def test_the_label_count_stays_readable(self) -> None:
         for count in (30, 90, 365, 1000):

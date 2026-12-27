@@ -15,8 +15,8 @@ from app.core.security import create_access_token
 from app.models.refresh_token import SessionEnd, SessionHistory
 from app.models.user import User, UserResponse
 from app.services.system.models import ComponentStatus
-from tests.web.dom import none, one, select, text
-from tests.web.overseer import on_session, sign_in, status_with
+from tests.web.dom import figures, none, one, select, text
+from tests.web.overseer import on_session, page_html, sign_in, status_with
 
 METADATA: dict[str, Any] = {
     "database_available": True,
@@ -157,11 +157,7 @@ def signed_in(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestCl
 
 
 def _get(client: TestClient, section: str = "") -> str:
-    response = client.get(
-        "/overseer/services/auth" + (f"/{section}" if section else "")
-    )
-    assert response.status_code == 200
-    return response.text
+    return page_html(client, "/overseer/services/auth", section)
 
 
 def _rows(html: str) -> list[Any]:
@@ -190,11 +186,8 @@ class TestSections:
 class TestOverview:
     def test_figures_configuration_and_security(self, signed_in: TestClient) -> None:
         html = _get(signed_in)
-        figures = {
-            text(one(c, "dt")): text(one(c, "dd"))
-            for c in select(html, "#auth-figures > div")
-        }
-        assert figures == {
+        shown = figures(html, "#auth-figures")
+        assert shown == {
             "Total users": "2",
             "JWT algorithm": "HS256",
             "Token expiry": "30 minutes",

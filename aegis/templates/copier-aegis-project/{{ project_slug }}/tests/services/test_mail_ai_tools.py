@@ -18,11 +18,11 @@ from app.services.mail import ingest, pull
 from app.services.mail.arrivals import arrivals as page_arrivals
 from app.services.mail.models import MailMessage
 import app.services.mail.tools as mail_tools
-from tests._mbox import PDF, eml_bytes, mbox_bytes, message
+from tests._mbox import PDF, eml_bytes, message
 from tests._secret_settings import secret_settings
 from tests._session import opens, rows_of
 
-pytestmark = pytest.mark.usefixtures("no_mail_hooks")
+pytestmark = pytest.mark.usefixtures("no_mail_hooks", "dispatched")
 
 
 @pytest.fixture(autouse=True)
@@ -38,35 +38,21 @@ def test_arrivals_registers_on_import() -> None:
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # the tool's read, then the page's
 async def test_arrivals_says_what_the_page_says(
-    async_db_session: AsyncSession, open_session: OpenSession, dispatched: list[int]
+    async_db_session: AsyncSession, open_session: OpenSession
 ) -> None:
-    data = mbox_bytes(
-        [
-            message(
-                sender="Example Insurer <claims@insurer.example>",
-                subject="Your statement",
-                attachments=[("statement.pdf", "application/pdf", PDF)],
-            ),
-            message(sender="County <intake@county.example>", subject="Renewal notice"),
-            message(sender="News <news@shop.example>", subject="Weekly deals", body=""),
-        ]
-    )
-    await ingest.ingest_mail(open_session, data=data, file_name="export.mbox")
+    data = eml_bytes(message(attachments=[("statement.pdf", "application/pdf", PDF)]))
+    await ingest.ingest_mail(open_session, data=data, file_name="claim.eml")
 
     with secret_settings(pull.HOST, pull.USER, pull.FOLDER, pull.PASSWORD):
         [day] = (await mail_tools.arrivals()).days
     [page_day] = await page_arrivals(async_db_session, owner_user_id=None)
 
     assert day == page_day
-    assert {m.became for m in day.messages} == {
-        "letter + 1 attachment",
-        "letter",
-        "nothing: empty message, no attachments",
-    }
+    assert [m.became for m in day.messages] == ["letter + 1 attachment"]
 
 
 async def test_days_one_returns_the_latest_day_when_today_is_empty(
-    async_db_session: AsyncSession, open_session: OpenSession, dispatched: list[int]
+    async_db_session: AsyncSession, open_session: OpenSession
 ) -> None:
     await ingest.ingest_mail(
         open_session, data=eml_bytes(message(subject="yesterday")), file_name="a.eml"

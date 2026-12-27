@@ -36,7 +36,7 @@ from tests._fake_ollama import (
     serve,
     speaking,
 )
-from tests.web.dom import chart_json, one, select, stat, table_text, text
+from tests.web.dom import chart_json, figures, one, select, stat, table_text, text
 from tests.web.overseer import frame_html, sent_events, sign_in, status_with
 
 PAGE = "/overseer/components/inference"
@@ -70,13 +70,6 @@ def _get(client: TestClient, url: str = PAGE, tab: str | None = None) -> str:
     response = client.get(url, params={"tab": tab} if tab else None)
     assert response.status_code == 200
     return response.text
-
-
-def _figures(html: str) -> dict[str, str]:
-    return {
-        text(one(cell, "dt")): text(one(cell, "dd"))
-        for cell in select(html, "#inference-figures > div")
-    }
 
 
 def test_the_nav_groups_the_engines_by_job(signed_in: TestClient) -> None:
@@ -300,10 +293,10 @@ def test_the_engines_overview_says_what_it_holds_and_the_memory(
     """What is loaded and the memory it takes, not a count of loaded to
     installed."""
     html = _get(signed_in, TEXT)
-    figures = _figures(html)
-    assert figures["Memory"] == "4.2 GB"
-    assert figures["Version"] == "0.12.3"
-    assert "Loaded" not in figures
+    shown = figures(html, "#inference-figures")
+    assert shown["Memory"] == "4.2 GB"
+    assert shown["Version"] == "0.12.3"
+    assert "Loaded" not in shown
     assert "qwen2.5:7b (4.2 GB)" in text(one(html, "#card-in-memory"))
 
 
@@ -325,8 +318,8 @@ def test_an_engine_that_reports_no_memory_says_so(
     signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(FakeClient, "REPORTS_MEMORY", LlamaCppEngine.REPORTS_MEMORY)
-    figures = _figures(_get(signed_in, TEXT))
-    assert figures["Memory"] == overview.UNREPORTED
+    shown = figures(_get(signed_in, TEXT), "#inference-figures")
+    assert shown["Memory"] == overview.UNREPORTED
 
 
 def _rows(html: str) -> dict[str, str]:
@@ -337,17 +330,15 @@ def _rows(html: str) -> dict[str, str]:
 
 
 def test_models_lists_every_installed_model(signed_in: TestClient) -> None:
+    """A loaded one offers Unload, an idle one Load; no digest, which the
+    table has no room for."""
     rows = _rows(_get(signed_in, TEXT, "models"))
     assert set(rows) == {"qwen2.5:7b", "llama3.1:8b"}
-    assert "4-bit" in rows["llama3.1:8b"] and "32k" in rows["llama3.1:8b"]
-
-
-def test_a_loaded_model_offers_unload_and_an_idle_one_load(
-    signed_in: TestClient,
-) -> None:
-    rows = _rows(_get(signed_in, TEXT, "models"))
+    idle = rows["llama3.1:8b"]
+    assert "7.6B, 4-bit" in idle and "32k" in idle
+    assert "0123456789ab" not in idle
     assert "Unload" in rows["qwen2.5:7b"]
-    assert "Load" in rows["llama3.1:8b"] and "Unload" not in rows["llama3.1:8b"]
+    assert "Load" in idle and "Unload" not in idle
 
 
 def test_the_row_buttons_post_to_the_actions(signed_in: TestClient) -> None:
@@ -380,12 +371,6 @@ def test_an_empty_table_says_how_the_engine_takes_a_model(
     monkeypatch.setattr(FakeClient, "status", InferenceServerStatus(available=True))
     empty = text(one(_get(signed_in, TEXT, "models"), "#inference-models [data-empty]"))
     assert FakeClient.ADD_MODEL in empty
-
-
-def test_the_table_fits_without_the_digest(signed_in: TestClient) -> None:
-    rows = _rows(_get(signed_in, TEXT, "models"))
-    assert "7.6B, 4-bit" in rows["llama3.1:8b"]
-    assert "0123456789ab" not in rows["llama3.1:8b"]
 
 
 def test_a_model_without_a_build_shows_its_format(
@@ -621,10 +606,7 @@ def test_an_engine_with_metrics_shows_them_live_on_its_own_tab(
 
     overview = _get(signed_in, TEXT)
     assert not select(overview, "#inference-metrics")
-    said = {
-        text(one(cell, "dt")): text(select(cell, "dd")[0])
-        for cell in select(overview, "#inference-metrics-figures > div")
-    }
+    said = figures(overview, "#inference-metrics-figures")
     html = _get(signed_in, TEXT, "performance")
 
     # Its rates lately, from the counters its sampler kept: 500 tokens

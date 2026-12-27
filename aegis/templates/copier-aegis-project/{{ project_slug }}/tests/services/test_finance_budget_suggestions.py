@@ -10,17 +10,28 @@ So a candidate has to show up in most months AND stay inside a spread
 bound, and the amount is a median so one repair bill cannot set the year.
 """
 
+from collections.abc import Iterable
 from datetime import date
+from typing import Any
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.services.finance.models import FinanceCategory
+from app.components.frontend.dashboard.modals.finance_modal import (
+    budget_suggestion_caption,
+)
+from app.services.finance.domains.detection import declare_recurring
+from app.services.finance.models import (
+    FinanceAccount,
+    FinanceCategory,
+    FinanceCategoryAlias,
+    FinanceRecurringStream,
+)
 from app.services.finance.service import FinanceService
-from tests._session import in_turn
 from tests.services._finance_factories import seed_account as _account
+from tests.services._finance_factories import seed_bill, seed_budget_line
 from tests.services._finance_factories import seed_category as _category
-from tests.services._finance_factories import seed_stream
+from tests.services._finance_factories import seed_txn as _txn
 
 TODAY = date(2026, 8, 2)
 # Budget lines are keyed by period, and these tests project as of TODAY,
@@ -33,405 +44,185 @@ PERIOD = TODAY.year * 100 + TODAY.month
 # of month end simply has no budget point to look at.
 WINDOW_PAST_MONTH_END = 40
 
+GROCERIES = "Food & Dining:Groceries"
+RENT = "Home:Mortgage & Rent"
+# What was spent in dollars, February to July.
+STEADY = (1300, 1400, 1350, 1500, 1380, 1420)
+FLAT_RENT = (2553,) * 6
+
 
 async def _spend(
-    svc, account_id, category_id, amounts: dict[int, int], *, transfer=False
-):
-    """``{month: dollars}`` across 2026."""
-    for month, dollars in amounts.items():
-        txn = await svc.create_transaction(
-            account_id=account_id,
-            amount=-dollars * 100,
-            txn_date=date(2026, month, 12),
-            owner_user_id=1,
-            name="X",
-            category_id=category_id,
-        )
-        if transfer:
-            txn.is_transfer = True
+    svc: FinanceService,
+    account_id: int,
+    category_id: int,
+    dollars: Iterable[int],
+    *,
+    since: int = 2,
+    transfer: bool = False,
+) -> None:
+    """One sum a month in 2026. A month of nothing has no row."""
+    for month, amount in enumerate(dollars, start=since):
+        if amount:
+            day = date(2026, month, 12)
+            txn = await _txn(
+                svc, account_id, -amount * 100, day, name="X", category_id=category_id
+            )
+            txn.is_transfer = transfer
 
 
-class TestSuggestions:
-    @pytest.mark.asyncio
+async def _spent(
+    svc: FinanceService, name: str = GROCERIES, dollars: Iterable[int] = STEADY
+) -> tuple[FinanceAccount, FinanceCategory]:
+    """An account, and a category with that much spent in it."""
+    account = await _account(svc)
+    category = await _category(svc.db, name)
+    await _spend(svc, account.id, category.id, dollars)
+    return account, category
+
+
+async def _picks(svc: FinanceService) -> dict[str, Any]:
+    """What is suggested, by category name."""
+    picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
+    return {p.category_name: p for p in picks}
+
+
+async def _bill(
+    svc: FinanceService,
+    account_id: int,
+    name: str,
+    cents: int,
+    due: date,
+    *,
+    category_id: int | None = None,
+) -> FinanceRecurringStream:
+    stream = await seed_bill(svc, account_id, name, cents, due)
+    if category_id:
+        await svc.update_recurring(stream.id, owner_user_id=1, category_id=category_id)
+    return stream
+
+
+class TestWhatIsSteadyEnough:
+    """The dispersion gate has to answer "is this steady", and
+    ``max / min`` answers something else: "how far apart are the two most
+    extreme months". A single outlier destroys it.
+
+    Measured on a real ledger: a $300/month portfolio contribution that
+    was IDENTICAL in five of six months scored 4.3x and was rejected, as
+    were steady clothing, fuel and gifts lines. Nothing at all was being
+    suggested. The amount already uses a median precisely so one repair
+    bill cannot set the year; the spread test just never got the same
+    treatment.
+
+    Median absolute deviation over the median asks how far a TYPICAL
+    month sits from the typical month, which is the actual question.
+    """
+
+    @pytest.mark.parametrize(
+        ("dollars", "amount", "unusual"),
+        [
+            # Median of the months, not the mean - and in cents.
+            (STEADY, 139_000, 0),
+            # One big month does not drag it up.
+            ((300, 300, 300, 300, 300, 1_200), 30_000, 1),
+            ((100,) * 6, 10_000, 0),
+        ],
+    )
     async def test_a_steady_category_is_suggested(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, svc: FinanceService, dollars: tuple[int, ...], amount: int, unusual: int
     ) -> None:
-        account = await _account(svc)
-        groceries = await _category(async_db_session, "Food & Dining:Groceries")
-        await _spend(
-            svc,
-            account.id,
-            groceries.id,
-            {2: 1300, 3: 1400, 4: 1350, 5: 1500, 6: 1380, 7: 1420},
-        )
+        await _spent(svc, GROCERIES, dollars)
 
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
+        picks = await _picks(svc)
 
-        assert [p.category_id for p in picks] == [groceries.id]
-        # Median of the months, not the mean - and in cents.
-        assert 130_000 <= picks[0].suggested_amount <= 150_000
+        assert list(picks) == [GROCERIES]
+        assert picks[GROCERIES].suggested_amount == amount
+        assert picks[GROCERIES].unusual_months == unusual
 
-    @pytest.mark.asyncio
-    async def test_a_lumpy_category_is_not(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    @pytest.mark.parametrize(
+        "dollars",
+        [
+            # $36 one month, $2,301 another: the mean predicts nothing. And
+            # where a median-of-deviations went wrong: four tightly clustered
+            # months make auto repairs look placid, and it would be budgeted
+            # at $47 while actually costing $2,301 twice a year.
+            (36, 40, 2_301, 50, 45, 1_800),
+            # The "stuff I will not spend money on again" that a budget line
+            # would be wrong about.
+            (20, 700, 50, 900, 30, 600),
+            # Once.
+            (0, 0, 0, 900),
+        ],
+    )
+    async def test_an_erratic_one_is_not(
+        self, svc: FinanceService, dollars: tuple[int, ...]
     ) -> None:
-        """$36 one month, $2,301 another. The mean predicts nothing."""
-        account = await _account(svc)
-        repairs = await _category(async_db_session, "Auto & Transport:Service")
-        await _spend(
-            svc, account.id, repairs.id, {2: 36, 3: 40, 4: 2301, 5: 50, 6: 45, 7: 1800}
-        )
+        await _spent(svc, "Auto & Transport:Service", dollars)
 
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
+        assert await _picks(svc) == {}
 
-        assert picks == []
 
-    @pytest.mark.asyncio
-    async def test_a_one_off_is_not(
-        self, svc: FinanceService, async_db_session: AsyncSession
+@pytest.mark.parametrize(
+    ("name", "classification", "flagged", "dollars"),
+    [
+        # It is steady on real data - $278/month - and it passes every
+        # numeric gate. "Budget your uncategorized spending" is still not a
+        # line anyone can act on; the fix is to categorize it.
+        ("Uncategorized", "expense", False, (250, 260, 270, 280, 250, 260)),
+        ("Misc", "expense", False, (250, 260, 270, 280, 250, 260)),
+        # The three biggest rows by value are credit-card payments and
+        # transfers - money moving between your own accounts, not spending.
+        # Budgeting them would double-count against the forecast.
+        ("Card Payment", "expense", True, (3600, 3700, 3650, 3690, 3600, 3700)),
+        # Found live, the single largest suggestion at $1,599/month. The
+        # flag on the row misses these because pairing never set it, so the
+        # category's own classification is the reliable signal.
+        ("Transfer Out", "transfer", False, (1600, 1590, 1610, 1600, 1595, 1605)),
+    ],
+)
+async def test_only_spending_someone_can_act_on_is_suggested(
+    svc: FinanceService,
+    name: str,
+    classification: str,
+    flagged: bool,
+    dollars: tuple[int, ...],
+) -> None:
+    account, _groceries = await _spent(svc)
+    other = await _category(svc.db, name)
+    other.classification = classification
+    await _spend(svc, account.id, other.id, dollars, transfer=flagged)
+
+    assert list(await _picks(svc)) == [GROCERIES]
+
+
+class TestWhatIsAlreadyCovered:
+    async def test_a_line_you_already_set_is_not_re_suggested(
+        self, svc: FinanceService
     ) -> None:
-        account = await _account(svc)
-        once = await _category(async_db_session, "Shopping")
-        await _spend(svc, account.id, once.id, {5: 900})
+        _account_row, groceries = await _spent(svc)
+        await seed_budget_line(svc, groceries.id, 140_000, PERIOD)
 
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
+        assert await _picks(svc) == {}
 
-        assert picks == []
-
-    @pytest.mark.asyncio
-    async def test_transfers_are_never_suggested(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The three biggest rows by value are credit-card payments and
-        transfers - money moving between your own accounts, not spending.
-        Budgeting them would double-count against the forecast."""
-        account = await _account(svc)
-        moving = await _category(async_db_session, "Transfer:Credit Card Payment")
-        await _spend(
-            svc,
-            account.id,
-            moving.id,
-            {2: 3600, 3: 3700, 4: 3650, 5: 3690, 6: 3600, 7: 3700},
-            transfer=True,
-        )
-
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-
-        assert picks == []
-
-    @pytest.mark.asyncio
+    # A CONFIRMED bill's category is suppressed by PRESENCE, so the second is
+    # a sliver of the real spend, which the magnitude test alone would let by.
+    @pytest.mark.parametrize("expected", [255_300, 100])
     async def test_a_category_a_bill_already_covers_is_skipped(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, svc: FinanceService, expected: int
     ) -> None:
         """Mortgage is steady as a rock and already a bill. Budgeting it
         too would charge the forecast twice for one payment."""
-        account = await _account(svc)
-        rent = await _category(async_db_session, "Home:Mortgage & Rent")
-        await _spend(
-            svc,
-            account.id,
-            rent.id,
-            {2: 2553, 3: 2553, 4: 2553, 5: 2553, 6: 2553, 7: 2553},
-        )
-        stream = await seed_stream(
-            svc,
-            name="Mortgage",
-            expected_amount=255_300,
-            next_expected_date=date(2026, 9, 1),
-            account_id=account.id,
-        )
-        await svc.update_recurring(stream.id, owner_user_id=1, category_id=rent.id)
+        account, rent = await _spent(svc, RENT, FLAT_RENT)
+        due = date(2026, 9, 1)
+        await _bill(svc, account.id, "Mortgage", expected, due, category_id=rent.id)
 
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
+        assert await _picks(svc) == {}
 
-        assert [p.category_id for p in picks] == []
-
-    @pytest.mark.asyncio
-    async def test_a_line_you_already_set_is_not_re_suggested(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        groceries = await _category(async_db_session, "Food & Dining:Groceries")
-        await _spend(
-            svc,
-            account.id,
-            groceries.id,
-            {2: 1300, 3: 1400, 4: 1350, 5: 1500, 6: 1380, 7: 1420},
-        )
-        await svc.upsert_budget_line(
-            owner_user_id=1,
-            period_month=PERIOD,
-            category_id=groceries.id,
-            payee_key=None,
-            payee_label=None,
-            allocated_amount=140_000,
-        )
-
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-
-        assert picks == []
-
-
-class TestBudgetsInTheForecast:
-    """A budget line is money you expect to spend, so the forecast should
-    know about it - without charging you twice for the same spending.
-    """
-
-    async def _setup(self, svc, db):
-        account = await _account(svc)
-        groceries = await _category(db, "Food & Dining:Groceries")
-        return account, groceries
-
-    @pytest.mark.asyncio
-    async def test_a_budget_line_draws_the_balance_down(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account, groceries = await self._setup(svc, async_db_session)
-        await svc.upsert_budget_line(
-            owner_user_id=1,
-            period_month=PERIOD,
-            category_id=groceries.id,
-            payee_key=None,
-            payee_label=None,
-            allocated_amount=140_000,
-        )
-
-        result = await svc.project_balances(owner_user_id=1, days=90, today=TODAY)
-
-        assert "Food & Dining:Groceries" in {p.name for p in result.points}
-        drawn = [p for p in result.points if p.name == "Food & Dining:Groceries"]
-        assert all(p.amount < 0 for p in drawn)
-
-    @pytest.mark.asyncio
-    async def test_a_category_a_bill_covers_is_not_charged_twice(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The rule: bills win. A budget line on a category a recurring
-        bill already pays would subtract the same money a second time."""
-        account, groceries = await self._setup(svc, async_db_session)
-        stream = await seed_stream(
-            svc,
-            name="Grocery delivery",
-            expected_amount=140_000,
-            next_expected_date=date(2026, 8, 15),
-            account_id=account.id,
-        )
-        await svc.update_recurring(stream.id, owner_user_id=1, category_id=groceries.id)
-        await svc.upsert_budget_line(
-            owner_user_id=1,
-            period_month=PERIOD,
-            category_id=groceries.id,
-            payee_key=None,
-            payee_label=None,
-            allocated_amount=140_000,
-        )
-
-        result = await svc.project_balances(owner_user_id=1, days=90, today=TODAY)
-
-        names = [p.name for p in result.points]
-        assert "Grocery delivery" in names  # the bill projects
-        assert "Food & Dining:Groceries" not in names  # the budget does not
-
-
-class TestBillOverlapUsesInferredCategories:
-    """A bill's category is usually INFERRED, not stored.
-
-    ``finance_recurring_stream.category_id`` is a provider field the local
-    detector never fills, so most bills carry none - their category comes
-    from their member transactions. Checking only the stored column missed
-    nearly every real overlap, and suggested a budget line for a category
-    a bill was already paying.
-    """
-
-    @pytest.mark.asyncio
-    async def test_a_bill_with_no_stored_category_still_blocks(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        from app.services.finance.domains.detection import declare_recurring
-
-        account = await _account(svc)
-        productivity = await _category(
-            async_db_session, "Bills & Utilities:Productivity"
-        )
-        # A real subscription: consistent monthly spend, categorised on the
-        # TRANSACTIONS, declared as a bill - and the stream itself keeps a
-        # null category_id.
-        txns = []
-        for month in range(2, 8):
-            txn = await svc.create_transaction(
-                account_id=account.id,
-                amount=-46_000,
-                txn_date=date(2026, month, 11),
-                owner_user_id=1,
-                name="ANTHROPIC",
-                category_id=productivity.id,
-            )
-            txns.append(txn)
-        await declare_recurring(async_db_session, [t.id for t in txns], owner_user_id=1)
-
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-
-        assert productivity.id not in {p.category_id for p in picks}
-
-
-class TestOnlyForecastChargingBillsBlock:
-    """Blocking is about double-counting, so only what the FORECAST
-    charges can block.
-
-    Groceries had 19 merchant rhythms inferring that category - Shop Rite,
-    Adams, Stop & Shop, a dozen Apple Pay variants - totalling $2,818/mo
-    on paper. Every one failed the commitment gate and projected nothing,
-    yet together they blocked the single most important budget line the
-    user has.
-    """
-
-    @pytest.mark.asyncio
-    async def test_a_shopping_rhythm_does_not_block_its_category(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        groceries = await _category(async_db_session, "Food & Dining:Groceries")
-        await _spend(
-            svc,
-            account.id,
-            groceries.id,
-            {2: 1300, 3: 1400, 4: 1350, 5: 1500, 6: 1380, 7: 1420},
-        )
-        # A detected merchant rhythm: varying amounts, never confirmed -
-        # exactly what is_commitment refuses, so it projects nothing.
-        stream = await seed_stream(
-            svc,
-            name="Shop Rite",
-            frequency="weekly",
-            expected_amount=120_000,
-            next_expected_date=date(2026, 8, 9),
-            account_id=account.id,
-        )
-        stream.source = "derived"
-        stream.is_user_confirmed = False
-        stream.is_subscription = False
-        stream.amount_is_variable = True
-        stream.category_id = groceries.id
-        async_db_session.add(stream)
-        await async_db_session.flush()
-
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-
-        assert groceries.id in {p.category_id for p in picks}
-
-
-class TestSuggestionDismissals:
-    """FIN-35: a declined suggestion stays declined - across reloads and
-    month rollovers (the marker lives on the standing budget row) - until
-    restored, and its marker never renders as a budget line."""
-
-    async def _steady_groceries(self, svc: FinanceService, db: AsyncSession):
-        account = await _account(svc)
-        groceries = await _category(db, "Food & Dining:Groceries")
-        await _spend(
-            svc,
-            account.id,
-            groceries.id,
-            {2: 1300, 3: 1400, 4: 1350, 5: 1500, 6: 1380, 7: 1420},
-        )
-        return account, groceries
-
-    @in_turn
-    @pytest.mark.asyncio
-    async def test_dismissed_suggestion_stays_gone_until_restored(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        _, groceries = await self._steady_groceries(svc, async_db_session)
-
-        before = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-        assert groceries.id in [p.category_id for p in before]
-
-        assert (
-            await svc.dismiss_budget_suggestions(
-                owner_user_id=1, category_ids=[groceries.id]
-            )
-            == 1
-        )
-        assert await svc.suggest_budget_lines(owner_user_id=1, today=TODAY) == []
-        dismissed = await svc.list_dismissed_suggestions(owner_user_id=1)
-        assert [d.category_id for d in dismissed] == [groceries.id]
-        assert dismissed[0].category_name == "Food & Dining:Groceries"
-
-        # Idempotent: declining again records nothing new.
-        assert (
-            await svc.dismiss_budget_suggestions(
-                owner_user_id=1, category_ids=[groceries.id]
-            )
-            == 0
-        )
-
-        assert (
-            await svc.restore_budget_suggestions(
-                owner_user_id=1, category_ids=[groceries.id]
-            )
-            == 1
-        )
-        after = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-        assert groceries.id in [p.category_id for p in after]
-        assert await svc.list_dismissed_suggestions(owner_user_id=1) == []
-
-    @pytest.mark.asyncio
-    async def test_dismissal_marker_is_not_a_budget_line(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        _, groceries = await self._steady_groceries(svc, async_db_session)
-        await svc.dismiss_budget_suggestions(
-            owner_user_id=1, category_ids=[groceries.id]
-        )
-        summary = await svc.budget_summary(owner_user_id=1)
-        for bucket in summary.buckets:
-            for line in bucket.lines:
-                assert line.category_id != groceries.id
-
-
-class TestConfirmedBillSuppression:
-    """FIN-35 (b): a CONFIRMED bill's category is suppressed by PRESENCE.
-    The magnitude test stays for unconfirmed detector rhythms only."""
-
-    @pytest.mark.asyncio
-    async def test_confirmed_bill_suppresses_even_with_no_members(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The FIN-34 shape: bill membership stripped, stored category
-        intact, expected amount too small for the magnitude test - the
-        category must still never be suggested."""
-        account = await _account(svc)
-        rent = await _category(async_db_session, "Home:Mortgage & Rent")
-        await _spend(
-            svc,
-            account.id,
-            rent.id,
-            {2: 2553, 3: 2553, 4: 2553, 5: 2553, 6: 2553, 7: 2553},
-        )
-        stream = await seed_stream(
-            svc,
-            name="Mortgage",
-            # A sliver of the real spend: the magnitude test alone would
-            # NOT suppress this. Presence must.
-            expected_amount=100,
-            next_expected_date=date(2026, 9, 1),
-            account_id=account.id,
-        )
-        await svc.update_recurring(stream.id, owner_user_id=1, category_id=rent.id)
-
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-        assert rent.id not in [p.category_id for p in picks]
-
-    @pytest.mark.asyncio
-    async def test_confirmed_bill_with_no_category_resolves_via_name_alias(
+    async def test_a_bill_with_no_category_is_known_by_its_name(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
         """No stored category and no members to infer from: the stream's
         own name through the alias table still claims the category."""
-        from app.services.finance.models import FinanceCategoryAlias
-
-        account = await _account(svc)
-        rent = await _category(async_db_session, "Home:Mortgage & Rent")
+        account, rent = await _spent(svc, RENT, FLAT_RENT)
         async_db_session.add(
             FinanceCategoryAlias(
                 category_id=rent.id,
@@ -439,23 +230,106 @@ class TestConfirmedBillSuppression:
                 normalized_alias="MORTGAGE",
             )
         )
+        await _bill(svc, account.id, "Mortgage", 100, date(2026, 9, 1))
+
+        assert await _picks(svc) == {}
+
+    async def test_a_bill_is_known_by_what_its_payments_are_filed_under(
+        self, svc: FinanceService, async_db_session: AsyncSession
+    ) -> None:
+        """A bill's category is usually INFERRED, not stored.
+
+        ``finance_recurring_stream.category_id`` is a provider field the
+        local detector never fills, so most bills carry none - their
+        category comes from their member transactions. Checking only the
+        stored column missed nearly every real overlap, and suggested a
+        budget line for a category a bill was already paying.
+        """
+        account = await _account(svc)
+        category = await _category(async_db_session, "Bills & Utilities:Productivity")
+        paid = [
+            await _txn(
+                svc,
+                account.id,
+                -46_000,
+                date(2026, month, 11),
+                name="ANTHROPIC",
+                category_id=category.id,
+            )
+            for month in range(2, 8)
+        ]
+        await declare_recurring(async_db_session, [t.id for t in paid], owner_user_id=1)
+
+        assert await _picks(svc) == {}
+
+    async def test_a_shopping_rhythm_does_not_block_its_category(
+        self, svc: FinanceService, async_db_session: AsyncSession
+    ) -> None:
+        """Blocking is about double-counting, so only what the FORECAST
+        charges can block.
+
+        Groceries had 19 merchant rhythms inferring that category - Shop
+        Rite, Adams, Stop & Shop, a dozen Apple Pay variants - totalling
+        $2,818/mo on paper. Every one failed the commitment gate and
+        projected nothing, yet together they blocked the single most
+        important budget line the user has.
+        """
+        account, groceries = await _spent(svc)
+        # A detected merchant rhythm: varying amounts, never confirmed -
+        # exactly what is_commitment refuses, so it projects nothing.
+        stream = await _bill(svc, account.id, "Shop Rite", 120_000, date(2026, 8, 9))
+        stream.frequency = "weekly"
+        stream.source = "derived"
+        stream.is_user_confirmed = False
+        stream.is_subscription = False
+        stream.amount_is_variable = True
+        stream.category_id = groceries.id
         await async_db_session.flush()
-        await _spend(
-            svc,
-            account.id,
-            rent.id,
-            {2: 2553, 3: 2553, 4: 2553, 5: 2553, 6: 2553, 7: 2553},
-        )
-        await seed_stream(
-            svc,
-            name="Mortgage",
-            expected_amount=100,
-            next_expected_date=date(2026, 9, 1),
-            account_id=account.id,
+
+        assert list(await _picks(svc)) == [GROCERIES]
+
+
+class TestSuggestionDismissals:
+    """FIN-35: a declined suggestion stays declined - across reloads and
+    month rollovers (the marker lives on the standing budget row) - until
+    restored, and its marker never renders as a budget line."""
+
+    async def test_dismissed_suggestion_stays_gone_until_restored(
+        self, svc: FinanceService
+    ) -> None:
+        _account_row, groceries = await _spent(svc)
+        ids = [groceries.id]
+        assert list(await _picks(svc)) == [GROCERIES]
+
+        gone = await svc.dismiss_budget_suggestions(owner_user_id=1, category_ids=ids)
+        assert gone == 1
+        assert await _picks(svc) == {}
+        dismissed = await svc.list_dismissed_suggestions(owner_user_id=1)
+        assert [(d.category_id, d.category_name) for d in dismissed] == [
+            (groceries.id, GROCERIES)
+        ]
+
+        # Idempotent: declining again records nothing new.
+        again = await svc.dismiss_budget_suggestions(owner_user_id=1, category_ids=ids)
+        assert again == 0
+
+        back = await svc.restore_budget_suggestions(owner_user_id=1, category_ids=ids)
+        assert back == 1
+        assert list(await _picks(svc)) == [GROCERIES]
+        assert await svc.list_dismissed_suggestions(owner_user_id=1) == []
+
+    async def test_dismissal_marker_is_not_a_budget_line(
+        self, svc: FinanceService
+    ) -> None:
+        _account_row, groceries = await _spent(svc)
+        await svc.dismiss_budget_suggestions(
+            owner_user_id=1, category_ids=[groceries.id]
         )
 
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-        assert rent.id not in [p.category_id for p in picks]
+        summary = await svc.budget_summary(owner_user_id=1)
+
+        lines = [line for bucket in summary.buckets for line in bucket.lines]
+        assert groceries.id not in {line.category_id for line in lines}
 
 
 class TestTheForecastStaysInSyncWithActuals:
@@ -479,413 +353,120 @@ class TestTheForecastStaysInSyncWithActuals:
 
     ALLOCATED = 80_000  # $800
 
-    async def _budgeted(self, svc, db):
-        account = await _account(svc)
-        groceries = await _category(db, "Food & Dining:Groceries")
-        await svc.upsert_budget_line(
-            owner_user_id=1,
-            period_month=PERIOD,
-            category_id=groceries.id,
-            payee_key=None,
-            payee_label=None,
-            allocated_amount=self.ALLOCATED,
-        )
-        return account, groceries
-
-    @staticmethod
-    def _budget_points(result, name="Food & Dining:Groceries"):
-        return [p for p in result.points if p.name.startswith(name)]
-
-    @pytest.mark.asyncio
-    async def test_only_the_unspent_remainder_is_charged_this_month(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    # Going over does not have to be a write-off. The overage carries into
+    # the next envelope as a TIGHTER budget, so the forecast shows you making
+    # it up without anyone editing the budget: $950 spent + $650 projected ==
+    # $800 + $800. A number smaller than the budget with no explanation reads
+    # as a bug in the forecast, so its name says why.
+    @pytest.mark.parametrize(
+        ("spent", "days", "charged"),
+        [
+            # It has not happened yet, so it must not dent the line today,
+            # which is also why every budget line used to pile up at the very
+            # start of the projection.
+            (0, WINDOW_PAST_MONTH_END, [(date(2026, 8, 31), -80_000, False)]),
+            (600, WINDOW_PAST_MONTH_END, [(date(2026, 8, 31), -20_000, False)]),
+            (800, WINDOW_PAST_MONTH_END, []),
+            # You make it up once. The month after is a clean envelope.
+            (
+                950,
+                105,
+                [
+                    (date(2026, 9, 30), -65_000, True),
+                    (date(2026, 10, 31), -80_000, False),
+                ],
+            ),
+            # A negative outflow is income. Blowing two months of grocery
+            # budget must not forecast the supermarket paying you.
+            (2_000, 75, []),
+            # The forecast already assumes this month's envelope gets used,
+            # so there is nothing left over to carry.
+            (
+                200,
+                75,
+                [
+                    (date(2026, 8, 31), -60_000, False),
+                    (date(2026, 9, 30), -80_000, False),
+                ],
+            ),
+        ],
+    )
+    async def test_only_what_is_left_to_spend_is_charged(
+        self,
+        svc: FinanceService,
+        spent: int,
+        days: int,
+        charged: list[tuple[date, int, bool]],
     ) -> None:
-        account, groceries = await self._budgeted(svc, async_db_session)
-        await _spend(svc, account.id, groceries.id, {8: 600})
+        account, groceries = await _spent(svc, GROCERIES, ())
+        await seed_budget_line(svc, groceries.id, self.ALLOCATED, PERIOD)
+        await _spend(svc, account.id, groceries.id, [spent], since=8)
 
-        result = await svc.project_balances(owner_user_id=1, days=WINDOW_PAST_MONTH_END, today=TODAY)
+        result = await svc.project_balances(owner_user_id=1, days=days, today=TODAY)
 
-        points = self._budget_points(result)
-        assert len(points) == 1
-        assert points[0].amount == -(self.ALLOCATED - 60_000)
+        assert [
+            (p.date, p.amount, "overspend" in p.name.lower())
+            for p in result.points
+            if p.name.startswith(GROCERIES)
+        ] == charged
+        assert all(p.amount <= 0 for p in result.points)
 
-    @pytest.mark.asyncio
     async def test_the_end_balance_does_not_move_when_a_transaction_lands(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, svc: FinanceService
     ) -> None:
         """THE test. Spending against a budgeted category moves money from
         "projected" to "already gone" - two sides of one envelope - so the
         forecast must land in exactly the same place."""
-        account, groceries = await self._budgeted(svc, async_db_session)
+        account, groceries = await _spent(svc, GROCERIES, ())
+        await seed_budget_line(svc, groceries.id, self.ALLOCATED, PERIOD)
 
-        before = await svc.project_balances(owner_user_id=1, days=WINDOW_PAST_MONTH_END, today=TODAY)
-        await _spend(svc, account.id, groceries.id, {8: 600})
-        after = await svc.project_balances(owner_user_id=1, days=WINDOW_PAST_MONTH_END, today=TODAY)
+        async def end() -> int:
+            result = await svc.project_balances(
+                owner_user_id=1, days=WINDOW_PAST_MONTH_END, today=TODAY
+            )
+            return result.end_balance
 
-        assert after.end_balance == before.end_balance
+        before = await end()
+        await _spend(svc, account.id, groceries.id, [600], since=8)
 
-    @pytest.mark.asyncio
-    async def test_a_fully_spent_envelope_charges_nothing_more(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        assert await end() == before
+
+    async def test_a_category_a_bill_covers_is_not_charged_twice(
+        self, svc: FinanceService
     ) -> None:
-        account, groceries = await self._budgeted(svc, async_db_session)
-        await _spend(svc, account.id, groceries.id, {8: 800})
-
-        result = await svc.project_balances(owner_user_id=1, days=WINDOW_PAST_MONTH_END, today=TODAY)
-
-        assert self._budget_points(result) == []
-
-    @pytest.mark.asyncio
-    async def test_an_overspent_envelope_charges_nothing_more(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The overage already left the account. Charging anything further
-        this month would be inventing spending."""
-        account, groceries = await self._budgeted(svc, async_db_session)
-        await _spend(svc, account.id, groceries.id, {8: 950})
-
-        result = await svc.project_balances(owner_user_id=1, days=WINDOW_PAST_MONTH_END, today=TODAY)
-
-        assert self._budget_points(result) == []
-
-    @pytest.mark.asyncio
-    async def test_the_remainder_is_dated_at_month_end(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """It has not happened yet, so it must not dent the line today -
-        which is also why every budget line used to pile up at the very
-        start of the projection."""
-        await self._budgeted(svc, async_db_session)
-
-        result = await svc.project_balances(owner_user_id=1, days=WINDOW_PAST_MONTH_END, today=TODAY)
-
-        assert self._budget_points(result)[0].date == date(2026, 8, 31)
-
-
-class TestAnOverageIsMadeUpNextMonth:
-    """Going over does not have to be a write-off. The overage carries
-    into the next envelope as a TIGHTER budget, so the forecast shows you
-    making it up without anyone editing the budget.
-
-    Across the two months the total still comes to two months of budget:
-    $950 spent + $650 projected == $800 + $800.
-    """
-
-    ALLOCATED = 80_000
-
-    async def _overspent(self, svc, db, dollars: int):
-        account = await _account(svc)
-        groceries = await _category(db, "Food & Dining:Groceries")
-        await svc.upsert_budget_line(
-            owner_user_id=1,
-            period_month=PERIOD,
-            category_id=groceries.id,
-            payee_key=None,
-            payee_label=None,
-            allocated_amount=self.ALLOCATED,
-        )
-        await _spend(svc, account.id, groceries.id, {8: dollars})
-        return account, groceries
-
-    @staticmethod
-    def _budget_points(result):
-        return [p for p in result.points if p.name.startswith("Food & Dining")]
-
-    @pytest.mark.asyncio
-    async def test_an_overage_tightens_next_month(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        await self._overspent(svc, async_db_session, 950)
-
-        result = await svc.project_balances(owner_user_id=1, days=75, today=TODAY)
-
-        points = self._budget_points(result)
-        assert len(points) == 1
-        assert points[0].date == date(2026, 9, 30)
-        assert points[0].amount == -(self.ALLOCATED - 15_000)
-
-    @pytest.mark.asyncio
-    async def test_the_tightened_month_says_why(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """A number smaller than the budget, with no explanation, reads as
-        a bug in the forecast."""
-        await self._overspent(svc, async_db_session, 950)
-
-        result = await svc.project_balances(owner_user_id=1, days=75, today=TODAY)
-
-        assert "overspend" in self._budget_points(result)[0].name.lower()
-
-    @pytest.mark.asyncio
-    async def test_the_carry_reaches_only_the_next_month(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """You make it up once. The month after is a clean envelope."""
-        await self._overspent(svc, async_db_session, 950)
-
-        result = await svc.project_balances(owner_user_id=1, days=105, today=TODAY)
-
-        points = self._budget_points(result)
-        assert [p.amount for p in points] == [
-            -(self.ALLOCATED - 15_000),
-            -self.ALLOCATED,
-        ]
-
-    @pytest.mark.asyncio
-    async def test_a_carry_bigger_than_the_envelope_clamps_at_zero(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """A negative outflow is income. Blowing two months of grocery
-        budget must not forecast the supermarket paying you."""
-        await self._overspent(svc, async_db_session, 2_000)
-
-        result = await svc.project_balances(owner_user_id=1, days=75, today=TODAY)
-
-        assert all(p.amount <= 0 for p in result.points)
-        assert self._budget_points(result) == []
-
-    @pytest.mark.asyncio
-    async def test_an_unspent_envelope_does_not_inflate_next_month(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The forecast already assumes this month's envelope gets used,
-        so there is nothing left over to carry."""
-        await self._overspent(svc, async_db_session, 200)
-
-        result = await svc.project_balances(owner_user_id=1, days=75, today=TODAY)
-
-        assert [p.amount for p in self._budget_points(result)] == [
-            -(self.ALLOCATED - 20_000),
-            -self.ALLOCATED,
-        ]
-
-
-class TestOneQuietMonthIsNotErratic:
-    """The dispersion gate has to answer "is this steady", and
-    ``max / min`` answers something else: "how far apart are the two most
-    extreme months". A single outlier destroys it.
-
-    Measured on a real ledger: a $300/month portfolio contribution that
-    was IDENTICAL in five of six months scored 4.3x and was rejected, as
-    were steady clothing, fuel and gifts lines. Nothing at all was being
-    suggested. The amount already uses a median precisely so one repair
-    bill cannot set the year; the spread test just never got the same
-    treatment.
-
-    Median absolute deviation over the median asks how far a TYPICAL
-    month sits from the typical month, which is the actual question.
-    """
-
-    @pytest.mark.asyncio
-    async def test_a_steady_category_with_one_big_month_is_suggested(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        portfolio = await _category(async_db_session, "Investing:Portfolio")
-        # Five identical months and one that is four times bigger.
-        await _spend(
-            svc,
-            account.id,
-            portfolio.id,
-            {2: 300, 3: 300, 4: 300, 5: 300, 6: 300, 7: 1_200},
-        )
-
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-
-        assert [p.category_name for p in picks] == ["Investing:Portfolio"]
-        # The MEDIAN month, not dragged up by the outlier.
-        assert picks[0].suggested_amount == 30_000
-        assert picks[0].unusual_months == 1
-
-    @pytest.mark.asyncio
-    async def test_genuinely_erratic_spending_is_still_refused(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The half that must not regress: this is the "stuff I will not
-        spend money on again" that a budget line would be wrong about."""
-        account = await _account(svc)
-        odd = await _category(async_db_session, "Shopping:Whatever")
-        await _spend(
-            svc,
-            account.id,
-            odd.id,
-            {2: 20, 3: 700, 4: 50, 5: 900, 6: 30, 7: 600},
-        )
-
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-
-        assert picks == []
-
-    @pytest.mark.asyncio
-    async def test_the_reported_figure_counts_the_odd_months(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """A flat category reports 0 - no month looked unlike the rest."""
-        account = await _account(svc)
-        flat = await _category(async_db_session, "Bills & Utilities:Flat")
-        await _spend(
-            svc,
-            account.id,
-            flat.id,
-            {2: 100, 3: 100, 4: 100, 5: 100, 6: 100, 7: 100},
-        )
-
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-
-        assert picks[0].unusual_months == 0
-
-
-class TestUncategorizedIsNeverABudgetLine:
-    @pytest.mark.asyncio
-    async def test_uncategorized_spending_is_not_suggested(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """It is steady on real data - $278/month - and it passes every
-        numeric gate. "Budget your uncategorized spending" is still not a
-        line anyone can act on; the fix is to categorize it."""
-        account = await _account(svc)
-        junk = await _category(async_db_session, "Uncategorized")
-        await _spend(
-            svc,
-            account.id,
-            junk.id,
-            {2: 250, 3: 260, 4: 270, 5: 280, 6: 250, 7: 260},
-        )
-
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-
-        assert picks == []
-
-    @pytest.mark.asyncio
-    async def test_a_real_category_beside_it_still_is(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        junk = await _category(async_db_session, "Misc")
-        real = await _category(async_db_session, "Food & Dining:Groceries")
-        await _spend(
-            svc, account.id, junk.id, {2: 250, 3: 260, 4: 270, 5: 280, 6: 250, 7: 260}
-        )
-        await _spend(
-            svc, account.id, real.id, {2: 800, 3: 810, 4: 790, 5: 805, 6: 795, 7: 800}
-        )
-
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-
-        assert [p.category_name for p in picks] == ["Food & Dining:Groceries"]
-
-    @pytest.mark.asyncio
-    async def test_two_odd_months_is_not_steady(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Where a median-of-deviations went wrong: four tightly clustered
-        months make auto repairs look placid, and it would be budgeted at
-        $47 while actually costing $2,301 twice a year."""
-        account = await _account(svc)
-        repairs = await _category(async_db_session, "Auto & Transport:Repairs")
-        await _spend(
-            svc,
-            account.id,
-            repairs.id,
-            {2: 36, 3: 40, 4: 2_301, 5: 50, 6: 45, 7: 1_800},
-        )
-
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-
-        assert picks == []
-
-
-class TestOnlyExpensesAreBudgeted:
-    """A budget line is about money SPENT. Categories carry a
-    classification (expense / income / transfer) and only expenses
-    qualify.
-
-    Found live: with the steadiness gate fixed, the single largest
-    suggestion became "Transfer" at $1,599/month - money moving between
-    the user's own accounts. The transaction-level guard
-    (``is_transfer``) misses these because pairing never flagged them, so
-    the category's own classification is the reliable signal.
-    """
-
-    @pytest.mark.asyncio
-    async def test_a_transfer_category_is_never_suggested(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        moving = FinanceCategory(
-            owner_user_id=1,
-            name="Transfer:Credit Card Payment",
-            slug="transfer-credit-card-payment",
-            classification="transfer",
-        )
-        async_db_session.add(moving)
-        await async_db_session.flush()
-        await _spend(
-            svc,
-            account.id,
-            moving.id,
-            {2: 1_600, 3: 1_590, 4: 1_610, 5: 1_600, 6: 1_595, 7: 1_605},
-        )
-
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-
-        assert picks == []
-
-    @pytest.mark.asyncio
-    async def test_an_expense_category_beside_it_still_is(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        moving = FinanceCategory(
-            owner_user_id=1,
-            name="Transfer Out",
-            slug="transfer-out",
-            classification="transfer",
-        )
-        async_db_session.add(moving)
-        await async_db_session.flush()
-        real = await _category(async_db_session, "Food & Dining:Groceries")
-        await _spend(
-            svc,
-            account.id,
-            moving.id,
-            {2: 1_600, 3: 1_590, 4: 1_610, 5: 1_600, 6: 1_595, 7: 1_605},
-        )
-        await _spend(
-            svc, account.id, real.id, {2: 800, 3: 810, 4: 790, 5: 805, 6: 795, 7: 800}
-        )
-
-        picks = await svc.suggest_budget_lines(owner_user_id=1, today=TODAY)
-
-        assert [p.category_name for p in picks] == ["Food & Dining:Groceries"]
-
-
-class TestTheSuggestionRowReadsRight:
-    """The row's second line has to describe the gate that produced it.
-
-    It said "0.0x swing" for every suggestion after the steadiness measure
-    changed: the row read a ``spread`` field that no longer existed and
-    fell back to its default. A confidence signal that is always 0.0 is
-    worse than none - it looks like a measurement.
-    """
-
-    def test_the_row_describes_the_months_that_were_odd(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            budget_suggestion_caption,
-        )
-
-        assert budget_suggestion_caption({"months_seen": 6, "unusual_months": 0}) == (
-            "6 of 6 months  ·  every month alike"
-        )
-        assert budget_suggestion_caption({"months_seen": 6, "unusual_months": 1}) == (
-            "6 of 6 months  ·  1 month stood out"
-        )
-
-    def test_it_does_not_invent_a_reading_from_a_missing_field(self) -> None:
-        """The failure that shipped: a default that looks like a
-        measurement. An absent count says nothing rather than zero."""
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            budget_suggestion_caption,
-        )
-
-        assert budget_suggestion_caption({"months_seen": 5}) == "5 of 6 months"
+        """The rule: bills win. A budget line on a category a recurring
+        bill already pays would subtract the same money a second time."""
+        account, groceries = await _spent(svc, GROCERIES, ())
+        name, due = "Grocery delivery", date(2026, 8, 15)
+        await _bill(svc, account.id, name, 140_000, due, category_id=groceries.id)
+        await seed_budget_line(svc, groceries.id, 140_000, PERIOD)
+
+        result = await svc.project_balances(owner_user_id=1, days=90, today=TODAY)
+
+        assert {p.name for p in result.points} == {name}
+
+
+@pytest.mark.parametrize(
+    ("row", "caption"),
+    [
+        (
+            {"months_seen": 6, "unusual_months": 0},
+            "6 of 6 months  ·  every month alike",
+        ),
+        (
+            {"months_seen": 6, "unusual_months": 1},
+            "6 of 6 months  ·  1 month stood out",
+        ),
+        # The failure that shipped: a default that looks like a measurement.
+        # An absent count says nothing rather than zero.
+        ({"months_seen": 5}, "5 of 6 months"),
+    ],
+)
+def test_the_row_describes_the_gate_that_produced_it(
+    row: dict[str, int], caption: str
+) -> None:
+    """It said "0.0x swing" for every suggestion after the steadiness
+    measure changed: the row read a ``spread`` field that no longer existed
+    and fell back to its default. A confidence signal that is always 0.0 is
+    worse than none - it looks like a measurement."""
+    assert budget_suggestion_caption(row) == caption

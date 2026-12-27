@@ -79,6 +79,20 @@ def stat(markup: Markup, label: str) -> str:
     raise AssertionError(f"no stat tile {label!r}")
 
 
+def figures(markup: Markup, css: str) -> dict[str, str]:
+    """A strip's figures, by their labels: each cell's first ``dd``."""
+    return {
+        text(one(cell, "dt")): text(select(cell, "dd")[0])
+        for cell in select(markup, f"{css} > div")
+    }
+
+
+def facts(markup: Markup, css: str) -> dict[str, str]:
+    """What a card's list says, by its labels: one ``dd`` to a ``dt``."""
+    names, said = (map(text, select(markup, f"{css} {tag}")) for tag in ("dt", "dd"))
+    return dict(zip(names, said, strict=True))
+
+
 def chart_data(markup: Markup, kind: str) -> dict[str, Any]:
     """The JSON a ``chart_panel`` canvas of ``kind`` points at."""
     canvas = one(markup, f'canvas[data-chart="{kind}"]')

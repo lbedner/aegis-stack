@@ -16,7 +16,7 @@ from app.services.system import job_store
 from tests._mbox import mbox_bytes, message
 from tests._session import opens
 
-pytestmark = pytest.mark.usefixtures("no_mail_hooks")
+pytestmark = pytest.mark.usefixtures("no_mail_hooks", "dispatched")
 
 WORKER = importlib.util.find_spec("app.components.worker") is not None
 
@@ -26,7 +26,6 @@ class TestTheImportIsAJob:
         self,
         async_db_session: AsyncSession,
         files: FilesystemStorage,
-        dispatched: list[int],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr(jobs, "get_async_session", opens(async_db_session))

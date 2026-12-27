@@ -9,31 +9,12 @@ from typing import Any
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.services.ai.domains.spend import recording
 from app.services.meetings.domains.notes import writer as notes
 from app.services.meetings.service import WRITING, MeetingsService
-from tests._meetings import MEET, answering, said
-from tests._session import opens
+from tests._meetings import MEET, answering, metering, said
 
 
-@pytest.fixture(autouse=True)
-def _on_the_test_session(
-    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(notes, "get_async_session", opens(async_db_session))
-
-
-@pytest.fixture
-def metered(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Each usage row the run would write."""
-    rows: list[dict[str, Any]] = []
-
-    async def record_usage(**row: Any) -> float:
-        rows.append(row)
-        return 0.0
-
-    monkeypatch.setattr(recording, "record_usage", record_usage)
-    return rows
+metered = metering(notes)
 
 
 async def _meeting(session: AsyncSession) -> int:

@@ -4,9 +4,9 @@
 from typing import Any
 
 import pytest
-from sqlalchemy import event
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.ai.domains.chat import queries
 from app.services.ai.domains.chat.context_modules import (
     InvalidContextModuleError,
     create_context_module,
@@ -19,112 +19,67 @@ from app.services.ai.domains.chat.context_modules import (
     set_context_entry,
     update_context_module,
 )
+from app.services.ai.models.agents import ContextModule
+from tests._session import statements
 from tests.services.ai._agents import add_agent
 
 
-@pytest.fixture
-def session(async_db_session: AsyncSession) -> AsyncSession:
-    """The root conftest's transactional async session (rolled back per
-    test). A bare local engine cannot create this project's schema-qualified
-    tables (finance, scheduler, ...)."""
-    return async_db_session
+async def _module(
+    session: AsyncSession, slug: str = "house-rules", **fields: Any
+) -> ContextModule:
+    """A module, of static text unless its ``fields`` say otherwise."""
+    fields = fields or {"prompt_content": "Metric units."}
+    return await create_context_module(slug=slug, name=slug, session=session, **fields)
 
 
-class TestHybridRoundTrip:
-    async def test_static_only_module(self, session: AsyncSession) -> None:
-        module = await create_context_module(
-            slug="house-rules",
-            name="House Rules",
-            prompt_content="Always answer in metric units.",
-            session=session,
-        )
-
-        loaded = await get_context_module(session, "house-rules")
-        assert loaded is not None
-        assert loaded.prompt_content == "Always answer in metric units."
-        assert loaded.fetch_function is None
-        # context_key defaults to the slug.
-        assert loaded.context_key == "house-rules"
-        assert module.id is not None
-
-    async def test_dynamic_only_module(self, session: AsyncSession) -> None:
-        await create_context_module(
-            slug="recent-orders",
-            name="Recent Orders",
-            fetch_function="fetch_recent_orders",
-            supports_days_back=True,
-            default_days_back=7,
-            session=session,
-        )
-
-        loaded = await get_context_module(session, "recent-orders")
-        assert loaded is not None
-        assert loaded.prompt_content is None
-        assert loaded.fetch_function == "fetch_recent_orders"
-        assert loaded.supports_days_back is True
-        assert loaded.default_days_back == 7
-
-    async def test_hybrid_module_keeps_both_columns(
-        self, session: AsyncSession
+class TestCreate:
+    @pytest.mark.parametrize(
+        "content",
+        [
+            {"prompt_content": "Always answer in metric units."},
+            {
+                "fetch_function": "fetch_recent_orders",
+                "supports_days_back": True,
+                "default_days_back": 7,
+            },
+            {"prompt_content": "General guidance.", "fetch_function": "fetch_meals"},
+            {"per_subject": True},
+        ],
+        ids=["static", "dynamic", "both", "per-subject"],
+    )
+    async def test_a_module_keeps_the_content_it_was_given(
+        self, session: AsyncSession, content: dict[str, Any]
     ) -> None:
-        """The hybrid design: static block AND live fetcher on one row."""
-        await create_context_module(
-            slug="diet",
-            name="Diet Rules",
-            prompt_content="General dietary guidance applies.",
-            fetch_function="fetch_recent_meals",
-            session=session,
-        )
+        await _module(session, "diet", **content)
 
         loaded = await get_context_module(session, "diet")
         assert loaded is not None
-        assert loaded.prompt_content == "General dietary guidance applies."
-        assert loaded.fetch_function == "fetch_recent_meals"
+        blank = {"prompt_content": None, "fetch_function": None, "per_subject": False}
+        assert loaded.model_dump(include=blank.keys() | content) == blank | content
+        assert loaded.context_key == "diet"  # the slug, unless told
 
-
-class TestValidation:
-    async def test_empty_module_is_rejected(self, session: AsyncSession) -> None:
+    async def test_a_module_of_no_content_is_refused(
+        self, session: AsyncSession
+    ) -> None:
         with pytest.raises(InvalidContextModuleError):
-            await create_context_module(slug="empty", name="Empty", session=session)
+            await _module(session, "empty", prompt_content=None)
 
-    async def test_update_cannot_empty_a_module(self, session: AsyncSession) -> None:
-        await create_context_module(
-            slug="house-rules",
-            name="House Rules",
-            prompt_content="Metric units.",
-            session=session,
-        )
-
+        await _module(session)
         with pytest.raises(InvalidContextModuleError):
             await update_context_module(
                 "house-rules", prompt_content=None, session=session
             )
 
-    async def test_duplicate_slug_is_rejected(self, session: AsyncSession) -> None:
-        await create_context_module(
-            slug="house-rules",
-            name="House Rules",
-            prompt_content="Metric units.",
-            session=session,
-        )
+    async def test_a_slug_in_use_is_refused(self, session: AsyncSession) -> None:
+        await _module(session)
 
         with pytest.raises(InvalidContextModuleError, match="already exists"):
-            await create_context_module(
-                slug="house-rules",
-                name="Duplicate",
-                prompt_content="x",
-                session=session,
-            )
+            await _module(session)
 
 
 class TestCrud:
     async def test_update_round_trips(self, session: AsyncSession) -> None:
-        await create_context_module(
-            slug="house-rules",
-            name="House Rules",
-            prompt_content="Metric units.",
-            session=session,
-        )
+        await _module(session)
 
         updated = await update_context_module(
             "house-rules",
@@ -133,25 +88,14 @@ class TestCrud:
             session=session,
         )
 
-        assert updated.prompt_content == "Imperial units."
-        assert updated.priority == 5
+        assert (updated.prompt_content, updated.priority) == ("Imperial units.", 5)
 
     async def test_list_orders_by_priority_and_filters_active(
         self, session: AsyncSession
     ) -> None:
-        await create_context_module(
-            slug="low", name="Low", prompt_content="x", priority=200, session=session
-        )
-        await create_context_module(
-            slug="high", name="High", prompt_content="x", priority=1, session=session
-        )
-        await create_context_module(
-            slug="off",
-            name="Off",
-            prompt_content="x",
-            is_active=False,
-            session=session,
-        )
+        await _module(session, "low", prompt_content="x", priority=200)
+        await _module(session, "high", prompt_content="x", priority=1)
+        await _module(session, "off", prompt_content="x", is_active=False)
 
         active = await list_context_modules(session)
         assert [m.slug for m in active] == ["high", "low"]
@@ -160,12 +104,7 @@ class TestCrud:
         assert {m.slug for m in everything} == {"high", "low", "off"}
 
     async def test_delete_removes_module(self, session: AsyncSession) -> None:
-        await create_context_module(
-            slug="house-rules",
-            name="House Rules",
-            prompt_content="x",
-            session=session,
-        )
+        await _module(session)
 
         await delete_context_module("house-rules", session=session)
 
@@ -176,9 +115,7 @@ class TestCrud:
     ) -> None:
         """An agent's grants never name a module there is not: an edit that
         sends them back would be refused."""
-        await create_context_module(
-            slug="house-rules", name="House Rules", prompt_content="x", session=session
-        )
+        await _module(session)
         agent = await add_agent(
             session, "helper", context_modules=["app_map", "house-rules"]
         )
@@ -197,19 +134,9 @@ class TestPerSubject:
     """A per-subject module holds its own text for each subject (a project,
     a ledger): written here, read back for that subject only."""
 
-    async def test_a_per_subject_module_needs_no_other_content(
-        self, session: AsyncSession
-    ) -> None:
-        module = await create_context_module(
-            slug="notes", name="Notes", per_subject=True, session=session
-        )
-        assert module.per_subject is True
-
     @pytest.mark.queryspy(allow_n_plus_one=True)  # each call a request of its own
     async def test_an_entry_is_its_subjects_alone(self, session: AsyncSession) -> None:
-        await create_context_module(
-            slug="notes", name="Notes", per_subject=True, session=session
-        )
+        await _module(session, "notes", per_subject=True)
 
         await set_context_entry(
             "notes", "3", "A CLI that scaffolds apps.", session=session
@@ -226,11 +153,7 @@ class TestPerSubject:
     ) -> None:
         """Two writes to a subject with no text yet: the later one finds the
         other's row only as it commits, and replaces it."""
-        from app.services.ai.domains.chat import queries
-
-        await create_context_module(
-            slug="notes", name="Notes", per_subject=True, session=session
-        )
+        await _module(session, "notes", per_subject=True)
         await set_context_entry("notes", "3", "first", session=session)
         real = queries.context_entry
         looks: list[int] = []
@@ -250,9 +173,7 @@ class TestPerSubject:
     async def test_setting_again_replaces_and_records_who(
         self, session: AsyncSession
     ) -> None:
-        await create_context_module(
-            slug="notes", name="Notes", per_subject=True, session=session
-        )
+        await _module(session, "notes", per_subject=True)
         await set_context_entry("notes", "3", "first", session=session)
 
         entry = await set_context_entry(
@@ -264,9 +185,7 @@ class TestPerSubject:
 
     @pytest.mark.queryspy(allow_n_plus_one=True)  # each call a request of its own
     async def test_blank_text_removes_the_entry(self, session: AsyncSession) -> None:
-        await create_context_module(
-            slug="notes", name="Notes", per_subject=True, session=session
-        )
+        await _module(session, "notes", per_subject=True)
         await set_context_entry("notes", "3", "something", session=session)
 
         assert await set_context_entry("notes", "3", "  ", session=session) is None
@@ -275,9 +194,7 @@ class TestPerSubject:
     async def test_only_a_per_subject_module_takes_an_entry(
         self, session: AsyncSession
     ) -> None:
-        await create_context_module(
-            slug="rules", name="Rules", prompt_content="x", session=session
-        )
+        await _module(session, "rules", prompt_content="x")
         with pytest.raises(InvalidContextModuleError, match="per subject"):
             await set_context_entry("rules", "3", "text", session=session)
         with pytest.raises(InvalidContextModuleError, match="not found"):
@@ -286,13 +203,12 @@ class TestPerSubject:
     async def test_its_sources_name_the_subject_text_in_render_order(
         self, session: AsyncSession
     ) -> None:
-        module = await create_context_module(
-            slug="notes",
-            name="Notes",
+        module = await _module(
+            session,
+            "notes",
             prompt_content="rules",
             fetch_function="live",
             per_subject=True,
-            session=session,
         )
 
         assert module_sources(module) == ["static", "subject", "fetcher"]
@@ -302,15 +218,11 @@ class TestPerSubject:
     async def test_deleting_the_module_deletes_its_entries(
         self, session: AsyncSession
     ) -> None:
-        await create_context_module(
-            slug="notes", name="Notes", per_subject=True, session=session
-        )
+        await _module(session, "notes", per_subject=True)
         await set_context_entry("notes", "3", "old notes", session=session)
 
         await delete_context_module("notes", session=session)
-        await create_context_module(
-            slug="notes", name="Notes", per_subject=True, session=session
-        )
+        await _module(session, "notes", per_subject=True)
 
         assert await get_context_entry("notes", "3", session=session) is None
 
@@ -320,21 +232,13 @@ class TestPerSubject:
         """SQLite runs the key's cascade only with foreign keys on, and a
         project's test engine may keep them off: the delete names the
         entries itself."""
-        await create_context_module(
-            slug="notes", name="Notes", per_subject=True, session=session
-        )
+        await _module(session, "notes", per_subject=True)
         await set_context_entry("notes", "3", "old notes", session=session)
-        ran: list[str] = []
 
-        def record(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
-            ran.append(statement)
-
-        bind = session.sync_session.get_bind()
-        event.listen(bind, "before_cursor_execute", record)
-        try:
+        with statements() as ran:
             await delete_context_module("notes", session=session)
-        finally:
-            event.remove(bind, "before_cursor_execute", record)
 
         assert any(s.startswith("DELETE FROM context_module_entry") for s in ran)
+
+
 {% endif %}

@@ -6,21 +6,38 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models.conversation import Conversation, ConversationMessage
-from app.services.ai.domains.chat.chat_kit import ConversationStore
+from app.services.ai.domains.chat.chat_kit import ChatMessage, ConversationStore
+
+
+async def _said(
+    db: AsyncSession,
+    user_text: str,
+    assistant_text: str,
+    user_id: str = "7",
+    subject_id: int = 3,
+    surface: str = "metrics",
+) -> None:
+    await ConversationStore(surface).append_turn(
+        db,
+        user_id=user_id,
+        subject_id=subject_id,
+        user_text=user_text,
+        assistant_text=assistant_text,
+    )
+
+
+async def _tail(db: AsyncSession, limit: int = 40) -> list[ChatMessage]:
+    """User 7's thread about subject 3 on the metrics page."""
+    return await ConversationStore("metrics").load_tail(
+        db, user_id="7", subject_id=3, limit=limit
+    )
 
 
 async def test_append_then_load_round_trips_in_order(
     async_db_session: AsyncSession,
 ) -> None:
-    store = ConversationStore("metrics")
-    await store.append_turn(
-        async_db_session,
-        user_id="7",
-        subject_id=3,
-        user_text="how are downloads?",
-        assistant_text="Up 8% this week.",
-    )
-    tail = await store.load_tail(async_db_session, user_id="7", subject_id=3, limit=40)
+    await _said(async_db_session, "how are downloads?", "Up 8% this week.")
+    tail = await _tail(async_db_session)
     assert [(m.role, m.content) for m in tail] == [
         ("user", "how are downloads?"),
         ("assistant", "Up 8% this week."),
@@ -34,15 +51,8 @@ async def test_append_then_load_round_trips_in_order(
 async def test_second_turn_reuses_the_same_conversation(
     async_db_session: AsyncSession,
 ) -> None:
-    store = ConversationStore("metrics")
     for i in range(3):
-        await store.append_turn(
-            async_db_session,
-            user_id="7",
-            subject_id=3,
-            user_text=f"q{i}",
-            assistant_text=f"a{i}",
-        )
+        await _said(async_db_session, f"q{i}", f"a{i}")
     convs = (
         await async_db_session.exec(
             select(Conversation).where(Conversation.user_id == "7")
@@ -57,57 +67,24 @@ async def test_second_turn_reuses_the_same_conversation(
 async def test_load_tail_limits_and_keeps_newest(
     async_db_session: AsyncSession,
 ) -> None:
-    store = ConversationStore("metrics")
     for i in range(5):
-        await store.append_turn(
-            async_db_session,
-            user_id="7",
-            subject_id=3,
-            user_text=f"q{i}",
-            assistant_text=f"a{i}",
-        )
+        await _said(async_db_session, f"q{i}", f"a{i}")
     # 10 messages total; ask for the last 4 -> the two newest turns, in order.
-    tail = await store.load_tail(async_db_session, user_id="7", subject_id=3, limit=4)
+    tail = await _tail(async_db_session, limit=4)
     assert [m.content for m in tail] == ["q3", "a3", "q4", "a4"]
 
 
-async def test_threads_are_isolated_by_subject_and_user(
+async def test_threads_are_isolated_by_subject_user_and_surface(
     async_db_session: AsyncSession,
 ) -> None:
-    store = ConversationStore("metrics")
-    await store.append_turn(
-        async_db_session, user_id="7", subject_id=3, user_text="p3", assistant_text="a"
-    )
-    await store.append_turn(
-        async_db_session, user_id="7", subject_id=9, user_text="p9", assistant_text="a"
-    )
-    await store.append_turn(
-        async_db_session, user_id="8", subject_id=3, user_text="u8", assistant_text="a"
-    )
-    only_p3 = await store.load_tail(
-        async_db_session, user_id="7", subject_id=3, limit=40
-    )
+    await _said(async_db_session, "p3", "a")
+    await _said(async_db_session, "p9", "a", subject_id=9)
+    await _said(async_db_session, "u8", "a", user_id="8")
+    await _said(async_db_session, "s", "a", surface="support")
+    only_p3 = await _tail(async_db_session)
     assert [m.content for m in only_p3] == ["p3", "a"]
 
 
 async def test_empty_thread_loads_nothing(async_db_session: AsyncSession) -> None:
-    store = ConversationStore("metrics")
-    tail = await store.load_tail(
-        async_db_session, user_id="nobody", subject_id=1, limit=40
-    )
+    tail = await _tail(async_db_session)
     assert tail == []
-
-
-async def test_surfaces_do_not_collide(async_db_session: AsyncSession) -> None:
-    metrics = ConversationStore("metrics")
-    support = ConversationStore("support")
-    await metrics.append_turn(
-        async_db_session, user_id="7", subject_id=3, user_text="m", assistant_text="a"
-    )
-    await support.append_turn(
-        async_db_session, user_id="7", subject_id=3, user_text="s", assistant_text="a"
-    )
-    m_tail = await metrics.load_tail(
-        async_db_session, user_id="7", subject_id=3, limit=40
-    )
-    assert [x.content for x in m_tail] == ["m", "a"]

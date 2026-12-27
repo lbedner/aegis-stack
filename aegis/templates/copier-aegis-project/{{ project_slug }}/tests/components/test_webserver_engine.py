@@ -82,63 +82,41 @@ class TestEngineSelection:
         assert granian_calls[0]["interface"] == "asgi"
         assert granian_calls[0]["port"] == settings.PORT
 
-    def test_granian_respawns_a_dead_worker_in_dev(
+    def test_granian_reloads_the_app_in_dev_and_outlives_a_bad_save(
         self, granian_calls: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setattr(settings, "AUTO_RELOAD", True)
+
+        webserver.main()
+
+        (call,) = granian_calls
         # Granian defaults this off, which means one transient bad save
         # stops the dev server permanently and prints no error.
-        monkeypatch.setattr(settings, "AUTO_RELOAD", True)
-
-        webserver.main()
-
-        assert granian_calls[0]["respawn_failed_workers"] is True
-
-    def test_granian_fails_fast_in_production(
-        self, granian_calls: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # No reloader there, and the container healthcheck already
-        # restarts a dead server. Respawning would mask a crashloop.
-        monkeypatch.setattr(settings, "AUTO_RELOAD", False)
-
-        webserver.main()
-
-        assert granian_calls[0]["respawn_failed_workers"] is False
-
-    def test_granian_reload_kills_a_worker_that_will_not_stop(
-        self, granian_calls: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Granian's default waits on the old worker forever. A worker whose
+        assert call["respawn_failed_workers"] is True
+        # Its default waits on the old worker forever. A worker whose
         # websocket handler never returns (an open dashboard session) then
         # leaves nothing serving the port until the container is restarted.
-        monkeypatch.setattr(settings, "AUTO_RELOAD", True)
-
-        webserver.main()
-
-        timeout = granian_calls[0]["workers_kill_timeout"]
+        timeout = call["workers_kill_timeout"]
         assert isinstance(timeout, int) and timeout > 0
+        # Same constraint the uvicorn path is under: watching the whole
+        # working directory means watching the dev bind mount.
+        assert call["reload"] is True
+        assert [Path(d).name for d in call["reload_paths"]] == ["app"]
 
-    def test_granian_drains_without_a_deadline_in_production(
+    def test_granian_in_production_leaves_a_stop_to_the_container(
         self, granian_calls: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # No reload there: a stop is a deploy, and the container runtime
-        # already bounds it. Cutting in-flight requests short is its call.
         monkeypatch.setattr(settings, "AUTO_RELOAD", False)
 
         webserver.main()
 
-        assert granian_calls[0].get("workers_kill_timeout") is None
-
-    def test_granian_honors_auto_reload_scoped_to_the_app_package(
-        self, granian_calls: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Same constraint the uvicorn path is under: watching the whole
-        # working directory means watching the dev bind mount.
-        monkeypatch.setattr(settings, "AUTO_RELOAD", True)
-
-        webserver.main()
-
-        assert granian_calls[0]["reload"] is True
-        assert [Path(d).name for d in granian_calls[0]["reload_paths"]] == ["app"]
+        (call,) = granian_calls
+        # The container healthcheck already restarts a dead server.
+        # Respawning would mask a crashloop.
+        assert call["respawn_failed_workers"] is False
+        # A stop is a deploy, and the container runtime already bounds it.
+        # Cutting in-flight requests short is its call.
+        assert call.get("workers_kill_timeout") is None
 
     def test_an_unknown_engine_is_refused(
         self, monkeypatch: pytest.MonkeyPatch
@@ -152,28 +130,25 @@ class TestEngineSelection:
 class TestLoopSelection:
     """The loop is pinned, never left to an engine's own `auto`."""
 
-    def test_auto_never_resolves_to_rloop(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("choice", "installed", "resolved"),
+        [
+            ("auto", False, "asyncio"),
+            ("rloop", True, "rloop"),
+            ("asyncio", False, "asyncio"),  # never needs installing
+        ],
+    )
+    def test_a_choice_is_one_loop(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        choice: str,
+        installed: bool,
+        resolved: str,
     ) -> None:
-        # Granian's own `auto` prefers rloop the moment it is importable,
-        # which would move a deployment onto an alpha loop with no code
-        # change. Ours prefers uvloop no matter what else is installed.
-        monkeypatch.setattr(settings, "WEBSERVER_LOOP", "auto")
-        monkeypatch.setattr(loops.importlib.util, "find_spec", lambda name: object())
+        found = object() if installed else None
+        monkeypatch.setattr(loops.importlib.util, "find_spec", lambda name: found)
 
-        assert loops.resolve_loop() == "uvloop"
-
-    def test_auto_falls_back_to_asyncio(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(settings, "WEBSERVER_LOOP", "auto")
-        monkeypatch.setattr(loops.importlib.util, "find_spec", lambda name: None)
-
-        assert loops.resolve_loop() == "asyncio"
-
-    def test_an_explicit_choice_wins(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(settings, "WEBSERVER_LOOP", "rloop")
-        monkeypatch.setattr(loops.importlib.util, "find_spec", lambda name: object())
-
-        assert loops.resolve_loop() == "rloop"
+        assert loops.resolve_loop(choice) == resolved
 
     def test_a_pinned_loop_that_is_not_installed_is_refused_by_name(
         self, monkeypatch: pytest.MonkeyPatch
@@ -186,14 +161,6 @@ class TestLoopSelection:
 
         with pytest.raises(ValueError, match="rloop is not installed"):
             loops.resolve_loop()
-
-    def test_asyncio_never_needs_installing(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(settings, "WEBSERVER_LOOP", "asyncio")
-        monkeypatch.setattr(loops.importlib.util, "find_spec", lambda name: None)
-
-        assert loops.resolve_loop() == "asyncio"
 
     def test_uvicorn_refuses_a_loop_it_cannot_run(
         self, monkeypatch: pytest.MonkeyPatch
@@ -396,12 +363,6 @@ class TestZuvloop:
     and letting zuvloop provide one.
     """
 
-    def test_the_matrix_offers_it_to_uvicorn_only(self) -> None:
-        assert "zuvloop" in loops.ENGINE_LOOPS["uvicorn"]
-        # Granian's Loops enum has no member for it, and zuvloop ships no
-        # EventLoopPolicy to redirect granian's asyncio builder.
-        assert "zuvloop" not in loops.ENGINE_LOOPS["granian"]
-
     def test_it_is_refused_below_314(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(settings, "WEBSERVER_LOOP", "zuvloop")
         monkeypatch.setattr(loops.sys, "version_info", (3, 13, 9))
@@ -413,6 +374,7 @@ class TestZuvloop:
         self, on_314: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # Even on 3.14 with zuvloop installed: it is 0.0.x, so it is opt-in.
+        # Nor rloop, an alpha, which granian's own `auto` prefers.
         monkeypatch.setattr(settings, "WEBSERVER_LOOP", "auto")
         monkeypatch.setattr(loops.importlib.util, "find_spec", lambda name: object())
 

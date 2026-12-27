@@ -27,7 +27,7 @@ from app.services.ai.models import (
     MessageRole,
 )
 from tests.web.dom import none, one, select, text, triggers
-from tests.web.overseer import AI, VIEWER, sign_in, status_with
+from tests.web.overseer import AI, VIEWER, page_html, sign_in, status_with
 
 # An agent is a saved row: its drawer needs an AI persistence backend.
 persisted = pytest.mark.skipif(
@@ -45,9 +45,7 @@ SHOT = {"key": "ab/cd.png", "media_type": "image/png", "name": "shot.png"}
 # A page pasted into an earlier question: a marker in the message, its
 # line on the message's metadata.
 NOTES = {"id": "ab12cd34", "title": "Release notes", "chars": 2400}
-NOTES_MARKER = (
-    '[pasted text #ab12cd34: Release notes - 2,400 characters. Read it with pasted("ab12cd34")]'
-)
+NOTES_MARKER = '[pasted text #ab12cd34: Release notes - 2,400 characters. Read it with pasted("ab12cd34")]'
 # A page pasted now: past the threshold, its first line its name.
 PASTED = "Your Orders\n" + "\n".join(f"Order {n}: one item" for n in range(200))
 
@@ -101,9 +99,7 @@ def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
 
 def _chat_page(client: TestClient) -> str:
-    response = client.get(f"{PAGE}/chat")
-    assert response.status_code == 200, response.text
-    return response.text
+    return page_html(client, PAGE, "chat")
 
 
 def test_the_section_opens_on_the_latest_conversation(client: TestClient) -> None:
@@ -232,7 +228,9 @@ def test_a_page_pasted_now_is_lifted_and_opens_whole(
     sent = one(response.text, "[data-stream]").get("data-text")
     assert PASTED not in sent
     assert user.get("data-sent") == sent
-    assert sent.startswith(f"late?\n\n[pasted text #{chip.get('data-paste')}: Your Orders")
+    assert sent.startswith(
+        f"late?\n\n[pasted text #{chip.get('data-paste')}: Your Orders"
+    )
     opened = client.get(chip.get("hx-get")).text
     # Shown as it was pasted, line for line.
     assert one(opened, "[data-paste-text]").text_content() == PASTED

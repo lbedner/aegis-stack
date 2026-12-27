@@ -4,6 +4,8 @@ conversation the call was in."""
 
 from pathlib import Path
 
+import pytest
+
 from tests.web.node import EVENTS, STORAGE, run
 
 VOICE_JS = Path("app/components/web_frontend/static/js/voice.js")
@@ -65,14 +67,15 @@ def test_the_second_look_leaves_a_newer_turn_alone() -> None:
     assert _asked("stage('c1'); chat(); open = 'c2'; later();") == turns
 
 
-def test_only_the_page_right_after_the_stage_asks() -> None:
-    """Left standing, the stage's conversation would replace a newer one."""
-    assert _asked("stage('c1'); chat(); asked.length = 0; chat();") == []
-
-
-def test_a_stage_nobody_called_on_changes_nothing() -> None:
-    assert _asked("stage(null); chat();") == []
-
-
-def test_leaving_the_chat_itself_keeps_nothing() -> None:
-    assert _asked("thread = page; open = 'c2'; fire('pagehide', {}); chat();") == []
+@pytest.mark.parametrize(
+    "steps",
+    [
+        # Left standing, the stage's conversation would replace a newer one.
+        "stage('c1'); chat(); asked.length = 0; chat();",
+        "stage(null); chat();",
+        "thread = page; open = 'c2'; fire('pagehide', {}); chat();",
+    ],
+    ids=["a_later_page", "a_stage_nobody_called_on", "the_chat_itself_left"],
+)
+def test_only_the_page_right_after_a_calls_stage_asks(steps: str) -> None:
+    assert _asked(steps) == []

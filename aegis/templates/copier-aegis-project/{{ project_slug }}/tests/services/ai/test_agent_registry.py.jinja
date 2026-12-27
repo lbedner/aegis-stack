@@ -1,6 +1,8 @@
 """Tests for agent registry admin operations (list, toggle, serialize)."""
 {% if ai_backend != "memory" %}
 
+from typing import Any
+
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -20,23 +22,13 @@ from tests.services.ai._agents import add_agent as _add_agent
 from tests.services.ai._catalog import listed
 
 
-@pytest.fixture
-def session(async_db_session: AsyncSession) -> AsyncSession:
-    """The root conftest's transactional async session (rolled back per
-    test). A bare local engine cannot create this project's schema-qualified
-    tables (finance, scheduler, ...)."""
-    return async_db_session
-
-
 class TestListAgents:
     async def test_lists_ordered_with_tools(self, session: AsyncSession) -> None:
         beta = await _add_agent(session, "beta")
         await _add_agent(session, "alpha")
         tool = Tool(name="save_memory")
         session.add(tool)
-        await session.commit()
-        await session.refresh(beta)
-        await session.refresh(tool)
+        await session.flush()
         session.add(AgentTool(agent_id=beta.id, tool_id=tool.id))
         await session.commit()
 
@@ -114,20 +106,6 @@ class TestGrants:
         )
         assert [t.name for t in revoked.tools] == ["health"]
 
-    @pytest.mark.queryspy(allow_n_plus_one=True)  # edits in turn
-    async def test_an_unknown_tool_or_module_is_refused(
-        self, session: AsyncSession
-    ) -> None:
-        """A name with no row would be granted nothing, silently."""
-        await _add_agent(session, "assistant")
-
-        with pytest.raises(InvalidAgentUpdateError, match="nowhere"):
-            await update_agent("assistant", {"tools": ["nowhere"]}, session=session)
-        with pytest.raises(InvalidAgentUpdateError, match="nothing"):
-            await update_agent(
-                "assistant", {"context_modules": ["nothing"]}, session=session
-            )
-
 
 class TestSetAgentActive:
     async def test_toggle_persists_and_stamps_the_edit(
@@ -155,49 +133,45 @@ class TestUpdateAgent:
 
         updated = await update_agent(
             "assistant",
-            {"system_prompt": "You are terse.", "temperature": 0.1},
+            {"system_prompt": "You are terse.", "temperature": 0.1, "code_mode": True},
             session=session,
         )
 
         assert updated.system_prompt == "You are terse."
-        assert updated.temperature == 0.1
+        assert (updated.temperature, updated.code_mode) == (0.1, True)
         # Untouched fields survive a partial update.
         assert updated.name == "Assistant"
         assert updated.updated_at > before  # every process's cache drops it
 
-    async def test_invalid_values_are_rejected(
-        self, session: AsyncSession
+    @pytest.mark.parametrize(
+        "said",
+        [
+            {"temperature": 9.0},
+            {"system_prompt": "  "},
+            {"slug": "hijack"},
+            {"call_length": "chatty"},
+            # JSON null on a non-nullable field is a validation error, not a 500.
+            {"name": None},
+            {"temperature": None},
+            {"max_tokens": None},
+            {"system_prompt": None},
+            {"is_active": None},
+            {"code_mode": None},
+            # A name with no row would be granted nothing, silently.
+            {"tools": ["nowhere"]},
+            {"context_modules": ["nowhere"]},
+        ],
+        ids=lambda said: "-".join(f"{k}={v}" for k, v in said.items()),
+    )
+    async def test_what_a_field_cannot_be_is_refused_by_name(
+        self, session: AsyncSession, said: dict[str, Any]
     ) -> None:
         await _add_agent(session, "assistant")
 
-        with pytest.raises(InvalidAgentUpdateError):
-            await update_agent(
-                "assistant", {"temperature": 9.0}, session=session
-            )
-        with pytest.raises(InvalidAgentUpdateError):
-            await update_agent(
-                "assistant", {"system_prompt": "  "}, session=session
-            )
-        with pytest.raises(InvalidAgentUpdateError):
-            await update_agent("assistant", {"slug": "hijack"}, session=session)
-        with pytest.raises(InvalidAgentUpdateError):
-            await update_agent("assistant", {"call_length": "chatty"}, session=session)
-
-    async def test_null_required_fields_are_rejected_cleanly(
-        self, session: AsyncSession
-    ) -> None:
-        """JSON null on a non-nullable field is a validation error, not a 500."""
-        await _add_agent(session, "assistant")
-
-        for field in (
-            "name",
-            "temperature",
-            "max_tokens",
-            "system_prompt",
-            "is_active",
-        ):
-            with pytest.raises(InvalidAgentUpdateError):
-                await update_agent("assistant", {field: None}, session=session)
+        [(field, value)] = said.items()
+        why = "nowhere" if value == ["nowhere"] else field.replace("_", ".")
+        with pytest.raises(InvalidAgentUpdateError, match=f"(?i){why}"):
+            await update_agent("assistant", said, session=session)
 
     @pytest.mark.queryspy(allow_n_plus_one=True)  # pinned, then cleared
     async def test_a_model_is_picked_by_its_catalog_id_and_stored_as_its_row(
@@ -286,6 +260,7 @@ class TestSerializeAgent:
             "assistant",
             context_modules=["diet"],
             knowledge_base_ids=["kb-food"],
+            code_mode=True,
         )
 
         # Serialize an eager-loaded row (the shape API consumers get).
@@ -299,33 +274,7 @@ class TestSerializeAgent:
         assert payload["knowledge_base_ids"] == ["kb-food"]
         assert payload["system_prompt"] == "You are helpful."
         assert payload["extends"] is None
+        assert payload["code_mode"] is True
 
 
-class TestCodeModeField:
-    async def test_update_accepts_code_mode_and_stamps_the_edit(
-        self, session: AsyncSession
-    ) -> None:
-        before = (await _add_agent(session, "assistant")).updated_at
-
-        updated = await update_agent(
-            "assistant", {"code_mode": True}, session=session
-        )
-
-        assert updated.code_mode is True
-        assert updated.updated_at > before  # every process's cache drops it
-
-    async def test_code_mode_rejects_null(self, session: AsyncSession) -> None:
-        await _add_agent(session, "assistant")
-
-        with pytest.raises(InvalidAgentUpdateError):
-            await update_agent("assistant", {"code_mode": None}, session=session)
-
-    async def test_serialize_includes_code_mode(
-        self, session: AsyncSession
-    ) -> None:
-        await _add_agent(session, "assistant", code_mode=True)
-
-        agents = await list_agents(session=session)
-
-        assert serialize_agent(agents[0])["code_mode"] is True
 {% endif %}

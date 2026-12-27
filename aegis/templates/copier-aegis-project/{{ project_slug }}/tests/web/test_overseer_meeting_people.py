@@ -5,7 +5,6 @@ from there and the guide written again."""
 
 from typing import Any
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -13,38 +12,22 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.components.web_frontend import overseer_meetings
 from app.services.meetings.domains.people import service as people_service
 from app.services.meetings.models import NoteItem, Notes
-from app.services.system.models import ComponentStatus
-from tests._meetings import THEIRS, ended, kept_guide
+from tests._meetings import THEIRS, ended, held, kept_guide
 from tests.web.dom import none, one, select, text
-from tests.web.overseer import page_html, sign_in, status_with
+from tests.web.overseer import MEETINGS, overseer_with, page_html
 
 PEOPLE = f"{overseer_meetings.PAGE}/people"
 PARTIALS = f"{overseer_meetings.PARTIALS}/people"
-MEETINGS = ComponentStatus(name="meetings", message="Meetings ready")
 HX = {"HX-Request": "true"}
 
 
-@pytest.fixture
-def overseer(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_client_with_db: TestClient
-) -> TestClient:
-    """Signed in as an admin, on the test's own session."""
-    sign_in(app, monkeypatch, status_with(services=[MEETINGS]))
-    return async_client_with_db
+overseer = overseer_with(services=[MEETINGS])
 
 
-@pytest.fixture
-def held(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+@pytest.fixture(name="held")
+def guides_held(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """A model to write guides with, its runs held rather than started."""
-    runs: list[Any] = []
-
-    async def write(person_id: int) -> None:
-        return None
-
-    monkeypatch.setattr(people_service, "guide_writer", lambda: write)
-    monkeypatch.setattr(people_service, "background", runs.append)
-    monkeypatch.setattr(people_service, "GUIDING", set())
-    return runs
+    return held(monkeypatch, people_service, "guide_writer", "GUIDING")[1]
 
 
 async def test_every_owners_people_are_listed(

@@ -1,305 +1,151 @@
-"""
-Tests for payment API endpoints.
+"""The payment API. Where a route asks Stripe for something the service is a
+stand-in (``checkout``); the reads are of rows in the test's session.
 """
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from typing import Any
 from unittest.mock import AsyncMock
 
-import pytest
-import stripe
-from app.services.payment.deps import get_payment_service
-from app.services.payment.constants import (
-    ProviderKeys,
-    TransactionStatus,
-    TransactionType,
-)
-from app.services.payment.models import (
-    PaymentProvider,
-    PaymentTransaction,
-)
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
+import stripe
+
+from app.core.config import settings
+from app.services.payment.deps import get_payment_service
+from app.services.payment.models import PaymentProvider, PaymentTransaction
+
+PAYMENT = "/api/v1/payment"
+BUY = {"price_id": "price_x", "mode": "payment"}
 
 
-@contextmanager
-def _override_payment_service(app: FastAPI, mock_service: object) -> Iterator[None]:
-    """Swap ``get_payment_service`` for a stub that yields ``mock_service``.
-
-    The router injects ``PaymentService`` via ``Depends(get_payment_service)``,
-    so tests that want to mock service methods must override the dep in
-    FastAPI's dependency registry — patching the module-level symbol in
-    ``router.py`` no longer bites once DI owns construction.
-    """
-    app.dependency_overrides[get_payment_service] = lambda: mock_service
-    try:
-        yield
-    finally:
-        app.dependency_overrides.pop(get_payment_service, None)
+@pytest.fixture
+def checkout(app: FastAPI) -> Iterator[AsyncMock]:
+    """The service's ``create_checkout``, and what it was asked."""
+    service = AsyncMock()
+    service.create_checkout.return_value = {
+        "session_id": "cs_test_stub",
+        "checkout_url": "https://checkout.stripe.com/stub",
+    }
+    app.dependency_overrides[get_payment_service] = lambda: service
+    yield service.create_checkout
+    app.dependency_overrides.pop(get_payment_service, None)
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("of", ["transactions", "subscriptions", "disputes"])
+def test_there_is_nothing_to_list_at_first(
+    async_client_with_db: TestClient, of: str
+) -> None:
+    listed = async_client_with_db.get(f"{PAYMENT}/{of}").json()
+
+    assert (listed[of], listed["total"]) == ([], 0)
 
 
-async def _seed_data(
-    session: AsyncSession,
-) -> tuple[PaymentProvider, PaymentTransaction]:
-    """Seed a provider and transaction for testing."""
-    provider = PaymentProvider(
-        key=ProviderKeys.STRIPE,
-        display_name="Stripe",
-        enabled=True,
-        is_test_mode=True,
-    )
-    session.add(provider)
-    await session.flush()
-
-    txn = PaymentTransaction(
-        provider_id=provider.id,  # type: ignore[arg-type]
-        provider_transaction_id="pi_test_endpoint_1",
-        type=TransactionType.CHARGE,
-        status=TransactionStatus.SUCCEEDED,
+async def test_a_charge_is_listed_read_and_counted(
+    async_client_with_db: TestClient, async_db_session: AsyncSession
+) -> None:
+    async_db_session.add(PaymentProvider(id=1, key="stripe", display_name="Stripe"))
+    await async_db_session.flush()
+    charge = PaymentTransaction(
+        provider_id=1,
+        provider_transaction_id="pi_1",
+        type="charge",
+        status="succeeded",
         amount=4999,
-        currency="usd",
         description="Test charge",
     )
-    session.add(txn)
-    await session.commit()
+    async_db_session.add(charge)
+    await async_db_session.commit()
+    ask = async_client_with_db.get
 
-    return provider, txn
+    listed = ask(f"{PAYMENT}/transactions").json()
+    status = ask(f"{PAYMENT}/status").json()
 
-
-# ---------------------------------------------------------------------------
-# Tests: GET /api/v1/payment/transactions
-# ---------------------------------------------------------------------------
-
-
-class TestListTransactions:
-    """Test GET /api/v1/payment/transactions endpoint."""
-
-    @pytest.mark.asyncio
-    async def test_empty_transactions(self, async_client_with_db: TestClient) -> None:
-        """Returns empty list when no transactions exist.
-
-        Uses ``async_client_with_db`` (which overrides the DB dep with
-        an isolated in-memory session) instead of the plain ``client``
-        fixture — otherwise the endpoint hits the dev database and
-        sees whatever rows happen to be in it, which breaks the empty
-        assertion non-deterministically.
-        """
-        response = async_client_with_db.get("/api/v1/payment/transactions")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["transactions"] == []
-        assert data["total"] == 0
-
-    @pytest.mark.asyncio
-    async def test_returns_seeded_transactions(
-        self, async_client_with_db: TestClient, async_db_session: AsyncSession
-    ) -> None:
-        """Returns transactions after seeding."""
-        await _seed_data(async_db_session)
-
-        response = async_client_with_db.get("/api/v1/payment/transactions")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["total"] >= 1
+    [row] = listed["transactions"]
+    assert listed["total"] == 1
+    assert (row["amount"], row["description"]) == (4999, "Test charge")
+    assert ask(f"{PAYMENT}/transactions/{row['id']}").json() == row
+    assert ask(f"{PAYMENT}/transactions/{row['id'] + 1}").status_code == 404
+    assert isinstance(status.pop("is_test_mode"), bool)
+    assert status == {
+        "provider": "stripe",
+        "enabled": True,
+        "total_transactions": 1,
+        "total_revenue_cents": 4999,
+        "currency": "usd",
+        "active_subscriptions": 0,
+    }
 
 
-# ---------------------------------------------------------------------------
-# Tests: GET /api/v1/payment/status
-# ---------------------------------------------------------------------------
+def test_a_webhook_with_a_bad_signature_is_refused(client: TestClient) -> None:
+    response = client.post(
+        f"{PAYMENT}/webhook",
+        content=b'{"type": "test"}',
+        headers={"stripe-signature": "bad_sig"},
+    )
+    assert response.status_code == 400
 
 
-class TestPaymentStatus:
-    """Test GET /api/v1/payment/status endpoint."""
+@pytest.mark.parametrize(
+    "said",
+    [
+        {},
+        {"success_url": "/thanks", "cancel_url": "/abort"},
+        {"success_url": "/only-success"},
+    ],
+    ids=["neither", "both", "one"],
+)
+def test_a_checkout_returns_where_it_says_or_where_settings_do(
+    client: TestClient, checkout: AsyncMock, said: dict[str, str]
+) -> None:
+    response = client.post(f"{PAYMENT}/checkout", json=BUY | said)
 
-    def test_status_endpoint(self, client: TestClient) -> None:
-        """Status endpoint returns payment service overview."""
-        response = client.get("/api/v1/payment/status")
-        assert response.status_code == 200
-        data = response.json()
-        assert "provider" in data
-        assert "enabled" in data
-        assert "is_test_mode" in data
-        assert "total_transactions" in data
-        assert "total_revenue_cents" in data
-        assert "active_subscriptions" in data
-
-
-# ---------------------------------------------------------------------------
-# Tests: GET /api/v1/payment/subscriptions
-# ---------------------------------------------------------------------------
-
-
-class TestListSubscriptions:
-    """Test GET /api/v1/payment/subscriptions endpoint."""
-
-    @pytest.mark.asyncio
-    async def test_empty_subscriptions(self, async_client_with_db: TestClient) -> None:
-        """Returns empty list when no subscriptions exist.
-
-        Same rationale as ``test_empty_transactions``: use the isolated
-        test-DB fixture so the assertion doesn't depend on dev-database
-        state.
-        """
-        response = async_client_with_db.get("/api/v1/payment/subscriptions")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["subscriptions"] == []
-        assert data["total"] == 0
+    assert response.status_code == 200
+    assert response.json()["session_id"] == "cs_test_stub"
+    asked = checkout.call_args.kwargs
+    assert {key: asked[key] for key in ("success_url", "cancel_url")} == {
+        "success_url": settings.PAYMENT_SUCCESS_URL,
+        "cancel_url": settings.PAYMENT_CANCEL_URL,
+    } | said
 
 
-# ---------------------------------------------------------------------------
-# Tests: POST /api/v1/payment/webhook
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("said", "status"),
+    [
+        ({"quantity": 10}, 200),
+        ({"mode": "subscription", "quantity": 1}, 200),
+        # Seats are a product decision: no caller makes it by accident.
+        ({"mode": "subscription", "quantity": 5}, 422),
+        # A browser reads these as another site.
+        ({"success_url": "//evil.example/x"}, 422),
+        ({"success_url": "/\\evil.example/x"}, 422),
+    ],
+)
+def test_a_checkout_is_for_what_can_be_bought_here(
+    client: TestClient, checkout: AsyncMock, said: dict[str, Any], status: int
+) -> None:
+    response = client.post(f"{PAYMENT}/checkout", json=BUY | said)
+
+    assert response.status_code == status
+    assert checkout.await_count == (status == 200)
 
 
-class TestPaymentWebhook:
-    """Test POST /api/v1/payment/webhook endpoint."""
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (stripe.InvalidRequestError("A recurring price.", param="mode"), 400),
+        # An operator notices a bad key fast.
+        (stripe.AuthenticationError("Invalid API key provided."), 401),
+    ],
+    ids=["bad-request", "bad-key"],
+)
+def test_what_stripe_refuses_is_told_in_its_words(
+    client: TestClient, checkout: AsyncMock, error: stripe.StripeError, status: int
+) -> None:
+    checkout.side_effect = error
 
-    def test_webhook_rejects_bad_signature(self, client: TestClient) -> None:
-        """Webhook endpoint rejects invalid signatures."""
-        response = client.post(
-            "/api/v1/payment/webhook",
-            content=b'{"type": "test"}',
-            headers={"stripe-signature": "bad_sig"},
-        )
-        assert response.status_code == 400
+    response = client.post(f"{PAYMENT}/checkout", json=BUY)
 
-
-# ---------------------------------------------------------------------------
-# Tests: POST /api/v1/payment/checkout URL fallback chain
-# ---------------------------------------------------------------------------
-
-
-CHECKOUT_RESULT = {
-    "session_id": "cs_test_stub",
-    "checkout_url": "https://checkout.stripe.com/stub",
-}
-
-
-class TestCheckoutUrlFallback:
-    """Verify request body > settings > defaults precedence for redirect URLs."""
-
-    @pytest.mark.asyncio
-    async def test_uses_settings_defaults_when_body_omits_urls(
-        self, async_client_with_db: TestClient, app: FastAPI
-    ) -> None:
-        """No URLs in request body -> service is called with settings defaults."""
-        from app.core.config import settings
-
-        mock_create = AsyncMock(return_value=CHECKOUT_RESULT)
-        mock_service = AsyncMock()
-        mock_service.create_checkout = mock_create
-        with _override_payment_service(app, mock_service):
-            response = async_client_with_db.post(
-                "/api/v1/payment/checkout",
-                json={"price_id": "price_xxx", "mode": "payment"},
-            )
-
-        assert response.status_code == 200
-        assert response.json()["session_id"] == "cs_test_stub"
-        call_kwargs = mock_create.call_args.kwargs
-        assert call_kwargs["success_url"] == settings.PAYMENT_SUCCESS_URL
-        assert call_kwargs["cancel_url"] == settings.PAYMENT_CANCEL_URL
-
-    @pytest.mark.asyncio
-    async def test_body_urls_win_over_settings(
-        self, async_client_with_db: TestClient, app: FastAPI
-    ) -> None:
-        """URLs in request body override settings defaults."""
-        mock_create = AsyncMock(return_value=CHECKOUT_RESULT)
-        mock_service = AsyncMock()
-        mock_service.create_checkout = mock_create
-        with _override_payment_service(app, mock_service):
-            response = async_client_with_db.post(
-                "/api/v1/payment/checkout",
-                json={
-                    "price_id": "price_xxx",
-                    "mode": "payment",
-                    "success_url": "/thanks",
-                    "cancel_url": "/abort",
-                },
-            )
-
-        assert response.status_code == 200
-        call_kwargs = mock_create.call_args.kwargs
-        assert call_kwargs["success_url"] == "/thanks"
-        assert call_kwargs["cancel_url"] == "/abort"
-
-    @pytest.mark.asyncio
-    async def test_mixed_body_and_settings(
-        self, async_client_with_db: TestClient, app: FastAPI
-    ) -> None:
-        """Caller can override only one URL; the other still falls back."""
-        from app.core.config import settings
-
-        mock_create = AsyncMock(return_value=CHECKOUT_RESULT)
-        mock_service = AsyncMock()
-        mock_service.create_checkout = mock_create
-        with _override_payment_service(app, mock_service):
-            response = async_client_with_db.post(
-                "/api/v1/payment/checkout",
-                json={
-                    "price_id": "price_xxx",
-                    "mode": "payment",
-                    "success_url": "/only-success",
-                },
-            )
-
-        assert response.status_code == 200
-        call_kwargs = mock_create.call_args.kwargs
-        assert call_kwargs["success_url"] == "/only-success"
-        assert call_kwargs["cancel_url"] == settings.PAYMENT_CANCEL_URL
-
-
-# ---------------------------------------------------------------------------
-# Tests: POST /api/v1/payment/checkout Stripe error translation
-# ---------------------------------------------------------------------------
-
-
-class TestCheckoutErrorTranslation:
-    """Stripe errors should surface as proper 4xx responses, not 500s."""
-
-    @pytest.mark.asyncio
-    async def test_invalid_request_returns_400_with_user_message(
-        self, async_client_with_db: TestClient, app: FastAPI
-    ) -> None:
-        """InvalidRequestError -> 400 with Stripe's user_message in detail."""
-        err = stripe.InvalidRequestError(
-            message="You specified 'payment' mode but passed a recurring price.",
-            param="mode",
-        )
-        mock_create = AsyncMock(side_effect=err)
-        mock_service = AsyncMock()
-        mock_service.create_checkout = mock_create
-        with _override_payment_service(app, mock_service):
-            response = async_client_with_db.post(
-                "/api/v1/payment/checkout",
-                json={"price_id": "price_recurring", "mode": "payment"},
-            )
-
-        assert response.status_code == 400
-        assert "payment" in response.json()["detail"].lower()
-
-    @pytest.mark.asyncio
-    async def test_authentication_error_returns_401(
-        self, async_client_with_db: TestClient, app: FastAPI
-    ) -> None:
-        """AuthenticationError -> 401 so operators notice a bad key fast."""
-        err = stripe.AuthenticationError(message="Invalid API key provided.")
-        mock_create = AsyncMock(side_effect=err)
-        mock_service = AsyncMock()
-        mock_service.create_checkout = mock_create
-        with _override_payment_service(app, mock_service):
-            response = async_client_with_db.post(
-                "/api/v1/payment/checkout",
-                json={"price_id": "price_xxx", "mode": "payment"},
-            )
-
-        assert response.status_code == 401
-        assert "api key" in response.json()["detail"].lower()
+    assert response.status_code == status
+    assert response.json()["detail"] == str(error)

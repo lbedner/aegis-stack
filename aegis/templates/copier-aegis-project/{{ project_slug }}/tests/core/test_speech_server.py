@@ -2,6 +2,8 @@
 process reaches it, and what it answers. The server is a stub; the real
 client's requests are answered in the test."""
 
+from typing import Any
+
 import httpx
 import pytest
 
@@ -9,7 +11,8 @@ from app.core import speech_server
 from tests._fake_dns import answering
 from tests._speech_server import Shell, serving
 
-URL = "http://127.0.0.1:8880/v1"
+LOOPBACK = "http://127.0.0.1"
+URL = f"{LOOPBACK}:8880/v1"
 MODELS = {"object": "list", "data": [{"id": "tts-1"}, {"id": "kokoro"}]}
 VOICES = {"voices": [{"id": "bm_george"}, "af_heart"]}
 # What Kokoro-FastAPI reports of itself at its root, past OpenAI's API.
@@ -164,50 +167,54 @@ async def test_a_server_that_cannot_be_read_is_unavailable(
     assert reading.error
 
 
-def test_a_shell_on_the_host_reaches_a_docker_name_on_the_loopback() -> None:
-    for name in ("host.docker.internal", "kokoro-fastapi"):
-        assert (
-            speech_server.reach(Shell(SPEECH_BASE_URL=f"http://{name}:8880/v1")) == URL
-        )
-    assert speech_server.reach(Shell()) is None
+HOST = "http://host.docker.internal"
+NAMED = "http://kokoro-fastapi:8880/v1"
+HEARING = "HEARING_BASE_URL"
 
 
-def test_a_shell_takes_the_port_make_serve_published_it_on() -> None:
-    published = Shell(
-        SPEECH_BASE_URL="http://kokoro-fastapi:8880/v1", SPEECH_HOST_PORT=8890
-    )
-
-    assert speech_server.reach(published) == "http://127.0.0.1:8890/v1"
-
-
-def test_each_server_is_reached_by_its_own_setting() -> None:
-    """A hearing server (HEARING_BASE_URL) as the speaking one is, on the
-    port published for it, never on the speaking server's."""
-    shell = Shell(
-        SPEECH_BASE_URL="http://host.docker.internal:8880/v1",
-        HEARING_BASE_URL="http://speaches:8000/v1",
-        HEARING_HOST_PORT=18010,
-    )
-
-    assert speech_server.reach(shell, "HEARING_BASE_URL") == "http://127.0.0.1:18010/v1"
-    assert speech_server.reach(Shell(SPEECH_BASE_URL=URL), "HEARING_BASE_URL") is None
+@pytest.mark.parametrize(
+    ("shell", "setting", "address"),
+    [
+        # A shell on the host reaches a Docker name on the loopback.
+        ({"SPEECH_BASE_URL": f"{HOST}:8880/v1"}, [], URL),
+        ({"SPEECH_BASE_URL": NAMED}, [], URL),
+        # On the port ``make serve`` published it on.
+        (
+            {"SPEECH_BASE_URL": NAMED, "SPEECH_HOST_PORT": 8890},
+            [],
+            f"{LOOPBACK}:8890/v1",
+        ),
+        # A hearing server on its own (over compose's default), never on the
+        # speaking server's.
+        (
+            {HEARING: "http://speaches:8000/v1", "HEARING_HOST_PORT": 18010},
+            [HEARING],
+            f"{LOOPBACK}:18010/v1",
+        ),
+        ({"SPEECH_BASE_URL": URL}, [HEARING], None),
+        # A server of your own keeps its port.
+        ({HEARING: f"{HOST}:9000/v1"}, [HEARING], f"{LOOPBACK}:9000/v1"),
+        # The app in Docker reaches it by its own name.
+        ({"is_docker": True, "SPEECH_BASE_URL": NAMED}, [], NAMED),
+        # ``SPEECH_BASE_URL=`` in .env turns it off: read as an address, the
+        # health check called the server down, while the page offered to add it.
+        *[({"SPEECH_BASE_URL": empty}, [], None) for empty in ("", None)],
+        ({}, [], None),
+    ],
+)
+def test_a_server_is_reached_where_its_own_setting_puts_it(
+    shell: dict[str, Any], setting: list[str], address: str | None
+) -> None:
+    assert speech_server.reach(Shell(**shell), *setting) == address
 
 
 def test_before_the_ports_are_resolved_a_shell_asks_where_compose_publishes() -> None:
     """A service published on another port than its container's (which on
-    the host is another server's); a server of your own keeps its port."""
+    the host is another server's)."""
     for name, port in speech_server.PUBLISHED.items():
         shell = Shell(HEARING_BASE_URL=f"http://{name}:1/v1")
         found = speech_server.reach(shell, "HEARING_BASE_URL")
         assert found == f"http://127.0.0.1:{port}/v1"
-    mine = Shell(HEARING_BASE_URL="http://host.docker.internal:9000/v1")
-    assert speech_server.reach(mine, "HEARING_BASE_URL") == "http://127.0.0.1:9000/v1"
-
-
-def test_the_app_in_docker_reaches_it_by_its_own_name() -> None:
-    named = "http://kokoro-fastapi:8880/v1"
-
-    assert speech_server.reach(Shell(is_docker=True, SPEECH_BASE_URL=named)) == named
 
 
 async def test_a_server_says_which_models_it_holds_on_disk(
@@ -223,14 +230,6 @@ async def test_a_server_says_which_models_it_holds_on_disk(
         monkeypatch.undo()
         serving(monkeypatch, refused)
         assert await speech_server.cached(URL, route) is None
-
-
-@pytest.mark.parametrize("setting", ["", None])
-def test_an_address_left_empty_is_no_server(setting: str | None) -> None:
-    """``SPEECH_BASE_URL=`` in .env turns it off: read as an address, the
-    health check asked no one and called the server down, while the page
-    offered to add it."""
-    assert speech_server.reach(Shell(SPEECH_BASE_URL=setting)) is None
 
 
 async def test_a_server_read_for_its_models_alone_says_why_it_cannot_be_read(

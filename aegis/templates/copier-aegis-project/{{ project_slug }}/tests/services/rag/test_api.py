@@ -48,8 +48,10 @@ def index(
 
     monkeypatch.setattr(sources, "get_rag_service", lambda: index)
     app.dependency_overrides[get_admin_actor] = lambda: Actor()
+    app.dependency_overrides[get_owner_user_id] = lambda: None
     yield index
-    app.dependency_overrides.pop(get_admin_actor, None)
+    app.dependency_overrides.pop(get_admin_actor)
+    app.dependency_overrides.pop(get_owner_user_id)
 
 
 def test_files_and_a_folder_are_added_as_rag_index_reads_them(

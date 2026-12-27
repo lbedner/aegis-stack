@@ -1,50 +1,67 @@
 """Tests for LLM usage tracking service functions."""
 
-from collections.abc import AsyncGenerator, Generator
-from contextlib import ExitStack, asynccontextmanager, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
+{%- if ai_framework == "pydantic-ai" %}
+import warnings
+
+from pydantic_ai.usage import RunUsage
+{%- endif %}
 
 import pytest
-from sqlmodel import select
+from sqlalchemy import event
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core import series
+from app.core.tools import acting_as
+from app.services.ai.domains.llm.queries import recent_model_ids
+from app.services.ai.domains.spend import recording
 from app.services.ai.models.llm import (
     LargeLanguageModel,
-    LLMOrg,
     LLMPrice,
     LLMUsage,
 )
-from app.services.ai.service import AIService
-from tests._session import opens
+from app.services.ai.service import AIService, usage
+from tests._session import opens, rows_of
+from tests.services.ai._catalog import listed, priced
 
 
 class TestExtractUsage:
-    """Tests for the _extract_usage method."""
+    """Token counts come out of the framework's own result shape."""
 
-    def test_extract_usage_response(self, ai_service: AIService) -> None:
-        """Token counts come out of the framework's own result shape."""
+    @pytest.mark.parametrize(
+        ("result", "tokens"),
+        [
 {%- if ai_framework == "pydantic-ai" %}
-        # ``_extract_usage`` requires ``result.usage`` to be non-callable
-        # (PydanticAI exposes usage as a data object, not a method). A bare
-        # ``MagicMock()`` is callable, so use a plain attribute bag.
-        from types import SimpleNamespace
-
-        mock_result = MagicMock()
-        mock_result.usage = SimpleNamespace(request_tokens=100, response_tokens=50)
+            (
+                SimpleNamespace(
+                    usage=SimpleNamespace(request_tokens=100, response_tokens=50)
+                ),
+                (100, 50),
+            ),
 {%- else %}
-        # LangChain reports usage in ``response_metadata["token_usage"]``.
-        mock_result = MagicMock()
-        mock_result.response_metadata = {
-            "token_usage": {"prompt_tokens": 100, "completion_tokens": 50}
-        }
+            (
+                SimpleNamespace(
+                    response_metadata={
+                        "token_usage": {"prompt_tokens": 100, "completion_tokens": 50}
+                    }
+                ),
+                (100, 50),
+            ),
 {%- endif %}
+            (SimpleNamespace(usage=None, response_metadata={}), (0, 0)),
+            (object(), (0, 0)),
+        ],
+        ids=["said", "said-none", "no-usage-at-all"],
+    )
+    def test_the_tokens_are_what_the_result_says_or_none(
+        self, ai_service: AIService, result: Any, tokens: tuple[int, int]
+    ) -> None:
+        usage = ai_service._extract_usage(result)
 
-        usage = ai_service._extract_usage(mock_result)
-
-        assert usage["input_tokens"] == 100
-        assert usage["output_tokens"] == 50
+        assert (usage["input_tokens"], usage["output_tokens"]) == tokens
 
 {%- if ai_framework == "pydantic-ai" %}
 
@@ -52,11 +69,6 @@ class TestExtractUsage:
         self, ai_service: AIService
     ) -> None:
         """``RunUsage`` still answers a call, with a deprecation warning."""
-        from types import SimpleNamespace
-        import warnings
-
-        from pydantic_ai.usage import RunUsage
-
         result = SimpleNamespace(usage=RunUsage(input_tokens=7, output_tokens=3))
 
         # Errors scoped to the call: a whole-test filter also failed on an
@@ -68,91 +80,39 @@ class TestExtractUsage:
         assert (usage["input_tokens"], usage["output_tokens"]) == (7, 3)
 {%- endif %}
 
-    def test_extract_usage_missing_metadata(self, ai_service: AIService) -> None:
-        """Test extracting usage when metadata is missing."""
-        mock_result = MagicMock()
-        mock_result.usage = None
-        mock_result.response_metadata = {}
 
-        usage = ai_service._extract_usage(mock_result)
-
-        assert usage["input_tokens"] == 0
-        assert usage["output_tokens"] == 0
-
-    def test_extract_usage_no_usage_attribute(self, ai_service: AIService) -> None:
-        """Test extracting usage when result has no usage info."""
-        mock_result = MagicMock(spec=[])  # Empty spec, no attributes
-
-        usage = ai_service._extract_usage(mock_result)
-
-        assert usage["input_tokens"] == 0
-        assert usage["output_tokens"] == 0
+@pytest.fixture(autouse=True)
+def ledger(async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ledger opens the test's transactional session, wherever it opens
+    one."""
+    for module in (usage, recording):
+        monkeypatch.setattr(module, "get_async_session", opens(async_db_session))
 
 
 @pytest.fixture
-async def vendor(async_db_session: AsyncSession) -> LLMOrg:
-    row = LLMOrg(
-        slug="openai",
-        name="openai",
-        description="OpenAI API",
-        color="#10A37F",
-        api_base="https://api.openai.com/v1",
-        auth_method="api-key",
-    )
-    async_db_session.add(row)
-    await async_db_session.commit()
-    await async_db_session.refresh(row)
-    return row
+async def llm(async_db_session: AsyncSession) -> LargeLanguageModel:
+    return await listed(async_db_session, "gpt-4o", title="GPT-4o")
 
 
 @pytest.fixture
-async def llm(async_db_session: AsyncSession, vendor: LLMOrg) -> LargeLanguageModel:
-    row = LargeLanguageModel(
-        model_id="gpt-4o",
-        title="GPT-4o",
-        description="OpenAI's most advanced multimodal model",
-        context_window=128000,
-        streamable=True,
-        enabled=True,
-        color="#10A37F",
-        served_by_org_id=vendor.id,
+async def price(async_db_session: AsyncSession, llm: LargeLanguageModel) -> LLMPrice:
+    # $5 and $15 per million.
+    return await priced(async_db_session, llm, 0.000005, 0.000015)
+
+
+async def _spent(db: AsyncSession, **said: Any) -> LLMUsage:
+    """The one row the ledger keeps of a chat call, ``said`` over it."""
+    await recording.record_usage(
+        **{
+            "action": "chat",
+            "model_name": "gpt-4o",
+            "usage": {"input_tokens": 10, "output_tokens": 50},
+            "user_id": "u",
+        }
+        | said
     )
-    async_db_session.add(row)
-    await async_db_session.commit()
-    await async_db_session.refresh(row)
+    [row] = await rows_of(db, LLMUsage)
     return row
-
-
-@pytest.fixture
-async def price(
-    async_db_session: AsyncSession, vendor: LLMOrg, llm: LargeLanguageModel
-) -> LLMPrice:
-    row = LLMPrice(
-        org_id=vendor.id,
-        llm_id=llm.id,
-        input_cost_per_token=0.000005,  # $5.00 per 1M tokens
-        output_cost_per_token=0.000015,  # $15.00 per 1M tokens
-        effective_date=datetime.now(UTC),
-    )
-    async_db_session.add(row)
-    await async_db_session.commit()
-    await async_db_session.refresh(row)
-    return row
-
-
-@contextmanager
-def _store_session(session: AsyncSession) -> Generator[None]:
-    """The store's ``get_async_session`` yields the test's transactional
-    session, wherever the ledger opens one."""
-
-    opened = opens(session)
-    with ExitStack() as stack:
-        for target in (
-            "app.services.ai.service.usage.get_async_session",
-            "app.services.ai.domains.spend.recording.get_async_session",
-        ):
-            stack.enter_context(patch(target, opened))
-        yield
 
 
 class TestWhatTheLedgerKeeps:
@@ -167,656 +127,225 @@ class TestWhatTheLedgerKeeps:
     different facts, and a backfilled zero becomes a lie in an average.
     """
 
-    async def test_a_timed_call_keeps_its_duration(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        price: LLMPrice,
+    @pytest.mark.parametrize(
+        ("said", "kept"),
+        [
+            ({"duration_ms": 1234.5}, {"duration_ms": 1234.5}),
+            # Zero tool calls is a measurement. Not having counted is not.
+            ({"tool_calls": 0}, {"tool_calls": 0}),
+            # A live call and the turns taken during it share a conversation,
+            # so what a call cost can be read back from the ledger.
+            ({"conversation_id": "c-1"}, {"conversation_id": "c-1"}),
+            (
+                {
+                    "usage": {
+                        "input_tokens": 10,
+                        "output_tokens": 5,
+                        "cache_read_tokens": 900,
+                        "cache_write_tokens": 40,
+                    }
+                },
+                {"cache_read_tokens": 900, "cache_write_tokens": 40},
+            ),
+            ({}, {}),
+        ],
+        ids=["timed", "no-tools-used", "in-a-conversation", "cached", "nothing-said"],
+    )
+    async def test_what_was_measured_is_kept_and_the_rest_is_none_not_zero(
+        self, async_db_session: AsyncSession, said: dict[str, Any], kept: dict[str, Any]
     ) -> None:
-        from app.services.ai.domains.spend import recording as usage_recording
+        row = await _spent(async_db_session, **said)
 
-        with _store_session(async_db_session):
-            await usage_recording.record_usage(
-                action="chat",
-                model_name="gpt-4o",
-                usage={"input_tokens": 10, "output_tokens": 5},
-                user_id="u-timed",
-                duration_ms=1234.5,
-            )
+        measured = {
+            "duration_ms",
+            "tool_calls",
+            "conversation_id",
+            "cache_read_tokens",
+            "cache_write_tokens",
+        }
+        assert row.model_dump(include=measured) == dict.fromkeys(measured) | kept
 
-        stmt = select(LLMUsage).where(LLMUsage.user_id == "u-timed")
-        row = (await async_db_session.exec(stmt)).first()
-        assert row is not None
-        assert row.duration_ms == 1234.5
-
+    @pytest.mark.parametrize(("named", "whose"), [(None, "7"), ("u-named", "u-named")])
     async def test_spend_no_caller_names_is_whoever_it_is_done_for(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        price: LLMPrice,
+        self, async_db_session: AsyncSession, named: str | None, whose: str
     ) -> None:
         """Who it is done for is bound once (``acting_as``: a turn, a
         meeting's bot) and every row written inside is theirs, nothing
         passing it down; one naming its own user keeps it."""
-        from app.core.tools import acting_as
-        from app.services.ai.domains.spend import recording as usage_recording
-
         with acting_as(7, None):
-            with _store_session(async_db_session):
-                for user_id in (None, "u-named"):
-                    await usage_recording.record_usage(
-                        action="tts",
-                        model_name="gpt-4o",
-                        usage={"input_tokens": 1, "output_tokens": 1},
-                        user_id=user_id,
-                    )
+            row = await _spent(async_db_session, action="tts", user_id=named)
 
-        rows = (await async_db_session.exec(select(LLMUsage))).all()
-        assert sorted(r.user_id or "" for r in rows) == ["7", "u-named"]
+        assert row.user_id == whose
 
-    async def test_a_turn_names_its_conversation(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        price: LLMPrice,
-    ) -> None:
-        """A live call and the turns taken during it share a conversation,
-        so what a call cost can be read back from the ledger."""
-        from app.services.ai.domains.spend import recording as usage_recording
-
-        with _store_session(async_db_session):
-            await usage_recording.record_usage(
-                action="chat",
-                model_name="gpt-4o",
-                usage={"input_tokens": 10, "output_tokens": 5},
-                user_id="u-conversation",
-                conversation_id="c-1",
-            )
-
-        stmt = select(LLMUsage).where(LLMUsage.user_id == "u-conversation")
-        row = (await async_db_session.exec(stmt)).first()
-        assert row is not None
-        assert row.conversation_id == "c-1"
-
+    @pytest.mark.parametrize(
+        ("output_ms", "a_second"), [(None, 25.0), (500, 100.0)]
+    )
     async def test_a_timed_call_is_a_point_on_the_live_charts(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        price: LLMPrice,
+        self, async_db_session: AsyncSession, output_ms: int | None, a_second: float
     ) -> None:
         """Pushed as it happens, so throughput and latency chart with no
-        polling: per model, seconds and output tokens a second."""
-        from app.core import series
-        from app.services.ai.domains.spend import recording as usage_recording
+        polling: per model, seconds and output tokens a second. A turn that
+        read its prompt for most of its time charts the whole turn as its
+        latency and the model's speed over its own output time."""
+        await _spent(
+            async_db_session,
+            model_name="ollama/qwen2.5:7b",
+            duration_ms=2000.0,
+            output_ms=output_ms,
+        )
 
-        with _store_session(async_db_session):
-            await usage_recording.record_usage(
-                action="chat",
-                model_name="ollama/qwen2.5:7b",
-                usage={"input_tokens": 10, "output_tokens": 50},
-                user_id="u-live",
-                duration_ms=2000.0,
-            )
         found = await series.read(f"{series.LLM}:", window=60)
         assert {name: [v for _, v in points] for name, points in found.items()} == {
             f"qwen2.5:7b:{series.LATENCY}": [2.0],
-            f"qwen2.5:7b:{series.TOKENS_PER_SECOND}": [25.0],
+            f"qwen2.5:7b:{series.TOKENS_PER_SECOND}": [a_second],
         }
-
-    async def test_tokens_a_second_is_over_the_models_own_output_time(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        price: LLMPrice,
-    ) -> None:
-        """A turn that read its prompt for most of its time charts the
-        whole turn as its latency and the model's speed over its output."""
-        from app.core import series
-        from app.services.ai.domains.spend import recording as usage_recording
-
-        with _store_session(async_db_session):
-            await usage_recording.record_usage(
-                action="chat",
-                model_name="ollama/qwen2.5:7b",
-                usage={"input_tokens": 10, "output_tokens": 50},
-                user_id="u-live",
-                duration_ms=2000.0,
-                output_ms=500,
-            )
-        found = await series.read(f"{series.LLM}:", window=60)
-        assert {name: [v for _, v in points] for name, points in found.items()} == {
-            f"qwen2.5:7b:{series.LATENCY}": [2.0],
-            f"qwen2.5:7b:{series.TOKENS_PER_SECOND}": [100.0],
-        }
-
-    async def test_an_untimed_call_records_nothing_rather_than_zero(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        price: LLMPrice,
-    ) -> None:
-        """A path that does not time itself must be distinguishable from
-        one that ran instantly, or the averages quietly lie."""
-        from app.services.ai.domains.spend import recording as usage_recording
-
-        with _store_session(async_db_session):
-            await usage_recording.record_usage(
-                action="chat",
-                model_name="gpt-4o",
-                usage={"input_tokens": 10, "output_tokens": 5},
-                user_id="u-untimed",
-            )
-
-        stmt = select(LLMUsage).where(LLMUsage.user_id == "u-untimed")
-        row = (await async_db_session.exec(stmt)).first()
-        assert row is not None
-        assert row.duration_ms is None
-
-    async def test_cache_tokens_land_when_the_provider_reports_them(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        price: LLMPrice,
-    ) -> None:
-        """They are already in the usage dict and already in the log line;
-        only the columns were missing."""
-        from app.services.ai.domains.spend import recording as usage_recording
-
-        with _store_session(async_db_session):
-            await usage_recording.record_usage(
-                action="chat",
-                model_name="gpt-4o",
-                usage={
-                    "input_tokens": 10,
-                    "output_tokens": 5,
-                    "cache_read_tokens": 900,
-                    "cache_write_tokens": 40,
-                },
-                user_id="u-cache",
-            )
-
-        stmt = select(LLMUsage).where(LLMUsage.user_id == "u-cache")
-        row = (await async_db_session.exec(stmt)).first()
-        assert row is not None
-        assert row.cache_read_tokens == 900
-        assert row.cache_write_tokens == 40
-
-    async def test_a_provider_that_reports_no_cache_records_nothing(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        price: LLMPrice,
-    ) -> None:
-        """An absent key stays None. Reading it as 0 would claim the
-        provider offered a cache and missed every time."""
-        from app.services.ai.domains.spend import recording as usage_recording
-
-        with _store_session(async_db_session):
-            await usage_recording.record_usage(
-                action="chat",
-                model_name="gpt-4o",
-                usage={"input_tokens": 10, "output_tokens": 5},
-                user_id="u-nocache",
-            )
-
-        stmt = select(LLMUsage).where(LLMUsage.user_id == "u-nocache")
-        row = (await async_db_session.exec(stmt)).first()
-        assert row is not None
-        assert row.cache_read_tokens is None
-        assert row.cache_write_tokens is None
-
-    async def test_a_turn_that_used_no_tools_records_zero_not_null(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        price: LLMPrice,
-    ) -> None:
-        """Zero tool calls is a measurement. Not having counted is not."""
-        from app.services.ai.domains.spend import recording as usage_recording
-
-        with _store_session(async_db_session):
-            await usage_recording.record_usage(
-                action="chat",
-                model_name="gpt-4o",
-                usage={"input_tokens": 10, "output_tokens": 5},
-                user_id="u-notools",
-                tool_calls=0,
-            )
-            await usage_recording.record_usage(
-                action="chat",
-                model_name="gpt-4o",
-                usage={"input_tokens": 10, "output_tokens": 5},
-                user_id="u-uncounted",
-            )
-
-        counted = (
-            await async_db_session.exec(
-                select(LLMUsage).where(LLMUsage.user_id == "u-notools")
-            )
-        ).first()
-        uncounted = (
-            await async_db_session.exec(
-                select(LLMUsage).where(LLMUsage.user_id == "u-uncounted")
-            )
-        ).first()
-        assert counted is not None and counted.tool_calls == 0
-        assert uncounted is not None and uncounted.tool_calls is None
 
 
 class TestRecordUsage:
-    """Tests for the _record_usage method."""
+    """What the service records of a turn on its own model."""
 
-    async def test_record_usage_success(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        price: LLMPrice,
-        mock_ai_settings: Any,
-    ) -> None:
-        """Test recording usage creates an LLMUsage record."""
-        mock_ai_settings.AI_MODEL = "gpt-4o"
-        service = AIService(mock_ai_settings)
-
-        with _store_session(async_db_session):
-            await service._record_usage(
-                action="chat",
-                usage={"input_tokens": 100, "output_tokens": 50},
-                user_id="user-123",
-                success=True,
-            )
-
-        # Verify usage was recorded
-        stmt = select(LLMUsage).where(LLMUsage.user_id == "user-123")
-        usage_record = (await async_db_session.exec(stmt)).first()
-
-        assert usage_record is not None
-        assert usage_record.action == "chat"
-        assert usage_record.input_tokens == 100
-        assert usage_record.output_tokens == 50
-        assert usage_record.success is True
-        assert usage_record.model_id == llm.model_id
-
-    async def test_record_usage_calculates_cost_correctly(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        price: LLMPrice,
-        mock_ai_settings: Any,
-    ) -> None:
-        """Test that cost is calculated correctly from token usage and price."""
-        mock_ai_settings.AI_MODEL = "gpt-4o"
-        service = AIService(mock_ai_settings)
-
-        # Price: input=$5/1M ($0.000005/token), output=$15/1M ($0.000015/token)
-        # Usage: 1000 input tokens, 500 output tokens
-        # Expected cost: (1000 * 0.000005) + (500 * 0.000015) = 0.005 + 0.0075 = 0.0125
-        with _store_session(async_db_session):
-            await service._record_usage(
-                action="chat",
-                usage={"input_tokens": 1000, "output_tokens": 500},
-                user_id="user-456",
-            )
-
-        stmt = select(LLMUsage).where(LLMUsage.user_id == "user-456")
-        usage_record = (await async_db_session.exec(stmt)).first()
-
-        assert usage_record is not None
-        assert abs(usage_record.total_cost - 0.0125) < 0.0001
-
-    async def test_record_usage_missing_llm_logs_warning(
-        self,
-        async_db_session: AsyncSession,
-        mock_ai_settings: Any,
-    ) -> None:
-        """Missing LLM logs a warning but still records the usage row.
-
-        Earlier behaviour dropped the row entirely when the LLM catalog
-        didn't know the model. Current behaviour records it with zero
-        cost so token totals don't silently vanish when a newly-enabled
-        model hasn't been catalogued yet.
-        """
-        mock_ai_settings.AI_MODEL = "nonexistent-model"
-        service = AIService(mock_ai_settings)
-
-        with _store_session(async_db_session):
-            # Should not raise, just log warning
-            await service._record_usage(
-                action="chat",
-                usage={"input_tokens": 100, "output_tokens": 50},
-                user_id="user-789",
-            )
-
-        stmt = select(LLMUsage).where(LLMUsage.user_id == "user-789")
-        usage_record = (await async_db_session.exec(stmt)).first()
-        assert usage_record is not None
-        assert usage_record.model_id == "nonexistent-model"
-        assert usage_record.total_cost == 0.0
-
-    async def test_record_usage_missing_price_zero_cost(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        mock_ai_settings: Any,
-    ) -> None:
-        """Test that missing price results in zero cost."""
-        # Note: sample_price fixture not used - no price in DB
-        mock_ai_settings.AI_MODEL = "gpt-4o"
-        service = AIService(mock_ai_settings)
-
-        with _store_session(async_db_session):
-            await service._record_usage(
-                action="chat",
-                usage={"input_tokens": 100, "output_tokens": 50},
-                user_id="user-noprice",
-            )
-
-        stmt = select(LLMUsage).where(LLMUsage.user_id == "user-noprice")
-        usage_record = (await async_db_session.exec(stmt)).first()
-
-        assert usage_record is not None
-        assert usage_record.total_cost == 0.0
-
-    async def test_record_usage_with_error(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        price: LLMPrice,
-        mock_ai_settings: Any,
-    ) -> None:
-        """Test recording a failed request with error message."""
-        mock_ai_settings.AI_MODEL = "gpt-4o"
-        service = AIService(mock_ai_settings)
-
-        with _store_session(async_db_session):
-            await service._record_usage(
-                action="chat",
-                usage={"input_tokens": 50, "output_tokens": 0},
-                user_id="user-error",
-                success=False,
-                error_message="Rate limit exceeded",
-            )
-
-        stmt = select(LLMUsage).where(LLMUsage.user_id == "user-error")
-        usage_record = (await async_db_session.exec(stmt)).first()
-
-        assert usage_record is not None
-        assert usage_record.success is False
-        assert usage_record.error_message == "Rate limit exceeded"
-        assert usage_record.output_tokens == 0
-
-    async def test_record_usage_strips_vendor_prefix(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        price: LLMPrice,
-        mock_ai_settings: Any,
-    ) -> None:
-        """Test that vendor prefix is stripped from model name."""
-        # Model name with vendor prefix: "openai/gpt-4o"
-        mock_ai_settings.AI_MODEL = "openai/gpt-4o"
-        service = AIService(mock_ai_settings)
-
-        with _store_session(async_db_session):
-            await service._record_usage(
-                action="chat",
-                usage={"input_tokens": 100, "output_tokens": 50},
-                user_id="user-prefix",
-            )
-
-        stmt = select(LLMUsage).where(LLMUsage.user_id == "user-prefix")
-        usage_record = (await async_db_session.exec(stmt)).first()
-
-        # Should find the LLM by stripped model_id "gpt-4o"
-        assert usage_record is not None
-        assert usage_record.model_id == llm.model_id
-
-    async def test_a_hugging_face_owner_is_kept_so_the_row_finds_its_model(
-        self, async_db_session: AsyncSession, mock_ai_settings: Any
-    ) -> None:
-        """Only a provider's prefix comes off. ``mlx-community/...`` is the
-        model's own id: cut to its repo, a local engine's turns matched no
-        catalog row, so they had no engine and no vendor (2026-12-12)."""
-        mock_ai_settings.AI_MODEL = "mlx-community/Qwen4-35B-A3B-4bit"
-        service = AIService(mock_ai_settings)
-
-        with _store_session(async_db_session):
-            await service._record_usage(
-                action="chat",
-                usage={"input_tokens": 10, "output_tokens": 5},
-                user_id="user-hf",
-            )
-
-        stmt = select(LLMUsage).where(LLMUsage.user_id == "user-hf")
-        row = (await async_db_session.exec(stmt)).first()
-        assert row is not None
-        assert row.model_id == "mlx-community/Qwen4-35B-A3B-4bit"
-
-    async def test_record_usage_database_error_doesnt_fail(
-        self,
-        mock_ai_settings: Any,
-    ) -> None:
-        """Test that database errors don't crash the request."""
-        mock_ai_settings.AI_MODEL = "gpt-4o"
-        service = AIService(mock_ai_settings)
-
-        @asynccontextmanager
-        async def failing() -> AsyncGenerator[AsyncSession]:
-            raise Exception("Database connection failed")
-            yield  # pragma: no cover
-
-        with patch("app.services.ai.domains.spend.recording.get_async_session", failing):
-            # Should not raise, just log error
-            await service._record_usage(
-                action="chat",
-                usage={"input_tokens": 100, "output_tokens": 50},
-                user_id="user-fail",
-            )
-
-        # Test passes if no exception was raised
-
-
-class TestGetUsageStats:
-    """Tests for get_usage_stats aggregation method."""
-
-    async def test_get_usage_stats_empty_database(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        mock_ai_settings: Any,
-    ) -> None:
-        """Test stats return zeros when no usage records exist."""
-        service = AIService(mock_ai_settings)
-        with _store_session(async_db_session):
-            stats = await service.get_usage_stats()
-
-        assert stats.total_tokens == 0
-        assert stats.total_requests == 0
-        assert stats.total_cost == 0.0
-        assert stats.success_rate == 100.0
-        assert stats.models == []
-        assert stats.recent_activity == []
-
-    async def test_get_usage_stats_with_data(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        mock_ai_settings: Any,
-    ) -> None:
-        """Test stats aggregation with usage records."""
-        usage1 = LLMUsage(
-            model_id=llm.model_id,
-            user_id="user-1",
-            input_tokens=100,
-            output_tokens=50,
-            total_cost=0.001,
-            success=True,
-            action="chat",
+    async def _recorded(
+        self, db: AsyncSession, settings: MagicMock, model: str, **said: Any
+    ) -> LLMUsage:
+        settings.AI_MODEL = model
+        await AIService(settings)._record_usage(
+            **{
+                "action": "chat",
+                "usage": {"input_tokens": 1000, "output_tokens": 500},
+                "user_id": "u",
+            }
+            | said
         )
-        usage2 = LLMUsage(
-            model_id=llm.model_id,
-            user_id="user-1",
-            input_tokens=200,
-            output_tokens=100,
-            total_cost=0.002,
-            success=True,
-            action="chat",
-        )
-        async_db_session.add(usage1)
-        async_db_session.add(usage2)
-        await async_db_session.commit()
+        [row] = await rows_of(db, LLMUsage)
+        return row
 
-        service = AIService(mock_ai_settings)
-        with _store_session(async_db_session):
-            stats = await service.get_usage_stats()
-
-        assert stats.total_tokens == 450  # 100+50+200+100
-        assert stats.input_tokens == 300
-        assert stats.output_tokens == 150
-        assert stats.total_requests == 2
-        assert abs(stats.total_cost - 0.003) < 0.0001
-        assert stats.success_rate == 100.0
-
-    async def test_get_usage_stats_model_breakdown(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        vendor: LLMOrg,
-        mock_ai_settings: Any,
+    @pytest.mark.usefixtures("price")
+    @pytest.mark.parametrize("model", ["gpt-4o", "openai/gpt-4o"])
+    async def test_a_turn_is_kept_at_its_models_price(
+        self, async_db_session: AsyncSession, mock_ai_settings: MagicMock, model: str
     ) -> None:
-        """Test model breakdown aggregation."""
-        usage = LLMUsage(
-            model_id=llm.model_id,
-            user_id="user-1",
-            input_tokens=100,
-            output_tokens=50,
-            total_cost=0.001,
-            success=True,
-            action="chat",
+        row = await self._recorded(async_db_session, mock_ai_settings, model)
+
+        assert (row.action, row.user_id, row.success) == ("chat", "u", True)
+        assert (row.model_id, row.input_tokens, row.output_tokens) == (
+            "gpt-4o",
+            1000,
+            500,
         )
-        async_db_session.add(usage)
-        await async_db_session.commit()
+        assert row.total_cost == pytest.approx(0.0125)  # $0.005 in, $0.0075 out
 
-        service = AIService(mock_ai_settings)
-        with _store_session(async_db_session):
-            stats = await service.get_usage_stats()
-
-        assert len(stats.models) == 1
-        model_stats = stats.models[0]
-        assert model_stats.model_id == "gpt-4o"
-        assert model_stats.vendor == "openai"
-        assert model_stats.requests == 1
-        assert model_stats.percentage == 100.0
-
-    async def test_get_usage_stats_recent_activity(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        mock_ai_settings: Any,
+    @pytest.mark.usefixtures("price")
+    async def test_a_turn_that_failed_is_kept_with_why(
+        self, async_db_session: AsyncSession, mock_ai_settings: MagicMock
     ) -> None:
-        """Test recent activity returns correct entries."""
-        usage = LLMUsage(
-            model_id=llm.model_id,
-            user_id="user-1",
-            input_tokens=100,
-            output_tokens=50,
-            total_cost=0.001,
-            success=True,
-            action="chat",
-        )
-        async_db_session.add(usage)
-        await async_db_session.commit()
-
-        service = AIService(mock_ai_settings)
-        with _store_session(async_db_session):
-            stats = await service.get_usage_stats(recent_limit=5)
-
-        assert len(stats.recent_activity) == 1
-        activity = stats.recent_activity[0]
-        # Recent activity reports the raw ``model_id`` (the stable
-        # catalog key), not the display title. When the FK was dropped
-        # and usage decoupled from the catalog, the join that pulled
-        # display names went with it — orphan usage rows can outlive
-        # their catalog entry, so the usable stable value is ``model_id``.
-        assert activity.model == llm.model_id
-        # ``tokens`` was split into ``input_tokens`` + ``output_tokens``
-        # so the UI can render prompt vs completion spend separately.
-        assert activity.input_tokens == 100
-        assert activity.output_tokens == 50
-        assert activity.success is True
-        assert activity.action == "chat"
-
-    async def test_get_usage_stats_user_filter(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        mock_ai_settings: Any,
-    ) -> None:
-        """Test filtering by user_id."""
-        usage1 = LLMUsage(
-            model_id=llm.model_id,
-            user_id="user-1",
-            input_tokens=100,
-            output_tokens=50,
-            total_cost=0.001,
-            success=True,
-            action="chat",
-        )
-        usage2 = LLMUsage(
-            model_id=llm.model_id,
-            user_id="user-2",
-            input_tokens=200,
-            output_tokens=100,
-            total_cost=0.002,
-            success=True,
-            action="chat",
-        )
-        async_db_session.add(usage1)
-        async_db_session.add(usage2)
-        await async_db_session.commit()
-
-        service = AIService(mock_ai_settings)
-        with _store_session(async_db_session):
-            stats = await service.get_usage_stats(user_id="user-1")
-
-        assert stats.total_requests == 1
-        assert stats.total_tokens == 150
-
-    async def test_get_usage_stats_success_rate(
-        self,
-        async_db_session: AsyncSession,
-        llm: LargeLanguageModel,
-        mock_ai_settings: Any,
-    ) -> None:
-        """Test success rate calculation with failures."""
-        usage1 = LLMUsage(
-            model_id=llm.model_id,
-            user_id="user-1",
-            input_tokens=100,
-            output_tokens=50,
-            total_cost=0.001,
-            success=True,
-            action="chat",
-        )
-        usage2 = LLMUsage(
-            model_id=llm.model_id,
-            user_id="user-1",
-            input_tokens=100,
-            output_tokens=0,
-            total_cost=0.0,
+        row = await self._recorded(
+            async_db_session,
+            mock_ai_settings,
+            "gpt-4o",
+            usage={"input_tokens": 50, "output_tokens": 0},
             success=False,
-            action="chat",
-            error_message="Provider error",
+            error_message="Rate limit exceeded",
         )
-        async_db_session.add(usage1)
-        async_db_session.add(usage2)
+
+        assert (row.success, row.error_message) == (False, "Rate limit exceeded")
+        assert row.output_tokens == 0
+
+    @pytest.mark.usefixtures("llm")
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "gpt-4o",  # in the catalog, with no price
+            # Dropped, a newly enabled model's token totals silently vanished.
+            "nonexistent-model",
+            # Only a provider's prefix comes off. ``mlx-community/...`` is the
+            # model's own id: cut to its repo, a local engine's turns matched
+            # no catalog row, so they had no engine and no vendor (2026-12-12).
+            "mlx-community/Qwen4-35B-A3B-4bit",
+        ],
+    )
+    async def test_a_model_with_no_price_is_kept_at_no_cost(
+        self, async_db_session: AsyncSession, mock_ai_settings: MagicMock, model: str
+    ) -> None:
+        row = await self._recorded(async_db_session, mock_ai_settings, model)
+
+        assert (row.model_id, row.input_tokens, row.total_cost) == (model, 1000, 0.0)
+
+    async def test_a_ledger_that_cannot_be_written_does_not_fail_the_turn(
+        self, mock_ai_settings: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        down = MagicMock(side_effect=RuntimeError("Database connection failed"))
+        monkeypatch.setattr(recording, "get_async_session", down)
+
+        await AIService(mock_ai_settings)._record_usage(
+            action="chat", usage={"input_tokens": 1, "output_tokens": 1}, user_id="u"
+        )
+
+        down.assert_called()
+
+
+def _used(**said: Any) -> LLMUsage:
+    """A ledger row: a chat call that worked, unless ``said`` otherwise."""
+    fields: dict[str, Any] = {
+        "model_id": "gpt-4o",
+        "user_id": "user-1",
+        "input_tokens": 100,
+        "output_tokens": 50,
+        "total_cost": 0.001,
+        "success": True,
+        "action": "chat",
+    }
+    return LLMUsage(**fields | said)
+
+
+@pytest.mark.usefixtures("llm")
+class TestUsageStats:
+    async def test_with_nothing_used_they_are_zeros(
+        self, ai_service: AIService
+    ) -> None:
+        stats = await ai_service.get_usage_stats()
+
+        assert (stats.total_tokens, stats.total_requests, stats.total_cost) == (0, 0, 0)
+        assert stats.success_rate == 100.0
+        assert (stats.models, stats.recent_activity) == ([], [])
+
+    async def test_they_total_every_call_or_one_users(
+        self, async_db_session: AsyncSession, ai_service: AIService
+    ) -> None:
+        other = _used(
+            user_id="user-2", input_tokens=200, output_tokens=100, total_cost=0.002
+        )
+        failed = _used(output_tokens=0, total_cost=0.0, success=False)
+        async_db_session.add_all([_used(), other, failed])
         await async_db_session.commit()
 
-        service = AIService(mock_ai_settings)
-        with _store_session(async_db_session):
-            stats = await service.get_usage_stats()
+        everyones = await ai_service.get_usage_stats()
+        ones = await ai_service.get_usage_stats(user_id="user-1")
 
-        assert stats.total_requests == 2
-        assert stats.success_rate == 50.0
+        totals = [
+            (s.total_requests, s.input_tokens, s.output_tokens, s.total_tokens)
+            for s in (everyones, ones)
+        ]
+        assert totals == [(3, 400, 150, 550), (2, 200, 50, 250)]
+        assert everyones.total_cost == pytest.approx(0.003)
+        assert everyones.success_rate == pytest.approx(66.7, abs=0.1)
+        assert ones.success_rate == 50.0
+
+    async def test_a_call_is_told_by_model_and_as_recent(
+        self, async_db_session: AsyncSession, ai_service: AIService
+    ) -> None:
+        async_db_session.add(_used())
+        await async_db_session.commit()
+
+        stats = await ai_service.get_usage_stats(recent_limit=5)
+
+        [model] = stats.models
+        assert (model.model_id, model.vendor) == ("gpt-4o", "openai")
+        assert (model.requests, model.percentage) == (1, 100.0)
+        [recent] = stats.recent_activity
+        # The catalog key, not the title: a row can outlive its catalog entry.
+        assert recent.model == "gpt-4o"
+        assert (recent.input_tokens, recent.output_tokens) == (100, 50)
+        assert (recent.success, recent.action) == (True, "chat")
 
 
 class TestTheLedgerRowIsStoredNaive:
@@ -827,12 +356,8 @@ class TestTheLedgerRowIsStoredNaive:
     the value is checked on its way in."""
 
     async def test_the_timestamp_has_no_zone(
-        self, async_db_session: AsyncSession, llm: LargeLanguageModel, price: LLMPrice
+        self, async_db_session: AsyncSession
     ) -> None:
-        from sqlalchemy import event
-
-        from app.services.ai.domains.spend.recording import record_usage
-
         seen: list[datetime] = []
 
         def capture(_mapper: Any, _conn: Any, target: LLMUsage) -> None:
@@ -840,10 +365,9 @@ class TestTheLedgerRowIsStoredNaive:
 
         event.listen(LLMUsage, "before_insert", capture)
         try:
-            with _store_session(async_db_session):
-                await record_usage(
-                    "chat", "gpt-4o", {"input_tokens": 1, "output_tokens": 1}, "u-tz"
-                )
+            await recording.record_usage(
+                "chat", "gpt-4o", {"input_tokens": 1, "output_tokens": 1}, "u-tz"
+            )
             # The real session commits on exit; the test's does not.
             await async_db_session.flush()
         finally:
@@ -865,24 +389,11 @@ async def test_recent_models_are_newest_first_each_once(
 ) -> None:
     """The chat picker leads with the models last used: from the usage
     ledger, most recent first, each model once."""
-    from datetime import timedelta
-
-    from app.services.ai.domains.llm.queries import recent_model_ids
-
     now = datetime.now(UTC)
-    for model_id, minutes_ago in (("a", 30), ("b", 20), ("a", 10), ("c", 40)):
-        async_db_session.add(
-            LLMUsage(
-                model_id=model_id,
-                user_id="u",
-                input_tokens=1,
-                output_tokens=1,
-                total_cost=0.0,
-                success=True,
-                action="chat",
-                timestamp=now - timedelta(minutes=minutes_ago),
-            )
-        )
+    async_db_session.add_all(
+        _used(model_id=model_id, timestamp=now - timedelta(minutes=minutes_ago))
+        for model_id, minutes_ago in (("a", 30), ("b", 20), ("a", 10), ("c", 40))
+    )
     await async_db_session.commit()
 
     assert await recent_model_ids(async_db_session, 2) == ["a", "b"]

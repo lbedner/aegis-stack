@@ -11,7 +11,7 @@ import pytest
 from app.components.web_frontend import overseer_scheduler
 from app.services.system.models import ComponentStatus
 from tests.web.dom import none, one, select, text
-from tests.web.overseer import on_session, sign_in, status_with
+from tests.web.overseer import on_session, page_html, sign_in, status_with
 
 SOON = (datetime.now(UTC) + timedelta(hours=5)).isoformat()
 PAST = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
@@ -89,10 +89,7 @@ def signed_in(
 
 
 def _get(client: TestClient, section: str = "", query: str = "") -> str:
-    url = "/overseer/components/scheduler" + (f"/{section}" if section else "") + query
-    response = client.get(url)
-    assert response.status_code == 200
-    return response.text
+    return page_html(client, "/overseer/components/scheduler", section, query)
 
 
 def _rows(html: str) -> list[Any]:
@@ -116,16 +113,18 @@ class TestSections:
 class TestOverview:
     """The counts and state live in the clock's own style, not in cards."""
 
-    def test_the_legend_sums_up_the_jobs(self, signed_in: TestClient) -> None:
+    def test_the_legend_sums_up_the_jobs_and_the_hub_says_it_is_running(
+        self, signed_in: TestClient
+    ) -> None:
         html = _get(signed_in)
         summary = text(one(html, "#scheduler-summary"))
         assert "2 jobs" in summary and "2 active" in summary and "0 paused" in summary
         none(html, "#scheduler-figures")
         none(html, "#card-current-status")
 
-    def test_the_hub_says_whether_it_is_running(self, signed_in: TestClient) -> None:
-        hub = one(_get(signed_in), "#scheduler-clock [data-hub=live]")
+        hub = one(html, "#scheduler-clock [data-hub=live]")
         assert "running" in text(hub)
+        assert "UTC" in text(hub) and "store" in text(hub)
         none(hub, ".text-aegis-amber")
 
 
@@ -144,9 +143,18 @@ class TestClock:
         assert "every 15s" in text(one(html, "#scheduler-legend [data-intervals]"))
         one(html, "#scheduler-clock .clock__band--live")
 
-    def test_the_hand_runs_on_real_time(self, signed_in: TestClient) -> None:
-        hand = one(_get(signed_in), "#scheduler-clock .clock__hand")
+        hand = one(html, "#scheduler-clock .clock__hand")
         assert hand.get("style").startswith("animation-delay: -")
+
+        slot = one(html, "#scheduler-clock .clock__slot")
+        assert slot.get("style") == f"--angle: {slot.get('data-angle')}deg"
+        assert (
+            one(slot, "button.clock__job")
+            .get("aria-label")
+            .startswith("Daily Database Backup")
+        )
+        row = one(html, "#scheduler-legend [data-job-id]")
+        assert row.get("data-job-id") == slot.get("data-job-id")
 
     def test_history_draws_coloured_arcs_on_the_request_session(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
@@ -170,16 +178,13 @@ class TestClock:
         assert seen["db"] is REQUEST_SESSION
         assert "database_backup" in seen["ids"]
 
-    def test_the_dial_names_its_timezone_and_store(self, signed_in: TestClient) -> None:
-        hub = text(one(_get(signed_in), "#scheduler-clock [data-hub=live]"))
-        assert "UTC" in hub
-        assert "store" in hub
-
 
 class TestMovingJobs:
     """Jobs are picked and dragged; the hand always shows now."""
 
-    def test_the_hand_is_not_draggable(self, signed_in: TestClient) -> None:
+    def test_a_job_is_picked_dragged_and_reset_never_the_hand(
+        self, signed_in: TestClient
+    ) -> None:
         html = _get(signed_in)
         assert (
             one(html, "#scheduler-clock-view")
@@ -190,24 +195,6 @@ class TestMovingJobs:
         assert clock.get("@pointerdown") is None
         assert one(clock, ".clock__hand").get(":style") is None
 
-    def test_each_job_is_a_selectable_slot_at_its_angle(
-        self, signed_in: TestClient
-    ) -> None:
-        html = _get(signed_in)
-        slot = one(html, "#scheduler-clock .clock__slot")
-        assert slot.get("style") == f"--angle: {slot.get('data-angle')}deg"
-        assert (
-            one(slot, "button.clock__job")
-            .get("aria-label")
-            .startswith("Daily Database Backup")
-        )
-        row = one(html, "#scheduler-legend [data-job-id]")
-        assert row.get("data-job-id") == slot.get("data-job-id")
-
-    def test_hovering_a_job_previews_it_and_says_it_can_be_moved(
-        self, signed_in: TestClient
-    ) -> None:
-        html = _get(signed_in)
         hub = one(html, "#scheduler-clock [data-hub=hover]")
         assert "click" in text(hub)
         dot = one(html, "#scheduler-clock .clock__job")
@@ -215,18 +202,14 @@ class TestMovingJobs:
         for el in (dot, row):
             assert el.get("@mouseenter") and el.get("@mouseleave")
 
-    def test_clicking_away_returns_to_neutral(self, signed_in: TestClient) -> None:
-        html = _get(signed_in)
         view = one(html, "#scheduler-clock-view")
         assert view.get("@click.outside") == "neutral()"
         assert view.get("@keydown.escape") == "neutral()"
         assert one(html, "#scheduler-clock").get("@click") == "clickDial($event)"
 
-    def test_a_moved_job_can_be_reset(self, signed_in: TestClient) -> None:
-        one(_get(signed_in), "#scheduler-clock button[data-reset]")
+        one(html, "#scheduler-clock button[data-reset]")
 
-    def test_a_moved_job_says_it_is_only_a_preview(self, signed_in: TestClient) -> None:
-        note = one(_get(signed_in), "#scheduler-clock [data-hub=move] [data-preview]")
+        note = one(html, "#scheduler-clock [data-hub=move] [data-preview]")
         assert note.get("x-show") == "isMoved()"
         assert "not saved" in text(note)
 
@@ -241,22 +224,17 @@ class TestJobs:
         assert cells[0][3] == "Active"
         assert cells[1][1] == "Past due"
 
-    def test_names_and_schedules_wrap_so_status_stays_in_view(
-        self, signed_in: TestClient
-    ) -> None:
+        badge = one(rows[1], "[data-tone]")
+        assert badge.get("data-tone") == "warn"
+
         # In a narrow window (or a zoomed one) the long columns take a
         # second line rather than push Status out past the card's edge.
-        row = _rows(_get(signed_in, "jobs"))[0]
-        name, _next, schedule, status = row.cssselect("td")[1:]
+        name, _next, schedule, status = rows[0].cssselect("td")[1:]
         assert "whitespace-normal" in name.get("class")
         assert "whitespace-normal" in schedule.get("class")
         assert "whitespace-nowrap" in status.get("class")
 
-    def test_past_due_job_is_flagged(self, signed_in: TestClient) -> None:
-        badge = one(_rows(_get(signed_in, "jobs"))[1], "[data-tone]")
-        assert badge.get("data-tone") == "warn"
-
-    def test_detail_shows_description_function_and_run_now(
+    def test_detail_shows_description_function_run_now_and_history(
         self, signed_in: TestClient
     ) -> None:
         detail = select(_get(signed_in, "jobs"), "tr[data-detail]")[0]
@@ -266,6 +244,12 @@ class TestJobs:
         assert (
             run.get("hx-get")
             == "/partials/overseer/scheduler/confirm/run/database_backup"
+        )
+
+        link = one(detail, "a[data-history]")
+        assert (
+            link.get("href")
+            == "/overseer/components/scheduler/history?job=database_backup"
         )
 
 
@@ -297,14 +281,6 @@ class TestJobDetail:
         assert "No runs yet" in text(one(heartbeat, "[data-stats]"))
         assert seen["db"] is REQUEST_SESSION
 
-    def test_links_to_its_history(self, signed_in: TestClient) -> None:
-        detail = select(_get(signed_in, "jobs"), "tr[data-detail]")[0]
-        link = one(detail, "a[data-history]")
-        assert (
-            link.get("href")
-            == "/overseer/components/scheduler/history?job=database_backup"
-        )
-
 
 class TestRunNow:
     def test_confirmation_calls_the_api(self, signed_in: TestClient) -> None:
@@ -333,9 +309,7 @@ class TestHistory:
         assert one(row, "[data-tone]").get("data-tone") == "error"
         assert "disk full" in text(one(html, "tr[data-detail]"))
 
-    def test_names_wrap_so_status_stays_in_view(self, signed_in: TestClient) -> None:
         # The same names as the Jobs table, so the same second line.
-        row = _rows(_get(signed_in, "history"))[0]
         job, _duration, _started, status = row.cssselect("td")[1:]
         assert "whitespace-normal" in job.get("class")
         assert "whitespace-nowrap" in status.get("class")
@@ -379,16 +353,10 @@ class TestHistory:
             == 404
         )
 
-    def test_reads_on_the_request_session(
-        self, signed_in: TestClient, seen: dict[str, Any]
-    ) -> None:
-        _get(signed_in, "history")
-        assert seen["db"] is REQUEST_SESSION
-
     def test_status_filter_is_passed_through(
         self, signed_in: TestClient, seen: dict[str, Any]
     ) -> None:
-        html = _get(signed_in, "history", "?status=failed")
+        html = _get(signed_in, "history", "status=failed")
         assert seen["status"] == "failed"
         chip = one(html, 'a[aria-current="page"][href*="status="]')
         assert text(chip) == "Failed"
@@ -396,7 +364,7 @@ class TestHistory:
     def test_pages_through_the_history(
         self, signed_in: TestClient, seen: dict[str, Any]
     ) -> None:
-        html = _get(signed_in, "history", "?page=2")
+        html = _get(signed_in, "history", "page=2")
         assert seen["offset"] == overseer_scheduler.PAGE_SIZE
         one(html, 'nav[aria-label="Pagination"] a[rel="prev"]')
         one(html, 'nav[aria-label="Pagination"] a[rel="next"]')
@@ -404,7 +372,7 @@ class TestHistory:
     def test_filters_to_one_job_and_keeps_it_across_pages_and_status(
         self, signed_in: TestClient, seen: dict[str, Any]
     ) -> None:
-        html = _get(signed_in, "history", "?job=database_backup&status=failed")
+        html = _get(signed_in, "history", "job=database_backup&status=failed")
         assert seen["job_id"] == "database_backup"
         assert seen["status"] == "failed"
         chip = one(html, "[data-job-filter]")
@@ -417,10 +385,11 @@ class TestHistory:
         all_status = select(html, 'nav[aria-label="Filter by status"] a')[0]
         assert all_status.get("href").endswith("?job=database_backup")
 
-    def test_without_a_job_filter_every_job_is_read(
+    def test_every_jobs_runs_are_read_on_the_request_session(
         self, signed_in: TestClient, seen: dict[str, Any]
     ) -> None:
         html = _get(signed_in, "history")
+        assert seen["db"] is REQUEST_SESSION
         assert seen["job_id"] is None
         none(html, "[data-job-filter]")
 

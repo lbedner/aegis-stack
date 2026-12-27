@@ -37,8 +37,8 @@ from app.services.system.ui import registry_key
 from tests import _db_activity as activity
 from tests._audit import recording
 from tests._ontology import model_of
-from tests.web.dom import none, one, select, table_rows, table_text, text
-from tests.web.overseer import sign_in, status_with
+from tests.web.dom import figures, none, one, select, table_rows, table_text, text
+from tests.web.overseer import page_html, sign_in, status_with
 
 POSTGRES: dict[str, Any] = {
     "implementation": "postgresql",
@@ -117,16 +117,7 @@ def sqlite(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClien
 
 
 def _get(client: TestClient, tab: str = "") -> str:
-    response = client.get("/overseer/components/database" + (f"/{tab}" if tab else ""))
-    assert response.status_code == 200
-    return response.text
-
-
-def _figures(html: str) -> dict[str, str]:
-    return {
-        text(one(cell, "dt")): text(one(cell, "dd"))
-        for cell in select(html, "#database-figures > div")
-    }
+    return page_html(client, "/overseer/components/database", tab)
 
 
 class TestSections:
@@ -156,10 +147,10 @@ class TestSections:
 
 class TestOverview:
     def test_postgres_figures(self, postgres: TestClient) -> None:
-        figures = _figures(_get(postgres))
-        assert figures["Total rows"] == "1,234"
-        assert figures["Database size"] == "8 MB"
-        assert figures["Connections"] == "3 / 100"
+        shown = figures(_get(postgres), "#database-figures")
+        assert shown["Total rows"] == "1,234"
+        assert shown["Database size"] == "8 MB"
+        assert shown["Connections"] == "3 / 100"
 
     def test_url_points_at_localhost_and_hides_the_password(
         self, postgres: TestClient
@@ -169,9 +160,9 @@ class TestOverview:
         assert "s3cret" not in url
 
     def test_sqlite_figures(self, sqlite: TestClient) -> None:
-        figures = _figures(_get(sqlite))
-        assert figures["Database size"] == "120 KB"
-        assert figures["Connections"] == "1"
+        shown = figures(_get(sqlite), "#database-figures")
+        assert shown["Database size"] == "120 KB"
+        assert shown["Connections"] == "1"
 
 
 TABLES = overseer_database_browser.TABLES_URL
@@ -179,10 +170,9 @@ QUERY = overseer_database_browser.QUERY_URL
 
 
 def _tab(client: TestClient, table: str, tab: str = "") -> str:
-    query = f"?table={table}" + (f"&tab={tab}" if tab else "")
-    response = client.get(TABLES + query)
-    assert response.status_code == 200
-    return response.text
+    return page_html(
+        client, TABLES, query=f"table={table}" + (f"&tab={tab}" if tab else "")
+    )
 
 
 class TestTables:

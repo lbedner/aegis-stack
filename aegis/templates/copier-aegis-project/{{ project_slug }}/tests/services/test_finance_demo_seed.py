@@ -12,6 +12,7 @@ import pytest
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services import change_queue
 from app.services.change_queue import PendingChange
 from app.services.finance.models import (
     FinanceAccount,
@@ -25,6 +26,10 @@ from app.services.finance.models import (
 )
 from app.services.finance.seeds import demo_seed
 from app.services.finance.service import FinanceService
+from tests._services import Reruns
+from tests._session import rows_of
+from tests.services._finance_factories import seed_account as _account
+from tests.services._finance_factories import seed_txn as _txn
 
 OWNER = 1
 
@@ -34,8 +39,17 @@ async def _accounts(session: AsyncSession) -> list[FinanceAccount]:
     return list((await session.exec(query)).all())
 
 
-async def _transactions(session: AsyncSession) -> list[FinanceTransaction]:
-    return list((await session.exec(select(FinanceTransaction))).all())
+async def _seed(session: AsyncSession) -> demo_seed.DemoSeedResult:
+    """The demo household, and what the seeder said it wrote."""
+    result = await demo_seed.seed_demo(session, owner_user_id=OWNER)
+    await session.commit()
+    return result
+
+
+async def _clear(session: AsyncSession) -> int:
+    removed = await demo_seed.clear_demo(session, owner_user_id=OWNER)
+    await session.commit()
+    return removed
 
 
 class TestLedgerPlan:
@@ -144,139 +158,87 @@ class TestTheHouseholdIsLegible:
 
 
 class TestSeedDemo:
-    @pytest.mark.asyncio
     async def test_creates_the_expected_account_set(
         self, async_db_session: AsyncSession
     ) -> None:
-        result = await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
-
+        seeded = await _seed(async_db_session)
         accounts = await _accounts(async_db_session)
+
         assert {a.name for a in accounts} == set(demo_seed.DEMO_ACCOUNT_NAMES)
         assert 4 <= len(accounts) <= 6
-        assert result.accounts == len(accounts)
+        assert seeded.accounts == len(accounts)
         # Every type the dashboard renders differently is represented.
-        types = {a.account_type for a in accounts}
-        assert {"checking", "savings", "credit_card", "property"} <= types
+        held = {a.account_type: a.current_balance for a in accounts}
+        assert {"checking", "savings", "credit_card", "property"} <= set(held)
         assert {a.classification for a in accounts} == {"asset", "liability"}
+        # What they have put by shows beside the house: charted together,
+        # $800 of savings and a $17k brokerage were no bar at all next to a
+        # $533k house (2026-12-23).
+        assert held["savings"] * 10 > held["property"]
+        assert held["brokerage"] * 3 > held["property"]
 
-    @pytest.mark.asyncio
     async def test_creates_a_populated_ledger(
         self, async_db_session: AsyncSession
     ) -> None:
-        result = await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
+        await _seed(async_db_session)
+        rows = await rows_of(async_db_session, FinanceTransaction)
 
-        transactions = await _transactions(async_db_session)
-        assert result.transactions > 0
-        assert len(transactions) == result.transactions
-        span_days = (
-            max(t.date_ for t in transactions) - min(t.date_ for t in transactions)
-        ).days
-        assert span_days >= 150, "expected at least ~6 months of history"
-
-    @pytest.mark.asyncio
-    async def test_rows_look_imported(self, async_db_session: AsyncSession) -> None:
-        """A bank import always fills original_description; a seeded row
-        without it re-imports as an edit instead of a duplicate."""
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-
-        rows = await _transactions(async_db_session)
-        assert rows
+        days = [t.date_ for t in rows]
+        assert max(days) - min(days) >= timedelta(days=150), "about 6 months"
+        # A bank import always fills original_description; a seeded row
+        # without it re-imports as an edit instead of a duplicate.
         assert all(r.original_description == r.name for r in rows)
 
-    @pytest.mark.asyncio
-    async def test_records_splits_and_a_confirmed_transfer(
+    async def test_reported_counts_match_what_is_in_the_database(
         self, async_db_session: AsyncSession
     ) -> None:
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
+        """The CLI prints these numbers, so they have to be the real ones.
 
-        splits = (await async_db_session.exec(select(FinanceTransactionSplit))).all()
-        assert splits, "expected at least one split transaction"
+        The detectors also run inside the import lane, so counting a
+        detector's own return value undercounts everything it already did.
+        """
+        seeded = await _seed(async_db_session)
+        reported = {
+            FinanceTransaction: seeded.transactions,
+            FinanceTransactionSplit: seeded.splits,
+            FinanceTransfer: seeded.transfers,
+            FinanceRecurringStream: seeded.recurring,
+        }
+        written = {m: await rows_of(async_db_session, m) for m in reported}
 
-        transfers = (await async_db_session.exec(select(FinanceTransfer))).all()
-        confirmed = [t for t in transfers if t.status == "confirmed"]
-        assert confirmed, "expected at least one auto-paired transfer"
-
-    @pytest.mark.asyncio
-    async def test_routes_recent_activity_through_the_import_lane(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        """The most recent slice arrives as a file import, so the import
-        history surface is populated too."""
-        result = await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
-
-        batches = (await async_db_session.exec(select(FinanceImportBatch))).all()
-        assert batches, "expected an import batch"
+        assert reported == {model: len(rows) for model, rows in written.items()}
+        assert all(written.values()), reported
+        assert "confirmed" in {t.status for t in written[FinanceTransfer]}
+        # The most recent slice arrives as a file import, so the import
+        # history surface is populated too.
+        batches = await rows_of(async_db_session, FinanceImportBatch)
         assert sum(b.rows_total for b in batches) > 0
-        assert result.imported_rows > 0
+        assert seeded.imported_rows > 0
 
-    @pytest.mark.asyncio
     async def test_net_worth_snapshots_span_the_window_and_move(
         self, async_db_session: AsyncSession
     ) -> None:
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
+        await _seed(async_db_session)
+        snapshots = await rows_of(async_db_session, FinanceNetWorthSnapshot)
 
-        snapshots = (
-            await async_db_session.exec(
-                select(FinanceNetWorthSnapshot).order_by(
-                    FinanceNetWorthSnapshot.as_of_date
-                )
-            )
-        ).all()
         assert len(snapshots) >= 150, "expected a multi-month net-worth series"
         values = {s.net_worth_amount for s in snapshots}
         assert len(values) > 1, "net worth should curve, not flatline"
 
-    @pytest.mark.asyncio
-    async def test_what_they_have_put_by_shows_beside_the_house(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        """Charted together, $800 of savings and a $17k brokerage were no
-        bar at all next to a $533k house (2026-12-23)."""
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
-
-        held = {
-            a.account_type: a.current_balance for a in await _accounts(async_db_session)
-        }
-        assert held["savings"] * 10 > held["property"]
-        assert held["brokerage"] * 3 > held["property"]
-
-    @pytest.mark.asyncio
-    async def test_second_run_is_a_noop(self, async_db_session: AsyncSession) -> None:
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
-        before_accounts = len(await _accounts(async_db_session))
-        before_txns = len(await _transactions(async_db_session))
-
-        again = await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
-
-        assert again.skipped is True
-        assert again.transactions == 0
-        assert len(await _accounts(async_db_session)) == before_accounts
-        assert len(await _transactions(async_db_session)) == before_txns
-
-    @pytest.mark.asyncio
     async def test_reset_reseeds_without_duplicating(
         self, async_db_session: AsyncSession
     ) -> None:
-        first = await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
-
+        seeded = await _seed(async_db_session)
         second = await demo_seed.seed_demo(
             async_db_session, owner_user_id=OWNER, reset=True
         )
         await async_db_session.commit()
 
         assert second.skipped is False
-        assert second.accounts == first.accounts
-        assert len(await _accounts(async_db_session)) == first.accounts
-        assert len(await _transactions(async_db_session)) == second.transactions
+        assert second.accounts == seeded.accounts
+        assert len(await _accounts(async_db_session)) == seeded.accounts
+        rows = await rows_of(async_db_session, FinanceTransaction)
+        assert len(rows) == second.transactions
 
     @pytest.mark.asyncio
     async def test_reset_leaves_real_rows_untouched(
@@ -289,12 +251,8 @@ class TestSeedDemo:
             account_type="checking",
             classification="asset",
         )
-        real_txn = await svc.create_transaction(
-            owner_user_id=OWNER,
-            account_id=real.id,
-            amount=-1234,
-            txn_date=date(2026, 6, 1),
-            name="Whole Foods Market",
+        real_txn = await _txn(
+            svc, real.id, -1234, date(2026, 6, 1), name="Whole Foods Market"
         )
         await async_db_session.commit()
 
@@ -303,12 +261,8 @@ class TestSeedDemo:
 
         survivor = await svc.get_account(real.id, owner_user_id=OWNER)
         assert survivor is not None, "reset deleted a real account"
-        still_there = (
-            await async_db_session.exec(
-                select(FinanceTransaction).where(FinanceTransaction.id == real_txn.id)
-            )
-        ).first()
-        assert still_there is not None, "reset deleted a real transaction"
+        kept = {t.id for t in await rows_of(async_db_session, FinanceTransaction)}
+        assert real_txn.id in kept, "reset deleted a real transaction"
 
     @pytest.mark.asyncio
     async def test_standalone_mode_seeds_with_a_null_owner(
@@ -321,94 +275,78 @@ class TestSeedDemo:
         assert result.accounts == len(accounts)
         assert all(a.owner_user_id is None for a in accounts)
 
-    @pytest.mark.asyncio
-    async def test_reported_counts_match_what_is_in_the_database(
+
+class TestASecondSeed(Reruns):
+    writes = (
+        FinanceAccount,
+        FinanceTransaction,
+        FinanceTransactionSplit,
+        FinanceTransfer,
+        FinanceRecurringStream,
+        FinanceImportBatch,
+        FinanceNetWorthSnapshot,
+        FinanceInsight,
+        PendingChange,
+    )
+
+    async def given(self, db: AsyncSession) -> None:
+        """Nothing: the first run fills an empty install."""
+
+    async def run(self, db: AsyncSession) -> None:
+        self.result = await demo_seed.seed_demo(db, owner_user_id=OWNER)
+
+    async def test_it_says_it_wrote_nothing(
         self, async_db_session: AsyncSession
     ) -> None:
-        """The CLI prints these numbers, so they have to be the real ones.
+        await self.run(async_db_session)
+        await self.run(async_db_session)
 
-        The detectors also run inside the import lane, so counting a
-        detector's own return value undercounts everything it already did.
-        """
-        result = await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
-
-        transfers = (await async_db_session.exec(select(FinanceTransfer))).all()
-        streams = (await async_db_session.exec(select(FinanceRecurringStream))).all()
-        splits = (await async_db_session.exec(select(FinanceTransactionSplit))).all()
-        assert result.transfers == len(transfers)
-        assert result.recurring == len(streams)
-        assert result.splits == len(splits)
+        assert self.result.skipped is True
+        assert self.result.transactions == 0
 
 
-class TestForeignAccounts:
+async def test_only_the_users_own_accounts_count_as_foreign(
+    svc: FinanceService, async_db_session: AsyncSession
+) -> None:
     """Seeding into a database that already holds real finance data is the
     one genuinely risky case, so callers can detect it up front."""
 
-    @pytest.mark.asyncio
-    async def test_reports_zero_on_an_empty_install(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        count = await demo_seed.count_foreign_accounts(
+    async def count() -> int:
+        return await demo_seed.count_foreign_accounts(
             async_db_session, owner_user_id=OWNER
         )
-        assert count == 0
 
-    @pytest.mark.asyncio
-    async def test_seeded_accounts_do_not_count_as_foreign(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
-        count = await demo_seed.count_foreign_accounts(
-            async_db_session, owner_user_id=OWNER
-        )
-        assert count == 0
+    empty = await count()
+    await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
+    demo_only = await count()
+    await _account(svc, "Real Checking")
 
-    @pytest.mark.asyncio
-    async def test_counts_the_users_own_accounts(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        await svc.create_manual_account(
-            owner_user_id=OWNER,
-            name="Real Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        await async_db_session.commit()
-        count = await demo_seed.count_foreign_accounts(
-            async_db_session, owner_user_id=OWNER
-        )
-        assert count == 1
+    assert [empty, demo_only, await count()] == [0, 0, 1]
 
 
 class TestClearDemo:
-    @pytest.mark.asyncio
     async def test_clear_removes_everything_without_reseeding(
         self, async_db_session: AsyncSession
     ) -> None:
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
+        await _seed(async_db_session)
+        assert await _clear(async_db_session) == len(demo_seed.DEMO_ACCOUNT_NAMES)
 
-        removed = await demo_seed.clear_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
-
-        assert removed == len(demo_seed.DEMO_ACCOUNT_NAMES)
         assert await _accounts(async_db_session) == []
-        assert await _transactions(async_db_session) == []
-        assert (await async_db_session.exec(select(FinanceTransfer))).all() == []
+        assert await rows_of(async_db_session, FinanceTransaction) == []
+        assert await rows_of(async_db_session, FinanceTransfer) == []
+        # Net-worth snapshots are derived rows the seeder inflated. Left
+        # behind, the chart keeps drawing a curve for accounts that are gone.
+        history = await rows_of(async_db_session, FinanceNetWorthSnapshot)
+        assert {row.net_worth_amount for row in history} <= {0}
 
-    @pytest.mark.asyncio
     async def test_clear_takes_proposals_against_demo_rows_with_them(
         self, async_db_session: AsyncSession
     ) -> None:
         """A card the assistant filed against a seeded transaction is an
         orphan once that transaction is gone; the clear removes it rather
         than leaving a proposal pointing at nothing."""
-        from app.services import change_queue
-
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        txn = (await _transactions(async_db_session))[0]
+        await _seed(async_db_session)
+        txn = (await rows_of(async_db_session, FinanceTransaction))[0]
         await change_queue.propose(
             async_db_session,
             "transaction.categorize",
@@ -418,30 +356,9 @@ class TestClearDemo:
         )
         await async_db_session.commit()
 
-        await demo_seed.clear_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
+        await _clear(async_db_session)
 
-        assert (await async_db_session.exec(select(PendingChange))).all() == []
-
-    @pytest.mark.asyncio
-    async def test_clear_repairs_the_net_worth_history(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        """Net-worth snapshots are derived rows the seeder inflated. Leaving
-        them behind makes the chart keep drawing a curve for accounts that no
-        longer exist."""
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
-        seeded = (await async_db_session.exec(select(FinanceNetWorthSnapshot))).all()
-        assert seeded, "expected the seed to write a net-worth series"
-
-        await demo_seed.clear_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
-
-        remaining = (await async_db_session.exec(select(FinanceNetWorthSnapshot))).all()
-        assert all(row.net_worth_amount == 0 for row in remaining), (
-            "net-worth history still reflects the deleted demo accounts"
-        )
+        assert await rows_of(async_db_session, PendingChange) == []
 
     @pytest.mark.asyncio
     async def test_clear_on_a_clean_install_is_a_noop(
@@ -455,39 +372,23 @@ class TestClearDemo:
     ) -> None:
         """A transfer pairing a real leg with a seeded one leaves the real
         transaction flagged out of reports; clearing must hand it back."""
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
+        await _seed(async_db_session)
 
-        real_account = await svc.create_manual_account(
-            owner_user_id=OWNER,
-            name="Real Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        real_leg = await svc.create_transaction(
-            owner_user_id=OWNER,
-            account_id=real_account.id,
-            amount=-75_000,
-            txn_date=date(2026, 6, 20),
-            name="Transfer out",
+        real_account = await _account(svc, "Real Checking")
+        real_leg = await _txn(
+            svc, real_account.id, -75_000, date(2026, 6, 20), name="Transfer out"
         )
         # Any seeded transaction the detector has not already claimed: a leg
         # pairs with at most one transfer (partial-unique).
         paired = {
             leg
-            for transfer in (await async_db_session.exec(select(FinanceTransfer))).all()
+            for transfer in await rows_of(async_db_session, FinanceTransfer)
             for leg in (transfer.from_transaction_id, transfer.to_transaction_id)
         }
         demo_leg = next(
             t
-            for t in (
-                await async_db_session.exec(
-                    select(FinanceTransaction).where(
-                        FinanceTransaction.account_id != real_account.id
-                    )
-                )
-            ).all()
-            if t.id not in paired
+            for t in await rows_of(async_db_session, FinanceTransaction)
+            if t.account_id != real_account.id and t.id not in paired
         )
         transfer = FinanceTransfer(
             owner_user_id=OWNER,
@@ -507,11 +408,9 @@ class TestClearDemo:
         real_leg.is_transfer = True
         real_leg.excluded_from_reports = True
         real_leg.transfer_group_id = transfer.id
-        async_db_session.add(real_leg)
         await async_db_session.commit()
 
-        await demo_seed.clear_demo(async_db_session, owner_user_id=OWNER)
-        await async_db_session.commit()
+        await _clear(async_db_session)
 
         await async_db_session.refresh(real_leg)
         assert real_leg.is_transfer is False
@@ -549,7 +448,7 @@ class TestTheReviewTabHasWork:
 
         unnamed = [
             t
-            for t in await _transactions(async_db_session)
+            for t in await rows_of(async_db_session, FinanceTransaction)
             if t.merchant_id is None and t.amount < 0 and not t.is_transfer
         ]
 
@@ -563,13 +462,11 @@ class TestTheReviewTabHasWork:
         - the highest-stakes queue - screenshots as an empty state."""
         await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER, months=12)
 
-        pending = (
-            await async_db_session.exec(
-                select(PendingChange).where(
-                    PendingChange.proposed_by_agent == "demo_seed"
-                )
-            )
-        ).all()
+        pending = [
+            p
+            for p in await rows_of(async_db_session, PendingChange)
+            if p.proposed_by_agent == "demo_seed"
+        ]
 
         assert len(pending) >= 2
         assert {p.status for p in pending} == {"pending"}
@@ -594,10 +491,8 @@ class TestTheReviewTabHasWork:
         window. What the seed plants has to land where the rules look."""
         await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER, months=12)
 
-        kinds = {
-            i.insight_type
-            for i in (await async_db_session.exec(select(FinanceInsight))).all()
-        }
+        insights = await rows_of(async_db_session, FinanceInsight)
+        kinds = {i.insight_type for i in insights}
 
         assert {"fee_charged", "large_transaction"} <= kinds, kinds
 
@@ -619,27 +514,5 @@ class TestTheReviewTabHasWork:
 
         await demo_seed.clear_demo(async_db_session, owner_user_id=OWNER)
 
-        left = (
-            await async_db_session.exec(
-                select(PendingChange).where(
-                    PendingChange.proposed_by_agent == "demo_seed"
-                )
-            )
-        ).all()
+        left = await rows_of(async_db_session, PendingChange)
         assert [p.owner_user_id for p in left] == [OWNER + 1]
-
-    @pytest.mark.asyncio
-    async def test_clear_takes_the_proposals_with_it(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER, months=12)
-        await demo_seed.clear_demo(async_db_session, owner_user_id=OWNER)
-
-        left = (
-            await async_db_session.exec(
-                select(PendingChange).where(
-                    PendingChange.proposed_by_agent == "demo_seed"
-                )
-            )
-        ).all()
-        assert left == []

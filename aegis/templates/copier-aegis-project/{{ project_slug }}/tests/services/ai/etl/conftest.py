@@ -1,15 +1,14 @@
 """Shared fixtures for LLM ETL service tests."""
 
+from collections.abc import Callable
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
-from sqlalchemy import Engine
 from sqlmodel import Session
 
 from app.services.ai.domains.llm.etl.clients.litellm_client import LiteLLMModel
 from app.services.ai.domains.llm.etl.clients.openrouter_client import OpenRouterModel
-from app.services.ai.models.llm import LargeLanguageModel, LLMOrg
 
 # =============================================================================
 # Database Fixtures
@@ -17,77 +16,9 @@ from app.services.ai.models.llm import LargeLanguageModel, LLMOrg
 
 
 @pytest.fixture
-def etl_db_engine(engine: Engine) -> Engine:
-    """The root conftest's schema-attached engine.
-
-    A bare local ``create_engine`` cannot ``create_all`` this project's
-    metadata: the root conftest imports every service's models, so tables
-    live in named schemas (finance, scheduler, ...) that only the shared
-    engine attaches in-memory databases for.
-    """
-    return engine
-
-
-@pytest.fixture
 def etl_session(db_session: Session) -> Session:
-    """The root conftest's transactional session (rolled back per test),
-    riding the same connection as ``etl_db_engine``."""
+    """The root conftest's transactional session (rolled back per test)."""
     return db_session
-
-
-@pytest.fixture
-def ollama_vendor(etl_session: Session) -> LLMOrg:
-    """Create Ollama vendor for testing."""
-    vendor = LLMOrg(
-        slug="ollama",
-        name="ollama",
-        description="Ollama - Run LLMs locally",
-        color="#FFFFFF",
-        api_base="http://localhost:11434/v1",
-        auth_method="none",
-    )
-    etl_session.add(vendor)
-    etl_session.commit()
-    etl_session.refresh(vendor)
-    return vendor
-
-
-@pytest.fixture
-def existing_ollama_model(
-    etl_session: Session, ollama_vendor: LLMOrg
-) -> LargeLanguageModel:
-    """Create an existing Ollama model for update tests."""
-    model = LargeLanguageModel(
-        model_id="llama3.2:latest",
-        title="Llama3.2:Latest",
-        description="Family: llama | Parameters: 3B | Quantization: Q4_0 | Size: 1.9 GB",
-        context_window=0,
-        streamable=True,
-        enabled=True,
-        served_by_org_id=ollama_vendor.id,
-    )
-    etl_session.add(model)
-    etl_session.commit()
-    etl_session.refresh(model)
-    return model
-
-
-# =============================================================================
-# Mock Settings Fixtures
-# =============================================================================
-
-
-@pytest.fixture
-def mock_ollama_settings() -> MagicMock:
-    """Mock settings with Ollama configuration."""
-    settings = MagicMock()
-    settings.ollama_base_url_effective = "http://localhost:11434"
-    return settings
-
-
-# =============================================================================
-# API Response Fixtures
-# =============================================================================
 
 
 @pytest.fixture
@@ -134,18 +65,6 @@ def mock_openrouter_response() -> dict[str, Any]:
                     "max_completion_tokens": 8192,
                     "is_moderated": False,
                 },
-            },
-        ]
-    }
-
-
-@pytest.fixture
-def mock_openrouter_response_minimal() -> dict[str, Any]:
-    """Minimal OpenRouter API response with optional fields missing."""
-    return {
-        "data": [
-            {
-                "id": "test/minimal-model",
             },
         ]
     }
@@ -200,16 +119,6 @@ def mock_litellm_response() -> dict[str, Any]:
 
 
 @pytest.fixture
-def mock_litellm_response_minimal() -> dict[str, Any]:
-    """Minimal LiteLLM response with only required fields."""
-    return {
-        "test/minimal-model": {
-            "mode": "chat",
-        },
-    }
-
-
-@pytest.fixture
 def sample_openrouter_model() -> OpenRouterModel:
     """Pre-constructed OpenRouterModel for testing."""
     return OpenRouterModel(
@@ -256,40 +165,14 @@ def sample_litellm_model() -> LiteLLMModel:
 
 
 @pytest.fixture
-def mock_httpx_openrouter(mock_openrouter_response: dict[str, Any]):
-    """Mock httpx for OpenRouter API calls."""
-    with patch(
-        "app.services.ai.domains.llm.etl.clients.openrouter_client.httpx"
-    ) as mock_httpx:
-        mock_response = MagicMock()
-        mock_response.json.return_value = mock_openrouter_response
-        mock_response.raise_for_status = MagicMock()
+def answers(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Every request made with httpx from now on is answered this."""
+    client = httpx.AsyncClient
 
-        mock_client = AsyncMock()
-        mock_client.get = AsyncMock(return_value=mock_response)
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=None)
+    def answer(body: Any, status: int = 200) -> None:
+        transport = httpx.MockTransport(lambda _: httpx.Response(status, json=body))
+        monkeypatch.setattr(
+            httpx, "AsyncClient", lambda **_: client(transport=transport)
+        )
 
-        mock_httpx.AsyncClient.return_value = mock_client
-
-        yield mock_httpx
-
-
-@pytest.fixture
-def mock_httpx_litellm(mock_litellm_response: dict[str, Any]):
-    """Mock httpx for LiteLLM API calls."""
-    with patch(
-        "app.services.ai.domains.llm.etl.clients.litellm_client.httpx"
-    ) as mock_httpx:
-        mock_response = MagicMock()
-        mock_response.json.return_value = mock_litellm_response
-        mock_response.raise_for_status = MagicMock()
-
-        mock_client = AsyncMock()
-        mock_client.get = AsyncMock(return_value=mock_response)
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=None)
-
-        mock_httpx.AsyncClient.return_value = mock_client
-
-        yield mock_httpx
+    return answer

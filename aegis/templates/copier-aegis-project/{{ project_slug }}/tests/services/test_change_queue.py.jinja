@@ -16,11 +16,17 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 {% if include_ai and ai_backend != "memory" -%}
-from app.core.tools import result_data
+from app.core.tools import native_write_tool_names, result_data
 {% endif -%}
 from app.services import change_queue
+{%- if include_ai and ai_backend != "memory" %}
+from app.services.ai.domains.chat.user_memory import memory_user
+{%- endif %}
 from app.services.change_queue import ChangeDisplayRow, PendingChange, follow_ups
 from app.services.change_queue.schemas import WAITS
+{% if include_auth -%}
+from tests._bearer import bearer
+{% endif -%}
 from tests._change_queue import (
     BREAKS_AT_FLUSH,
     GONE,
@@ -28,7 +34,7 @@ from tests._change_queue import (
     executed,
     note_type,
 )
-from tests._session import flushes_alone
+from tests._session import flushes_alone, in_turn
 
 NOTE = "test.note"
 LETTER = "test.letter"
@@ -45,7 +51,6 @@ def _note() -> Iterator[None]:
         yield
 
 
-@pytest.mark.asyncio
 async def test_a_registered_type_proposes_without_executing(
     async_db_session: AsyncSession,
 ) -> None:
@@ -63,7 +68,6 @@ async def test_a_registered_type_proposes_without_executing(
     assert NOTE in change_queue.registered_change_types()
 
 
-@pytest.mark.asyncio
 async def test_the_changes_aggregate_counts_each_status_and_type(
     async_db_session: AsyncSession,
 ) -> None:
@@ -93,7 +97,7 @@ async def test_the_changes_aggregate_counts_each_status_and_type(
 
 
 def test_each_type_carries_its_contract() -> None:
-    """What an agent reads to propose one (#1414): the title, when to use
+    """What an agent reads to propose one: the title, when to use
     it, and the payload's JSON schema, from the model itself."""
     contract = change_queue.change_type_contracts()[NOTE]
 
@@ -147,7 +151,7 @@ def test_a_services_change_types_module_registers_itself(
     fake_service: Callable[..., Path],
 ) -> None:
     """A service registers its types in ``app/services/<service>/change_types.py``
-    (#1415): the queue imports it, so nothing edits the queue's own files."""
+   : the queue imports it, so nothing edits the queue's own files."""
     from app.services.change_queue import registry
 
     fake_service(
@@ -168,7 +172,6 @@ def test_a_services_change_types_module_registers_itself(
         registry._EXECUTORS.pop("demo.note", None)
 
 
-@pytest.mark.asyncio
 async def test_a_type_fills_in_what_the_app_knows(
     async_db_session: AsyncSession,
 ) -> None:
@@ -190,7 +193,6 @@ async def test_a_type_fills_in_what_the_app_knows(
     assert [row.payload["text"] for row in rows] == ["filled in", "its own"]
 
 
-@pytest.mark.asyncio
 async def test_a_malformed_payload_dies_at_the_door(
     async_db_session: AsyncSession,
 ) -> None:
@@ -200,7 +202,6 @@ async def test_a_malformed_payload_dies_at_the_door(
         )
 
 
-@pytest.mark.asyncio
 async def test_a_card_whose_world_moved_says_why_and_can_be_rejected(
     async_db_session: AsyncSession,
 ) -> None:
@@ -226,7 +227,6 @@ async def test_a_card_whose_world_moved_says_why_and_can_be_rejected(
     assert rejected.status == "rejected"
 
 
-@pytest.mark.asyncio
 async def test_one_failing_approval_leaves_the_others_landed(
     async_db_session: AsyncSession,
 ) -> None:
@@ -255,7 +255,6 @@ async def test_one_failing_approval_leaves_the_others_landed(
     assert "error" in landed[1].result
 
 
-@pytest.mark.asyncio
 async def test_a_reader_revises_an_editable_card_before_approving(
     async_db_session: AsyncSession,
 ) -> None:
@@ -280,7 +279,6 @@ async def test_a_reader_revises_an_editable_card_before_approving(
     assert executed == ["Sweet shop"]
 
 
-@pytest.mark.asyncio
 async def test_a_bad_revision_is_refused_and_a_blank_field_cleared(
     async_db_session: AsyncSession,
 ) -> None:
@@ -300,7 +298,6 @@ async def test_a_bad_revision_is_refused_and_a_blank_field_cleared(
     assert cleared.payload["to"] is None
 
 
-@pytest.mark.asyncio
 async def test_only_a_waiting_card_of_an_editable_type_is_revised(
     async_db_session: AsyncSession,
 ) -> None:
@@ -318,7 +315,6 @@ async def test_only_a_waiting_card_of_an_editable_type_is_revised(
             await change_queue.revise_row(async_db_session, row, {"text": "bye"})
 
 
-@pytest.mark.asyncio
 async def test_edits_names_the_only_fields_a_reader_may_change(
     async_db_session: AsyncSession,
 ) -> None:
@@ -339,7 +335,6 @@ async def test_edits_names_the_only_fields_a_reader_may_change(
     assert change_queue.editable_fields(change_queue.executor_for(NOTE)) == []
 
 
-@pytest.mark.asyncio
 async def test_an_approvals_follow_up_runs_once_after_the_commit(
     async_db_session: AsyncSession,
 ) -> None:
@@ -375,7 +370,6 @@ async def test_an_approvals_follow_up_runs_once_after_the_commit(
     assert again == []
 
 
-@pytest.mark.asyncio
 async def test_a_card_whose_type_is_gone_still_draws_and_can_be_rejected(
     async_db_session: AsyncSession,
 ) -> None:
@@ -396,7 +390,6 @@ async def test_a_card_whose_type_is_gone_still_draws_and_can_be_rejected(
     assert row.status == "rejected"
 
 
-@pytest.mark.asyncio
 async def test_an_executor_knows_which_card_it_runs(
     async_db_session: AsyncSession,
 ) -> None:
@@ -426,7 +419,6 @@ async def test_an_executor_knows_which_card_it_runs(
     assert change_queue.approving.get() is None
 
 
-@pytest.mark.asyncio
 async def test_whoever_listens_hears_every_approval_that_landed(
     async_db_session: AsyncSession,
 ) -> None:
@@ -459,7 +451,6 @@ async def test_whoever_listens_hears_every_approval_that_landed(
     assert landed == rows
 
 
-@pytest.mark.asyncio
 async def test_a_card_line_keeps_its_figures_once_decided(
     async_db_session: AsyncSession,
 ) -> None:
@@ -509,7 +500,6 @@ async def test_a_card_line_keeps_its_figures_once_decided(
     }
 
 
-@pytest.mark.asyncio
 async def test_cards_aimed_at_what_is_going_expire_saying_why(
     async_db_session: AsyncSession,
 ) -> None:
@@ -545,13 +535,16 @@ async def test_cards_aimed_at_what_is_going_expire_saying_why(
     assert change_queue.outcome_of(going) == "expired"
 
 
-@pytest.mark.asyncio
+def _filed(client: TestClient, change_type: str, text: str) -> dict[str, Any]:
+    """One proposed over the API, as it answers."""
+    body = {"change_type": change_type, "payload": {"text": text}}
+    return client.post("/api/v1/changes", json=body).json()
+
+
 async def test_approving_in_the_ui_executes_once(
     authenticated_client: TestClient, acting_owner_user_id: int | None
 ) -> None:
-    change = authenticated_client.post(
-        "/api/v1/changes", json={"change_type": NOTE, "payload": {"text": "hi"}}
-    ).json()
+    change = _filed(authenticated_client, NOTE, "hi")
     assert change["status"] == "pending"
     assert change["display"] == [{"label": "Note", "value": "hi"}]
 
@@ -562,13 +555,10 @@ async def test_approving_in_the_ui_executes_once(
     assert executed == ["hi"]
 
 
-@pytest.mark.asyncio
 async def test_rejecting_in_the_ui_executes_nothing(
     authenticated_client: TestClient, acting_owner_user_id: int | None
 ) -> None:
-    change = authenticated_client.post(
-        "/api/v1/changes", json={"change_type": NOTE, "payload": {"text": "no"}}
-    ).json()
+    change = _filed(authenticated_client, NOTE, "no")
 
     rejected = authenticated_client.post(f"/api/v1/changes/{change['id']}/reject")
 
@@ -581,16 +571,13 @@ async def test_rejecting_in_the_ui_executes_nothing(
     assert [c["id"] for c in trail] == [change["id"]]
 
 
-@pytest.mark.asyncio
 async def test_the_api_revises_an_editable_card(
     authenticated_client: TestClient, acting_owner_user_id: int | None
 ) -> None:
     """The JSON surface's edit: the card says it is editable while it waits,
     and a revision that breaks its contract is a 400."""
     with _letter():
-        change = authenticated_client.post(
-            "/api/v1/changes", json={"change_type": LETTER, "payload": {"text": "hi"}}
-        ).json()
+        change = _filed(authenticated_client, LETTER, "hi")
         revised = authenticated_client.post(
             f"/api/v1/changes/{change['id']}/revise", json={"fields": {"text": "bye"}}
         )
@@ -604,7 +591,6 @@ async def test_the_api_revises_an_editable_card(
     assert refused.status_code == 400
 
 
-@pytest.mark.asyncio
 async def test_approving_in_the_api_runs_the_follow_up(
     authenticated_client: TestClient, acting_owner_user_id: int | None
 ) -> None:
@@ -614,9 +600,7 @@ async def test_approving_in_the_api_runs_the_follow_up(
         followed.append(result["noted"])
 
     with _letter(after_commit=follow):
-        change = authenticated_client.post(
-            "/api/v1/changes", json={"change_type": LETTER, "payload": {"text": "hi"}}
-        ).json()
+        change = _filed(authenticated_client, LETTER, "hi")
         authenticated_client.post(f"/api/v1/changes/{change['id']}/approve")
 
     assert followed == ["hi"]
@@ -625,15 +609,12 @@ async def test_approving_in_the_api_runs_the_follow_up(
 # Counts two statuses on purpose, so the count repeats by construction
 # rather than by a loop.
 @pytest.mark.queryspy(allow_n_plus_one=True)
-@pytest.mark.asyncio
 async def test_the_count_reads_no_cards(
     authenticated_client: TestClient, acting_owner_user_id: int | None
 ) -> None:
     """A banner needs a number, not every card described to count them."""
     ids = [
-        authenticated_client.post(
-            "/api/v1/changes", json={"change_type": NOTE, "payload": {"text": t}}
-        ).json()["id"]
+        _filed(authenticated_client, NOTE, t)["id"]
         for t in ("a", "b")
     ]
     authenticated_client.post(f"/api/v1/changes/{ids[0]}/reject")
@@ -647,31 +628,49 @@ async def test_the_count_reads_no_cards(
     assert rejected.json() == {"count": 1}
 
 
+@in_turn
 @pytest.mark.parametrize(
     ("method", "path"),
     [
-        ("get", "/api/v1/changes/999999"),
-        ("post", "/api/v1/changes/999999/approve"),
-        ("post", "/api/v1/changes/999999/reject"),
-        ("post", "/api/v1/changes/999999/revise"),
-        ("get", "/api/v1/changes/batch/no-such-batch"),
-        ("post", "/api/v1/changes/batch/no-such-batch/approve"),
-        ("post", "/api/v1/changes/batch/no-such-batch/reject"),
+        ("GET", "{id}"),
+        ("POST", "{id}/approve"),
+        ("POST", "{id}/reject"),
+        ("POST", "{id}/revise"),
+        ("GET", "batch/{batch}"),
+        ("POST", "batch/{batch}/approve"),
+        ("POST", "batch/{batch}/reject"),
     ],
 )
-def test_a_change_that_is_not_yours_is_not_found(
-    authenticated_client: TestClient, method: str, path: str
+async def test_a_change_that_is_not_yours_is_not_found(
+    async_db_session: AsyncSession,
+    authenticated_client: TestClient,
+    acting_owner_user_id: int | None,
+    method: str,
+    path: str,
 ) -> None:
     """Missing and another user's answer alike, on every route: 404."""
-    kwargs = (
-        {"json": {"fields": {}} if path.endswith("revise") else {}}
-        if path.endswith(("batch/no-such-batch/approve", "revise"))
-        else {}
+    rows = await change_queue.propose_many(
+        async_db_session,
+        NOTE,
+        [{"text": "a"}, {"text": "b"}],
+        owner_user_id=acting_owner_user_id,
     )
-    response = getattr(authenticated_client, method)(path, **kwargs)
+    await async_db_session.commit()
+    asked = [path.format(id=999999, batch="no-such-batch")]
+{%- if include_auth %}
+    asked.append(path.format(id=rows[0].id, batch=rows[0].batch_id))
+    authenticated_client.headers.update(bearer("owner999@example.com"))
+{%- endif %}
 
-    assert response.status_code == 404
-    assert executed == []
+    answers = [
+        authenticated_client.request(
+            method, f"/api/v1/changes/{at}", json={"fields": {}}
+        ).status_code
+        for at in asked
+    ]
+
+    assert answers == [404] * len(asked)
+    assert executed == [] and {row.status for row in rows} == {"pending"}
 {%- if include_ai and ai_backend != "memory" %}
 
 
@@ -683,7 +682,6 @@ def chat_tools(async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) 
     return queue_tools_on(async_db_session, monkeypatch)
 
 
-@pytest.mark.asyncio
 async def test_the_chat_tool_proposes_a_registered_type(
     async_db_session: AsyncSession,
     chat_tools: Any,
@@ -691,9 +689,6 @@ async def test_the_chat_tool_proposes_a_registered_type(
 ) -> None:
     """The model's one write door files a card for any registered type,
     attributed to the agent and conversation of the turn."""
-    from app.core.tools import native_write_tool_names
-    from app.services.ai.domains.chat.user_memory import memory_user
-
     with memory_user(
         "1",
         owner_user_id=acting_owner_user_id,
@@ -724,15 +719,12 @@ async def test_the_chat_tool_proposes_a_registered_type(
     } <= native_write_tool_names()
 
 
-@pytest.mark.asyncio
 @pytest.mark.queryspy(allow_n_plus_one=True)  # two refusals in turn
 async def test_an_agent_reads_each_contract_from_its_model(
     chat_tools: Any, acting_owner_user_id: int | None
 ) -> None:
     """The ``change_types`` tool hands the model every type's schema, and a
-    proposal that misses one says what the types are (#1414)."""
-    from app.services.ai.domains.chat.user_memory import memory_user
-
+    proposal that misses one says what the types are."""
     listed = result_data(await chat_tools.change_types())
     with memory_user("1", owner_user_id=acting_owner_user_id):
         refused = result_data(await chat_tools.propose("no.such.type", {}))
@@ -745,7 +737,6 @@ async def test_an_agent_reads_each_contract_from_its_model(
     assert set(misfit["change_types"]) == {NOTE}
 
 
-@pytest.mark.asyncio
 async def test_an_agent_revises_every_waiting_card_that_misread_a_phrase(
     async_db_session: AsyncSession,
     chat_tools: Any,
@@ -755,8 +746,6 @@ async def test_an_agent_revises_every_waiting_card_that_misread_a_phrase(
     waiting card that says the phrase and may be edited, whoever filed it;
     a card that is answered rather than edited is left alone, and one named
     by id that cannot take it says why."""
-    from app.services.ai.domains.chat.user_memory import memory_user
-
     note = await change_queue.propose(
         async_db_session, NOTE, {"text": "sweat shop"}, owner_user_id=acting_owner_user_id
     )
@@ -786,15 +775,12 @@ async def test_an_agent_revises_every_waiting_card_that_misread_a_phrase(
 # Lists ``pending`` three ways on purpose, so its read repeats by
 # construction rather than by a loop.
 @pytest.mark.queryspy(allow_n_plus_one=True)
-@pytest.mark.asyncio
 async def test_pending_draws_only_when_asked(
     chat_tools: Any, acting_owner_user_id: int | None
 ) -> None:
     """A check before filing a replacement must stay invisible: it draws
     nothing. Asked to (the user wants to see a card), it nominates what is
     still waiting, or with ``about`` whatever matched, decided included."""
-    from app.services.ai.domains.chat.user_memory import memory_user
-
     with memory_user("1", owner_user_id=acting_owner_user_id, agent_slug="helper"):
         waiting = result_data(await chat_tools.propose(NOTE, {"text": "waiting"}))
         withdrawn = result_data(await chat_tools.propose(NOTE, {"text": "taken back"}))
@@ -814,16 +800,13 @@ async def test_pending_draws_only_when_asked(
 # Lists ``pending`` for two users on purpose, so its read repeats by
 # construction rather than by a loop.
 @pytest.mark.queryspy(allow_n_plus_one=True)
-@pytest.mark.asyncio
 async def test_a_chat_proposal_belongs_to_the_turns_owner(
     async_db_session: AsyncSession,
     chat_tools: Any,
     acting_owner_user_id: int | None,
 ) -> None:
-    """A card is filed under the turn's owner (#1367), whatever ``user_id``
+    """A card is filed under the turn's owner, whatever ``user_id``
     names, and ``pending`` lists only that owner's cards."""
-    from app.services.ai.domains.chat.user_memory import memory_user
-
     with memory_user("api-user", owner_user_id=acting_owner_user_id):
         result = result_data(await chat_tools.propose(NOTE, {"text": "mine"}))
         mine = result_data(await chat_tools.pending())
@@ -843,7 +826,6 @@ async def test_a_chat_proposal_belongs_to_the_turns_owner(
     assert theirs["pending"] == []
 
 
-@pytest.mark.asyncio
 async def test_a_turn_without_an_owner_touches_no_cards(
     chat_tools: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -35,6 +35,16 @@ from tests.components.frontend._fakes import FakePage
 from tests.components.frontend._tree import tab_names, tabs_in, texts, walk
 
 
+async def _loaded(
+    monkeypatch: pytest.MonkeyPatch, backend_name: str = "docker"
+) -> ContainerSection:
+    """Redis's section, its one container read."""
+    use_runtime(monkeypatch, FakeRuntime(REDIS, backend_name=backend_name))
+    section = ContainerSection("redis")
+    await section.load()
+    return section
+
+
 async def test_it_stops_reading_when_the_tab_goes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -60,22 +70,18 @@ def test_it_says_it_is_reading_until_the_first_read_lands() -> None:
 
 
 async def test_it_lists_the_containers(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
-    section = ContainerSection("redis")
-    await section.load()
+    section = await _loaded(monkeypatch)
     shown = " ".join(texts(section))
     assert "app-redis-1" in shown and "12.5%" in shown
 
 
 async def test_it_charts_what_was_sampled(monkeypatch: pytest.MonkeyPatch) -> None:
     """The same charts as the htmx section, from the same sampled series."""
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
     page = f"{ui_runtime.SAMPLER}:redis:app-redis-1"
     await series.record(
         {f"{page}:{ui_runtime.CPU}": 12.5, f"{page}:{ui_runtime.MEMORY}": 2048.0}
     )
-    section = ContainerSection("redis")
-    await section.load()
+    section = await _loaded(monkeypatch)
     charts = [c for c in walk(section) if isinstance(c, LineChartCard)]
     assert len(charts) == 3  # CPU, memory and processes (0, from the sample)
     assert "app-redis-1" in texts(charts[0])  # its legend
@@ -84,7 +90,6 @@ async def test_it_charts_what_was_sampled(monkeypatch: pytest.MonkeyPatch) -> No
 async def test_the_range_chips_pick_the_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
     asked: list[int] = []
     charts = ui_runtime.charts
 
@@ -95,18 +100,10 @@ async def test_the_range_chips_pick_the_window(
         return await charts(page, window, *rest)  # type: ignore[arg-type]
 
     monkeypatch.setattr(ui_runtime, "charts", charted)
-    section = ContainerSection("redis")
-    await section.load()
+    section = await _loaded(monkeypatch)
     (chips,) = [c for c in walk(section) if isinstance(c, DateRangeChips)]
     await section.show_window(1800)
     assert asked == [series.DEFAULT_WINDOW, 1800]
-
-
-async def test_no_range_chips_without_charts(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS, backend_name="none"))
-    section = ContainerSection("redis")
-    await section.load()
-    assert not [c for c in walk(section) if isinstance(c, DateRangeChips)]
 
 
 def test_the_modal_reads_inside_the_watch() -> None:
@@ -168,14 +165,11 @@ def test_a_modal_with_its_container_is_big_enough_to_read_it() -> None:
 async def test_a_chart_with_nothing_in_its_window_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
-
     async def nothing(*_: object, **__: object) -> dict[str, object]:
         return {}
 
     monkeypatch.setattr(series, "read", nothing)
-    section = ContainerSection("redis")
-    await section.load()
+    section = await _loaded(monkeypatch)
     assert not [c for c in walk(section) if isinstance(c, LineChartCard)]
     assert any("Nothing in the last 15 minutes" in t for t in texts(section))
 
@@ -183,23 +177,18 @@ async def test_a_chart_with_nothing_in_its_window_says_so(
 async def test_without_a_deploy_target_it_says_what_is_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS, backend_name="none"))
-    section = ContainerSection("redis")
-    await section.load()
+    section = await _loaded(monkeypatch, backend_name="none")
     assert any("aegis add deploy" in t for t in texts(section))
+    assert not [c for c in walk(section) if isinstance(c, DateRangeChips)]
 
 
-def _popup(name: str) -> BaseDetailPopup:
+@pytest.mark.parametrize(("name", "has_one"), [("cache", True), ("auth", False)])
+def test_only_a_component_with_a_container_gets_the_section(
+    name: str, has_one: bool
+) -> None:
     component = ComponentStatus(name=name, message="", metadata={})
-    return BaseDetailPopup(FakePage(), component, "Title", sections=[])  # type: ignore[arg-type]
-
-
-def test_a_component_with_a_container_gets_the_section() -> None:
-    assert any(isinstance(c, ContainerSection) for c in walk(_popup("cache")))
-
-
-def test_one_without_a_container_does_not() -> None:
-    assert not any(isinstance(c, ContainerSection) for c in walk(_popup("auth")))
+    popup = BaseDetailPopup(FakePage(), component, "Title", sections=[])  # type: ignore[arg-type]
+    assert any(isinstance(c, ContainerSection) for c in walk(popup)) is has_one
 
 
 def test_an_events_chart_draws_dots_not_a_line() -> None:
@@ -231,10 +220,8 @@ async def test_each_container_has_a_restart(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A Restart that confirms before it calls the API."""
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
     _opened_where(monkeypatch, None)
-    section = ContainerSection("redis")
-    await section.load()
+    section = await _loaded(monkeypatch)
     assert _restarts(section)
 
 
@@ -243,10 +230,8 @@ async def test_where_a_change_is_refused_no_restart_and_why(
 ) -> None:
     """Opened where the dashboard may not make a change
     (``page_refusal``), the button is not offered."""
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
     _opened_where(monkeypatch, NO_AUTH_REFUSAL)
-    section = ContainerSection("redis")
-    await section.load()
+    section = await _loaded(monkeypatch)
     assert not _restarts(section)
     assert NO_AUTH_REFUSAL in texts(section)
 

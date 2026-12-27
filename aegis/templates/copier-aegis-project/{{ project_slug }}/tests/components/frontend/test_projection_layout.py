@@ -10,11 +10,11 @@ would hide exactly that correlation.
 import flet as ft
 
 from app.components.frontend.controls import DataTable
-
 from app.components.frontend.dashboard.modals.finance_recurring_tab import (
     projection_columns,
     projection_layout,
 )
+from tests.components.frontend._tree import texts
 
 
 class TestTheColumns:
@@ -39,9 +39,12 @@ class TestTheColumns:
             assert by_header[header].hideable is True
 
     def test_the_default_view_is_date_name_amount_balance(self) -> None:
-        assert [
-            c.header for c in projection_columns() if c.visible
-        ] == ["Date", "Name", "Amount", "Balance"]
+        assert [c.header for c in projection_columns() if c.visible] == [
+            "Date",
+            "Name",
+            "Amount",
+            "Balance",
+        ]
 
     def test_the_flex_column_survives_the_narrow_split(self) -> None:
         """The width budget, pinned. The ledger gets 9/20 of the modal;
@@ -50,9 +53,7 @@ class TestTheColumns:
         the flex Name column real room inside that, or it silently
         renders at zero width - which no control-tree test can see, and
         which is exactly what shipped."""
-        fixed = sum(
-            c.width or 0 for c in projection_columns() if c.visible and c.width
-        )
+        fixed = sum(c.width or 0 for c in projection_columns() if c.visible and c.width)
         picker, spacing_budget, min_name = 28, 5 * 16, 110
         assert fixed + picker + spacing_budget + min_name <= 550, (
             f"visible fixed widths total {fixed}px - the Name column "
@@ -111,32 +112,15 @@ class TestTheLedgerRenders:
             column_picker=True,
         )
 
-    @staticmethod
-    def _texts(node: ft.Control) -> list[str]:
-        out: list[str] = []
-
-        def walk(n: object) -> None:
-            value = getattr(n, "value", None)
-            if isinstance(value, str) and value:
-                out.append(value)
-            content = getattr(n, "content", None)
-            if content is not None:
-                walk(content)
-            for child in getattr(n, "controls", None) or []:
-                walk(child)
-
-        walk(node)
-        return out
-
     def test_the_header_shows_every_visible_column(self) -> None:
-        rendered = self._texts(self._table())
+        rendered = texts(self._table())
         for header in ("Date", "Name", "Amount", "Balance"):
             assert header in rendered, f"{header} missing from the rendered table"
         assert "Account" not in rendered
         assert "Category" not in rendered
 
     def test_the_bill_name_reaches_the_row(self) -> None:
-        rendered = self._texts(self._table())
+        rendered = texts(self._table())
         assert "Paramount+" in rendered
         # Hidden columns' cells stay hidden with them.
         assert "AMEX" not in rendered

@@ -11,32 +11,13 @@ from pydantic_ai import capture_run_messages
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.services.ai.domains.spend import recording
 from app.services.meetings.domains.series import themes
 from app.services.meetings.domains.series.service import THEMING, SeriesService
 from app.services.meetings.models import NoteItem, Notes, SeriesRecord
-from tests._meetings import OTHER, answering, ended
-from tests._session import opens
+from tests._meetings import OTHER, answering, ended, metering, prompt_of
 
 
-@pytest.fixture(autouse=True)
-def _on_the_test_session(
-    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(themes, "get_async_session", opens(async_db_session))
-
-
-@pytest.fixture
-def metered(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Each usage row the run would write."""
-    rows: list[dict[str, Any]] = []
-
-    async def record_usage(**row: Any) -> float:
-        rows.append(row)
-        return 0.0
-
-    monkeypatch.setattr(recording, "record_usage", record_usage)
-    return rows
+metered = metering(themes)
 
 
 async def _asked(
@@ -54,15 +35,6 @@ async def _asked(
         **({"url": url} if url else {}),
     )
     return meeting_id, ids[0]
-
-
-def _prompt(messages: list[Any]) -> str:
-    return "\n".join(
-        str(part.content)
-        for message in messages
-        for part in message.parts
-        if part.part_kind == "user-prompt"
-    )
 
 
 async def _read(session: AsyncSession, owner: int | None) -> SeriesRecord:
@@ -92,7 +64,7 @@ async def test_read_from_the_notes_of_the_owners_meetings_on_the_link(
     with capture_run_messages() as messages:
         await themes.write_themes(last)
 
-    prompt = _prompt(messages)
+    prompt = prompt_of(messages)
     assert prompt.index("usage report?") < prompt.index("Still no usage report.")
     assert f"[{first}] Dana: Can I get the usage report?" in prompt
     assert "Another owner's call." not in prompt and "Another call." not in prompt

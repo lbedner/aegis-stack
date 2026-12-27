@@ -3,8 +3,8 @@
 from pathlib import Path
 
 import pytest
+
 from app.services.rag.loaders import (
-    LOADER_MAP,
     CodebaseLoader,
     excluded,
     get_extension_info,
@@ -36,103 +36,51 @@ def sample_codebase(tmp_path: Path) -> Path:
     return tmp_path
 
 
-class TestCodebaseLoader:
-    """Tests for CodebaseLoader."""
+async def test_a_file_is_loaded_with_what_it_is(tmp_path: Path) -> None:
+    path = tmp_path / "example.py"
+    path.write_text("# Example code\nx = 1")
 
-    @pytest.mark.asyncio
-    async def test_load_single_file(self, tmp_path: Path) -> None:
-        """Test loading a single file."""
-        file_path = tmp_path / "test.py"
-        file_path.write_text("print('test')")
+    (doc,) = await CodebaseLoader().load(path)
 
-        loader = CodebaseLoader()
-        docs = await loader.load(file_path)
-
-        assert len(docs) == 1
-        assert docs[0].content == "print('test')"
-        assert docs[0].metadata["extension"] == ".py"
-        assert docs[0].metadata["language"] == "python"
-
-    @pytest.mark.asyncio
-    async def test_load_directory(self, sample_codebase: Path) -> None:
-        """Test loading a directory."""
-        loader = CodebaseLoader()
-        docs = await loader.load(sample_codebase)
-
-        # Should load all matching files
-        assert len(docs) >= 4  # main.py, utils.py, core.py, README.md
-
-        # Should not load pycache
-        sources = [d.metadata["source"] for d in docs]
-        assert not any("__pycache__" in s for s in sources)
-
-    @pytest.mark.asyncio
-    async def test_load_with_extensions_filter(self, sample_codebase: Path) -> None:
-        """Test loading with specific extensions."""
-        loader = CodebaseLoader()
-        docs = await loader.load(
-            sample_codebase,
-            extensions=[".py"],
-        )
-
-        # Should only load Python files
-        for doc in docs:
-            assert doc.metadata["extension"] == ".py"
-
-    @pytest.mark.asyncio
-    async def test_load_nonexistent_path(self) -> None:
-        """Test loading from non-existent path."""
-        loader = CodebaseLoader()
-
-        with pytest.raises(FileNotFoundError):
-            await loader.load("/nonexistent/path")
-
-    @pytest.mark.asyncio
-    async def test_document_metadata(self, tmp_path: Path) -> None:
-        """Test that documents have proper metadata."""
-        file_path = tmp_path / "example.py"
-        file_path.write_text("# Example code\nx = 1")
-
-        loader = CodebaseLoader()
-        docs = await loader.load(file_path)
-
-        assert len(docs) == 1
-        doc = docs[0]
-
-        assert "source" in doc.metadata
-        assert "file_name" in doc.metadata
-        assert doc.metadata["file_name"] == "example.py"
-        assert "extension" in doc.metadata
-        assert "file_type" in doc.metadata
-        assert "language" in doc.metadata
-        assert "size_bytes" in doc.metadata
+    assert doc.content == "# Example code\nx = 1"
+    said = {
+        "source": str(path.absolute()),
+        "file_name": "example.py",
+        "extension": ".py",
+        "file_type": "code",
+        "language": "python",
+        "size_bytes": 20,
+    }
+    assert said.items() <= doc.metadata.items()
 
 
-class TestLoaderUtilities:
-    """Tests for loader utility functions."""
+@pytest.mark.parametrize(
+    ("extensions", "names"),
+    [
+        (None, ["README.md", "config.yaml", "core.py", "main.py", "utils.py"]),
+        ([".py"], ["core.py", "main.py", "utils.py"]),
+    ],
+)
+async def test_a_folder_is_loaded_whole_or_by_type(
+    sample_codebase: Path, extensions: list[str] | None, names: list[str]
+) -> None:
+    """Never what is made from its files (``__pycache__``)."""
+    docs = await CodebaseLoader().load(sample_codebase, extensions=extensions)
 
-    def test_get_supported_extensions(self) -> None:
-        """Test getting supported extensions."""
-        extensions = get_supported_extensions()
-        assert ".py" in extensions
-        assert ".js" in extensions
-        assert ".md" in extensions
+    assert sorted(doc.metadata["file_name"] for doc in docs) == names
 
-    def test_get_extension_info(self) -> None:
-        """Test getting extension info."""
-        info = get_extension_info(".py")
-        assert info is not None
-        assert info["type"] == "code"
-        assert info["language"] == "python"
 
-        info = get_extension_info(".unknown")
-        assert info is None
+async def test_a_path_with_nothing_there_is_said_to_be_missing() -> None:
+    with pytest.raises(FileNotFoundError):
+        await CodebaseLoader().load("/nonexistent/path")
 
-    def test_loader_map_completeness(self) -> None:
-        """Test that all common extensions are in loader map."""
-        expected = [".py", ".js", ".ts", ".md", ".json", ".yaml"]
-        for ext in expected:
-            assert ext in LOADER_MAP
+
+def test_the_types_it_reads_are_known_by_their_extension() -> None:
+    common = {".py", ".js", ".ts", ".md", ".json", ".yaml"}
+
+    assert common <= set(get_supported_extensions())
+    assert get_extension_info(".PY") == {"type": "code", "language": "python"}
+    assert get_extension_info(".unknown") is None
 
 
 def test_the_files_a_load_reads_are_named_first(sample_codebase: Path) -> None:
@@ -150,7 +98,6 @@ def test_the_files_a_load_reads_are_named_first(sample_codebase: Path) -> None:
         loader.files(sample_codebase / "gone")
 
 
-@pytest.mark.asyncio
 async def test_an_empty_file_loads_as_nothing_a_wrong_one_fails(tmp_path: Path) -> None:
     """Empty (an ``__init__.py``): nothing to know, not a failure. A type
     it does not read, or a file it cannot, says so: a caller tells them

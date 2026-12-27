@@ -61,7 +61,7 @@ class TestStatTile:
 class TestChartPanel:
     DATA = {"labels": ["Jan", "Feb"], "series": [{"label": "Net", "values": [1, 2]}]}
 
-    def test_canvas_declares_its_kind_and_carries_json_data(self) -> None:
+    def test_a_titled_card_whose_canvas_carries_json_data(self) -> None:
         html = render(
             '{{ chart_panel("nw", "Net worth", "line", data) }}', data=self.DATA
         )
@@ -71,11 +71,9 @@ class TestChartPanel:
         assert payload.get("id") == canvas.get("data-chart-data")
         assert json.loads(payload.text or "") == self.DATA
 
-    def test_is_a_titled_card(self) -> None:
-        html = render(
-            '{{ chart_panel("nw", "Net worth", "line", data) }}', data=self.DATA
-        )
         assert text(one(html, "section h2")) == "Net worth"
+
+        none(html, 'script:not([type="application/json"])')
 
     def test_drilldown_url_rides_the_canvas(self) -> None:
         html = render(
@@ -84,33 +82,21 @@ class TestChartPanel:
         )
         assert one(html, "canvas").get("data-drilldown") == "/overview/spending?days=90"
 
-    def test_no_executable_script(self) -> None:
-        html = render(
-            '{{ chart_panel("nw", "Net worth", "line", data) }}', data=self.DATA
-        )
-        none(html, 'script:not([type="application/json"])')
-
 
 class TestDialog:
-    def test_is_a_native_dialog_with_a_swap_target(self) -> None:
+    def test_is_a_native_dialog_as_wide_as_its_content_asks(self) -> None:
         html = render("{{ dialog() }}")
         dialog = one(html, "dialog#dialog")
         one(dialog, "#dialog-body")
         assert one(dialog, "button[aria-label='Close']") is not None
 
-    def test_a_picture_is_as_wide_as_itself(self) -> None:
-        """A table or a result in the dialog (``data-snug``) is not cut to
-        the dialog's width."""
-        dialog = one(render("{{ dialog() }}"), "dialog#dialog")
-        assert "has-[[data-snug]]:w-fit" in (dialog.get("class") or "").split()
+        # A table or a result in the dialog (``data-snug``) is not cut to the dialog's
+        # width.
+        classes = (dialog.get("class") or "").split()
+        assert "has-[[data-snug]]:w-fit" in classes
 
-    def test_a_dialog_has_room_and_a_short_form_asks_for_a_column(self) -> None:
-        """A dialog is wide enough for two cards side by side; a short form
-        asks for a column (``data-narrow``), one with much to show for more
-        (``data-wide``)."""
-        classes = (
-            one(render("{{ dialog() }}"), "dialog#dialog").get("class") or ""
-        ).split()
+        # A dialog is wide enough for two cards side by side; a short form asks for a
+        # column (``data-narrow``), one with much to show for more (``data-wide``).
         assert "max-w-4xl" in classes
         assert "has-[[data-narrow]]:max-w-md" in classes
         assert any(c.startswith("has-[[data-wide]]:max-w-") for c in classes)

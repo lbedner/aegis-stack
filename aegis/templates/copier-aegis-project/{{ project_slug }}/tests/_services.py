@@ -97,7 +97,6 @@ class Reruns:
             for model in self.writes
         ]
 
-    @in_turn
     async def test_run_again_it_changes_nothing(
         self, async_db_session: AsyncSession
     ) -> None:

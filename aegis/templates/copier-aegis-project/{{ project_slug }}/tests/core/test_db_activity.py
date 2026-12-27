@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core import db_activity
 from app.core.cache import get_cache
@@ -54,6 +54,15 @@ def engine(path: Path) -> Iterator[Engine]:
     watched.dispose()
 
 
+@pytest.fixture
+async def watched(path: Path) -> AsyncIterator[AsyncEngine]:
+    pytest.importorskip("aiosqlite")  # a Postgres stack has no SQLite driver
+    watched = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    db_activity.watch(watched.sync_engine)
+    yield watched
+    await watched.dispose()
+
+
 async def _recorded() -> list[dict]:
     await asyncio.sleep(0)  # records are written on the loop
     return await db_activity.recent(3600)
@@ -76,31 +85,22 @@ def test_a_record_names_who_owns_its_code() -> None:
     assert (found["app_service"], found["app_component"]) == ("payment", None)
 
 
-async def test_an_async_session_names_its_caller(path: Path) -> None:
+async def test_an_async_session_names_its_caller(watched: AsyncEngine) -> None:
     """Async sessions run in a greenlet, apart from the coroutine that asked:
     the caller is found along the task's chain of awaits."""
-    pytest.importorskip("aiosqlite")  # a Postgres stack has no SQLite driver
-    watched = create_async_engine(f"sqlite+aiosqlite:///{path}")
-    db_activity.watch(watched.sync_engine)
-    try:
-        async with watched.begin() as conn:
-            await conn.execute(text("SELECT 1"))
-            await asyncio.sleep(0.1)
-    finally:
-        await watched.dispose()
+    async with watched.begin() as conn:
+        await conn.execute(text("SELECT 1"))
+        await asyncio.sleep(0.1)
     (event,) = await _recorded()
     assert "test_an_async_session_names_its_caller" in event["caller"]
 
 
-async def test_a_cancelled_statement_ends_as_a_cancel(path: Path) -> None:
+async def test_a_cancelled_statement_ends_as_a_cancel(watched: AsyncEngine) -> None:
     """Ctrl+C (or a client gone) cancels a statement mid-flight, which leaves
     its connection invalid; the rollback that cleans it up runs these
     listeners, and one that reads the connection's ``info`` there raised
     "Can't reconnect until invalid transaction is rolled back" in place of
     the cancel (``ai chat`` printed it as its error)."""
-    pytest.importorskip("aiosqlite")
-    watched = create_async_engine(f"sqlite+aiosqlite:///{path}")
-    db_activity.watch(watched.sync_engine)
     slow = text(
         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c"
         " WHERE x < 3000000) SELECT count(*) FROM c"
@@ -117,33 +117,24 @@ async def test_a_cancelled_statement_ends_as_a_cancel(path: Path) -> None:
         async with watched.begin() as conn:
             await conn.execute(slow)
 
-    try:
-        running = asyncio.create_task(query())
-        # Set just before the driver call, so the task is now waiting on
-        # the statement: cancelled there however fast the machine.
-        await sent.wait()
-        running.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await running
-    finally:
-        await watched.dispose()
+    running = asyncio.create_task(query())
+    # Set just before the driver call, so the task is now waiting on
+    # the statement: cancelled there however fast the machine.
+    await sent.wait()
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
 
 
-async def test_a_transaction_is_seen_while_it_is_held(path: Path) -> None:
+async def test_a_transaction_is_seen_while_it_is_held(watched: AsyncEngine) -> None:
     """Held, across every process: who, which code, from when, and the
     container to restart; gone once it ends. SQLite names no holder itself."""
-    pytest.importorskip("aiosqlite")
-    watched = create_async_engine(f"sqlite+aiosqlite:///{path}")
-    db_activity.watch(watched.sync_engine)
-    try:
-        async with watched.begin() as conn:
-            await conn.execute(text("SELECT 1"))
-            await asyncio.sleep(0.15)
-            (held,) = await db_activity.held()
-        await asyncio.sleep(0.05)
-        after = await db_activity.held()
-    finally:
-        await watched.dispose()
+    async with watched.begin() as conn:
+        await conn.execute(text("SELECT 1"))
+        await asyncio.sleep(0.15)
+        (held,) = await db_activity.held()
+    await asyncio.sleep(0.05)
+    after = await db_activity.held()
     assert "test_a_transaction_is_seen_while_it_is_held" in held["caller"]
     assert held["host"] == socket.gethostname() and held["process"]
     assert held["began"] and after == []
@@ -157,47 +148,35 @@ def test_generated_code_is_not_the_apps() -> None:
 
 
 async def test_a_transaction_opened_while_this_task_holds_one_waits_on_itself(
-    path: Path,
+    watched: AsyncEngine,
 ) -> None:
     """SQLite has one writer: a second transaction the same task opens while
     it holds the first waits out the busy timeout behind itself, then fails.
     Recorded as it opens, naming the line that opened it."""
-    pytest.importorskip("aiosqlite")
-    watched = create_async_engine(f"sqlite+aiosqlite:///{path}")
-    db_activity.watch(watched.sync_engine)
-    try:
-        async with watched.begin() as first:
-            await first.execute(text("SELECT 1"))
-            async with watched.begin() as second:
-                await second.execute(text("SELECT 1"))
-    finally:
-        await watched.dispose()
+    async with watched.begin() as first:
+        await first.execute(text("SELECT 1"))
+        async with watched.begin() as second:
+            await second.execute(text("SELECT 1"))
     waits = [e for e in await _recorded() if e["kind"] == "self_wait"]
     assert len(waits) == 1
     assert "waits_on_itself" in waits[0]["caller"]
 
 
 async def test_a_read_only_transaction_takes_no_lock_so_waits_on_nothing(
-    path: Path,
+    watched: AsyncEngine,
 ) -> None:
     """A read (``get_async_session(read_only=True)``) begins plain, which
     under WAL takes no lock: opened inside a held write it waits on
     nothing, and held itself it blocks no later write."""
-    pytest.importorskip("aiosqlite")
-    watched = create_async_engine(f"sqlite+aiosqlite:///{path}")
-    db_activity.watch(watched.sync_engine)
     reads = {db_activity.READ_ONLY: True}
-    try:
-        async with watched.begin() as first:
-            await first.execute(text("SELECT 1"))
-            async with watched.connect() as read:
-                await (await read.execution_options(**reads)).execute(text("SELECT 1"))
+    async with watched.begin() as first:
+        await first.execute(text("SELECT 1"))
         async with watched.connect() as read:
             await (await read.execution_options(**reads)).execute(text("SELECT 1"))
-            async with watched.begin() as write:
-                await write.execute(text("SELECT 1"))
-    finally:
-        await watched.dispose()
+    async with watched.connect() as read:
+        await (await read.execution_options(**reads)).execute(text("SELECT 1"))
+        async with watched.begin() as write:
+            await write.execute(text("SELECT 1"))
     assert not [e for e in await _recorded() if e["kind"] == "self_wait"]
 
 

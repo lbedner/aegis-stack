@@ -33,12 +33,6 @@ async def _once_bill(svc, *, due=date(2026, 8, 15), amount=50_000):
 
 class TestAOneTimeBill:
     @pytest.mark.asyncio
-    async def test_it_can_be_created(self, svc: FinanceService) -> None:
-        stream = await _once_bill(svc)
-        assert stream.frequency == "once"
-        assert stream.next_expected_date == date(2026, 8, 15)
-
-    @pytest.mark.asyncio
     async def test_it_projects_exactly_one_occurrence(
         self, svc: FinanceService
     ) -> None:

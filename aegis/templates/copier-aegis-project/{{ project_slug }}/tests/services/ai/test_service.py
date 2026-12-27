@@ -1,30 +1,12 @@
 """Tests for AI service core functionality."""
 
+from unittest.mock import MagicMock
+import uuid
+
 import pytest
 
 from app.core.config import settings
-from app.services.ai.models import AIProvider
-from app.services.ai.service import AIService
-
-
-class TestAIServiceInitialization:
-    """Test AI service initialization."""
-
-    def test_service_initialization(self) -> None:
-        """Test that AIService initializes correctly."""
-        service = AIService(settings)
-
-        assert service.settings == settings
-        assert service.config is not None
-        assert service.conversation_manager is not None
-
-    def test_service_config_loaded(self) -> None:
-        """Test that configuration is loaded from settings."""
-        service = AIService(settings)
-
-        assert hasattr(service.config, "enabled")
-        assert hasattr(service.config, "provider")
-        assert hasattr(service.config, "model")
+from app.services.ai.service import AIService, AIServiceError
 
 
 def test_a_setting_saved_after_the_service_was_built_applies(
@@ -38,170 +20,58 @@ def test_a_setting_saved_after_the_service_was_built_applies(
     assert (service.config.temperature, service.config.max_tokens) == (0.2, 300)
 
 
-class TestAIServiceStatus:
-    """Test AI service status reporting."""
+async def test_the_status_is_how_the_service_is_set_up(
+    mock_ai_settings: MagicMock,
+) -> None:
+    service = AIService(mock_ai_settings)
 
-    async def test_get_service_status_structure(self) -> None:
-        """Test that service status has expected structure."""
-        service = AIService(settings)
-        status = await service.get_service_status()
-
-        assert isinstance(status, dict)
-        assert "enabled" in status
-        assert "provider" in status
-        assert "model" in status
-        assert "agent_initialized" in status
-        assert "configuration_valid" in status
-
-    async def test_get_service_status_provider_type(self) -> None:
-        """Test that provider in status is returned as string for serialization."""
-        service = AIService(settings)
-        status = await service.get_service_status()
-
-        provider = status["provider"]
-
-        # Provider should be string for JSON serialization
-        assert isinstance(provider, str)
-        # Should be a valid provider value
-        assert provider in [p.value for p in AIProvider]
-
-    async def test_get_service_status_enabled_bool(self) -> None:
-        """Test that enabled is a boolean."""
-        service = AIService(settings)
-        status = await service.get_service_status()
-
-        assert isinstance(status["enabled"], bool)
-
-    async def test_get_service_status_agent_initialized(self) -> None:
-        """Test that agent_initialized is always True."""
-        service = AIService(settings)
-        status = await service.get_service_status()
-
-        # Agents created per request, always available
-        assert status["agent_initialized"] is True
-
-    async def test_get_service_status_configuration_valid(self) -> None:
-        """Test that configuration_valid reflects validation state."""
-        service = AIService(settings)
-        status = await service.get_service_status()
-
-        assert isinstance(status["configuration_valid"], bool)
+    assert await service.get_service_status() == {
+        "enabled": True,
+        "provider": "public",
+        "model": "gpt-3.5-turbo",
+        "agent_initialized": True,
+        "configuration_valid": True,
+    }
 
 
-class TestAIServiceValidation:
-    """Test AI service validation."""
+async def test_a_missing_sdk_is_all_that_is_wrong_with_a_keyless_provider(
+    mock_ai_settings: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = AIService(mock_ai_settings)
+    monkeypatch.setattr(service, "_validate_provider_dependencies", lambda: ["no SDK"])
 
-    async def test_validate_service_returns_list(self) -> None:
-        """Test that validate_service returns list of errors."""
-        service = AIService(settings)
-        errors = await service.validate_service()
-
-        assert isinstance(errors, list)
-        assert all(isinstance(e, str) for e in errors)
-
-    async def test_validate_service_with_valid_config(self) -> None:
-        """Test validation with valid configuration."""
-        service = AIService(settings)
-        errors = await service.validate_service()
-
-        # PUBLIC provider should have no errors (no API key required)
-        if service.config.provider == AIProvider.PUBLIC:
-            assert len(errors) == 0
+    assert await service.validate_service() == ["no SDK"]
 
 
-class TestAIServiceConversationManagement:
-    """Test conversation management methods."""
+async def test_a_provider_without_its_key_is_not_valid(
+    mock_ai_settings: MagicMock,
+) -> None:
+    mock_ai_settings.AI_PROVIDER = "openai"
+    service = AIService(mock_ai_settings)
 
-    async def test_get_conversation_not_found(self) -> None:
-        """Test getting non-existent conversation."""
-        service = AIService(settings)
-        conversation = await service.get_conversation("nonexistent-id")
+    status = await service.get_service_status()
 
-        assert conversation is None
-
-    async def test_list_conversations_returns_list(self) -> None:
-        """Test that list_conversations returns a list.
-
-        In SQLite mode, database may contain data from previous test runs,
-        so we use a unique user ID that should have no conversations.
-        """
-        import uuid
-
-        service = AIService(settings)
-        unique_user = f"test-user-{uuid.uuid4()}"
-        conversations = await service.list_conversations(unique_user)
-
-        assert isinstance(conversations, list)
-        # New unique user should have no conversations
-        assert len(conversations) == 0
-
-    async def test_conversation_manager_integration(self) -> None:
-        """Test that conversation manager is properly integrated."""
-        service = AIService(settings)
-
-        # ConversationManager should be accessible
-        assert hasattr(service, "conversation_manager")
+    assert (status["provider"], status["configuration_valid"]) == ("openai", False)
+    assert "OPENAI_API_KEY" in " ".join(await service.validate_service())
 
 
-class TestAIServiceConfigIntegration:
-    """Test integration with configuration."""
+async def test_someone_new_has_no_conversations() -> None:
+    service = AIService(settings)
 
-    def test_config_provider_is_enum(self) -> None:
-        """Test that config provider is an enum instance.
-
-        Provider should be an AIProvider enum for clean typed usage.
-        Use .value when string representation is needed.
-        """
-        service = AIService(settings)
-
-        # Config provider is an AIProvider enum
-        assert isinstance(service.config.provider, AIProvider)
-
-        # Should be able to get a string value with .value. Which provider the
-        # project is pointed at is deployment configuration, not a property of
-        # the code, so pinning one here would fail the moment anyone set
-        # AI_PROVIDER to something else.
-        assert service.config.provider.value in {p.value for p in AIProvider}
-
-    def test_service_uses_config_correctly(self) -> None:
-        """Test that service uses config values correctly."""
-        service = AIService(settings)
-
-        # Service should use config values
-        assert service.config.enabled is not None
-        assert service.config.model is not None
-        assert service.config.temperature is not None
+    assert await service.get_conversation("nonexistent-id") is None
+    # One of its own: the database may hold those of earlier runs.
+    assert await service.list_conversations(f"test-user-{uuid.uuid4()}") == []
 
 
-class TestAIServiceErrorHandling:
-    """Test error handling in AI service."""
+async def test_turned_off_it_answers_nobody(mock_ai_settings: MagicMock) -> None:
+    mock_ai_settings.AI_ENABLED = False
+    service = AIService(mock_ai_settings)
 
-    @pytest.mark.asyncio
-    async def test_chat_disabled_service_error(self, mock_ai_settings) -> None:
-        """Test that chat raises error when service is disabled."""
-        # Disable AI service
-        mock_ai_settings.AI_ENABLED = False
-
-        service = AIService(mock_ai_settings)
-
-        with pytest.raises(Exception) as exc_info:
-            await service.chat("test message")
-
-        assert "disabled" in str(exc_info.value).lower()
-
-    @pytest.mark.asyncio
-    async def test_stream_chat_disabled_service_error(self, mock_ai_settings) -> None:
-        """Test that stream_chat raises error when service is disabled."""
-        # Disable AI service
-        mock_ai_settings.AI_ENABLED = False
-
-        service = AIService(mock_ai_settings)
-
-        with pytest.raises(Exception) as exc_info:
-            async for _ in service.stream_chat("test message"):
-                pass
-
-        assert "disabled" in str(exc_info.value).lower()
+    with pytest.raises(AIServiceError, match="disabled"):
+        await service.chat("test message")
+    with pytest.raises(AIServiceError, match="disabled"):
+        async for _ in service.stream_chat("test message"):
+            pass
 
 
 @pytest.mark.parametrize(

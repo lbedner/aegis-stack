@@ -9,6 +9,8 @@ catalog's row.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from sqlmodel import col, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -234,18 +236,23 @@ class TestChoosing:
         assert made.steers == []  # a chain's TTS steers for it
 
     @pytest.mark.asyncio
-    async def test_a_vendor_no_call_can_reach_is_refused(
-        self, async_db_session: AsyncSession
+    @pytest.mark.parametrize(
+        "model",
+        [
+            # A vendor no call can reach.
+            {"model_id": "grok-voice", "mode": "realtime", "org": "xai"},
+            {"model_id": "nomic-embed", "mode": "embedding"},
+            # A call runs on the agent's tools: its engine says it takes none.
+            {"model_id": "tiny:1b", "mode": "chat", "tools": False},
+        ],
+        ids=lambda model: model["model_id"],
+    )
+    async def test_a_model_no_call_can_run_on_is_refused(
+        self, async_db_session: AsyncSession, model: dict[str, Any]
     ) -> None:
-        await listed(
-            async_db_session,
-            "grok-voice",
-            served_by="xai",
-            title="Grok Voice",
-            mode="realtime",
-        )
+        await _cataloged(async_db_session, **model)
 
-        assert await live_engines.choose(async_db_session, "grok-voice") is None
+        assert await live_engines.choose(async_db_session, model["model_id"]) is None
 
     @pytest.mark.asyncio
     async def test_a_local_chat_model_gets_an_engine_and_runs_as_a_cascade(
@@ -332,25 +339,6 @@ class TestChoosing:
         the cloud catalog says, so its silence is a no."""
         assert not live_engines.reachable("anthropic", "chat", "x", tools=None)
         assert live_engines.reachable("anthropic", "chat", "x", tools=True)
-
-    @pytest.mark.asyncio
-    async def test_a_local_model_that_does_not_chat_is_refused(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        await _cataloged(async_db_session, "nomic-embed", "embedding")
-
-        assert await live_engines.choose(async_db_session, "nomic-embed") is None
-
-    @pytest.mark.asyncio
-    async def test_a_local_model_that_cannot_call_tools_is_refused(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        """A call runs on the agent's tools: a model its engine says takes
-        none cannot answer one. Unknown is let through (an engine that does
-        not say)."""
-        await _cataloged(async_db_session, "tiny:1b", "chat", tools=False)
-
-        assert await live_engines.choose(async_db_session, "tiny:1b") is None
         assert live_engines.reachable("llamacpp", "chat", "x", tools=None)
 
 

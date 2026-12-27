@@ -4,7 +4,6 @@ each action it offers (a browser action copies its prompt; the others are
 asked), and what was asked of it; the drawer follows a run still going,
 even once the call is over."""
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -16,7 +15,6 @@ from app.services.meetings.domains.moments import tidy
 from app.services.meetings.domains.notes.queries import delete_in
 from app.services.meetings.models import MeetingMoment, MeetingStatus
 from app.services.meetings.service import MeetingsService
-from app.services.system.models import ComponentStatus
 from tests._meetings import (
     a_meeting,
     a_runner_looked_in,
@@ -25,19 +23,13 @@ from tests._meetings import (
     said,
 )
 from tests.web.dom import none, one, select, text
-from tests.web.overseer import page_html, sign_in, status_with
+from tests.web.overseer import MEETINGS, overseer_with, page_html
 
 PARTIALS = overseer_meetings.PARTIALS
-MEETINGS = ComponentStatus(name="meetings", message="Meetings ready")
 HX = {"HX-Request": "true"}
 
 
-@pytest.fixture
-def overseer(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_client_with_db: TestClient
-) -> TestClient:
-    sign_in(app, monkeypatch, status_with(services=[MEETINGS]))
-    return async_client_with_db
+overseer = overseer_with(services=[MEETINGS])
 
 
 async def test_a_question_has_its_own_tab_with_what_can_be_done(

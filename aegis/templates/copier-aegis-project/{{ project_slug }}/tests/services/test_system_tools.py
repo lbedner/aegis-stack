@@ -354,9 +354,11 @@ async def test_errors_passes_its_filters_as_the_errors_page_query(
     errors_asked: dict[str, Any],
 ) -> None:
     seen = errors_asked
-    result = result_data(await tools.errors(
-        text="boom", service="worker", level="error", window_seconds=3600
-    ))
+    result = result_data(
+        await tools.errors(
+            text="boom", service="worker", level="error", window_seconds=3600
+        )
+    )
 
     assert seen == {
         "q": "boom",
@@ -605,14 +607,8 @@ async def test_a_filter_lists_the_first_hundred_and_says_how_many() -> None:
     assert result["total"] == 151
     # Cut with nothing said, a reader took the hundred for all of them.
     assert "100 of 151" in result["note"] and "`text`" in result["note"]
-
-
-@pytest.mark.usefixtures("model")
-async def test_routes_found_say_how_one_is_walked() -> None:
-    """Asked how ``GET /health/`` is handled, she searched the routes and
-    answered from the match, never walking it (2026-12-14)."""
-    result = result_data(await ontology_reads.ontology(kind="route"))
-
+    # Asked how ``GET /health/`` is handled, she searched the routes and
+    # answered from the match, never walking it (2026-12-14).
     assert "route=" in result["note"]
 
 

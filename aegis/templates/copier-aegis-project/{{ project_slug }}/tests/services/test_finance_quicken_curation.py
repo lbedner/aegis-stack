@@ -12,197 +12,118 @@ under a bills-type category are promoted to subscriptions.
 from datetime import date
 
 import pytest
-from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.adapters.importers import imports
 from app.services.finance.domains.detection import promote_curated_streams
 from app.services.finance.models import (
     FinanceCategoryAlias,
-    FinanceRecurringStream,
+    FinanceImportProfile,
     FinanceTag,
     FinanceTransaction,
     FinanceTransactionTag,
 )
+from app.services.finance.seeds.seed import CSV_IMPORT_PROFILES, DEFAULT_CURRENCIES
 from app.services.finance.service import FinanceService
+from tests._session import rows_of
+from tests.services._finance_factories import seed_account, seed_stream, seed_txn
 
-OWNER = 1
+NETFLIX = "Bills & Utilities:Streaming:Television:Netflix"
 
 
 class TestCategoryFromHint:
-    @pytest.mark.asyncio
-    async def test_deep_quicken_path_creates_a_two_segment_category(
-        self, svc: FinanceService
+    async def test_paths_sharing_two_segments_share_one_category(
+        self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
-        category = await svc.get_or_create_category_from_hint(
-            "Bills & Utilities:Streaming:Television:Netflix"
+        category = await svc.get_or_create_category_from_hint(NETFLIX)
+        again = await svc.get_or_create_category_from_hint(
+            "Bills & Utilities:Streaming:Music:Spotify"
         )
 
-        assert category is not None
+        assert category is not None and again is not None
+        assert category.id == again.id
         assert category.name == "Bills & Utilities:Streaming"
         assert category.classification == "expense"
         # The full path resolves through the alias table from now on.
-        resolved = await svc.resolve_category_alias(
-            "Bills & Utilities:Streaming:Television:Netflix"
-        )
-        assert resolved == category.id
+        assert await svc.resolve_category_alias(NETFLIX) == category.id
+        aliases = await rows_of(async_db_session, FinanceCategoryAlias)
+        assert [alias.category_id for alias in aliases] == [category.id] * 2
 
-    @pytest.mark.asyncio
     async def test_income_paths_classify_as_income(self, svc: FinanceService) -> None:
         category = await svc.get_or_create_category_from_hint("Income:Paycheck")
         assert category is not None
         assert category.classification == "income"
 
-    @pytest.mark.asyncio
     async def test_bracketed_transfer_hints_are_not_categories(
         self, svc: FinanceService
     ) -> None:
         assert await svc.get_or_create_category_from_hint("[TOTAL CHECKING]") is None
 
-    @pytest.mark.asyncio
-    async def test_paths_sharing_two_segments_share_one_category(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        first = await svc.get_or_create_category_from_hint(
-            "Bills & Utilities:Streaming:Television:Netflix"
-        )
-        second = await svc.get_or_create_category_from_hint(
-            "Bills & Utilities:Streaming:Music:Spotify"
-        )
-        assert first.id == second.id
-        aliases = (
-            await async_db_session.exec(
-                select(FinanceCategoryAlias).where(
-                    FinanceCategoryAlias.category_id == first.id
-                )
-            )
-        ).all()
-        assert len(aliases) == 2
 
-
-def _quicken_csv(rows: list[str]) -> bytes:
-    header = '"","Split","Date","Payee/Security","Category","Tags","Amount","Account"'
-    return ("\n".join([header, *rows]) + "\n").encode()
-
-
-async def _seed_csv_profiles(session: AsyncSession) -> None:
-    from app.services.finance.models import FinanceImportProfile
-    from app.services.finance.seeds.seed import CSV_IMPORT_PROFILES, DEFAULT_CURRENCIES
-
-    svc = FinanceService(session)
+async def test_import_categorizes_and_tags_rows(
+    svc: FinanceService, async_db_session: AsyncSession
+) -> None:
+    db = async_db_session
     for currency in DEFAULT_CURRENCIES:
         await svc.get_or_create_currency(currency["code"])
     for profile in CSV_IMPORT_PROFILES:
-        session.add(FinanceImportProfile(is_system=True, **profile))
-    await session.flush()
+        db.add(FinanceImportProfile(is_system=True, **profile))
+    await db.flush()
+    export = "\n".join(
+        [
+            '"","Split","Date","Payee/Security","Category","Tags","Amount","Account"',
+            f'"","","7/6/2026","Netflix","{NETFLIX}","Family","-29.18","AMEX"',
+            '"","","7/3/2026","Spotify","Bills & Utilities:Streaming","","-12.99","AMEX"',
+        ]
+    )
+
+    result = await imports.import_file(
+        db, owner_user_id=1, file_name="quicken.csv", file_bytes=export.encode()
+    )
+
+    assert result.rows_inserted == 2
+    txns = {t.name: t for t in await rows_of(db, FinanceTransaction)}
+    assert None not in {t.category_id for t in txns.values()}
+    (tag,) = await rows_of(db, FinanceTag)
+    assert tag.name == "Family"
+    (link,) = await rows_of(db, FinanceTransactionTag)
+    assert (link.tag_id, link.transaction_id) == (tag.id, txns["Netflix"].id)
 
 
-class TestImportCarriesCuration:
-    @pytest.mark.asyncio
-    async def test_import_categorizes_and_tags_rows(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        await _seed_csv_profiles(async_db_session)
-        data = _quicken_csv(
-            [
-                '"","","7/6/2026","Netflix","Bills & Utilities:Streaming:Television:Netflix","Family","-29.18","AMEX"',
-                '"","","7/3/2026","Spotify","Bills & Utilities:Streaming","","-12.99","AMEX"',
-            ]
-        )
-
-        result = await imports.import_file(
-            async_db_session,
-            owner_user_id=OWNER,
-            file_name="quicken.csv",
-            file_bytes=data,
-        )
-        assert result.rows_inserted == 2
-
-        txns = (await async_db_session.exec(select(FinanceTransaction))).all()
-        assert all(t.category_id is not None for t in txns)
-
-        tags = (await async_db_session.exec(select(FinanceTag))).all()
-        assert [t.name for t in tags] == ["Family"]
-        links = (await async_db_session.exec(select(FinanceTransactionTag))).all()
-        assert len(links) == 1
-
-
-class TestStreamPromotion:
-    @pytest.mark.asyncio
-    async def test_bills_categorized_stream_becomes_a_subscription(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await svc.create_manual_account(
-            owner_user_id=OWNER,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        category = await svc.get_or_create_category_from_hint(
-            "Bills & Utilities:Television"
-        )
-        stream = FinanceRecurringStream(
-            owner_user_id=OWNER,
-            account_id=account.id,
+@pytest.mark.parametrize(
+    ("hint", "promoted"),
+    [("Bills & Utilities:Television", True), ("Food:Groceries", False), (None, False)],
+)
+async def test_only_a_stream_filed_under_bills_becomes_a_subscription(
+    hint: str | None,
+    promoted: bool,
+    svc: FinanceService,
+    async_db_session: AsyncSession,
+) -> None:
+    account = await seed_account(svc)
+    category = await svc.get_or_create_category_from_hint(hint) if hint else None
+    stream = await seed_stream(
+        svc,
+        name="HBO Max",
+        expected_amount=1_849,
+        next_expected_date=date(2026, 8, 16),
+        account_id=account.id,
+    )
+    stream.source = "derived"
+    stream.is_user_confirmed = False
+    stream.is_subscription = False
+    for month in (5, 6, 7):
+        txn = await seed_txn(
+            svc,
+            account.id,
+            -1_849,
+            date(2026, month, 16),
             name="HBO Max",
-            normalized_payee="HBO MAX",
-            direction="outflow",
-            frequency="monthly",
-            average_amount=1849,
-            amount_is_variable=True,
-            currency="usd",
-            status="mature",
-            source="derived",
+            category_id=category.id if category else None,
         )
-        async_db_session.add(stream)
-        await async_db_session.flush()
-        for month in (5, 6, 7):
-            await svc.create_transaction(
-                owner_user_id=OWNER,
-                account_id=account.id,
-                amount=-1849,
-                txn_date=date(2026, month, 16),
-                name="HBO Max",
-                category_id=category.id,
-            )
-        txns = (await async_db_session.exec(select(FinanceTransaction))).all()
-        for txn in txns:
-            txn.recurring_stream_id = stream.id
-            async_db_session.add(txn)
-        await async_db_session.flush()
+        txn.recurring_stream_id = stream.id
+    await async_db_session.flush()
 
-        promoted = await promote_curated_streams(async_db_session, owner_user_id=OWNER)
+    count = await promote_curated_streams(async_db_session, owner_user_id=1)
 
-        assert promoted == 1
-        assert stream.is_subscription is True
-
-    @pytest.mark.asyncio
-    async def test_uncategorized_stream_is_left_alone(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await svc.create_manual_account(
-            owner_user_id=OWNER,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        stream = FinanceRecurringStream(
-            owner_user_id=OWNER,
-            account_id=account.id,
-            name="DOLLAR GENERAL",
-            normalized_payee="DOLLAR GENERAL",
-            direction="outflow",
-            frequency="semi_monthly",
-            average_amount=914,
-            amount_is_variable=True,
-            currency="usd",
-            status="mature",
-            source="derived",
-        )
-        async_db_session.add(stream)
-        await async_db_session.flush()
-
-        promoted = await promote_curated_streams(async_db_session, owner_user_id=OWNER)
-
-        assert promoted == 0
-        assert stream.is_subscription is False
+    assert (count, stream.is_subscription) == (int(promoted), promoted)

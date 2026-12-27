@@ -1,6 +1,7 @@
 """The property-details surface: which accounts offer it, and what it sends."""
 
 from datetime import date
+from typing import Any
 
 import pytest
 
@@ -10,27 +11,32 @@ from app.components.frontend.dashboard.modals.finance_modal.account_header impor
 from app.components.frontend.dashboard.modals.finance_modal.transactions_panel.property_details import (
     property_payload,
 )
+from app.components.frontend.dashboard.modals.finance_modal.transactions_panel.secured_by import (
+    secured_by_payload,
+)
+
+PROPERTY = {"account_type": "property"}
+DETAILS = ["Property details", "Valuation history"]
 
 
-class TestManageMenu:
-    def test_a_property_account_offers_property_details(self) -> None:
-        labels = manage_menu_labels({"account_type": "property", "is_manual": True})
-
-        assert "Property details" in labels
-
-    def test_a_cash_account_does_not(self) -> None:
-        labels = manage_menu_labels({"account_type": "checking", "is_manual": True})
-
-        assert "Property details" not in labels
-        assert "Rename" in labels  # the ordinary items are untouched
-
-    def test_a_connected_account_still_hides_remove(self) -> None:
-        """Provider accounts belong to the bank connection; the existing
-        rule survives the new item."""
-        labels = manage_menu_labels({"account_type": "property", "is_manual": False})
-
-        assert "Remove" not in labels
-        assert "Property details" in labels
+@pytest.mark.parametrize(
+    ("account", "offers"),
+    [
+        (PROPERTY | {"is_manual": True}, [*DETAILS, "Remove"]),
+        # A connected account is its bank connection's to remove.
+        (PROPERTY | {"is_manual": False}, DETAILS),
+        ({"account_type": "checking", "is_manual": True}, ["Remove"]),
+        # The lien link means something only on a debt.
+        (
+            {"account_type": "loan", "classification": "liability", "is_manual": True},
+            ["Secured by", "Remove"],
+        ),
+    ],
+)
+def test_an_account_is_offered_what_fits_it(
+    account: dict[str, Any], offers: list[str]
+) -> None:
+    assert manage_menu_labels(account) == ["Rename", "Reconcile", *offers]
 
 
 class TestFieldsAreUsable:
@@ -70,18 +76,6 @@ class TestFieldsAreUsable:
         assert fields["purchase_price"].value == "285000.00"
         assert fields["purchase_date"].value == "2016-08-01"
         assert fields["valued_on"].value == "2026-08-01"
-
-
-class TestValuationHistoryMenu:
-    def test_a_property_offers_valuation_history(self) -> None:
-        labels = manage_menu_labels({"account_type": "property", "is_manual": True})
-
-        assert "Valuation history" in labels
-
-    def test_a_cash_account_does_not(self) -> None:
-        labels = manage_menu_labels({"account_type": "checking", "is_manual": True})
-
-        assert "Valuation history" not in labels
 
 
 class TestValuationPayload:
@@ -152,48 +146,19 @@ class TestPayload:
             property_payload(purchase_price="about three hundred grand")
 
 
-class TestSecuredByMenu:
-    """FW-04: the Manage menu offers the lien link only where it can mean
-    something - a liability account."""
-
-    def test_a_liability_gets_the_secured_by_item(self) -> None:
-        labels = manage_menu_labels(
-            {"account_type": "loan", "classification": "liability", "is_manual": True}
-        )
-        assert "Secured by" in labels
-
-    def test_an_asset_does_not(self) -> None:
-        labels = manage_menu_labels({"account_type": "checking", "is_manual": True})
-        assert "Secured by" not in labels
-
-
-class TestSecuredByPayload:
-    def test_linking_carries_property_and_position(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal.transactions_panel.secured_by import (
-            secured_by_payload,
-        )
-
-        assert secured_by_payload(5, "2") == {
-            "secured_by_account_id": 5,
-            "lien_position": 2,
-        }
-
-    def test_a_blank_position_defers_to_the_first_lien_default(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal.transactions_panel.secured_by import (
-            secured_by_payload,
-        )
-
-        assert secured_by_payload(5, "") == {
-            "secured_by_account_id": 5,
-            "lien_position": None,
-        }
-
-    def test_unlinking_clears_both(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal.transactions_panel.secured_by import (
-            secured_by_payload,
-        )
-
-        assert secured_by_payload(None, "3") == {
-            "secured_by_account_id": None,
-            "lien_position": None,
-        }
+@pytest.mark.parametrize(
+    ("property_id", "position", "sent"),
+    [
+        pytest.param(5, "2", (5, 2), id="linked"),
+        # The server's default: the first lien.
+        pytest.param(5, "", (5, None), id="no_position_given"),
+        pytest.param(None, "3", (None, None), id="unlinked_clears_both"),
+    ],
+)
+def test_a_lien_is_sent_with_its_property_and_position(
+    property_id: int | None, position: str, sent: tuple[int | None, int | None]
+) -> None:
+    assert secured_by_payload(property_id, position) == {
+        "secured_by_account_id": sent[0],
+        "lien_position": sent[1],
+    }

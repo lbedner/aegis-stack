@@ -91,7 +91,7 @@ def test_only_an_admin_can_restart(
 ) -> None:
     fake = use_runtime(monkeypatch, FakeRuntime(REDIS))
     response = client.post(URL.format(name=REDIS.name))
-    assert response.status_code in (401, 403)
+    assert response.status_code == 401
     assert fake.restarted == []
 {%- else %}
 def test_without_auth_another_host_is_refused(

@@ -7,53 +7,43 @@ appeared to stop working depending on which tab you were on.
 """
 
 import inspect
+from typing import Any
+
+import pytest
 
 from app.components.frontend.dashboard.modals import (
     finance_modal,
     finance_payees_tab,
     finance_recurring_tab,
 )
-from tests.components.frontend._tree import panel_source
+from tests.components.frontend._fakes import FakePage
 
-# Every panel that lists money, and the handler each uses.
+# Every panel that lists money.
 PANELS = [
-    (finance_modal, "OverviewTab"),
-    (finance_modal, "TransactionsPanel"),
-    (finance_modal, "UncategorizedPanel"),
-    (finance_modal, "NoPayeePanel"),
-    (finance_recurring_tab, "RecurringTab"),
-    (finance_recurring_tab, "ProjectionPanel"),
-    (finance_payees_tab, "PayeesTab"),
+    finance_modal.OverviewTab,
+    finance_modal.TransactionsPanel,
+    finance_modal.UncategorizedPanel,
+    finance_modal.NoPayeePanel,
+    finance_recurring_tab.RecurringTab,
+    finance_recurring_tab.ProjectionPanel,
+    finance_payees_tab.PayeesTab,
 ]
 
 
 class TestEveryPanelListens:
-    def test_each_panel_registers_a_filter_listener(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_panel import (
-            FinancePanel,
+    @pytest.mark.parametrize("panel_class", PANELS)
+    def test_each_panel_reads_the_filter_and_hears_it_change(
+        self, panel_class: type[Any]
+    ) -> None:
+        chosen = finance_modal.AccountFilter()
+        listeners: list[Any] = []
+        panel = panel_class(
+            FakePage(),
+            account_filter=chosen,
+            register_filter_listener=listeners.append,
         )
-
-        missing = []
-        for module, name in PANELS:
-            cls = getattr(module, name)
-            # A FinancePanel registers in the base __init__ - enforced by
-            # inheritance now, which is exactly what this guard wanted:
-            # the per-panel copies it used to grep for were the drift
-            # risk (see test_finance_panel_lifecycle).
-            if issubclass(cls, FinancePanel):
-                continue
-            source = panel_source(cls)
-            if "register_filter_listener(" not in source:
-                missing.append(name)
-        assert missing == [], f"these ignore the global filter: {missing}"
-
-    def test_each_panel_reads_the_filter(self) -> None:
-        missing = []
-        for module, name in PANELS:
-            source = panel_source(getattr(module, name))
-            if "_account_filter" not in source:
-                missing.append(name)
-        assert missing == [], f"these never consult the filter: {missing}"
+        assert panel._account_filter is chosen
+        assert len(listeners) == 1
 
     def test_the_dialog_hands_it_to_every_tab(self) -> None:
         """A panel that accepts the filter but is constructed without it

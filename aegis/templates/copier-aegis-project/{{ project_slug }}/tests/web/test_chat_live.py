@@ -217,24 +217,21 @@ class TestTheControls:
         one(page, "#chat-composer input#chat-attach")
         one(page, "#chat-call label[for=chat-attach]")
 
-    def test_the_phone_sits_beside_the_mic_and_knows_its_socket(
+    def test_the_phone_and_its_hidden_call_bar_wait_in_the_page(
         self, client: TestClient
     ) -> None:
-        button = one(client.get(PAGE).text, "#chat-composer button#chat-live")
+        page = client.get(PAGE).text
+        button = one(page, "#chat-composer button#chat-live")
         assert button.get("data-relay") == SOCKET
         assert "mic-worklet" in (button.get("data-worklet") or "")
         assert button.get("data-state") == "idle"
 
-    def test_the_phone_draws_the_agent_at_work(self, client: TestClient) -> None:
-        """A step running is its own state, not the connecting spinner."""
-        button = one(client.get(PAGE).text, "button#chat-live")
+        # A step running is its own state, not the connecting spinner.
         drawn = {
             e.get("data-mic-visual") for e in button.cssselect("[data-mic-visual]")
         }
         assert drawn == {"recording", "thinking", "speaking", "working"}
 
-    def test_the_call_bar_waits_hidden_in_the_page(self, client: TestClient) -> None:
-        page = client.get(PAGE).text
         assert one(page, "#chat-call").get("hidden") is not None
         assert one(page, "#chat-call button#chat-mute").get("aria-pressed") == "false"
         one(page, "#chat-call button#chat-hang-up")
@@ -246,6 +243,14 @@ class TestTheControls:
             one(page, f"template#chat-mic-states [data-state={state}]")
         # The quiet, counted down to the hang-up on the status line.
         one(page, "template#chat-mic-states [data-state=hanging-up] [data-countdown]")
+
+        one(page, "template#chat-live-card")
+
+        # The step she is on is the status line's; her saved reply folds them all. A
+        # turn of open steps in the thread as well read each one twice (2026-11-29).
+        none(page, "template#chat-live-turn")
+
+        one(page, f'#chat a[href="{STAGE}"]')
 
     @pytest.mark.parametrize("headers", [{}, HX], ids=["page", "hx"])
     def test_the_call_bar_rings_until_she_picks_up(
@@ -268,28 +273,16 @@ class TestTheControls:
         for figure in ("voice", "thinking"):
             one(split, f"[data-call-{figure}]")
 
-    def test_a_card_drawn_mid_call_has_a_place_in_the_thread(
-        self, client: TestClient
-    ) -> None:
-        one(client.get(PAGE).text, "template#chat-live-card")
-
-    def test_her_steps_show_in_the_status_line_not_the_thread(
-        self, client: TestClient
-    ) -> None:
-        """The step she is on is the status line's; her saved reply folds
-        them all. A turn of open steps in the thread as well read each
-        one twice (2026-11-29)."""
-        none(client.get(PAGE).text, "template#chat-live-turn")
-
 
 class TestTheStage:
     """A call, full screen: her figure in the middle is the phone, on the
     chat's own socket; what she draws lands in front of it."""
 
-    def test_her_figure_is_the_phone_on_the_chats_socket(
+    def test_the_stage_is_the_phone_with_cards_in_front_of_it(
         self, client: TestClient
     ) -> None:
-        figure = one(client.get(STAGE).text, "button#chat-live")
+        page = client.get(STAGE).text
+        figure = one(page, "button#chat-live")
         assert figure.get("data-relay") == SOCKET
         assert "mic-worklet" in (figure.get("data-worklet") or "")
         assert "idle" in (figure.get("data-voice") or "")  # the quiet she counts
@@ -299,28 +292,21 @@ class TestTheStage:
         }
         assert drawn == {"recording", "thinking", "speaking", "working"}
 
-    def test_cards_land_on_the_stage_not_a_thread(self, client: TestClient) -> None:
-        page = client.get(STAGE).text
         one(page, "#chat-stage #chat-stage-front")
         one(page, "#chat-stage #chat-stage-strip")
         one(page, "template#chat-live-card")
         assert 'id="chat-thread"' not in page
 
-    def test_a_card_on_the_stage_is_drawn_large(self, client: TestClient) -> None:
-        """The card in front is the one the dialog opens, not the thread's
-        small one (2026-11-16: a pie the size of a thumbnail with the
-        screen empty around it); voice.js asks for that size."""
-        front = one(client.get(STAGE).text, "#chat-stage-front")
+        # The card in front is the one the dialog opens, not the thread's small one
+        # (2026-11-16: a pie the size of a thumbnail with the screen empty around it);
+        # voice.js asks for that size.
+        front = one(page, "#chat-stage-front")
         assert front.get("data-card-size") == "large"
 
-    def test_the_strip_lists_every_card_the_shown_one_underlined(
-        self, client: TestClient
-    ) -> None:
-        """A new card swapped places with the one up, which dropped into
-        the strip (2026-11-16: awkward). The cards are the app's own tabs
-        (``tabbed``, app.js ``showTab``): each a panel in the front and a
-        tab in the strip below, the one up underlined; stage.js adds them."""
-        page = client.get(STAGE).text
+        # A new card swapped places with the one up, which dropped into the strip
+        # (2026-11-16: awkward). The cards are the app's own tabs (``tabbed``, app.js
+        # ``showTab``): each a panel in the front and a tab in the strip below, the
+        # one up underlined; stage.js adds them.
         stage = one(page, "#chat-stage")
         assert stage.get("data-tabs")
         assert one(page, "#chat-stage #chat-stage-strip").get("role") == "tablist"
@@ -329,11 +315,16 @@ class TestTheStage:
         assert "tab" in tab.get("class", "").split()
         assert one(page, 'script[src*="js/stage"]') is not None  # hashed name
 
-    def test_she_has_a_line_for_what_she_is_saying(self, client: TestClient) -> None:
-        """Once a card is up she steps aside as a speaker tile: her name
-        and the line she is saying, the card the subject (voice.js)."""
-        page = client.get(STAGE).text
+        # Once a card is up she steps aside as a speaker tile: her name and the line
+        # she is saying, the card the subject (voice.js).
         one(page, "#chat-stage #chat-stage-line")
+
+        one(page, "#chat-call button#chat-mute")
+        one(page, "#chat-call button#chat-hang-up")
+        one(page, "#chat-mic-status")
+        one(page, "template#chat-mic-states [data-state=live]")
+        # No composer on the stage, so no picture to pick from it.
+        assert not one(page, "#chat-call").cssselect("label[for=chat-attach]")
 
     def test_overseer_builds_a_stack_on_the_stage(self, client: TestClient) -> None:
         link = one(client.get(f"{OVERSEER.path}/drawer").text, "a[data-build-stack]")
@@ -353,20 +344,6 @@ class TestTheStage:
     ) -> None:
         page = client.get(STAGE, params={"conversation_id": "c1"}).text
         assert one(page, "#chat-stage input#chat-conversation").get("value") == "c1"
-
-    def test_the_call_bar_and_its_status_line_come_along(
-        self, client: TestClient
-    ) -> None:
-        page = client.get(STAGE).text
-        one(page, "#chat-call button#chat-mute")
-        one(page, "#chat-call button#chat-hang-up")
-        one(page, "#chat-mic-status")
-        one(page, "template#chat-mic-states [data-state=live]")
-        # No composer on the stage, so no picture to pick from it.
-        assert not one(page, "#chat-call").cssselect("label[for=chat-attach]")
-
-    def test_the_chat_opens_the_stage(self, client: TestClient) -> None:
-        one(client.get(PAGE).text, f'#chat a[href="{STAGE}"]')
 
     def test_a_mount_without_calls_has_no_stage(
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch

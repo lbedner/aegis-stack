@@ -13,33 +13,31 @@ from datetime import timedelta
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.db import get_async_session
 from app.core.time import utcnow
 from app.services.finance.domains.ledger import merchant_icon
 from app.services.finance.domains.ledger.merchant_icon import merchant_icon_domain
 from app.services.finance.models import FinanceIcon
 
 
-class TestMerchantIconDomain:
-    def test_clean_name_guesses_a_plausible_domain(self) -> None:
-        assert merchant_icon_domain("Netflix") == "netflix.com"
-
-    def test_punctuation_and_spacing_collapse_out(self) -> None:
-        assert merchant_icon_domain("AT&T") == "att.com"
-
-    def test_multi_word_name_joins_with_no_separator(self) -> None:
-        assert merchant_icon_domain("State Farm") == "statefarm.com"
-
-    def test_empty_input_has_nothing_to_guess_from(self) -> None:
-        assert merchant_icon_domain("") is None
-        assert merchant_icon_domain(None) is None
-
-    def test_single_character_is_too_short_to_guess(self) -> None:
-        assert merchant_icon_domain("$") is None
-
-    def test_a_bank_descriptor_is_too_long_to_be_a_brand(self) -> None:
-        """A finance-charge line is not a merchant, and guessing a domain
-        from it can only ever miss - so it never costs a fetch."""
-        assert merchant_icon_domain("INTEREST CHARGED TO PUR PR-11/28/25.") is None
+@pytest.mark.parametrize(
+    ("name", "domain"),
+    [
+        ("Netflix", "netflix.com"),
+        ("AT&T", "att.com"),
+        ("State Farm", "statefarm.com"),
+        ("", None),
+        (None, None),
+        ("$", None),
+        # A finance-charge line is not a merchant, and guessing a domain from
+        # it can only ever miss - so it never costs a fetch.
+        ("INTEREST CHARGED TO PUR PR-11/28/25.", None),
+    ],
+)
+def test_a_domain_is_guessed_from_what_could_be_a_brand(
+    name: str | None, domain: str | None
+) -> None:
+    assert merchant_icon_domain(name) == domain
 
 
 class TestIconStore:
@@ -58,52 +56,43 @@ class TestIconStore:
         )
         return calls
 
-    async def test_stored_icon_serves_from_db_without_a_fetch(
-        self, async_db_session: AsyncSession, scheduled: list[list[str]]
+    @pytest.mark.parametrize(
+        ("icon_b64", "days_old", "served", "fills"),
+        [
+            ("abc123", 0, {"Netflix": "abc123"}, []),
+            (None, None, {}, [["netflix.com"]]),
+            # A fresh "there is none" suppresses a refetch; a stale one does not.
+            (None, 0, {}, []),
+            (None, 8, {}, [["netflix.com"]]),
+        ],
+        ids=["stored", "unknown", "fresh-none", "stale-none"],
+    )
+    async def test_a_row_serves_and_a_miss_only_schedules(
+        self,
+        icon_b64: str | None,
+        days_old: int | None,
+        served: dict[str, str],
+        fills: list[list[str]],
+        async_db_session: AsyncSession,
+        scheduled: list[list[str]],
     ) -> None:
-        async_db_session.add(FinanceIcon(domain="netflix.com", icon_b64="abc123"))
-        await async_db_session.flush()
+        if days_old is not None:
+            async_db_session.add(
+                FinanceIcon(
+                    domain="netflix.com",
+                    icon_b64=icon_b64,
+                    fetched_at=utcnow() - timedelta(days=days_old),
+                )
+            )
+            await async_db_session.flush()
 
         icons = await merchant_icon.icons_for_names(async_db_session, ["Netflix"])
 
-        assert icons == {"Netflix": "abc123"}
-        assert scheduled == []
-
-    async def test_unknown_domain_returns_nothing_and_schedules_a_fill(
-        self, async_db_session: AsyncSession, scheduled: list[list[str]]
-    ) -> None:
-        icons = await merchant_icon.icons_for_names(async_db_session, ["Netflix"])
-
-        assert icons == {}
-        assert scheduled == [["netflix.com"]]
-
-    async def test_fresh_negative_row_suppresses_a_refetch(
-        self, async_db_session: AsyncSession, scheduled: list[list[str]]
-    ) -> None:
-        async_db_session.add(FinanceIcon(domain="netflix.com", icon_b64=None))
-        await async_db_session.flush()
-
-        icons = await merchant_icon.icons_for_names(async_db_session, ["Netflix"])
-
-        assert icons == {}
-        assert scheduled == []
-
-    async def test_stale_negative_row_is_retried(
-        self, async_db_session: AsyncSession, scheduled: list[list[str]]
-    ) -> None:
-        stale = utcnow() - timedelta(days=8)
-        async_db_session.add(
-            FinanceIcon(domain="netflix.com", icon_b64=None, fetched_at=stale)
-        )
-        await async_db_session.flush()
-
-        icons = await merchant_icon.icons_for_names(async_db_session, ["Netflix"])
-
-        assert icons == {}
-        assert scheduled == [["netflix.com"]]
+        assert icons == served
+        assert scheduled == fills
 
     async def test_fill_persists_results_and_serves_next_request(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, scheduled: list[list[str]]
     ) -> None:
         async def fake_fetch(domains: list[str]) -> dict[str, str | None]:
             return {"netflix.com": "xyz789", "unknowable.com": None}
@@ -117,16 +106,10 @@ class TestIconStore:
         # The rows outlive the process-local cache: a cold process (empty
         # memory cache) still serves without scheduling anything.
         monkeypatch.setattr(merchant_icon, "_CACHE", {})
-        calls: list[list[str]] = []
-        monkeypatch.setattr(
-            merchant_icon, "_schedule_fill", lambda domains: calls.append(domains)
-        )
-        from app.core.db import get_async_session
-
         async with get_async_session() as db:
             icons = await merchant_icon.icons_for_names(db, ["Netflix", "Unknowable"])
         assert icons == {"Netflix": "xyz789"}
-        assert calls == []
+        assert scheduled == []
 
     async def test_an_unanswered_key_is_asked_again_later_not_every_page(
         self, monkeypatch: pytest.MonkeyPatch
@@ -148,8 +131,6 @@ class TestIconStore:
     async def test_fill_refreshes_an_expired_negative_row(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from app.core.db import get_async_session
-
         stale = utcnow() - timedelta(days=8)
         async with get_async_session() as db:
             db.add(

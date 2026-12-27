@@ -24,170 +24,40 @@ from app.services.ai.domains.llm.providers import (
     validate_provider_support,
 )
 
-# =============================================================================
-# TestGetModelClass
-# =============================================================================
+@pytest.mark.parametrize(
+    ("provider", "sdk", "model_class"),
+    [
+        # Reasoning models refuse function tools on /v1/chat/completions, so
+        # OpenAI's own ride the Responses API; what only speaks as OpenAI
+        # does stays on Chat.
+        (AIProvider.OPENAI, "openai", "OpenAIResponsesModel"),
+        (AIProvider.OLLAMA, "openai", "OpenAIChatModel"),
+        (AIProvider.MISTRAL, "openai", "OpenAIChatModel"),
+        (AIProvider.COHERE, "openai", "OpenAIChatModel"),
+        (AIProvider.PUBLIC, "openai", "OpenAIChatModel"),
+        (AIProvider.POLLINATIONS, "openai", "OpenAIChatModel"),
+        (AIProvider.ANTHROPIC, "anthropic", "AnthropicModel"),
+        (AIProvider.GOOGLE, "google.genai", "GoogleModel"),
+        (AIProvider.GROQ, "groq", "GroqModel"),
+    ],
+)
+def test_a_provider_is_asked_through_its_own_model_class(
+    provider: AIProvider, sdk: str, model_class: str
+) -> None:
+    """Where its SDK is installed: a project has those of the providers it
+    was made with (``ai_providers``)."""
+    pytest.importorskip(sdk)
+
+    assert _get_model_class(provider).__name__ == model_class
+    assert validate_provider_support(provider) is True
 
 
-class TestGetModelClass:
-    """Tests for provider model class selection.
-
-    Each provider-specific test skips itself if the underlying SDK isn't
-    installed — generated projects only pull in the SDKs for providers
-    the user selected via ``ai_providers`` (default: ``openai``).
-    Running ``test_anthropic_returns_anthropic_model`` in an openai-only
-    project would otherwise surface as an ``ImportError`` from
-    pydantic-ai's dynamic provider imports rather than a skip.
-    """
-
-    def test_ollama_returns_openai_model(self) -> None:
-        """Verify Ollama provider uses OpenAIChatModel."""
-        pytest.importorskip("openai")
-        model_class = _get_model_class(AIProvider.OLLAMA)
-        # Ollama uses OpenAI-compatible API, so it should return OpenAIChatModel
-        assert model_class.__name__ == "OpenAIChatModel"
-
-    def test_openai_returns_responses_model(self) -> None:
-        """OpenAI proper rides the Responses API: reasoning models
-        (gpt-5.x, o-series) reject function tools on /v1/chat/completions.
-        Compat providers (ollama, public, ...) stay on the Chat model."""
-        pytest.importorskip("openai")
-        model_class = _get_model_class(AIProvider.OPENAI)
-        assert model_class.__name__ == "OpenAIResponsesModel"
-
-    def test_anthropic_returns_anthropic_model(self) -> None:
-        """Verify Anthropic provider uses AnthropicModel."""
-        pytest.importorskip("anthropic")
-        model_class = _get_model_class(AIProvider.ANTHROPIC)
-        assert model_class.__name__ == "AnthropicModel"
-
-    def test_google_returns_google_model(self) -> None:
-        """Verify Google provider uses GoogleModel."""
-        pytest.importorskip("google.genai")
-        model_class = _get_model_class(AIProvider.GOOGLE)
-        assert model_class.__name__ == "GoogleModel"
-
-    def test_groq_returns_groq_model(self) -> None:
-        """Verify Groq provider uses GroqModel."""
-        pytest.importorskip("groq")
-        model_class = _get_model_class(AIProvider.GROQ)
-        assert model_class.__name__ == "GroqModel"
-
-    def test_mistral_returns_openai_model(self) -> None:
-        """Verify Mistral provider uses OpenAIChatModel (OpenAI-compatible)."""
-        pytest.importorskip("openai")
-        model_class = _get_model_class(AIProvider.MISTRAL)
-        assert model_class.__name__ == "OpenAIChatModel"
-
-    def test_cohere_returns_openai_model(self) -> None:
-        """Verify Cohere provider uses OpenAIChatModel (OpenAI-compatible)."""
-        pytest.importorskip("openai")
-        model_class = _get_model_class(AIProvider.COHERE)
-        assert model_class.__name__ == "OpenAIChatModel"
-
-    def test_public_returns_openai_model(self) -> None:
-        """Verify Public provider uses OpenAIChatModel."""
-        pytest.importorskip("openai")
-        model_class = _get_model_class(AIProvider.PUBLIC)
-        assert model_class.__name__ == "OpenAIChatModel"
-
-    def test_pollinations_returns_openai_model(self) -> None:
-        """Verify Pollinations provider uses OpenAIChatModel (OpenAI-compatible)."""
-        pytest.importorskip("openai")
-        model_class = _get_model_class(AIProvider.POLLINATIONS)
-        assert model_class.__name__ == "OpenAIChatModel"
+def test_every_provider_is_described() -> None:
+    """One named in the enum and described nowhere could never be asked."""
+    assert set(get_supported_providers()) == set(AIProvider)
 
 
-# =============================================================================
-# TestValidateProviderSupport
-# =============================================================================
-
-
-class TestValidateProviderSupport:
-    """Tests for provider validation."""
-
-    def test_ollama_is_supported(self) -> None:
-        """Verify Ollama is a supported provider."""
-        # Ollama routes through pydantic-ai's OpenAI model, which needs the
-        # openai SDK — only installed when an OpenAI-compatible provider was
-        # selected at generation time.
-        pytest.importorskip("openai")
-        assert validate_provider_support(AIProvider.OLLAMA) is True
-
-    def test_all_standard_providers_supported(self) -> None:
-        """Verify all standard providers with available SDKs are supported.
-
-        Generated projects only pull in the SDKs for providers the user
-        selected via ``ai_providers`` (default: ``openai``). Anthropic,
-        Google, Groq etc. are lazy-imported inside pydantic-ai; asking
-        for their model class without the SDK raises ``ImportError``.
-        This test checks only the always-available providers plus any
-        whose SDK is actually installed in the current env.
-        """
-        # The OpenAI-compatible providers below all resolve through
-        # pydantic-ai's OpenAI model, which needs the openai SDK. That SDK is
-        # only installed when an OpenAI-compatible provider was selected at
-        # generation time (e.g. not in an anthropic-only build).
-        pytest.importorskip("openai")
-        # Always-available (no extra SDK needed beyond openai-compatible):
-        always_available = [
-            AIProvider.OPENAI,
-            AIProvider.MISTRAL,
-            AIProvider.COHERE,
-            AIProvider.OLLAMA,
-            AIProvider.PUBLIC,
-        ]
-        for provider in always_available:
-            assert validate_provider_support(provider) is True
-
-        # Optional providers: check only when their SDK is installed.
-        optional = {
-            "anthropic": AIProvider.ANTHROPIC,
-            "google.genai": AIProvider.GOOGLE,
-            "groq": AIProvider.GROQ,
-        }
-        for module_name, provider in optional.items():
-            try:
-                __import__(module_name)
-            except ImportError:
-                continue
-            assert validate_provider_support(provider) is True
-
-
-# =============================================================================
-# TestGetSupportedProviders
-# =============================================================================
-
-
-class TestGetSupportedProviders:
-    """Tests for getting list of supported providers."""
-
-    def test_ollama_in_supported_providers(self) -> None:
-        """Verify Ollama is in the list of supported providers."""
-        providers = get_supported_providers()
-        assert AIProvider.OLLAMA in providers
-
-    def test_supported_providers_count(self) -> None:
-        """Verify expected number of supported providers."""
-        providers = get_supported_providers()
-        # Should have at least 8 providers: openai, anthropic, google,
-        # groq, mistral, cohere, ollama, public
-        assert len(providers) >= 8
-
-    def test_public_in_supported_providers(self) -> None:
-        """Verify PUBLIC is in the list of supported providers."""
-        providers = get_supported_providers()
-        assert AIProvider.PUBLIC in providers
-
-    def test_pollinations_in_supported_providers(self) -> None:
-        """Verify POLLINATIONS is in the list of supported providers."""
-        providers = get_supported_providers()
-        assert AIProvider.POLLINATIONS in providers
-
-
-# =============================================================================
-# TestGetAgentOllama
-# =============================================================================
+OLLAMA = AIServiceConfig(provider=AIProvider.OLLAMA, model="mistral:7b")
 
 
 class TestGetAgentOllama:
@@ -201,103 +71,40 @@ class TestGetAgentOllama:
         return_value=TestModel(),
     )
     @patch("app.services.ai.domains.llm.agents.Agent")
-    async def test_get_agent_ollama_creates_agent(
+    async def test_an_agent_is_made_on_the_server_and_model_that_are_set(
         self,
-        mock_agent_class: MagicMock,
-        mock_model_class: MagicMock,
-        mock_provider_class: MagicMock,
-        mock_openai_class: MagicMock,
+        agent: MagicMock,
+        model: MagicMock,
+        provider: MagicMock,
+        client: MagicMock,
     ) -> None:
-        """Verify agent is created successfully for Ollama provider."""
-        # Setup mocks
-        mock_settings = MagicMock()
-        mock_settings.ollama_base_url_effective = "http://localhost:11434"
+        settings = MagicMock(ollama_base_url_effective="http://ollama-server:11434")
 
-        mock_config = MagicMock()
-        mock_config.provider = AIProvider.OLLAMA
-        mock_config.model = "llama3.2:latest"
-        mock_config.temperature = 0.7
-        mock_config.max_tokens = 4096
-        mock_config.timeout_seconds = 120.0
+        assert await get_agent(OLLAMA, settings) == agent.return_value
 
-        mock_agent_instance = MagicMock()
-        mock_agent_class.return_value = mock_agent_instance
+        client.assert_called_once()
+        asked = client.call_args.kwargs
+        assert asked["base_url"] == "http://ollama-server:11434/v1"
+        assert asked["api_key"] == "local"
+        model.assert_called_once()
+        assert model.call_args.kwargs["model_name"] == "mistral:7b"
 
-        # Call get_agent
-        result = await get_agent(mock_config, mock_settings)
-
-        # Verify OpenAI client was created with Ollama base URL
-        mock_openai_class.assert_called_once()
-        call_kwargs = mock_openai_class.call_args[1]
-        assert call_kwargs["base_url"] == "http://localhost:11434/v1"
-        assert call_kwargs["api_key"] == "local"
-
-        # Verify agent was created
-        assert result == mock_agent_instance
-
-    @patch("app.services.ai.domains.llm.model_factory.AsyncOpenAI")
-    @patch("app.services.ai.domains.llm.model_factory.OpenAIProvider")
-    # A real model: the wrapper every agent's model gets takes no mock.
-    @patch(
-        "app.services.ai.domains.llm.model_factory.OpenAIChatModel",
-        return_value=TestModel(),
-    )
-    @patch("app.services.ai.domains.llm.agents.Agent")
-    async def test_get_agent_ollama_uses_model_name(
+    async def test_a_failed_connection_names_the_engine_and_where_it_is_set(
         self,
-        mock_agent_class: MagicMock,
-        mock_model_class: MagicMock,
-        mock_provider_class: MagicMock,
-        mock_openai_class: MagicMock,
     ) -> None:
-        """Verify agent uses the correct model name from config."""
-        mock_settings = MagicMock()
-        mock_settings.ollama_base_url_effective = "http://localhost:11434"
+        refused = Exception("Connection refused")
+        with (
+            patch(
+                "app.services.ai.domains.llm.model_factory.AsyncOpenAI",
+                side_effect=refused,
+            ),
+            pytest.raises(ProviderError) as raised,
+        ):
+            await get_agent(OLLAMA, MagicMock())
 
-        mock_config = MagicMock()
-        mock_config.provider = AIProvider.OLLAMA
-        mock_config.model = "mistral:7b"
-        mock_config.temperature = 0.7
-        mock_config.max_tokens = 4096
-        mock_config.timeout_seconds = 120.0
-
-        await get_agent(mock_config, mock_settings)
-
-        # Verify model was created with correct model name
-        mock_model_class.assert_called_once()
-        call_kwargs = mock_model_class.call_args[1]
-        assert call_kwargs["model_name"] == "mistral:7b"
-
-    @patch("app.services.ai.domains.llm.model_factory.AsyncOpenAI")
-    async def test_get_agent_ollama_connection_error(
-        self,
-        mock_openai_class: MagicMock,
-    ) -> None:
-        """A failed connection names the engine and where it is set."""
-        mock_openai_class.side_effect = Exception("Connection refused")
-
-        mock_settings = MagicMock()
-        mock_settings.ollama_base_url_effective = "http://localhost:11434"
-
-        mock_config = MagicMock()
-        mock_config.provider = AIProvider.OLLAMA
-        mock_config.model = "llama3.2:latest"
-        mock_config.temperature = 0.7
-        mock_config.max_tokens = 4096
-        mock_config.timeout_seconds = 120.0
-
-        with pytest.raises(ProviderError) as exc_info:
-            await get_agent(mock_config, mock_settings)
-
-        error_msg = str(exc_info.value)
-        assert "Ollama connection failed" in error_msg
-        assert "OLLAMA_BASE_URL" in error_msg
-        assert "--source=local" in error_msg
-
-
-# =============================================================================
-# TestOllamaBaseUrlConfiguration
-# =============================================================================
+        said = str(raised.value)
+        assert "Ollama connection failed" in said
+        assert "OLLAMA_BASE_URL" in said and "--source=local" in said
 
 
 class TestOllamaMaxTokensWireFormat:
@@ -308,8 +115,6 @@ class TestOllamaMaxTokensWireFormat:
 
     def test_local_model_routes_the_cap_to_the_legacy_field(self) -> None:
         pytest.importorskip("openai")
-        from app.services.ai.domains.llm.model_factory import _local_model
-
         mock_settings = MagicMock()
         mock_settings.ollama_base_url_effective = "http://localhost:11434"
         mock_config = MagicMock()
@@ -326,44 +131,6 @@ class TestOllamaMaxTokensWireFormat:
             else profile.openai_chat_supports_max_completion_tokens
         )
         assert value is False
-
-
-class TestOllamaBaseUrlConfiguration:
-    """Tests for Ollama base URL configuration."""
-
-    @patch("app.services.ai.domains.llm.model_factory.AsyncOpenAI")
-    @patch("app.services.ai.domains.llm.model_factory.OpenAIProvider")
-    # A real model: the wrapper every agent's model gets takes no mock.
-    @patch(
-        "app.services.ai.domains.llm.model_factory.OpenAIChatModel",
-        return_value=TestModel(),
-    )
-    @patch("app.services.ai.domains.llm.agents.Agent")
-    async def test_ollama_uses_effective_base_url(
-        self,
-        mock_agent_class: MagicMock,
-        mock_model_class: MagicMock,
-        mock_provider_class: MagicMock,
-        mock_openai_class: MagicMock,
-    ) -> None:
-        """Verify Ollama uses ollama_base_url_effective from settings."""
-        mock_settings = MagicMock()
-        # Custom base URL for Docker or remote Ollama
-        mock_settings.ollama_base_url_effective = "http://ollama-server:11434"
-
-        mock_config = MagicMock()
-        mock_config.provider = AIProvider.OLLAMA
-        mock_config.model = "llama3.2:latest"
-        mock_config.temperature = 0.7
-        mock_config.max_tokens = 4096
-        mock_config.timeout_seconds = 120.0
-
-        await get_agent(mock_config, mock_settings)
-
-        # Verify custom base URL was used with /v1 suffix
-        mock_openai_class.assert_called_once()
-        call_kwargs = mock_openai_class.call_args[1]
-        assert call_kwargs["base_url"] == "http://ollama-server:11434/v1"
 
 
 @pytest.mark.parametrize("provider", sorted(LOCAL_PROVIDERS))
@@ -428,51 +195,35 @@ class TestLocalServerExtras:
     requests carry it: a call's turns and its warm-up build their own
     settings, and Ollama dropped the model between them."""
 
-    def test_llamacpp_thinks_within_the_budget(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("provider", "set_to", "sent"),
+        [
+            # How far a long prompt's read is rides every request to a server
+            # that says; the thinking budget in the field each reads it from.
+            (
+                AIProvider.LLAMACPP,
+                {},
+                {"return_progress": True, "thinking_budget_tokens": 256},
+            ),
+            (AIProvider.LLAMACPP, {"tokens": -1}, {"return_progress": True}),
+            (
+                AIProvider.SPLASH,
+                {},
+                {"return_progress": True, "thinking_token_budget": 256},
+            ),
+            (AIProvider.SPLASH, {"tokens": -1}, {"return_progress": True}),
+            (AIProvider.OLLAMA, {"keep": "45m"}, {"keep_alive": "45m"}),
+            (AIProvider.OLLAMA, {"keep": None}, {}),
+        ],
+    )
+    def test_a_server_is_told_what_it_alone_reads(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        provider: AIProvider,
+        set_to: dict[str, Any],
+        sent: dict[str, Any],
     ) -> None:
-        assert _sent(monkeypatch, AIProvider.LLAMACPP) == {
-            "return_progress": True,
-            "thinking_budget_tokens": 256,
-        }
-
-    def test_llamacpp_without_a_budget_still_reports_its_reading(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Prefill progress (``return_progress``) rides every llama-server
-        request: the chat says how far a long prompt's read is."""
-        assert _sent(monkeypatch, AIProvider.LLAMACPP, tokens=-1) == {
-            "return_progress": True
-        }
-
-    def test_splash_thinks_within_the_budget(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """``SPLASH_THINKING_TOKENS``, in the field Splash reads it from."""
-        assert _sent(monkeypatch, AIProvider.SPLASH) == {
-            "return_progress": True,
-            "thinking_token_budget": 256,
-        }
-
-    def test_splash_without_a_budget_thinks_as_the_model_does(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Splash reports its reading as llama-server does, in the same shape."""
-        assert _sent(monkeypatch, AIProvider.SPLASH, tokens=-1) == {
-            "return_progress": True
-        }
-
-    def test_ollama_keeps_the_model_loaded_between_turns(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        assert _sent(monkeypatch, AIProvider.OLLAMA, keep="45m") == {
-            "keep_alive": "45m"
-        }
-
-    def test_without_the_setting_ollama_keeps_its_own(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        assert _sent(monkeypatch, AIProvider.OLLAMA, keep=None) == {}
+        assert _sent(monkeypatch, provider, **set_to) == sent
 
     def test_an_agents_settings_carry_none(self) -> None:
         """Agent-level settings would miss every caller that builds its own."""
@@ -489,7 +240,6 @@ class TestLocalServerExtras:
     ) -> None:
         """Its reading's progress, and a connection that hangs tried again:
         Ollama's client did neither, and a hang there ended the call."""
-        from app.services.ai.domains.llm.model_factory import _local_model
         from app.services.ai.domains.llm.waiting import PrefillTee
 
         config = MagicMock()
@@ -502,8 +252,6 @@ class TestLocalServerExtras:
 
 def test_llamacpp_models_share_one_client() -> None:
     """A model is built per turn; a client per turn was never closed."""
-    from app.services.ai.domains.llm.model_factory import _local_model
-
     config = MagicMock()
     config.provider, config.model = AIProvider.LLAMACPP, "qwen"
     first, second = (_local_model(config, MagicMock()) for _ in range(2))

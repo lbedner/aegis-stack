@@ -26,8 +26,8 @@ from app.services.ai.domains.spend.schemas import (  # noqa: E402
     ModelSpend,
     SpendLedger,
 )
-from tests.web.dom import one, select, text  # noqa: E402
-from tests.web.overseer import AI, sign_in, status_with  # noqa: E402
+from tests.web.dom import figures, one, select, text  # noqa: E402
+from tests.web.overseer import AI, page_html, sign_in, status_with  # noqa: E402
 
 PAGE = "/overseer/services/ai"
 
@@ -133,16 +133,7 @@ def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
 
 def _costs(client: TestClient, query: str = "") -> str:
-    response = client.get(f"{PAGE}/costs" + (f"?{query}" if query else ""))
-    assert response.status_code == 200, response.text
-    return response.text
-
-
-def _figures(html: str) -> dict[str, str]:
-    return {
-        text(one(cell, "dt")): text(select(cell, "dd")[0])
-        for cell in select(html, "#ai-cost-figures > div")
-    }
+    return page_html(client, PAGE, "costs", query)
 
 
 def _rows(html: str, table: str) -> list[list[str]]:
@@ -182,11 +173,11 @@ def test_an_unknown_tab_is_the_overview(client: TestClient) -> None:
 
 
 def test_the_month_in_figures(client: TestClient) -> None:
-    figures = _figures(_costs(client))
-    assert figures["Total spend"] == "$4.50"
-    assert figures["Daily average"] == "$0.45"  # ten days into September
-    assert figures["Cost per user"] == "$2.25"
-    assert figures["Top feature"] == "$2.00"
+    shown = figures(_costs(client), "#ai-cost-figures")
+    assert shown["Total spend"] == "$4.50"
+    assert shown["Daily average"] == "$0.45"  # ten days into September
+    assert shown["Cost per user"] == "$2.25"
+    assert shown["Top feature"] == "$2.00"
     assert "$13.50" in text(one(_costs(client), "#ai-cost-figures"))  # projected
 
 
@@ -239,17 +230,17 @@ def test_projections_read_the_last_90_days(client: TestClient) -> None:
     start, end = client.asked[-1]  # type: ignore[attr-defined]
     assert (start, end) == (datetime(2026, 6, 13), datetime(2026, 9, 11))
     assert not select(html, "#ai-cost-months")  # forward-looking: no month
-    figures = _figures(html)
+    shown = figures(html, "#ai-cost-figures")
     # $4.50 over 90 days is $0.05 a day.
-    assert figures["6 months forecast"] == "$9.00"
-    assert figures["Month-end forecast"] == "$1.50"
-    assert figures["Annual run rate"] == "$18.25"
-    assert figures["Week over week"] == "+100.0%"  # $3.00 vs $1.50
+    assert shown["6 months forecast"] == "$9.00"
+    assert shown["Month-end forecast"] == "$1.50"
+    assert shown["Annual run rate"] == "$18.25"
+    assert shown["Week over week"] == "+100.0%"  # $3.00 vs $1.50
 
 
 def test_the_horizon_is_chosen(client: TestClient) -> None:
     html = _costs(client, "tab=projections&horizon=12")
-    assert _figures(html)["12 months forecast"] == "$18.00"
+    assert figures(html, "#ai-cost-figures")["12 months forecast"] == "$18.00"
 
 
 def test_each_feature_is_projected(client: TestClient) -> None:

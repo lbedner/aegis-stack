@@ -24,8 +24,11 @@ def written(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return rows
 
 
+async def _said(_ctx: Any) -> str:
+    return "said"
+
+
 class TestEveryCallLands:
-    @pytest.mark.asyncio
     async def test_a_successful_call_is_recorded(
         self, written: list[dict[str, Any]]
     ) -> None:
@@ -44,7 +47,6 @@ class TestEveryCallLands:
         assert row["result_bytes"] == len('{"points": []}')
         assert row["turn"].user_id == "u1"
 
-    @pytest.mark.asyncio
     async def test_a_failing_call_is_recorded_and_still_raises(
         self, written: list[dict[str, Any]]
     ) -> None:
@@ -61,51 +63,36 @@ class TestEveryCallLands:
         assert written[0]["ok"] is False
         assert "no such metric" in written[0]["error"]
 
-    @pytest.mark.asyncio
     async def test_a_call_outside_a_turn_still_records(
         self, written: list[dict[str, Any]]
     ) -> None:
         """Losing the grouping beats losing the call."""
 
-        async def a(_ctx: Any) -> str:
-            return "a"
-
-        await instrument("a", a)(None)
+        await instrument("a", _said)(None)
 
         assert len(written) == 1
         assert written[0]["turn"].turn_id
 
 
 class TestTurnsAreDistinguishable:
-    @pytest.mark.asyncio
     async def test_calls_in_one_turn_share_an_id_and_count_up(
         self, written: list[dict[str, Any]]
     ) -> None:
-        """"These two are always called together" is why the turn id exists,
+        """ "These two are always called together" is why the turn id exists,
         and the index is what makes a ceiling hit derivable without the
         ledger knowing the agent's limit."""
 
-        async def a(_ctx: Any) -> str:
-            return "a"
-
-        async def b(_ctx: Any) -> str:
-            return "b"
-
         with tool_turn():
-            await instrument("a", a)(None)
-            await instrument("b", b)(None)
+            await instrument("a", _said)(None)
+            await instrument("b", _said)(None)
 
         assert [row["call_index"] for row in written] == [0, 1]
         assert written[0]["turn"].turn_id == written[1]["turn"].turn_id
 
-    @pytest.mark.asyncio
     async def test_separate_turns_do_not_share_an_id(
         self, written: list[dict[str, Any]]
     ) -> None:
-        async def a(_ctx: Any) -> str:
-            return "a"
-
-        wrapped = instrument("a", a)
+        wrapped = instrument("a", _said)
         with tool_turn():
             await wrapped(None)
         with tool_turn():
@@ -114,7 +101,6 @@ class TestTurnsAreDistinguishable:
         assert written[0]["turn"].turn_id != written[1]["turn"].turn_id
         assert [row["call_index"] for row in written] == [0, 0]
 
-    @pytest.mark.asyncio
     async def test_concurrent_turns_do_not_bleed(
         self, written: list[dict[str, Any]]
     ) -> None:
@@ -141,7 +127,6 @@ class TestTurnsAreDistinguishable:
 
 
 class TestEveryRuntimeBindsItsTurn:
-    @pytest.mark.asyncio
     async def test_a_call_inside_a_turns_identity_is_attributed(
         self, written: list[dict[str, Any]]
     ) -> None:
@@ -150,12 +135,9 @@ class TestEveryRuntimeBindsItsTurn:
         tool call landed with no agent or conversation (2026-10-16)."""
         from app.services.ai.domains.chat.user_memory import memory_user
 
-        async def a(_ctx: Any) -> str:
-            return "a"
-
         with memory_user("u1", agent_slug="assistant", conversation_id="c1"):
-            await instrument("a", a)(None)
-            await instrument("a", a)(None)
+            await instrument("a", _said)(None)
+            await instrument("a", _said)(None)
 
         first, second = (row["turn"] for row in written)
         assert (first.user_id, first.agent_slug, first.conversation_id) == (
@@ -181,7 +163,6 @@ class TestTheWrapperIsTransparent:
         assert wrapped.__doc__ == "Return the text of a stored report."
         assert inspect.signature(wrapped) == inspect.signature(stored_reports)
 
-    @pytest.mark.asyncio
     async def test_a_sync_tools_row_is_written_before_the_process_ends(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -205,15 +186,11 @@ class TestTheWrapperIsTransparent:
 
         assert rows == ["sandbox"]
 
-    @pytest.mark.asyncio
     async def test_a_broken_ledger_does_not_break_the_turn(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Telemetry that can take down the feature it measures is worse
         than no telemetry."""
-
-        async def a(_ctx: Any) -> str:
-            return "ok"
 
         def explode(*_args: Any, **_kwargs: Any) -> Any:
             raise RuntimeError("no database")
@@ -221,7 +198,7 @@ class TestTheWrapperIsTransparent:
         monkeypatch.setattr("app.core.db.AsyncSessionLocal", explode, raising=False)
 
         with tool_turn():
-            assert await instrument("a", a)(None) == "ok"
+            assert await instrument("a", _said)(None) == "said"
 
 
 class TestTheRegistryWrapsWhatItResolves:
@@ -244,4 +221,6 @@ class TestTheRegistryWrapsWhatItResolves:
             assert resolved[0] is not probe
         finally:
             unregister_tool("ledger_probe")
+
+
 {% endif %}

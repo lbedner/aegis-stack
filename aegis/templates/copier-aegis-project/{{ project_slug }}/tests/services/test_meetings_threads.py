@@ -4,11 +4,13 @@ gathered per person across an owner's meetings (a commitment's ledger:
 promised, raised again, done or not). Writing them is the notes' model
 pass (``test_meetings_threads_notes``); here the notes are kept by hand."""
 
+import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.meetings.domains.notes.service import notes_of
 from app.services.meetings.domains.people.service import PeopleService
 from app.services.meetings.domains.threads.service import (
+    Earlier,
     earlier,
     meeting_threads,
     person_threads,
@@ -22,7 +24,7 @@ from app.services.meetings.models import (
     ThreadSection,
 )
 from app.services.meetings.service import MeetingsService
-from tests._meetings import ended, kept_guide
+from tests._meetings import OTHER, ended, kept_guide
 
 
 def _section(sections: list[ThreadSection], key: str) -> ThreadSection:
@@ -116,6 +118,12 @@ async def _sent(
     )
 
 
+async def _next(session: AsyncSession) -> Earlier:
+    """What the notes of owner 1's next meeting, with Ada, start from."""
+    meeting = await MeetingsService(session, 1).request(OTHER)
+    return await earlier(session, meeting, ["Ada"])
+
+
 async def test_a_persons_commitments_show_across_two_meetings(
     async_db_session: AsyncSession,
 ) -> None:
@@ -148,12 +156,14 @@ async def test_a_persons_commitments_show_across_two_meetings(
     assert [q.id for q in both_ways.other] == [said_first[1]]
 
 
+@pytest.mark.parametrize(("theirs", "reader"), [(2, 1), (1, None)])
 async def test_an_owner_gathers_only_their_own_meetings(
-    async_db_session: AsyncSession,
+    async_db_session: AsyncSession, theirs: int, reader: int | None
 ) -> None:
-    await _deck(async_db_session, 2)
+    """No owner is the standalone install's one owner, not every owner."""
+    await _deck(async_db_session, theirs)
 
-    sections = await person_threads(async_db_session, 1, "Ada")
+    sections = await person_threads(async_db_session, reader, "Ada")
 
     assert all(not s.items for s in sections)
 
@@ -197,11 +207,7 @@ async def test_what_the_next_notes_are_written_with(
     from the owner's earlier ones, with the lines they rest on: what a
     follow-up may name and a contradiction may cite."""
     first, said_first = await _deck(async_db_session, 1)
-    meeting = await MeetingsService(async_db_session, 1).request(
-        "https://meet.google.com/xyz-abcd-efg"
-    )
-
-    context = await earlier(async_db_session, meeting, ["Ada"])
+    context = await _next(async_db_session)
 
     # Numbered for the model, in order: [C1] is the deck.
     assert context.commitments == tuple(await _commitments(async_db_session, first))
@@ -216,11 +222,7 @@ async def test_a_done_commitment_is_not_raised_again(
 ) -> None:
     first, said_first = await _deck(async_db_session, 1)
     await _sent(async_db_session, 1, first, said_first[1])
-    meeting = await MeetingsService(async_db_session, 1).request(
-        "https://meet.google.com/xyz-abcd-efg"
-    )
-
-    context = await earlier(async_db_session, meeting, ["Ada"])
+    context = await _next(async_db_session)
 
     deck = (await _commitments(async_db_session, first))[0]
     assert deck not in context.commitments
@@ -232,11 +234,7 @@ async def test_a_done_commitment_is_not_raised_again(
 async def test_a_first_meeting_is_written_with_nothing_earlier(
     async_db_session: AsyncSession,
 ) -> None:
-    meeting = await MeetingsService(async_db_session, 1).request(
-        "https://meet.google.com/xyz-abcd-efg"
-    )
-
-    context = await earlier(async_db_session, meeting, ["Ada"])
+    context = await _next(async_db_session)
 
     assert (context.text, context.lines, context.commitments) == ("", set(), ())
 
@@ -251,14 +249,3 @@ async def test_a_persons_guide_reads_with_their_open_threads(
 
     (deck,) = _section(record.threads, "promised").items
     assert deck.text == "Send the deck"
-
-
-async def test_a_meeting_with_no_owner_gathers_no_owners_meetings(
-    async_db_session: AsyncSession,
-) -> None:
-    """No owner is the standalone install's one owner, not every owner."""
-    await _deck(async_db_session, 1)
-
-    sections = await person_threads(async_db_session, None, "Ada")
-
-    assert all(not s.items for s in sections)

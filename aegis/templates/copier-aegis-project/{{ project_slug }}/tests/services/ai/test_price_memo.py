@@ -19,7 +19,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.cache import get_cache
 from app.services.ai.domains.llm import queries
 from app.services.ai.domains.llm.etl.results import SyncResult
-from app.services.ai.models.llm import RATE_FIELDS, LargeLanguageModel, LLMOrg, LLMPrice
+from app.services.ai.models.llm import RATE_FIELDS, LLMPrice
+from tests.services.ai._catalog import listed, priced
 
 KEY = f"{queries.PRICE_CACHE_PREFIX}deepseek-v4.1-flash"
 
@@ -31,25 +32,10 @@ async def _clean_cache() -> None:
 
 @pytest.fixture
 async def catalog(async_db_session: AsyncSession) -> None:
-    org = LLMOrg(slug="deepseek", name="deepseek")
-    async_db_session.add(org)
-    await async_db_session.flush()
-    llm = LargeLanguageModel(
-        model_id="openrouter/deepseek/deepseek-v4.1-flash",
-        title="V4.1 Flash",
-        served_by_org_id=org.id,
+    model = await listed(
+        async_db_session, "openrouter/deepseek/deepseek-v4.1-flash", "deepseek"
     )
-    async_db_session.add(llm)
-    await async_db_session.flush()
-    async_db_session.add(
-        LLMPrice(
-            llm_id=llm.id,
-            org_id=org.id,
-            input_cost_per_token=1.5e-07,
-            output_cost_per_token=6e-07,
-        )
-    )
-    await async_db_session.flush()
+    await priced(async_db_session, model, 1.5e-07, 6e-07)
 
 
 def _explode_on_query(monkeypatch: pytest.MonkeyPatch, what: str) -> None:

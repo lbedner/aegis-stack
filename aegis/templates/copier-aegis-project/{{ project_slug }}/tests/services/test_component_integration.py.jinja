@@ -1,512 +1,259 @@
-{% if include_scheduler or include_worker %}"""
-Tests for component health checks with controlled failure scenarios.
+{% if include_scheduler or include_worker %}"""The checks of what the app runs on{% if include_redis %}: Redis, the workers and the host{% else %}: the host{% endif %}."""
 
-These tests focus on integration between components and their health checks,
-testing various failure scenarios and component interactions.
-"""
-
-{% if include_redis -%}
+from types import SimpleNamespace
+{%- if include_redis %}
 from typing import Any
-{% endif -%}
+{%- endif %}
 from unittest.mock import AsyncMock, patch
 
+{% if include_worker and worker_backend == "arq" -%}
+from arq.constants import in_progress_key_prefix
+{% endif -%}
 import pytest
+{%- if include_worker and worker_backend == "arq" %}
+from redis.asyncio import ConnectionError as RedisConnectionError
+{%- endif %}
 
 from app.services.system import (
     ComponentStatus,
     ComponentStatusType,
     get_system_status,
+    health,
     register_health_check,
 )
+{%- if include_redis %}
+from app.services.system.health import check_cache_health
+{%- endif %}
 from app.services.system.health_probes import (
     _check_cpu_usage,
     _check_disk_space,
     _check_memory,
+    _system_metrics_cache,
 )
-{%- if include_redis %}
-from app.services.system.health import check_cache_health
-{% endif %}
-{%- if include_database %}
-from app.services.system.health_db import check_database_health
-{% endif %}
-{%- if include_worker %}
+{%- if include_worker and worker_backend == "arq" %}
 from app.services.system.health_worker import check_worker_health
-{% endif %}
-{%- if include_redis %}
-
-
-def _answering_redis(**info: Any) -> AsyncMock:
-    """A Redis that passes the cache check's probe (what is set reads
-    back) and answers INFO with ``info``."""
-    redis = AsyncMock()
-    stored: dict[str, str] = {}
-
-    async def set_(key: str, value: str, ex: int | None = None) -> bool:
-        stored[key] = value
-        return True
-
-    async def get(key: str) -> bytes:
-        return stored.get(key, "").encode()
-
-    redis.set.side_effect = set_
-    redis.get.side_effect = get
-    redis.delete.return_value = 1
-    redis.info.return_value = info
-    return redis
 {%- endif %}
-
-
-class TestComponentIntegration:
-    """Test component health checks with controlled failure scenarios."""
-
 {%- if include_redis %}
-    @pytest.mark.asyncio
-    async def test_cache_health_redis_connection_failure(self) -> None:
-        """Test cache health check when Redis connection fails."""
+from tests._fake_redis import FakeRedis
 
-        # Mock Redis to raise connection error
 
-        with patch("redis.asyncio.from_url") as mock_from_url:
-            mock_redis = AsyncMock()
-            mock_redis.ping.side_effect = Exception("Connection failed")
-            mock_from_url.return_value = mock_redis
+class Redis(FakeRedis):
+    """With what else the checks ask of a server."""
 
-            cache_status = await check_cache_health()
+    def __init__(self, slowlog: list[Any] | None = None, **info: Any) -> None:
+        super().__init__()
+        self.slowlog = slowlog or []
+        self.told = info
+        self.down: Exception | None = None
 
-            assert cache_status.name == "cache"
-            assert cache_status.healthy is False
-            assert "Cache health check failed" in cache_status.message
-            assert cache_status.metadata["implementation"] == "redis"
-            assert "error" in cache_status.metadata
+    async def ping(self) -> None:
+        if self.down:
+            raise self.down
 
-    # Skipping Redis ImportError test due to complex import mocking
-    # The ImportError handling is covered by the actual function implementation
+    async def info(self, section: str = "") -> dict[str, Any]:
+        return self.told
 
-    @pytest.mark.asyncio
-    async def test_cache_health_successful_connection(self) -> None:
-        """Test cache health check with successful Redis connection."""
-        with patch("redis.asyncio.from_url") as mock_from_url:
-            mock_from_url.return_value = _answering_redis(
-                redis_version="7.0.0",
-                connected_clients=2,
-                used_memory_human="1.5M",
-                uptime_in_seconds=3600,
-            )
+    async def execute_command(self, *command: Any) -> list[Any]:
+        return self.slowlog
 
-            cache_status = await check_cache_health()
+    async def zrange(self, *asked: Any, **how: Any) -> list[Any]:
+        await self.ping()
+        return await super().zrange(*asked, **how)
 
-            assert cache_status.name == "cache"
-            assert cache_status.healthy is True
-            assert (
-                "Redis cache connection and operations successful"
-                in cache_status.message
-            )
-            assert cache_status.metadata["implementation"] == "redis"
-            assert cache_status.metadata["version"] == "7.0.0"
-            assert cache_status.metadata["connected_clients"] == 2
 
-    @pytest.mark.asyncio
+def _served_by(redis: Redis) -> Any:
+    return patch("redis.asyncio.from_url", return_value=redis)
+
+
+class TestCache:
+    async def test_a_redis_that_is_down_is_unhealthy(self) -> None:
+        redis = Redis()
+        redis.down = OSError("Connection failed")
+        with _served_by(redis):
+            cache = await check_cache_health()
+
+        assert (cache.name, cache.healthy) == ("cache", False)
+        assert "Cache health check failed" in cache.message
+        assert cache.metadata["implementation"] == "redis"
+        assert "Connection failed" in cache.metadata["error"]
+
+    async def test_one_that_answers_is_described(self) -> None:
+        redis = Redis(redis_version="7.0.0", connected_clients=2)
+        with _served_by(redis):
+            cache = await check_cache_health()
+
+        assert (cache.name, cache.healthy) == ("cache", True)
+        assert cache.message == "Redis cache connection and operations successful"
+        assert cache.metadata["implementation"] == "redis"
+        assert cache.metadata["version"] == "7.0.0"
+        assert cache.metadata["connected_clients"] == 2
+        assert redis.strings == {}  # its probe is cleaned up
+
     async def test_a_slow_command_keeps_its_arguments_whole(self) -> None:
         """The slow log's raw reply keeps each argument apart, so a Lua
         script with spaces in it still names its keys, and each key says
         which database holds it."""
         script = "return redis.call('get', KEYS[1])"
+        slow = [1, 1, 5000, [b"EVAL", script.encode(), b"1", b"lock:job"]]
         named = AsyncMock(return_value=[["lock:job"]])
         with (
-            patch("redis.asyncio.from_url") as mock_from_url,
+            _served_by(Redis(slowlog=[slow])),
             patch("app.services.system.redis_keys.keys_of", named),
             patch(
                 "app.services.system.redis_keys.homes",
                 AsyncMock(return_value={"lock:job": 0}),
             ),
         ):
-            redis = _answering_redis(redis_version="7.0.0")
-            redis.execute_command.return_value = [
-                [1, 1, 5000, [b"EVAL", script.encode(), b"1", b"lock:job"]]
-            ]
-            mock_from_url.return_value = redis
+            cache = await check_cache_health()
 
-            cache_status = await check_cache_health()
-
+        assert named.await_args is not None
         assert named.await_args.args[1] == [["EVAL", script, "1", "lock:job"]]
-        (entry,) = cache_status.metadata["slowlog_entries"]
+        (entry,) = cache.metadata["slowlog_entries"]
         assert entry["command"] == f"EVAL {script} 1 lock:job"
         assert entry["keys"] == ["lock:job"] and entry["db"] == 0
 
-    @pytest.mark.asyncio
     async def test_naming_the_slow_logs_keys_never_fails_the_check(self) -> None:
         """Which keys each slow command touched is a nicety for Overseer's
         Redis page: when Redis will not say, the log shows without them."""
+        slow = [1, 1, 5000, [b"ZADD", b"k", b"1", b"m"]]
         with (
-            patch("redis.asyncio.from_url") as mock_from_url,
+            _served_by(Redis(slowlog=[slow])),
             patch(
                 "app.services.system.redis_keys.keys_of",
                 AsyncMock(side_effect=TypeError("'int' object is not iterable")),
             ),
         ):
-            redis = _answering_redis(redis_version="7.0.0")
-            redis.execute_command.return_value = [[1, 1, 5000, [b"ZADD", b"k", b"1", b"m"]]]
-            mock_from_url.return_value = redis
+            cache = await check_cache_health()
 
-            cache_status = await check_cache_health()
-
-        assert cache_status.healthy is True
-        (entry,) = cache_status.metadata["slowlog_entries"]
+        assert cache.healthy is True
+        (entry,) = cache.metadata["slowlog_entries"]
         assert entry["command"] == "ZADD k 1 m" and entry["keys"] == []
-{% endif %}
+{%- endif %}
 
-{#- These worker-health tests mock arq queue inspection (zrange on
-    sorted sets); the dramatiq/taskiq health paths need their own. -#}
+{#- arq's queues are sorted sets; the dramatiq/taskiq health paths need
+    their own. -#}
 {%- if include_worker and worker_backend == "arq" %}
-    @pytest.mark.asyncio
-    async def test_worker_health_redis_connection_failure(self) -> None:
-        """Test worker health check when Redis connection fails."""
 
-        with patch("redis.asyncio.from_url") as mock_from_url:
-            mock_redis = AsyncMock()
-            mock_redis.zrange.side_effect = Exception("Redis connection failed")
-            mock_redis.get.side_effect = Exception("Redis connection failed")
-            mock_from_url.return_value = mock_redis
 
-            worker_status = await check_worker_health()
+class TestWorker:
+    @pytest.mark.parametrize(
+        ("error", "says"),
+        [
+            (OSError("gone"), "Health check failed: OSError"),
+            (
+                RedisConnectionError("Connection refused"),
+                "Redis server not running - worker offline",
+            ),
+        ],
+    )
+    async def test_with_redis_down_every_queue_is_unhealthy(
+        self, error: Exception, says: str
+    ) -> None:
+        redis = Redis()
+        redis.down = error
+        with _served_by(redis):
+            worker = await check_worker_health()
 
-            assert worker_status.name == "worker"
-            assert worker_status.healthy is False
-            assert "No active workers" in worker_status.message
+        queues = worker.sub_components["queues"]
+        assert (worker.name, worker.healthy, queues.healthy) == ("worker", False, False)
+        assert "No active workers" in worker.message
+        assert queues.sub_components
+        for queue in queues.sub_components.values():
+            assert queue.status == ComponentStatusType.UNHEALTHY
+            assert queue.message == says
 
-            # Check that the Redis connection errors are propagated to sub-components
-            queues_component = worker_status.sub_components["queues"]
-            assert queues_component.healthy is False
+    async def test_a_queue_no_worker_reads_is_a_warning_for_them_all(self) -> None:
+        """A worker that should be running and is not is degraded, not
+        merely informational. A running job is not a waiting one: arq keeps
+        it in the queue's sorted set until it finishes, and marks it with an
+        in-progress key."""
+        redis = Redis()
+        queue = "arq:queue:load_test"
+        redis.zsets[queue] = {f"j{n}": n for n in range(1, 6)}
+        for n in (1, 2, 3):
+            redis.strings[f"{in_progress_key_prefix}j{n}"] = "1"
+        # One process's count, up to a refresh old: not what is running.
+        redis.strings[f"{queue}:health-check"] = (
+            b"Mar-01 17:41:22 j_complete=100 j_failed=5 j_retried=2 j_ongoing=1"
+        )
+        with _served_by(redis):
+            worker = await check_worker_health()
 
-            # All queue checks should have failed due to Redis connection issues
-            for queue_name, queue_status in queues_component.sub_components.items():
-                assert queue_status.healthy is False
-                assert "Health check failed: Exception" in queue_status.message
-
-    @pytest.mark.asyncio
-    async def test_worker_health_with_mixed_queue_states(self) -> None:
-        """Test worker health with some queues active and others inactive."""
-
-        with patch("redis.asyncio.from_url") as mock_from_url:
-            mock_redis = AsyncMock()
-
-            # Mock queue contents, none of it running
-            def mock_zrange(queue_name: str, start: int, end: int) -> list[bytes]:
-                if "load_test" in queue_name:
-                    return [b"j1", b"j2", b"j3", b"j4", b"j5"]  # Some queued jobs
-                return []  # Empty queues for media/system
-
-            # Mock health check data
-            def mock_get(key: str) -> bytes | None:
-                if "load_test" in key and "health-check" in key:
-                    return (
-                        b"Mar-01 17:41:22 j_complete=100 j_failed=5 "
-                        b"j_retried=2 j_ongoing=3"
-                    )
-                return None  # No health check data for media/system
-
-            mock_redis.zrange.side_effect = mock_zrange
-            mock_redis.exists.return_value = 0
-            mock_redis.get.side_effect = mock_get
-            mock_from_url.return_value = mock_redis
-
-            worker_status = await check_worker_health()
-
-            assert worker_status.name == "worker"
-            # Offline workers (no arq health-check key in Redis) now roll
-            # up to WARNING, not INFO — a worker that *should* be running
-            # but isn't is genuinely degraded, not merely informational.
-            # propagate_status escalates to WARNING if any child is WARN.
-            assert worker_status.healthy is False
-            assert worker_status.status == ComponentStatusType.WARNING
-
-            # Check sub-components
-            assert "queues" in worker_status.sub_components
-            queues_component = worker_status.sub_components["queues"]
-            assert queues_component.status == ComponentStatusType.WARNING
-
-            # Verify individual queue statuses. ``system`` declares tasks
-            # but has no live worker in this scenario, a genuine
-            # ``WARNING``; ``load_test``'s worker is reporting healthy.
-            # Parent ``queues`` still aggregates to ``WARNING`` because
-            # any WARNING child escalates.
-            queue_sub_components = queues_component.sub_components
-            assert (
-                queue_sub_components["system"].status == ComponentStatusType.WARNING
-            )
-            assert (
-                queue_sub_components["load_test"].status == ComponentStatusType.HEALTHY
-            )
-
-    @pytest.mark.asyncio
-    async def test_running_jobs_are_not_counted_as_waiting(self) -> None:
-        """arq keeps a job in its queue's sorted set until it finishes, and
-        marks the running ones with an in-progress key."""
-        from arq.constants import in_progress_key_prefix
-
-        queued = [b"j1", b"j2", b"j3", b"j4", b"j5"]
-        running = {f"{in_progress_key_prefix}j{n}" for n in (1, 2, 3)}
-
-        with patch("redis.asyncio.from_url") as mock_from_url:
-            mock_redis = AsyncMock()
-            mock_redis.zrange.side_effect = lambda name, start, end: (
-                queued if "load_test" in name else []
-            )
-            mock_redis.exists.side_effect = lambda *keys: len(running & set(keys))
-            # One process's count, up to a refresh old: not what is running.
-            mock_redis.get.return_value = b"Mar-01 17:41:22 j_complete=0 j_ongoing=1"
-            mock_from_url.return_value = mock_redis
-
-            worker_status = await check_worker_health()
-
-        load_test = worker_status.sub_components["queues"].sub_components["load_test"]
+        queues = worker.sub_components["queues"]
+        load_test = queues.sub_components["load_test"]
+        assert load_test.status == ComponentStatusType.HEALTHY
         assert load_test.metadata["queued_jobs"] == 2
         assert load_test.metadata["jobs_ongoing"] == 3
-        assert "3 processing" in load_test.message
-{% endif %}
+        assert "3 processing, 5 failed, 100 completed" in load_test.message
+        assert queues.sub_components["system"].status == ComponentStatusType.WARNING
+        assert queues.status == worker.status == ComponentStatusType.WARNING
+{%- endif %}
 
-    @pytest.mark.asyncio
-    async def test_system_metrics_high_thresholds(self) -> None:
-        """Test system metrics when resource usage exceeds thresholds."""
 
-        # Mock psutil to return high resource usage
+GiB = 1024**3
+
+
+class TestHost:
+    @pytest.mark.parametrize(
+        ("memory", "disk", "cpu", "healthy"),
+        [(95.0, 95, 96.0, False), (45.0, 30, 15.0, True)],
+    )
+    async def test_its_figures_are_held_to_their_thresholds(
+        self, memory: float, disk: int, cpu: float, healthy: bool
+    ) -> None:
         with (
-            patch("psutil.virtual_memory") as mock_memory,
-            patch("psutil.disk_usage") as mock_disk,
-            patch("psutil.cpu_percent") as mock_cpu,
+            patch(
+                "psutil.virtual_memory",
+                return_value=SimpleNamespace(
+                    percent=memory, total=8 * GiB, available=GiB
+                ),
+            ),
+            patch(
+                "psutil.disk_usage",
+                return_value=SimpleNamespace(
+                    total=100 * GiB, used=disk * GiB, free=(100 - disk) * GiB
+                ),
+            ),
+            patch("psutil.cpu_percent", return_value=cpu),
         ):
+            checks = [
+                await _check_memory(),
+                await _check_disk_space(),
+                await _check_cpu_usage(),
+            ]
 
-            # Mock high memory usage (above threshold)
-            mock_memory_result = type(
-                "MockMemory",
-                (),
-                {
-                    "percent": 95.0,  # High memory usage
-                    "total": 8 * 1024**3,  # 8GB
-                    "available": 0.4 * 1024**3,  # 400MB available
-                },
-            )()
-            mock_memory.return_value = mock_memory_result
+        assert [check.message for check in checks] == [
+            f"Memory usage: {memory}%",
+            f"Disk usage: {disk}.0%",
+            f"CPU usage: {cpu}%",
+        ]
+        assert [check.healthy for check in checks] == [healthy] * 3
 
-            # Mock high disk usage
-            mock_disk_result = type(
-                "MockDisk",
-                (),
-                {
-                    "total": 100 * 1024**3,  # 100GB
-                    "used": 95 * 1024**3,  # 95GB used
-                    "free": 5 * 1024**3,  # 5GB free
-                },
-            )()
-            mock_disk.return_value = mock_disk_result
-
-            # Mock high CPU usage (above 95% threshold)
-            mock_cpu.return_value = 96.0  # High CPU usage above threshold
-
-            # Test individual metric checks
-            memory_status = await _check_memory()
-            assert memory_status.healthy is False
-            assert "Memory usage: 95.0%" in memory_status.message
-
-            disk_status = await _check_disk_space()
-            assert disk_status.healthy is False
-            assert "Disk usage: 95.0%" in disk_status.message
-
-            cpu_status = await _check_cpu_usage()
-            assert cpu_status.healthy is False
-            assert "CPU usage: 96.0%" in cpu_status.message
-
-    @pytest.mark.asyncio
-    async def test_the_hosts_figures_never_raise_the_server(self) -> None:
+    async def test_its_figures_never_raise_the_server(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """The host's CPU, memory and disk are the machine's, not the app's:
         they ride under the backend as their own checks, and the Server
         stays as its own check says (a dot with no fault of its own read as
         the app's)."""
-        from app.services.system.health import _health_checks
-        from app.services.system.health_probes import _system_metrics_cache
 
         async def serving() -> ComponentStatus:
             return ComponentStatus(name="backend", message="Serving")
 
-        full = type(
-            "MockMemory",
-            (),
-            {"percent": 95.0, "total": 8 * 1024**3, "available": 0.4 * 1024**3},
-        )()
-        before = _health_checks.get("backend")
+        full = SimpleNamespace(percent=95.0, total=8 * GiB, available=GiB)
+        monkeypatch.setattr(health, "_health_checks", {})
+        monkeypatch.setattr(health, "_status_cache", None)  # and put back after
         register_health_check("backend", serving)
-        try:
-            # Read now, not from a figure an earlier test left cached.
-            with (
-                patch.dict(_system_metrics_cache, clear=True),
-                patch("psutil.virtual_memory", return_value=full),
-            ):
-                status = await get_system_status()
-        finally:
-            if before is None:
-                del _health_checks["backend"]
-            else:
-                _health_checks["backend"] = before
+        # Read now, not from a figure an earlier test left cached.
+        with (
+            patch.dict(_system_metrics_cache, clear=True),
+            patch("psutil.virtual_memory", return_value=full),
+        ):
+            status = await get_system_status()
+
         components = status.components["aegis"].sub_components["components"]
         backend = components.sub_components["backend"]
         assert backend.status == ComponentStatusType.HEALTHY
         assert backend.message == "Serving"
         assert backend.sub_components["memory"].healthy is False
-
-    @pytest.mark.asyncio
-    async def test_system_metrics_normal_thresholds(self) -> None:
-        """Test system metrics with normal resource usage."""
-
-        with (
-            patch("psutil.virtual_memory") as mock_memory,
-            patch("psutil.disk_usage") as mock_disk,
-            patch("psutil.cpu_percent") as mock_cpu,
-        ):
-
-            # Mock normal resource usage
-            mock_memory_result = type(
-                "MockMemory",
-                (),
-                {
-                    "percent": 45.0,  # Normal memory usage
-                    "total": 8 * 1024**3,
-                    "available": 4.4 * 1024**3,
-                },
-            )()
-            mock_memory.return_value = mock_memory_result
-
-            mock_disk_result = type(
-                "MockDisk",
-                (),
-                {
-                    "total": 100 * 1024**3,
-                    "used": 30 * 1024**3,
-                    "free": 70 * 1024**3,
-                },
-            )()
-            mock_disk.return_value = mock_disk_result
-
-            mock_cpu.return_value = 15.0  # Normal CPU usage
-
-            # Test individual metric checks
-            memory_status = await _check_memory()
-            assert memory_status.healthy is True
-            assert memory_status.status == ComponentStatusType.HEALTHY
-
-            disk_status = await _check_disk_space()
-            assert disk_status.healthy is True
-            assert disk_status.status == ComponentStatusType.HEALTHY
-
-            cpu_status = await _check_cpu_usage()
-            assert cpu_status.healthy is True
-            assert cpu_status.status == ComponentStatusType.HEALTHY
-
-    @pytest.mark.asyncio
-    async def test_scheduler_component_integration(self) -> None:
-        """Test scheduler component health check integration."""
-
-        # Test scheduler health check by temporarily registering a mock
-        async def mock_scheduler_check() -> ComponentStatus:
-            return ComponentStatus(
-                name="scheduler",
-                status=ComponentStatusType.HEALTHY,
-                message="APScheduler component activated",
-                metadata={"type": "component_status", "jobs": 2},
-            )
-
-        # Register mock scheduler check
-        register_health_check("scheduler", mock_scheduler_check)
-
-        try:
-            status = await get_system_status()
-
-            # Verify scheduler component is included in system status
-            assert "aegis" in status.components
-            aegis_component = status.components["aegis"]
-
-            # Navigate to scheduler component
-            if "components" in aegis_component.sub_components:
-                components_group = aegis_component.sub_components["components"]
-                assert "scheduler" in components_group.sub_components, (
-                    f"Scheduler component missing from health structure. "
-                    f"Available: {list(components_group.sub_components.keys())}"
-                )
-                scheduler_status = components_group.sub_components["scheduler"]
-            else:
-                # Legacy direct structure
-                assert "scheduler" in aegis_component.sub_components
-                scheduler_status = aegis_component.sub_components["scheduler"]
-            assert scheduler_status.healthy is True
-            assert scheduler_status.status == ComponentStatusType.HEALTHY
-            assert "APScheduler component activated" in scheduler_status.message
-
-        finally:
-            # Clean up the mock registration
-            from app.services.system.health import _health_checks
-
-            if "scheduler" in _health_checks:
-                del _health_checks["scheduler"]
-
-    @pytest.mark.asyncio
-    async def test_system_status_with_component_failures(self) -> None:
-        """Test overall system status calculation with various component failures."""
-
-        # Register mock components with different health states
-        async def healthy_component() -> ComponentStatus:
-            return ComponentStatus(
-                name="healthy_service",
-                status=ComponentStatusType.HEALTHY,
-                message="Service running normally",
-            )
-
-        async def warning_component() -> ComponentStatus:
-            return ComponentStatus(
-                name="warning_service",
-                status=ComponentStatusType.WARNING,
-                message="Service has warnings",
-            )
-
-        async def unhealthy_component() -> ComponentStatus:
-            return ComponentStatus(
-                name="unhealthy_service",
-                status=ComponentStatusType.UNHEALTHY,
-                message="Service is down",
-            )
-
-        # Register test components
-        register_health_check("healthy_service", healthy_component)
-        register_health_check("warning_service", warning_component)
-        register_health_check("unhealthy_service", unhealthy_component)
-
-        try:
-            status = await get_system_status()
-
-            # System should be unhealthy due to unhealthy component
-            assert status.overall_healthy is False
-
-            # Check health percentage calculation
-            assert status.health_percentage < 100.0
-
-            # Verify component categorization
-            assert len(status.unhealthy_components) > 0
-            assert "unhealthy_service" in [
-                comp.split(".")[-1] for comp in status.unhealthy_components
-            ]
-
-            # Aegis component should reflect unhealthy state
-            aegis_component = status.components["aegis"]
-            assert aegis_component.healthy is False
-            assert aegis_component.status == ComponentStatusType.UNHEALTHY
-
-        finally:
-            # Clean up test components
-            from app.services.system.health import _health_checks
-
-            for component_name in [
-                "healthy_service",
-                "warning_service",
-                "unhealthy_service",
-            ]:
-                if component_name in _health_checks:
-                    del _health_checks[component_name]
 {% endif %}

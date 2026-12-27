@@ -1,351 +1,126 @@
 """
-Tests for PlausibleCollector -- Plausible Analytics collection.
+Tests for PlausibleCollector: visitors and page engagement from Plausible.
 """
 
-from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
 
+import httpx
 import pytest
-from app.services.insights.adapters.collectors.plausible import PlausibleCollector
-from app.services.insights.constants import MetricKeys, Periods, SourceKeys
-from app.services.insights.models import InsightMetric, InsightMetricType, InsightSource
-
-from ._collector_fixtures import collector_kwargs, seed_project_for_collector
-from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+from app.services.insights.adapters.collectors import base
+from app.services.insights.adapters.collectors.plausible import PlausibleCollector
+from app.services.insights.constants import MetricKeys, SourceKeys
+from tests._fake_dns import web_answers
+
+from ._collector_fixtures import collector_kwargs, seed_project_for_collector
+from .test_collector_service import seed_source, written
 
 
-async def _seed_plausible(
-    session: AsyncSession,
-) -> tuple[InsightSource, dict[str, InsightMetricType]]:
-    """Seed plausible source with all metric types."""
-    source = InsightSource(
-        key=SourceKeys.PLAUSIBLE,
-        display_name="Plausible Analytics",
-        collection_interval_hours=24,
-        enabled=True,
-    )
-    session.add(source)
-    await session.flush()
-
-    metric_types: dict[str, InsightMetricType] = {}
-    for key in [
-        MetricKeys.VISITORS,
-        MetricKeys.PAGEVIEWS,
-        MetricKeys.AVG_DURATION,
-        MetricKeys.BOUNCE_RATE,
-        MetricKeys.TOP_PAGES,
-        MetricKeys.TOP_COUNTRIES,
-        MetricKeys.TOP_SOURCES,
-    ]:
-        mt = InsightMetricType(
-            source_id=source.id,  # type: ignore[arg-type]
-            key=key,
-            display_name=key.replace("_", " ").title(),
-            unit="json" if "top_" in key else "count",
-        )
-        session.add(mt)
-        await session.flush()
-        metric_types[key] = mt
-
-    return source, metric_types
+def _day(date: str, visitors: int) -> dict[str, object]:
+    return {
+        "date": date,
+        "visitors": visitors,
+        "pageviews": visitors * 2,
+        "visit_duration": 45.5,
+        "bounce_rate": 35.0,
+    }
 
 
-# ---------------------------------------------------------------------------
-# Tests: PlausibleCollector
-# ---------------------------------------------------------------------------
-
-
-class TestPlausibleCollectorSuccess:
-    """Test successful collection."""
-
-    @pytest.mark.asyncio
-    async def test_collect_success(self, async_db_session: AsyncSession) -> None:
-        """Happy path: collect visitor metrics and page engagement."""
-        await _seed_plausible(async_db_session)
-        project = await seed_project_for_collector(async_db_session, plausible_api_key="apikey123", plausible_site="docs.example.com")
-
-        mock_client = AsyncMock()
-
-        async def mock_get(url: str, **kwargs):
-            """Mock Plausible v1 GET endpoints (timeseries + breakdown)."""
-            if "timeseries" in url:
-                return MagicMock(
-                    json=lambda: {
-                        "results": [
-                            {
-                                "date": "2026-04-11",
-                                "visitors": 100,
-                                "pageviews": 250,
-                                "visit_duration": 45.5,
-                                "bounce_rate": 35.0,
-                            },
-                            {
-                                "date": "2026-04-10",
-                                "visitors": 80,
-                                "pageviews": 200,
-                                "visit_duration": 42.0,
-                                "bounce_rate": 40.0,
-                            },
-                        ]
-                    },
-                    raise_for_status=lambda: None,
-                )
-            elif "breakdown" in url:
-                params = kwargs.get("params", {})
-                prop = params.get("property", "")
-                if "visit:source" in prop:
-                    return MagicMock(
-                        json=lambda: {
-                            "results": [
-                                {"source": "Direct / None", "visitors": 50},
-                                {"source": "github.com", "visitors": 30},
-                            ]
-                        },
-                        raise_for_status=lambda: None,
-                    )
-                # Default: visit:country
-                return MagicMock(
-                    json=lambda: {
-                        "results": [
-                            {"country": "United States", "visitors": 70},
-                            {"country": "Canada", "visitors": 30},
-                        ]
-                    },
-                    raise_for_status=lambda: None,
-                )
-
-        async def mock_post(url: str, **kwargs):
-            """Mock Plausible v2 POST /query (page engagement breakdown)."""
-            return MagicMock(
-                json=lambda: {
-                    "results": [
-                        # `dimensions` is a list per request order; `metrics`
-                        # matches PAGE_METRICS = [visitors, pageviews,
-                        # bounce_rate, time_on_page, scroll_depth].
-                        {
-                            "dimensions": ["/docs"],
-                            "metrics": [60, 150, 35.0, 120.0, 75.0],
-                        },
-                        {
-                            "dimensions": ["/"],
-                            "metrics": [40, 100, 40.0, 30.0, 50.0],
-                        },
-                    ]
-                },
-                raise_for_status=lambda: None,
-            )
-
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-
-        with patch(
-            "app.services.insights.adapters.collectors.plausible.httpx.AsyncClient"
-        ) as mock_async_client:
-            mock_async_client.return_value.__aenter__.return_value = mock_client
-
-            with patch(
-                "app.services.insights.adapters.collectors.base.settings"
-            ) as mock_settings:
-                mock_settings.INSIGHT_PLAUSIBLE_API_KEY = "apikey123"
-                mock_settings.INSIGHT_PLAUSIBLE_SITES = "docs.example.com"
-
-                collector = PlausibleCollector(async_db_session, **collector_kwargs(project))
-                result = await collector.collect(lookback_days=1)
-
-        assert result.success is True
-        assert result.source_key == SourceKeys.PLAUSIBLE
-        assert result.rows_written > 0
-
-        # Verify metrics were written
-        metrics = await async_db_session.exec(select(InsightMetric))
-        metric_list = metrics.all()
-        assert len(metric_list) > 0
-
-    @pytest.mark.asyncio
-    async def test_collect_missing_config(self, async_db_session: AsyncSession) -> None:
-        """Missing API key or sites returns ``skipped=True`` — not a failure.
-
-        Plausible is opt-in; unconfigured sources should render as a
-        yellow notice in the CLI / job runner, not red error.
-        """
-        await _seed_plausible(async_db_session)
-        # Project with NO credentials — verifies the "skipped (not configured)" path.
-        project = await seed_project_for_collector(
-            async_db_session,
-            plausible_api_key=None,
-            plausible_site=None,
-        )
-
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_PLAUSIBLE_API_KEY = None
-            mock_settings.INSIGHT_PLAUSIBLE_SITES = "docs.example.com"
-
-            collector = PlausibleCollector(async_db_session, **collector_kwargs(project))
-            result = await collector.collect()
-
-        assert result.success is True
-        assert result.skipped is True
-        assert "Not configured" in result.error
-
-    @pytest.mark.asyncio
-    async def test_collect_api_error(self, async_db_session: AsyncSession) -> None:
-        """HTTP error from Plausible is handled gracefully."""
-        import httpx
-
-        await _seed_plausible(async_db_session)
-        project = await seed_project_for_collector(async_db_session, plausible_api_key="apikey123", plausible_site="docs.example.com")
-
-        mock_response = MagicMock(status_code=401)
-        error = httpx.HTTPStatusError(
-            "401", request=MagicMock(), response=mock_response
-        )
-
-        mock_client = AsyncMock()
-        mock_client.get = AsyncMock(side_effect=error)
-
-        with patch(
-            "app.services.insights.adapters.collectors.plausible.httpx.AsyncClient"
-        ) as mock_async_client:
-            mock_async_client.return_value.__aenter__.return_value = mock_client
-
-            with patch(
-                "app.services.insights.adapters.collectors.base.settings"
-            ) as mock_settings:
-                mock_settings.INSIGHT_PLAUSIBLE_API_KEY = "apikey123"
-                mock_settings.INSIGHT_PLAUSIBLE_SITES = "docs.example.com"
-
-                collector = PlausibleCollector(async_db_session, **collector_kwargs(project))
-                result = await collector.collect()
-
-        assert result.success is False
-        assert "Plausible API error" in result.error
-
-    @pytest.mark.asyncio
-    async def test_deduplication(self, async_db_session: AsyncSession) -> None:
-        """Second collect doesn't duplicate existing daily rows."""
-        source, metric_types = await _seed_plausible(async_db_session)
-        project = await seed_project_for_collector(async_db_session, plausible_api_key="apikey123", plausible_site="docs.example.com")
-        visitors_type = metric_types[MetricKeys.VISITORS]
-
-        # Pre-populate a visitors row
-        project_kwargs = {"project_id": project.id} if project is not None else {}
-        existing_visitors = InsightMetric(
-            date=datetime(2026, 4, 11),
-            metric_type_id=visitors_type.id,  # type: ignore[arg-type]
-            value=100.0,
-            period=Periods.DAILY,
-            metadata_={"site": "docs.example.com"},
-            **project_kwargs,
-        )
-        async_db_session.add(existing_visitors)
-        await async_db_session.commit()
-
-        mock_client = AsyncMock()
-
-        async def mock_get(url: str, **kwargs):
-            if "timeseries" in url:
-                return MagicMock(
-                    json=lambda: {
-                        "results": [
-                            {
-                                "date": "2026-04-11",
-                                "visitors": 100,
-                                "pageviews": 250,
-                                "visit_duration": 45.5,
-                                "bounce_rate": 35.0,
-                            },
-                        ]
-                    },
-                    raise_for_status=lambda: None,
-                )
-            elif "breakdown" in url:
-                return MagicMock(
-                    json=lambda: {"results": []},
-                    raise_for_status=lambda: None,
-                )
-
-        async def mock_post(url: str, **kwargs):
-            return MagicMock(
-                json=lambda: {"results": []},
-                raise_for_status=lambda: None,
-            )
-
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-
-        with patch(
-            "app.services.insights.adapters.collectors.plausible.httpx.AsyncClient"
-        ) as mock_async_client:
-            mock_async_client.return_value.__aenter__.return_value = mock_client
-
-            with patch(
-                "app.services.insights.adapters.collectors.base.settings"
-            ) as mock_settings:
-                mock_settings.INSIGHT_PLAUSIBLE_API_KEY = "apikey123"
-                mock_settings.INSIGHT_PLAUSIBLE_SITES = "docs.example.com"
-
-                collector = PlausibleCollector(async_db_session, **collector_kwargs(project))
-                result = await collector.collect(lookback_days=1)
-
-        assert result.success is True
-        # The visitors row for 2026-04-11 should be skipped (already exists)
-        assert result.rows_skipped > 0
-
-    @pytest.mark.asyncio
-    async def test_lookback_days(self, async_db_session: AsyncSession) -> None:
-        """Lookback parameter affects query date range."""
-        await _seed_plausible(async_db_session)
-        project = await seed_project_for_collector(async_db_session, plausible_api_key="apikey123", plausible_site="docs.example.com")
-
-        captured_requests: list[dict] = []
-
-        mock_client = AsyncMock()
-
-        async def mock_get(url: str, **kwargs):
-            captured_requests.append(kwargs)
-            if "timeseries" in url:
-                return MagicMock(
-                    json=lambda: {"results": []},
-                    raise_for_status=lambda: None,
-                )
-            else:
-                return MagicMock(
-                    json=lambda: {"results": []},
-                    raise_for_status=lambda: None,
-                )
-
-        mock_client.get = mock_get
-
-        with patch(
-            "app.services.insights.adapters.collectors.plausible.httpx.AsyncClient"
-        ) as mock_async_client:
-            mock_async_client.return_value.__aenter__.return_value = mock_client
-
-            with patch(
-                "app.services.insights.adapters.collectors.base.settings"
-            ) as mock_settings:
-                mock_settings.INSIGHT_PLAUSIBLE_API_KEY = "apikey123"
-                mock_settings.INSIGHT_PLAUSIBLE_SITES = "docs.example.com"
-
-                collector = PlausibleCollector(async_db_session, **collector_kwargs(project))
-                await collector.collect(lookback_days=30)
-
-        # Check that timeseries request has date range parameter
-        timeseries_requests = [
-            r
-            for r in captured_requests
-            if r.get("params", {}).get("period") == "custom"
+def _stats(request: httpx.Request) -> httpx.Response:
+    """Plausible: a day with visitors, and one with none."""
+    asked = request.url.params
+    rows: list[dict[str, object]]
+    if request.url.path.endswith("timeseries"):
+        rows = [_day("2026-04-10", 0), _day("2026-04-11", 100)]
+    elif request.url.path.endswith("query"):
+        # In the order asked: visitors, pageviews, bounce rate, time, scroll
+        # (which a site may not measure).
+        rows = [
+            {"dimensions": ["/docs"], "metrics": [60, 150, 35.0, 120.0, 75.0]},
+            {"dimensions": ["/"], "metrics": [40, 100, 40.0, 30.0]},
         ]
-        assert len(timeseries_requests) > 0
-        # The date parameter should have a range
-        date_param = timeseries_requests[0].get("params", {}).get("date", "")
-        assert "," in date_param, (
-            f"Expected date range like 'YYYY-MM-DD,YYYY-MM-DD', got {date_param}"
-        )
+    elif asked["property"] == "visit:source":
+        rows = [{"source": "github.com", "visitors": 30}]
+    else:
+        rows = [{"country": "Canada", "visitors": 30}]
+    return httpx.Response(200, json={"results": rows})
+
+
+async def _collector(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, key: str | None = "apikey123"
+) -> PlausibleCollector:
+    site = "docs.example.com"
+    env = SimpleNamespace(INSIGHT_PLAUSIBLE_API_KEY=key, INSIGHT_PLAUSIBLE_SITES=site)
+    monkeypatch.setattr(base, "settings", env)
+    await seed_source(db, SourceKeys.PLAUSIBLE)
+    project = await seed_project_for_collector(
+        db, plausible_api_key=key, plausible_site=site
+    )
+    return PlausibleCollector(db, **collector_kwargs(project))
+
+
+async def test_what_it_reads_is_kept_once(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = web_answers(monkeypatch, _stats)
+    stats = await _collector(async_db_session, monkeypatch)
+
+    first, second = [await stats.collect() for _ in range(2)]
+
+    assert first.success and first.source_key == SourceKeys.PLAUSIBLE
+    assert (first.rows_written, first.rows_skipped) == (11, 0)
+    assert (second.success, second.rows_written, second.rows_skipped) == (True, 0, 11)
+    assert {r.headers["Authorization"] for r in asked} == {"Bearer apikey123"}
+    rows = await written(async_db_session)
+    assert {key: [row.value for row in its] for key, its in rows.items()} == {
+        # A day with no visitors is kept too: not the same as not collected.
+        MetricKeys.VISITORS: [0, 100],
+        MetricKeys.PAGEVIEWS: [0, 200],
+        MetricKeys.AVG_DURATION: [45.5, 45.5],
+        MetricKeys.BOUNCE_RATE: [35, 35],
+        MetricKeys.TOP_PAGES: [2],
+        MetricKeys.TOP_COUNTRIES: [1],
+        MetricKeys.TOP_SOURCES: [1],
+    }
+    pages = rows[MetricKeys.TOP_PAGES][0].metadata_["pages"]
+    assert [(p["url"], p["time_s"], p["scroll"]) for p in pages] == [
+        ("/docs", 120.0, 75.0),
+        ("/", 30.0, None),
+    ]
+
+
+async def test_a_backfill_asks_for_every_day_of_it(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = web_answers(monkeypatch, lambda _: httpx.Response(200, json={}))
+
+    result = await (await _collector(async_db_session, monkeypatch)).collect(30)
+
+    assert result.success is True
+    [request] = asked
+    since, until = map(base.parse_date, request.url.params["date"].split(","))
+    assert (until - since).days == 29
+
+
+async def test_not_set_up_is_skipped_and_no_failure(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Plausible is opt-in: the CLI and the job show it as a notice."""
+    asked = web_answers(monkeypatch, _stats)
+
+    result = await (await _collector(async_db_session, monkeypatch, None)).collect()
+
+    assert (result.success, result.skipped, asked) == (True, True, [])
+    assert "Not configured" in (result.error or "")
+
+
+async def test_a_refusal_is_told(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web_answers(monkeypatch, lambda _: httpx.Response(401))
+
+    result = await (await _collector(async_db_session, monkeypatch)).collect()
+
+    assert result.success is False
+    assert result.error == "Plausible API error: 401"

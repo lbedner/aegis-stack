@@ -128,19 +128,6 @@ async def test_the_speech_server_is_a_row_with_the_memory_it_reports(
     assert found.reported_bytes == RUNNING.size_vram + 812 * 2**20
 
 
-async def test_with_no_speech_server_set_none_is_asked(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def read() -> None:
-        raise AssertionError("read with no SPEECH_BASE_URL")
-
-    monkeypatch.setattr(sampler, "SPEECH", replace(sampler.SPEECH, read=read))
-
-    found = await overview.read_overview(None)
-
-    assert speech_server.SLUG not in [r.id for r in found.engines]
-
-
 async def test_a_speech_server_keeping_its_memory_shut_names_the_flag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -166,22 +153,6 @@ async def test_the_hearing_server_is_a_row_with_what_it_holds_in_memory(
     # speaches does not report its memory: said, never 0.
     assert row.memory_bytes is None
     assert row.memory_note == overview.UNREPORTED
-
-
-async def test_with_no_hearing_server_set_none_is_asked(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def read() -> None:
-        raise AssertionError("read with no HEARING_BASE_URL")
-
-    monkeypatch.setattr(sampler, "HEARING", replace(sampler.HEARING, read=read))
-
-    found = await overview.read_overview(None)
-
-    assert hearing_server.SLUG not in [r.id for r in found.engines]
-    to_add = {a.name: a for a in found.to_add}
-    assert to_add[hearing_server.NAME].command == "aegis add inference[speaches]"
-    assert "HEARING_BASE_URL" in to_add[hearing_server.NAME].how
 
 
 async def test_the_embeddings_server_is_a_row_with_the_model_it_holds(
@@ -226,22 +197,6 @@ async def test_mlx_audio_is_a_speech_row_of_its_own_up_or_down(
     assert row.used_by == ["Voice, speaking"]
     assert _row(found, speech_server.SLUG).used_by == []
     assert mlx_audio_server.NAME not in [a.name for a in found.to_add]
-
-
-async def test_with_no_mlx_audio_set_none_is_asked_and_it_says_how(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def read() -> None:
-        raise AssertionError("read with no MLX_AUDIO_BASE_URL")
-
-    monkeypatch.setattr(sampler, "MLX_AUDIO", replace(sampler.MLX_AUDIO, read=read))
-
-    found = await overview.read_overview(None)
-
-    assert mlx_audio_server.SLUG not in [r.id for r in found.engines]
-    to_add = {a.name: a for a in found.to_add}
-    assert to_add[mlx_audio_server.NAME].command == "make mlx-audio"
-    assert "MLX_AUDIO_BASE_URL" in to_add[mlx_audio_server.NAME].how
 
 
 def _containers(monkeypatch: pytest.MonkeyPatch, memory: dict[str, int]) -> None:
@@ -302,28 +257,64 @@ async def test_from_a_host_shell_a_container_is_known_by_its_engine(
     assert (await overview.contained(row)).memory_bytes == 300 * 2**20
 
 
-async def test_with_no_embeddings_server_set_none_is_asked(
+@pytest.mark.parametrize(
+    ("name", "server", "job", "command", "how"),
+    [
+        (
+            "SPEECH",
+            speech_server,
+            overview.SPEECH,
+            "aegis add inference[kokoro_fastapi]",
+            "SPEECH_BASE_URL",
+        ),
+        (
+            "HEARING",
+            hearing_server,
+            overview.HEARING,
+            "aegis add inference[speaches]",
+            "HEARING_BASE_URL",
+        ),
+        (
+            "MLX_AUDIO",
+            mlx_audio_server,
+            overview.SPEECH,
+            "make mlx-audio",
+            "MLX_AUDIO_BASE_URL",
+        ),
+        (
+            "EMBEDDINGS",
+            embeddings_server,
+            overview.EMBEDDINGS,
+            "aegis add inference[embeddings]",
+            "embedding model in a container",
+        ),
+    ],
+)
+async def test_a_server_not_set_is_not_asked_and_says_how_to_add_it(
     monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    server: Any,
+    job: str,
+    command: str,
+    how: str,
 ) -> None:
     async def read() -> None:
-        raise AssertionError("read with no EMBEDDINGS_BASE_URL")
+        raise AssertionError(f"read with no {name} server set")
 
-    monkeypatch.setattr(sampler, "EMBEDDINGS", replace(sampler.EMBEDDINGS, read=read))
+    monkeypatch.setattr(sampler, name, replace(getattr(sampler, name), read=read))
 
     found = await overview.read_overview(None)
 
-    assert embeddings_server.SLUG not in [r.id for r in found.engines]
-    to_add = {a.name: a for a in found.to_add}
-    assert to_add[embeddings_server.NAME].command == "aegis add inference[embeddings]"
-    assert to_add[embeddings_server.NAME].job == overview.EMBEDDINGS
+    assert server.SLUG not in [r.id for r in found.engines]
+    (to_add,) = [a for a in found.to_add if a.name == server.NAME]
+    assert (to_add.job, to_add.command) == (job, command)
+    assert how in to_add.how
 
 
-async def test_an_engine_it_lacks_says_how_to_add_it_never_a_button() -> None:
+async def test_the_other_text_engine_is_a_switch_never_a_button() -> None:
     found = await overview.read_overview(None)
 
     to_add = {a.name: a for a in found.to_add}
-    assert to_add[speech_server.NAME].command == "aegis add inference[kokoro_fastapi]"
-    assert "SPEECH_BASE_URL" in to_add[speech_server.NAME].how
     # One text engine per app: the other is a switch.
     assert to_add[LlamaCppEngine.LABEL].command == "aegis add inference[llamacpp]"
     assert "Switch" in to_add[LlamaCppEngine.LABEL].how

@@ -47,34 +47,29 @@ LINES = {
 }
 
 
+FOLLOWED = {REDIS.name: [_at(4, json.dumps({"level": "info", "event": "Saved"}))]}
+
+
+@pytest.fixture
+def section(monkeypatch: pytest.MonkeyPatch) -> LogsSection:
+    """Redis's logs, with one more line to come once it follows them."""
+    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=LINES, followed=FOLLOWED))
+    return LogsSection("redis")
+
+
 async def test_it_lists_the_lines_with_their_traceback_folded(
-    monkeypatch: pytest.MonkeyPatch,
+    section: LogsSection,
 ) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=LINES))
-    section = LogsSection("redis")
     await section.load()
     shown = texts(section)
     assert "Ready to accept connections" in shown and "Write failed" in shown
     assert any("OSError: disk full" in t for t in shown)
 
 
-async def test_the_level_filter_narrows_the_lines(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=LINES))
-    section = LogsSection("redis")
+async def test_the_level_filter_narrows_the_lines(section: LogsSection) -> None:
     await section.show({"level": "error"})
     shown = texts(section)
     assert "Write failed" in shown and "Ready to accept connections" not in shown
-
-
-async def test_following_appends_new_lines(monkeypatch: pytest.MonkeyPatch) -> None:
-    followed = {REDIS.name: [_at(4, json.dumps({"level": "info", "event": "Saved"}))]}
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=LINES, followed=followed))
-    section = LogsSection("redis")
-    await section.load()
-    await section.follow()
-    assert "Saved" in texts(section)
 
 
 async def test_without_a_container_it_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -85,10 +80,8 @@ async def test_without_a_container_it_says_why(monkeypatch: pytest.MonkeyPatch) 
 
 
 async def test_the_newest_line_comes_first_unless_asked_otherwise(
-    monkeypatch: pytest.MonkeyPatch,
+    section: LogsSection,
 ) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=LINES))
-    section = LogsSection("redis")
     await section.load()
     shown = texts(section)
     assert shown.index("Write failed") < shown.index("Ready to accept connections")
@@ -98,19 +91,17 @@ async def test_the_newest_line_comes_first_unless_asked_otherwise(
 
 
 async def test_a_followed_line_joins_at_the_top(
-    monkeypatch: pytest.MonkeyPatch,
+    section: LogsSection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    followed = {REDIS.name: [_at(4, json.dumps({"level": "info", "event": "Saved"}))]}
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=LINES, followed=followed))
-    section = LogsSection("redis")
+    """Both read the containers the one lookup found."""
+    seen = container_lookups(monkeypatch)
     await section.load()
     await section.follow()
     assert "Saved" in texts(section._lines.controls[0])
+    assert len(seen) == 1
 
 
-async def test_every_line_copies_what_it_shows(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=LINES))
-    section = LogsSection("redis")
+async def test_every_line_copies_what_it_shows(section: LogsSection) -> None:
     await section.load()
     first = section._lines.controls[0]
     (button,) = [n for n in walk(first) if isinstance(n, IconCopyButton)]
@@ -128,12 +119,15 @@ EVERY = {
 async def test_every_service_reads_as_one_view_naming_each_lines_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The service menu and the lines read the same containers."""
     use_runtime(monkeypatch, FakeRuntime(REDIS, WORKER, lines=EVERY))
+    seen = container_lookups(monkeypatch)
     section = LogsSection()
     await section.load()
     first = texts(section._lines.controls[0])
     assert "Task done" in first and "Worker" in first
     assert "Cache" in texts(section._lines.controls[1])
+    assert len(seen) == 1
 
 
 async def test_the_service_filter_narrows_the_lines(
@@ -146,10 +140,7 @@ async def test_the_service_filter_narrows_the_lines(
     assert "Task done" in shown and "Write failed" not in shown
 
 
-async def test_paused_it_adds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    followed = {REDIS.name: [_at(4, json.dumps({"level": "info", "event": "Saved"}))]}
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=LINES, followed=followed))
-    section = LogsSection("redis")
+async def test_paused_it_adds_nothing(section: LogsSection) -> None:
     await section.load()
     section.paused = True
     await section.follow()
@@ -157,14 +148,11 @@ async def test_paused_it_adds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_following_keeps_only_the_newest_lines(
-    monkeypatch: pytest.MonkeyPatch,
+    section: LogsSection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every line is a control Flet diffs on the event loop: a modal left
     open must not grow without end."""
-    followed = {REDIS.name: [_at(4, json.dumps({"level": "info", "event": "Saved"}))]}
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=LINES, followed=followed))
     monkeypatch.setattr(logs_section, "MAX_LINES", 2)
-    section = LogsSection("redis")
     await section.load()
     await section.follow()
 
@@ -172,14 +160,13 @@ async def test_following_keeps_only_the_newest_lines(
     assert "Saved" in texts(section)
 
 
-async def test_following_ends_with_the_tab(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_following_ends_with_the_tab(
+    section: LogsSection, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Flet keeps a closed tab's session for an hour; nothing redraws for it."""
-    followed = {REDIS.name: [_at(4, json.dumps({"level": "info", "event": "Saved"}))]}
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=LINES, followed=followed))
     monkeypatch.setattr(
         logs_section, "SessionLoops", lambda *_: MagicMock(alive=lambda: False)
     )
-    section = LogsSection("redis")
     await section.load()
     await section.follow()
 
@@ -224,13 +211,10 @@ def _row(**given: object) -> dict[str, object]:
 
 
 def test_a_warning_or_worse_has_a_stripe_in_its_color() -> None:
-    assert _line(_row(level="error")).border.left.color == Theme.Colors.ERROR
-    assert _line(_row(level="info")).border.left.color == ft.Colors.TRANSPARENT
-
-
-def test_every_line_starts_at_the_same_edge() -> None:
-    """A stripe takes no room of its own: a warning lines up with the rest."""
+    """The stripe takes no room of its own: a warning lines up with the rest."""
     error, info = _line(_row(level="error")), _line(_row(level="info"))
+    assert error.border.left.color == Theme.Colors.ERROR
+    assert info.border.left.color == ft.Colors.TRANSPARENT
     assert error.padding == info.padding
     assert error.border.left.width == info.border.left.width
 
@@ -252,17 +236,20 @@ def test_the_copy_button_does_not_make_a_line_taller() -> None:
     assert button.height is not None and button.height <= logs_section.COPY_SIZE
 
 
-def test_every_toolbar_dropdown_shows_its_choice() -> None:
-    """A choice keyed "" draws as an empty box; each starts on a real one,
-    in the house dropdown."""
+def test_every_toolbar_control_is_the_house_one_showing_its_choice() -> None:
+    """A choice keyed "" draws as an empty box; each starts on a real one."""
     section = LogsSection("redis")
     pickers = [n for n in walk(section) if isinstance(n, ft.Dropdown)]
     assert pickers and all(isinstance(p, NativeDropdown) for p in pickers)
     for picker in pickers:
         assert picker.value in [o.key for o in picker.options if o.key]
+    fields = [n for n in walk(section) if isinstance(n, ft.TextField)]
+    assert fields and all(isinstance(f, StyledTextField) for f in fields)
 
 
-def test_all_levels_reads_every_level() -> None:
+def test_the_level_picker_offers_what_the_page_does_and_all_of_them() -> None:
+    """The levels htmx offers, lines with none among them, from one list;
+    the choice before them reads every level."""
     section = LogsSection("redis")
     picked: dict[str, str] = {}
     section._pick = picked.update  # type: ignore[method-assign]
@@ -271,13 +258,10 @@ def test_all_levels_reads_every_level() -> None:
         for n in walk(section)
         if isinstance(n, ft.Dropdown) and any(o.key == "error" for o in n.options)
     )
-    picker.on_change(MagicMock(control=MagicMock(value=picker.options[0].key)))
+    every, *levels = [o.key for o in picker.options]
+    assert levels == [value for value, _ in ui_logs.LEVEL_CHOICES]
+    picker.on_change(MagicMock(control=MagicMock(value=every)))
     assert picked == {"level": ""}
-
-
-def test_the_search_is_the_house_field() -> None:
-    fields = [n for n in walk(LogsSection("redis")) if isinstance(n, ft.TextField)]
-    assert fields and all(isinstance(f, StyledTextField) for f in fields)
 
 
 def test_the_lead_is_left_out_and_the_search_marked() -> None:
@@ -301,35 +285,3 @@ def test_each_service_has_its_own_color() -> None:
     line = _line(_row(color=3), titles={"redis": "Cache"})
     (dot,) = [n for n in walk(line) if getattr(n, "data", None) == "service-dot"]
     assert dot.bgcolor == ChartColors.RAMP[3]
-
-
-def test_the_level_picker_offers_what_the_page_does() -> None:
-    """The levels htmx offers, lines with none among them, from one list."""
-    picker = next(
-        n
-        for n in walk(LogsSection("redis"))
-        if isinstance(n, ft.Dropdown) and any(o.key == "error" for o in n.options)
-    )
-    keys = [o.key for o in picker.options]
-    assert keys[1:] == [value for value, _ in ui_logs.LEVEL_CHOICES]
-
-
-async def test_every_services_load_looks_its_containers_up_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The service menu and the lines read the same containers."""
-    use_runtime(monkeypatch, FakeRuntime(REDIS, WORKER, lines=LINES))
-    seen = container_lookups(monkeypatch)
-    await LogsSection().load()
-    assert len(seen) == 1
-
-
-async def test_a_pages_load_and_follow_look_its_containers_up_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=LINES))
-    seen = container_lookups(monkeypatch)
-    section = LogsSection("redis")
-    await section.load()
-    await section.follow()
-    assert len(seen) == 1

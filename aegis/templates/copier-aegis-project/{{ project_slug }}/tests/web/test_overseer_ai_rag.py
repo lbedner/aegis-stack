@@ -31,8 +31,10 @@ from app.services.rag.uploads import PATTERN  # noqa: E402
 from app.services.rag.vectorstore import EmbedderChangedError  # noqa: E402
 from app.services.system.jobs import JobSnapshot  # noqa: E402
 from tests.services.rag.fakes import FakeIndex, index_fixture  # noqa: E402, F401
-from tests.web.dom import (  # noqa: E402
+from tests.web.dom import (
+    # noqa: E402
     checked,
+    figures,
     location,
     one,
     select,
@@ -40,7 +42,7 @@ from tests.web.dom import (  # noqa: E402
     text,
     triggers,
 )
-from tests.web.overseer import AI, sign_in, status_with  # noqa: E402
+from tests.web.overseer import AI, page_html, sign_in, status_with  # noqa: E402
 
 # What the twin offers, and each pick's files of a type (a folder, to the
 # fake index): what ``rag.knowable`` hands the form, and reads for a pick.
@@ -128,9 +130,7 @@ def _steps(html: Any) -> list[str]:
 
 
 def _get(client: TestClient, section: str, query: str = "") -> str:
-    response = client.get(f"{PAGE}/{section}" + (f"?{query}" if query else ""))
-    assert response.status_code == 200, response.text
-    return response.text
+    return page_html(client, PAGE, section, query)
 
 
 def test_knowledge_shows_the_index_and_its_collections(client: TestClient) -> None:
@@ -138,11 +138,8 @@ def test_knowledge_shows_the_index_and_its_collections(client: TestClient) -> No
     rows = [text(r) for r in select(html, "#ai-collections tbody tr")]
     assert "docs" in rows[0] and "120" in rows[0] and "8" in rows[0]
     assert "all-MiniLM-L6-v2" in text(one(html, "#ai-rag-setup"))
-    figures = {
-        text(one(c, "dt")): text(select(c, "dd")[0])
-        for c in select(html, "#ai-rag-figures > div")
-    }
-    assert figures["Collections"] == "2" and figures["Chunks"] == "1,020"
+    shown = figures(html, "#ai-rag-figures")
+    assert shown["Collections"] == "2" and shown["Chunks"] == "1,020"
 
 
 def test_a_collection_opens_with_its_files(

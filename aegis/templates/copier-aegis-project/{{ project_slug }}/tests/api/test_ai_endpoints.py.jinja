@@ -1,17 +1,37 @@
 """Tests for AI service API endpoints."""
 
+from collections.abc import Iterator
+{%- if ai_backend != "memory" %}
 import importlib
+{%- endif %}
 import json
+{%- if ai_backend != "memory" %}
+from types import ModuleType
+{%- endif %}
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import {% if ai_backend != "memory" %}ANY, {% endif %}AsyncMock, patch
 
 from fastapi.testclient import TestClient
 import pytest
 
 from app.integrations.main import create_integrated_app
+{%- if ai_backend != "memory" %}
+from app.services.ai.domains.chat.user_memory import UserFact
+from app.services.ai.domains.llm.llm_service import LLMListResult, VendorListResult
+{%- endif %}
 from app.services.ai.models import ConversationMessage, MessageRole
+{%- if ai_backend != "memory" %}
 from app.services.ai.schemas import UsageStatsResponse
+{%- endif %}
+from app.services.ai.service import (
+    AIServiceError,
+    ConversationError,
+    ProviderError,
+    TokenLimitExhaustedError,
+)
+{%- if ai_backend != "memory" %}
 from tests._audit import as_admin
+{%- endif %}
 
 
 @pytest.fixture
@@ -21,6 +41,7 @@ def client() -> TestClient:
     return TestClient(app)
 
 
+{% if ai_backend != "memory" %}
 @pytest.fixture
 def operator(client: TestClient) -> TestClient:
     """``client`` making an operator's change (``get_admin_actor``), which
@@ -67,123 +88,42 @@ def mock_usage_stats() -> UsageStatsResponse:
     })
 
 
-{% if ai_backend != "memory" %}
 @pytest.mark.usefixtures("sign_in_off")
-class TestUsageStatsEndpoint:
-    """Tests for /api/v1/ai/usage/stats endpoint."""
+class TestUsageStats:
+    """``/api/v1/ai/usage/stats``, for whom and how much is asked."""
 
-    def test_get_usage_stats_success(
-        self, client: TestClient, mock_usage_stats: UsageStatsResponse
-    ) -> None:
-        """Test successful usage stats retrieval."""
+    URL = "/api/v1/ai/usage/stats"
+
+    @pytest.fixture
+    def read(self, mock_usage_stats: UsageStatsResponse) -> Iterator[AsyncMock]:
         with patch(
             "app.components.backend.api.ai.service.ai_service.get_usage_stats",
-            new_callable=AsyncMock,
-            return_value=mock_usage_stats,
-        ):
-            response = client.get("/api/v1/ai/usage/stats")
+            new=AsyncMock(return_value=mock_usage_stats),
+        ) as read:
+            yield read
+
+    def test_they_are_answered_whole_for_whom_is_asked(
+        self, client: TestClient, read: AsyncMock, mock_usage_stats: UsageStatsResponse
+    ) -> None:
+        response = client.get(self.URL, params={"user_id": "someone", "recent_limit": 5})
 
         assert response.status_code == 200
-        data = response.json()
-        assert data["total_tokens"] == 1500
-        assert data["total_requests"] == 10
-        assert len(data["models"]) == 1
-        assert len(data["recent_activity"]) == 1
-
-    def test_get_usage_stats_with_filters(
-        self, client: TestClient, mock_usage_stats: UsageStatsResponse
-    ) -> None:
-        """Test usage stats with query parameters."""
-        with patch(
-            "app.components.backend.api.ai.service.ai_service.get_usage_stats",
-            new_callable=AsyncMock,
-            return_value=mock_usage_stats,
-        ) as mock_get:
-            response = client.get(
-                "/api/v1/ai/usage/stats",
-                params={
-                    "user_id": "test-user",
-                    "recent_limit": 5,
-                },
-            )
-
-        assert response.status_code == 200
-        mock_get.assert_called_once()
-        call_kwargs = mock_get.call_args.kwargs
-        assert call_kwargs["user_id"] == "test-user"
-        assert call_kwargs["recent_limit"] == 5
-
-    def test_get_usage_stats_error_handling(self, client: TestClient) -> None:
-        """Test error handling when service fails."""
-        with patch(
-            "app.components.backend.api.ai.service.ai_service.get_usage_stats",
-            new_callable=AsyncMock,
-            side_effect=Exception("Database error"),
-        ):
-            response = client.get("/api/v1/ai/usage/stats")
-
-        assert response.status_code == 500
-        assert "Failed to get usage stats" in response.json()["detail"]
-
-    def test_get_usage_stats_response_schema(
-        self, client: TestClient, mock_usage_stats: UsageStatsResponse
-    ) -> None:
-        """Test response matches Pydantic schema."""
-        with patch(
-            "app.components.backend.api.ai.service.ai_service.get_usage_stats",
-            new_callable=AsyncMock,
-            return_value=mock_usage_stats,
-        ):
-            response = client.get("/api/v1/ai/usage/stats")
-
-        assert response.status_code == 200
-        data = response.json()
-
-        # Verify all required fields present
-        required_fields = [
-            "total_tokens",
-            "input_tokens",
-            "output_tokens",
-            "total_cost",
-            "total_requests",
-            "success_rate",
-            "models",
-            "recent_activity",
-        ]
-        for field in required_fields:
-            assert field in data
-
-        # Verify model stats structure
-        if data["models"]:
-            model = data["models"][0]
-            assert "model_id" in model
-            assert "vendor" in model
-            assert "percentage" in model
-
-    def test_get_usage_stats_empty_response(self, client: TestClient) -> None:
-        """Test handling of empty usage data."""
-        empty_stats = UsageStatsResponse(
-            total_tokens=0,
-            input_tokens=0,
-            output_tokens=0,
-            total_cost=0.0,
-            total_requests=0,
-            success_rate=100.0,
-            models=[],
-            recent_activity=[],
+        assert response.json() == mock_usage_stats.model_dump(mode="json")
+        read.assert_awaited_once_with(
+            user_id="someone", start_time=None, end_time=None, recent_limit=5
         )
-        with patch(
-            "app.components.backend.api.ai.service.ai_service.get_usage_stats",
-            new_callable=AsyncMock,
-            return_value=empty_stats,
-        ):
-            response = client.get("/api/v1/ai/usage/stats")
 
-        assert response.status_code == 200
-        data = response.json()
-        assert data["total_tokens"] == 0
-        assert data["models"] == []
-        assert data["recent_activity"] == []
+    def test_a_failure_is_said_without_its_text(
+        self, client: TestClient, read: AsyncMock
+    ) -> None:
+        read.side_effect = RuntimeError("Database error")
+
+        response = client.get(self.URL)
+
+        assert (response.status_code, response.json()) == (
+            500,
+            {"detail": "Failed to get usage stats"},
+        )
 
 
 {% endif %}
@@ -197,71 +137,39 @@ def _reply() -> ConversationMessage:
     )
 
 
+@pytest.fixture
+def chat() -> Iterator[AsyncMock]:
+    """The service's chat, answering ``_reply``."""
+    with patch(
+        "app.components.backend.api.ai.service.ai_service.chat",
+        new=AsyncMock(return_value=_reply()),
+    ) as chat:
+        yield chat
+
+
+IMAGE = {"media_type": "image/png", "data_b64": "aGk=", "name": "order.png"}
+
+
 @pytest.mark.usefixtures("sign_in_off")
-class TestChatAgentSlug:
-    """The chat endpoints thread agent_slug through to the service."""
+@pytest.mark.parametrize(
+    ("said", "agent", "attached"),
+    [({"agent_slug": "support", "attachments": [IMAGE]}, "support", [IMAGE]), ({}, None, [])],
+)
+def test_a_turn_names_its_agent_and_carries_its_attachments(
+    client: TestClient,
+    chat: AsyncMock,
+    said: dict[str, Any],
+    agent: str | None,
+    attached: list[dict[str, str]],
+) -> None:
+    """Image parts ride the message's own body: one way in for every agent,
+    not an upload each."""
+    response = client.post("/api/v1/ai/chat", json={"message": "hi"} | said)
 
-    def test_chat_passes_agent_slug(self, client: TestClient) -> None:
-        with patch(
-            "app.components.backend.api.ai.service.ai_service.chat",
-            new=AsyncMock(return_value=_reply()),
-        ) as mock_chat:
-            response = client.post(
-                "/api/v1/ai/chat",
-                json={"message": "hello", "agent_slug": "support"},
-            )
-
-        assert response.status_code == 200
-        assert mock_chat.call_args.kwargs["agent_slug"] == "support"
-
-    def test_chat_defaults_agent_slug_to_none(self, client: TestClient) -> None:
-        with patch(
-            "app.components.backend.api.ai.service.ai_service.chat",
-            new=AsyncMock(return_value=_reply()),
-        ) as mock_chat:
-            response = client.post("/api/v1/ai/chat", json={"message": "hello"})
-
-        assert response.status_code == 200
-        assert mock_chat.call_args.kwargs["agent_slug"] is None
-
-    def test_chat_threads_attachments_to_the_service(
-        self, client: TestClient
-    ) -> None:
-        """Image parts ride the same request body as the message - one
-        generic surface for every agent, not a per-surface upload."""
-        with patch(
-            "app.components.backend.api.ai.service.ai_service.chat",
-            new=AsyncMock(return_value=_reply()),
-        ) as mock_chat:
-            response = client.post(
-                "/api/v1/ai/chat",
-                json={
-                    "message": "split this",
-                    "attachments": [
-                        {
-                            "media_type": "image/png",
-                            "data_b64": "aGk=",
-                            "name": "order.png",
-                        }
-                    ],
-                },
-            )
-
-        assert response.status_code == 200
-        (attachment,) = mock_chat.call_args.kwargs["attachments"]
-        assert attachment.media_type == "image/png"
-        assert attachment.data_b64 == "aGk="
-        assert attachment.name == "order.png"
-
-    def test_chat_defaults_attachments_to_empty(self, client: TestClient) -> None:
-        with patch(
-            "app.components.backend.api.ai.service.ai_service.chat",
-            new=AsyncMock(return_value=_reply()),
-        ) as mock_chat:
-            response = client.post("/api/v1/ai/chat", json={"message": "hello"})
-
-        assert response.status_code == 200
-        assert mock_chat.call_args.kwargs["attachments"] == []
+    assert response.status_code == 200
+    sent = chat.call_args.kwargs
+    assert sent["agent_slug"] == agent
+    assert [a.model_dump(include=set(IMAGE)) for a in sent["attachments"]] == attached
 
 {%- if include_database %}
 
@@ -271,18 +179,17 @@ class TestChatTurnOwner:
     (``current_owner_user_id``), whatever ``user_id`` the body names."""
 
     async def test_the_plain_route_passes_the_session_user(
-        self, authenticated_client: TestClient, acting_owner_user_id: int | None
+        self,
+        authenticated_client: TestClient,
+        chat: AsyncMock,
+        acting_owner_user_id: int | None,
     ) -> None:
-        with patch(
-            "app.components.backend.api.ai.service.ai_service.chat",
-            new=AsyncMock(return_value=_reply()),
-        ) as mock_chat:
-            response = authenticated_client.post(
-                "/api/v1/ai/chat", json={"message": "hi", "user_id": "424242"}
-            )
+        response = authenticated_client.post(
+            "/api/v1/ai/chat", json={"message": "hi", "user_id": "424242"}
+        )
 
         assert response.status_code == 200
-        assert mock_chat.call_args.kwargs["owner_user_id"] == acting_owner_user_id
+        assert chat.call_args.kwargs["owner_user_id"] == acting_owner_user_id
 
     async def test_the_stream_passes_the_session_user(
         self, authenticated_client: TestClient, acting_owner_user_id: int | None
@@ -307,268 +214,195 @@ class TestChatTurnOwner:
 
 
 {% if ai_backend != "memory" %}
-class TestLLMPickerGating:
-    """The picker's usable filter: no key, no models."""
+KEYS = [f"{name}_API_KEY" for name in "OPENAI ANTHROPIC GOOGLE GROQ MISTRAL COHERE".split()]
+
+
+def _listed(name: str, **fields: Any) -> LLMListResult:
+    """A model of vendor ``name``'s, as the catalog lists it."""
+    return LLMListResult(
+        model_id=f"{name}-model",
+        title=name.title(),
+        vendor=name,
+        family=None,
+        color="",
+        context_window=8192,
+        input_price=None,
+        output_price=None,
+        released_on=None,
+        **fields,
+    )
+
+
+class TestLLMPicker:
+    """``usable`` narrows the catalog to what can be asked: no key, no
+    models."""
 
     @pytest.fixture(autouse=True)
-    def _every_sdk(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Whatever this stack installed, or runs as its engine."""
+    def catalog(self, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+        """The routes over a catalog of three vendors, no key set, and every
+        SDK there, whatever this stack installed or runs as its engine."""
+        # The package gives its router the module's own name.
+        routes = importlib.import_module("app.components.backend.api.llm.routes")
+        from app.core.config import settings
         from app.services.ai.domains.llm import provider_management
 
         monkeypatch.setattr(
             provider_management, "check_provider_dependency_installed", lambda p: True
         )
-
-    def _vendor_rows(self) -> list[Any]:
-        from app.services.ai.domains.llm.llm_service import VendorListResult
-
-        return [
-            VendorListResult(name="ollama", model_count=26),
-            VendorListResult(name="openai", model_count=96),
-            VendorListResult(name="fireworks", model_count=296),
-        ]
-
-    def test_usable_vendors_hide_unkeyed_and_uncallable(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """fireworks has no provider at all; openai has one but no key
-        is configured - only keyless ollama survives."""
-        # The llm package re-exports its APIRouter under the same name,
-        # shadowing the module attribute - import the module directly.
-        llm_router = importlib.import_module("app.components.backend.api.llm.routes")
-        from app.core.config import settings
-
-        monkeypatch.setattr(settings, "OPENAI_API_KEY", None)
-        rows = self._vendor_rows()
-
-        async def list_vendors() -> list[Any]:
-            return rows
-
-        monkeypatch.setattr(llm_router, "list_vendors", list_vendors)
-
-        response = client.get("/api/v1/llm/vendors", params={"usable": True})
-
-        assert response.status_code == 200
-        assert [v["name"] for v in response.json()] == ["ollama"]
-
-    def test_usable_vendors_include_keyed_ones_with_icons(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # The llm package re-exports its APIRouter under the same name,
-        # shadowing the module attribute - import the module directly.
-        llm_router = importlib.import_module("app.components.backend.api.llm.routes")
-        from app.core.config import settings
-
-        monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
-        rows = self._vendor_rows()
-
-        async def list_vendors() -> list[Any]:
-            return rows
-
-        monkeypatch.setattr(llm_router, "list_vendors", list_vendors)
-
-        async def fake_icons(names: list[str]) -> dict[str, str]:
-            return {"openai": "iVBORfake"}
-
-        monkeypatch.setattr(llm_router, "_vendor_icons", fake_icons)
-
-        response = client.get("/api/v1/llm/vendors", params={"usable": True})
-
-        assert response.status_code == 200
-        by_name = {v["name"]: v for v in response.json()}
-        assert set(by_name) == {"ollama", "openai"}
-        assert by_name["openai"]["icon_b64"] == "iVBORfake"
-        assert by_name["ollama"]["icon_b64"] is None
-
-    def test_usable_models_come_per_callable_vendor(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The limit applies per vendor, and only callable vendors are
-        queried at all: keyed ones with their key, and the keyless
-        ones (LLM7, Pollinations, the local engines), which need none."""
-        # The llm package re-exports its APIRouter under the same name,
-        # shadowing the module attribute - import the module directly.
-        llm_router = importlib.import_module("app.components.backend.api.llm.routes")
-        from app.core.config import settings
-        from app.services.ai.domains.llm.llm_service import LLMListResult
-
-        monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
-        for key in (
-            "ANTHROPIC_API_KEY",
-            "GOOGLE_API_KEY",
-            "GROQ_API_KEY",
-            "MISTRAL_API_KEY",
-            "COHERE_API_KEY",
-        ):
+        for key in KEYS:
             monkeypatch.setattr(settings, key, None)
-        calls: list[list[str]] = []
+        rows = [
+            VendorListResult(name=name, model_count=9)
+            for name in ("ollama", "openai", "fireworks")
+        ]
+        monkeypatch.setattr(routes, "list_vendors", AsyncMock(return_value=rows))
+        icons = AsyncMock(return_value={"openai": "iVBORfake"})
+        monkeypatch.setattr(routes, "_vendor_icons", icons)
+        return routes
 
-        async def fake_list_models(**kwargs: Any) -> list[LLMListResult]:
-            calls.append(kwargs["vendors"])
-            return [
-                LLMListResult(
-                    model_id=f"{name}-model",
-                    title=name.title(),
-                    vendor=name,
-                    family=None,
-                    color="",
-                    context_window=8192,
-                    input_price=None,
-                    output_price=None,
-                    released_on=None,
-                )
-                for name in kwargs["vendors"]
-            ]
+    @pytest.mark.parametrize(
+        ("key", "shown"),
+        [
+            (None, {"ollama": None}),
+            ("sk-test", {"ollama": None, "openai": "iVBORfake"}),
+        ],
+    )
+    def test_a_vendor_is_shown_with_its_icon_where_it_can_be_asked(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        key: str | None,
+        shown: dict[str, str | None],
+    ) -> None:
+        """Fireworks has no provider here at all."""
+        from app.core.config import settings
 
-        monkeypatch.setattr(llm_router, "list_models", fake_list_models)
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", key)
 
-        response = client.get(
-            "/api/v1/llm/models", params={"usable": True, "limit": 200}
-        )
+        response = client.get("/api/v1/llm/vendors", params={"usable": True})
 
         assert response.status_code == 200
-        # ONE catalog call carrying every callable vendor - the old
-        # per-vendor loop opened a session per vendor (confirmed slow).
-        assert calls == [
-            ["llamacpp", "ollama", "openai", "pollinations", "public", "splash"]
-        ]
-        assert [m["model_id"] for m in response.json()] == [
-            "llamacpp-model",
-            "ollama-model",
-            "openai-model",
-            "pollinations-model",
-            "public-model",
-            "splash-model",
-        ]
+        assert {v["name"]: v["icon_b64"] for v in response.json()} == shown
+
+    def test_the_models_of_every_vendor_that_can_be_asked_are_read_at_once(
+        self,
+        client: TestClient,
+        catalog: ModuleType,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The keyed ones with their key and the keyless ones, in one read:
+        one each opened a session each (confirmed slow)."""
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
+        asked: list[list[str]] = []
+
+        async def list_models(**kwargs: Any) -> list[LLMListResult]:
+            asked.append(kwargs["vendors"])
+            return [_listed(name) for name in kwargs["vendors"]]
+
+        monkeypatch.setattr(catalog, "list_models", list_models)
+
+        response = client.get("/api/v1/llm/models", params={"usable": True, "limit": 200})
+
+        usable = ["llamacpp", "ollama", "openai", "pollinations", "public", "splash"]
+        assert response.status_code == 200
+        assert asked == [usable]
+        assert [m["model_id"] for m in response.json()] == [f"{v}-model" for v in usable]
 
     def test_a_model_billed_by_time_carries_its_rate(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self,
+        client: TestClient,
+        catalog: ModuleType,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A live voice model bills by the second: the list says so, or
         every picker shows it a token price that is never the bill."""
-        llm_router = importlib.import_module("app.components.backend.api.llm.routes")
-        from app.services.ai.domains.llm.llm_service import LLMListResult
-
-        async def fake_list_models(**kwargs: Any) -> list[LLMListResult]:
-            return [
-                LLMListResult(
-                    model_id="gemini-live",
-                    title="Gemini Live",
-                    vendor="google",
-                    family=None,
-                    color="",
-                    context_window=8192,
-                    input_price=None,
-                    output_price=None,
-                    per_second=0.001,
-                    released_on=None,
-                    mode="realtime",
-                )
-            ]
-
-        monkeypatch.setattr(llm_router, "list_models", fake_list_models)
+        live = _listed("google", per_second=0.001, mode="realtime")
+        monkeypatch.setattr(catalog, "list_models", AsyncMock(return_value=[live]))
 
         response = client.get("/api/v1/llm/models")
-        assert response.status_code == 200, response.text
-        [model] = response.json()
 
-        assert model["per_second"] == 0.001
+        assert response.status_code == 200, response.text
+        assert [model["per_second"] for model in response.json()] == [0.001]
+
+
+FACTS = "app.services.ai.domains.chat.user_memory"
 
 
 @pytest.mark.usefixtures("sign_in_off")
-class TestUserMemoryEndpoints:
+class TestUserMemory:
     """The dashboard's window on what the assistant saved about you."""
 
-    def test_list_returns_saved_facts(self, client: TestClient) -> None:
-        from app.services.ai.domains.chat.user_memory import UserFact
+    URL = "/api/v1/ai/user-memory"
 
-        facts = [
-            UserFact(
-                index=0,
-                category="finance",
-                fact="house is worth $711,200",
-                saved_at=None,
-            )
-        ]
-        with patch(
-            "app.services.ai.domains.chat.user_memory.list_user_facts",
-            AsyncMock(return_value=facts),
-        ):
-            response = client.get("/api/v1/ai/user-memory")
+    def test_the_saved_facts_are_listed(self, client: TestClient) -> None:
+        fact = UserFact(index=0, category="finance", fact="a house", saved_at=None)
+        with patch(f"{FACTS}.list_user_facts", AsyncMock(return_value=[fact])):
+            response = client.get(self.URL)
 
         assert response.status_code == 200
-        body = response.json()
-        assert body["facts"] == [f.model_dump(mode="json") for f in facts]
-        assert body["user_id"] == "0"  # the standalone default, as elsewhere
+        assert response.json() == {
+            "user_id": "0",  # the standalone default, as elsewhere
+            "facts": [fact.model_dump(mode="json")],
+        }
 
-    def test_update_rewrites_a_fact(self, operator: TestClient) -> None:
-        from app.services.ai.domains.chat.user_memory import UserFact
-
-        updated = UserFact(
-            index=0, category="finance", fact="corrected", saved_at=None
-        )
+    def test_a_fact_is_corrected(self, operator: TestClient) -> None:
+        said = {"fact": "corrected", "category": "finance"}
+        updated = UserFact(index=3, saved_at=None, **said)
         with patch(
-            "app.services.ai.domains.chat.user_memory.update_user_fact",
-            AsyncMock(return_value=updated),
-        ) as mock_update:
-            response = operator.patch(
-                "/api/v1/ai/user-memory/0",
-                json={"fact": "corrected", "category": "finance"},
-            )
+            f"{FACTS}.update_user_fact", AsyncMock(return_value=updated)
+        ) as update:
+            response = operator.patch(f"{self.URL}/3", json=said)
 
         assert response.status_code == 200
         assert response.json() == updated.model_dump(mode="json")
-        assert mock_update.await_count == 1
+        update.assert_awaited_once_with("0", 3, **said, session=ANY)
 
-    def test_delete_removes_a_fact(self, operator: TestClient) -> None:
-        with patch(
-            "app.services.ai.domains.chat.user_memory.delete_user_fact",
-            AsyncMock(),
-        ) as mock_delete:
-            response = operator.delete("/api/v1/ai/user-memory/0")
+    def test_a_fact_is_forgotten(self, operator: TestClient) -> None:
+        with patch(f"{FACTS}.delete_user_fact", AsyncMock()) as delete:
+            response = operator.delete(f"{self.URL}/3")
 
-        assert response.status_code == 200
-        assert response.json()["deleted"] is True
-        assert mock_delete.await_count == 1
+        assert (response.status_code, response.json()) == (
+            200,
+            {"deleted": True, "index": 3},
+        )
+        delete.assert_awaited_once_with("0", 3, session=ANY)
 
-    def test_missing_fact_is_a_404(self, operator: TestClient) -> None:
-        with patch(
-            "app.services.ai.domains.chat.user_memory.delete_user_fact",
-            AsyncMock(side_effect=IndexError("no fact at index 7")),
-        ):
-            response = operator.delete("/api/v1/ai/user-memory/7")
+    @pytest.mark.parametrize(("method", "does"), [("PATCH", "update"), ("DELETE", "delete")])
+    def test_a_fact_there_is_none_of_is_a_404(
+        self, operator: TestClient, method: str, does: str
+    ) -> None:
+        gone = AsyncMock(side_effect=IndexError("no fact at index 7"))
+        with patch(f"{FACTS}.{does}_user_fact", gone):
+            response = operator.request(method, f"{self.URL}/7", json={})
 
         assert response.status_code == 404
 
 
-@pytest.mark.usefixtures("sign_in_off")
-def test_an_agent_update_sets_code_mode(operator: TestClient) -> None:
+@pytest.mark.parametrize(
+    "said",
+    [
+        {"code_mode": True},
+        {"answer_length": "brief", "call_length": "detailed"},
+        # Tools and context modules by name, as the registry takes them; none
+        # is said too, not left out.
+        {"tools": ["ledger"], "context_modules": []},
+    ],
+)
+def test_an_agents_update_is_what_was_said_and_no_more(
+    operator: TestClient, said: dict[str, Any]
+) -> None:
     with (
         patch(
             "app.services.ai.service.update_agent", AsyncMock(return_value=object())
         ) as update,
         patch("app.services.ai.service.serialize_agent", return_value={}),
     ):
-        response = operator.patch(
-            "/api/v1/ai/agents/assistant", json={"code_mode": True}
-        )
+        response = operator.patch("/api/v1/ai/agents/assistant", json=said)
 
     assert response.status_code == 200, response.text
-    update.assert_awaited_once_with("assistant", {"code_mode": True})
-
-
-def test_an_agent_update_sets_its_answer_lengths(operator: TestClient) -> None:
-    lengths = {"answer_length": "brief", "call_length": "detailed"}
-    with (
-        patch(
-            "app.services.ai.service.update_agent", AsyncMock(return_value=object())
-        ) as update,
-        patch("app.services.ai.service.serialize_agent", return_value={}),
-    ):
-        response = operator.patch("/api/v1/ai/agents/assistant", json=lengths)
-
-    assert response.status_code == 200, response.text
-    update.assert_awaited_once_with("assistant", lengths)
+    update.assert_awaited_once_with("assistant", said)
 
 
 def test_the_api_takes_every_field_the_registry_edits() -> None:
@@ -580,19 +414,6 @@ def test_the_api_takes_every_field_the_registry_edits() -> None:
     assert set(AgentUpdateRequest.model_fields) == EDITABLE_FIELDS
 
 
-def test_an_agent_update_sets_its_grants(operator: TestClient) -> None:
-    """Its tools and context modules, by name, as the registry takes them."""
-    grants = {"tools": ["ledger"], "context_modules": []}
-    with (
-        patch(
-            "app.services.ai.service.update_agent", AsyncMock(return_value=object())
-        ) as update,
-        patch("app.services.ai.service.serialize_agent", return_value={}),
-    ):
-        response = operator.patch("/api/v1/ai/agents/assistant", json=grants)
-
-    assert response.status_code == 200, response.text
-    update.assert_awaited_once_with("assistant", grants)
 {% endif %}
 
 
@@ -627,70 +448,76 @@ class TestStreamToolFrame:
 
 
 @pytest.mark.usefixtures("sign_in_off")
-class TestChatErrorsReachTheClientCorrectly:
-    """``ProviderError`` and ``ConversationError`` subclass ``AIServiceError``,
-    and the handlers caught the base first, so both surfaced as a 503 "AI
-    service error". The catch-all sent the raw exception text to the client
-    (CodeQL py/stack-trace-exposure)."""
+class TestErrors:
+    """What went wrong is said by its status and a label. Its text, which can
+    echo a request, a key or a URL, stays on the server (CodeQL
+    py/stack-trace-exposure): only what is the caller's to fix is told."""
 
     SECRET = "/srv/app/.env token=sk-live-123"
+    TURN = {"message": "hi", "user_id": "u"}
 
-    def _chat_raising(self, exc: Exception) -> Any:
+    def _raising(self, method: str, exc: Exception) -> Any:
         return patch(
-            "app.components.backend.api.ai.service.ai_service.chat",
+            f"app.components.backend.api.ai.service.ai_service.{method}",
             new=AsyncMock(side_effect=exc),
+            create=True,
         )
 
-    def test_a_provider_error_is_a_bad_gateway(self, client: TestClient) -> None:
-        from app.services.ai.service import ProviderError
+    def _streamed(self, client: TestClient, exc: Exception) -> str:
+        async def raises(*_args: Any, **_kwargs: Any) -> Any:
+            raise exc
+            yield  # an async generator, like the real stream
 
-        with self._chat_raising(ProviderError("upstream timed out")):
-            response = client.post("/api/v1/ai/chat", json={"message": "hi"})
-
-        assert response.status_code == 502
-
-    def test_a_conversation_error_is_a_bad_request(self, client: TestClient) -> None:
-        from app.services.ai.service import ConversationError
-
-        with self._chat_raising(ConversationError("no such conversation")):
-            response = client.post("/api/v1/ai/chat", json={"message": "hi"})
-
-        assert response.status_code == 400
-
-    def test_an_unexpected_error_keeps_its_text_server_side(
-        self, client: TestClient
-    ) -> None:
-        with self._chat_raising(RuntimeError(self.SECRET)):
-            response = client.post("/api/v1/ai/chat", json={"message": "hi"})
-
-        assert response.status_code == 500
-        assert self.SECRET not in response.text
-
-    @pytest.mark.parametrize("kind", ["ProviderError", "AIServiceError"])
-    def test_a_service_error_keeps_its_text_server_side(
-        self, client: TestClient, kind: str
-    ) -> None:
-        """A provider's message can echo the request, a key or a URL; the
-        status code and a label say enough."""
-        from app.services.ai import service
-
-        with self._chat_raising(getattr(service, kind)(self.SECRET)):
-            response = client.post("/api/v1/ai/chat", json={"message": "hi"})
-        assert self.SECRET not in response.text
+        with patch(
+            "app.components.backend.api.ai.service.ai_service.stream_chat", new=raises
+        ):
+            return client.post("/api/v1/ai/chat/stream", json=self.TURN).text
 
     @pytest.mark.parametrize(
-        "kind", ["ProviderError", "AIServiceError", "ConversationError"]
+        ("raised", "status", "told"),
+        [
+            # The first two are the third's own: caught after it, both were
+            # a 503.
+            (ProviderError, 502, False),
+            (ConversationError, 400, True),
+            (AIServiceError, 503, False),
+            (RuntimeError, 500, False),
+        ],
     )
-    def test_a_streamed_service_error_keeps_its_text_server_side(
-        self, client: TestClient, kind: str
+    def test_a_turn_that_fails_says_whose_fault_it_is(
+        self, client: TestClient, raised: type[Exception], status: int, told: bool
     ) -> None:
-        from app.services.ai import service
+        with self._raising("chat", raised(self.SECRET)):
+            response = client.post("/api/v1/ai/chat", json=self.TURN)
 
-        with self._stream_raising(getattr(service, kind)(self.SECRET)):
-            body = client.post(
-                "/api/v1/ai/chat/stream", json={"message": "hi", "user_id": "u"}
-            ).text
+        assert response.status_code == status
+        assert (self.SECRET in response.text) is told
+
+    @pytest.mark.parametrize(
+        "raised", [ProviderError, ConversationError, AIServiceError, RuntimeError]
+    )
+    def test_a_stream_that_fails_ends_in_an_error_without_its_text(
+        self, client: TestClient, raised: type[Exception]
+    ) -> None:
+        body = self._streamed(client, raised(self.SECRET))
+
+        assert "event: error" in body
         assert self.SECRET not in body
+        assert ("AI provider error" in body) is (raised is ProviderError)
+
+    def test_thinking_that_used_every_token_says_what_to_raise(
+        self, client: TestClient
+    ) -> None:
+        spent = TokenLimitExhaustedError(limit=4906)
+        with self._raising("chat", spent):
+            response = client.post("/api/v1/ai/chat", json=self.TURN)
+        body = self._streamed(client, spent)
+
+        assert response.status_code == 502
+        for said in (response.json()["detail"], body):
+            assert "4,906" in said and "Max Tokens" in said
+            assert "thinking" in said.lower()
+        assert "event: error" in body
 
     @pytest.mark.parametrize(
         ("method", "path"),
@@ -702,82 +529,14 @@ class TestChatErrorsReachTheClientCorrectly:
     def test_conversation_reads_keep_their_text_server_side(
         self, client: TestClient, method: str, path: str
     ) -> None:
-        with patch(
-            f"app.components.backend.api.ai.service.ai_service.{method}",
-            new=AsyncMock(side_effect=RuntimeError(self.SECRET)),
-            create=True,
-        ):
+        with self._raising(method, RuntimeError(self.SECRET)):
             response = client.get(path)
+
         assert response.status_code == 500
         assert self.SECRET not in response.text
 
-    def _stream_raising(self, exc: Exception) -> Any:
-        async def _raise(*_args: Any, **_kwargs: Any) -> Any:
-            raise exc
-            yield  # an async generator, like the real stream
-
-        return patch(
-            "app.components.backend.api.ai.service.ai_service.stream_chat",
-            new=_raise,
-        )
-
-    def test_the_stream_names_a_provider_error(self, client: TestClient) -> None:
-        from app.services.ai.service import ProviderError
-
-        with self._stream_raising(ProviderError("upstream timed out")):
-            body = client.post(
-                "/api/v1/ai/chat/stream", json={"message": "hi", "user_id": "u"}
-            ).text
-
-        assert "AI provider error" in body
-
-    def test_the_stream_explains_when_thinking_exhausts_max_tokens(
-        self, client: TestClient
-    ) -> None:
-        from app.services.ai.service import TokenLimitExhaustedError
-
-        with self._stream_raising(TokenLimitExhaustedError(limit=4906)):
-            body = client.post(
-                "/api/v1/ai/chat/stream", json={"message": "hi", "user_id": "u"}
-            ).text
-
-        assert "event: error" in body
-        assert "4,906" in body
-        assert "thinking" in body.lower()
-        assert "Max Tokens" in body
-
-    def test_chat_explains_when_thinking_exhausts_max_tokens(
-        self, client: TestClient
-    ) -> None:
-        from app.services.ai.service import TokenLimitExhaustedError
-
-        with self._chat_raising(TokenLimitExhaustedError(limit=4906)):
-            response = client.post(
-                "/api/v1/ai/chat", json={"message": "hi", "user_id": "u"}
-            )
-
-        assert response.status_code == 502
-        detail = response.json()["detail"]
-        assert "4,906" in detail
-        assert "thinking" in detail.lower()
-        assert "Max Tokens" in detail
-
-    def test_the_stream_keeps_unexpected_text_server_side(
-        self, client: TestClient
-    ) -> None:
-        with self._stream_raising(RuntimeError(self.SECRET)):
-            body = client.post(
-                "/api/v1/ai/chat/stream", json={"message": "hi", "user_id": "u"}
-            ).text
-
-        assert "event: error" in body
-        assert self.SECRET not in body
-
     def test_health_keeps_unexpected_text_server_side(self, client: TestClient) -> None:
-        with patch(
-            "app.components.backend.api.ai.service.ai_service.get_service_status",
-            new=AsyncMock(side_effect=RuntimeError(self.SECRET)),
-        ):
+        with self._raising("get_service_status", RuntimeError(self.SECRET)):
             response = client.get("/api/v1/ai/health")
 
         assert response.json()["status"] == "error"

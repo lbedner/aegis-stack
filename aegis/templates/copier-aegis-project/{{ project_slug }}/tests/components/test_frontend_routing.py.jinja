@@ -1,15 +1,9 @@
-"""Tests for the router.
-
-These tests exercise the router's auth gate, redirect-to-login, and
-view-lifecycle wiring — all behavior that only matters when
-``include_auth=true``. Without auth, the router still ships but its auth
-guard is a no-op, so this whole file is gated to keep the generated
-project's test suite tidy.
-"""
 {% if include_auth -%}
+"""The router: who may see a route, and a view entered and left. With no
+sign-in there is no gate, so the file is for the projects with one."""
 
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import flet as ft
 import pytest
@@ -20,215 +14,120 @@ from app.components.frontend.core.routes import DASHBOARD_ROUTE, LOGIN_ROUTE
 
 
 class _FakeView(BaseView):
-    """Test double — records lifecycle calls."""
-
-    on_enter_calls: list[dict[str, Any]] = []
-    on_leave_calls: int = 0
+    """Records its lifecycle."""
 
     def __init__(self, *, page: ft.Page, route: str) -> None:
         super().__init__(page=page, route=route)
-        self.entered_with: dict[str, Any] | None = None
-        self.left = False
+        self.entered_with: list[dict[str, Any]] = []
+        self.left = 0
 
     async def on_enter(self, params: dict[str, Any]) -> None:
-        self.entered_with = params
-        type(self).on_enter_calls.append(params)
+        self.entered_with.append(params)
 
     async def on_leave(self) -> None:
-        self.left = True
-        type(self).on_leave_calls += 1
+        self.left += 1
 
     async def on_refresh(self) -> None:
         return None
 
 
 @pytest.fixture(autouse=True)
-def _reset_router_state() -> None:
-    routing.ROUTE_TO_VIEW.clear()
-    _FakeView.on_enter_calls = []
-    _FakeView.on_leave_calls = 0
+def signed_in(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Whether the session is, as the router asks: it is, unless told."""
+    routes = {route: _FakeView for route in ("/a", "/b", DASHBOARD_ROUTE, LOGIN_ROUTE)}
+    monkeypatch.setattr(routing, "ROUTE_TO_VIEW", routes)
+    answer = AsyncMock(return_value=True)
+    monkeypatch.setattr(routing, "is_authenticated", answer)
+    return answer
 
 
-def _make_page() -> MagicMock:
+@pytest.fixture
+def page() -> MagicMock:
+    return _page()
+
+
+def _page(route: str = "/") -> MagicMock:
     page = MagicMock(spec=ft.Page)
     page.session_id = "test"
-    page.route = "/"
+    page.route = route
     page.views = []
-    # The reentrancy guard is session-scoped and lives on page.data.
     page.data = {}
     return page
 
 
-def test_register_route_populates_table() -> None:
+async def _go(page: MagicMock, route: str) -> None:
+    await routing.route_change(page, ft.RouteChangeEvent(route=route))
+
+
+def test_a_registered_route_has_its_view() -> None:
     routing.register_route("/foo", _FakeView)
+
     assert routing.ROUTE_TO_VIEW["/foo"] is _FakeView
 
 
-def test_is_authenticated_route_excludes_public_routes() -> None:
-    {% if include_auth -%}
-    assert routing.is_authenticated_route(LOGIN_ROUTE) is False
-    {%- endif %}
-    assert routing.is_authenticated_route("/dashboard") is True
+@pytest.mark.parametrize(
+    ("route", "asks"),
+    [(LOGIN_ROUTE, False), (LOGIN_ROUTE + "/", False), (DASHBOARD_ROUTE, True)],
+)
+def test_every_route_but_the_public_ones_asks_for_a_sign_in(
+    route: str, asks: bool
+) -> None:
+    assert routing.is_authenticated_route(route) is asks
 
 
-def test_is_authenticated_route_strips_trailing_slash() -> None:
-    {% if include_auth -%}
-    assert routing.is_authenticated_route(LOGIN_ROUTE + "/") is False
-    {%- endif %}
+async def test_a_route_change_leaves_one_view_for_the_next(page: MagicMock) -> None:
+    await _go(page, "/a")
+    (first,) = page.views
+    await _go(page, "/b?q=hello")
+    (second,) = page.views
 
-
-@pytest.mark.asyncio
-async def test_route_change_instantiates_view_and_calls_on_enter() -> None:
-    routing.register_route("/test", _FakeView)
-    page = _make_page()
-    {% if include_auth -%}
-    with patch(
-        "app.components.frontend.core.routing.is_authenticated",
-        AsyncMock(return_value=True),
-    ):
-        await routing.route_change(page, ft.RouteChangeEvent(route="/test"))
-    {%- else -%}
-    await routing.route_change(page, ft.RouteChangeEvent(route="/test"))
-    {%- endif %}
-
-    assert len(page.views) == 1
-    assert isinstance(page.views[0], _FakeView)
-    assert _FakeView.on_enter_calls == [{}]
-
-
-@pytest.mark.asyncio
-async def test_route_change_passes_query_params() -> None:
-    routing.register_route("/search", _FakeView)
-    page = _make_page()
-    {% if include_auth -%}
-    with patch(
-        "app.components.frontend.core.routing.is_authenticated",
-        AsyncMock(return_value=True),
-    ):
-        await routing.route_change(
-            page, ft.RouteChangeEvent(route="/search?q=hello")
-        )
-    {%- else -%}
-    await routing.route_change(page, ft.RouteChangeEvent(route="/search?q=hello"))
-    {%- endif %}
-
-    assert _FakeView.on_enter_calls == [{"q": "hello"}]
-
-
-@pytest.mark.asyncio
-async def test_route_change_calls_on_leave_on_outgoing_view() -> None:
-    routing.register_route("/a", _FakeView)
-    routing.register_route("/b", _FakeView)
-    page = _make_page()
-    {% if include_auth -%}
-    auth_patch = patch(
-        "app.components.frontend.core.routing.is_authenticated",
-        AsyncMock(return_value=True),
+    assert (first.route, first.entered_with, first.left) == ("/a", [{}], 1)
+    assert (second.route, second.entered_with, second.left) == (
+        "/b",
+        [{"q": "hello"}],
+        0,
     )
-    with auth_patch:
-        await routing.route_change(page, ft.RouteChangeEvent(route="/a"))
-        first = page.views[-1]
-        await routing.route_change(page, ft.RouteChangeEvent(route="/b"))
-    {%- else -%}
-    await routing.route_change(page, ft.RouteChangeEvent(route="/a"))
-    first = page.views[-1]
-    await routing.route_change(page, ft.RouteChangeEvent(route="/b"))
-    {%- endif %}
-
-    assert first.left is True
-    assert _FakeView.on_leave_calls == 1
 
 
-@pytest.mark.asyncio
-async def test_route_change_unknown_route_does_not_swap_views() -> None:
-    page = _make_page()
-    page.views = [_FakeView(page=page, route=DASHBOARD_ROUTE)]
-    starting_view = page.views[0]
-    {% if include_auth -%}
-    with patch(
-        "app.components.frontend.core.routing.is_authenticated",
-        AsyncMock(return_value=True),
-    ):
-        await routing.route_change(page, ft.RouteChangeEvent(route="/missing"))
-    {%- else -%}
-    await routing.route_change(page, ft.RouteChangeEvent(route="/missing"))
-    {%- endif %}
+async def test_an_unknown_route_leaves_the_view_as_it_is(page: MagicMock) -> None:
+    await _go(page, "/a")
+    (view,) = page.views
 
-    # View stack untouched on unknown route
-    assert page.views[-1] is starting_view
+    await _go(page, "/missing")
+
+    assert page.views == [view]
+    assert view.left == 0
 
 
-{% if include_auth -%}
-@pytest.mark.asyncio
-async def test_protected_route_without_auth_redirects_to_login() -> None:
-    routing.register_route(DASHBOARD_ROUTE, _FakeView)
-    page = _make_page()
+async def test_signed_out_only_the_login_page_is_shown(
+    page: MagicMock, signed_in: AsyncMock
+) -> None:
+    signed_in.return_value = False
 
-    with patch(
-        "app.components.frontend.core.routing.is_authenticated",
-        AsyncMock(return_value=False),
-    ):
-        await routing.route_change(
-            page, ft.RouteChangeEvent(route=DASHBOARD_ROUTE)
-        )
-
-    page.go.assert_called_once_with(LOGIN_ROUTE)
-    assert _FakeView.on_enter_calls == []
-
-
-@pytest.mark.asyncio
-async def test_login_route_does_not_require_auth() -> None:
-    routing.register_route(LOGIN_ROUTE, _FakeView)
-    page = _make_page()
-
-    with patch(
-        "app.components.frontend.core.routing.is_authenticated",
-        AsyncMock(return_value=False),
-    ):
-        await routing.route_change(page, ft.RouteChangeEvent(route=LOGIN_ROUTE))
-
-    assert isinstance(page.views[0], _FakeView)
-    assert _FakeView.on_enter_calls == [{}]
-
-
-def test_redirect_to_login_calls_page_go() -> None:
-    page = _make_page()
-    page.route = "/dashboard"
-    routing.redirect_to_login(page)
+    await _go(page, DASHBOARD_ROUTE)
+    assert page.views == []
     page.go.assert_called_once_with(LOGIN_ROUTE)
 
+    await _go(page, LOGIN_ROUTE)
+    assert [view.route for view in page.views] == [LOGIN_ROUTE]
 
-def test_redirect_to_login_no_op_when_already_on_login() -> None:
-    page = _make_page()
-    page.route = LOGIN_ROUTE
+
+def test_someone_on_the_login_page_is_not_sent_there() -> None:
+    page = _page(LOGIN_ROUTE)
+
     routing.redirect_to_login(page)
+
     page.go.assert_not_called()
-{%- endif %}
 
 
-@pytest.mark.asyncio
-async def test_reentrancy_guard_blocks_concurrent_route_changes() -> None:
-    routing.register_route("/x", _FakeView)
-    page = _make_page()
-    page.data[routing._ROUTE_IN_FLIGHT_KEY] = True
-
-    await routing.route_change(page, ft.RouteChangeEvent(route="/x"))
-
-    assert _FakeView.on_enter_calls == []  # blocked
-
-
-@pytest.mark.asyncio
-async def test_route_guard_is_session_scoped() -> None:
-    """One session's in-flight route change must not block another's - a
-    process-wide guard used to leave the second browser session permanently
-    blank (its view was never built)."""
-    routing.register_route("/x", _FakeView)
-    busy = _make_page()
+async def test_one_sessions_route_change_blocks_only_its_own(page: MagicMock) -> None:
+    """A process-wide guard used to leave the second browser session
+    permanently blank (its view was never built)."""
+    busy = _page()
     busy.data[routing._ROUTE_IN_FLIGHT_KEY] = True
-    other = _make_page()
 
-    with patch.object(routing, "is_authenticated", AsyncMock(return_value=True)):
-        await routing.route_change(other, ft.RouteChangeEvent(route="/x"))
+    await _go(busy, "/a")
+    await _go(page, "/a")
 
-    assert len(_FakeView.on_enter_calls) == 1  # not blocked by the busy session
+    assert (len(busy.views), len(page.views)) == (0, 1)
 {%- endif %}

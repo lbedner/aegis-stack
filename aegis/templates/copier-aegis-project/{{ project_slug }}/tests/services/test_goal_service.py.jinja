@@ -1,17 +1,20 @@
 {% if insights_per_user -%}
-"""Tests for GoalService — validation, progress computation, batch SELECT.
+"""Tests for GoalService: whose a goal is, what shape it may have, and how
+its progress is worked out.
 
-Goals carry FKs to both ``Goal.user_id`` (user) and ``Goal.project_id``
-(project), so this file only renders in builds where per-user insights
-are enabled. The matrix covers that combination via the per-user
-variant of the `everything` stack.
+Goals point at a user and a project, so this file only renders where
+insights are per user.
 """
 
-from datetime import UTC, date, datetime, timedelta
+from collections.abc import Awaitable, Callable, Collection
+from datetime import date, datetime, timedelta
+from typing import Any
 
 import pytest
+from app.core.time import today as utc_today
 from app.models.user import User
-from app.services.insights.constants import Periods, SourceKeys
+from app.services.insights import queries
+from app.services.insights.constants import MetricKeys, Periods, SourceKeys
 from app.services.insights.domains.goals import (
     GoalService,
     _is_on_track,
@@ -28,475 +31,239 @@ from app.services.insights.models import (
     Project,
 )
 from sqlmodel.ext.asyncio.session import AsyncSession
-
-from tests._session import in_turn
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+from tests._services import Finds
+from tests._session import in_turn, rows_of
+from tests._test_org import ensure_org_for_user
 
 
-async def _seed_user(session: AsyncSession, email: str = "u@example.com") -> User:
-    """Create a minimal User row that Goal.user_id can FK to."""
-    user = User(
-        email=email,
-        full_name="Test User",
-        hashed_password="x",
-    )
-    session.add(user)
-    await session.flush()
-    return user
-
-
-async def _seed_project(
-    session: AsyncSession,
-    user: User,
-    *,
-    slug: str = "aegis-stack",
-    name: str = "Aegis Stack",
-) -> Project:
-    """Create a minimal Project row that Goal.project_id can FK to.
-
-    All goal tests now operate against a project, since the ``Goal`` model
-    requires a non-null ``project_id``. Helper keeps fixture noise low.
-    """
-    from tests._test_org import ensure_org_for_user
-
-    org_id = await ensure_org_for_user(session, user)
+async def _project(db: AsyncSession, owner: int = 1) -> int:
+    """A new project of ``owner``'s, by id."""
+    user = await db.get(User, owner)
+    assert user is not None
+    slug = f"p{len(await rows_of(db, Project))}"
     project = Project(
         slug=slug,
-        name=name,
-        owner_user_id=user.id,  # type: ignore[arg-type]
-        organization_id=org_id,
+        name=slug,
+        owner_user_id=owner,
+        organization_id=await ensure_org_for_user(db, user),
     )
-    session.add(project)
-    await session.flush()
-    return project
+    db.add(project)
+    await db.flush()
+    assert project.id is not None
+    return project.id
 
 
-async def _seed_metric_chain(
-    session: AsyncSession,
-    source_key: str = SourceKeys.GITHUB_STARS,
-    metric_key: str = "new_star",
-) -> InsightMetricType:
-    """Seed source + metric_type so InsightMetric rows can FK in."""
-    source = InsightSource(key=source_key, display_name=source_key, enabled=True)
-    session.add(source)
-    await session.flush()
-    mt = InsightMetricType(
-        source_id=source.id,  # type: ignore[arg-type]
-        key=metric_key,
-        display_name=metric_key,
-        unit="count",
+def _goal(project_id: int = 1, **fields: Any) -> Goal:
+    """A goal made today: ten stars in any seven days."""
+    made = datetime.combine(utc_today(), datetime.min.time())
+    given = {
+        "metric_key": GoalMetric.GITHUB_STARS,
+        "kind": GoalKind.RATE,
+        "target_value": 10.0,
+        "window_days": 7,
+        "created_at": made,
+        "updated_at": made,
+    }
+    return Goal(user_id=1, project_id=project_id, **(given | fields))
+
+
+async def _stars(db: AsyncSession, project_id: int, days_ago: list[int]) -> int:
+    """A star, on each of these days; the id of what is counted."""
+    source = InsightSource(
+        key=SourceKeys.GITHUB_STARS, display_name="Stars", enabled=True
     )
-    session.add(mt)
-    await session.flush()
-    return mt
-
-
-def _now() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None)
-
-
-# ---------------------------------------------------------------------------
-# Validation: kind-specific shape rules
-# ---------------------------------------------------------------------------
-
-
-def test_validate_shape_absolute_requires_target_date() -> None:
-    """ABSOLUTE without target_date raises."""
-    with pytest.raises(ValueError, match="target_date"):
-        _validate_goal_shape(GoalKind.ABSOLUTE, window_days=None, target_date=None)
-
-
-def test_validate_shape_delta_requires_positive_window() -> None:
-    """DELTA needs window_days > 0."""
-    with pytest.raises(ValueError, match="window_days"):
-        _validate_goal_shape(GoalKind.DELTA, window_days=None, target_date=None)
-    with pytest.raises(ValueError, match="window_days"):
-        _validate_goal_shape(GoalKind.DELTA, window_days=0, target_date=None)
-
-
-def test_validate_shape_rate_requires_positive_window() -> None:
-    """RATE also needs window_days > 0; target_date is optional."""
-    with pytest.raises(ValueError, match="window_days"):
-        _validate_goal_shape(GoalKind.RATE, window_days=None, target_date=None)
-    # Valid: positive window, no target_date
-    _validate_goal_shape(GoalKind.RATE, window_days=7, target_date=None)
-
-
-# ---------------------------------------------------------------------------
-# CRUD round-trip
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_create_persists_goal(async_db_session: AsyncSession) -> None:
-    """Happy-path create then retrieve by id; fields round-trip."""
-    user = await _seed_user(async_db_session)
-    project = await _seed_project(async_db_session, user)
-    service = GoalService(async_db_session)
-
-    created = await service.create(
-        user_id=user.id,  # type: ignore[arg-type]
-        project_id=project.id,  # type: ignore[arg-type]
-        metric_key=GoalMetric.GITHUB_STARS,
-        kind=GoalKind.RATE,
-        target_value=10.0,
-        window_days=7,
+    db.add(source)
+    await db.flush()
+    kind = InsightMetricType(
+        source_id=source.id, key=MetricKeys.NEW_STAR, display_name="Star", unit="count"
     )
-
-    fetched = await service.get(created.id, user.id)  # type: ignore[arg-type]
-    assert fetched is not None
-    assert fetched.id == created.id
-    assert fetched.metric_key == GoalMetric.GITHUB_STARS
-    assert fetched.kind == GoalKind.RATE
-    assert fetched.target_value == 10.0
-    assert fetched.window_days == 7
-    assert fetched.status == GoalStatus.ACTIVE
-
-
-@pytest.mark.asyncio
-async def test_update_partial_fields_only(async_db_session: AsyncSession) -> None:
-    """Update touches only specified fields; the rest are preserved."""
-    user = await _seed_user(async_db_session)
-    project = await _seed_project(async_db_session, user)
-    service = GoalService(async_db_session)
-
-    goal = await service.create(
-        user_id=user.id,  # type: ignore[arg-type]
-        project_id=project.id,  # type: ignore[arg-type]
-        metric_key=GoalMetric.GITHUB_STARS,
-        kind=GoalKind.RATE,
-        target_value=10.0,
-        window_days=7,
-    )
-
-    updated = await service.update(
-        goal_id=goal.id,  # type: ignore[arg-type]
-        user_id=user.id,  # type: ignore[arg-type]
-        target_value=20.0,
-    )
-
-    assert updated is not None
-    assert updated.target_value == 20.0
-    # Unchanged fields:
-    assert updated.window_days == 7
-    assert updated.metric_key == GoalMetric.GITHUB_STARS
-    assert updated.kind == GoalKind.RATE
-
-
-# ---------------------------------------------------------------------------
-# Progress computation
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_compute_progress_absolute_baseline_clamp(
-    async_db_session: AsyncSession,
-) -> None:
-    """ABSOLUTE goal: baseline = sum of rows up to creation - 1 day.
-
-    Drives the dashboard's two-tone progress bar (the dotted "already
-    there" portion when the user creates a goal on a metric with
-    pre-existing history).
-    """
-    user = await _seed_user(async_db_session)
-    project = await _seed_project(async_db_session, user)
-    mt = await _seed_metric_chain(async_db_session)
-
-    today = date.today()
-    creation_dt = datetime.combine(today, datetime.min.time())
-
-    # 5 events before creation, 3 after → baseline = 5, current = 8
-    pre_creation_dt = datetime.combine(today - timedelta(days=2), datetime.min.time())
-    post_creation_dt = datetime.combine(today, datetime.min.time())
-    for _ in range(5):
-        async_db_session.add(
-            InsightMetric(
-                date=pre_creation_dt,
-                metric_type_id=mt.id,  # type: ignore[arg-type]
-                project_id=project.id,  # type: ignore[arg-type]
-                value=1.0,
-                period=Periods.EVENT,
-            )
+    db.add(kind)
+    await db.flush()
+    today = datetime.combine(utc_today(), datetime.min.time())
+    db.add_all(
+        InsightMetric(
+            date=today - timedelta(days=ago),
+            metric_type_id=kind.id,
+            project_id=project_id,
+            value=1.0,
+            period=Periods.EVENT,
         )
-    for _ in range(3):
-        async_db_session.add(
-            InsightMetric(
-                date=post_creation_dt,
-                metric_type_id=mt.id,  # type: ignore[arg-type]
-                project_id=project.id,  # type: ignore[arg-type]
-                value=1.0,
-                period=Periods.EVENT,
-            )
-        )
-    await async_db_session.flush()
-
-    goal = Goal(
-        user_id=user.id,  # type: ignore[arg-type]
-        project_id=project.id,  # type: ignore[arg-type]
-        metric_key=GoalMetric.GITHUB_STARS,
-        kind=GoalKind.ABSOLUTE,
-        target_value=20.0,
-        target_date=today + timedelta(days=30),
-        created_at=creation_dt,
-        updated_at=creation_dt,
+        for ago in days_ago
     )
-    async_db_session.add(goal)
-    await async_db_session.flush()
-
-    service = GoalService(async_db_session)
-    progress = await service.compute_progress(goal)
-
-    assert progress.current_value == 8.0  # 5 pre + 3 post
-    assert progress.baseline_value == 5.0  # only pre-creation rows
+    await db.flush()
+    assert kind.id is not None
+    return kind.id
 
 
-@in_turn
-@pytest.mark.asyncio
-async def test_compute_progress_batch_one_query_per_group(
-    async_db_session: AsyncSession,
-) -> None:
-    """3 goals over 2 metrics → 2 metric SELECTs (one per group)."""
-    user = await _seed_user(async_db_session)
-    project = await _seed_project(async_db_session, user)
-    # Two distinct metrics
-    stars_mt = await _seed_metric_chain(
-        async_db_session, SourceKeys.GITHUB_STARS, "new_star"
+@pytest.fixture
+def loaded(monkeypatch: pytest.MonkeyPatch) -> list[list[InsightMetric]]:
+    """The metric rows each fetch of them brought back."""
+    fetches: list[list[InsightMetric]] = []
+    fetch: Callable[..., Awaitable[list[InsightMetric]]] = (
+        queries.metrics_for_source_metric
     )
-    pypi_mt = await _seed_metric_chain(
-        async_db_session, SourceKeys.PYPI, "downloads_daily"
-    )
-    _ = stars_mt, pypi_mt  # consumed by FK chain; not referenced again
 
-    today = date.today()
-    creation_dt = datetime.combine(today, datetime.min.time())
+    async def watched(*args: Any, **kwargs: Any) -> list[InsightMetric]:
+        rows = await fetch(*args, **kwargs)
+        fetches.append(rows)
+        return rows
 
-    # 3 goals: 2 on stars (same group), 1 on pypi
-    goals = [
-        Goal(
-            user_id=user.id,  # type: ignore[arg-type]
-            project_id=project.id,  # type: ignore[arg-type]
+    monkeypatch.setattr(queries, "metrics_for_source_metric", watched)
+    return fetches
+
+
+# --- the goals themselves ---------------------------------------------------
+
+
+class TestGoalsOfAUser(Finds):
+    async def put(self, db: AsyncSession, place: int) -> Goal:
+        return await GoalService(db).create(
+            user_id=place,
+            project_id=await _project(db, place),
             metric_key=GoalMetric.GITHUB_STARS,
             kind=GoalKind.RATE,
-            target_value=5.0,
-            window_days=7,
-            created_at=creation_dt,
-            updated_at=creation_dt,
-        ),
-        Goal(
-            user_id=user.id,  # type: ignore[arg-type]
-            project_id=project.id,  # type: ignore[arg-type]
-            metric_key=GoalMetric.GITHUB_STARS,
-            kind=GoalKind.DELTA,
             target_value=10.0,
-            window_days=14,
-            created_at=creation_dt,
-            updated_at=creation_dt,
-        ),
-        Goal(
-            user_id=user.id,  # type: ignore[arg-type]
-            project_id=project.id,  # type: ignore[arg-type]
-            metric_key=GoalMetric.PYPI_DOWNLOADS,
-            kind=GoalKind.RATE,
-            target_value=1000.0,
             window_days=7,
-            created_at=creation_dt,
-            updated_at=creation_dt,
-        ),
-    ]
-    for g in goals:
-        async_db_session.add(g)
-    await async_db_session.flush()
+        )
 
-    # Spy on db.exec to count SELECTs against InsightMetric
-    real_exec = async_db_session.exec
-    metric_selects: list[object] = []
+    async def find(self, db: AsyncSession, place: int, row: Goal) -> Collection[int]:
+        return [goal.id or 0 for goal in await GoalService(db).list_for_user(place)]
 
-    async def spy_exec(stmt, *args, **kwargs):
-        # Only count statements whose primary FROM is insight_metric
-        stmt_str = str(stmt)
-        if "insight_metric" in stmt_str.lower() and "FROM insight_metric" in stmt_str:
-            metric_selects.append(stmt)
-        return await real_exec(stmt, *args, **kwargs)
-
-    async_db_session.exec = spy_exec  # type: ignore[method-assign]
-    try:
-        service = GoalService(async_db_session)
-        out = await service.compute_progress_batch(goals)
-    finally:
-        async_db_session.exec = real_exec  # type: ignore[method-assign]
-
-    # 2 distinct (source, metric) groups → 2 metric queries, not 3
-    assert len(metric_selects) == 2
-    assert len(out) == 3
+    async def delete(self, db: AsyncSession, row: Goal) -> None:
+        assert await GoalService(db).delete(row.id or 0, row.user_id) is True
 
 
-@pytest.mark.asyncio
-async def test_compute_progress_batch_respects_earliest_needed_filter(
+class TestGoalById(TestGoalsOfAUser):
+    async def find(self, db: AsyncSession, place: int, row: Goal) -> Collection[int]:
+        goal = await GoalService(db).get(row.id or 0, place)
+        return [goal.id or 0] if goal else []
+
+    async def test_an_update_changes_what_it_names(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        goal = await self.put(async_db_session, 1)
+        before = goal.model_dump(exclude={"updated_at"})
+        assert before["status"] == GoalStatus.ACTIVE
+
+        updated = await GoalService(async_db_session).update(
+            goal.id or 0, 1, target_value=20.0, project_id=999
+        )
+
+        assert updated is not None
+        after = updated.model_dump(exclude={"updated_at"})
+        assert after == before | {"target_value": 20.0}
+
+
+@pytest.mark.parametrize(
+    ("kind", "window", "lacks"),
+    [
+        (GoalKind.ABSOLUTE, None, "target_date"),
+        (GoalKind.DELTA, None, "window_days"),
+        (GoalKind.DELTA, 0, "window_days"),
+        (GoalKind.RATE, None, "window_days"),
+        (GoalKind.RATE, 7, None),
+    ],
+)
+def test_each_kind_needs_its_own_field(
+    kind: GoalKind, window: int | None, lacks: str | None
+) -> None:
+    if lacks is None:
+        return _validate_goal_shape(kind, window_days=window, target_date=None)
+    with pytest.raises(ValueError, match=lacks):
+        _validate_goal_shape(kind, window_days=window, target_date=None)
+
+
+# --- progress ---------------------------------------------------------------
+
+
+async def test_an_absolute_goal_counts_what_was_there_before_it(
     async_db_session: AsyncSession,
 ) -> None:
-    """Rows older than min(creation) - max(window) - 1 day are not loaded.
-
-    Verifies the perf bound: a goal created today with a 7-day window
-    should not pull in metric rows from 30 days ago.
-    """
-    user = await _seed_user(async_db_session)
-    project = await _seed_project(async_db_session, user)
-    mt = await _seed_metric_chain(async_db_session)
-
-    today = date.today()
-    creation_dt = datetime.combine(today, datetime.min.time())
-
-    # One row WAY in the past (40 days ago) — should be filtered out
-    old_dt = datetime.combine(today - timedelta(days=40), datetime.min.time())
-    async_db_session.add(
-        InsightMetric(
-            date=old_dt,
-            metric_type_id=mt.id,  # type: ignore[arg-type]
-            project_id=project.id,  # type: ignore[arg-type]
-            value=1.0,
-            period=Periods.EVENT,
-        )
-    )
-    # And one recent row — should be loaded
-    recent_dt = datetime.combine(today - timedelta(days=2), datetime.min.time())
-    async_db_session.add(
-        InsightMetric(
-            date=recent_dt,
-            metric_type_id=mt.id,  # type: ignore[arg-type]
-            project_id=project.id,  # type: ignore[arg-type]
-            value=1.0,
-            period=Periods.EVENT,
-        )
-    )
-    await async_db_session.flush()
-
-    goal = Goal(
-        user_id=user.id,  # type: ignore[arg-type]
-        project_id=project.id,  # type: ignore[arg-type]
-        metric_key=GoalMetric.GITHUB_STARS,
-        kind=GoalKind.RATE,
-        target_value=5.0,
-        window_days=7,  # 7-day rolling window
-        created_at=creation_dt,
-        updated_at=creation_dt,
+    """And tells it apart: the bar shows it as already there."""
+    project_id = await _project(async_db_session)
+    await _stars(async_db_session, project_id, [2] * 5 + [0] * 3)
+    goal = _goal(
+        project_id,
+        kind=GoalKind.ABSOLUTE,
+        target_value=20.0,
+        target_date=utc_today() + timedelta(days=30),
     )
     async_db_session.add(goal)
     await async_db_session.flush()
 
-    # Spy: capture the rows loaded by compute_progress_batch
-    real_exec = async_db_session.exec
-    loaded_rows: list[InsightMetric] = []
+    progress = await GoalService(async_db_session).compute_progress(goal)
 
-    async def spy_exec(stmt, *args, **kwargs):
-        result = await real_exec(stmt, *args, **kwargs)
-        stmt_str = str(stmt)
-        if "FROM insight_metric" in stmt_str:
-            # Materialize once for inspection, then return a fresh exec
-            rows = list(result.all())
-            loaded_rows.extend(rows)
-
-            class _Replay:
-                def all(self):
-                    return rows
-
-                def first(self):
-                    return rows[0] if rows else None
-
-            return _Replay()
-        return result
-
-    async_db_session.exec = spy_exec  # type: ignore[method-assign]
-    try:
-        service = GoalService(async_db_session)
-        await service.compute_progress_batch([goal])
-    finally:
-        async_db_session.exec = real_exec  # type: ignore[method-assign]
-
-    # Only the recent row should be loaded; the 40-day-old row is below
-    # the earliest_needed bound (today - 7 - 1 = 8 days back).
-    assert len(loaded_rows) == 1
-    assert loaded_rows[0].date == recent_dt
-
-
-# ---------------------------------------------------------------------------
-# On-track heuristic
-# ---------------------------------------------------------------------------
-
-
-def test_on_track_rate_threshold() -> None:
-    """RATE: on-track iff current >= target_value, regardless of dates."""
-    today = date.today()
-    goal = Goal(
-        user_id=1,
-        project_id=1,
-        metric_key=GoalMetric.GITHUB_STARS,
-        kind=GoalKind.RATE,
-        target_value=10.0,
-        window_days=7,
-        created_at=datetime.combine(today - timedelta(days=3), datetime.min.time()),
-        updated_at=datetime.combine(today, datetime.min.time()),
-    )
-    assert _is_on_track(goal, current=10.0, today=today)
-    assert _is_on_track(goal, current=15.0, today=today)
-    assert not _is_on_track(goal, current=9.9, today=today)
-
-
-def test_on_track_absolute_pre_creation_returns_truthy() -> None:
-    """ABSOLUTE: zero-elapsed window → any non-zero progress is on-track."""
-    today = date.today()
-    goal = Goal(
-        user_id=1,
-        project_id=1,
-        metric_key=GoalMetric.GITHUB_STARS,
-        kind=GoalKind.ABSOLUTE,
-        target_value=100.0,
-        # Created today — zero elapsed
-        created_at=datetime.combine(today, datetime.min.time()),
-        updated_at=datetime.combine(today, datetime.min.time()),
-        target_date=today + timedelta(days=30),
-    )
-    # Per `_is_on_track` docstring: "any non-zero progress counts as on-track"
-    # when the elapsed/total ratio degenerates.
-    assert _is_on_track(goal, current=0.1, today=today)
+    assert (progress.current_value, progress.baseline_value) == (8.0, 5.0)
+    assert (progress.percent, progress.days_remaining) == (40.0, 30)
 
 
 @in_turn
-@pytest.mark.asyncio
-async def test_a_goals_progress_is_its_own_projects(
-    async_db_session: AsyncSession,
+async def test_goals_of_one_metric_share_its_fetch(
+    async_db_session: AsyncSession, loaded: list[list[InsightMetric]]
 ) -> None:
-    mt = await _seed_metric_chain(async_db_session)
-    service = GoalService(async_db_session)
-    goals = []
-    for name, stars in (("mine", 3), ("theirs", 40)):
-        user = await _seed_user(async_db_session, email=f"{name}@example.com")
-        project = await _seed_project(async_db_session, user, slug=name)
-        goals.append(
-            await service.create(
-                user_id=user.id,  # type: ignore[arg-type]
-                project_id=project.id,  # type: ignore[arg-type]
-                metric_key=GoalMetric.GITHUB_STARS,
-                kind=GoalKind.DELTA,
-                target_value=100.0,
-                window_days=7,
-            )
-        )
-        async_db_session.add_all(
-            InsightMetric(
-                date=_now(),
-                metric_type_id=mt.id,  # type: ignore[arg-type]
-                project_id=project.id,  # type: ignore[arg-type]
-                value=1.0,
-                period=Periods.EVENT,
-            )
-            for _ in range(stars)
-        )
+    project_id = await _project(async_db_session)
+    goals = [
+        _goal(project_id),
+        _goal(project_id, kind=GoalKind.DELTA, window_days=14),
+        _goal(project_id, metric_key=GoalMetric.PYPI_DOWNLOADS),
+    ]
+    async_db_session.add_all(goals)
     await async_db_session.flush()
 
-    progress = await service.compute_progress_batch(goals)
+    out = await GoalService(async_db_session).compute_progress_batch(goals)
 
-    assert [progress[goal.id].current_value for goal in goals] == [3.0, 40.0]  # type: ignore[index]
+    assert out.keys() == {goal.id for goal in goals}
+    assert len(loaded) == 2
+
+
+@in_turn
+async def test_a_goal_counts_its_own_projects(async_db_session: AsyncSession) -> None:
+    ours, theirs = [await _project(async_db_session) for _ in range(2)]
+    star = await _stars(async_db_session, ours, [0, 0, 0])
+    async_db_session.add(
+        InsightMetric(
+            date=datetime.combine(utc_today(), datetime.min.time()),
+            metric_type_id=star,
+            project_id=theirs,
+            value=1.0,
+            period=Periods.EVENT,
+        )
+    )
+    goals = [_goal(ours), _goal(theirs)]
+    async_db_session.add_all(goals)
+    await async_db_session.flush()
+
+    out = await GoalService(async_db_session).compute_progress_batch(goals)
+
+    assert [out[goal.id or 0].current_value for goal in goals] == [3.0, 1.0]
+
+
+async def test_rows_no_goal_could_need_are_not_loaded(
+    async_db_session: AsyncSession, loaded: list[list[InsightMetric]]
+) -> None:
+    """Made today over seven days, it needs nothing older than eight."""
+    project_id = await _project(async_db_session)
+    await _stars(async_db_session, project_id, [40, 2])
+    goal = _goal(project_id)
+    async_db_session.add(goal)
+    await async_db_session.flush()
+
+    await GoalService(async_db_session).compute_progress(goal)
+
+    assert [[row.date.date() for row in rows] for rows in loaded] == [
+        [utc_today() - timedelta(days=2)]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("fields", "current", "on_track"),
+    [
+        ({}, 10.0, True),
+        ({}, 9.9, False),
+        # Made today, no pace is expected of it yet.
+        ({"kind": GoalKind.ABSOLUTE, "target_date": date.max}, 0.1, True),
+    ],
+)
+def test_on_track(fields: dict[str, Any], current: float, on_track: bool) -> None:
+    assert _is_on_track(_goal(**fields), current, today=utc_today()) is on_track
 {%- endif %}

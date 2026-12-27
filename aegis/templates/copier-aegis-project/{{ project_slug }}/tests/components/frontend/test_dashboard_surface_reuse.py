@@ -51,35 +51,34 @@ def survivors(before: list[object], after: list[object]) -> int:
     return sum(1 for x in after if any(x is y for y in before))
 
 
-SURFACES = [
-    pytest.param(StatusOverviewPanel, id="status_table"),
-    pytest.param(DiagramView, id="diagram"),
-]
+View = StatusOverviewPanel | DiagramView
+
+
+@pytest.fixture(params=[StatusOverviewPanel, DiagramView])
+def view(request: pytest.FixtureRequest) -> View:
+    """Each surface, drawn once."""
+    surface: View = request.param()
+    surface.update_components(COMPONENTS)
+    return surface
 
 
 class TestAnUnchangedRefreshIsSkipped:
-    @pytest.mark.parametrize("surface", SURFACES)
-    def test_the_controls_survive(self, surface: type) -> None:
+    def test_the_controls_survive(self, view: View) -> None:
         """Identity is the property: Flet only sends a small diff when
         the objects it already knows about are still there."""
-        view = surface()
-        view.update_components(COMPONENTS)
         before = list(walk(view))
 
         view.update_components(dict(COMPONENTS))
         after = list(walk(view))
 
         assert survivors(before, after) == len(after), (
-            f"{surface.__name__} rebuilt "
+            f"{type(view).__name__} rebuilt "
             f"{len(after) - survivors(before, after)} of {len(after)} controls "
             f"for a refresh that changed nothing"
         )
 
-    @pytest.mark.parametrize("surface", SURFACES)
-    def test_what_it_shows_is_unchanged(self, surface: type) -> None:
+    def test_what_it_shows_is_unchanged(self, view: View) -> None:
         """Skipping the rebuild must not skip the content."""
-        view = surface()
-        view.update_components(COMPONENTS)
         before = texts(view)
 
         view.update_components(dict(COMPONENTS))
@@ -88,16 +87,13 @@ class TestAnUnchangedRefreshIsSkipped:
 
 
 class TestAChangedRefreshStillRedraws:
-    @pytest.mark.parametrize("surface", SURFACES)
-    def test_a_status_flip_redraws(self, surface: type) -> None:
+    def test_a_status_flip_redraws(self, view: View) -> None:
         """The skip is an optimisation, not a freeze. A component going
         down has to reach the screen.
 
         Identity rather than text, because the diagram carries status as
         node colour and its rendered strings do not move at all.
         """
-        view = surface()
-        view.update_components(COMPONENTS)
         before = list(walk(view))
 
         view.update_components(dict(COMPONENTS, redis=st("redis", "unhealthy")))
@@ -114,31 +110,20 @@ class TestAChangedRefreshStillRedraws:
 
         assert texts(view) != before
 
-    @pytest.mark.parametrize("surface", SURFACES)
-    def test_a_new_component_is_rendered(self, surface: type) -> None:
-        view = surface()
-        view.update_components(COMPONENTS)
-
+    def test_a_new_component_is_rendered(self, view: View) -> None:
         view.update_components(dict(COMPONENTS, worker=st("worker")))
 
         assert any("worker" in t.lower() for t in texts(view))
 
-    @pytest.mark.parametrize("surface", SURFACES)
-    def test_a_departed_component_leaves(self, surface: type) -> None:
-        view = surface()
-        view.update_components(COMPONENTS)
-
+    def test_a_departed_component_leaves(self, view: View) -> None:
         remaining = {k: v for k, v in COMPONENTS.items() if k != "redis"}
         view.update_components(remaining)
 
         assert not any("redis" in t.lower() for t in texts(view))
 
-    @pytest.mark.parametrize("surface", SURFACES)
-    def test_metadata_alone_is_enough_to_redraw(self, surface: type) -> None:
+    def test_metadata_alone_is_enough_to_redraw(self, view: View) -> None:
         """A component can change without changing status; the cached
         comparison has to see the whole payload, not just the state."""
-        view = surface()
-        view.update_components(COMPONENTS)
         before = list(walk(view))
 
         view.update_components(dict(COMPONENTS, database=st("database", size="13 MB")))

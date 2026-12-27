@@ -1,59 +1,57 @@
 """Her pages over HTTP: an owner's pages made, edited and removed, and
 which of them a meeting (or by default, every meeting) shows."""
 
+from typing import Any
+
 from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from tests._crud import Creates
+from tests._crud import Creates, Deletes, Updates
 from tests._meetings import a_meeting
 
 PAGES = "/api/v1/meetings/pages"
 
 
-class TestPages(Creates):
+class TestPages(Creates, Updates, Deletes):
     path = PAGES
     needs = {"title": "Top bugs"}
     takes = {"text": "What broke?", "asks": True, "every_seconds": 300}
     refuses = ({"title": "  "}, {"every_seconds": -1}, {"board": "nope"})
+    changes = {"title": "Worst bugs", "every_seconds": 60}
+    changed_by = "PUT"
 
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # one flow, read back after each step
-async def test_an_owner_makes_pages_and_chooses_which_a_meeting_shows(
+async def test_an_owner_chooses_which_pages_a_meeting_shows(
     authenticated_client: TestClient,
     async_db_session: AsyncSession,
     acting_owner_user_id: int | None,
 ) -> None:
-    meeting = await a_meeting(async_db_session, acting_owner_user_id)
+    """Or, with no meeting named, every meeting. A page removed is shown by
+    none."""
+    ask = authenticated_client
+    choice, meeting = (
+        f"{PAGES}/choice",
+        await a_meeting(async_db_session, acting_owner_user_id),
+    )
+    ids = [
+        ask.post(PAGES, json={"title": title}).json()["id"]
+        for title in ("Top bugs", "Goals")
+    ]
 
-    bugs = authenticated_client.post(PAGES, json={"title": "Top bugs", "text": "x"})
-    goals = authenticated_client.post(PAGES, json={"title": "Goals"}).json()
-    edited = authenticated_client.put(
-        f"{PAGES}/{goals['id']}",
-        json={"title": "Goals", "text": "Ship", "asks": True, "every_seconds": 300},
-    )
-    ids = [bugs.json()["id"], goals["id"]]
-    chosen = authenticated_client.put(
-        f"{PAGES}/choice", params={"meeting_id": meeting}, json={"page_ids": ids}
-    )
-    default = authenticated_client.put(
-        f"{PAGES}/choice", json={"page_ids": ids[:1], "seconds": 30}
-    )
-    read = authenticated_client.get(f"{PAGES}/choice", params={"meeting_id": meeting})
-    unknown = authenticated_client.put(f"{PAGES}/choice", json={"page_ids": [999]})
-    removed = authenticated_client.delete(f"{PAGES}/{bugs.json()['id']}")
+    def shown(**where: int) -> Any:
+        return ask.get(choice, params=where).json()
 
-    assert bugs.status_code == 201, bugs.text
-    assert edited.json()["text"] == "Ship"
-    assert (edited.json()["asks"], edited.json()["every_seconds"]) == (True, 300)
-    assert (bugs.json()["asks"], bugs.json()["every_seconds"]) == (False, 0)
-    assert chosen.status_code == 200, chosen.text
+    chosen = ask.put(choice, params={"meeting_id": meeting}, json={"page_ids": ids})
+    default = ask.put(choice, json={"page_ids": ids[:1], "seconds": 30})
+    unknown = ask.put(choice, json={"page_ids": [999]})
+    before = shown(meeting_id=meeting)
+    ask.delete(f"{PAGES}/{ids[0]}")
+
+    assert (chosen.status_code, unknown.status_code) == (200, 404)
     assert (default.json()["meeting_id"], default.json()["seconds"]) == (None, 30)
-    assert read.json()["page_ids"] == ids
-    assert unknown.status_code == 404
-    assert removed.status_code == 204
-    assert [p["title"] for p in authenticated_client.get(PAGES).json()] == ["Goals"]
-    after = authenticated_client.get(f"{PAGES}/choice", params={"meeting_id": meeting})
-    assert after.json()["page_ids"] == [goals["id"]]
-    assert authenticated_client.delete(f"{PAGES}/choice").status_code == 204
-    assert authenticated_client.get(f"{PAGES}/choice").json() is None
+    assert before["page_ids"] == ids
+    assert shown(meeting_id=meeting)["page_ids"] == ids[1:]
+    assert ask.delete(choice).status_code == 204
+    assert shown() is None

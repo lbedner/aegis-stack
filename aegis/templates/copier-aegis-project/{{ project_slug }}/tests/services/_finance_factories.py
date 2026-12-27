@@ -16,7 +16,8 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from app.services.finance.models import FinanceCategory
+from app.services.finance.models import FinanceCategory, FinanceRecurringStream
+from app.services.finance.schemas import BudgetLineResponse
 from app.services.finance.service import FinanceService
 
 
@@ -179,3 +180,42 @@ async def declare_bill(
         )
     ).first()
     return stream, txns
+
+
+async def seed_budget_line(
+    svc: FinanceService,
+    category_id: int | None,
+    cents: int,
+    period: int | None,
+    *,
+    payee_key: str | None = None,
+    payee_label: str | None = None,
+) -> BudgetLineResponse:
+    """A limit on a category, or on a payee."""
+    return await svc.upsert_budget_line(
+        owner_user_id=1,
+        period_month=period,
+        category_id=category_id,
+        payee_key=payee_key,
+        payee_label=payee_label,
+        allocated_amount=cents,
+    )
+
+
+async def seed_bill(
+    svc: FinanceService,
+    account_id: int | None,
+    name: str,
+    cents: int,
+    due: date,
+    **kwargs: Any,
+) -> FinanceRecurringStream:
+    """``seed_stream``, in the order a bill is said."""
+    return await seed_stream(
+        svc,
+        name=name,
+        expected_amount=cents,
+        next_expected_date=due,
+        account_id=account_id,
+        **kwargs,
+    )

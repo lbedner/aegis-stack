@@ -1,317 +1,98 @@
 {% if insights_per_user -%}
-"""Tests for ProjectService — CRUD + transparent credential encryption.
+"""Tests for ProjectService: who a project is found for, and its credentials.
 
-The service is the only layer that touches encrypt/decrypt. Tests
-verify both halves of the contract: the DB row holds ciphertext, and
-the in-memory object handed back to callers holds plaintext.
+The service is the only layer that encrypts and decrypts: the row holds
+ciphertext, what is handed back plaintext. The rest of what it does is
+tested through its routes, in ``tests/api/test_insights_projects_endpoints.py``.
 """
 
-from __future__ import annotations
+from collections.abc import Collection
+from typing import Any
 
-import pytest
 from app.core.encryption import decrypt_secret
 from app.models.user import User
-from app.services.insights.models import Project
 from app.services.insights.domains.projects import ProjectService
-from sqlalchemy import text
+from app.services.insights.models import Project
 from sqlmodel.ext.asyncio.session import AsyncSession
+from tests._services import Finds
+from tests._session import rows_of
+from tests._test_org import ensure_org_for_user
+
+_SECRETS = {"github_token": "ghp_abc123", "plausible_api_key": "pk_xyz789"}
 
 
-async def _seed_user(
-    session: AsyncSession, email: str = "u@example.com"
-) -> tuple[User, int]:
-    """Create a test user plus an org + owner membership.
-
-    Returns ``(user, org_id)`` — the template's ``User`` model doesn't
-    ship a ``default_organization_id`` field (that's downstream-app
-    policy à la Pulse), so the helper hands the org id back as a
-    second tuple element instead. Tests pass it as
-    ``organization_id=org_id`` when building Project rows.
-    """
-    from tests._test_org import ensure_org_for_user
-
-    user = User(email=email, full_name="Test", hashed_password="x")
-    session.add(user)
-    await session.flush()
-    org_id = await ensure_org_for_user(session, user)
-    return user, org_id
-
-
-async def _raw_project_row(session: AsyncSession, slug: str) -> dict:
-    """Bypass the service to read what's actually persisted in the row."""
-    result = await session.exec(
-        text("SELECT github_token, plausible_api_key FROM project WHERE slug = :slug"),
-        params={"slug": slug},
+async def _made(db: AsyncSession, slug: str, owner: int = 1, **fields: Any) -> Project:
+    user = await db.get(User, owner)
+    assert user is not None
+    return await ProjectService(db).create(
+        owner_user_id=owner,
+        organization_id=await ensure_org_for_user(db, user),
+        slug=slug,
+        name=slug,
+        **fields,
     )
-    row = result.first()
-    assert row is not None
-    return {"github_token": row[0], "plausible_api_key": row[1]}
 
 
-# ---------------------------------------------------------------------------
-# create
-# ---------------------------------------------------------------------------
+def _credentials(project: Project | None) -> dict[str, str | None]:
+    return {name: getattr(project, name) for name in _SECRETS}
 
 
-@pytest.mark.asyncio
-async def test_create_persists_credentials_encrypted_in_db(
+class TestProjectById(Finds):
+    async def put(self, db: AsyncSession, place: int) -> Project:
+        return await _made(db, f"p{len(await rows_of(db, Project))}", place)
+
+    async def find(self, db: AsyncSession, place: int, row: Project) -> Collection[int]:
+        project = await ProjectService(db).get_by_id_for_user(row.id or 0, place)
+        return [project.id or 0] if project else []
+
+    async def delete(self, db: AsyncSession, row: Project) -> None:
+        assert await ProjectService(db).delete(row.slug, row.owner_user_id) is True
+
+
+async def test_credentials_are_kept_encrypted_and_handed_back_plain(
     async_db_session: AsyncSession,
 ) -> None:
-    user, org_id = await _seed_user(async_db_session)
     service = ProjectService(async_db_session)
 
-    await service.create(
-        owner_user_id=user.id,  # type: ignore[arg-type]
-        organization_id=org_id,  # type: ignore[arg-type]
-        slug="my-project",
-        name="My Project",
-        github_token="ghp_abc123",
-        plausible_api_key="pk_xyz789",
-    )
+    made = await _made(async_db_session, "p", **_SECRETS)
+    read = await service.get_by_slug_for_user("p", 1)
+    [listed] = await service.list_for_user(1)
 
-    row = await _raw_project_row(async_db_session, "my-project")
-    assert row["github_token"] != "ghp_abc123"
-    assert row["plausible_api_key"] != "pk_xyz789"
-    # And they're recoverable through the encryption layer.
-    assert decrypt_secret(row["github_token"]) == "ghp_abc123"
-    assert decrypt_secret(row["plausible_api_key"]) == "pk_xyz789"
+    assert [_credentials(p) for p in (made, read, listed)] == [_SECRETS] * 3
+    [row] = await rows_of(async_db_session, Project)
+    for name, secret in _SECRETS.items():
+        kept = getattr(row, name)
+        assert kept != secret and decrypt_secret(kept) == secret
 
 
-@pytest.mark.asyncio
-async def test_create_returns_plaintext_to_caller(
+async def test_a_changed_credential_is_encrypted_too(
     async_db_session: AsyncSession,
 ) -> None:
-    user, org_id = await _seed_user(async_db_session)
-    service = ProjectService(async_db_session)
+    await _made(async_db_session, "p", **_SECRETS)
 
-    project = await service.create(
-        owner_user_id=user.id,  # type: ignore[arg-type]
-        organization_id=org_id,  # type: ignore[arg-type]
-        slug="p", name="P", github_token="ghp_abc",
+    updated = await ProjectService(async_db_session).update("p", 1, github_token="new")
+
+    assert _credentials(updated) == _SECRETS | {"github_token": "new"}
+    [row] = await rows_of(async_db_session, Project)
+    assert row.github_token != "new" and decrypt_secret(row.github_token) == "new"
+
+
+async def test_no_credentials_stay_none(async_db_session: AsyncSession) -> None:
+    """And are not encrypted as such."""
+    made = await _made(async_db_session, "p")
+
+    [row] = await rows_of(async_db_session, Project)
+    assert [_credentials(p) for p in (made, row)] == [dict.fromkeys(_SECRETS)] * 2
+
+
+async def test_update_changes_no_other_field(async_db_session: AsyncSession) -> None:
+    made = await _made(async_db_session, "p")
+
+    updated = await ProjectService(async_db_session).update(
+        "p", 1, name="Updated", bogus_field="ignored", id=999, organization_id=999
     )
 
-    assert project.github_token == "ghp_abc"
-
-
-@pytest.mark.asyncio
-async def test_create_handles_no_credentials(
-    async_db_session: AsyncSession,
-) -> None:
-    """Empty credential fields stay None (don't get encrypted as None)."""
-    user, org_id = await _seed_user(async_db_session)
-    service = ProjectService(async_db_session)
-
-    project = await service.create(
-        owner_user_id=user.id,
-        organization_id=org_id,  # type: ignore[arg-type]
-        slug="p", name="P",  # type: ignore[arg-type]
-    )
-
-    assert project.github_token is None
-    assert project.plausible_api_key is None
-
-
-# ---------------------------------------------------------------------------
-# get_by_slug_for_user / get_by_id_for_user
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_get_by_slug_returns_decrypted_credentials(
-    async_db_session: AsyncSession,
-) -> None:
-    user, org_id = await _seed_user(async_db_session)
-    service = ProjectService(async_db_session)
-    await service.create(
-        owner_user_id=user.id,  # type: ignore[arg-type]
-        organization_id=org_id,  # type: ignore[arg-type]
-        slug="p", name="P", github_token="ghp_secret",
-    )
-
-    fetched = await service.get_by_slug_for_user("p", user.id)  # type: ignore[arg-type]
-
-    assert fetched is not None
-    assert fetched.github_token == "ghp_secret"
-
-
-@pytest.mark.asyncio
-async def test_get_by_slug_returns_none_for_non_owner(
-    async_db_session: AsyncSession,
-) -> None:
-    owner, owner_org_id = await _seed_user(async_db_session, "owner@x.com")
-    intruder, intruder_org_id = await _seed_user(async_db_session, "intruder@x.com")
-    service = ProjectService(async_db_session)
-    await service.create(
-        owner_user_id=owner.id,  # type: ignore[arg-type]
-        organization_id=owner_org_id,  # type: ignore[arg-type]
-        slug="p", name="P",
-    )
-
-    fetched = await service.get_by_slug_for_user("p", intruder.id)  # type: ignore[arg-type]
-
-    assert fetched is None
-
-
-@pytest.mark.asyncio
-async def test_get_by_id_returns_none_for_non_owner(
-    async_db_session: AsyncSession,
-) -> None:
-    owner, owner_org_id = await _seed_user(async_db_session, "owner@x.com")
-    intruder, intruder_org_id = await _seed_user(async_db_session, "intruder@x.com")
-    service = ProjectService(async_db_session)
-    project = await service.create(
-        owner_user_id=owner.id,
-        organization_id=owner_org_id,  # type: ignore[arg-type]
-        slug="p", name="P",  # type: ignore[arg-type]
-    )
-
-    fetched = await service.get_by_id_for_user(
-        project.id, intruder.id  # type: ignore[arg-type]
-    )
-
-    assert fetched is None
-
-
-# ---------------------------------------------------------------------------
-# list_for_user
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_list_for_user_filters_by_owner(
-    async_db_session: AsyncSession,
-) -> None:
-    a, a_org_id = await _seed_user(async_db_session, "a@x.com")
-    b, b_org_id = await _seed_user(async_db_session, "b@x.com")
-    service = ProjectService(async_db_session)
-    await service.create(owner_user_id=a.id,
-        organization_id=a_org_id,  # type: ignore[arg-type]
-        slug="a1", name="a1")  # type: ignore[arg-type]
-    await service.create(owner_user_id=a.id,
-        organization_id=a_org_id,  # type: ignore[arg-type]
-        slug="a2", name="a2")  # type: ignore[arg-type]
-    await service.create(owner_user_id=b.id,
-        organization_id=b_org_id,  # type: ignore[arg-type]
-        slug="b1", name="b1")  # type: ignore[arg-type]
-
-    a_projects = await service.list_for_user(a.id)  # type: ignore[arg-type]
-
-    slugs = {p.slug for p in a_projects}
-    assert slugs == {"a1", "a2"}
-
-
-# ---------------------------------------------------------------------------
-# update
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_update_re_encrypts_changed_credentials(
-    async_db_session: AsyncSession,
-) -> None:
-    user, org_id = await _seed_user(async_db_session)
-    service = ProjectService(async_db_session)
-    await service.create(
-        owner_user_id=user.id,  # type: ignore[arg-type]
-        organization_id=org_id,  # type: ignore[arg-type]
-        slug="p", name="P", github_token="ghp_old",
-    )
-
-    updated = await service.update(
-        "p", user.id, github_token="ghp_new",  # type: ignore[arg-type]
-    )
-
-    assert updated is not None
-    assert updated.github_token == "ghp_new"
-    row = await _raw_project_row(async_db_session, "p")
-    assert decrypt_secret(row["github_token"]) == "ghp_new"
-
-
-@pytest.mark.asyncio
-async def test_update_ignores_unknown_fields(
-    async_db_session: AsyncSession,
-) -> None:
-    user, org_id = await _seed_user(async_db_session)
-    service = ProjectService(async_db_session)
-    project = await service.create(
-        owner_user_id=user.id,
-        organization_id=org_id,  # type: ignore[arg-type]
-        slug="p", name="P",  # type: ignore[arg-type]
-    )
-    original_owner = project.owner_user_id
-
-    updated = await service.update(
-        "p",
-        user.id,  # type: ignore[arg-type]
-        bogus_field="ignored",  # not in allow-list
-        id=999,  # not in allow-list
-        name="Updated",
-    )
-
-    assert updated is not None
-    assert updated.name == "Updated"
-    # Owner unchanged (no path to mutate it via update())
-    assert updated.owner_user_id == original_owner
-    assert updated.slug == "p"
-
-
-@pytest.mark.asyncio
-async def test_update_returns_none_for_non_owner(
-    async_db_session: AsyncSession,
-) -> None:
-    owner, owner_org_id = await _seed_user(async_db_session, "owner@x.com")
-    intruder, intruder_org_id = await _seed_user(async_db_session, "intruder@x.com")
-    service = ProjectService(async_db_session)
-    await service.create(
-        owner_user_id=owner.id,
-        organization_id=owner_org_id,  # type: ignore[arg-type]
-        slug="p", name="P",  # type: ignore[arg-type]
-    )
-
-    result = await service.update(
-        "p", intruder.id, name="hijacked",  # type: ignore[arg-type]
-    )
-
-    assert result is None
-
-
-# ---------------------------------------------------------------------------
-# delete
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_delete_removes_project(async_db_session: AsyncSession) -> None:
-    user, org_id = await _seed_user(async_db_session)
-    service = ProjectService(async_db_session)
-    await service.create(
-        owner_user_id=user.id,
-        organization_id=org_id,  # type: ignore[arg-type]
-        slug="p", name="P",  # type: ignore[arg-type]
-    )
-
-    deleted = await service.delete("p", user.id)  # type: ignore[arg-type]
-
-    assert deleted is True
-    assert await service.get_by_slug_for_user("p", user.id) is None  # type: ignore[arg-type]
-
-
-@pytest.mark.asyncio
-async def test_delete_returns_false_for_non_owner(
-    async_db_session: AsyncSession,
-) -> None:
-    owner, owner_org_id = await _seed_user(async_db_session, "owner@x.com")
-    intruder, intruder_org_id = await _seed_user(async_db_session, "intruder@x.com")
-    service = ProjectService(async_db_session)
-    await service.create(
-        owner_user_id=owner.id,
-        organization_id=owner_org_id,  # type: ignore[arg-type]
-        slug="p", name="P",  # type: ignore[arg-type]
-    )
-
-    deleted = await service.delete("p", intruder.id)  # type: ignore[arg-type]
-
-    assert deleted is False
-    # Still there for the real owner.
-    assert await service.get_by_slug_for_user("p", owner.id) is not None  # type: ignore[arg-type]
+    assert updated is not None and updated.name == "Updated"
+    assert updated.id == made.id
+    assert updated.organization_id == made.organization_id
 {%- endif %}

@@ -26,8 +26,16 @@ from app.services.documents.models import DocumentPage  # noqa: E402
 from app.services.system.jobs import JobSnapshot  # noqa: E402
 from app.services.system.models import ComponentStatus  # noqa: E402
 from tests._mbox import mbox_bytes, message  # noqa: E402
-from tests.web.dom import location, none, one, select, text, triggers  # noqa: E402
-from tests.web.overseer import sign_in, status_with  # noqa: E402
+from tests.web.dom import (  # noqa: E402
+    figures,
+    location,
+    none,
+    one,
+    select,
+    text,
+    triggers,
+)
+from tests.web.overseer import frame_html, page_html, sign_in, status_with  # noqa: E402
 
 PAGE = "/overseer/services/documents"
 PARTIALS = "/partials/overseer/documents"
@@ -47,10 +55,7 @@ def docs(
 
 
 def _get(client: TestClient, section: str = "", query: str = "") -> str:
-    url = PAGE + (f"/{section}" if section else "") + (f"?{query}" if query else "")
-    response = client.get(url)
-    assert response.status_code == 200, response.text
-    return response.text
+    return page_html(client, PAGE, section, query)
 
 
 def _upload(
@@ -109,9 +114,7 @@ def test_the_list_narrows_by_kind_and_search(docs: TestClient) -> None:
 
 
 def _drawer(client: TestClient, doc: int) -> str:
-    response = client.get(f"{PARTIALS}/{doc}/drawer")
-    assert response.status_code == 200, response.text
-    return response.text
+    return page_html(client, f"{PARTIALS}/{doc}/drawer")
 
 
 def test_a_document_opens_in_the_drawer(docs: TestClient) -> None:
@@ -265,11 +268,8 @@ def test_reading_hands_the_document_to_extraction(
 def test_the_overview_counts_what_is_on_file(docs: TestClient) -> None:
     _upload(docs, "one.pdf", data=b"1", kind="letter")
     _upload(docs, "two.pdf", data=b"2", kind="statement")
-    figures = {
-        text(one(cell, "dt")): text(select(cell, "dd")[0])
-        for cell in select(_get(docs), "#documents-figures > div")
-    }
-    assert figures["Documents"] == "2"
+    shown = figures(_get(docs), "#documents-figures")
+    assert shown["Documents"] == "2"
 
 
 # A mailbox export through the same door: an import job, followed on the page.
@@ -426,15 +426,7 @@ async def test_the_import_is_pushed_until_it_ends() -> None:
 
     assert frames[0].startswith(f"event: {JOB_EVENT}")
     assert frames[-1].startswith(f"event: {JOB_DONE}")
-    last = _frame_html(frames[-2])
+    last = frame_html(frames[-2])
     assert "2 messages" in text(one(last, "[data-job][data-status=done] p"))
     reload = one(last, "[hx-trigger=load]")
     assert reload.get("hx-target") == "#documents-list"
-
-
-def _frame_html(frame: str) -> str:
-    return "\n".join(
-        line.removeprefix("data: ")
-        for line in frame.splitlines()
-        if line.startswith("data: ")
-    )

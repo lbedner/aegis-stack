@@ -38,12 +38,16 @@ def deployed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hosting, "deploys_to", lambda: None)
 
 
-async def test_it_shows_the_live_build_the_host_and_the_backups() -> None:
+async def test_it_shows_the_live_build_where_it_runs_and_where_it_can() -> None:
     section = DeploymentsSection()
     await section.load()
     shown = texts(section)
     assert "abc1234" in shown and "27.1.1" in shown
     assert any("Backups" in t for t in shown)
+    assert "Hetzner Cloud" in shown and "fsn1-dc14" in shown
+    assert "You're here" in shown
+    assert any("aegis deploy-provision --provider hetzner" in t for t in shown)
+    assert "DigitalOcean" in shown
 
 
 def test_the_popup_holds_the_section() -> None:
@@ -76,13 +80,3 @@ async def test_it_lists_each_deploy(monkeypatch: pytest.MonkeyPatch) -> None:
     await section.load()
     shown = texts(section)
     assert "History" in shown and "aaa1111" in shown
-
-
-async def test_it_shows_where_it_runs_and_where_it_can() -> None:
-    section = DeploymentsSection()
-    await section.load()
-    shown = texts(section)
-    assert "Hetzner Cloud" in shown and "fsn1-dc14" in shown
-    assert "You're here" in shown
-    assert any("aegis deploy-provision --provider hetzner" in t for t in shown)
-    assert "DigitalOcean" in shown

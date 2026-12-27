@@ -3,10 +3,6 @@
 
 The route surface is gated on ``insights_per_user``, so this file
 only ships in stacks that have per-user insights enabled.
-
-Auth uses bearer tokens directly (mint via ``create_access_token``)
-to avoid the cookie-jar bleed-across-tests footgun and to skip the
-rate limiter that protects ``/auth/token``.
 """
 
 from fastapi import status
@@ -14,402 +10,86 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.security import create_access_token
+from app.models.org import Organization
+from app.models.user import User
+from tests._crud import Creates, Deletes, Reads, Updates
 
 
-@pytest.fixture
-async def project_owner_factory(async_db_session: AsyncSession, user_factory):
-    """Build a user + owned org + auth headers. Returns ``(user_id, org_id, headers)``.
+class TestProjects(Creates, Reads, Updates, Deletes):
+    path = "/api/v1/insights/projects"
+    needs = {"slug": "my-project", "name": "My Project"}
+    takes = {
+        "github_owner": "lbedner",
+        "github_repo": "aegis-stack",
+        "github_token": "ghp_abcdef123456",
+        "pypi_package": "aegis-stack",
+        "plausible_site": "aegis-stack.io",
+        "plausible_api_key": "pk_abcdefghij",
+        "reddit_subreddits": "python",
+    }
+    refuses = (
+        {"name": ""},
+        {"name": None},
+        *({"slug": bad} for bad in ("UPPER", "with spaces", "ab", "-lead", "trail-")),
+    )
+    hides = ("github_token", "plausible_api_key", "organization_id")
+    id_key = "slug"
+    changes = {"name": "Renamed", "pypi_package": "aegis"}
 
-    Call the returned callable once per identity. Auto-unique emails
-    keep multiple owners isolated within a single test (e.g. the
-    cross-owner-isolation cases below). The org is required because
-    ``Project.organization_id`` is NOT NULL in the per-user variant;
-    the endpoint verifies the caller is a member before creating the
-    project.
-    """
-    from tests._test_org import ensure_org_for_user
-
-    async def _make() -> tuple[int, int, dict[str, str]]:
-        user = await user_factory()
-        org_id = await ensure_org_for_user(async_db_session, user)
-        token = create_access_token(data={"sub": user.email})
-        return user.id, org_id, {"Authorization": f"Bearer {token}"}
-
-    return _make
-
-
-# ---------------------------------------------------------------------------
-# POST /projects
-# ---------------------------------------------------------------------------
-
-
-class TestCreateProject:
-    @pytest.mark.asyncio
-    async def test_returns_201_with_response_body(
+    @pytest.fixture
+    async def caller(
         self,
-        async_client_with_db: TestClient,
+        authenticated_client: TestClient,
+        admin_user: User,
         async_db_session: AsyncSession,
-        project_owner_factory,
-    ) -> None:
-        _, org_id, headers = await project_owner_factory()
+    ) -> TestClient:
+        """In an org of their own, which every project belongs to."""
+        from tests._test_org import ensure_org_for_user
 
-        response = async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": org_id, "slug": "my-project", "name": "My Project"},
-            headers=headers,
-        )
+        org_id = await ensure_org_for_user(async_db_session, admin_user)
+        self.needs = self.needs | {"organization_id": org_id}
+        return authenticated_client
 
-        assert response.status_code == status.HTTP_201_CREATED
-        body = response.json()
-        assert body["slug"] == "my-project"
-        assert body["name"] == "My Project"
-        assert body["id"]
-
-    @pytest.mark.asyncio
-    async def test_owner_is_current_user_not_request_body(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        project_owner_factory,
+    def test_owner_is_current_user_not_request_body(
+        self, caller: TestClient, admin_user: User
     ) -> None:
         """Client cannot impersonate by sending owner_user_id."""
-        user_id, org_id, headers = await project_owner_factory()
+        made = self._made(caller, self.path, self.needs | {"owner_user_id": 99999})
 
-        response = async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": org_id, 
-                "slug": "proj",
-                "name": "P",
-                "owner_user_id": 99999,  # ignored by ProjectCreate schema
-            },
-            headers=headers,
-        )
+        assert made["owner_user_id"] == admin_user.id
 
-        assert response.status_code == status.HTTP_201_CREATED
-        assert response.json()["owner_user_id"] == user_id
-
-    @pytest.mark.asyncio
-    async def test_credentials_are_masked_in_response(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        project_owner_factory,
+    def test_it_is_not_made_in_an_org_of_others(
+        self, caller: TestClient, owner_with_org: tuple[User, Organization]
     ) -> None:
-        _, org_id, headers = await project_owner_factory()
+        """Whose members would see it. Nor is it told that there is one."""
+        _, org = owner_with_org
 
-        response = async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": org_id, 
-                "slug": "proj",
-                "name": "P",
-                "github_token": "ghp_abcdef123456",
-                "plausible_api_key": "pk_abcdefghij",
-            },
-            headers=headers,
-        )
+        answer = self.send(caller, self.path, self.needs | {"organization_id": org.id})
 
-        assert response.status_code == status.HTTP_201_CREATED
-        body = response.json()
-        assert body["github_token_masked"] == "***3456"
-        assert body["plausible_api_key_masked"] == "***ghij"
-        # And the raw fields are not in the response.
-        assert "github_token" not in body
-        assert "plausible_api_key" not in body
+        assert answer.status_code == status.HTTP_404_NOT_FOUND
 
-    @pytest.mark.asyncio
-    async def test_returns_409_on_duplicate_slug(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        project_owner_factory,
-    ) -> None:
-        _, org_id, headers = await project_owner_factory()
+    def test_credentials_are_masked_in_response(self, caller: TestClient) -> None:
+        made = self._made(caller, self.path, self._all)
 
-        async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": org_id, "slug": "proj", "name": "P"},
-            headers=headers,
-        )
-        response = async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": org_id, "slug": "proj", "name": "Different Name"},
-            headers=headers,
-        )
+        assert made["github_token_masked"] == "***3456"
+        assert made["plausible_api_key_masked"] == "***ghij"
 
-        assert response.status_code == status.HTTP_409_CONFLICT
+    def test_returns_409_on_duplicate_slug(self, caller: TestClient) -> None:
+        self._made(caller, self.path, self.needs)
 
-    @pytest.mark.asyncio
-    async def test_returns_422_on_invalid_slug(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        project_owner_factory,
-    ) -> None:
-        """Slug must be lowercase + digits + hyphens, 3–64 chars."""
-        _, org_id, headers = await project_owner_factory()
+        again = self.send(caller, self.path, self.needs | {"name": "Different Name"})
 
-        for bad_slug in ["UPPER", "with spaces", "ab", "-leading", "trailing-"]:
-            response = async_client_with_db.post(
-                "/api/v1/insights/projects",
-                json={"organization_id": org_id, "slug": bad_slug, "name": "P"},
-                headers=headers,
-            )
-            assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, (
-                f"slug={bad_slug!r} should be rejected"
-            )
+        assert again.status_code == status.HTTP_409_CONFLICT
 
-    @pytest.mark.asyncio
-    async def test_returns_401_without_auth(
-        self,
-        async_client_with_db: TestClient,
-    ) -> None:
-        # 401 short-circuits before schema validation, so ``organization_id=1``
-        # is just a placeholder — it doesn't need to point at a real org.
-        response = async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": 1, "slug": "proj", "name": "P"},
-        )
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    def test_only_its_owner_reads_what_was_collected(self, caller: TestClient) -> None:
+        at = f"{self.path}/{self._made(caller, self.path, self.needs)['slug']}/all"
 
+        bundle = caller.get(at)
+        nobody, someone = self._others(caller, lambda: caller.get(at))
 
-# ---------------------------------------------------------------------------
-# GET /projects
-# ---------------------------------------------------------------------------
-
-
-class TestListProjects:
-    @pytest.mark.asyncio
-    async def test_filters_by_owner(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        project_owner_factory,
-    ) -> None:
-        _, alice_org, alice_headers = await project_owner_factory()
-        _, bob_org, bob_headers = await project_owner_factory()
-        async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": alice_org, "slug": "alice-1", "name": "A1"},
-            headers=alice_headers,
-        )
-        async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": bob_org, "slug": "bob-1", "name": "B1"},
-            headers=bob_headers,
-        )
-
-        alice_list = async_client_with_db.get(
-            "/api/v1/insights/projects", headers=alice_headers
-        )
-
-        slugs = {p["slug"] for p in alice_list.json()}
-        assert slugs == {"alice-1"}
-
-
-# ---------------------------------------------------------------------------
-# GET /projects/{slug}
-# ---------------------------------------------------------------------------
-
-
-class TestGetProject:
-    @pytest.mark.asyncio
-    async def test_returns_404_for_non_owner(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        project_owner_factory,
-    ) -> None:
-        _, alice_org, alice_headers = await project_owner_factory()
-        _, bob_org, bob_headers = await project_owner_factory()
-        async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": alice_org, "slug": "alice-only", "name": "A"},
-            headers=alice_headers,
-        )
-
-        response = async_client_with_db.get(
-            "/api/v1/insights/projects/alice-only", headers=bob_headers
-        )
-
-        assert response.status_code == status.HTTP_404_NOT_FOUND
-
-
-# ---------------------------------------------------------------------------
-# PATCH /projects/{slug}
-# ---------------------------------------------------------------------------
-
-
-class TestUpdateProject:
-    @pytest.mark.asyncio
-    async def test_changes_only_provided_fields(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        project_owner_factory,
-    ) -> None:
-        _, org_id, headers = await project_owner_factory()
-        async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": org_id, 
-                "slug": "proj",
-                "name": "Original",
-                "github_owner": "lbedner",
-                "github_repo": "aegis-stack",
-            },
-            headers=headers,
-        )
-
-        response = async_client_with_db.patch(
-            "/api/v1/insights/projects/proj",
-            json={"name": "Renamed"},
-            headers=headers,
-        )
-
-        assert response.status_code == status.HTTP_200_OK
-        body = response.json()
-        assert body["name"] == "Renamed"
-        # Untouched fields preserved.
-        assert body["github_owner"] == "lbedner"
-        assert body["github_repo"] == "aegis-stack"
-
-        nameless = async_client_with_db.patch(
-            "/api/v1/insights/projects/proj", json={"name": None}, headers=headers
-        )
-
-        assert nameless.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
-
-    @pytest.mark.asyncio
-    async def test_returns_404_for_non_owner(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        project_owner_factory,
-    ) -> None:
-        _, alice_org, alice_headers = await project_owner_factory()
-        _, bob_org, bob_headers = await project_owner_factory()
-        async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": alice_org, "slug": "alice-only", "name": "A"},
-            headers=alice_headers,
-        )
-
-        response = async_client_with_db.patch(
-            "/api/v1/insights/projects/alice-only",
-            json={"name": "hacked"},
-            headers=bob_headers,
-        )
-
-        assert response.status_code == status.HTTP_404_NOT_FOUND
-
-
-# ---------------------------------------------------------------------------
-# GET /projects/{slug}/all (per-project insights bundle)
-# ---------------------------------------------------------------------------
-
-
-class TestGetProjectInsights:
-    @pytest.mark.asyncio
-    async def test_returns_200_for_owner(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        project_owner_factory,
-    ) -> None:
-        _, org_id, headers = await project_owner_factory()
-        async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": org_id, "slug": "proj", "name": "P"},
-            headers=headers,
-        )
-
-        response = async_client_with_db.get(
-            "/api/v1/insights/projects/proj/all", headers=headers
-        )
-
-        assert response.status_code == status.HTTP_200_OK
-        # Response shape matches BulkInsightsResponse (empty for a fresh project).
-        body = response.json()
-        assert "daily" in body
-        assert "events" in body
-        assert "insight_events" in body
-        assert "sources" in body
-
-    @pytest.mark.asyncio
-    async def test_returns_404_for_non_owner(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        project_owner_factory,
-    ) -> None:
-        _, alice_org, alice_headers = await project_owner_factory()
-        _, bob_org, bob_headers = await project_owner_factory()
-        async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": alice_org, "slug": "alice-only", "name": "A"},
-            headers=alice_headers,
-        )
-
-        response = async_client_with_db.get(
-            "/api/v1/insights/projects/alice-only/all", headers=bob_headers
-        )
-
-        assert response.status_code == status.HTTP_404_NOT_FOUND
-
-
-# ---------------------------------------------------------------------------
-# DELETE /projects/{slug}
-# ---------------------------------------------------------------------------
-
-
-class TestDeleteProject:
-    @pytest.mark.asyncio
-    async def test_returns_204_and_removes_project(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        project_owner_factory,
-    ) -> None:
-        _, org_id, headers = await project_owner_factory()
-        async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": org_id, "slug": "proj", "name": "P"},
-            headers=headers,
-        )
-
-        delete_response = async_client_with_db.delete(
-            "/api/v1/insights/projects/proj", headers=headers
-        )
-        get_response = async_client_with_db.get(
-            "/api/v1/insights/projects/proj", headers=headers
-        )
-
-        assert delete_response.status_code == status.HTTP_204_NO_CONTENT
-        assert get_response.status_code == status.HTTP_404_NOT_FOUND
-
-    @pytest.mark.asyncio
-    async def test_returns_404_for_non_owner(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        project_owner_factory,
-    ) -> None:
-        _, alice_org, alice_headers = await project_owner_factory()
-        _, bob_org, bob_headers = await project_owner_factory()
-        async_client_with_db.post(
-            "/api/v1/insights/projects",
-            json={"organization_id": alice_org, "slug": "alice-only", "name": "A"},
-            headers=alice_headers,
-        )
-
-        response = async_client_with_db.delete(
-            "/api/v1/insights/projects/alice-only", headers=bob_headers
-        )
-
-        assert response.status_code == status.HTTP_404_NOT_FOUND
-        # And it's still there for alice.
-        check = async_client_with_db.get(
-            "/api/v1/insights/projects/alice-only", headers=alice_headers
-        )
-        assert check.status_code == status.HTTP_200_OK
+        assert bundle.status_code == status.HTTP_200_OK
+        # Nothing for a fresh one.
+        assert bundle.json()["insight_events"] == []
+        assert {"daily", "events", "sources"} <= bundle.json().keys()
+        assert (nobody, someone) == (401, 404)
 {%- endif %}

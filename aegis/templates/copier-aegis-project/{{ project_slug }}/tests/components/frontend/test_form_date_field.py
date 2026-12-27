@@ -13,9 +13,9 @@ import flet as ft
 
 from app.components.frontend.controls.form_fields import FormDateField
 from app.components.frontend.dashboard.modals.finance_recurring_tab import (
-            dialogs,
-            editor,
-        )
+    dialogs,
+    editor,
+)
 
 
 class TestValueContract:
@@ -30,15 +30,13 @@ class TestValueContract:
         assert field.value == "2026-12-25"
         assert field._field.value == "Dec 25, 2026"
 
-    def test_empty_stays_empty_rather_than_showing_a_fake_date(self) -> None:
+    def test_an_empty_one_shows_no_date_and_takes_no_typing(self) -> None:
+        """A fake date would be saved as a real one; a calendar that also
+        takes free text has two sources of truth, and one of them can be
+        "Augsut 19"."""
         field = FormDateField(label="Next due date")
         assert field.value == ""
         assert field._field.value == ""
-
-    def test_the_input_cannot_be_typed_into(self) -> None:
-        """A calendar that also takes free text has two sources of truth,
-        and one of them can be "Augsut 19"."""
-        field = FormDateField(label="Next due date")
         assert field._field._text_field.read_only is True
         assert field._field._text_field.suffix_icon == ft.Icons.CALENDAR_MONTH
 
@@ -63,22 +61,18 @@ class TestValueContract:
         field._toggle(None)
         assert field._holder.visible is False
 
-    def test_picking_closes_it_again(self) -> None:
-        """Leaving it open keeps the dialog at its tallest for nothing."""
-        field = FormDateField(label="Next due date")
-        field._toggle(None)
-        field._picked(date(2026, 3, 9))
-        assert field._holder.visible is False
-
     def test_the_open_calendar_starts_on_the_current_value(self) -> None:
         field = FormDateField(label="Next due date", value="2026-08-12")
         assert field._panel._selected == date(2026, 8, 12)
 
-    def test_a_picked_date_lands_as_iso(self) -> None:
+    def test_a_picked_date_lands_as_iso_and_closes_the_calendar(self) -> None:
+        """Leaving it open keeps the dialog at its tallest for nothing."""
         field = FormDateField(label="Next due date")
+        field._toggle(None)
         field._picked(date(2026, 3, 9))
         assert field.value == "2026-03-09"
         assert field._field.value == "Mar 9, 2026"
+        assert field._holder.visible is False
 
 
 class TestBillDialogsUseIt:

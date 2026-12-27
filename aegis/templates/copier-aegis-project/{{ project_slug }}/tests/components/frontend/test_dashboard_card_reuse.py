@@ -70,26 +70,27 @@ COMPONENTS = {
 }
 
 
+@pytest.fixture
+async def h() -> Harness:
+    """A board already drawn once, with nothing built since."""
+    board = Harness()
+    await board.refresh(COMPONENTS)
+    assert len(board.cards) == len(COMPONENTS)
+    board.built.clear()
+    return board
+
+
 class TestNothingChanged:
-    @pytest.mark.asyncio
-    async def test_a_second_refresh_rebuilds_no_cards(self) -> None:
+    async def test_a_second_refresh_rebuilds_no_cards(self, h: Harness) -> None:
         """The ordinary case. A healthy board repaints forever for no
         visible difference; that is the waste this exists to remove."""
-        h = Harness()
-        await h.refresh(COMPONENTS)
-        h.built.clear()
-
         await h.refresh(dict(COMPONENTS))
 
-        assert len(h.cards) == 3, "the first refresh built nothing; test is vacuous"
         assert h.built == [], f"rebuilt {h.built} when nothing changed"
 
-    @pytest.mark.asyncio
-    async def test_the_card_objects_survive(self) -> None:
+    async def test_the_card_objects_survive(self, h: Harness) -> None:
         """Identity is the point: Flet can only send a small diff when
         the objects are the same ones it already knows about."""
-        h = Harness()
-        await h.refresh(COMPONENTS)
         before = list(h.cards)
 
         await h.refresh(dict(COMPONENTS))
@@ -98,21 +99,13 @@ class TestNothingChanged:
 
 
 class TestSomethingChanged:
-    @pytest.mark.asyncio
-    async def test_only_the_changed_component_is_rebuilt(self) -> None:
-        h = Harness()
-        await h.refresh(COMPONENTS)
-        h.built.clear()
-
+    async def test_only_the_changed_component_is_rebuilt(self, h: Harness) -> None:
         moved = dict(COMPONENTS, database=status("database", size="13 MB"))
         await h.refresh(moved)
 
         assert h.built == ["database"]
 
-    @pytest.mark.asyncio
-    async def test_the_untouched_cards_keep_their_identity(self) -> None:
-        h = Harness()
-        await h.refresh(COMPONENTS)
+    async def test_the_untouched_cards_keep_their_identity(self, h: Harness) -> None:
         keep = {name: h.cards[i] for i, name in enumerate(COMPONENTS)}
 
         await h.refresh(dict(COMPONENTS, redis=status("redis", state="unhealthy")))
@@ -121,12 +114,8 @@ class TestSomethingChanged:
         assert h.cards[1] is keep["database"]
         assert h.cards[2] is not keep["redis"], "the changed card must be replaced"
 
-    @pytest.mark.asyncio
-    async def test_the_new_card_lands_in_the_right_slot(self) -> None:
+    async def test_the_new_card_lands_in_the_right_slot(self, h: Harness) -> None:
         """Replacing in place, not appending: order is the layout."""
-        h = Harness()
-        await h.refresh(COMPONENTS)
-
         await h.refresh(dict(COMPONENTS, database=status("database", state="warning")))
 
         assert len(h.cards) == 3
@@ -134,33 +123,22 @@ class TestSomethingChanged:
 
 
 class TestTheComponentSetChanging:
-    @pytest.mark.asyncio
-    async def test_a_new_component_is_added(self) -> None:
-        h = Harness()
-        await h.refresh(COMPONENTS)
-
+    async def test_a_new_component_is_added(self, h: Harness) -> None:
         await h.refresh(dict(COMPONENTS, worker=status("worker")))
 
         assert len(h.cards) == 4
         assert h.cards[3].content.value == "worker:healthy"
 
-    @pytest.mark.asyncio
-    async def test_a_departed_component_is_dropped(self) -> None:
-        h = Harness()
-        await h.refresh(COMPONENTS)
-
+    async def test_a_departed_component_is_dropped(self, h: Harness) -> None:
         remaining = {k: v for k, v in COMPONENTS.items() if k != "redis"}
         await h.refresh(remaining)
 
         assert len(h.cards) == 2
         assert all("redis" not in c.content.value for c in h.cards)
 
-    @pytest.mark.asyncio
-    async def test_a_component_that_returns_is_rebuilt(self) -> None:
+    async def test_a_component_that_returns_is_rebuilt(self, h: Harness) -> None:
         """Its cached status went with it, so it cannot be mistaken for
         unchanged when it comes back."""
-        h = Harness()
-        await h.refresh(COMPONENTS)
         await h.refresh({k: v for k, v in COMPONENTS.items() if k != "redis"})
         h.built.clear()
 

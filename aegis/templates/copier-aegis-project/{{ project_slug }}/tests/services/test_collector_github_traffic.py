@@ -1,486 +1,169 @@
 """
-Tests for GitHubTrafficCollector.
-
-Tests the GitHub API integration, response processing, deduplication,
-and error handling for the GitHub Traffic insight collector.
+Tests for GitHubTrafficCollector: what it asks GitHub, what it keeps of the
+answers, and what it says when there are none.
 """
 
-from unittest.mock import patch
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+from types import SimpleNamespace
 
 import httpx
 import pytest
-from app.services.insights.adapters.collectors.github_traffic import GitHubTrafficCollector
-from app.services.insights.constants import MetricKeys, SourceKeys
-from app.services.insights.models import InsightMetric, InsightMetricType
-
-from tests._github import answering
-from ._collector_fixtures import collector_kwargs, seed_project_for_collector
-from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .test_insights_collectors import _seed_github_traffic
+from app.services.insights.adapters.collectors import base
+from app.services.insights.adapters.collectors.github_traffic import (
+    GitHubTrafficCollector,
+)
+from app.services.insights.constants import MetricKeys, SourceKeys
+from tests._github import answering
 
-# ---------------------------------------------------------------------------
-# Response Fixtures
-# ---------------------------------------------------------------------------
+from ._collector_fixtures import collector_kwargs, seed_project_for_collector
+from .test_collector_service import seed_source, written
 
+MakeCollector = Callable[..., Awaitable[GitHubTrafficCollector]]
 
-CLONES_RESPONSE = {
-    "count": 50,
-    "uniques": 10,
-    "clones": [
-        {"timestamp": "2026-04-10T00:00:00Z", "count": 30, "uniques": 6},
-        {"timestamp": "2026-04-11T00:00:00Z", "count": 20, "uniques": 4},
-    ],
-}
-
-VIEWS_RESPONSE = {
-    "count": 100,
-    "uniques": 25,
-    "views": [
-        {"timestamp": "2026-04-10T00:00:00Z", "count": 60, "uniques": 15},
-        {"timestamp": "2026-04-11T00:00:00Z", "count": 40, "uniques": 10},
-    ],
-}
-
-REFERRERS_RESPONSE = [
-    {"referrer": "Google", "count": 50, "uniques": 10},
-    {"referrer": "github.com", "count": 30, "uniques": 8},
-]
-
-PATHS_RESPONSE = [
-    {
-        "path": "/lbedner/aegis-stack",
-        "title": "aegis-stack",
-        "count": 80,
-        "uniques": 20,
+ANSWERS: dict[str, object] = {
+    "clones": {
+        "count": 50,
+        "uniques": 9,
+        "clones": [
+            {"timestamp": "2026-04-10T00:00:00Z", "count": 30, "uniques": 6},
+            {"timestamp": "2026-04-11T00:00:00Z", "count": 20, "uniques": 4},
+        ],
     },
-    {
-        "path": "/lbedner/aegis-stack/issues",
-        "title": "Issues",
-        "count": 15,
-        "uniques": 5,
+    "views": {
+        "count": 100,
+        "uniques": 21,
+        "views": [
+            {"timestamp": "2026-04-10T00:00:00Z", "count": 60, "uniques": 15},
+            {"timestamp": "2026-04-11T00:00:00Z", "count": 40, "uniques": 10},
+        ],
     },
-]
+    "referrers": [
+        {"referrer": "Google", "count": 50, "uniques": 10},
+        {"referrer": "github.com", "count": 30, "uniques": 8},
+    ],
+    "paths": [{"path": "/a/b", "title": "b", "count": 80, "uniques": 20}],
+}
 
 
 def _traffic(request: httpx.Request) -> httpx.Response:
     """The four traffic endpoints, each its answer."""
-    answers = {
-        "clones": CLONES_RESPONSE,
-        "views": VIEWS_RESPONSE,
-        "referrers": REFERRERS_RESPONSE,
-        "paths": PATHS_RESPONSE,
+    return httpx.Response(200, json=ANSWERS[request.url.path.rpartition("/")[2]])
+
+
+def _silent(_: httpx.Request) -> httpx.Response:
+    raise httpx.ReadTimeout("Network timeout")
+
+
+@pytest.fixture
+def collector(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> MakeCollector:
+    """Build it, for a repo that is set up but for what is passed."""
+
+    async def make(**but: str | None) -> GitHubTrafficCollector:
+        given: dict[str, str | None] = {
+            "github_token": "token123",
+            "github_owner": "lbedner",
+            "github_repo": "aegis-stack",
+        }
+        given |= but
+        env = {f"INSIGHT_{name.upper()}": value for name, value in given.items()}
+        monkeypatch.setattr(base, "settings", SimpleNamespace(**env))
+        await seed_source(async_db_session, SourceKeys.GITHUB_TRAFFIC)
+        project = await seed_project_for_collector(async_db_session, **given)
+        return GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
+
+    return make
+
+
+async def test_what_it_reads_is_kept_once(
+    async_db_session: AsyncSession,
+    collector: MakeCollector,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = answering(monkeypatch, _traffic)
+    traffic = await collector()
+
+    first, second = [await traffic.collect() for _ in range(2)]
+
+    assert first.success and first.source_key == SourceKeys.GITHUB_TRAFFIC
+    assert (first.rows_written, first.rows_skipped, first.error) == (14, 0, None)
+    assert (second.success, second.rows_written, second.rows_skipped) == (True, 0, 14)
+    at = "/repos/lbedner/aegis-stack/traffic"
+    assert [request.url.path for request in asked[:4]] == [
+        f"{at}/clones",
+        f"{at}/views",
+        f"{at}/popular/referrers",
+        f"{at}/popular/paths",
+    ]
+    assert {r.headers["Authorization"] for r in asked} == {"Bearer token123"}
+
+    rows = await written(async_db_session)
+    assert {key: [row.value for row in its] for key, its in rows.items()} == {
+        MetricKeys.CLONES: [30, 20],
+        MetricKeys.UNIQUE_CLONERS: [6, 4],
+        MetricKeys.VIEWS: [60, 40],
+        MetricKeys.UNIQUE_VISITORS: [15, 10],
+        # GitHub's own totals, not the days' summed.
+        MetricKeys.CLONES_14D: [50],
+        MetricKeys.CLONES_14D_UNIQUE: [9],
+        MetricKeys.VIEWS_14D: [100],
+        MetricKeys.VIEWS_14D_UNIQUE: [21],
+        MetricKeys.REFERRERS: [2],
+        MetricKeys.POPULAR_PATHS: [1],
     }
-    return httpx.Response(200, json=answers[request.url.path.rpartition("/")[2]])
-
-
-# ---------------------------------------------------------------------------
-# Tests: Successful Collection
-# ---------------------------------------------------------------------------
-
-
-class TestGitHubTrafficCollectorSuccess:
-    """Tests for successful GitHub API data collection."""
-
-    @pytest.mark.asyncio
-    async def test_collect_success(self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Successful collection processes all 4 API endpoints and stores data."""
-        await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-
-        # Mock settings
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "test-token"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            answering(monkeypatch, _traffic)
-            result = await collector.collect()
-
-        assert result.success is True
-        assert result.source_key == SourceKeys.GITHUB_TRAFFIC
-        # 2 clones entries * 2 metrics (clones + unique_cloners) = 4
-        # 2 views entries * 2 metrics (views + unique_visitors) = 4
-        # 1 referrers row + 1 paths row = 2
-        # 4 server-side 14d rolling totals (clones_14d, clones_14d_unique,
-        #   views_14d, views_14d_unique) — one row each, latest day = 4
-        # Total = 14
-        assert result.rows_written == 14
-        assert result.rows_skipped == 0
-        assert result.error is None
-
-        # Verify metrics were written to database
-        clones_metric = await async_db_session.exec(
-            select(InsightMetric)
-            .join(InsightMetricType)
-            .where(InsightMetricType.key == MetricKeys.CLONES)
-        )
-        assert len(clones_metric.all()) == 2  # One for each day
-
-
-# ---------------------------------------------------------------------------
-# Tests: Missing Configuration
-# ---------------------------------------------------------------------------
-
-
-class TestGitHubTrafficCollectorMissingConfig:
-    """Tests for missing or incomplete settings."""
-
-    @pytest.mark.asyncio
-    async def test_collect_missing_token(self, async_db_session: AsyncSession) -> None:
-        """Collection fails when INSIGHT_GITHUB_TOKEN is missing."""
-        await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner='lbedner', github_repo='aegis-stack', github_token=None)
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = ""
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            result = await collector.collect()
-
-        assert result.success is False
-        assert "Missing" in result.error
-        assert result.rows_written == 0
-        assert result.rows_skipped == 0
-
-    @pytest.mark.asyncio
-    async def test_collect_missing_owner(self, async_db_session: AsyncSession) -> None:
-        """Collection fails when INSIGHT_GITHUB_OWNER is missing."""
-        await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner=None, github_repo='aegis-stack', github_token='token123')
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "test-token"
-            mock_settings.INSIGHT_GITHUB_OWNER = ""
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            result = await collector.collect()
-
-        assert result.success is False
-        assert "Missing" in result.error
-
-    @pytest.mark.asyncio
-    async def test_collect_missing_repo(self, async_db_session: AsyncSession) -> None:
-        """Collection fails when INSIGHT_GITHUB_REPO is missing."""
-        await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner='lbedner', github_repo=None, github_token='token123')
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "test-token"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = ""
-
-            result = await collector.collect()
-
-        assert result.success is False
-        assert "Missing" in result.error
-
-
-# ---------------------------------------------------------------------------
-# Tests: Deduplication (Idempotency)
-# ---------------------------------------------------------------------------
-
-
-class TestGitHubTrafficCollectorDeduplication:
-    """Tests for deduplication behavior on repeated collections."""
-
-    @pytest.mark.asyncio
-    async def test_collect_deduplication(self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Running collect twice with same data skips duplicates on second run."""
-        await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "test-token"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            # First collection
-            answering(monkeypatch, _traffic)
-            result1 = await collector.collect()
-
-            assert result1.success is True
-            # Same total as test_collect_success (10 base + 4 14d rolling).
-            assert result1.rows_written == 14
-            assert result1.rows_skipped == 0
-
-            # Second collection with same data
-            answering(monkeypatch, _traffic)
-            result2 = await collector.collect()
-
-            assert result2.success is True
-            assert result2.rows_written == 0  # All rows already exist
-            assert result2.rows_skipped == 14
-
-
-# ---------------------------------------------------------------------------
-# Tests: API Errors
-# ---------------------------------------------------------------------------
-
-
-class TestGitHubTrafficCollectorAPIErrors:
-    """Tests for HTTP errors and malformed responses."""
-
-    @pytest.mark.asyncio
-    async def test_collect_api_error_403(self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Collection fails gracefully on HTTP 403 error."""
-        await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "invalid-token"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            answering(monkeypatch, lambda _: httpx.Response(403, text="Forbidden"))
-            result = await collector.collect()
-
-        assert result.success is False
-        assert "403" in result.error
-        assert result.rows_written == 0
-
-    @pytest.mark.asyncio
-    async def test_a_spent_rate_limit_puts_the_run_off(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """GitHub asking to come back later is no failure: nothing is
-        written, and the next run reads it all."""
-        await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_token="token123")
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "test-token"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-            answering(
-                monkeypatch,
-                lambda _: httpx.Response(429, headers={"retry-after": "1800"}),
-            )
-            result = await collector.collect()
-
-        assert result.success and result.skipped
-        assert result.rows_written == 0
-        assert "30 min" in (result.error or "")
-
-    @pytest.mark.asyncio
-    async def test_collect_api_error_500(self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Collection fails gracefully on HTTP 500 error."""
-        await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "test-token"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            answering(monkeypatch, lambda _: httpx.Response(500, text="Internal Server Error"))
-            result = await collector.collect()
-
-        assert result.success is False
-        assert "500" in result.error
-
-    @pytest.mark.asyncio
-    async def test_collect_generic_exception(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Collection fails gracefully on unexpected exceptions."""
-        await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "test-token"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            def silent(_: httpx.Request) -> httpx.Response:
-                raise httpx.ReadTimeout("Network timeout")
-
-            answering(monkeypatch, silent)
-            result = await collector.collect()
-
-        assert result.success is False
-        assert "Network timeout" in result.error
-
-
-# ---------------------------------------------------------------------------
-# Tests: Data Processing
-# ---------------------------------------------------------------------------
-
-
-class TestGitHubTrafficCollectorProcessing:
-    """Tests for individual data processing methods."""
-
-    @pytest.mark.asyncio
-    async def test_process_clones(self, async_db_session: AsyncSession) -> None:
-        """_process_clones correctly parses timestamps and creates metrics."""
-        _, metric_types = await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-        written, skipped = await collector._process_clones(CLONES_RESPONSE)
-
-        # 2 clone entries * 2 metrics (clones + unique_cloners) = 4
-        assert written == 4
-        assert skipped == 0
-
-    @pytest.mark.asyncio
-    async def test_process_views(self, async_db_session: AsyncSession) -> None:
-        """_process_views correctly parses timestamps and creates metrics."""
-        _, metric_types = await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-        written, skipped = await collector._process_views(VIEWS_RESPONSE)
-
-        # 2 view entries * 2 metrics (views + unique_visitors) = 4
-        assert written == 4
-        assert skipped == 0
-
-    @pytest.mark.asyncio
-    async def test_process_referrers(self, async_db_session: AsyncSession) -> None:
-        """_process_referrers creates single snapshot row with metadata."""
-        _, metric_types = await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-        written, skipped = await collector._process_referrers(REFERRERS_RESPONSE)
-
-        # Single snapshot row for all referrers
-        assert written == 1
-        assert skipped == 0
-
-        # Verify metadata was stored
-        result = await async_db_session.exec(
-            select(InsightMetric)
-            .join(InsightMetricType)
-            .where(InsightMetricType.key == MetricKeys.REFERRERS)
-        )
-        metrics = result.all()
-        assert len(metrics) == 1
-        assert metrics[0].metadata_ is not None
-        assert "Google" in metrics[0].metadata_
-
-    @pytest.mark.asyncio
-    async def test_process_popular_paths(self, async_db_session: AsyncSession) -> None:
-        """_process_popular_paths creates single snapshot row with path metadata."""
-        _, metric_types = await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-        written, skipped = await collector._process_popular_paths(PATHS_RESPONSE)
-
-        # Single snapshot row for all paths
-        assert written == 1
-        assert skipped == 0
-
-        # Verify metadata structure
-        result = await async_db_session.exec(
-            select(InsightMetric)
-            .join(InsightMetricType)
-            .where(InsightMetricType.key == MetricKeys.POPULAR_PATHS)
-        )
-        metrics = result.all()
-        assert len(metrics) == 1
-        assert metrics[0].metadata_ is not None
-        assert "paths" in metrics[0].metadata_
-
-
-# ---------------------------------------------------------------------------
-# Tests: HTTP Headers and Authorization
-# ---------------------------------------------------------------------------
-
-
-class TestGitHubTrafficCollectorHeaders:
-    """Tests for correct HTTP headers and authentication."""
-
-    @pytest.mark.asyncio
-    async def test_collect_sets_correct_headers(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Collection sets correct GitHub API headers."""
-        await _seed_github_traffic(async_db_session)
-        # Token here MUST match the value the test asserts on below.
-        project = await seed_project_for_collector(
-            async_db_session,
-            github_owner="lbedner",
-            github_repo="aegis-stack",
-            github_token="test-token-123",
-        )
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "test-token-123"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            asked = answering(monkeypatch, _traffic)
-            await collector.collect()
-            assert asked[0].headers["Authorization"] == "Bearer test-token-123"
-
-    @pytest.mark.asyncio
-    async def test_collect_uses_correct_urls(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Collection requests correct GitHub API endpoints."""
-        await _seed_github_traffic(async_db_session)
-        project = await seed_project_for_collector(async_db_session, github_owner="lbedner", github_repo="aegis-stack", github_token="token123")
-
-        collector = GitHubTrafficCollector(async_db_session, **collector_kwargs(project))
-
-        with patch(
-            "app.services.insights.adapters.collectors.base.settings"
-        ) as mock_settings:
-            mock_settings.INSIGHT_GITHUB_TOKEN = "test-token"
-            mock_settings.INSIGHT_GITHUB_OWNER = "lbedner"
-            mock_settings.INSIGHT_GITHUB_REPO = "aegis-stack"
-
-            asked = answering(monkeypatch, _traffic)
-            await collector.collect()
-
-            # Verify all 4 endpoints were called
-            assert len(asked) == 4
-            calls = [request.url.path for request in asked]
-            assert any("traffic/clones" in call for call in calls)
-            assert any("traffic/views" in call for call in calls)
-            assert any("popular/referrers" in call for call in calls)
-            assert any("popular/paths" in call for call in calls)
+    days = [datetime(2026, 4, 10), datetime(2026, 4, 11)]
+    assert [row.date for row in rows[MetricKeys.CLONES]] == days
+    assert rows[MetricKeys.REFERRERS][0].metadata_ == {
+        "Google": {"views": 50, "uniques": 10},
+        "github.com": {"views": 30, "uniques": 8},
+    }
+    assert rows[MetricKeys.POPULAR_PATHS][0].metadata_ == {
+        "paths": [{"path": "/a/b", "title": "b", "views": 80, "uniques": 20}]
+    }
+
+
+@pytest.mark.parametrize("missing", ["github_token", "github_owner", "github_repo"])
+async def test_it_is_not_collected_without(
+    collector: MakeCollector, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    asked = answering(monkeypatch, _traffic)
+
+    result = await (await collector(**{missing: None})).collect()
+
+    assert result.success is False and "Missing" in (result.error or "")
+    assert (result.rows_written, result.rows_skipped, asked) == (0, 0, [])
+
+
+@pytest.mark.parametrize(
+    ("answer", "told", "put_off"),
+    [
+        (lambda _: httpx.Response(403, text="Forbidden"), "403", False),
+        (lambda _: httpx.Response(500, text="Internal Server Error"), "500", False),
+        (_silent, "Network timeout", False),
+        # Asked to come back later is no failure: the next run reads it all.
+        (
+            lambda _: httpx.Response(429, headers={"retry-after": "1800"}),
+            "30 min",
+            True,
+        ),
+    ],
+)
+async def test_without_an_answer_nothing_is_written(
+    async_db_session: AsyncSession,
+    collector: MakeCollector,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Callable[[httpx.Request], httpx.Response],
+    told: str,
+    put_off: bool,
+) -> None:
+    answering(monkeypatch, answer)
+
+    result = await (await collector()).collect()
+
+    assert (result.success, result.skipped) == (put_off, put_off)
+    assert told in (result.error or "")
+    assert result.rows_written == 0 and await written(async_db_session) == {}

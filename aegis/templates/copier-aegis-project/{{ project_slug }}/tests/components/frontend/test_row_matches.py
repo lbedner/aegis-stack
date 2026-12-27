@@ -10,29 +10,30 @@ The register is deliberately NOT on this path: it pages at 100 rows of a
 miss the rest. That one searches server-side.
 """
 
+from typing import Any
+
+import pytest
+
 from app.components.frontend.dashboard.modals.modal_sections import row_matches
 
+ROW = ["Stop & Shop", "Food & Dining:Groceries", "TOTAL CHECKING (CHASE)"]
 
-class TestRowMatches:
-    def test_an_empty_query_matches_everything(self) -> None:
-        assert row_matches("", ["anything"]) is True
 
-    def test_it_searches_every_value_given(self) -> None:
-        row = ["Stop & Shop", "Food & Dining:Groceries", "TOTAL CHECKING (CHASE)"]
-        assert row_matches("groceries", row) is True
-        assert row_matches("chase", row) is True
-        assert row_matches("stop", row) is True
-
-    def test_it_is_case_insensitive(self) -> None:
-        assert row_matches("ChAsE", ["TOTAL CHECKING (CHASE)"]) is True
-
-    def test_no_match_is_false(self) -> None:
-        assert row_matches("zzz", ["Stop & Shop", "Groceries"]) is False
-
-    def test_none_and_numbers_do_not_blow_up(self) -> None:
-        """Rows carry None for an unset category and ints for cents."""
-        assert row_matches("500", [None, 500, "x"]) is True
-        assert row_matches("x", [None, 500, "x"]) is True
-
-    def test_whitespace_only_is_treated_as_empty(self) -> None:
-        assert row_matches("   ", ["anything"]) is True
+@pytest.mark.parametrize(
+    ("query", "row", "found"),
+    [
+        pytest.param("", ROW, True, id="no_query"),
+        pytest.param("   ", ROW, True, id="only_spaces"),
+        pytest.param("stop", ROW, True, id="the_first_value"),
+        pytest.param("groceries", ROW, True, id="a_later_value"),
+        pytest.param("ChAsE", ROW, True, id="any_case"),
+        pytest.param("zzz", ROW, False, id="nothing_like_it"),
+        # Rows carry None for an unset category and ints for cents.
+        pytest.param("500", [None, 500, "x"], True, id="a_number"),
+        pytest.param("x", [None, 500, "x"], True, id="past_a_none"),
+    ],
+)
+def test_a_query_is_looked_for_in_every_value(
+    query: str, row: list[Any], found: bool
+) -> None:
+    assert row_matches(query, row) is found

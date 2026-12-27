@@ -6,19 +6,52 @@ registration, argument plumbing, and console output only - the behavior itself
 is covered by the service-layer tests.
 """
 
-
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
+
+import pytest
 
 from tests._cli import invoke
 from tests._session import opens
 
+FINANCE = "app.services.finance"
+SEED = f"{FINANCE}.seeds.demo_seed"
+{%- if finance_plaid or finance_snaptrade %}
+CONNECTIONS = f"{FINANCE}.adapters.providers.connections"
+{%- endif %}
 
-def _fake_session_cm() -> tuple[AsyncMock, Any]:
-    """A stand-in for ``get_async_session`` yielding a mock session."""
+Stub = Callable[..., AsyncMock]
+
+
+@pytest.fixture(autouse=True)
+def session(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """The session the command opens for itself."""
     session = AsyncMock()
-    return session, opens(session)
+    monkeypatch.setattr("app.core.db.get_async_session", opens(session))
+    return session
+
+
+@pytest.fixture
+def stub(monkeypatch: pytest.MonkeyPatch) -> Stub:
+    """``stub(path, answer)``: what the command calls, stood in for by
+    something that answers (or raises) ``answer`` and keeps its calls."""
+
+    def _stub(path: str, answer: Any) -> AsyncMock:
+        raises = answer if isinstance(answer, Exception) else None
+        mock = AsyncMock(return_value=answer, side_effect=raises)
+        monkeypatch.setattr(path, mock)
+        return mock
+
+    return _stub
+
+
+def _finance(*args: str, code: int = 0, input: str | None = None) -> str:
+    """What ``finance <args>`` printed, having exited with ``code``."""
+    result = invoke(["finance", *args], input=input)
+    assert result.exit_code == code, result.output
+    return result.output
 
 
 def _seed_result(**overrides: Any) -> SimpleNamespace:
@@ -35,135 +68,64 @@ def _seed_result(**overrides: Any) -> SimpleNamespace:
         "skipped": False,
         "reset": False,
     }
-    base.update(overrides)
-    return SimpleNamespace(**base)
+    return SimpleNamespace(**base | overrides)
 
 
 class TestSeedDemo:
-    def test_reports_what_it_seeded(self) -> None:
-        session, cm = _fake_session_cm()
-        mock_seed = AsyncMock(return_value=_seed_result())
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch("app.services.finance.seeds.demo_seed.seed_demo", new=mock_seed),
-        ):
-            result = invoke(["finance", "seed-demo", "--owner-user-id", "1", "--yes"])
-        assert result.exit_code == 0
-        assert "247" in result.output
-        assert "213" in result.output
-        assert mock_seed.await_args.kwargs["owner_user_id"] == 1
-        assert mock_seed.await_args.kwargs["reset"] is False
+    def test_reports_what_it_seeded_and_never_asks_with_yes(
+        self, stub: Stub, session: AsyncMock
+    ) -> None:
+        count = stub(f"{SEED}.count_foreign_accounts", 3)
+        seed = stub(f"{SEED}.seed_demo", _seed_result())
+        said = _finance("seed-demo", "--owner-user-id", "1", "--yes")
+        assert "247" in said
+        assert "213" in said
+        assert seed.await_args.kwargs["owner_user_id"] == 1
+        assert seed.await_args.kwargs["reset"] is False
         session.commit.assert_awaited_once()
+        count.assert_not_awaited()
 
-    def test_already_seeded_says_so_without_failing(self) -> None:
-        _session, cm = _fake_session_cm()
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.seeds.demo_seed.seed_demo",
-                new=AsyncMock(return_value=_seed_result(skipped=True)),
-            ),
-        ):
-            result = invoke(["finance", "seed-demo", "--yes"])
-        assert result.exit_code == 0
-        assert "--reset" in result.output
+    def test_already_seeded_says_so_without_failing(self, stub: Stub) -> None:
+        stub(f"{SEED}.seed_demo", _seed_result(skipped=True))
+        assert "--reset" in _finance("seed-demo", "--yes")
 
-    def test_reset_flag_reaches_the_seeder(self) -> None:
-        _session, cm = _fake_session_cm()
-        mock_seed = AsyncMock(return_value=_seed_result(reset=True))
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch("app.services.finance.seeds.demo_seed.seed_demo", new=mock_seed),
-        ):
-            result = invoke(["finance", "seed-demo", "--reset", "--months", "6", "--yes"]
-            )
-        assert result.exit_code == 0
-        assert mock_seed.await_args.kwargs["reset"] is True
-        assert mock_seed.await_args.kwargs["months"] == 6
+    def test_reset_and_months_reach_the_seeder(self, stub: Stub) -> None:
+        seed = stub(f"{SEED}.seed_demo", _seed_result(reset=True))
+        _finance("seed-demo", "--reset", "--months", "6", "--yes")
+        assert seed.await_args.kwargs["reset"] is True
+        assert seed.await_args.kwargs["months"] == 6
 
     def test_months_out_of_range_is_rejected(self) -> None:
-        result = invoke(["finance", "seed-demo", "--months", "0"])
-        assert result.exit_code != 0
+        _finance("seed-demo", "--months", "0", code=2)
 
-    def test_existing_accounts_prompt_before_seeding(self) -> None:
+    @pytest.mark.parametrize(
+        ("accounts", "answer", "code", "seeded"),
+        [
+            pytest.param(3, "n\n", 1, 0, id="declined"),
+            pytest.param(3, "y\n", 0, 1, id="accepted"),
+            pytest.param(0, None, 0, 1, id="an_empty_install_is_not_asked"),
+        ],
+    )
+    def test_existing_accounts_prompt_before_seeding(
+        self, stub: Stub, accounts: int, answer: str | None, code: int, seeded: int
+    ) -> None:
         """Seeding into real data is the risky case, so it asks first."""
-        _session, cm = _fake_session_cm()
-        mock_seed = AsyncMock(return_value=_seed_result())
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.seeds.demo_seed.count_foreign_accounts",
-                new=AsyncMock(return_value=3),
-            ),
-            patch("app.services.finance.seeds.demo_seed.seed_demo", new=mock_seed),
-        ):
-            declined = invoke(["finance", "seed-demo"], input="n\n")
-            accepted = invoke(["finance", "seed-demo"], input="y\n")
-        assert declined.exit_code == 1
-        assert "3" in declined.output
-        assert accepted.exit_code == 0
-        assert mock_seed.await_count == 1
+        stub(f"{SEED}.count_foreign_accounts", accounts)
+        seed = stub(f"{SEED}.seed_demo", _seed_result())
+        said = _finance("seed-demo", input=answer, code=code)
+        assert ("3" in said) or not accounts
+        assert seed.await_count == seeded
 
-    def test_yes_skips_the_prompt(self) -> None:
-        _session, cm = _fake_session_cm()
-        mock_count = AsyncMock(return_value=3)
-        mock_seed = AsyncMock(return_value=_seed_result())
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.seeds.demo_seed.count_foreign_accounts",
-                new=mock_count,
-            ),
-            patch("app.services.finance.seeds.demo_seed.seed_demo", new=mock_seed),
-        ):
-            result = invoke(["finance", "seed-demo", "--yes"])
-        assert result.exit_code == 0
-        mock_count.assert_not_awaited()
-        mock_seed.assert_awaited_once()
-
-    def test_empty_install_does_not_prompt(self) -> None:
-        _session, cm = _fake_session_cm()
-        mock_seed = AsyncMock(return_value=_seed_result())
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.seeds.demo_seed.count_foreign_accounts",
-                new=AsyncMock(return_value=0),
-            ),
-            patch("app.services.finance.seeds.demo_seed.seed_demo", new=mock_seed),
-        ):
-            result = invoke(["finance", "seed-demo"])
-        assert result.exit_code == 0
-        mock_seed.assert_awaited_once()
-
-    def test_clear_removes_without_reseeding(self) -> None:
-        session, cm = _fake_session_cm()
-        mock_clear = AsyncMock(return_value=6)
-        mock_seed = AsyncMock(return_value=_seed_result())
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch("app.services.finance.seeds.demo_seed.clear_demo", new=mock_clear),
-            patch("app.services.finance.seeds.demo_seed.seed_demo", new=mock_seed),
-        ):
-            result = invoke(["finance", "seed-demo", "--clear"])
-        assert result.exit_code == 0
-        assert "6" in result.output
-        mock_seed.assert_not_awaited()
-        assert mock_clear.await_args.kwargs["owner_user_id"] is None
+    @pytest.mark.parametrize(("cleared", "said"), [(6, "6"), (0, "No demo")])
+    def test_clear_removes_without_reseeding(
+        self, stub: Stub, session: AsyncMock, cleared: int, said: str
+    ) -> None:
+        clear = stub(f"{SEED}.clear_demo", cleared)
+        seed = stub(f"{SEED}.seed_demo", _seed_result())
+        assert said in _finance("seed-demo", "--clear")
+        seed.assert_not_awaited()
+        assert clear.await_args.kwargs["owner_user_id"] is None
         session.commit.assert_awaited_once()
-
-    def test_clear_with_nothing_seeded_says_so(self) -> None:
-        _session, cm = _fake_session_cm()
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.seeds.demo_seed.clear_demo",
-                new=AsyncMock(return_value=0),
-            ),
-        ):
-            result = invoke(["finance", "seed-demo", "--clear"])
-        assert result.exit_code == 0
-        assert "No demo" in result.output
 {%- if finance_plaid or finance_snaptrade %}
 
 
@@ -177,237 +139,105 @@ def _sync_result(**overrides: Any) -> SimpleNamespace:
         "holdings": 1,
         "trades": 2,
     }
-    base.update(overrides)
-    return SimpleNamespace(**base)
+    return SimpleNamespace(**base | overrides)
 
 
 class TestSync:
-    def test_sync_reports_each_connection(self) -> None:
-        session, cm = _fake_session_cm()
-        mock_sync = AsyncMock(return_value=[_sync_result()])
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.adapters.providers.connections.sync_owner_connections",
-                new=mock_sync,
-            ),
-        ):
-            result = invoke(["finance", "sync", "--owner-user-id", "1"])
-        assert result.exit_code == 0
-        assert "Connection #7" in result.output
-        assert mock_sync.await_args.kwargs["owner_user_id"] == 1
+    def test_sync_reports_each_connection(
+        self, stub: Stub, session: AsyncMock
+    ) -> None:
+        sync = stub(f"{CONNECTIONS}.sync_owner_connections", [_sync_result()])
+        assert "Connection #7" in _finance("sync", "--owner-user-id", "1")
+        assert sync.await_args.kwargs["owner_user_id"] == 1
         session.commit.assert_awaited_once()
 
-    def test_sync_without_connections_is_a_noop(self) -> None:
-        _session, cm = _fake_session_cm()
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.adapters.providers.connections.sync_owner_connections",
-                new=AsyncMock(return_value=[]),
-            ),
-        ):
-            result = invoke(["finance", "sync"])
-        assert result.exit_code == 0
-        assert "No provider connections" in result.output
+    def test_sync_without_connections_is_a_noop(self, stub: Stub) -> None:
+        stub(f"{CONNECTIONS}.sync_owner_connections", [])
+        assert "No provider connections" in _finance("sync")
 
-    def test_sync_single_connection(self) -> None:
-        _session, cm = _fake_session_cm()
-        mock_one = AsyncMock(return_value=_sync_result())
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.adapters.providers.connections.sync_one_connection",
-                new=mock_one,
-            ),
-        ):
-            result = invoke(["finance", "sync", "--connection-id", "7"])
-        assert result.exit_code == 0
-        assert "Connection #7" in result.output
-        assert mock_one.await_args.args[1] == 7
-
-    def test_sync_single_connection_not_found_exits_nonzero(self) -> None:
-        _session, cm = _fake_session_cm()
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.adapters.providers.connections.sync_one_connection",
-                new=AsyncMock(return_value=None),
-            ),
-        ):
-            result = invoke(["finance", "sync", "--connection-id", "42"])
-        assert result.exit_code == 1
-        assert "not found" in result.output.lower()
+    @pytest.mark.parametrize(
+        ("found", "code", "said"),
+        [(_sync_result(), 0, "connection #7"), (None, 1, "not found")],
+        ids=["found", "not_found"],
+    )
+    def test_sync_single_connection(
+        self, stub: Stub, found: SimpleNamespace | None, code: int, said: str
+    ) -> None:
+        one = stub(f"{CONNECTIONS}.sync_one_connection", found)
+        assert said in _finance("sync", "--connection-id", "7", code=code).lower()
+        assert one.await_args.args[1] == 7
 {%- if finance_plaid %}
 
 
 class TestFireWebhook:
-    def test_fires_and_reports_each_connection(self) -> None:
-        _session, cm = _fake_session_cm()
-        mock_fire = AsyncMock(return_value=[7])
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.adapters.providers.connections.fire_sandbox_webhook",
-                new=mock_fire,
-            ),
-        ):
-            result = invoke(["finance", "fire-webhook", "--owner-user-id", "1"])
-        assert result.exit_code == 0
-        assert "connection #7" in result.output
-        assert mock_fire.await_args.kwargs["owner_user_id"] == 1
-        assert mock_fire.await_args.kwargs["webhook_code"] == (
-            "SYNC_UPDATES_AVAILABLE"
-        )
+    @pytest.mark.parametrize(
+        ("fired", "said"), [([7], "connection #7"), ([], "No Plaid connections")]
+    )
+    def test_fires_and_reports_each_connection(
+        self, stub: Stub, fired: list[int], said: str
+    ) -> None:
+        fire = stub(f"{CONNECTIONS}.fire_sandbox_webhook", fired)
+        assert said in _finance("fire-webhook", "--owner-user-id", "1")
+        assert fire.await_args.kwargs["owner_user_id"] == 1
+        assert fire.await_args.kwargs["webhook_code"] == "SYNC_UPDATES_AVAILABLE"
 
-    def test_no_connections_is_a_noop(self) -> None:
-        _session, cm = _fake_session_cm()
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.adapters.providers.connections.fire_sandbox_webhook",
-                new=AsyncMock(return_value=[]),
-            ),
-        ):
-            result = invoke(["finance", "fire-webhook"])
-        assert result.exit_code == 0
-        assert "No Plaid connections" in result.output
-
-    def test_provider_error_maps_to_exit_1(self) -> None:
+    def test_provider_error_maps_to_exit_1(self, stub: Stub) -> None:
         from app.services.finance.adapters.providers.plaid import PlaidError
 
-        _session, cm = _fake_session_cm()
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.adapters.providers.connections.fire_sandbox_webhook",
-                new=AsyncMock(
-                    side_effect=PlaidError("sandbox_only", "not in sandbox")
-                ),
-            ),
-        ):
-            result = invoke(["finance", "fire-webhook"])
-        assert result.exit_code == 1
-        assert "sandbox_only" in result.output
+        error = PlaidError("sandbox_only", "not in sandbox")
+        stub(f"{CONNECTIONS}.fire_sandbox_webhook", error)
+        assert "sandbox_only" in _finance("fire-webhook", code=1)
 {%- endif %}
 {%- if finance_snaptrade %}
 
 
 class TestSnapTradeConnect:
-    def test_connect_prints_the_portal_url(self) -> None:
-        session, cm = _fake_session_cm()
-        connection = SimpleNamespace(id=3)
-        portal_url = "https://app.snaptrade.com/connect?token=abc"
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.adapters.providers.connections.start_snaptrade_connect",
-                new=AsyncMock(return_value=(connection, portal_url)),
-            ),
-        ):
-            result = invoke(["finance", "snaptrade", "connect", "-u", "1"])
-        assert result.exit_code == 0
-        assert portal_url in result.output
+    def test_connect_prints_the_portal_url(
+        self, stub: Stub, session: AsyncMock
+    ) -> None:
+        portal = "https://app.snaptrade.com/connect?token=abc"
+        stub(
+            f"{CONNECTIONS}.start_snaptrade_connect", (SimpleNamespace(id=3), portal)
+        )
+        assert portal in _finance("snaptrade", "connect", "-u", "1")
         session.commit.assert_awaited_once()
 
-    def test_complete_adopts_and_reports(self) -> None:
-        session, cm = _fake_session_cm()
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.adapters.providers.connections.complete_snaptrade_connect",
-                new=AsyncMock(return_value=[_sync_result(connection_id=3)]),
-            ),
-        ):
-            result = invoke(["finance", "snaptrade", "complete", "-u", "1"])
-        assert result.exit_code == 0
-        assert "Connected #3" in result.output
-        session.commit.assert_awaited_once()
-
-    def test_complete_before_portal_finish_exits_nonzero(self) -> None:
-        _session, cm = _fake_session_cm()
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.adapters.providers.connections.complete_snaptrade_connect",
-                new=AsyncMock(return_value=[]),
-            ),
-        ):
-            result = invoke(["finance", "snaptrade", "complete"])
-        assert result.exit_code == 1
-        assert "No new authorization" in result.output
-
-    def test_connect_maps_provider_error_to_exit_1(self) -> None:
+    def test_connect_maps_provider_error_to_exit_1(self, stub: Stub) -> None:
         from app.services.finance.adapters.providers.snaptrade import SnapTradeError
 
-        _session, cm = _fake_session_cm()
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.adapters.providers.connections.start_snaptrade_connect",
-                new=AsyncMock(
-                    side_effect=SnapTradeError("missing_credentials", "not set")
-                ),
-            ),
-        ):
-            result = invoke(["finance", "snaptrade", "connect"])
-        assert result.exit_code == 1
-        assert "missing_credentials" in result.output
-{%- endif %}
-{%- endif %}
-{%- endif %}
+        error = SnapTradeError("missing_credentials", "not set")
+        stub(f"{CONNECTIONS}.start_snaptrade_connect", error)
+        assert "missing_credentials" in _finance("snaptrade", "connect", code=1)
 
-class TestRecomputePayeeAliases:
-    def test_reports_what_it_learned(self) -> None:
-        session, cm = _fake_session_cm()
-        rebuild = AsyncMock(
-            return_value={"transactions": 11189, "keys": 240, "ambiguous": 0}
-        )
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.service.FinanceService.recompute_payee_aliases",
-                new=rebuild,
-            ),
-        ):
-            result = invoke(["finance", "recompute-payee-aliases", "--owner-user-id", "1"]
-            )
-        assert result.exit_code == 0
-        assert "240 payee key(s)" in result.output
-        assert "11189 named transaction(s)" in result.output
-        assert rebuild.await_args.kwargs["owner_user_id"] == 1
+    def test_complete_adopts_and_reports(self, stub: Stub, session: AsyncMock) -> None:
+        adopted = [_sync_result(connection_id=3)]
+        stub(f"{CONNECTIONS}.complete_snaptrade_connect", adopted)
+        assert "Connected #3" in _finance("snaptrade", "complete", "-u", "1")
         session.commit.assert_awaited_once()
 
-    def test_keys_covering_two_payees_are_called_out(self) -> None:
-        """The ledger declining to guess is the useful half of the
-        report, not an error to bury."""
-        _session, cm = _fake_session_cm()
-        rebuild = AsyncMock(
-            return_value={"transactions": 11189, "keys": 240, "ambiguous": 5}
-        )
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.service.FinanceService.recompute_payee_aliases",
-                new=rebuild,
-            ),
-        ):
-            result = invoke(["finance", "recompute-payee-aliases"])
-        assert result.exit_code == 0
-        assert "5 key(s) cover more than one payee" in result.output
+    def test_complete_before_portal_finish_exits_nonzero(self, stub: Stub) -> None:
+        stub(f"{CONNECTIONS}.complete_snaptrade_connect", [])
+        assert "No new authorization" in _finance("snaptrade", "complete", code=1)
+{%- endif %}
+{%- endif %}
 
-    def test_a_clean_rebuild_says_nothing_about_conflicts(self) -> None:
-        _session, cm = _fake_session_cm()
-        rebuild = AsyncMock(
-            return_value={"transactions": 12, "keys": 3, "ambiguous": 0}
-        )
-        with (
-            patch("app.core.db.get_async_session", new=cm),
-            patch(
-                "app.services.finance.service.FinanceService.recompute_payee_aliases",
-                new=rebuild,
-            ),
-        ):
-            result = invoke(["finance", "recompute-payee-aliases"])
-        assert result.exit_code == 0
-        assert "more than one payee" not in result.output
+
+@pytest.mark.parametrize("ambiguous", [0, 5])
+def test_a_payee_rebuild_reports_what_it_learned(
+    stub: Stub, session: AsyncMock, ambiguous: int
+) -> None:
+    """Keys covering two payees are called out, and only then: the ledger
+    declining to guess is the useful half of the report, not an error to
+    bury."""
+    rebuild = stub(
+        f"{FINANCE}.service.FinanceService.recompute_payee_aliases",
+        {"transactions": 11189, "keys": 240, "ambiguous": ambiguous},
+    )
+    said = _finance("recompute-payee-aliases", "--owner-user-id", "1")
+    assert "240 payee key(s)" in said
+    assert "11189 named transaction(s)" in said
+    assert ("5 key(s) cover more than one payee" in said) is bool(ambiguous)
+    assert ("more than one payee" in said) is bool(ambiguous)
+    assert rebuild.await_args.kwargs["owner_user_id"] == 1
+    session.commit.assert_awaited_once()
+{%- endif %}

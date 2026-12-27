@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.services.ai.domains.llm import provider_management
 from app.services.ai.domains.llm.provider_management import (
     PROVIDER_API_KEY_URLS,
     PROVIDER_DEPENDENCIES,
@@ -56,24 +57,21 @@ class TestProviderDependencies:
 class TestCheckProviderDependencyInstalled:
     """Tests for dependency checking function."""
 
-    @patch("importlib.util.find_spec")
-    def test_dependency_installed(self, mock_find_spec: MagicMock) -> None:
-        """Returns True when module spec is found."""
-        mock_find_spec.return_value = MagicMock()  # Non-None spec
-        assert check_provider_dependency_installed("openai") is True
-        mock_find_spec.assert_called_once_with("openai")
+    @pytest.mark.parametrize(
+        ("found", "installed"),
+        [
+            ({"return_value": MagicMock()}, True),
+            ({"return_value": None}, False),
+            ({"side_effect": ModuleNotFoundError("No module")}, False),
+        ],
+    )
+    def test_a_provider_is_installed_where_its_sdk_is_found(
+        self, found: dict[str, Any], installed: bool
+    ) -> None:
+        with patch("importlib.util.find_spec", **found) as find_spec:
+            assert check_provider_dependency_installed("openai") is installed
 
-    @patch("importlib.util.find_spec")
-    def test_dependency_not_installed(self, mock_find_spec: MagicMock) -> None:
-        """Returns False when module spec is None."""
-        mock_find_spec.return_value = None
-        assert check_provider_dependency_installed("anthropic") is False
-
-    @patch("importlib.util.find_spec")
-    def test_dependency_import_error(self, mock_find_spec: MagicMock) -> None:
-        """Returns False when import raises ModuleNotFoundError."""
-        mock_find_spec.side_effect = ModuleNotFoundError("No module")
-        assert check_provider_dependency_installed("google") is False
+        find_spec.assert_called_once_with("openai")
 
     def test_unknown_provider(self) -> None:
         """Returns False for unknown provider names."""
@@ -128,26 +126,17 @@ def test_the_engine_is_the_one_the_picked_model_runs_on(
     assert not inference.get_inference_engine().SERVES
 
 
-class TestGetMissingDependency:
-    """Tests for getting missing dependency package name."""
-
-    @patch(
-        "app.services.ai.domains.llm.provider_management.check_provider_dependency_installed"
+@pytest.mark.parametrize(
+    ("installed", "missing"), [(False, "pydantic-ai-slim[google]"), (True, None)]
+)
+def test_a_missing_dependency_is_named_by_what_to_install(
+    monkeypatch: pytest.MonkeyPatch, installed: bool, missing: str | None
+) -> None:
+    monkeypatch.setattr(
+        provider_management, "check_provider_dependency_installed", lambda p: installed
     )
-    def test_returns_package_when_not_installed(self, mock_check: MagicMock) -> None:
-        """Returns package name when dependency is not installed."""
-        mock_check.return_value = False
-        result = get_missing_dependency("google")
-        assert result == "pydantic-ai-slim[google]"
 
-    @patch(
-        "app.services.ai.domains.llm.provider_management.check_provider_dependency_installed"
-    )
-    def test_returns_none_when_installed(self, mock_check: MagicMock) -> None:
-        """Returns None when dependency is already installed."""
-        mock_check.return_value = True
-        result = get_missing_dependency("openai")
-        assert result is None
+    assert get_missing_dependency("google") == missing
 
 
 class TestEnvFileOperations:
@@ -181,92 +170,65 @@ WITH_QUOTES="quoted value"
         result = read_env_file(env_file)
         assert result == {}
 
-    def test_update_env_file_add_new_key(self, tmp_path: Path) -> None:
-        """Add new key to existing .env file."""
-        env_file = tmp_path / ".env"
-        env_file.write_text("EXISTING=value\n")
-
-        update_env_file({"NEW_KEY": "new_value"}, env_file)
-
-        content = env_file.read_text()
-        assert "EXISTING=value" in content
-        assert "NEW_KEY=new_value" in content
-
-    def test_update_env_file_update_existing_key(self, tmp_path: Path) -> None:
-        """Update existing key in .env file."""
-        env_file = tmp_path / ".env"
-        env_file.write_text("MY_KEY=old_value\n")
-
-        update_env_file({"MY_KEY": "new_value"}, env_file)
-
-        content = env_file.read_text()
-        assert "MY_KEY=new_value" in content
-        assert "old_value" not in content
-
-    def test_update_env_file_preserves_comments(self, tmp_path: Path) -> None:
-        """Comments and formatting are preserved when updating."""
-        env_file = tmp_path / ".env"
-        env_file.write_text("# Important comment\nKEY=value\n")
-
-        update_env_file({"NEW": "test"}, env_file)
-
-        content = env_file.read_text()
-        assert "# Important comment" in content
-
-    def test_update_env_file_create_new(self, tmp_path: Path) -> None:
-        """Create new .env file if it doesn't exist."""
-        env_file = tmp_path / ".env"
-
-        update_env_file({"NEW_KEY": "value"}, env_file)
-
-        assert env_file.exists()
-        content = env_file.read_text()
-        assert "NEW_KEY=value" in content
-
-
-class TestGetExistingApiKey:
-    """Tests for checking existing API keys."""
-
-    def test_from_env_file(self, tmp_path: Path) -> None:
-        """API key found in .env file."""
-        env_file = tmp_path / ".env"
-        env_file.write_text("OPENAI_API_KEY=sk-test-key\n")
-
-        result = get_existing_api_key("openai", env_file)
-        assert result == "sk-test-key"
-
-    def test_from_environment_takes_precedence(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("held", "updates", "left"),
+        [
+            (None, {"NEW": "value"}, "NEW=value\n"),
+            (
+                "# Important\nKEPT=1\nKEY=old\n",
+                {"KEY": "new"},
+                "# Important\nKEPT=1\nKEY=new\n",
+            ),
+            ("# Important\nKEPT=1\n", {"NEW": "2"}, "# Important\nKEPT=1\n\nNEW=2\n"),
+        ],
+        ids=["no file yet", "a key it has", "one it has not"],
+    )
+    def test_an_update_leaves_the_rest_as_it_was(
+        self, tmp_path: Path, held: str | None, updates: dict[str, str], left: str
     ) -> None:
-        """Environment variable takes precedence over .env file."""
         env_file = tmp_path / ".env"
-        env_file.write_text("OPENAI_API_KEY=file-key\n")
+        if held is not None:
+            env_file.write_text(held)
 
-        monkeypatch.setenv("OPENAI_API_KEY", "env-key")
+        update_env_file(updates, env_file)
 
-        result = get_existing_api_key("openai", env_file)
-        assert result == "env-key"
+        assert env_file.read_text() == left
 
-    def test_no_key_found(self, tmp_path: Path) -> None:
-        """Returns None when no API key found."""
-        env_file = tmp_path / ".env"
-        env_file.write_text("")
 
-        result = get_existing_api_key("anthropic", env_file)
-        assert result is None
+@pytest.mark.parametrize(
+    ("in_file", "in_environment", "found"),
+    [
+        ("OPENAI_API_KEY=file-key\n", None, "file-key"),
+        ("OPENAI_API_KEY=file-key\n", "env-key", "env-key"),
+        ("", None, None),
+    ],
+)
+def test_a_key_is_read_from_the_environment_then_the_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    in_file: str,
+    in_environment: str | None,
+    found: str | None,
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(in_file)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    if in_environment:
+        monkeypatch.setenv("OPENAI_API_KEY", in_environment)
+
+    assert get_existing_api_key("openai", env_file) == found
 
 
 class TestGetEnvVarName:
     """Tests for environment variable name generation."""
 
-    def test_openai(self) -> None:
-        assert get_env_var_name("openai") == "OPENAI_API_KEY"
-
-    def test_anthropic(self) -> None:
-        assert get_env_var_name("anthropic") == "ANTHROPIC_API_KEY"
-
-    def test_google(self) -> None:
-        assert get_env_var_name("google") == "GOOGLE_API_KEY"
+    def test_a_key_is_read_under_its_providers_own_name(self) -> None:
+        """Public: it is what a person writes in ``.env``."""
+        assert [get_env_var_name(p) for p in ("openai", "anthropic", "google")] == [
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GOOGLE_API_KEY",
+        ]
 
     def test_every_provider_matches_the_registry(self) -> None:
         """The registry names the variable; nothing may re-derive it.
@@ -307,63 +269,28 @@ class TestProviderApiKeyUrls:
         assert PROVIDER_API_KEY_URLS.get("ollama") is None
 
 
-class TestValidateProviderName:
-    """Tests for provider name validation."""
+def test_a_provider_is_known_by_its_name_in_any_case() -> None:
+    names = get_valid_provider_names()
 
-    def test_valid_providers(self) -> None:
-        """All valid provider names should return AIProvider enum."""
-        for provider in AIProvider:
-            result = validate_provider_name(provider.value)
-            assert result == provider
-
-    def test_case_insensitive(self) -> None:
-        """Provider names should be case-insensitive."""
-        assert validate_provider_name("OPENAI") == AIProvider.OPENAI
-        assert validate_provider_name("OpenAI") == AIProvider.OPENAI
-        assert validate_provider_name("openai") == AIProvider.OPENAI
-
-    def test_invalid_provider(self) -> None:
-        """Invalid provider names should return None."""
-        assert validate_provider_name("invalid") is None
-        assert validate_provider_name("") is None
-        assert validate_provider_name("unknown_provider") is None
+    assert sorted(names) == sorted(p.value for p in AIProvider)
+    for name in (*names, *map(str.upper, names), "OpenAI"):
+        assert validate_provider_name(name) == AIProvider(name.lower())
+    for name in ("invalid", "", "unknown_provider"):
+        assert validate_provider_name(name) is None
 
 
-class TestGetValidProviderNames:
-    """Tests for getting valid provider name list."""
-
-    def test_returns_all_providers(self) -> None:
-        """Returns list of all provider name strings."""
-        names = get_valid_provider_names()
-        assert len(names) == len(AIProvider)
-        for provider in AIProvider:
-            assert provider.value in names
-
-
-class TestMaskApiKey:
-    """Tests for API key masking."""
-
-    def test_mask_standard_key(self) -> None:
-        """Standard API key is properly masked."""
-        result = mask_api_key("sk-1234567890abcdef")
-        assert result == "sk-1***def"
-        assert "1234567890abcd" not in result
-
-    def test_mask_short_key(self) -> None:
-        """Short keys are fully masked."""
-        result = mask_api_key("short")
-        assert result == "*****"
-        assert "short" not in result
-
-    def test_mask_very_short_key(self) -> None:
-        """Very short keys are fully masked."""
-        result = mask_api_key("abc")
-        assert result == "***"
-
-    def test_mask_empty_key(self) -> None:
-        """Empty key returns empty mask."""
-        result = mask_api_key("")
-        assert result == ""
+@pytest.mark.parametrize(
+    ("key", "shown"),
+    [
+        ("sk-1234567890abcdef", "sk-1***def"),
+        # Too short to show any of it.
+        ("12345678", "********"),
+        ("abc", "***"),
+        ("", ""),
+    ],
+)
+def test_a_key_is_shown_by_its_ends_alone(key: str, shown: str) -> None:
+    assert mask_api_key(key) == shown
 
 
 class TestProviderReadiness:
@@ -373,8 +300,6 @@ class TestProviderReadiness:
     @pytest.fixture(autouse=True)
     def installed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Every SDK present, so the key is the only variable."""
-        from app.services.ai.domains.llm import provider_management
-
         monkeypatch.setattr(
             provider_management, "check_provider_dependency_installed", lambda p: True
         )
@@ -396,8 +321,6 @@ class TestProviderReadiness:
     async def test_a_missing_sdk_is_not_installed_whatever_the_key(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from app.services.ai.domains.llm import provider_management
-
         monkeypatch.setattr(
             provider_management, "check_provider_dependency_installed", lambda p: False
         )

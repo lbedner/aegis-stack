@@ -17,10 +17,14 @@ nothing here monkeypatches httpx.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+
+from app.components.frontend.auth import session
 from app.components.frontend.auth.session import (
     RESUME_TOKEN_KEY,
     is_authenticated,
@@ -102,9 +106,7 @@ def build_client(backend: FakeBackend, page: FakePage) -> APIClient:
     """Wire the client the way ``main.py`` wires it for a real session."""
 
     async def on_session_rotated(token: str) -> None:
-        from app.components.frontend.auth.session import persist_refresh_token
-
-        await persist_refresh_token(page, token)
+        await session.persist_refresh_token(page, token)
 
     async def on_unauthorized() -> None:
         # main.py passes forget_token=False here on purpose: a stale
@@ -120,98 +122,58 @@ def build_client(backend: FakeBackend, page: FakePage) -> APIClient:
 
 
 @pytest.fixture
-def wire(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Bind a page + client pair to ``get_session_state``."""
+def restarted(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Any]:
+    """A tab of a process that just restarted: its cookie jar is empty, and
+    ``token`` is what its browser kept. The ``backend`` and ``storage`` of an
+    earlier one carry over to the next."""
 
-    def _wire(page: FakePage, client: APIClient) -> Any:
-        state = type(
-            "S", (), {"api_client": client, "current_user": None}
-        )()
-        import app.components.frontend.auth.session as module
+    def tab(
+        token: str | None = "refresh-1",
+        backend: FakeBackend | None = None,
+        storage: FakeStorage | None = None,
+    ) -> Any:
+        backend = backend or FakeBackend()
+        storage = storage or FakeStorage({RESUME_TOKEN_KEY: token} if token else {})
+        page = FakePage(storage)
+        client = build_client(backend, page)
+        state = SimpleNamespace(api_client=client, current_user=None)
+        monkeypatch.setattr(session, "get_session_state", lambda _page: state)
+        return SimpleNamespace(
+            backend=backend, storage=storage, page=page, client=client, state=state
+        )
 
-        monkeypatch.setattr(module, "get_session_state", lambda _page: state)
-        return state
-
-    return _wire
+    return tab
 
 
 class TestSurvivingAWebserverRestart:
-    async def test_a_cold_jar_comes_back_signed_in(self, wire: Any) -> None:
-        """The whole point: restart, and the user is still signed in.
-
-        The process is gone, so the jar is empty. Only the token in
-        client storage survived, and that has to be enough.
-        """
-        backend = FakeBackend()
-        storage = FakeStorage({RESUME_TOKEN_KEY: backend.refresh})
-        page = FakePage(storage)
-        client = build_client(backend, page)
-        state = wire(page, client)
-
-        assert await is_authenticated(page) is True
-        assert state.current_user == {"email": "user@example.com"}
-        assert page.routes == [], "a resumable session must not be routed to /login"
-
-    async def test_the_resume_runs_before_the_probe(self, wire: Any) -> None:
-        """Probe first and the restart case can never work.
-
-        ``/auth/me`` on a cold jar 401s, which fires the unauthorized
-        handler, which signs out - and the resume needs what sign-out
-        clears. Order is the fix, so order is the assertion.
-        """
-        backend = FakeBackend()
-        page = FakePage(FakeStorage({RESUME_TOKEN_KEY: backend.refresh}))
-        client = build_client(backend, page)
-        wire(page, client)
-
-        await is_authenticated(page)
-
-        assert backend.seen[0] == "POST /api/v1/auth/refresh"
-
-    async def test_the_refresh_cookie_actually_reaches_the_server(
-        self, wire: Any
+    async def test_a_cold_jar_comes_back_signed_in(
+        self, restarted: Callable[..., Any]
     ) -> None:
-        """The seeded cookie is path-scoped; a jar that drops it is silent.
+        """The whole point: restart, and the user is still signed in. Only
+        the token in client storage survived, and that has to be enough.
 
-        Seeding a cookie the jar then declines to send fails exactly like
-        a token the server rejected, which is how it stayed hidden.
+        The resume runs before the probe: ``/auth/me`` on a cold jar 401s,
+        which fires the unauthorized handler, which signs out - and the
+        resume needs what sign-out clears. The seeded cookie is path-scoped,
+        and a jar that declines to send it fails exactly like a token the
+        server rejected. And the rotated token is what is kept: storing the
+        spent one would trip reuse detection next restart.
         """
-        backend = FakeBackend()
-        page = FakePage(FakeStorage({RESUME_TOKEN_KEY: backend.refresh}))
-        client = build_client(backend, page)
-        wire(page, client)
+        tab = restarted()
 
-        await is_authenticated(page)
+        assert await is_authenticated(tab.page) is True
+        assert tab.state.current_user == {"email": "user@example.com"}
+        assert tab.page.routes == [], "a resumable session is not sent to /login"
+        assert tab.backend.seen[0] == "POST /api/v1/auth/refresh"
+        assert tab.backend.refresh_cookies_received == ["refresh-1"]
+        assert tab.storage.stored[RESUME_TOKEN_KEY] == "refresh-1-rotated"
 
-        assert backend.refresh_cookies_received == ["refresh-1"]
-
-    async def test_the_rotated_token_is_what_gets_persisted(
-        self, wire: Any
-    ) -> None:
-        """Storing the spent one would trip reuse detection next restart."""
-        backend = FakeBackend()
-        storage = FakeStorage({RESUME_TOKEN_KEY: backend.refresh})
-        page = FakePage(storage)
-        client = build_client(backend, page)
-        wire(page, client)
-
-        await is_authenticated(page)
-
-        assert storage.stored[RESUME_TOKEN_KEY] == "refresh-1-rotated"
-
-    async def test_two_restarts_in_a_row_both_resume(self, wire: Any) -> None:
-        """Rotation has to hold across more than one hop."""
-        backend = FakeBackend()
-        storage = FakeStorage({RESUME_TOKEN_KEY: backend.refresh})
-
-        for _ in range(2):
-            page = FakePage(storage)
-            client = build_client(backend, page)
-            wire(page, client)
-            assert await is_authenticated(page) is True
+        # Rotation has to hold across more than one hop.
+        again = restarted(backend=tab.backend, storage=tab.storage)
+        assert await is_authenticated(again.page) is True
 
     async def test_a_401_does_not_delete_the_persisted_token(
-        self, wire: Any
+        self, restarted: Callable[..., Any]
     ) -> None:
         """The handler fires on whatever call is in flight.
 
@@ -219,18 +181,14 @@ class TestSurvivingAWebserverRestart:
         the token there made the restart unrecoverable - the exact thing
         the token exists to prevent.
         """
-        backend = FakeBackend()
-        storage = FakeStorage({RESUME_TOKEN_KEY: "some-token"})
-        page = FakePage(storage)
-        client = build_client(backend, page)
-        wire(page, client)
+        tab = restarted("some-token")
 
-        await client.get("/api/v1/auth/me")
+        await tab.client.get("/api/v1/auth/me")
 
-        assert storage.stored[RESUME_TOKEN_KEY] == "some-token"
+        assert tab.storage.stored[RESUME_TOKEN_KEY] == "some-token"
 
     async def test_a_resume_inside_the_unauthorized_handler_still_refreshes(
-        self, wire: Any
+        self, restarted: Callable[..., Any]
     ) -> None:
         """A refresh that never left the process read as a server refusal.
 
@@ -239,63 +197,43 @@ class TestSurvivingAWebserverRestart:
         genuinely runs inside the handler's scope, and the guard there
         must not suppress it.
         """
-        backend = FakeBackend()
-        page = FakePage(FakeStorage({RESUME_TOKEN_KEY: backend.refresh}))
-        client = build_client(backend, page)
-        wire(page, client)
-        client.set_cookie(REFRESH_COOKIE, backend.refresh, path=REFRESH_COOKIE_PATH)
+        client = restarted().client
+        client.set_cookie(REFRESH_COOKIE, "refresh-1", path=REFRESH_COOKIE_PATH)
         client._in_unauthorized = True
 
         assert await client.refresh_session() is True
 
 
-class TestSigningOutIsStillFinal:
-    async def test_signing_out_forgets_the_token(self, wire: Any) -> None:
-        """Surviving a restart must not survive a deliberate sign-out."""
-        backend = FakeBackend()
-        storage = FakeStorage({RESUME_TOKEN_KEY: backend.refresh})
-        page = FakePage(storage)
-        client = build_client(backend, page)
-        wire(page, client)
+async def test_signing_out_forgets_the_token(restarted: Callable[..., Any]) -> None:
+    """Surviving a restart must not survive a deliberate sign-out."""
+    tab = restarted()
 
-        await sign_out(page)
+    await sign_out(tab.page)
 
-        assert RESUME_TOKEN_KEY not in storage.stored
-        assert await is_authenticated(page) is False
-
-    async def test_a_stale_token_is_forgotten_not_replayed(
-        self, wire: Any
-    ) -> None:
-        """Replaying a superseded token is what reuse detection punishes."""
-        backend = FakeBackend()
-        storage = FakeStorage({RESUME_TOKEN_KEY: "superseded-token"})
-        page = FakePage(storage)
-        client = build_client(backend, page)
-        wire(page, client)
-
-        assert await is_authenticated(page) is False
-        assert RESUME_TOKEN_KEY not in storage.stored
+    assert RESUME_TOKEN_KEY not in tab.storage.stored
+    assert await is_authenticated(tab.page) is False
 
 
-class TestNothingToResume:
-    async def test_a_tab_never_signed_in_asks_the_server_nothing(
-        self, wire: Any
-    ) -> None:
-        """Every reload reconnects the open tabs. One with no session and
-        no token to resume is not signed in, and asking ``/auth/me`` only
-        draws a 401, a refresh with no cookie and a sign-out of nothing."""
-        backend = FakeBackend()
-        page = FakePage(FakeStorage())
-        wire(page, build_client(backend, page))
+async def test_a_stale_token_is_forgotten_not_replayed(
+    restarted: Callable[..., Any],
+) -> None:
+    """Replaying a superseded token is what reuse detection punishes, and a
+    refused resume asks nothing more."""
+    tab = restarted("superseded-token")
 
-        assert await is_authenticated(page) is False
-        assert backend.seen == []
+    assert await is_authenticated(tab.page) is False
+    assert RESUME_TOKEN_KEY not in tab.storage.stored
+    assert tab.backend.seen == ["POST /api/v1/auth/refresh"]
 
-    async def test_a_rejected_resume_stops_at_the_refusal(self, wire: Any) -> None:
-        backend = FakeBackend()
-        page = FakePage(FakeStorage({RESUME_TOKEN_KEY: "superseded-token"}))
-        wire(page, build_client(backend, page))
 
-        assert await is_authenticated(page) is False
-        assert backend.seen == ["POST /api/v1/auth/refresh"]
+async def test_a_tab_never_signed_in_asks_the_server_nothing(
+    restarted: Callable[..., Any],
+) -> None:
+    """Every reload reconnects the open tabs. One with no session and no
+    token to resume is not signed in, and asking ``/auth/me`` only draws a
+    401, a refresh with no cookie and a sign-out of nothing."""
+    tab = restarted(None)
+
+    assert await is_authenticated(tab.page) is False
+    assert tab.backend.seen == []
 {%- endif %}

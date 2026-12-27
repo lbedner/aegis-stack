@@ -4,241 +4,170 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 import os
 import socket
-import time
-from unittest.mock import AsyncMock, MagicMock
+from typing import Any
 
 import pytest
 
 from app.components.worker import heartbeat
-from app.components.worker.heartbeat import (
-    busy_key,
-    mark_busy,
-    mark_busy_sync,
-    mark_idle,
-    mark_idle_sync,
-    worker_id,
-)
+from app.components.worker.heartbeat import busy_key, worker_id
+from tests._fake_redis import FakeRedis
 
 
-@pytest.fixture(autouse=True)
-def _reset_state():
-    heartbeat._worker_id = None
-    heartbeat._refresh_task = None
-    heartbeat._busy_count = 0
-    heartbeat._busy_count_sync = 0
+class Redis(FakeRedis):
+    """With each key's TTL as Redis keeps it: ``ex`` sets it, ``keepttl``
+    leaves it, and a plain set drops it."""
+
+    down = False
+
+    async def set(self, key: str, value: str, nx: bool = False, **how: Any) -> Any:
+        if self.down:
+            raise ConnectionError("redis down")
+        if how.get("ex"):
+            self.ttl[key] = how["ex"]
+        elif not how.get("keepttl"):
+            self.ttl.pop(key, None)
+        return await super().set(key, value, nx)
+
+    async def delete(self, *keys: str) -> None:
+        if self.down:
+            raise ConnectionError("redis down")
+        await super().delete(*keys)
+
+
+class Blocking:
+    """``redis`` with no loop to await on, as dramatiq's threads call it."""
+
+    def __init__(self, redis: Redis) -> None:
+        self._redis = redis
+
+    def __getattr__(self, name: str) -> Any:
+        def call(*args: Any, **kwargs: Any) -> Any:
+            try:  # it never waits, so one step ends it
+                getattr(self._redis, name)(*args, **kwargs).send(None)
+            except StopIteration as done:
+                return done.value
+
+        return call
+
+
+class Tasks:
+    """One process running jobs as arq and taskiq do, on its loop."""
+
+    def __init__(self) -> None:
+        self.redis = Redis()
+
+    async def starts(self, ttl: int = 30) -> None:
+        await heartbeat.mark_busy(self.redis, ttl_seconds=ttl)
+
+    async def ends(self) -> None:
+        await heartbeat.mark_idle(self.redis)
+
+    @property
+    def refreshing(self) -> bool:
+        task = heartbeat._refresh_task
+        return task is not None and not task.done()
+
+
+class Threads(Tasks):
+    """And as dramatiq does, in threads that share the one key."""
+
+    async def starts(self, ttl: int = 30) -> None:
+        heartbeat.mark_busy_sync(Blocking(self.redis), ttl_seconds=ttl)
+
+    async def ends(self) -> None:
+        heartbeat.mark_idle_sync(Blocking(self.redis))
+
+    @property
+    def refreshing(self) -> bool:
+        thread = heartbeat._refresh_thread
+        return thread is not None and thread.is_alive()
+
+
+@pytest.fixture(params=[Tasks, Threads])
+def process(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Tasks]:
+    """A process that has run nothing yet."""
+    for name in ("_worker_id", "_refresh_task", "_refresh_thread", "_refresh_stop"):
+        monkeypatch.setattr(heartbeat, name, None)
+    for name in ("_busy_count", "_busy_count_sync"):
+        monkeypatch.setattr(heartbeat, name, 0)
+    yield request.param()
     if heartbeat._refresh_stop is not None:
         heartbeat._refresh_stop.set()
-    heartbeat._refresh_thread = None
-    heartbeat._refresh_stop = None
-    yield
-    task = heartbeat._refresh_task
-    if task is not None and not task.done():
-        task.cancel()
-    if heartbeat._refresh_stop is not None:
-        heartbeat._refresh_stop.set()
-    thread = heartbeat._refresh_thread
-    if thread is not None and thread.is_alive():
-        thread.join(timeout=2.0)
-    heartbeat._worker_id = None
-    heartbeat._refresh_task = None
-    heartbeat._busy_count = 0
-    heartbeat._busy_count_sync = 0
-    heartbeat._refresh_stop = None
-    heartbeat._refresh_thread = None
 
 
-def test_busy_key_format() -> None:
-    expected = f"worker:{socket.gethostname()}:{os.getpid()}:busy"
-    assert busy_key() == expected
+def test_a_process_is_named_for_its_host_and_pid() -> None:
     assert worker_id() == f"{socket.gethostname()}:{os.getpid()}"
+    assert busy_key() == f"worker:{worker_id()}:busy"
 
 
-# ---------------------------------------------------------------------------
-# Async variant
-# ---------------------------------------------------------------------------
+async def test_a_job_holds_a_key_that_expires_until_it_ends(process: Tasks) -> None:
+    await process.starts(ttl=30)
+
+    assert process.redis.strings == {busy_key(): "1"}
+    assert process.redis.ttl == {busy_key(): 30}
+    assert process.refreshing
+
+    await process.ends()
+
+    assert process.redis.strings == {}
+    assert not process.refreshing
 
 
-@pytest.mark.asyncio
-async def test_mark_busy_sets_key_with_ttl() -> None:
-    redis = AsyncMock()
-    await mark_busy(redis, ttl_seconds=30)
+async def test_the_key_counts_the_jobs_and_goes_with_the_last(process: Tasks) -> None:
+    """One process runs many jobs on its one key: the first to end must not
+    delete it under one still running. It holds the count, for Overseer's
+    row per process, written as each ends and not at the next refresh; its
+    TTL is the refresh's to set."""
+    await process.starts()
+    await process.starts()
+    assert process.redis.strings == {busy_key(): "2"}
+    process.redis.ttl[busy_key()] = 12  # some way through it
 
-    redis.set.assert_called_once_with(busy_key(), "1", ex=30)
-    assert heartbeat._refresh_task is not None
-    await mark_idle(redis)
+    await process.ends()
 
+    assert process.redis.strings == {busy_key(): "1"}
+    assert process.redis.ttl == {busy_key(): 12}
+    assert process.refreshing
 
-@pytest.mark.asyncio
-async def test_mark_idle_deletes_key_and_cancels_refresh() -> None:
-    redis = AsyncMock()
-    await mark_busy(redis, ttl_seconds=30)
-    refresh = heartbeat._refresh_task
-    assert refresh is not None
+    await process.ends()
 
-    await mark_idle(redis)
-
-    redis.delete.assert_called_once_with(busy_key())
-    assert refresh.cancelled() or refresh.done()
-    assert heartbeat._refresh_task is None
+    assert process.redis.strings == {}
+    assert not process.refreshing
 
 
-@pytest.mark.asyncio
-async def test_concurrent_jobs_keep_key_until_last_idle() -> None:
-    """Two overlapping jobs: the key survives until BOTH mark idle.
+async def test_a_job_longer_than_the_ttl_keeps_its_key(process: Tasks) -> None:
+    await process.starts(ttl=2)
+    process.redis.strings.clear()
+    process.redis.ttl.clear()
 
-    taskiq runs many coroutines per process (one pid -> one busy key),
-    so the first job finishing must not delete the key out from under a
-    sibling that is still running.
-    """
-    redis = AsyncMock()
-    await mark_busy(redis, ttl_seconds=30)
-    await mark_busy(redis, ttl_seconds=30)
-    # The key holds the count, for Overseer's row per process.
-    assert redis.set.call_args.args[:2] == (busy_key(), "2")
-    refresh = heartbeat._refresh_task
-    assert refresh is not None
+    await asyncio.sleep(1.2)  # half the TTL, and never under a second
 
-    # First job done: key stays at the new count (Overseer's Running reads
-    # it now, not at the next refresh), refresh keeps running.
-    await mark_idle(redis)
-    redis.delete.assert_not_called()
-    # The count changes, its TTL (mark_busy's, kept by the refresh) does not.
-    assert redis.set.call_args == ((busy_key(), "1"), {"keepttl": True})
-    assert heartbeat._refresh_task is refresh
-    assert not refresh.done()
-
-    # Last job done: now the key is deleted and refresh stops.
-    await mark_idle(redis)
-    redis.delete.assert_called_once_with(busy_key())
-    assert refresh.cancelled() or refresh.done()
-    assert heartbeat._refresh_task is None
+    assert process.redis.strings == {busy_key(): "1"}
+    assert process.redis.ttl == {busy_key(): 2}
+    await process.ends()
 
 
-@pytest.mark.asyncio
-async def test_refresh_loop_resets_ttl_while_running() -> None:
-    """The refresh task should call set() again after the interval elapses."""
-    redis = AsyncMock()
-    # ttl=2 → refresh interval clamps to max(1.0, 1.0) = 1s
-    await mark_busy(redis, ttl_seconds=2)
+async def test_redis_failing_fails_no_job_and_counts_none(process: Tasks) -> None:
+    process.redis.down = True
+    await process.starts()
+    assert not process.refreshing
+    await process.ends()
 
-    await asyncio.sleep(1.2)
+    process.redis.down = False
+    await process.starts()
 
-    assert redis.set.call_count >= 2
-    for call in redis.set.call_args_list:
-        args, kwargs = call
-        assert args[0] == busy_key()
-        assert args[1] == "1"
-        assert kwargs.get("ex") == 2
-
-    await mark_idle(redis)
+    assert process.redis.strings == {busy_key(): "1"}
+    await process.ends()
 
 
-@pytest.mark.asyncio
-async def test_mark_busy_swallows_redis_error() -> None:
-    redis = AsyncMock()
-    redis.set.side_effect = ConnectionError("redis down")
-    await mark_busy(redis)
-    assert heartbeat._refresh_task is None
-
-
-@pytest.mark.asyncio
-async def test_mark_idle_swallows_redis_error() -> None:
-    redis = AsyncMock()
-    redis.delete.side_effect = ConnectionError("redis down")
-    await mark_idle(redis)
-
-
-# ---------------------------------------------------------------------------
-# Sync variant (dramatiq)
-# ---------------------------------------------------------------------------
-
-
-def test_mark_busy_sync_sets_key_and_starts_thread() -> None:
-    redis = MagicMock()
-    mark_busy_sync(redis, ttl_seconds=30)
-
-    redis.set.assert_called_once_with(busy_key(), "1", ex=30)
-    assert heartbeat._refresh_thread is not None
-    assert heartbeat._refresh_thread.is_alive()
-    mark_idle_sync(redis)
-
-
-def test_mark_idle_sync_stops_thread_and_deletes_key() -> None:
-    redis = MagicMock()
-    mark_busy_sync(redis, ttl_seconds=30)
-    thread = heartbeat._refresh_thread
-    assert thread is not None
-
-    mark_idle_sync(redis)
-
-    redis.delete.assert_called_once_with(busy_key())
-    assert not thread.is_alive()
-    assert heartbeat._refresh_thread is None
-
-
-def test_concurrent_threads_keep_key_until_last_idle_sync() -> None:
-    """dramatiq runs N threads per process sharing one busy key.
-
-    The first thread finishing must not delete the key or stop the
-    refresh thread while a sibling thread is still processing.
-    """
-    redis = MagicMock()
-    mark_busy_sync(redis, ttl_seconds=30)
-    mark_busy_sync(redis, ttl_seconds=30)
-    assert redis.set.call_args.args[:2] == (busy_key(), "2")
-    thread = heartbeat._refresh_thread
-    assert thread is not None and thread.is_alive()
-
-    # First thread done: key stays at the new count, refresh thread keeps
-    # running.
-    mark_idle_sync(redis)
-    redis.delete.assert_not_called()
-    assert redis.set.call_args == ((busy_key(), "1"), {"keepttl": True})
-    assert heartbeat._refresh_thread is thread
-    assert thread.is_alive()
-
-    # Last thread done: key deleted, refresh thread joined.
-    mark_idle_sync(redis)
-    redis.delete.assert_called_once_with(busy_key())
-    assert not thread.is_alive()
-    assert heartbeat._refresh_thread is None
-
-
-def test_refresh_loop_sync_resets_ttl_while_running() -> None:
-    redis = MagicMock()
-    mark_busy_sync(redis, ttl_seconds=2)
-    time.sleep(1.2)
-
-    assert redis.set.call_count >= 2
-    mark_idle_sync(redis)
-
-
-def test_mark_busy_sync_swallows_redis_error() -> None:
-    redis = MagicMock()
-    redis.set.side_effect = ConnectionError("redis down")
-    mark_busy_sync(redis)
-    assert heartbeat._refresh_thread is None
-
-
-def test_mark_idle_sync_swallows_redis_error() -> None:
-    redis = MagicMock()
-    redis.delete.side_effect = ConnectionError("redis down")
-    mark_idle_sync(redis)
-
-
-# ---------------------------------------------------------------------------
-# The busy key holds how many jobs the process is running, on every backend
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
 async def test_each_report_is_read_back_with_its_process_count() -> None:
     """Overseer's row per process: each runtime report with the jobs its
     process is running now; a process with no busy key is running none."""
-    from tests._fake_redis import FakeRedis
-
     redis = FakeRedis()
     await redis.set(busy_key("host:1"), "3")
     reports = [{"worker": "host:1", "queue": "q"}, {"worker": "host:2", "queue": "q"}]

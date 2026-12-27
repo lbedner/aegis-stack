@@ -9,6 +9,7 @@ priced usage goes to the ledger.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -32,17 +33,27 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.backend.api.ai.service import ai_service
 from app.core import time
+from app.services.ai.domains.chat import cards
 from app.services.ai.domains.spend import calls
 from app.services.ai.domains.spend import recording as usage_recording
 from app.services.ai.domains.voice.call_turns import END_CALL, TurnLog, save_turn
-from app.services.ai.domains.voice.live_engines import call_voice
+from app.services.ai.domains.voice.cascade.call import CascadeRealtimeModel
+from app.services.ai.domains.voice.catalog import OPENAI_STEERS
+from app.services.ai.domains.voice.live_engines import GEMINI_LIVE, call_voice
 from app.services.ai.domains.voice.realtime_calls import (
     CALL_TOOLS,
     RESUME_WINDOW,
+    drive,
     resumed,
 )
-from app.services.ai.models import AIProvider, MessageRole
+from app.services.ai.domains.voice.session_settings import (
+    INPUT_TRANSCRIPTION,
+    session_settings,
+)
+from app.services.ai.models import AIProvider, Conversation, MessageRole
 from app.services.ai.models.llm import LLMUsage
+from app.services.ai.service.prompt import PromptMixin
+from tests._realtime import FakeRealtime
 from tests._session import opens
 from tests._voice_catalog import seed_voice_catalog
 
@@ -116,20 +127,18 @@ async def _hang_up(session: Any) -> None:
 async def _call(
     ledger: AsyncSession,
     realtime: Any,
-    conversation_id: str,
-    model: str,
+    conversation: Any,
+    model: str = "google:gemini-3.8-live",
     **hooks: Any,
 ) -> Any:
     """A call driven to its end on the test's ledger; the person hangs up
     (``_hang_up``) unless ``alongside`` is given."""
-    from app.services.ai.domains.voice.realtime_calls import drive
-
     hooks.setdefault("alongside", _hang_up)
     return await drive(
         ai_service,
         realtime,
         ledger=ledger,
-        conversation_id=conversation_id,
+        conversation_id=conversation.id,
         model=model,
         agent_slug="voice",
         user_id=USER,
@@ -137,11 +146,25 @@ async def _call(
     )
 
 
-async def _priced(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    """What a driven call is priced against: the voice catalog, and the
-    usage ledger on the test's session."""
-    monkeypatch.setattr(usage_recording, "get_async_session", opens(session))
-    await seed_voice_catalog(session)
+@pytest.fixture
+async def ledger(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> AsyncSession:
+    """The usage ledger on the test's session, with what a driven call is
+    priced against: the voice catalog."""
+    monkeypatch.setattr(usage_recording, "get_async_session", opens(async_db_session))
+    await seed_voice_catalog(async_db_session)
+    return async_db_session
+
+
+@pytest.fixture
+async def conversation() -> Any:
+    return await _conversation()
+
+
+async def _saved(conversation: Any) -> list[Any]:
+    """The messages the conversation has now."""
+    return (await ai_service.get_conversation(conversation.id)).messages
 
 
 # Saves a turn, then reads the conversation back to check it: two reads
@@ -231,8 +254,7 @@ class TestATurn:
             provider="openai",
         )
 
-        stored = await ai_service.get_conversation(conversation.id)
-        user, reply = stored.messages[-2:]
+        user, reply = (await _saved(conversation))[-2:]
         assert user.content == "How much is left?"
         assert reply.content == "You're $199.39 over."
         assert reply.metadata["tool_trace"][0]["tool"] == "run_code"
@@ -337,10 +359,6 @@ class TestACallKnowsWhoSheIs:
     ) -> None:
         """It has no realtime API: the agent's session runs on the app's own
         chain around it, and a realtime model is still called by name."""
-        from app.services.ai.domains.voice.cascade.call import (
-            CascadeRealtimeModel,
-        )
-
         _, local = await _built(monkeypatch, model="ollama:qwen3.8:27b", chained=True)
         _, cloud = await _built(monkeypatch)
 
@@ -355,9 +373,6 @@ class TestACallKnowsWhoSheIs:
         """A cloud model thinking on the chain reads her whole turn (it is
         not minutes of local prefill)."""
         from app.core.config import settings
-        from app.services.ai.domains.voice.cascade.call import (
-            CascadeRealtimeModel,
-        )
 
         monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
         built, chained = await _built(monkeypatch, model="openai:gpt-5.5", chained=True)
@@ -548,7 +563,9 @@ class TestACallKnowsWhoSheIs:
             summary=f"{INTRO}\nThey asked how the browser is built.",
         )
 
-        seeded = [message.parts[0].content for message in realtime["message_history"][1:]]
+        seeded = [
+            message.parts[0].content for message in realtime["message_history"][1:]
+        ]
         assert seeded == ["On htmx.", "and the chart?"]
         assert built["seeded"] == 3  # the backend's text leaves them out
         told = realtime["model_settings"]["openai_live_instructions"]
@@ -624,7 +641,6 @@ async def _built(
 
     from app.services.ai.domains.chat import agent_loader
     from app.services.ai.domains.voice import realtime_calls
-    from app.services.ai.models import Conversation
     from app.services.ai.service import chat
 
     # GPT-Live's model is built here (``gpt_live.for_call``), key and all.
@@ -696,9 +712,6 @@ class TestACallRemembers:
     our previous conversation", 2026-09-30)."""
 
     def test_a_call_opens_with_the_thread_so_far(self) -> None:
-        from app.services.ai.models import Conversation, MessageRole
-        from app.services.ai.service.prompt import PromptMixin
-
         conversation = Conversation(
             id="c1", provider=AIProvider.GOOGLE, model="gemini-3.8-live"
         )
@@ -717,9 +730,6 @@ class TestACallRemembers:
         )
 
     def test_a_typed_turn_still_ends_on_the_question(self) -> None:
-        from app.services.ai.models import Conversation, MessageRole
-        from app.services.ai.service.prompt import PromptMixin
-
         conversation = Conversation(id="c2", provider=AIProvider.OPENAI, model="m")
         conversation.add_message(MessageRole.USER, "Hi")
         conversation.add_message(MessageRole.ASSISTANT, "Hello")
@@ -743,35 +753,24 @@ class TestACutCall:
 
     @pytest.mark.asyncio
     async def test_a_turn_cut_off_is_kept_and_marked(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, conversation: Any, ledger: AsyncSession
     ) -> None:
-        from tests._realtime import FakeRealtime
-
-        await _priced(async_db_session, monkeypatch)
-        conversation = await _conversation()
         realtime = FakeRealtime(_turn()[:2])  # you asked; she started working
 
         async def hang_up(session: object) -> None:
             await asyncio.sleep(0.05)
             await _hang_up(session)
 
-        await _call(
-            async_db_session,
-            realtime,
-            conversation.id,
-            "google:gemini-3.8-live",
-            alongside=hang_up,
-        )
+        await _call(ledger, realtime, conversation, alongside=hang_up)
 
-        stored = await ai_service.get_conversation(conversation.id)
-        user, reply = stored.messages[-2:]
+        user, reply = (await _saved(conversation))[-2:]
         assert user.content == "How much is left?"
         assert reply.metadata["interrupted"] is True
         assert [step["tool"] for step in reply.metadata["tool_trace"]] == ["run_code"]
 
     @pytest.mark.asyncio
     async def test_work_the_session_lost_is_logged(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, conversation: Any, ledger: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Asked to put a list on a table, GPT-Live said it would and the
         call went quiet: whether its backend failed was nowhere, the
@@ -779,25 +778,17 @@ class TestACutCall:
         from pydantic_ai.messages import RealtimeSessionErrorEvent
 
         from app.services.ai.domains.voice import realtime_calls
-        from tests._realtime import FakeRealtime
 
         told: list[tuple[Any, ...]] = []
         monkeypatch.setattr(
             realtime_calls.logger, "warning", lambda *a, **kw: told.append((a, kw))
         )
-        await _priced(async_db_session, monkeypatch)
-        conversation = await _conversation()
         lost = RealtimeSessionErrorEvent(
             message="The delegated backend did not finish (incomplete).",
             code="response_incomplete",
         )
 
-        await _call(
-            async_db_session,
-            FakeRealtime([lost]),
-            conversation.id,
-            "openai:gpt-live-1.1",
-        )
+        await _call(ledger, FakeRealtime([lost]), conversation, "openai:gpt-live-1.1")
 
         [(_, fields)] = told
         assert fields["error"] == lost.message
@@ -805,44 +796,25 @@ class TestACutCall:
 
     @pytest.mark.asyncio
     async def test_a_local_models_turn_is_saved_under_its_whole_id(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, conversation: Any, ledger: AsyncSession
     ) -> None:
         """A local model's id has a colon of its own ("qwen3.8:27b"): only
         the first one ends the provider's prefix."""
-        from tests._realtime import FakeRealtime
-
-        await _priced(async_db_session, monkeypatch)
-        conversation = await _conversation()
-
         await _call(
-            async_db_session,
-            FakeRealtime(_turn()[:2]),
-            conversation.id,
-            "llamacpp:qwen3.8:27b",
+            ledger, FakeRealtime(_turn()[:2]), conversation, "llamacpp:qwen3.8:27b"
         )
 
-        reply = (await ai_service.get_conversation(conversation.id)).messages[-1]
+        reply = (await _saved(conversation))[-1]
         assert (reply.metadata["provider"], reply.metadata["model"]) == (
             "llamacpp",
             "qwen3.8:27b",
         )
 
     @pytest.mark.asyncio
-    async def test_a_call_soon_after_picks_up_the_question(self) -> None:
-        from datetime import UTC, datetime
-
-        conversation = await _conversation()
-        await save_turn(
-            ai_service,
-            conversation.id,
-            "How much is left?",
-            "",
-            [],
-            model="gemini-3.8-live",
-            provider="google",
-            interrupted=True,
-        )
-        stored = await ai_service.get_conversation(conversation.id)
+    async def test_a_call_soon_after_picks_up_the_question(
+        self, conversation: Any
+    ) -> None:
+        stored = await self._kept(conversation, "", interrupted=True)
         at = stored.messages[-1].timestamp
         at = at if at.tzinfo else at.replace(tzinfo=UTC)
 
@@ -852,37 +824,33 @@ class TestACutCall:
         assert resumed(stored, now=datetime.now(UTC) + RESUME_WINDOW * 2) is None
 
     @pytest.mark.asyncio
-    async def test_a_reply_names_the_agent_that_answered(self) -> None:
+    async def test_a_reply_names_the_agent_that_answered(
+        self, conversation: Any
+    ) -> None:
         """A call answered by a voice agent opened the chat agent's editor
         from its reply: the reply keeps who answered, as a typed one does."""
-        conversation = await _conversation()
-        await save_turn(
-            ai_service,
-            conversation.id,
-            "How much is left?",
-            "Forty dollars.",
-            [],
-            model="gemini-3.8-live",
-            provider="google",
-            agent="assistant-voice",
+        stored = await self._kept(
+            conversation, "Forty dollars.", agent="assistant-voice"
         )
-        stored = await ai_service.get_conversation(conversation.id)
         assert stored.messages[-1].metadata["agent"] == {"slug": "assistant-voice"}
 
     @pytest.mark.asyncio
-    async def test_a_finished_turn_is_not_picked_up(self) -> None:
-        conversation = await _conversation()
+    async def test_a_finished_turn_is_not_picked_up(self, conversation: Any) -> None:
+        assert resumed(await self._kept(conversation, "You're $199.39 over.")) is None
+
+    async def _kept(self, conversation: Any, said: str, **kept: Any) -> Any:
+        """The conversation once a turn answered with ``said`` is saved."""
         await save_turn(
             ai_service,
             conversation.id,
             "How much is left?",
-            "You're $199.39 over.",
+            said,
             [],
             model="gemini-3.8-live",
             provider="google",
+            **kept,
         )
-        stored = await ai_service.get_conversation(conversation.id)
-        assert resumed(stored) is None
+        return await ai_service.get_conversation(conversation.id)
 
 
 class TestTheLedger:
@@ -891,12 +859,11 @@ class TestTheLedger:
 
     @pytest.mark.asyncio
     async def test_the_call_is_priced_from_its_usage(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, ledger: AsyncSession
     ) -> None:
         """At the catalog's rates: text, audio and cached input each at its
         own, then text and audio output (Pydantic AI's totals include the
         audio and the cached share)."""
-        await _priced(async_db_session, monkeypatch)
         usage = SimpleNamespace(
             input_tokens=15_299,
             input_audio_tokens=1_000,
@@ -908,17 +875,17 @@ class TestTheLedger:
         )
 
         row_id = await calls.open_realtime(
-            async_db_session, "gpt-realtime-2.1", conversation_id="c-1"
+            ledger, "gpt-realtime-2.1", conversation_id="c-1"
         )
         cost = await calls.bill_realtime(
-            async_db_session,
+            ledger,
             row_id,
             usage,
             seconds=49.9,
             rates=await calls.realtime_price("gpt-realtime-2.1"),
         )
 
-        row = await _the_row(async_db_session)
+        row = await _the_row(ledger)
         assert (row.action, row.model_id, row.conversation_id) == (
             "realtime",
             "gpt-realtime-2.1",
@@ -935,40 +902,36 @@ class TestTheLedger:
 
     @pytest.mark.asyncio
     async def test_an_engine_priced_by_the_minute_is_billed_by_the_second(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, ledger: AsyncSession
     ) -> None:
         """GPT-Live lists a per-minute rate and no token price: its voice
         costs its length."""
-        await _priced(async_db_session, monkeypatch)
         rates = await calls.realtime_price("gpt-live-1")
         assert calls.per_second(rates) == pytest.approx(0.05 / 60)
         by_tokens = await calls.realtime_price("gpt-realtime-2.1")
         assert calls.per_second(by_tokens) is None
         usage = SimpleNamespace(input_tokens=9_000, output_tokens=700)
 
-        db = async_db_session
-        row_id = await calls.open_realtime(db, "gpt-live-1", conversation_id="c")
-        await calls.bill_realtime(db, row_id, usage, seconds=90, rates=rates)
-        await calls.bill_realtime(db, row_id, usage, seconds=120, rates=rates)
+        row_id = await calls.open_realtime(ledger, "gpt-live-1", conversation_id="c")
+        await calls.bill_realtime(ledger, row_id, usage, seconds=90, rates=rates)
+        await calls.bill_realtime(ledger, row_id, usage, seconds=120, rates=rates)
 
-        row = await _the_row(async_db_session)
+        row = await _the_row(ledger)
         assert row.total_cost == pytest.approx(0.10)  # two minutes at $0.05
         assert row.audio_seconds == pytest.approx(120)
 
     @pytest.mark.asyncio
     async def test_the_work_it_hands_off_is_billed_by_its_tokens(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, ledger: AsyncSession
     ) -> None:
         """GPT-Live's per-minute rate is its voice; the model it hands its
         work to bills its tokens as any model does: one call's 496,505
         went unpriced (2026-11-22)."""
-        await _priced(async_db_session, monkeypatch)
         usage = SimpleNamespace(input_tokens=1_000_000, output_tokens=100_000)
 
-        db = async_db_session
-        row_id = await calls.open_realtime(db, "gpt-live-1", conversation_id="c")
+        row_id = await calls.open_realtime(ledger, "gpt-live-1", conversation_id="c")
         cost = await calls.bill_realtime(
-            db,
+            ledger,
             row_id,
             usage,
             seconds=60,
@@ -977,48 +940,36 @@ class TestTheLedger:
         )
 
         assert cost == pytest.approx(0.05 + 0.15 + 0.06)  # a minute, then tokens
-        row = await _the_row(async_db_session)
+        row = await _the_row(ledger)
         assert row.total_cost == pytest.approx(cost)
 
     @pytest.mark.asyncio
     async def test_a_calls_turn_counts_the_model_it_handed_work_to(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, ledger: AsyncSession
     ) -> None:
         """Read off the session (``delegated_model``, as Pydantic AI
         records it): the call never names its backend itself."""
         from pydantic_ai.messages import ModelResponse
 
-        from tests._realtime import FakeRealtime
-
-        await _priced(async_db_session, monkeypatch)
-        conversation = await _conversation()
+        conversation = await _conversation(AIProvider.OPENAI, "gpt-live-1")
         realtime = FakeRealtime(_turn())
         handed = {"delegated_model": "gpt-4o-mini"}
         realtime.live.messages = [ModelResponse(parts=[], provider_details=handed)]
 
-        await _call(
-            async_db_session,
-            realtime,
-            conversation.id,
-            "openai:gpt-live-1",
-        )
+        await _call(ledger, realtime, conversation, "openai:gpt-live-1")
 
-        row = await _the_row(async_db_session)
+        row = await _the_row(ledger)
         voice = (row.audio_seconds or 0) * 0.05 / 60
         tokens = 100 * 0.15e-6 + 40 * 0.60e-6  # the fake session's usage
         assert row.total_cost - voice == pytest.approx(tokens)
 
     @pytest.mark.asyncio
     async def test_a_call_with_no_usage_has_its_row_written_before_it_returns(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, conversation: Any, ledger: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The row is opened beside the call; a call that ends with no usage
         to bill still waits for it, so no write outlives the call (one that
         did committed on a later test's database)."""
-        from tests._realtime import FakeRealtime
-
-        await _priced(async_db_session, monkeypatch)
-        conversation = await _conversation()
         realtime = FakeRealtime(_turn())
         realtime.live.usage = None
         opened = calls.open_realtime
@@ -1029,26 +980,18 @@ class TestTheLedger:
 
         monkeypatch.setattr(calls, "open_realtime", slow_open)
 
-        await _call(
-            async_db_session,
-            realtime,
-            conversation.id,
-            "openai:gpt-live-1",
-        )
+        await _call(ledger, realtime, conversation, "openai:gpt-live-1")
 
-        await _the_row(async_db_session)
+        await _the_row(ledger)
 
 
 class TestTheSettings:
     """Each provider's session settings, from one place."""
 
     def test_openai_speaks_her_voice_and_transcribes_what_you_said(self) -> None:
-        from app.services.ai.domains.voice.catalog import OPENAI_STEERS
-        from app.services.ai.domains.voice.session_settings import (
-            INPUT_TRANSCRIPTION,
-            session_settings,
-        )
-
+        """A laptop's keys and room set off OpenAI's default detector: it
+        answered noise with "what's next?" and cut in on a pause mid-thought.
+        Noise filtered for a laptop mic; a turn ends when the thought does."""
         voice = _voice("cedar", speed=1.2)
         assert session_settings(
             "openai:gpt-realtime-2.1", voice, 1200, steering=OPENAI_STEERS
@@ -1064,9 +1007,6 @@ class TestTheSettings:
     def test_openai_speaks_no_faster_than_it_can(self) -> None:
         """OpenAI's realtime models take 0.25-1.5; the voice's own range is
         wider."""
-        from app.services.ai.domains.voice.catalog import OPENAI_STEERS
-        from app.services.ai.domains.voice.session_settings import session_settings
-
         found = session_settings(
             "openai:gpt-realtime-2.1", _voice(speed=2.0), None, steering=OPENAI_STEERS
         )
@@ -1074,28 +1014,19 @@ class TestTheSettings:
 
     def test_an_engine_whose_row_takes_no_speed_is_sent_none(self) -> None:
         """The voice's speed goes where the engine's row says it steers one."""
-        from app.services.ai.domains.voice.session_settings import session_settings
-
         found = session_settings(
             "openai:gpt-realtime-2.1", _voice(speed=1.2), None, steering=["tone"]
         )
         assert "openai_output_speed" not in found
 
-    def test_openai_takes_no_turn_for_a_noise(self) -> None:
-        """A laptop's keys and room set off OpenAI's default detector: it
-        answered noise with "what's next?" and cut in on a pause mid-thought.
-        Noise filtered for a laptop mic; a turn ends when the thought does."""
-        from app.services.ai.domains.voice.session_settings import session_settings
-
-        found = session_settings("openai:gpt-realtime-2.1", _voice(), None)
-        assert found["openai_input_noise_reduction"] == "far_field"
-        assert found["openai_turn_detection"]["type"] == "semantic_vad"
-
     def test_gemini_keeps_its_own_voice_and_transcription(self) -> None:
         """Gemini transcribes by default and has no OpenAI voices; sending
-        OpenAI's settings would name a voice it does not have."""
-        from app.services.ai.domains.voice.session_settings import session_settings
+        OpenAI's settings would name a voice it does not have.
 
+        A TV in the room held its turn open: it heard "speech", never decided
+        you had finished, and never answered (2026-09-30). So it is stricter
+        about what starts a turn and quicker to end one, though not on a
+        breath mid-sentence: Google's advice is 500-800ms of silence."""
         voice = _voice("cedar")
         assert session_settings("google:gemini-3.8-live", voice, 1200) == {
             "max_tokens": 1200,
@@ -1109,8 +1040,6 @@ class TestTheSettings:
     def test_a_call_speaks_her_voice_on_its_vendor_only(self) -> None:
         """One voice: a call on her engine's vendor speaks it; another
         vendor's speaks its own (her there is another profile)."""
-        from app.services.ai.domains.voice.session_settings import session_settings
-
         voice = _voice("Kore", "gemini")
         assert (
             session_settings("google:gemini-3.8-live", voice, None)["google_voice"]
@@ -1128,9 +1057,6 @@ class TestTheSettings:
     ) -> None:
         """Gemini Live conditions its voice on en-US unless told a locale,
         over the accent her instructions ask for; none picked, none set."""
-        from app.services.ai.domains.voice.live_engines import GEMINI_LIVE
-        from app.services.ai.domains.voice.session_settings import session_settings
-
         voice = _voice("Kore", "gemini")
         voice.TTS_DELIVERY = {"accent": accent}
         found = session_settings(
@@ -1142,8 +1068,6 @@ class TestTheSettings:
     def test_an_engine_that_takes_no_locale_is_sent_none(self) -> None:
         """Only an engine whose row says it takes one ("locale" in its
         steers): an older Gemini Live picks its language itself."""
-        from app.services.ai.domains.voice.session_settings import session_settings
-
         voice = _voice("Kore", "gemini")
         voice.TTS_DELIVERY = {"accent": "british"}
         found = session_settings("google:gemini-2.5-live", voice, None, steering=[])
@@ -1157,7 +1081,6 @@ class TestTheSettings:
 
         from app.core.config import settings
         from app.services.ai.domains.voice import profiles
-        from app.services.ai.domains.voice.session_settings import session_settings
         from app.services.ai.models.voice import VoiceAccent
 
         await async_db_session.exec(
@@ -1174,37 +1097,17 @@ class TestTheSettings:
         )
         assert found["google_language_code"] == "en-IE"
 
-    def test_gemini_waits_out_a_breath_mid_thought(self) -> None:
-        """Quick to end a turn, but not on a pause mid-sentence: Google's
-        advice against cutting in is 500-800ms of silence."""
-        from app.services.ai.domains.voice.session_settings import session_settings
-
-        vad = session_settings("google:gemini-3.8-live", _voice(), None)["google_vad"]
-        assert vad["silence_duration_ms"] == 800
-
     def test_gpt_live_through_pydantic_ai_is_told_how_to_speak(self) -> None:
         """#274's trial: GPT-Live run by Pydantic AI. Its voice model takes
         the call manners as its own instructions (her agent's prompt goes
         to the backend that does the work); it has no token limit, no
         speed and no Realtime transcription setting."""
-        from app.services.ai.domains.voice.session_settings import session_settings
-
         assert session_settings(
             "openai:gpt-live-1",
             _voice("cedar", speed=1.2),
             1200,
             instructions="Keep it short.",
         ) == {"openai_voice": "cedar", "openai_live_instructions": "Keep it short."}
-
-    def test_gemini_does_not_take_the_tv_for_you(self) -> None:
-        """A TV in the room held Gemini's turn open: it heard "speech",
-        never decided you had finished, and never answered - you could not
-        be heard until you hung up and called back (2026-09-30). Stricter
-        about what starts a turn, quicker to end one."""
-        from app.services.ai.domains.voice.session_settings import session_settings
-
-        vad = session_settings("google:gemini-3.8-live", _voice(), None)["google_vad"]
-        assert (vad["start_sensitivity"], vad["end_sensitivity"]) == ("low", "high")
 
 
 # Saves a turn, then reads the conversation back to check it: two reads
@@ -1215,12 +1118,8 @@ class TestDrivingACall:
 
     @pytest.mark.asyncio
     async def test_it_saves_each_turn_tells_the_page_and_prices_the_call(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, conversation: Any, ledger: AsyncSession
     ) -> None:
-        from tests._realtime import FakeRealtime
-
-        await _priced(async_db_session, monkeypatch)
-        conversation = await _conversation()
         realtime = FakeRealtime(_turn())
         seen: list[object] = []
         saved: list[bool] = []
@@ -1238,10 +1137,9 @@ class TestDrivingACall:
             saved.append(cost)
 
         await _call(
-            async_db_session,
+            ledger,
             realtime,
-            conversation.id,
-            "google:gemini-3.8-live",
+            conversation,
             alongside=alongside,
             on_event=on_event,
             on_saved=on_saved,
@@ -1251,8 +1149,7 @@ class TestDrivingACall:
         assert beside == [realtime.live]
         assert len(seen) == len(_turn()) and len(saved) == 1
         assert saved[0] > 0  # the call's running cost, for the call bar
-        stored = await ai_service.get_conversation(conversation.id)
-        reply = stored.messages[-1]
+        reply = (await _saved(conversation))[-1]
         assert reply.content == "You're $199.39 over."
         assert (reply.metadata["provider"], reply.metadata["model"]) == (
             "google",
@@ -1264,20 +1161,16 @@ class TestDrivingACall:
             40,
         )
         assert reply.metadata["cost"] == pytest.approx(saved[0])
-        row = await _the_row(async_db_session)
+        row = await _the_row(ledger)
         assert (row.action, row.model_id) == ("realtime", "gemini-3.8-live")
         assert row.total_cost > 0  # priced at the catalog's Gemini rates
 
     @pytest.mark.asyncio
     async def test_a_turn_keeps_how_long_the_caller_waited(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, conversation: Any, ledger: AsyncSession
     ) -> None:
         """Its first word's wait, on the reply, for the voice dialog's
         "to first word"."""
-        from tests._realtime import FakeRealtime
-
-        await _priced(async_db_session, monkeypatch)
-        conversation = await _conversation()
         audio = SpeechPartDelta(speaker="assistant", audio_chunk=b"hi")
         events = [
             RealtimeInputSpeechEndEvent(item_id="a"),
@@ -1285,54 +1178,36 @@ class TestDrivingACall:
             *_turn(),
         ]
 
-        await _call(
-            async_db_session,
-            FakeRealtime(events),
-            conversation.id,
-            "google:gemini-3.8-live",
-        )
+        await _call(ledger, FakeRealtime(events), conversation)
 
-        reply = (await ai_service.get_conversation(conversation.id)).messages[-1]
+        reply = (await _saved(conversation))[-1]
         assert reply.metadata["first_word_ms"] >= 0
         assert reply.metadata["response_time_ms"] >= reply.metadata["first_word_ms"]
 
     @pytest.mark.asyncio
     async def test_a_turn_it_hands_off_names_its_row(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, conversation: Any, ledger: AsyncSession
     ) -> None:
         """A turn run beside the call (a picture looked at) names the call's
         ledger row, written as the audio starts rather than ahead of it."""
-        from tests._realtime import FakeRealtime
-
-        await _priced(async_db_session, monkeypatch)
-        conversation = await _conversation()
         named: list[int | None] = []
 
         async def alongside(session: object) -> None:
             named.append(await calls.handed_off_call())
             await _hang_up(session)
 
-        await _call(
-            async_db_session,
-            FakeRealtime(_turn()),
-            conversation.id,
-            "google:gemini-3.8-live",
-            alongside=alongside,
-        )
+        await _call(ledger, FakeRealtime(_turn()), conversation, alongside=alongside)
 
-        row = await _the_row(async_db_session)
+        row = await _the_row(ledger)
         assert named == [row.id]
         assert await calls.handed_off_call() is None  # the call's only
 
     @pytest.mark.asyncio
     async def test_the_row_is_billed_as_each_turn_is_saved(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, ledger: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The call's row is in the ledger while it runs, at what it has
         cost so far: by the second on an engine priced by time."""
-        from tests._realtime import FakeRealtime
-
-        await _priced(async_db_session, monkeypatch)
         conversation = await _conversation(AIProvider.OPENAI, "gpt-live-1")
         ticks = iter([60.0, 90.0])  # the turn saved, then hung up
         monkeypatch.setattr(
@@ -1342,33 +1217,28 @@ class TestDrivingACall:
         during: list[tuple[float, float]] = []
 
         async def on_saved(cost: float) -> None:
-            row = await _the_row(async_db_session)
+            row = await _the_row(ledger)
             during.append((cost, row.total_cost))
 
         await _call(
-            async_db_session,
+            ledger,
             FakeRealtime(_turn()),
-            conversation.id,
+            conversation,
             "openai:gpt-live-1",
             on_saved=on_saved,
         )
 
         assert during == [(pytest.approx(0.05), pytest.approx(0.05))]
-        row = await _the_row(async_db_session)
+        row = await _the_row(ledger)
         assert row.total_cost == pytest.approx(0.075)  # 90 seconds
         assert row.conversation_id == conversation.id
 
     @pytest.mark.asyncio
     async def test_a_card_shows_as_she_draws_it(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, conversation: Any, ledger: AsyncSession
     ) -> None:
         """A chart is up while she talks about it, not once the turn is
         saved: each card drawn is told the moment its step finishes."""
-        from app.services.ai.domains.chat import cards
-        from tests._realtime import FakeRealtime
-
-        await _priced(async_db_session, monkeypatch)
-        conversation = await _conversation()
         order: list[object] = []
         heard: list[bool] = []
 
@@ -1384,10 +1254,9 @@ class TestDrivingACall:
             order.append("saved")
 
         await _call(
-            async_db_session,
+            ledger,
             FakeRealtime(_turn()),
-            conversation.id,
-            "google:gemini-3.8-live",
+            conversation,
             on_event=on_event,
             on_drawn=on_drawn,
             on_saved=on_saved,
@@ -1395,47 +1264,30 @@ class TestDrivingACall:
 
         assert order == [["c1"], "saved"]
         assert heard == [True]  # the card answers what to say beside it
-        stored = await ai_service.get_conversation(conversation.id)
-        trace = stored.messages[-1].metadata["tool_trace"]
+        trace = (await _saved(conversation))[-1].metadata["tool_trace"]
         assert trace[-1]["component"] == [{"kind": cards.MARKER, "id": "c1"}]
 
     @pytest.mark.asyncio
     async def test_a_call_that_shows_no_cards_has_none_to_talk_beside(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, conversation: Any, ledger: AsyncSession
     ) -> None:
         """A meeting's voice is heard by a room shown no card: a card drawn
         there does not answer "they are looking at it" (``cards.SAY``)."""
-        from app.services.ai.domains.chat import cards
-        from tests._realtime import FakeRealtime
-
-        await _priced(async_db_session, monkeypatch)
-        conversation = await _conversation()
         heard: list[bool] = []
 
         async def on_event(event: object) -> None:
             heard.append(cards._heard.get())
 
-        await _call(
-            async_db_session,
-            FakeRealtime(_turn()),
-            conversation.id,
-            "google:gemini-3.8-live",
-            on_event=on_event,
-        )
+        await _call(ledger, FakeRealtime(_turn()), conversation, on_event=on_event)
 
         assert heard and not any(heard)
 
     @pytest.mark.asyncio
     async def test_a_card_stays_with_its_turn_after_a_silent_one(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, conversation: Any, ledger: AsyncSession
     ) -> None:
         """A turn that ended with nothing said lost track of the cards:
         the next one drawn showed under the turn after it."""
-        from app.services.ai.domains.chat import cards
-        from tests._realtime import FakeRealtime
-
-        await _priced(async_db_session, monkeypatch)
-        conversation = await _conversation()
         shown: list[list[str]] = []
 
         async def on_event(event: object) -> None:
@@ -1446,34 +1298,29 @@ class TestDrivingACall:
             shown.append(ids)
 
         await _call(
-            async_db_session,
+            ledger,
             FakeRealtime([RealtimeTurnCompleteEvent(), *_turn()]),
-            conversation.id,
-            "google:gemini-3.8-live",
+            conversation,
             on_event=on_event,
             on_drawn=on_drawn,
         )
 
         assert shown == [["c1"]]
-        stored = await ai_service.get_conversation(conversation.id)
-        trace = stored.messages[-1].metadata["tool_trace"]
+        trace = (await _saved(conversation))[-1].metadata["tool_trace"]
         assert trace[-1]["component"] == [{"kind": cards.MARKER, "id": "c1"}]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("ends", [False, True])
     async def test_a_call_says_who_ended_it(
         self,
-        async_db_session: AsyncSession,
+        conversation: Any,
+        ledger: AsyncSession,
         monkeypatch: pytest.MonkeyPatch,
         ends: bool,
     ) -> None:
         """The person hanging up and the provider ending the session look
         the same on the page (the call drops): ``drive`` says which, so a
         dropped call is in the log, not a mystery."""
-        from tests._realtime import FakeRealtime
-
-        await _priced(async_db_session, monkeypatch)
-        conversation = await _conversation()
 
         async def alongside(session: object) -> None:
             if ends:  # the person stays on; the provider ends it
@@ -1482,11 +1329,7 @@ class TestDrivingACall:
             await _hang_up(session)
 
         ended = await _call(
-            async_db_session,
-            FakeRealtime(_turn(), ends=ends),
-            conversation.id,
-            "google:gemini-3.8-live",
-            alongside=alongside,
+            ledger, FakeRealtime(_turn(), ends=ends), conversation, alongside=alongside
         )
 
         assert ended == ("provider" if ends else "page")

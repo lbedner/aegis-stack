@@ -25,7 +25,7 @@ from app.components.deploy.docker import (
     exit_code,
     parse_status,
 )
-from app.components.deploy.docker_logs import split_frames
+from app.components.deploy.docker_logs import LogDecoder, history, split_frames
 from app.core import runtime
 from app.core.runtime import RuntimeUnavailableError
 
@@ -404,31 +404,20 @@ async def test_a_refused_restart_says_why() -> None:
 
 
 def test_log_decoder_joins_fragments_per_stream_and_bounds_pending() -> None:
-    from app.components.deploy.docker_logs import LogDecoder
-    from app.core.runtime import RuntimeUnavailableError
-
-    def frame(stream: int, payload: bytes) -> bytes:
-        return bytes([stream, 0, 0, 0]) + len(payload).to_bytes(4, "big") + payload
-
     decoder = LogDecoder()
-    assert decoder.feed(frame(1, b"ERROR: split")) == []
-    stderr = decoder.feed(frame(2, b"WARNING: other\n"))
+    assert decoder.feed(_frame(1, "ERROR: split")) == []
+    stderr = decoder.feed(_frame(2, "WARNING: other\n"))
     assert stderr[0].stream == "stderr"
-    stdout = decoder.feed(frame(1, b" message\n"))
+    stdout = decoder.feed(_frame(1, " message\n"))
     assert stdout[0].text == "ERROR: split message"
     with pytest.raises(RuntimeUnavailableError, match="limit"):
-        LogDecoder().feed(frame(1, b"x" * (1024 * 1024 + 1)))
+        LogDecoder().feed(_frame(1, "x" * (1024 * 1024 + 1)))
 
 
 def test_history_joins_a_line_split_across_frames() -> None:
     """A writer that flushes mid-line spreads one line over two frames: the
     history reads it whole, as following does, and leaves blank lines out."""
-    from app.components.deploy.docker_logs import history
-
-    def frame(stream: int, payload: bytes) -> bytes:
-        return bytes([stream, 0, 0, 0]) + len(payload).to_bytes(4, "big") + payload
-
-    body = frame(1, b"ERROR: split") + frame(1, b" message\n\n") + frame(2, b"tail")
+    body = _frame(1, "ERROR: split") + _frame(1, " message\n\n") + _frame(2, "tail")
     assert [(line.stream, line.text) for line in history(body)] == [
         ("stdout", "ERROR: split message"),
         ("stderr", "tail"),

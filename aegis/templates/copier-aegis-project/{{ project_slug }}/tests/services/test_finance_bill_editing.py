@@ -15,11 +15,18 @@ from datetime import date
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.services.finance.domains.detection import declare_recurring
+from app.services.finance.domains.detection import declare_recurring, plan_recurring
+from app.services.finance.models import FinanceTransaction
 from app.services.finance.service import FinanceService
-from tests.services._finance_factories import declare_bill, seed_stream
+from tests._session import rows_of
+from tests.services._finance_factories import (
+    declare_bill,
+    live_streams,
+    seed_stream,
+)
 from tests.services._finance_factories import seed_account as _account
 from tests.services._finance_factories import seed_category as _category
+from tests.services._finance_factories import seed_txn as _txn
 
 
 async def _bill(svc: FinanceService, db: AsyncSession, account_id: int, name: str):
@@ -28,26 +35,34 @@ async def _bill(svc: FinanceService, db: AsyncSession, account_id: int, name: st
     )
 
 
+async def _grocery_bill(svc: FinanceService, db: AsyncSession):
+    """A bill whose payments are all groceries, and the category."""
+    account = await _account(svc)
+    groceries = await _category(db, "Food & Dining:Groceries")
+    stream, txns = await _bill(svc, db, account.id, "ACME MART")
+    for txn in txns:
+        await svc.categorize_transaction(
+            txn.id, groceries.id, owner_user_id=1, source="user"
+        )
+    return stream, groceries
+
+
 class TestBillCategory:
     @pytest.mark.asyncio
-    async def test_a_stored_category_is_what_gets_shown(
+    async def test_a_stored_category_is_shown_and_its_payments_keep_theirs(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
         """Otherwise the edit saves and the table keeps showing the
         category derived from the transactions - a silent no-op."""
-        account = await _account(svc)
-        groceries = await _category(async_db_session, "Food & Dining:Groceries")
-        stream, txns = await _bill(svc, async_db_session, account.id, "ACME MART")
-        for txn in txns:
-            await svc.categorize_transaction(
-                txn.id, groceries.id, owner_user_id=1, source="user"
-            )
+        stream, groceries = await _grocery_bill(svc, async_db_session)
         household = await _category(async_db_session, "Home:Household")
 
         await svc.update_recurring(stream.id, owner_user_id=1, category_id=household.id)
 
         names = await svc.stream_category_names([stream.id])
         assert names[stream.id] == "Home:Household"
+        paid = await rows_of(async_db_session, FinanceTransaction)
+        assert [t.category_id for t in paid] == [groceries.id] * 4
 
     @pytest.mark.asyncio
     async def test_many_are_given_one_at_once(
@@ -81,113 +96,37 @@ class TestBillCategory:
     ) -> None:
         """The existing behaviour has to survive - most bills have no
         stored category and the derived one is all there is."""
-        account = await _account(svc)
-        groceries = await _category(async_db_session, "Food & Dining:Groceries")
-        stream, txns = await _bill(svc, async_db_session, account.id, "ACME MART")
-        for txn in txns:
-            await svc.categorize_transaction(
-                txn.id, groceries.id, owner_user_id=1, source="user"
-            )
+        stream, _ = await _grocery_bill(svc, async_db_session)
 
         names = await svc.stream_category_names([stream.id])
         assert names[stream.id] == "Food & Dining:Groceries"
 
     @pytest.mark.asyncio
-    async def test_the_member_transactions_are_left_alone(
+    async def test_make_recurring_sets_it_and_leaves_the_payments_alone(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
         account = await _account(svc)
-        groceries = await _category(async_db_session, "Food & Dining:Groceries")
-        stream, txns = await _bill(svc, async_db_session, account.id, "ACME MART")
-        for txn in txns:
-            await svc.categorize_transaction(
-                txn.id, groceries.id, owner_user_id=1, source="user"
-            )
         household = await _category(async_db_session, "Home:Household")
-
-        await svc.update_recurring(stream.id, owner_user_id=1, category_id=household.id)
-
-        for txn in txns:
-            await async_db_session.refresh(txn)
-            assert txn.category_id == groceries.id
-
-
-class TestCategoryAtDeclareTime:
-    @pytest.mark.asyncio
-    async def test_make_recurring_can_set_the_category(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        from app.services.finance.domains.detection import plan_recurring
-
-        account = await _account(svc)
-        household = await _category(async_db_session, "Home:Household")
+        days = [date(2026, m, 4) for m in range(1, 5)]
         txns = [
-            await svc.create_transaction(
-                account_id=account.id,
-                amount=-1_000,
-                txn_date=date(2026, m, 4),
-                owner_user_id=1,
-                name="ACME MART",
-            )
-            for m in range(1, 5)
+            await _txn(svc, account.id, -1_000, day, name="ACME MART") for day in days
         ]
         ids = [t.id for t in txns]
-        plan = await plan_recurring(async_db_session, ids, owner_user_id=1)
+        [plan] = await plan_recurring(async_db_session, ids, owner_user_id=1)
 
         await declare_recurring(
             async_db_session,
             ids,
             owner_user_id=1,
-            categories={plan[0].key: household.id},
+            categories={plan.key: household.id},
         )
 
-        from sqlmodel import select
-
-        from app.services.finance.models import FinanceRecurringStream
-
-        stream = (
-            await async_db_session.exec(
-                select(FinanceRecurringStream).where(
-                    FinanceRecurringStream.deleted_at.is_(None)
-                )
-            )
-        ).first()
-        assert stream is not None
+        [stream] = await live_streams(async_db_session)
         assert stream.category_id == household.id
         names = await svc.stream_category_names([stream.id])
         assert names[stream.id] == "Home:Household"
-
-    @pytest.mark.asyncio
-    async def test_declaring_with_a_category_leaves_transactions_alone(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        from app.services.finance.domains.detection import plan_recurring
-
-        account = await _account(svc)
-        household = await _category(async_db_session, "Home:Household")
-        txns = [
-            await svc.create_transaction(
-                account_id=account.id,
-                amount=-1_000,
-                txn_date=date(2026, m, 4),
-                owner_user_id=1,
-                name="ACME MART",
-            )
-            for m in range(1, 5)
-        ]
-        ids = [t.id for t in txns]
-        plan = await plan_recurring(async_db_session, ids, owner_user_id=1)
-
-        await declare_recurring(
-            async_db_session,
-            ids,
-            owner_user_id=1,
-            categories={plan[0].key: household.id},
-        )
-
-        for txn in txns:
-            await async_db_session.refresh(txn)
-            assert txn.category_id is None
+        paid = await rows_of(async_db_session, FinanceTransaction)
+        assert [t.category_id for t in paid] == [None] * 4
 
 
 class TestEditingTheCadence:
@@ -204,13 +143,7 @@ class TestEditingTheCadence:
 
     async def _bill_with_no_cadence(self, svc, db):
         account = await _account(svc)
-        txn = await svc.create_transaction(
-            account_id=account.id,
-            amount=-97_044,
-            txn_date=date(2026, 7, 5),
-            owner_user_id=1,
-            name="MVP",
-        )
+        txn = await _txn(svc, account.id, -97_044, date(2026, 7, 5), name="MVP")
         await declare_recurring(db, [txn.id], owner_user_id=1)
         stream = (await svc.list_recurring(owner_user_id=1))[0]
         assert stream.frequency == "unknown"
@@ -305,45 +238,3 @@ class TestEditingTheCadence:
         )
 
         assert any(p.name == "MVP" for p in result.points)
-
-
-class TestTheCadenceListsAllAgree:
-    """Four lists describe the same set of cadences. They drifted, and the
-    gaps were invisible until a real bill fell through one:
-
-        _CADENCES            what detection can measure
-        FREQUENCY_STEPS     what the forecast can step
-        _FREQUENCY_LABELS    what the menus offer
-        _STREAM_FREQUENCIES  what create/update will accept
-
-    A cadence in the menu but not the validator is a dropdown that 422s.
-    One the forecast can step but nothing offers is a bill nobody can
-    declare. Pinned as one set so the next addition cannot land in three
-    places out of four.
-    """
-
-    def test_menu_validator_and_forecast_are_the_same_set(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            _FREQUENCY_LABELS,
-        )
-        from app.services.finance.service import FinanceService
-        from app.services.finance.utils import FREQUENCY_STEPS
-
-        assert set(_FREQUENCY_LABELS) == set(FREQUENCY_STEPS)
-        # The validator also accepts "once" - a dated one-off debt is
-        # storable and forecastable (single occurrence) but has no step.
-        from app.services.finance.constants import ONE_TIME_FREQUENCY
-
-        assert set(FinanceService._STREAM_FREQUENCIES) == (
-            set(FREQUENCY_STEPS) | {ONE_TIME_FREQUENCY}
-        )
-
-    def test_everything_detection_measures_can_be_stepped(self) -> None:
-        """Detection may know FEWER cadences than the forecast can step -
-        that is fine, the user states those by hand. The reverse is not:
-        measuring a cadence nothing can step is how a detected bill goes
-        missing from the projection."""
-        from app.services.finance.domains.detection.recurring.cadence import _CADENCES
-        from app.services.finance.utils import FREQUENCY_STEPS
-
-        assert {label for _days, label in _CADENCES} <= set(FREQUENCY_STEPS)

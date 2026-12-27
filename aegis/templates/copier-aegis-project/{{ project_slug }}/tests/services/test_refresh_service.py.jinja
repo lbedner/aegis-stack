@@ -1,515 +1,307 @@
 {% if include_auth -%}
-"""Unit tests for ``RefreshService``: mint, rotate, revoke, reuse-detect.
+"""``RefreshService``: a session's tokens made, renewed and revoked, a
+replayed one caught, and the sign-ins the table still keeps."""
 
-Test users come from ``user_factory`` (``tests/conftest.py``). The
-email value is never the test invariant here, so the factory's
-auto-uniqued default is always correct.
-"""
-
-from datetime import UTC, datetime, timedelta
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
 
 import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.core.time import utcnow
 from app.models.refresh_token import RefreshToken, SessionEnd
+from app.models.user import User
+from app.services.auth import aggregates
+from app.services.auth.domains.sessions.history import everyone, history
 from app.services.auth.domains.sessions.tokens import (
+    {%- if not include_scheduler %}
+    REFRESH_TOKEN_RETENTION_DAYS,
+    {%- endif %}
     REUSE_GRACE_SECONDS,
     RefreshService,
     token_digest,
 )
-from app.services.auth.domains.sessions.history import everyone, history
-from sqlmodel.ext.asyncio.session import AsyncSession
+
+MakeUser = Callable[..., Awaitable[User]]
 
 
-def _now() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None)
+@pytest.fixture
+def service(async_db_session: AsyncSession) -> RefreshService:
+    return RefreshService(async_db_session)
 
 
-async def _row(db: AsyncSession, token: str) -> RefreshToken | None:
-    """The row behind ``token`` (``RefreshService.row_of``)."""
-    return await RefreshService(db).row_of(token)
+@pytest.fixture
+async def user(user_factory: MakeUser) -> User:
+    return await user_factory()
 
 
-class TestRefreshService:
-    @pytest.mark.asyncio
+async def _row(service: RefreshService, token: str) -> RefreshToken:
+    row = await service.row_of(token)
+    assert row is not None
+    return row
+
+
+async def _run_out(service: RefreshService, token: str) -> RefreshToken:
+    """``token``'s row, its time up a second ago."""
+    row = await _row(service, token)
+    row.expires_at = utcnow() - timedelta(seconds=1)
+    service.db.add(row)
+    await service.db.commit()
+    return row
+
+
+class TestOneToken:
     async def test_the_table_never_keeps_a_token_itself(
-        self, async_db_session: AsyncSession, user_factory
-    ):
+        self, service: RefreshService, user: User
+    ) -> None:
         """Its SHA-256 only: reading the table gives nobody a usable token."""
-        user = await user_factory()
-        service = RefreshService(async_db_session)
         token = await service.mint(user.id)
-        assert await async_db_session.get(RefreshToken, token) is None
-        row = await _row(async_db_session, token)
-        assert row is not None and row.token == token_digest(token)
+
+        assert len(token) >= 32
+        assert await service.db.get(RefreshToken, token) is None
+        row = await _row(service, token)
+        assert row.token == token_digest(token)
         assert await service.validate(token) == user.id
         # A stored value handed back as a token is not one.
         assert await service.validate(row.token) is None
 
-    @pytest.mark.asyncio
-    async def test_signing_in_retires_the_session_the_browser_still_held(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        """A browser signing in again overwrites its refresh cookie: the
-        session that cookie held would sit live, held by nobody, until it
-        expired. Signing in ends it."""
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        _, before = await service.start_session(user, source="password")
-        renewed = await service.rotate(before)
-        assert renewed is not None
-        _, after = await service.start_session(
-            user, source="password", replaces=renewed.family_id
-        )
-        assert await service.validate(renewed.token) is None
-        assert await service.validate(after) == user.id
-        assert len(await service.list_sessions(user.id)) == 1
-
-    @pytest.mark.asyncio
-    async def test_signing_in_with_a_session_nobody_knows_retires_nothing(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        _, kept = await service.start_session(user, source="password")
-        await service.start_session(user, source="password", replaces="unknown")
-        assert await service.validate(kept) == user.id
-
-    @pytest.mark.asyncio
-    async def test_mint_returns_url_safe_token(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        user = await user_factory()
-        token = await RefreshService(async_db_session).mint(user.id)
-        assert isinstance(token, str)
-        assert len(token) >= 32
-
-    @pytest.mark.asyncio
-    async def test_validate_returns_user_id_for_live_token(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        token = await service.mint(user.id)
-        assert await service.validate(token) == user.id
-
-    @pytest.mark.asyncio
-    async def test_validate_returns_none_for_missing_token(
-        self, async_db_session: AsyncSession
-    ):
-        service = RefreshService(async_db_session)
+    async def test_one_nobody_was_given_is_nobodys(
+        self, service: RefreshService
+    ) -> None:
+        """Signing out with it is no error: the cookie may be stale."""
         assert await service.validate("nonexistent-token") is None
+        assert await service.rotate("nonexistent-token") is None
+        await service.revoke("nonexistent-token")
 
-    @pytest.mark.asyncio
-    async def test_rotate_revokes_inbound_and_mints_new(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        original = await service.mint(user.id)
-
-        result = await service.rotate(original)
-        assert result is not None
-        new_token, returned_uid = result.token, result.user_id
-        assert returned_uid == user.id
-        assert new_token != original
-
-        # Inbound is revoked, new is live, both share family.
-        original_row = await _row(async_db_session, original)
-        new_row = await _row(async_db_session, new_token)
-        assert original_row is not None and original_row.revoked_at is not None
-        assert new_row is not None and new_row.revoked_at is None
-        assert new_row.family_id == original_row.family_id
-
-    @pytest.mark.asyncio
-    async def test_rotate_returns_none_for_missing_token(
-        self, async_db_session: AsyncSession
-    ):
-        assert await RefreshService(async_db_session).rotate("nope") is None
-
-    @pytest.mark.asyncio
-    async def test_rotate_returns_none_for_expired_token(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        user = await user_factory()
-        service = RefreshService(async_db_session)
+    async def test_one_whose_time_is_up_is_not_renewed(
+        self, service: RefreshService, user: User
+    ) -> None:
         token = await service.mint(user.id)
-        # Backdate expiration in place.
-        row = await _row(async_db_session, token)
-        assert row is not None
-        row.expires_at = _now() - timedelta(seconds=1)
-        async_db_session.add(row)
-        await async_db_session.commit()
+        await _run_out(service, token)
 
+        assert await service.validate(token) is None
         assert await service.rotate(token) is None
 
-    @pytest.mark.asyncio
-    async def test_reuse_of_revoked_token_nukes_family(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        """Replay path: reuse of a revoked token *past the grace window*
-        revokes every live row in the family.
-        """
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        original = await service.mint(user.id)
-
-        # First rotation succeeds.
-        first = await service.rotate(original)
-        assert first is not None
-        new_token = first.token
-
-        # Age the revocation past the benign-race grace window so the
-        # replay reads as theft, not a concurrent-request race.
-        original_row = await _row(async_db_session, original)
-        assert original_row is not None
-        original_row.revoked_at = _now() - timedelta(
-            seconds=REUSE_GRACE_SECONDS + 1
+    async def test_a_renewal_takes_the_place_of_the_one_before(
+        self, service: RefreshService, user: User
+    ) -> None:
+        """In the same session, which keeps how it was signed in to; the
+        device is the one that asked last."""
+        original = await service.mint(
+            user.id, source="oauth:github", user_agent="ua-original", ip="1.1.1.1"
         )
-        async_db_session.add(original_row)
-        await async_db_session.commit()
+        before = await _row(service, original)
+        assert (before.source, before.user_agent, before.ip) == (
+            "oauth:github",
+            "ua-original",
+            "1.1.1.1",
+        )
 
-        # Attacker replays the original (already revoked).
-        replay_result = await service.rotate(original)
-        assert replay_result is None
+        renewed = await service.rotate(original, user_agent="ua-rotated", ip="2.2.2.2")
 
-        # The successor token is now also revoked.
-        successor_row = await _row(async_db_session, new_token)
-        assert successor_row is not None
-        assert successor_row.revoked_at is not None
+        assert renewed is not None
+        assert renewed.user_id == user.id
+        assert renewed.token != original
+        after = await _row(service, renewed.token)
+        assert before.revoked_at is not None and after.revoked_at is None
+        assert after.family_id == before.family_id
+        assert (after.source, after.user_agent, after.ip) == (
+            "oauth:github",
+            "ua-rotated",
+            "2.2.2.2",
+        )
+        assert after.last_used_at is not None
 
-    @pytest.mark.asyncio
-    async def test_reuse_within_grace_gets_a_token_of_its_own(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        """Concurrent-rotation race: a second rotate with the just-revoked
-        token (inside the grace window) gets a live token in the same
-        session instead of nuking it. This is the parallel-fetch shape:
-        many requests share one refresh cookie and all hit rotation when
-        the access token expires. The table keeps digests only, so the
-        successor's token cannot be handed out again: the racer gets its
-        own, and both stay live (signing out ends both).
-        """
-        user = await user_factory()
-        service = RefreshService(async_db_session)
+
+class TestReplay:
+    """A token already renewed, presented again."""
+
+    async def test_past_the_grace_it_ends_the_session(
+        self, service: RefreshService, user: User
+    ) -> None:
         original = await service.mint(user.id)
-
         first = await service.rotate(original)
         assert first is not None
+        # Old enough to read as theft, not as a race between requests.
+        row = await _row(service, original)
+        row.revoked_at = utcnow() - timedelta(seconds=REUSE_GRACE_SECONDS + 1)
+        service.db.add(row)
+        await service.db.commit()
 
-        # Sibling request races in with the same (now revoked) token.
+        assert await service.rotate(original) is None
+        assert await service.validate(first.token) is None
+
+    async def test_within_the_grace_it_gets_a_token_of_its_own(
+        self, service: RefreshService, user: User
+    ) -> None:
+        """Many requests share one refresh cookie and all renew it when the
+        access token expires. The table keeps digests only, so the
+        successor's token cannot be handed out again: the racer gets its
+        own, and both stay live (signing out ends both)."""
+        original = await service.mint(user.id)
+        first = await service.rotate(original)
         racer = await service.rotate(original)
-        assert racer is not None
+
+        assert first is not None and racer is not None
         assert (racer.user_id, racer.family_id) == (user.id, first.family_id)
         assert racer.token != first.token
         assert await service.validate(first.token) == user.id
         assert await service.validate(racer.token) == user.id
 
-    @pytest.mark.asyncio
-    async def test_reuse_within_grace_without_live_successor_nukes(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        """Grace applies only when a live successor exists. A revoked token
-        presented inside the window for an already-dead family is still a
-        replay — return None (family stays dead).
-        """
-        user = await user_factory()
-        service = RefreshService(async_db_session)
+    async def test_within_the_grace_a_session_already_over_stays_over(
+        self, service: RefreshService, user: User
+    ) -> None:
+        """Signed out, say, or ended by an earlier replay."""
         original = await service.mint(user.id)
-
         first = await service.rotate(original)
         assert first is not None
-        successor_token = first.token
-
-        # Kill the whole family (e.g. explicit logout / prior theft nuke).
-        original_row = await _row(async_db_session, original)
-        assert original_row is not None
-        await service.revoke_family(original_row.family_id)
+        await service.revoke_family(first.family_id)
 
         assert await service.rotate(original) is None
-        successor_row = await _row(async_db_session, successor_token)
-        assert successor_row is not None
-        assert successor_row.revoked_at is not None
-
-    @pytest.mark.asyncio
-    async def test_revoke_marks_row_revoked(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        token = await service.mint(user.id)
-
-        await service.revoke(token)
-
-        row = await _row(async_db_session, token)
-        assert row is not None and row.revoked_at is not None
-
-    @pytest.mark.asyncio
-    async def test_revoke_is_idempotent_for_missing_token(
-        self, async_db_session: AsyncSession
-    ):
-        # Should not raise — logout with a stale cookie must succeed.
-        await RefreshService(async_db_session).revoke("missing")
-
-    @pytest.mark.asyncio
-    async def test_list_active_for_user_returns_only_live_rows(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        live = await service.mint(user.id)
-        await service.mint(user.id)
-        await service.revoke(live)
-
-        active = await service.list_active_for_user(user.id)
-        assert all(row.revoked_at is None for row in active)
-        assert len(active) == 1
+        assert await service.validate(first.token) is None
 
 
-class TestRefreshServiceSessionMetadata:
-    """Coverage for the active-sessions extensions (#633)."""
+class TestSessions:
+    """A user's sessions: one per sign-in, however often renewed."""
 
-    @pytest.mark.asyncio
-    async def test_mint_persists_source_user_agent_ip(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        token = await service.mint(
-            user.id,
-            source="password",
-            user_agent="pytest/1.0",
-            ip="127.0.0.1",
+    async def test_signing_in_retires_the_one_the_browser_still_held(
+        self, service: RefreshService, user: User
+    ) -> None:
+        """A browser signing in again overwrites its refresh cookie: the
+        session that cookie held would sit live, held by nobody, until it
+        expired. Signing in ends it."""
+        _, before = await service.start_session(user, source="password")
+        renewed = await service.rotate(before)
+        assert renewed is not None
+
+        _, after = await service.start_session(
+            user, source="password", replaces=renewed.family_id
         )
-        row = await _row(async_db_session, token)
-        assert row is not None
-        assert row.source == "password"
-        assert row.user_agent == "pytest/1.0"
-        assert row.ip == "127.0.0.1"
 
-    @pytest.mark.asyncio
-    async def test_rotate_bumps_last_used_and_carries_source_forward(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        original = await service.mint(
-            user.id,
-            source="oauth:github",
-            user_agent="ua-original",
-            ip="1.1.1.1",
-        )
-        rotated = await service.rotate(
-            original, user_agent="ua-rotated", ip="2.2.2.2"
-        )
-        assert rotated is not None
-        new_token = rotated.token
+        assert await service.validate(renewed.token) is None
+        assert await service.validate(after) == user.id
+        assert len(await service.list_sessions(user.id)) == 1
 
-        new_row = await _row(async_db_session, new_token)
-        assert new_row is not None
-        # source is sticky across rotation
-        assert new_row.source == "oauth:github"
-        # UA/IP refresh on rotation
-        assert new_row.user_agent == "ua-rotated"
-        assert new_row.ip == "2.2.2.2"
-        # last_used_at is set on the new row at rotation time
-        assert new_row.last_used_at is not None
+    async def test_signing_in_with_one_nobody_knows_retires_nothing(
+        self, service: RefreshService, user: User
+    ) -> None:
+        _, kept = await service.start_session(user, source="password")
+        await service.start_session(user, source="password", replaces="unknown")
 
-    @pytest.mark.asyncio
-    async def test_list_sessions_returns_one_per_family(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        """After one mint + one rotation, ``list_sessions`` should
-        collapse to a single session entry (most recent live row per
-        family)."""
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        original = await service.mint(user.id, source="password")
-        await service.rotate(original)
+        assert await service.validate(kept) == user.id
 
-        sessions = await service.list_sessions(user.id)
-        assert len(sessions) == 1
+    async def test_the_live_ones_are_listed_once_each(
+        self, service: RefreshService, user: User, user_factory: MakeUser
+    ) -> None:
+        await service.mint((await user_factory()).id, source="password")
+        await service.revoke(await service.mint(user.id, source="password"))
+        await _run_out(service, await service.mint(user.id, source="oauth:google"))
+        original = await service.mint(user.id, source="oauth:github")
+        renewed = await service.rotate(original)
+        assert renewed is not None
 
-    @pytest.mark.asyncio
-    async def test_list_sessions_excludes_revoked_families(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        t1 = await service.mint(user.id, source="password")
-        await service.mint(user.id, source="oauth:github")
-        await service.revoke(t1)
+        row = await _row(service, renewed.token)
+        assert await service.list_active_for_user(user.id) == [row]
+        assert await service.list_sessions(user.id) == [row]
 
-        sessions = await service.list_sessions(user.id)
-        assert len(sessions) == 1
-        assert sessions[0].source == "oauth:github"
+    async def test_ending_one_ends_every_token_of_it(
+        self, service: RefreshService, user: User
+    ) -> None:
+        renewed = await service.rotate(await service.mint(user.id))
+        assert renewed is not None
 
-    @pytest.mark.asyncio
-    async def test_revoke_session_kills_whole_family(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        original = await service.mint(user.id, source="password")
-        rotated = await service.rotate(original)
-        assert rotated is not None
-        new_token = rotated.token
+        assert await service.revoke_session(renewed.family_id, user.id) is True
+        assert await service.list_sessions(user.id) == []
 
-        new_row = await _row(async_db_session, new_token)
-        assert new_row is not None
-        ok = await service.revoke_session(new_row.family_id, user.id)
-        assert ok is True
+    async def test_another_users_is_not_ended(
+        self, service: RefreshService, user: User, user_factory: MakeUser
+    ) -> None:
+        theirs = await service.mint((await user_factory()).id)
+        family = (await _row(service, theirs)).family_id
 
-        sessions = await service.list_sessions(user.id)
-        assert sessions == []
+        assert await service.revoke_session(family, user.id) is False
+        assert await service.validate(theirs) is not None
 
-    @pytest.mark.asyncio
-    async def test_revoke_session_returns_false_for_other_user(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        mine = await user_factory()
-        theirs = await user_factory()
-        service = RefreshService(async_db_session)
-        their_token = await service.mint(theirs.id, source="password")
-        their_row = await _row(async_db_session, their_token)
-        assert their_row is not None
-
-        ok = await service.revoke_session(their_row.family_id, mine.id)
-        assert ok is False
-
-        # Theirs is still live.
-        sessions = await service.list_sessions(theirs.id)
-        assert len(sessions) == 1
-
-    @pytest.mark.asyncio
-    async def test_revoke_other_sessions_keeps_one(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        keep_token = await service.mint(user.id, source="password")
-        keep_row = await _row(async_db_session, keep_token)
-        assert keep_row is not None
+    async def test_ending_the_others_keeps_the_one_named(
+        self, service: RefreshService, user: User
+    ) -> None:
+        kept = await _row(service, await service.mint(user.id, source="password"))
         await service.mint(user.id, source="oauth:github")
         await service.mint(user.id, source="oauth:google")
 
-        revoked = await service.revoke_other_sessions(keep_row.family_id, user.id)
-        assert revoked == 2
-
-        sessions = await service.list_sessions(user.id)
-        assert len(sessions) == 1
-        assert sessions[0].family_id == keep_row.family_id
+        assert await service.revoke_other_sessions(kept.family_id, user.id) == 2
+        assert await service.list_sessions(user.id) == [kept]
 
 
-{% if not include_scheduler %}
-class TestRefreshServiceHistory:
+class TestHistory:
     """Every sign-in the table still keeps, for Overseer's Sessions page."""
 
-    @pytest.mark.asyncio
     async def test_each_sign_in_says_its_renewals_and_how_it_ended(
-        self, async_db_session: AsyncSession, user_factory
-    ):
+        self, service: RefreshService, user: User
+    ) -> None:
         """A live sign-in renewed twice, one signed out, one that ran out."""
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-        first = await service.mint(user.id, source="password")
-        renewed = await service.rotate(first)
+        renewed = await service.rotate(await service.mint(user.id, source="password"))
         assert renewed is not None
         await service.rotate(renewed.token)
         await service.revoke(await service.mint(user.id, source="oauth:github"))
-        stale = await service.mint(user.id, source="oauth:google")
-        row = await _row(async_db_session, stale)
-        assert row is not None
-        row.expires_at = _now() - timedelta(seconds=1)
-        async_db_session.add(row)
-        await async_db_session.commit()
+        stale = await _run_out(
+            service, await service.mint(user.id, source="oauth:google")
+        )
 
-        found = {h.source: h for h in await history(async_db_session, user.id)}
+        found = {h.source: h for h in await history(service.db, user.id)}
+
         live = found["password"]
         assert (live.ended, live.ended_at, len(live.renewals)) == (None, None, 2)
         assert live.signed_in <= live.renewals[0] <= live.renewals[1]
         assert found["oauth:github"].ended == SessionEnd.REVOKED
         assert found["oauth:google"].ended == SessionEnd.EXPIRED
-        assert found["oauth:google"].ended_at == row.expires_at
+        assert found["oauth:google"].ended_at == stale.expires_at
 
-    @pytest.mark.asyncio
-    async def test_it_is_only_the_users_own(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        mine, theirs = await user_factory(), await user_factory()
-        service = RefreshService(async_db_session)
-        await service.mint(theirs.id, source="password")
-        assert await history(async_db_session, mine.id) == []
-
-    @pytest.mark.asyncio
-    async def test_everyone_is_every_users_sign_ins(
-        self, async_db_session: AsyncSession, user_factory
-    ):
+    async def test_it_is_only_the_users_own_unless_everyones_is_asked_for(
+        self, service: RefreshService, user: User, user_factory: MakeUser
+    ) -> None:
         """For Overseer's administrators: each sign-in says whose it is."""
-        first, second = await user_factory(), await user_factory()
-        service = RefreshService(async_db_session)
-        await service.mint(first.id, source="password")
-        await service.mint(second.id, source="password")
-        found = {h.user_id for h in await everyone(async_db_session)}
-        assert {first.id, second.id} <= found
+        other = await user_factory()
+        await service.mint(user.id)
+        await service.mint(other.id)
+
+        assert {h.user_id for h in await history(service.db, user.id)} == {user.id}
+        assert {h.user_id for h in await everyone(service.db)} == {user.id, other.id}
+
+    async def test_the_sign_ins_aggregate_counts_each_day(
+        self, service: RefreshService, user: User, user_factory: MakeUser
+    ) -> None:
+        """``auth.sign_ins``: each sign-in once, and each user active that
+        day once; figures, never who."""
+        for each in (user, user, await user_factory()):
+            await service.mint(each.id)
+
+        week = await aggregates.sign_ins(service.db, 7)
+
+        today = utcnow().date().isoformat()
+        assert (week.sign_ins, week.active_users) == ({today: 3}, {today: 2})
+
+{%- if not include_scheduler %}
 
 
-class TestRefreshServiceLazySweep:
-    """Builds without the scheduler component clean up expired rows
-    opportunistically from ``rotate``. The first eligible rotation
-    primes the sweep; subsequent rotations within the interval are
-    skipped (the table delete is bounded to ~1/hour)."""
-
-    @pytest.mark.asyncio
-    async def test_rotate_sweeps_expired_rows(
-        self, async_db_session: AsyncSession, user_factory
-    ):
-        from app.services.auth.domains.sessions.tokens import (
-            REFRESH_TOKEN_RETENTION_DAYS,
-            RefreshService,
-        )
-
-        # Force the sweep gate open for this test — the class-level
-        # timestamp survives across tests in the same process.
-        RefreshService._last_sweep_at = None
-
-        user = await user_factory()
-        service = RefreshService(async_db_session)
-
-        # Plant an expired row beyond the retention window.
-        old = RefreshToken(
+async def test_a_renewal_clears_away_tokens_long_expired(
+    service: RefreshService, user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no scheduler to do it, at most once an hour."""
+    monkeypatch.setattr(RefreshService, "_last_sweep_at", None)
+    kept_for = timedelta(days=REFRESH_TOKEN_RETENTION_DAYS)
+    service.db.add(
+        RefreshToken(
             token="expired-stub-token",
             user_id=user.id,
             family_id="expired-family",
-            expires_at=_now() - timedelta(days=REFRESH_TOKEN_RETENTION_DAYS + 1),
-            created_at=_now() - timedelta(days=REFRESH_TOKEN_RETENTION_DAYS + 2),
+            expires_at=utcnow() - kept_for - timedelta(days=1),
         )
-        async_db_session.add(old)
-        await async_db_session.commit()
+    )
+    await service.db.commit()
 
-        # A live token whose rotation will trigger the sweep.
-        live = await service.mint(user.id, source="password")
-        rotated = await service.rotate(live)
-        assert rotated is not None
+    assert await service.rotate(await service.mint(user.id)) is not None
 
-        # Planted by its key as stored, so look it up the same way.
-        gone = await async_db_session.get(RefreshToken, "expired-stub-token")
-        assert gone is None
-
-
-@pytest.mark.asyncio
-async def test_the_sign_ins_aggregate_counts_each_day(
-    async_db_session: AsyncSession, user_factory
-) -> None:
-    """``auth.sign_ins``: each sign-in once, and each user active that
-    day once; figures, never who."""
-    from app.services.auth import aggregates
-
-    ada, bob = await user_factory(), await user_factory()
-    service = RefreshService(async_db_session)
-    for user in (ada, ada, bob):
-        await service.mint(user.id)
-    week = await aggregates.sign_ins(async_db_session, 7)
-
-    today = _now().date().isoformat()
-    assert (week.sign_ins, week.active_users) == ({today: 3}, {today: 2})
-{% endif %}
+    assert await service.db.get(RefreshToken, "expired-stub-token") is None
+{%- endif %}
 {%- endif %}

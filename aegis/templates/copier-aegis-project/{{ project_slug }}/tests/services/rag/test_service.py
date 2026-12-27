@@ -68,133 +68,50 @@ A simple calculator implementation in Python.
     return code_dir
 
 
-class TestRAGService:
-    """Tests for RAGService."""
+async def test_a_folder_is_loaded_whole_or_by_type(
+    rag_service: RAGService, sample_codebase: Path
+) -> None:
+    every = await rag_service.load_documents(sample_codebase)
+    code = await rag_service.load_documents(sample_codebase, extensions=[".py"])
 
-    @pytest.mark.asyncio
-    async def test_load_documents(
-        self, rag_service: RAGService, sample_codebase: Path
-    ) -> None:
-        """Test loading documents."""
-        docs = await rag_service.load_documents(sample_codebase)
+    assert sorted(d.metadata["extension"] for d in every) == [".md", ".py"]
+    assert [d.metadata["extension"] for d in code] == [".py"]
+    with pytest.raises(LoaderError):
+        await rag_service.load_documents("/nonexistent/path")
 
-        assert len(docs) == 2
-        extensions = [d.metadata["extension"] for d in docs]
-        assert ".py" in extensions
-        assert ".md" in extensions
 
-    @pytest.mark.asyncio
-    async def test_load_documents_with_filter(
-        self, rag_service: RAGService, sample_codebase: Path
-    ) -> None:
-        """Test loading with extension filter."""
-        docs = await rag_service.load_documents(sample_codebase, extensions=[".py"])
+async def test_a_folder_is_indexed_searched_and_deleted(
+    rag_service: RAGService, sample_codebase: Path
+) -> None:
+    chunks = await rag_service.chunk_documents(
+        await rag_service.load_documents(sample_codebase)
+    )
 
-        assert len(docs) == 1
-        assert docs[0].metadata["extension"] == ".py"
+    stats = await rag_service.refresh_index(sample_codebase, "code")
 
-    @pytest.mark.asyncio
-    async def test_load_documents_nonexistent_path(
-        self, rag_service: RAGService
-    ) -> None:
-        """Test loading from non-existent path raises error."""
-        with pytest.raises(LoaderError):
-            await rag_service.load_documents("/nonexistent/path")
+    assert (stats.collection_name, stats.documents_added) == ("code", len(chunks))
+    assert await rag_service.list_collections() == ["code"]
+    held = await rag_service.vectorstore.get_collection_info("code")
+    assert held is not None
+    assert (held.count, held.doc_count) == (len(chunks), 2)
+    best, *_ = await rag_service.search("calculate the sum of numbers", "code", top_k=3)
+    assert best.metadata["file_name"] == "main.py"
 
-    @pytest.mark.asyncio
-    async def test_chunk_documents(
-        self, rag_service: RAGService, sample_codebase: Path
-    ) -> None:
-        """Test chunking documents."""
-        docs = await rag_service.load_documents(sample_codebase)
-        chunks = await rag_service.chunk_documents(docs)
+    assert await rag_service.delete_collection("code")
 
-        assert len(chunks) >= len(docs)
-        for chunk in chunks:
-            assert "chunk_index" in chunk.metadata
+    assert await rag_service.list_collections() == []
 
-    @pytest.mark.asyncio
-    async def test_full_indexing_workflow(
-        self, rag_service: RAGService, sample_codebase: Path
-    ) -> None:
-        """Test complete load -> chunk -> index workflow."""
-        # Load documents
-        docs = await rag_service.load_documents(sample_codebase)
-        assert len(docs) == 2
 
-        # Chunk documents
-        chunks = await rag_service.chunk_documents(docs)
-        assert len(chunks) >= 2
+def test_the_status_is_how_it_is_set_up(rag_service: RAGService) -> None:
+    status = rag_service.get_service_status()
 
-        # Index documents
-        stats = await rag_service.index_documents(chunks, "test_codebase")
-        assert stats.documents_added == len(chunks)
-
-    @pytest.mark.asyncio
-    async def test_refresh_index(
-        self, rag_service: RAGService, sample_codebase: Path
-    ) -> None:
-        """Test refresh_index convenience method."""
-        stats = await rag_service.refresh_index(sample_codebase, "refresh_test")
-
-        assert stats.documents_added > 0
-        assert stats.collection_name == "refresh_test"
-
-    @pytest.mark.asyncio
-    async def test_search_indexed_content(
-        self, rag_service: RAGService, sample_codebase: Path
-    ) -> None:
-        """Test searching indexed content."""
-        # Index codebase
-        await rag_service.refresh_index(sample_codebase, "search_test")
-
-        # Search for function
-        results = await rag_service.search(
-            "how to calculate sum", "search_test", top_k=3
-        )
-
-        assert len(results) > 0
-
-    @pytest.mark.asyncio
-    async def test_collection_management(
-        self, rag_service: RAGService, sample_codebase: Path
-    ) -> None:
-        """Test collection listing and deletion."""
-        # Create a collection
-        await rag_service.refresh_index(sample_codebase, "manage_test")
-
-        # List collections
-        collections = await rag_service.list_collections()
-        assert "manage_test" in collections
-
-        # Get stats
-        stats = await rag_service.vectorstore.get_collection_info("manage_test")
-        assert stats is not None
-        assert stats.count > 0  # Total chunks
-        assert stats.doc_count > 0  # Unique documents
-
-        # Delete collection
-        deleted = await rag_service.delete_collection("manage_test")
-        assert deleted
-
-        # Verify deletion
-        collections = await rag_service.list_collections()
-        assert "manage_test" not in collections
-
-    def test_service_status(self, rag_service: RAGService) -> None:
-        """Test service status reporting."""
-        status = rag_service.get_service_status()
-
-        assert status["enabled"] is True
-        assert "persist_directory" in status
-        assert "chunk_size" in status
-
-    def test_validate_service(self, rag_service: RAGService) -> None:
-        """Test service validation."""
-        errors = rag_service.validate_service()
-
-        # Should have no errors with valid config
-        assert len(errors) == 0
+    assert (status["enabled"], status["chunk_size"], status["chunk_overlap"]) == (
+        True,
+        500,
+        100,
+    )
+    assert status["persist_directory"] == rag_service.config.persist_directory
+    assert rag_service.validate_service() == []
 
 
 def test_the_rag_service_is_built_on_first_use(
@@ -233,7 +150,6 @@ class _Store:
         return True
 
 
-@pytest.mark.asyncio
 async def test_a_file_added_again_keeps_none_of_its_old_chunks(
     rag_service: RAGService, tmp_path: Path
 ) -> None:
@@ -250,7 +166,6 @@ async def test_a_file_added_again_keeps_none_of_its_old_chunks(
     assert store.asked == ["check", f"remove {note.absolute()}", "add 1"]
 
 
-@pytest.mark.asyncio
 async def test_an_upload_goes_with_its_source_and_its_collection(
     rag_service: RAGService, tmp_path: Path
 ) -> None:
@@ -275,7 +190,6 @@ async def test_an_upload_goes_with_its_source_and_its_collection(
     assert not folder.exists() and held.exists()
 
 
-@pytest.mark.asyncio
 async def test_a_link_planted_for_a_kept_folder_is_never_followed(
     rag_service: RAGService, tmp_path: Path
 ) -> None:

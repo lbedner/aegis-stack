@@ -1,8 +1,7 @@
-"""
-Tests for email service functionality.
-"""
+"""Email through Resend: what it needs set, and what it sends."""
 
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -15,218 +14,66 @@ from app.services.comms.adapters.resend.messages import (
     validate_email_config,
 )
 from app.services.comms.models import MessageStatus, SendEmailRequest
-from tests.services.comms._settings import secret_settings
+
+EMAIL: dict[str, Any] = {"to": ["user@example.com"], "subject": "Test"}
 
 
-class TestEmailConfiguration:
-    """Test email service configuration validation."""
+async def test_with_both_keys_it_is_set_up(keys: Any) -> None:
+    status = await get_email_status()
 
-    async def test_get_email_status_configured(self) -> None:
-        """Test status when fully configured."""
-        with secret_settings() as mock_settings:
-            mock_settings.RESEND_API_KEY = "re_test_key"
-            mock_settings.RESEND_FROM_EMAIL = "test@example.com"
-
-            status = await get_email_status()
-
-            assert status["configured"] is True
-            assert status["api_key_set"] is True
-            assert status["from_email_set"] is True
-            assert status["from_email"] == "test@example.com"
-
-    async def test_get_email_status_not_configured(self) -> None:
-        """Test status when not configured."""
-        with secret_settings() as mock_settings:
-            mock_settings.RESEND_API_KEY = None
-            mock_settings.RESEND_FROM_EMAIL = None
-
-            status = await get_email_status()
-
-            assert status["configured"] is False
-            assert status["api_key_set"] is False
-            assert status["from_email_set"] is False
-
-    async def test_validate_email_config_valid(self) -> None:
-        """Test validation with valid configuration."""
-        with secret_settings() as mock_settings:
-            mock_settings.RESEND_API_KEY = "re_test_key"
-            mock_settings.RESEND_FROM_EMAIL = "test@example.com"
-
-            errors = await validate_email_config()
-
-            assert len(errors) == 0
-
-    async def test_validate_email_config_missing_api_key(self) -> None:
-        """Test validation when API key is missing."""
-        with secret_settings() as mock_settings:
-            mock_settings.RESEND_API_KEY = None
-            mock_settings.RESEND_FROM_EMAIL = "test@example.com"
-
-            errors = await validate_email_config()
-
-            assert len(errors) == 1
-            assert "RESEND_API_KEY" in errors[0]
-
-    async def test_validate_email_config_missing_from_email(self) -> None:
-        """Test validation when from email is missing."""
-        with secret_settings() as mock_settings:
-            mock_settings.RESEND_API_KEY = "re_test_key"
-            mock_settings.RESEND_FROM_EMAIL = None
-
-            errors = await validate_email_config()
-
-            assert len(errors) == 1
-            assert "RESEND_FROM_EMAIL" in errors[0]
+    assert status["configured"] is True
+    assert status["from_email"] == "test@example.com"
+    assert await validate_email_config() == []
 
 
-class TestSendEmail:
-    """Test email sending functionality."""
+@pytest.mark.parametrize(
+    ("missing", "flag", "refusal"),
+    [
+        ("RESEND_API_KEY", "api_key_set", "RESEND_API_KEY"),
+        ("RESEND_FROM_EMAIL", "from_email_set", "No sender email"),
+    ],
+)
+async def test_without_one_it_says_which_and_sends_nothing(
+    keys: Any, resend: MagicMock, missing: str, flag: str, refusal: str
+) -> None:
+    setattr(keys, missing, None)
 
-    @pytest.mark.asyncio
-    async def test_send_email_success(self) -> None:
-        """Test successful email send."""
-        with (
-            secret_settings() as mock_settings,
-            patch("app.services.comms.adapters.resend.messages.resend") as mock_resend,
-        ):
-            mock_settings.RESEND_API_KEY = "re_test_key"
-            mock_settings.RESEND_FROM_EMAIL = "test@example.com"
-            mock_resend.Emails.send.return_value = {"id": "email-123"}
+    status = await get_email_status()
+    [error] = await validate_email_config()
 
-            request = SendEmailRequest(
-                to=["user@example.com"],
-                subject="Test Subject",
-                text="Test body",
-            )
-
-            result = await send_email(request)
-
-            assert result.id == "email-123"
-            assert result.to == ["user@example.com"]
-            assert result.status == MessageStatus.SENT
-
-    @pytest.mark.asyncio
-    async def test_send_email_with_html(self) -> None:
-        """Test email send with HTML body."""
-        with (
-            secret_settings() as mock_settings,
-            patch("app.services.comms.adapters.resend.messages.resend") as mock_resend,
-        ):
-            mock_settings.RESEND_API_KEY = "re_test_key"
-            mock_settings.RESEND_FROM_EMAIL = "test@example.com"
-            mock_resend.Emails.send.return_value = {"id": "email-456"}
-
-            request = SendEmailRequest(
-                to=["user@example.com"],
-                subject="Test Subject",
-                html="<h1>Test</h1>",
-            )
-
-            result = await send_email(request)
-
-            assert result.id == "email-456"
-            # Verify HTML was passed to resend
-            call_args = mock_resend.Emails.send.call_args[0][0]
-            assert "html" in call_args
-
-    @pytest.mark.asyncio
-    async def test_send_email_missing_api_key(self) -> None:
-        """Test email send fails when API key is missing."""
-        with secret_settings() as mock_settings:
-            mock_settings.RESEND_API_KEY = None
-            mock_settings.RESEND_FROM_EMAIL = "test@example.com"
-
-            request = SendEmailRequest(
-                to=["user@example.com"],
-                subject="Test",
-                text="Test",
-            )
-
-            with pytest.raises(EmailConfigurationError) as exc_info:
-                await send_email(request)
-
-            assert "RESEND_API_KEY" in str(exc_info.value)
-
-    @pytest.mark.asyncio
-    async def test_send_email_missing_from_email(self) -> None:
-        """Test email send fails when from email is missing."""
-        with secret_settings() as mock_settings:
-            mock_settings.RESEND_API_KEY = "re_test_key"
-            mock_settings.RESEND_FROM_EMAIL = None
-
-            request = SendEmailRequest(
-                to=["user@example.com"],
-                subject="Test",
-                text="Test",
-                from_email=None,  # Also not provided in request
-            )
-
-            with pytest.raises(EmailConfigurationError) as exc_info:
-                await send_email(request)
-
-            assert "sender email" in str(exc_info.value).lower()
-
-    @pytest.mark.asyncio
-    async def test_send_email_missing_content(self) -> None:
-        """Test email send fails when no content is provided."""
-        with secret_settings() as mock_settings:
-            mock_settings.RESEND_API_KEY = "re_test_key"
-            mock_settings.RESEND_FROM_EMAIL = "test@example.com"
-
-            request = SendEmailRequest(
-                to=["user@example.com"],
-                subject="Test",
-                # No text or html
-            )
-
-            with pytest.raises(EmailError) as exc_info:
-                await send_email(request)
-
-            assert (
-                "text" in str(exc_info.value).lower()
-                or "html" in str(exc_info.value).lower()
-            )
+    assert (status["configured"], status[flag]) == (False, False)
+    assert missing in error
+    with pytest.raises(EmailConfigurationError, match=refusal):
+        await send_email(SendEmailRequest(**EMAIL, text="Test"))
+    resend.assert_not_called()
 
 
-class TestSendEmailSimple:
-    """Test simplified email sending function."""
+async def test_an_email_with_nothing_in_it_is_not_sent(
+    keys: Any, resend: MagicMock
+) -> None:
+    with pytest.raises(EmailError, match="'text' or 'html' content is required"):
+        await send_email(SendEmailRequest(**EMAIL))
+    resend.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_send_email_simple_with_string_recipient(self) -> None:
-        """Test simple send with single string recipient."""
-        with (
-            secret_settings() as mock_settings,
-            patch("app.services.comms.adapters.resend.messages.resend") as mock_resend,
-        ):
-            mock_settings.RESEND_API_KEY = "re_test_key"
-            mock_settings.RESEND_FROM_EMAIL = "test@example.com"
-            mock_settings.SUPPORT_REPLY_TO_EMAIL = None
-            mock_resend.Emails.send.return_value = {"id": "email-789"}
 
-            result = await send_email_simple(
-                to="user@example.com",
-                subject="Test",
-                text="Test body",
-            )
+@pytest.mark.parametrize("body", [{"text": "Hello"}, {"html": "<h1>Hello</h1>"}])
+async def test_an_email_is_sent_as_written(
+    keys: Any, resend: MagicMock, body: dict[str, str]
+) -> None:
+    result = await send_email(SendEmailRequest(**EMAIL, **body))
 
-            assert result.id == "email-789"
+    resend.assert_called_once_with({"from": "test@example.com", **EMAIL, **body})
+    assert (result.id, result.to) == ("email-123", ["user@example.com"])
+    assert result.status == MessageStatus.SENT
 
-    @pytest.mark.asyncio
-    async def test_send_email_simple_with_list_recipient(self) -> None:
-        """Test simple send with list of recipients."""
-        with (
-            secret_settings() as mock_settings,
-            patch("app.services.comms.adapters.resend.messages.resend") as mock_resend,
-        ):
-            mock_settings.RESEND_API_KEY = "re_test_key"
-            mock_settings.RESEND_FROM_EMAIL = "test@example.com"
-            mock_settings.SUPPORT_REPLY_TO_EMAIL = None
-            mock_resend.Emails.send.return_value = {"id": "email-101"}
 
-            result = await send_email_simple(
-                to=["user1@example.com", "user2@example.com"],
-                subject="Test",
-                html="<p>Test</p>",
-            )
+@pytest.mark.parametrize(
+    "to", ["one@example.com", ["one@example.com", "two@example.com"]]
+)
+async def test_the_simple_form_takes_one_address_or_several(
+    keys: Any, resend: MagicMock, to: str | list[str]
+) -> None:
+    result = await send_email_simple(to=to, subject="Test", text="Hello")
 
-            assert result.id == "email-101"
+    assert result.id == "email-123"
+    assert resend.call_args.args[0]["to"] == ([to] if isinstance(to, str) else to)

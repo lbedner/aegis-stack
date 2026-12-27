@@ -44,13 +44,27 @@ class TestDataTable:
         html = template.render(rows=[{"name": "Coffee"}])
         assert select(html, "thead th input[data-all]")
 
-    def test_headers_come_from_the_column_labels(self) -> None:
+    def test_a_plain_table_has_labelled_headings_and_cells_by_kind(self) -> None:
         html = render(COLUMNS, [Row(date(2026, 7, 15), "Coffee", -450)])
         assert [text(th) for th in select(html, "thead th")] == [
             "Date",
             "Name",
             "Amount",
         ]
+
+        cells = [text(td) for td in select(html, "tbody td")]
+        assert cells[0].startswith("Jul 15")
+        assert cells[1] == "Coffee"
+        assert cells[2] == "-$4.50"
+
+        assert "text-right" in (select(html, "thead th")[2].get("class") or "")
+        assert "text-right" in (select(html, "tbody td")[2].get("class") or "")
+
+        none(html, "th button")
+        none(html, "table[data-keeps-sort]")
+
+        none(html, "tr[data-detail]")
+        none(html, "button[aria-expanded]")
 
     def test_a_column_that_sorts_has_a_button_and_its_cells_their_value(self) -> None:
         """``sort`` names the field holding what the cell shows, where the
@@ -94,32 +108,15 @@ class TestDataTable:
         cells = select(render(columns, rows), "td")
         assert [c.get("data-sort") for c in cells] == ["", "", None]
 
-    def test_a_table_with_nothing_to_sort_has_plain_headings(self) -> None:
-        html = render(COLUMNS, [Row(date(2026, 7, 15), "Coffee", -450)])
-        none(html, "th button")
-        none(html, "table[data-keeps-sort]")
-
     def test_a_row_says_what_the_filters_over_it_match(self) -> None:
         html = render(
             [{"key": "name", "label": "Name"}], [{"name": "a", "facets": {"by": "me"}}]
         )
         one(html, 'tr[data-facet-by="me"]')
 
-    def test_cells_are_formatted_by_kind(self) -> None:
-        html = render(COLUMNS, [Row(date(2026, 7, 15), "Coffee", -450)])
-        cells = [text(td) for td in select(html, "tbody td")]
-        assert cells[0].startswith("Jul 15")
-        assert cells[1] == "Coffee"
-        assert cells[2] == "-$4.50"
-
     def test_money_honours_the_row_currency(self) -> None:
         html = render(COLUMNS, [Row(date(2026, 7, 15), "Tea", 250, currency="GBP")])
         assert text(select(html, "tbody td")[2]) == "£2.50"
-
-    def test_right_aligned_columns_align_header_and_cells(self) -> None:
-        html = render(COLUMNS, [Row(date(2026, 7, 15), "Coffee", -450)])
-        assert "text-right" in (select(html, "thead th")[2].get("class") or "")
-        assert "text-right" in (select(html, "tbody td")[2].get("class") or "")
 
     def test_accepts_dict_rows(self) -> None:
         html = render(
@@ -317,11 +314,6 @@ class TestDetailRows:
         none(flat, "tr[data-detail]")
         none(flat, "button")
         assert [text(td) for td in one(flat, "tr").getchildren()] == ["", "Tea"]
-
-    def test_without_detail_there_is_no_toggle(self) -> None:
-        html = render(COLUMNS, [Row(date(2026, 7, 15), "Coffee", -450)])
-        none(html, "tr[data-detail]")
-        none(html, "button[aria-expanded]")
 
 
 class TestRenderedCells:

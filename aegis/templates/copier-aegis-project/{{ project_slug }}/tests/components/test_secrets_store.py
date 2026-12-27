@@ -15,25 +15,22 @@ import pytest
 from sqlmodel import select
 
 from app.components.secrets import store as store_module
+from app.components.secrets.health import check_secrets_health
 from app.components.secrets.models import SecretRecord
-from app.core import encryption, secrets
+from app.core import secrets
 from app.core.cache import get_cache
 from app.core.config import settings
 from app.core.db import get_async_session
 from app.core.secrets import Secret
+from app.services.system.models import ComponentStatusType
 from tests._audit import Recorded
+from tests._secret_store import DECLARED, KEY, installed
 
 # These tests write and read one row several times on purpose: a write
 # then a read is how invalidation and round trips are shown. Each read is
 # one SELECT for one name, never a loop, so the repeats are the scenario,
 # not an N+1 (queryspy otherwise fails a test on any repeated statement).
 pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
-
-KEY = "sk-live-0123456789abcdWXYZ"
-DECLARED = (
-    Secret("TEST_API_KEY", owner="Test"),
-    Secret("TEST_FROM_EMAIL", owner="Test", secret=False),
-)
 
 
 async def _rows() -> list[SecretRecord]:
@@ -43,21 +40,8 @@ async def _rows() -> list[SecretRecord]:
 
 @pytest.fixture
 async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
-    monkeypatch.setitem(
-        settings.__dict__, "ENCRYPTION_KEY", "test-encryption-key-0123456789"
-    )
-    encryption._reset_cache()
-    monkeypatch.setattr(secrets, "declared", lambda: DECLARED)
-    secrets.set_store(None)
-    assert store_module.install() is None
-    yield
-    secrets.set_store(None)
-    async with get_async_session() as db:
-        for row in (await db.exec(select(SecretRecord))).all():
-            await db.delete(row)
-        await db.commit()
-    await get_cache().invalidate_prefix(store_module.CACHE_PREFIX)
-    encryption._reset_cache()
+    async with installed(monkeypatch):
+        yield
 
 
 def test_without_an_encryption_key_there_is_no_store(
@@ -182,9 +166,6 @@ def test_the_table_has_its_own_migration() -> None:
 
 
 async def test_health_counts_what_is_set_and_stored(store: None) -> None:
-    from app.components.secrets.health import check_secrets_health
-    from app.services.system.models import ComponentStatusType
-
     await secrets.put("TEST_API_KEY", KEY, actor="ops")
     status = await check_secrets_health()
     assert status.status is ComponentStatusType.HEALTHY
@@ -195,9 +176,6 @@ async def test_health_counts_what_is_set_and_stored(store: None) -> None:
 async def test_health_says_why_there_is_no_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.components.secrets.health import check_secrets_health
-    from app.services.system.models import ComponentStatusType
-
     monkeypatch.setitem(settings.__dict__, "ENCRYPTION_KEY", None)
     secrets.set_store(None)
     status = await check_secrets_health()
@@ -209,9 +187,6 @@ async def test_health_warns_only_for_a_needed_key_that_is_missing(
     store: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Optional providers left unset are choices, not problems."""
-    from app.components.secrets.health import check_secrets_health
-    from app.services.system.models import ComponentStatusType
-
     status = await check_secrets_health()
     assert status.status is ComponentStatusType.HEALTHY
     monkeypatch.setattr(

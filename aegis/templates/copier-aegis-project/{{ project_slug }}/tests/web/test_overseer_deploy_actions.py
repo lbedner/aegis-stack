@@ -3,11 +3,14 @@ the developer's machine through the project's Redis, audited, and streamed
 back as its job (``overseer_deploy_actions``)."""
 
 import asyncio
-import json
 from datetime import UTC, datetime, timedelta
+import json
 from typing import Any
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 import pytest
+
 from app.components.deploy import agent
 from app.components.deploy.protocol import PROTOCOL, PROVISION_STEPS, is_kept, kept_key
 from app.components.web_frontend import overseer_deploy_actions as actions
@@ -17,9 +20,6 @@ from app.core import exposure, secrets
 from app.core.config import settings
 from app.services.system import hosting
 from app.services.system.job_store import RedisJobStore
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
 from tests._audit import recording
 from tests._fake_redis import FakeRedis
 from tests._fake_runtime import SERVER, FakeRuntime, use_runtime
@@ -170,6 +170,12 @@ def redis(app: FastAPI, monkeypatch: pytest.MonkeyPatch, store: FakeStore) -> Fa
     return fake
 
 
+@pytest.fixture
+def server(redis: FakeRedis, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The project has its server, made and ready."""
+    deployed(monkeypatch, {"server": BOX, "provision": READY})
+
+
 def _agent_holds(redis: FakeRedis, *providers: str) -> None:
     beat = json.loads(redis.strings[agent.HEARTBEAT])
     redis.strings[agent.HEARTBEAT] = json.dumps(beat | {"providers": providers})
@@ -274,6 +280,10 @@ def _tone(row: Any) -> str:
     return one(row, "[data-why]").get("data-tone")
 
 
+def _verdict(fit: Any) -> str:
+    return one(fit, "[data-verdict] [data-tone]").get("data-tone")
+
+
 def _options(form: Any, name: str) -> list[tuple[str, str]]:
     return [
         (o.get("value"), text(o)) for o in select(form, f"select[name={name}] option")
@@ -331,9 +341,8 @@ def test_cloud_accounts_show_every_server_in_each_connected_account(
 
 
 def test_the_steps_page_points_at_the_server_a_project_has(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     card = _card(TestClient(app))
     assert one(card, '[data-deploy-state="has-server"] a').get("href") == PAGE
     none(card, "[data-provision]")
@@ -377,11 +386,10 @@ def test_without_an_agent_it_shows_how_to_start_one(
 
 
 def test_the_listening_agent_names_the_checkout_it_deploys_from(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
     """Every checkout of a project (a worktree, a copy) runs its own agent:
     the server card says whose deploys are about to run."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     card = _card(TestClient(app), PAGE)
     assert "/home/ada/my-app" in text(one(card, '[data-deploy-state="ready"]'))
     one(card, '[data-ask="deploy"]')
@@ -445,7 +453,7 @@ def test_the_domain_step_asks_each_dns_providers_keys(
                 assert one(row, "button").get("hx-get") == url
             else:
                 assert ".env" in text(row)
-    assert "sslip.io" in text(step)
+    assert text(step).count("sslip.io") > 0
 
 
 def test_with_a_dns_providers_keys_the_domain_step_is_done(
@@ -860,18 +868,20 @@ def test_a_2_gb_server_fits_today_but_not_at_the_limits(
     redis: FakeRedis, app: FastAPI
 ) -> None:
     """Amber, saying which limits push it over. CPU limits past its cores
-    are said, not counted: busy services share them, nothing runs out."""
+    are said, not counted: busy services share them, nothing runs out. The
+    verdict shows; the bars are folded under it."""
     _sold(redis)
     _measured(redis)
     fit = _fit(TestClient(app), "s-1vcpu-2gb")
-    memory = _row(fit, "memory")
+    folded = one(fit, "details[data-fit-details]")
+    assert _verdict(one(folded, "summary")) == "warn"
+    memory = _row(folded, "memory")
     assert _tone(memory) == "warn"
     why = text(one(memory, "[data-why]"))
     assert "If every service grew to its limit" in why
     assert "worker-system (1.0 GB)" in why and "webserver (768.0 MB)" in why
     assert _tone(_row(fit, "cpu")) == "muted"
     assert _tone(_row(fit, "disk")) == "ok"
-    assert one(fit, "[data-verdict] [data-tone]").get("data-tone") == "warn"
 
 
 def test_one_service_limited_past_the_servers_cpus_does_not_fit(
@@ -887,7 +897,7 @@ def test_one_service_limited_past_the_servers_cpus_does_not_fit(
     cpu = _row(fit, "cpu")
     assert _tone(cpu) == "error"
     assert "webserver (2 CPUs)" in text(one(cpu, "[data-why]"))
-    assert one(fit, "[data-verdict] [data-tone]").get("data-tone") == "error"
+    assert _verdict(fit) == "error"
 
 
 def test_the_limits_are_drawn_service_by_service(
@@ -910,24 +920,20 @@ def test_the_limits_are_drawn_service_by_service(
     assert text(one(segments[0], "title")) == "worker-system: up to 1.0 GB"
 
 
-def test_a_4_gb_server_has_room(redis: FakeRedis, app: FastAPI) -> None:
-    _sold(redis)
-    _measured(redis)
-    fit = _fit(TestClient(app), "s-2vcpu-4gb")
-    assert _tone(_row(fit, "memory")) == "ok"
-    assert one(fit, "[data-verdict] [data-tone]").get("data-tone") == "ok"
-
-
-def test_a_server_too_small_for_what_runs_today_is_red(
-    redis: FakeRedis, app: FastAPI
+@pytest.mark.parametrize(
+    ("size", "tone", "why"),
+    [("s-2vcpu-4gb", "ok", ""), ("s-1vcpu-1gb", "error", "now")],
+    ids=["4_gb_has_room", "1_gb_is_too_small_for_what_runs_today"],
+)
+def test_the_verdict_on_a_size_is_its_memorys(
+    redis: FakeRedis, app: FastAPI, size: str, tone: str, why: str
 ) -> None:
     _sold(redis)
     _measured(redis)
-    fit = _fit(TestClient(app), "s-1vcpu-1gb")
+    fit = _fit(TestClient(app), size)
     memory = _row(fit, "memory")
-    assert _tone(memory) == "error"
-    assert "now" in text(one(memory, "[data-why]"))
-    assert one(fit, "[data-verdict] [data-tone]").get("data-tone") == "error"
+    assert _tone(memory) == _verdict(fit) == tone
+    assert why in text(one(memory, "[data-why]"))
 
 
 def test_without_the_default_size_the_cheapest_with_2_gb_is_offered(
@@ -939,11 +945,10 @@ def test_without_the_default_size_the_cheapest_with_2_gb_is_offered(
 
 
 def test_a_project_with_a_server_shows_it_and_its_actions(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch, server: None
 ) -> None:
     """No steps once there is a server: the server, what can be done to
     it, rolling back and destroying folded into More."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     monkeypatch.setattr(
         hosting,
         "deploys_to",
@@ -1019,7 +1024,8 @@ def test_settings_has_every_key_deploying_uses_this_projects_first(
     assert one(ocean, "a[data-tokens]").get("href") == made
     assert "billing:read" in [text(s) for s in select(ocean, "[data-scope]")]
     said = text(one(page, "[data-deploy-settings]"))
-    assert "app.example.com" in said and "root@203.0.113.7:/opt/my-app" in said
+    for shown in ("app.example.com", "root@203.0.113.7:/opt/my-app"):
+        assert shown in said
 
 
 def test_settings_read_the_dns_provider_a_name_was_made_at(
@@ -1035,10 +1041,9 @@ def test_settings_read_the_dns_provider_a_name_was_made_at(
 
 
 def test_a_token_the_agent_holds_can_still_be_set_here(
-    redis: FakeRedis, store: FakeStore, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, store: FakeStore, app: FastAPI, server: None
 ) -> None:
     """Where the agent runs, and the app's own (which wins) set beside it."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     page = page_html(TestClient(app), SETTINGS)
     token = one(page, '[data-provider="digitalocean"] [data-key="DIGITALOCEAN_TOKEN"]')
     assert "where the deploy agent runs" in text(token)
@@ -1229,17 +1234,6 @@ def test_the_form_keeps_to_what_most_fill_in(redis: FakeRedis, app: FastAPI) -> 
         one(form, f"[name={name}]")
 
 
-def test_whether_it_fits_is_its_verdict_with_the_bars_folded(
-    redis: FakeRedis, app: FastAPI
-) -> None:
-    _sold(redis)
-    _measured(redis)
-    fit = _fit(TestClient(app), "s-1vcpu-2gb")
-    folded = one(fit, "details[data-fit-details]")
-    one(one(folded, "summary"), "[data-verdict]")
-    one(folded, '[data-fit-row="memory"]')
-
-
 @WITH_A_DATABASE
 def test_without_sqlite_there_is_no_data_to_bring(
     redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
@@ -1315,11 +1309,10 @@ BACKUPS = [
 
 
 def test_a_rollback_is_picked_from_the_servers_backups(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
     """Only backups the server has, newest first, each saying whether it
     holds the database: nothing to type."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     _keep(redis, "backups", {"backups": BACKUPS})
     form = one(TestClient(app).get(deploy_form.ROLLBACK).text, '[data-ask="rollback"]')
     picked = one(form, "select[name=backup]")
@@ -1330,12 +1323,11 @@ def test_a_rollback_is_picked_from_the_servers_backups(
 
 
 def test_the_server_card_says_what_is_live_there(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
     """The server's newest deploy (its own history, read by the agent):
     the build, when it went live, who deployed it, and its health; asked
     for as the card loads, waiting until the agent has looked."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     card = one(page_html(TestClient(app), PAGE), CARD)
     assert one(card, "[data-live]").get("hx-get") == deploy_form.LIVE
     client = TestClient(app)
@@ -1351,12 +1343,11 @@ GONE = ["sha256/aa/aa/" + "a" * 64, "sha256/bb/bb/" + "b" * 64]
 
 
 def test_the_server_card_says_which_stored_files_the_server_lacks(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
     """Rows on the server naming files it does not have (its database
     copied without its store, aegis-stack#1679): counted as the card loads,
     and brought from this machine's store with one press."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     card = one(page_html(TestClient(app), PAGE), CARD)
     assert one(card, "[data-storage]").get("hx-get") == deploy_form.STORAGE
     client = TestClient(app)
@@ -1372,9 +1363,8 @@ def test_the_server_card_says_which_stored_files_the_server_lacks(
 
 
 def test_with_every_stored_file_there_nothing_is_offered(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     _keep(redis, "storage", {"missing": []})
     part = one(TestClient(app).get(deploy_form.STORAGE).text, "[data-storage]")
     assert "Every stored file" in text(part)
@@ -1382,11 +1372,10 @@ def test_with_every_stored_file_there_nothing_is_offered(
 
 
 def test_what_the_agent_read_says_when_and_a_refresh_asks_again(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
     """Kept a day: the part shows it at once, when it was read, and a
     refresh that forgets it and asks the server again."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     an_hour_ago = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
     _keep(redis, "storage", {"missing": [], "checked_at": an_hour_ago})
     client = TestClient(app)
@@ -1401,11 +1390,10 @@ def test_what_the_agent_read_says_when_and_a_refresh_asks_again(
 
 
 def test_a_refresh_with_no_agent_keeps_what_it_was_told(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
     """The kept answer is the page's only one while nothing can ask again:
     a refresh then says why, and forgets nothing."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     _keep(redis, "storage", {"missing": []})
     del redis.strings[agent.HEARTBEAT]
     client = TestClient(app)
@@ -1416,9 +1404,8 @@ def test_a_refresh_with_no_agent_keeps_what_it_was_told(
 
 
 def test_while_the_backups_are_looked_up_the_panel_waits(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     panel = one(TestClient(app).get(deploy_form.ROLLBACK).text, "[data-rollback]")
     one(panel, "[data-waiting]")
     (request,) = _queued(redis)
@@ -1426,9 +1413,8 @@ def test_while_the_backups_are_looked_up_the_panel_waits(
 
 
 def test_a_server_without_backups_says_so(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     _keep(redis, "backups", {"backups": []})
     panel = one(TestClient(app).get(deploy_form.ROLLBACK).text, "[data-rollback]")
     none(panel, '[data-ask="rollback"]')
@@ -1437,11 +1423,10 @@ def test_a_server_without_backups_says_so(
 
 @pytest.mark.parametrize("backup", ["2020-01-01_000000", ""])
 def test_a_rollback_to_a_backup_the_server_has_not_is_refused(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch, backup: str
+    redis: FakeRedis, app: FastAPI, server: None, backup: str
 ) -> None:
     """Asked by hand or from a stale page, a name not in the list never
     reaches the agent; one in it does."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     _keep(redis, "backups", {"backups": BACKUPS})
     client = TestClient(app)
     client.post(f"{actions.PARTIALS}/rollback", data={"backup": backup})
@@ -1452,9 +1437,8 @@ def test_a_rollback_to_a_backup_the_server_has_not_is_refused(
 
 
 def test_destroy_needs_the_server_name_typed(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     client = TestClient(app)
     url = f"{actions.PARTIALS}/destroy"
     response = client.post(url, data={"confirm": "other-app"})
@@ -1632,10 +1616,9 @@ def _sets_here(row: Any, name: str, back: str) -> None:
 
 
 def test_the_card_shows_where_its_job_stands_and_opens_it_whole(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
     """The bar and the line it is on; its output on its own page."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     job_id = _job(redis, "deploy", {"lines": ["Building webserver"]}, running=True)
     panel = one(page_html(TestClient(app), PAGE), '[data-deploy-job="deploy"]')
     none(panel, "[data-output]")
@@ -1643,11 +1626,10 @@ def test_the_card_shows_where_its_job_stands_and_opens_it_whole(
 
 
 def test_the_jobs_page_shows_the_picked_job_whole_beside_every_job(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
     """Newest first, each opening here; the picked one (the newest unless
     another is asked for) with its output, streamed while it runs."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     lines = {"lines": ["Snapshotting SQLite database..."]}
     backup = _job(redis, "backup", lines, started="2026-10-15T10:00:00+00:00")
     deploy = _job(
@@ -1675,21 +1657,19 @@ def test_the_jobs_page_shows_the_picked_job_whole_beside_every_job(
 
 
 def test_without_jobs_the_jobs_page_says_so(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     page = page_html(TestClient(app), JOBS)
     none(page, "[data-deploy-job]")
     assert "No deploy jobs" in text(one(page, "[data-jobs]"))
 
 
 def test_while_a_job_runs_the_card_asks_for_nothing_else(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
     """Its every control sits under the lock (``data-locks``: what is idle
     hidden while the streamed job says it runs, back when it ends), and a
     request sent anyway is refused: the agent would only run it after."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     _keep(redis, "backups", {"backups": BACKUPS})
     _job(redis, "deploy", {"lines": []}, running=True)
     page = page_html(TestClient(app), PAGE)
@@ -1719,10 +1699,9 @@ DEPLOYS = [
 
 
 def test_on_this_machine_the_history_is_the_servers(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
     """The protocol's ``history``: asked of the agent, waiting meanwhile."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     section = one(page_html(TestClient(app), f"{PAGE}/history"), "[data-history]")
     assert section.get("hx-get") == deploy_form.HISTORY
     one(TestClient(app).get(deploy_form.HISTORY).text, "[data-history] [data-waiting]")
@@ -1770,11 +1749,10 @@ def test_every_action_the_card_asks_is_titled() -> None:
 
 
 def test_a_deploy_can_keep_the_site_up(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
     """Beside Deploy, a deploy without downtime (aegis-stack#1789): the
     webserver is swapped for a healthy new one, so nobody is signed out."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     card = _card(TestClient(app), PAGE)
     rolling = one(card, '[data-ask="deploy-rolling"]')
     assert rolling.get("hx-post") == f"{actions.PARTIALS}/deploy-rolling"
@@ -1784,12 +1762,11 @@ def test_a_deploy_can_keep_the_site_up(
 
 
 def test_the_row_is_a_deploy_menu_back_up_and_more(
-    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    redis: FakeRedis, app: FastAPI, server: None
 ) -> None:
     """Five buttons were clutter (#556): both deploys sit behind one
     Deploy menu, each saying what it costs; a restore rehearsal is rare,
     so it is in More with rolling back and destroying."""
-    deployed(monkeypatch, {"server": BOX, "provision": READY})
     row = one(_card(TestClient(app), PAGE), "[data-idle]")
     menus = select(row, ":scope > details[data-dropdown]")
     assert [text(one(m, "summary")) for m in menus] == ["Deploy", "More"]

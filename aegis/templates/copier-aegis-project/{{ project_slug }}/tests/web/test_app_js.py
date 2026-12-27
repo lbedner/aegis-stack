@@ -619,10 +619,13 @@ console.log(JSON.stringify({
 )
 
 
-def test_dragging_across_the_volume_covers_every_bar_between() -> None:
-    """From the first bar to the last, whichever way the drag ran."""
+def test_the_volumes_bars_are_picked_by_a_drag_and_marked_while_in_view() -> None:
+    """A drag covers every bar from its first to its last, whichever way it
+    ran. A bar is in view when its time overlaps the oldest to the newest
+    line showing; with no line showing, none is."""
     out = run(RANGE_HARNESS, APP_JS=APP_JS)
     assert out["forward"] == out["backward"] == ["b", "c", "d"]
+    assert out["seen"] == ["10", "20"] and out["none"] == 0
 
 
 FACETS_HARNESS = (
@@ -656,37 +659,24 @@ def test_each_list_narrows_and_any_tick_in_it_keeps() -> None:
     ticked keeps every row; one with ticks keeps a row any of them matches
     (a service, a container or an application service); every list must
     keep it. A row holding several values for one (a voice's models,
-    space-separated) is kept by a tick on any of them, whole."""
-    out = run(FACETS_HARNESS, APP_JS=APP_JS)
-    assert [
-        out[k]
-        for k in (
-            "nothing",
-            "oneOf",
-            "missed",
-            "anySource",
-            "everyList",
-            "anyOfItsOwn",
-            "partOfOne",
-        )
-    ] == [True, True, False, True, False, True, False]
+    space-separated) is kept by a tick on any of them, whole.
 
-
-def test_the_volume_recounts_the_rows_the_filters_keep() -> None:
-    """``ui_logs._volume``'s twin: each bar counts its rows by tone; one
-    before the window is left out, one after it lands in the last bar."""
-    out = run(FACETS_HARNESS, APP_JS=APP_JS)
-    assert out["volume"] == [
-        {"error": 1, "warn": 0, "other": 0, "total": 1},
-        {"error": 0, "warn": 1, "other": 2, "total": 3},
-    ]
-
-
-def test_the_bars_behind_the_lines_on_screen_are_marked() -> None:
-    """A bar is in view when its time overlaps the oldest to the newest line
-    showing; with no line showing, none is."""
-    out = run(RANGE_HARNESS, APP_JS=APP_JS)
-    assert out["seen"] == ["10", "20"] and out["none"] == 0
+    The volume above them (``ui_logs._volume``'s twin) recounts what is
+    kept: each bar its rows by tone; one before the window is left out,
+    one after it lands in the last bar."""
+    assert run(FACETS_HARNESS, APP_JS=APP_JS) == {
+        "nothing": True,
+        "oneOf": True,
+        "missed": False,
+        "anySource": True,
+        "everyList": False,
+        "anyOfItsOwn": True,
+        "partOfOne": False,
+        "volume": [
+            {"error": 1, "warn": 0, "other": 0, "total": 1},
+            {"error": 0, "warn": 1, "other": 2, "total": 3},
+        ],
+    }
 
 
 @pytest.mark.parametrize(("text", "query", "runs"), MATCH_CASES)

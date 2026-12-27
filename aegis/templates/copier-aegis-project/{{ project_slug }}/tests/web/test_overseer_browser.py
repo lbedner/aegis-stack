@@ -13,7 +13,7 @@ from app.core.ontology.model import Kind
 from app.core.ontology.parts import concern_of
 from app.core.parts import Category
 from app.services.system.models import ComponentStatus, ComponentStatusType
-from tests.web.dom import one, select, text
+from tests.web.dom import facts, one
 from tests.web.overseer import sign_in, status_with
 
 BROWSER = ComponentStatus(
@@ -30,14 +30,8 @@ def test_the_page_shows_the_server_and_the_client(
     sign_in(app, monkeypatch, status_with(BROWSER))
     with TestClient(app) as client:
         details = one(client.get("/overseer/components/browser").text, "#card-details")
-    facts = dict(
-        zip(
-            [text(d) for d in select(details, "dt")],
-            [text(d) for d in select(details, "dd")],
-            strict=True,
-        )
-    )
-    assert facts == {"Endpoint": "ws://browser:3000/", "Client": "1.63.0"}
+    said = facts(details, "dl")
+    assert said == {"Endpoint": "ws://browser:3000/", "Client": "1.63.0"}
 
 
 def test_it_sits_under_compute_with_an_icon_of_its_own() -> None:

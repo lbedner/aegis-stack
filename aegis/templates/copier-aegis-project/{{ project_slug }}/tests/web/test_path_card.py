@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 import json
 
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 import pytest
 
 from app.components.web_frontend import overseer_replay
@@ -42,6 +43,11 @@ INGRESS = ComponentStatus(name="ingress", message="Routing", metadata={})
 ROUTES = "app/components/backend/api/auth/router.py"
 
 
+@pytest.fixture
+def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    return zoomable(app, monkeypatch, INGRESS)
+
+
 @pytest.fixture(autouse=True)
 async def fresh() -> AsyncIterator[None]:
     await replays.reset()
@@ -65,9 +71,8 @@ def _steps(html: str) -> list[dict[str, object]]:
 
 
 async def test_a_kept_request_plays_as_its_replay_page_plays_it(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = zoomable(app, monkeypatch, INGRESS)
     auth_opens(monkeypatch)
     route = Hop((edges.SERVER, "service:auth"), 0.0, 20.0, False, ((ROUTES, 9),))
     query = Hop(("service:auth", DB), 5.0, 2.0, False, ((ROUTES, 9),), ["user"])
@@ -87,10 +92,9 @@ async def test_a_kept_request_plays_as_its_replay_page_plays_it(
 
 
 async def test_a_staged_path_says_what_it_went_through_not_how_long(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A beat a hop is no timing of the app's: no step claims a length."""
-    client = zoomable(app, monkeypatch, INGRESS)
     auth_opens(monkeypatch)
     staged = _code_path(("service:auth", DB))
     card_id = await _card(PathCard(title="Me", path=staged))
@@ -104,13 +108,12 @@ async def test_a_staged_path_says_what_it_went_through_not_how_long(
 
 
 async def test_a_code_path_plays_each_way_through_the_map_once(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A code path reads function by function; on the map they fold onto
     a few parts, so a hop through parts an earlier one lit is that one
     again: it joins it (its table named there) rather than blinking the
     same line on and off (2026-10-24: "choppy as hell")."""
-    client = zoomable(app, monkeypatch, INGRESS)
     auth_opens(monkeypatch)
     users = "service:auth.users"
     staged = _code_path(
@@ -125,12 +128,11 @@ async def test_a_code_path_plays_each_way_through_the_map_once(
 
 
 async def test_a_flow_with_nothing_inside_a_service_is_one_scene(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A service opens up only to show its pieces: a code path that went
     past Auth but through none of its pieces (no lines) plays on one map,
     not the Server's then an empty Auth's."""
-    client = zoomable(app, monkeypatch, INGRESS)
     auth_opens(monkeypatch)
     staged = _code_path(("service:auth", DB), (DB, "external:Stripe"))
     card_id = await _card(PathCard(title="Paying", path=staged))
@@ -141,12 +143,11 @@ async def test_a_flow_with_nothing_inside_a_service_is_one_scene(
 
 
 async def test_in_the_thread_it_is_a_thumbnail_and_plays_opened_larger(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """In the thread a flow is a still thumbnail of its map, marked to
     play: no player running under the chat (opened larger, it plays:
     ``test_a_kept_request_plays_as_its_replay_page_plays_it``)."""
-    client = zoomable(app, monkeypatch, INGRESS)
     auth_opens(monkeypatch)
     card_id = await _card(PathCard(title="Me", path=_code_path(("service:auth", DB))))
     client.headers["HX-Request"] = "true"
@@ -167,11 +168,10 @@ def _flow(*stops: str) -> RequestHops:
 
 
 async def test_a_flow_not_entered_through_the_server_has_no_way_in(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The way in (the ingress, the Server) leads a path that starts at the
     Server; a flow starting elsewhere starts where it starts."""
-    client = zoomable(app, monkeypatch, INGRESS)
     auth_opens(monkeypatch)
     staged = _flow("service:auth", DB)
     card_id = await _card(PathCard(title="Reading", path=staged))
@@ -226,13 +226,12 @@ def test_a_queue_is_its_own_box_not_a_part_named_like_it() -> None:
 
 
 async def test_a_parts_wiring_draws_the_edges_she_read_and_nothing_else(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The edges the ontology tool answers for the database (whatever
     their kind, the Server outside the Server's map included), on the
     map; what nothing joins it to (Secrets) left off; still in the
     thread, nothing to play."""
-    client = zoomable(app, monkeypatch, INGRESS)
     _wired(monkeypatch)
     card_id = await _card(PathCard(title="Database", node=DB))
     client.headers["HX-Request"] = "true"
@@ -245,11 +244,10 @@ async def test_a_parts_wiring_draws_the_edges_she_read_and_nothing_else(
 
 
 async def test_an_outside_apps_wiring_is_the_first_functions_it_calls(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An app of the outside system calls several hundred functions: the
     first few are drawn (``AROUND``), the rest counted, each by its name."""
-    client = zoomable(app, monkeypatch, INGRESS)
     coach = "app:coach"
     few = overseer_replay.AROUND
     functions = [FunctionNode(name=f"fn-{n:02}", type="rpc") for n in range(few + 3)]
@@ -275,11 +273,10 @@ async def test_an_outside_apps_wiring_is_the_first_functions_it_calls(
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # two cards opened in turn
 async def test_a_card_whose_node_has_left_the_model_says_it_is_gone(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An outside system is read in again every night: a function drawn
     yesterday and retired since was a 500 each time its thread opened."""
-    client = zoomable(app, monkeypatch, INGRESS)
     _serve(monkeypatch, model_of([AppNode(name="coach")]))
     client.headers["HX-Request"] = "true"
 
@@ -291,12 +288,11 @@ async def test_a_card_whose_node_has_left_the_model_says_it_is_gone(
 
 
 async def test_a_job_is_drawn_where_its_part_runs_it(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A job has no box on the map: its wiring is its part's, the lines
     the part that runs it is joined by (2026-10-24: the heartbeat's card
     drew the Scheduler alone)."""
-    client = zoomable(app, monkeypatch, INGRESS)
     _wired(monkeypatch)
     card_id = await _card(PathCard(title="Sweep", node="job:sweep"))
     client.headers["HX-Request"] = "true"
@@ -422,12 +418,11 @@ async def test_a_queues_wiring_draws_its_own_tasks(
 
 
 async def test_opened_larger_a_wiring_is_still_a_map(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A service's wiring: what it calls, and what the parts it holds
     call (its sessions, Stripe), opened larger with no player; a part
     joined to it both ways is drawn once, as its caller."""
-    client = zoomable(app, monkeypatch, INGRESS)
     _wired(monkeypatch)
     card_id = await _card(PathCard(title="Auth", node="service:auth"))
     opened = _opened(client, card_id)
@@ -439,12 +434,11 @@ async def test_opened_larger_a_wiring_is_still_a_map(
 
 
 async def test_a_services_insides_are_drawn_as_the_map_opens_it(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Asked what is inside the AI service she drew its wiring, its lines
     to other parts (2026-11-16). Its insides are the map's own zoom into
     it: every lane, each piece in its lane; still, nothing to play."""
-    client = zoomable(app, monkeypatch, INGRESS)
     auth_opens(monkeypatch)
     card_id = await _card(PathCard(title="Inside Auth", inside="service:auth"))
     html = _opened(client, card_id)

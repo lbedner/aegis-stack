@@ -142,14 +142,13 @@ class TestTaskStatus:
 class TestPile:
     """Waiting jobs as blocks: one per job while they fit, then shared."""
 
-    def test_a_block_per_job_while_they_fit(self) -> None:
-        assert ui_worker.pile(7, cells=40) == {"lit": 7, "per_block": 1}
-
-    def test_blocks_stand_for_more_jobs_past_the_cap(self) -> None:
-        assert ui_worker.pile(342, cells=40) == {"lit": 38, "per_block": 9}
-
-    def test_nothing_waiting_lights_nothing(self) -> None:
-        assert ui_worker.pile(0, cells=40) == {"lit": 0, "per_block": 1}
+    @pytest.mark.parametrize(
+        ("waiting", "lit", "per_block"), [(7, 7, 1), (342, 38, 9), (0, 0, 1)]
+    )
+    def test_a_block_stands_for_more_jobs_only_past_the_cap(
+        self, waiting: int, lit: int, per_block: int
+    ) -> None:
+        assert ui_worker.pile(waiting, cells=40) == {"lit": lit, "per_block": per_block}
 
 
 class TestTrend:
@@ -180,30 +179,28 @@ class TestTrend:
         assert ui_worker.net_rate([(0.0, 20, 0), (10.0, 30, 26)]) == -1.0
         assert ui_worker.net_rate([(0.0, 5, 1), (0.5, 4, 2)]) is None
 
-    def test_drain_forecast_uses_the_net_rate(self) -> None:
-        assert ui_worker.drain(250, 2.4, net=2.5) == "drains in ~2 min"
-        assert ui_worker.drain(20, 2.0, net=2.0) == "drains in ~10s"
-        assert ui_worker.drain(0, 2.0, net=0.0) == "caught up"
-        assert ui_worker.drain(50, None, net=None) == "measuring"
-
-    def test_arrivals_keeping_pace_is_steady_not_draining(self) -> None:
-        """Jobs arriving about as fast as they finish: it never drains."""
-        assert ui_worker.drain(22, 2.6, net=0.1) == "steady, keeping pace"
-
-    def test_a_slow_steady_drain_is_draining_not_steady(self) -> None:
-        """42 waiting fell to 8 in five minutes, about 0.1 a second, and the
-        panel said "steady, keeping pace" (2026-11-07)."""
-        assert ui_worker.drain(8, 0.13, net=0.1) == "drains in ~1 min"
-
-    def test_one_job_either_way_over_the_window_is_steady(self) -> None:
-        """Below a job per window the net rate is one arrival's noise."""
-        assert ui_worker.drain(8, 0.05, net=0.006) == "steady, keeping pace"
-
-    def test_arrivals_outpacing_the_workers_is_growing(self) -> None:
-        assert ui_worker.drain(90, 2.4, net=-1.5) == "growing by ~1.5 jobs/s"
-
-    def test_nothing_finishing_is_stalled(self) -> None:
-        assert ui_worker.drain(50, 0.0, net=0.0) == "stalled, nothing finishing"
+    @pytest.mark.parametrize(
+        ("waiting", "rate", "net", "forecast"),
+        [
+            (250, 2.4, 2.5, "drains in ~2 min"),
+            (20, 2.0, 2.0, "drains in ~10s"),
+            (0, 2.0, 0.0, "caught up"),
+            (50, None, None, "measuring"),
+            # Jobs arriving about as fast as they finish: it never drains.
+            (22, 2.6, 0.1, "steady, keeping pace"),
+            # 42 waiting fell to 8 in five minutes, about 0.1 a second, and
+            # the panel said "steady, keeping pace" (2026-11-07).
+            (8, 0.13, 0.1, "drains in ~1 min"),
+            # Below a job per window the net rate is one arrival's noise.
+            (8, 0.05, 0.006, "steady, keeping pace"),
+            (90, 2.4, -1.5, "growing by ~1.5 jobs/s"),
+            (50, 0.0, 0.0, "stalled, nothing finishing"),
+        ],
+    )
+    def test_the_drain_forecast_uses_the_net_rate(
+        self, waiting: int, rate: float | None, net: float | None, forecast: str
+    ) -> None:
+        assert ui_worker.drain(waiting, rate, net=net) == forecast
 
 
 class TestHeldCapacity:

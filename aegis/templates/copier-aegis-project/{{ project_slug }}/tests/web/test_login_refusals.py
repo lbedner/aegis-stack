@@ -134,8 +134,10 @@ def test_overseer_sign_in_returns_to_the_page_asked_for(
 
 
 def test_overseer_sign_in_carries_the_page_asked_for(client: TestClient) -> None:
+    """Into its own form, and to creating an account instead."""
     html = client.get("/overseer/login?next=/overseer/components/worker").text
     assert 'name="next" value="/overseer/components/worker"' in html
+    assert 'href="/register?next=/overseer/components/worker"' in html
 
 
 def test_a_refused_overseer_sign_in_keeps_the_page_asked_for(
@@ -159,11 +161,3 @@ def test_a_refused_overseer_sign_in_keeps_the_page_asked_for(
     assert response.headers["location"] == (
         "/overseer/login?error=invalid&next=%2Foverseer%2Fcomponents%2Fworker"
     )
-
-
-def test_creating_an_account_from_overseer_returns_to_the_page_asked_for(
-    client: TestClient,
-) -> None:
-    html = client.get("/overseer/login?next=/overseer/components/worker").text
-    assert 'href="/register?next=/overseer/components/worker"' in html
-

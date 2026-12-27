@@ -1,279 +1,110 @@
 """
-Tests for PyPICollector -- ClickHouse PyPI downloads collection.
+Tests for PyPICollector: PyPI downloads from ClickHouse.
 """
 
-from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
 
+import httpx
 import pytest
-from app.services.insights.adapters.collectors.pypi import PyPICollector
-from app.services.insights.constants import MetricKeys, Periods, SourceKeys
-from app.services.insights.models import InsightMetric, InsightMetricType, InsightSource
-
-from ._collector_fixtures import collector_kwargs, seed_project_for_collector
-from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+from app.services.insights.adapters.collectors import pypi
+from app.services.insights.adapters.collectors.pypi import PyPICollector
+from app.services.insights.constants import MetricKeys, SourceKeys
+from tests._fake_dns import web_answers
+
+from ._collector_fixtures import collector_kwargs, seed_project_for_collector
+from .test_collector_service import seed_source, written
+
+_DAY_1, _DAY_2 = "2026-04-10", "2026-04-11"
 
 
-async def _seed_pypi(
-    session: AsyncSession,
-) -> tuple[InsightSource, dict[str, InsightMetricType]]:
-    """Seed pypi source with all metric types."""
-    source = InsightSource(
-        key=SourceKeys.PYPI,
-        display_name="PyPI Downloads",
-        collection_interval_hours=24,
-        enabled=True,
-    )
-    session.add(source)
-    await session.flush()
-
-    metric_types: dict[str, InsightMetricType] = {}
-    for key in [
-        MetricKeys.DOWNLOADS_DAILY,
-        MetricKeys.DOWNLOADS_DAILY_HUMAN,
-        MetricKeys.DOWNLOADS_TOTAL,
-        MetricKeys.DOWNLOADS_BY_COUNTRY,
-        MetricKeys.DOWNLOADS_BY_INSTALLER,
-        MetricKeys.DOWNLOADS_BY_VERSION,
-        MetricKeys.DOWNLOADS_BY_TYPE,
-    ]:
-        mt = InsightMetricType(
-            source_id=source.id,  # type: ignore[arg-type]
-            key=key,
-            display_name=key.replace("_", " ").title(),
-            unit="json" if "breakdown" in key or "by_" in key else "count",
-        )
-        session.add(mt)
-        await session.flush()
-        metric_types[key] = mt
-
-    return source, metric_types
+def _downloads(request: httpx.Request) -> httpx.Response:
+    """ClickHouse, each query its rows. A mirror's downloads are nobody's."""
+    rows: dict[str, list[list[object]]] = {
+        "date, version": [
+            [_DAY_1, "1.0.0", "pip", 350],
+            [_DAY_2, "1.0.0", "pip", 400],
+            [_DAY_2, "1.0.0", "bandersnatch", 50],
+            [_DAY_2, "0.9.0", "uv", 100],
+        ],
+        "date, type": [[_DAY_1, "sdist", 50], [_DAY_2, "bdist_wheel", 350]],
+        "date, installer": [
+            [_DAY_1, "pip", 450],
+            [_DAY_2, "pip", 500],
+            [_DAY_2, "bandersnatch", 200],
+        ],
+        "date, country_code": [
+            [_DAY_1, "US", 250],
+            [_DAY_2, "US", 300],
+            [_DAY_2, "", 100],
+        ],
+        "sum(count)": [[1_000_000]],
+    }
+    query = request.content.decode()
+    assert "project = 'aegis-stack'" in query
+    return httpx.Response(200, json={"data": next(rows[k] for k in rows if k in query)})
 
 
-# ---------------------------------------------------------------------------
-# Tests: PyPICollector
-# ---------------------------------------------------------------------------
+async def _collector(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, package: str | None
+) -> PyPICollector:
+    env = SimpleNamespace(INSIGHT_PYPI_PACKAGE=package)
+    monkeypatch.setattr(pypi, "settings", env)
+    await seed_source(db, SourceKeys.PYPI)
+    project = await seed_project_for_collector(db, pypi_package=package)
+    return PyPICollector(db, **collector_kwargs(project))
 
 
-class TestPyPICollectorSuccess:
-    """Test successful collection."""
+async def test_what_it_reads_is_kept_once(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web_answers(monkeypatch, _downloads)
+    downloads = await _collector(async_db_session, monkeypatch, "aegis-stack")
 
-    @pytest.mark.asyncio
-    async def test_collect_success(self, async_db_session: AsyncSession) -> None:
-        """Happy path: collect PyPI downloads with dimensional breakdowns."""
-        await _seed_pypi(async_db_session)
-        project = await seed_project_for_collector(async_db_session, pypi_package="aegis-stack")
+    first, second = [await downloads.collect() for _ in range(2)]
 
-        mock_client = AsyncMock()
+    assert first.success and first.source_key == SourceKeys.PYPI
+    assert (first.rows_written, first.rows_skipped) == (13, 0)
+    assert (second.success, second.rows_written, second.rows_skipped) == (True, 0, 13)
+    rows = await written(async_db_session)
+    assert {key: [row.value for row in its] for key, its in rows.items()} == {
+        MetricKeys.DOWNLOADS_TOTAL: [1_000_000],
+        MetricKeys.DOWNLOADS_DAILY: [450, 700],
+        MetricKeys.DOWNLOADS_DAILY_HUMAN: [450, 500],
+        # How many of them there were each day; which, in the metadata.
+        MetricKeys.DOWNLOADS_BY_INSTALLER: [1, 2],
+        MetricKeys.DOWNLOADS_BY_COUNTRY: [1, 2],
+        MetricKeys.DOWNLOADS_BY_VERSION: [1, 2],
+        MetricKeys.DOWNLOADS_BY_TYPE: [1, 1],
+    }
+    last = {key: its[-1].metadata_ for key, its in rows.items()}
+    assert last[MetricKeys.DOWNLOADS_BY_COUNTRY]["countries"] == {"US": 300, "XX": 100}
+    assert last[MetricKeys.DOWNLOADS_BY_VERSION]["versions"] == {
+        "1.0.0": {"total": 450, "human": 400},
+        "0.9.0": {"total": 100, "human": 100},
+    }
 
-        async def mock_post(url: str, **kwargs):
-            """Mock ClickHouse API responses."""
-            content = kwargs.get("content", "")
 
-            if "date, version" in content:
-                # Version breakdown — collector reads [date, version, count];
-                # extra trailing fields are tolerated.
-                return MagicMock(
-                    json=lambda: {
-                        "data": [
-                            ["2026-04-11", "1.0.0", 400, 350],
-                            ["2026-04-11", "0.9.0", 100, 50],
-                            ["2026-04-10", "1.0.0", 350, 300],
-                        ]
-                    },
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
-            elif "date, type" in content:
-                # Type breakdown
-                return MagicMock(
-                    json=lambda: {
-                        "data": [
-                            ["2026-04-11", "bdist_wheel", 350],
-                            ["2026-04-11", "sdist", 50],
-                            ["2026-04-10", "bdist_wheel", 320],
-                        ]
-                    },
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
-            elif "date, installer" in content:
-                # Daily installer breakdown
-                return MagicMock(
-                    json=lambda: {
-                        "data": [
-                            ["2026-04-11", "pip", 500],
-                            ["2026-04-11", "uv", 200],
-                            ["2026-04-10", "pip", 450],
-                        ]
-                    },
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
-            elif "date, country_code" in content:
-                # Country breakdown
-                return MagicMock(
-                    json=lambda: {
-                        "data": [
-                            ["2026-04-11", "US", 300],
-                            ["2026-04-11", "CN", 100],
-                            ["2026-04-10", "US", 250],
-                        ]
-                    },
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
-            else:  # Total sum(count)
-                return MagicMock(
-                    json=lambda: {"data": [[1000000]]},
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
+async def test_it_is_not_collected_without_a_package(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = web_answers(monkeypatch, _downloads)
 
-        mock_client.post = mock_post
+    result = await (await _collector(async_db_session, monkeypatch, None)).collect()
 
-        with patch(
-            "app.services.insights.adapters.collectors.pypi.httpx.AsyncClient"
-        ) as mock_async_client:
-            mock_async_client.return_value.__aenter__.return_value = mock_client
+    assert (result.success, asked) == (False, [])
+    assert result.error == "Missing INSIGHT_PYPI_PACKAGE"
 
-            with patch(
-                "app.services.insights.adapters.collectors.pypi.settings"
-            ) as mock_settings:
-                mock_settings.INSIGHT_PYPI_PACKAGE = "aegis-stack"
 
-                collector = PyPICollector(async_db_session, **collector_kwargs(project))
-                result = await collector.collect(lookback_days=14)
+async def test_a_refused_query_is_told(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web_answers(monkeypatch, lambda _: httpx.Response(400))
 
-        assert result.success is True
-        assert result.source_key == SourceKeys.PYPI
-        assert result.rows_written > 0
+    result = await (
+        await _collector(async_db_session, monkeypatch, "aegis-stack")
+    ).collect()
 
-        # Verify metrics were written
-        metrics = await async_db_session.exec(select(InsightMetric))
-        metric_list = metrics.all()
-        assert len(metric_list) > 0
-
-    @pytest.mark.asyncio
-    async def test_collect_missing_config(self, async_db_session: AsyncSession) -> None:
-        """Missing INSIGHT_PYPI_PACKAGE returns error."""
-        await _seed_pypi(async_db_session)
-        project = await seed_project_for_collector(async_db_session, pypi_package=None)
-
-        with patch("app.services.insights.adapters.collectors.pypi.settings") as mock_settings:
-            mock_settings.INSIGHT_PYPI_PACKAGE = None
-
-            collector = PyPICollector(async_db_session, **collector_kwargs(project))
-            result = await collector.collect()
-
-        assert result.success is False
-        assert "Missing INSIGHT_PYPI_PACKAGE" in result.error
-
-    @pytest.mark.asyncio
-    async def test_collect_api_error(self, async_db_session: AsyncSession) -> None:
-        """HTTP error from ClickHouse is handled gracefully."""
-        await _seed_pypi(async_db_session)
-        project = await seed_project_for_collector(async_db_session, pypi_package="aegis-stack")
-
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(side_effect=Exception("Connection timeout"))
-
-        with patch(
-            "app.services.insights.adapters.collectors.pypi.httpx.AsyncClient"
-        ) as mock_async_client:
-            mock_async_client.return_value.__aenter__.return_value = mock_client
-
-            with patch(
-                "app.services.insights.adapters.collectors.pypi.settings"
-            ) as mock_settings:
-                mock_settings.INSIGHT_PYPI_PACKAGE = "aegis-stack"
-
-                collector = PyPICollector(async_db_session, **collector_kwargs(project))
-                result = await collector.collect()
-
-        assert result.success is False
-        assert "PyPI collection failed" in result.error
-
-    @pytest.mark.asyncio
-    async def test_deduplication(self, async_db_session: AsyncSession) -> None:
-        """Second collect doesn't duplicate daily rows."""
-        source, metric_types = await _seed_pypi(async_db_session)
-        project = await seed_project_for_collector(async_db_session, pypi_package="aegis-stack")
-        daily_type = metric_types[MetricKeys.DOWNLOADS_DAILY]
-
-        # Pre-populate a daily row
-        project_kwargs = {'project_id': project.id} if project is not None else {}
-        existing_daily = InsightMetric(
-            date=datetime(2026, 4, 11),
-            metric_type_id=daily_type.id,  # type: ignore[arg-type]
-            value=700.0,
-            period=Periods.DAILY,
-            **project_kwargs,
-        )
-        async_db_session.add(existing_daily)
-        await async_db_session.commit()
-
-        mock_client = AsyncMock()
-
-        async def mock_post(url: str, **kwargs):
-            content = kwargs.get("content", "")
-            if "date, version" in content:
-                return MagicMock(
-                    json=lambda: {
-                        "data": [
-                            ["2026-04-11", "1.0.0", 400, 350],
-                        ]
-                    },
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
-            elif "date, installer" in content:
-                return MagicMock(
-                    json=lambda: {
-                        "data": [
-                            ["2026-04-11", "pip", 500],
-                            ["2026-04-11", "uv", 200],
-                        ]
-                    },
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
-            else:
-                return MagicMock(
-                    json=lambda: {"data": []},
-                    status_code=200,
-                    raise_for_status=lambda: None,
-                )
-
-        mock_client.post = mock_post
-
-        with patch(
-            "app.services.insights.adapters.collectors.pypi.httpx.AsyncClient"
-        ) as mock_async_client:
-            mock_async_client.return_value.__aenter__.return_value = mock_client
-
-            with patch(
-                "app.services.insights.adapters.collectors.pypi.settings"
-            ) as mock_settings:
-                mock_settings.INSIGHT_PYPI_PACKAGE = "aegis-stack"
-
-                collector = PyPICollector(async_db_session, **collector_kwargs(project))
-                result = await collector.collect(lookback_days=14)
-
-        assert result.success is True
-        # The 2026-04-11 daily row should be skipped (already exists)
-        assert result.rows_skipped > 0
-
-    @pytest.mark.skip(
-        reason="PyPICollector.collect accepts lookback_days for API parity but "
-        "currently pulls a fixed 14-day window. Restore this test if/when the "
-        "collector starts honoring the parameter."
-    )
-    @pytest.mark.asyncio
-    async def test_lookback_days(self, async_db_session: AsyncSession) -> None:
-        """Lookback parameter affects query date range."""
+    assert result.success is False
+    assert "PyPI collection failed" in (result.error or "")

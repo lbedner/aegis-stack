@@ -6,21 +6,33 @@ TSV fixture covering a conversion-in, ordinary buys, a reinvested dividend, a
 recordkeeping fee, and a fund-exchange pair.
 """
 
+from datetime import date
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
+from typing import Any, ClassVar
 
 import pytest
-from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.domains.investments.activity import replay_positions
-from app.services.finance.domains.investments.loader import import_investment_activities
+from app.services.finance.domains.investments.loader import (
+    InvestmentImportResult,
+    import_investment_activities,
+)
 from app.services.finance.domains.investments.optum import (
     UnknownActivityTypeError,
     parse_optum_settled_transactions,
 )
-from app.services.finance.models import FinanceSecurity, FinanceTrade
+from app.services.finance.models import (
+    FinanceHolding,
+    FinanceSecurity,
+    FinanceTrade,
+)
 from app.services.finance.service import FinanceService
+from tests._services import Finds, Reruns
+from tests._session import rows_of
+from tests.services._finance_factories import seed_account
 
 _FIXTURES = Path(__file__).parent / "finance" / "fixtures"
 
@@ -29,60 +41,50 @@ def _sample_text() -> str:
     return (_FIXTURES / "optum_hsa_sample.tsv").read_text()
 
 
-async def _account(session: AsyncSession) -> int:
-    account = await FinanceService(session).create_manual_account(
-        owner_user_id=1,
-        name="HSA Investments",
-        account_type="brokerage",
-        classification="asset",
-    )
-    assert account.id is not None
-    return account.id
+_account = partial(seed_account, name="HSA", account_type="brokerage")
+
+TICKERS = {
+    "Schwab Small Cap Index": "SWSSX",
+    "Vanguard Total Int Stk Idx Adm": "VTIAX",
+    "Vanguard Total Intl Stk Idx I": "VTSNX",
+}
 
 
 class TestParseOptumSettledTransactions:
-    def test_parses_every_row(self) -> None:
-        activities = parse_optum_settled_transactions(_sample_text())
-        assert len(activities) == 7
-
     def test_maps_canonical_types_and_signs(self) -> None:
         activities = parse_optum_settled_transactions(_sample_text())
-        opening = next(
-            a
+
+        assert len(activities) == 7
+        read = {
+            (a.raw_type, a.trade_type, a.subtype, a.units, a.amount_cents)
             for a in activities
-            if a.raw_type == "CONVERSION BALANCE"
-            and a.security_name == "Schwab Small Cap Index"
-        )
-        assert opening.trade_type == "transfer_in"
-        assert opening.units == Decimal("50.000")
-        assert opening.amount_cents == 150_000  # positive: value entering
-
-        fee = next(a for a in activities if a.raw_type == "SALE OF RECORDKEEPING FEE")
-        assert fee.trade_type == "fee"
-        assert fee.subtype == "recordkeeping_fee"
-        assert fee.units == Decimal("-0.150")  # negative: shares leaving
-        assert fee.amount_cents == -450
-
-        reinvest = next(a for a in activities if a.raw_type == "REINVESTED DIVIDEND")
-        assert reinvest.trade_type == "reinvest"
-        assert reinvest.units == Decimal("3.500")
-        assert reinvest.amount_cents == 13_300
-
-        exchange_out = next(
-            a for a in activities if a.raw_type == "SALE DUE TO FUND EXCHANGE"
-        )
-        assert exchange_out.trade_type == "sell"
-        assert exchange_out.subtype == "fund_exchange"
-        assert exchange_out.units == Decimal("-55.500")
-        assert exchange_out.amount_cents == -160_950
-
-        exchange_in = next(
-            a for a in activities if a.raw_type == "PURCHASE DUE TO FUND EXCHANGE"
-        )
-        assert exchange_in.trade_type == "buy"
-        assert exchange_in.subtype == "fund_exchange"
-        assert exchange_in.units == Decimal("14.000")
-        assert exchange_in.amount_cents == 160_950
+        }
+        assert {
+            # Positive: value entering. Negative: shares leaving.
+            ("CONVERSION BALANCE", "transfer_in", None, Decimal("50.000"), 150_000),
+            (
+                "SALE OF RECORDKEEPING FEE",
+                "fee",
+                "recordkeeping_fee",
+                Decimal("-0.150"),
+                -450,
+            ),
+            ("REINVESTED DIVIDEND", "reinvest", None, Decimal("3.500"), 13_300),
+            (
+                "SALE DUE TO FUND EXCHANGE",
+                "sell",
+                "fund_exchange",
+                Decimal("-55.500"),
+                -160_950,
+            ),
+            (
+                "PURCHASE DUE TO FUND EXCHANGE",
+                "buy",
+                "fund_exchange",
+                Decimal("14.000"),
+                160_950,
+            ),
+        } <= read
 
     def test_unknown_activity_type_raises(self) -> None:
         bogus = (
@@ -106,145 +108,88 @@ class TestReplayPositions:
         assert positions["Vanguard Total Intl Stk Idx I"] == Decimal("14.000")
 
 
-class TestImportInvestmentActivities:
-    @pytest.mark.asyncio
-    async def test_loads_trades_securities_and_holdings(
+async def _load(
+    db: AsyncSession, account_id: int, tickers: dict[str, str] | None = None
+) -> InvestmentImportResult:
+    return await import_investment_activities(
+        db,
+        owner_user_id=1,
+        account_id=account_id,
+        activities=parse_optum_settled_transactions(_sample_text()),
+        security_tickers=tickers,
+    )
+
+
+class TestTheSameActivitiesAgain(Reruns):
+    writes = (FinanceTrade, FinanceSecurity, FinanceHolding)
+    later: ClassVar[dict[str, str] | None] = TICKERS
+
+    async def given(self, db: AsyncSession) -> None:
+        self.account_id = (await _account(FinanceService(db))).id
+        self.tickers: dict[str, str] | None = TICKERS
+
+    async def run(self, db: AsyncSession) -> None:
+        self.result = await _load(db, self.account_id, self.tickers)
+        self.tickers = self.later
+
+    async def test_it_tells_what_it_added_and_what_it_knew(
         self, async_db_session: AsyncSession
     ) -> None:
-        account_id = await _account(async_db_session)
-        activities = parse_optum_settled_transactions(_sample_text())
-        result = await import_investment_activities(
-            async_db_session,
-            owner_user_id=1,
-            account_id=account_id,
-            activities=activities,
-            security_tickers={
-                "Schwab Small Cap Index": "SWSSX",
-                "Vanguard Total Int Stk Idx Adm": "VTIAX",
-                "Vanguard Total Intl Stk Idx I": "VTSNX",
-            },
+        db = async_db_session
+        await self.given(db)
+
+        await self.run(db)
+        assert self.result.trades_inserted == 7
+        assert self.result.securities_created == 3
+        trades = await rows_of(db, FinanceTrade)
+        assert {t.source for t in trades} == {"csv"}
+        securities = await rows_of(db, FinanceSecurity)
+        assert {s.ticker for s in securities} == set(TICKERS.values())
+        assert {t.security_id for t in trades} == {s.id for s in securities}
+
+        await self.run(db)
+        assert (self.result.trades_inserted, self.result.trades_updated) == (0, 7)
+        assert (self.result.securities_created, self.result.securities_matched) == (
+            0,
+            3,
         )
-        assert result.trades_inserted == 7
-        assert result.securities_created == 3
 
-        trades = (
-            await async_db_session.exec(
-                select(FinanceTrade).where(FinanceTrade.account_id == account_id)
-            )
-        ).all()
-        assert len(trades) == 7
-        assert all(t.source == "csv" for t in trades)
 
-        securities = (
-            await async_db_session.exec(
-                select(FinanceSecurity).where(
-                    FinanceSecurity.ticker.in_(["SWSSX", "VTIAX", "VTSNX"])
-                )
-            )
-        ).all()
-        assert {s.ticker for s in securities} == {"SWSSX", "VTIAX", "VTSNX"}
+class TestTheSameActivitiesWithoutTheirTickers(TestTheSameActivitiesAgain):
+    """The CLI's first import supplies real tickers (--ticker flags); the
+    endpoint's later re-imports supply none (the UI has no field for them).
+    Each fund must resolve back to the SAME security by name, not mint a
+    second placeholder-ticker row and repoint every trade at it. Confirmed
+    live: doing exactly this doubled a real account's balance by creating
+    five parallel holdings rows."""
 
-        holding_ids = {t.security_id for t in trades}
-        assert None not in holding_ids
+    later = None
 
-    @pytest.mark.asyncio
-    async def test_is_idempotent_on_reimport(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        account_id = await _account(async_db_session)
-        activities = parse_optum_settled_transactions(_sample_text())
-        tickers = {
-            "Schwab Small Cap Index": "SWSSX",
-            "Vanguard Total Int Stk Idx Adm": "VTIAX",
-            "Vanguard Total Intl Stk Idx I": "VTSNX",
-        }
-        await import_investment_activities(
-            async_db_session,
-            owner_user_id=1,
-            account_id=account_id,
-            activities=activities,
-            security_tickers=tickers,
+
+class TestListedTrades(Finds):
+    """Import into a scratch account, remove the account, and nothing of it
+    shows anywhere, including the unscoped trades feed, which (unlike
+    transactions) used to keep serving a removed account's rows."""
+
+    async def put(self, db: AsyncSession, place: Any) -> FinanceTrade:
+        account = await _account(FinanceService(db), owner_user_id=place)
+        trade = FinanceTrade(
+            owner_user_id=place,
+            account_id=account.id,
+            source="csv",
+            type="buy",
+            trade_date=date(2026, 7, 1),
         )
-        second = await import_investment_activities(
-            async_db_session,
-            owner_user_id=1,
-            account_id=account_id,
-            activities=activities,
-            security_tickers=tickers,
+        db.add(trade)
+        await db.flush()
+        return trade
+
+    async def find(self, db: AsyncSession, place: Any, row: Any) -> list[int]:
+        trades = await FinanceService(db).list_trades(owner_user_id=place)
+        return [trade.id for trade in trades]
+
+    async def delete(self, db: AsyncSession, row: Any) -> None:
+        # A trade goes with its account.
+        await FinanceService(db).soft_delete_account(
+            row.account_id, owner_user_id=row.owner_user_id
         )
-        assert second.trades_inserted == 0
-        assert second.trades_updated == 7
-
-        trades = (
-            await async_db_session.exec(
-                select(FinanceTrade).where(FinanceTrade.account_id == account_id)
-            )
-        ).all()
-        assert len(trades) == 7  # no duplicates on re-import
-
-    @pytest.mark.asyncio
-    async def test_reimport_without_tickers_reuses_the_same_securities(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        """The CLI's first import supplies real tickers (--ticker flags);
-        the endpoint's later re-imports supply none (the UI has no field
-        for them). The second call must resolve each fund back to the
-        SAME security the first one created - by name, since there is no
-        explicit ticker to key on this time - not mint a second
-        placeholder-ticker row and repoint every trade at it. Confirmed
-        live: doing exactly this doubled a real account's balance by
-        creating five parallel holdings rows."""
-        account_id = await _account(async_db_session)
-        activities = parse_optum_settled_transactions(_sample_text())
-        first = await import_investment_activities(
-            async_db_session,
-            owner_user_id=1,
-            account_id=account_id,
-            activities=activities,
-            security_tickers={
-                "Schwab Small Cap Index": "SWSSX",
-                "Vanguard Total Int Stk Idx Adm": "VTIAX",
-                "Vanguard Total Intl Stk Idx I": "VTSNX",
-            },
-        )
-        assert first.securities_created == 3
-
-        second = await import_investment_activities(
-            async_db_session,
-            owner_user_id=1,
-            account_id=account_id,
-            activities=activities,
-            # No security_tickers - the endpoint never supplies one.
-        )
-        assert second.securities_created == 0
-        assert second.securities_matched == 3
-        assert second.trades_inserted == 0
-        assert second.trades_updated == 7
-
-        securities = (await async_db_session.exec(select(FinanceSecurity))).all()
-        assert len(securities) == 3  # no duplicate MANUAL: rows
-        assert {s.ticker for s in securities} == {"SWSSX", "VTIAX", "VTSNX"}
-
-
-class TestRemovedAccountLeavesNoTrace:
-    @pytest.mark.asyncio
-    async def test_a_removed_accounts_trades_leave_the_all_accounts_lane(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The safe-test-import promise: import into a scratch account,
-        remove the account, and nothing of it shows anywhere - including
-        the unscoped trades feed, which (unlike transactions) used to keep
-        serving a soft-deleted account's rows."""
-        account_id = await _account(async_db_session)
-        activities = parse_optum_settled_transactions(_sample_text())
-        await import_investment_activities(
-            async_db_session,
-            owner_user_id=1,
-            account_id=account_id,
-            activities=activities,
-        )
-        assert len(await svc.list_trades(owner_user_id=1)) == 7
-
-        assert await svc.soft_delete_account(account_id, owner_user_id=1)
-
-        assert await svc.list_trades(owner_user_id=1) == []

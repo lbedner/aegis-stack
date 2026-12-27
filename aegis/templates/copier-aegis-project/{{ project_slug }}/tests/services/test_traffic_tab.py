@@ -9,6 +9,7 @@ transform from the snapshot dict to the body's child tree.
 import flet as ft
 
 from app.components.frontend.dashboard.modals.backend_modal import TrafficTab
+from tests.components.frontend._tree import texts
 
 _SNAPSHOT = {
     "backend": "memory",
@@ -28,10 +29,10 @@ def test_initial_content_is_loading_shell() -> None:
     assert isinstance(tab._body.content, ft.Row)
 
 
-def test_render_populated_snapshot_builds_column() -> None:
+def test_a_snapshot_shows_who_asked() -> None:
     tab = TrafficTab()
     tab._render(_SNAPSHOT)
-    assert isinstance(tab._body.content, ft.Column)
+    assert {"9.9.9.9", "1.1.1.1"} <= set(" ".join(texts(tab)).split())
 
 
 def test_render_empty_snapshot_shows_empty_state() -> None:
@@ -44,5 +45,10 @@ def test_render_empty_snapshot_shows_empty_state() -> None:
 def test_render_tolerates_partial_snapshot() -> None:
     # Missing budget/dominant/backend keys must not raise (all .get-guarded).
     tab = TrafficTab()
-    tab._render({"total_requests": 5, "sources": [{"ip": "2.2.2.2", "requests": 5, "share": 1.0}]})
+    tab._render(
+        {
+            "total_requests": 5,
+            "sources": [{"ip": "2.2.2.2", "requests": 5, "share": 1.0}],
+        }
+    )
     assert tab._body.content is not None

@@ -20,32 +20,24 @@ class TestClearable:
         field = FormTextField(label="Payee name")
         assert field._clear_button is None
 
-    def test_the_input_is_decorated_exactly_like_a_plain_one(self) -> None:
+    def test_the_button_lies_over_an_input_that_measures_as_a_plain_one(self) -> None:
         """THE invariant. Put the button in the TextField's ``suffix``
         slot and it becomes part of the input's decoration: its 24px box
         sets the content row height and the typed text sits low - forever,
         not just while toggling. Overlaying keeps the input measuring
-        itself as if the button were not there.
+        itself as if the button were not there, so the input reserves the
+        gutter itself or the text slides under it. An IconButton would bring
+        Material's own geometry back; the glyph hides while there is nothing
+        to clear.
         """
-        plain = FormTextField(label="Payee name")
-        clearable = FormTextField(label="Search payee", clearable=True)
-        assert clearable._text_field.suffix is None
-        assert clearable._text_field.suffix == plain._text_field.suffix
-        assert clearable._text_field.height == plain._text_field.height
-
-    def test_the_text_cannot_slide_under_the_button(self) -> None:
-        """The overlay sits ON the field, so the input has to reserve the
-        gutter itself."""
-        plain = FormTextField(label="Payee name")
-        clearable = FormTextField(label="Search payee", clearable=True)
-        assert (
-            clearable._text_field.content_padding.right
-            > plain._text_field.content_padding.right
-        )
-
-    def test_hidden_while_empty(self) -> None:
+        plain = FormTextField(label="Payee name")._text_field
         field = FormTextField(label="Search payee", clearable=True)
-        assert field._clear_button is not None
+        clearable, button = field._text_field, field._clear_button
+        assert clearable.suffix is None and plain.suffix is None
+        assert clearable.height == plain.height
+        assert clearable.content_padding.right > plain.content_padding.right
+        assert button is not None and not isinstance(button, ft.IconButton)
+        assert button.on_click is not None
         assert field._clear_icon.opacity == 0.0
 
     def test_shown_once_there_is_something_to_clear(self) -> None:
@@ -125,36 +117,24 @@ class TestClearable:
             assert field._clear_button.width == _CLEAR_HIT_SIZE
             assert _CLEAR_HIT_SIZE < box, f"clear button too tall for compact={compact}"
 
-    def test_it_is_not_an_icon_button(self) -> None:
-        """The Material geometry is the whole problem - a plain Container
-        keeps the click target without it."""
-        field = FormTextField(label="Search payee", clearable=True)
-        assert not isinstance(field._clear_button, ft.IconButton)
-        assert field._clear_button.on_click is not None
-
 
 class TestStyledTextField:
     """The bare house input as a CONTROL: one class every inline text
     field uses, instead of each surface passing the kwargs recipe into
     a raw ft.TextField."""
 
-    def test_wears_the_house_recipe(self) -> None:
+    def test_wears_the_house_recipe_unless_the_call_says_otherwise(self) -> None:
         from app.components.frontend.controls.form_fields import input_field_kwargs
         from app.components.frontend.controls.inputs import StyledTextField
 
-        field = StyledTextField(hint_text="Search models")
+        field = StyledTextField(hint_text="Search models", text_size=15)
         recipe = input_field_kwargs("default", None)
         assert field.bgcolor == recipe["bgcolor"]
         assert field.border_color == recipe["border_color"]
         assert field.hint_text == "Search models"
+        assert field.text_size == 15 != recipe["text_size"]
 
     def test_compact_pins_the_toolbar_height(self) -> None:
         from app.components.frontend.controls.inputs import StyledTextField
 
         assert StyledTextField(compact=True).height == 36
-
-    def test_call_site_overrides_win(self) -> None:
-        from app.components.frontend.controls.inputs import StyledTextField
-
-        field = StyledTextField(text_size=15)
-        assert field.text_size == 15

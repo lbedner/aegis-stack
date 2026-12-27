@@ -1,309 +1,197 @@
 """Tests for TTS service."""
 
+from collections.abc import AsyncIterator
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.services.ai.domains.voice.models import DEFAULT_TTS_MODEL, TTSProvider
-from app.services.ai.domains.voice.tts import TTSService
+from app.services.ai.domains.voice.models import (
+    DEFAULT_TTS_MODEL,
+    AudioFormat,
+    SpeechRequest,
+    SpeechResult,
+    TTSProvider,
+)
+from app.services.ai.domains.voice.tts import TTSService, realtime
+from app.services.ai.domains.voice.tts import service as tts
 from app.services.ai.domains.voice.tts.service import unsaid
 from tests._voice_errors import AnsweredError
 from tests._voice_settings import voice_settings
 
 
-class TestTTSServiceInit:
-    """Test TTSService initialization."""
+@pytest.mark.parametrize(
+    ("told", "provider", "model", "voice"),
+    [
+        ({}, TTSProvider.OPENAI, "tts-1-hd", "nova"),
+        # Told any, it takes none of the rest from the settings.
+        (
+            {"provider": TTSProvider.GEMINI},
+            TTSProvider.GEMINI,
+            "gemini-3.8-flash-tts",
+            "Kore",
+        ),
+        ({"model": "tts-1"}, TTSProvider.OPENAI, "tts-1", "alloy"),
+        ({"voice": "marin"}, TTSProvider.OPENAI, DEFAULT_TTS_MODEL, "marin"),
+    ],
+)
+def test_what_it_is_told_wins_over_the_settings(
+    told: dict[str, Any], provider: TTSProvider, model: str, voice: str
+) -> None:
+    settings = voice_settings(TTS_MODEL="tts-1-hd", TTS_VOICE="nova")
+
+    service = TTSService(settings, **told)
+
+    assert (service.provider_type, service.model, service.voice) == (
+        provider,
+        model,
+        voice,
+    )
+
+
+async def test_its_status_is_what_it_speaks_with_and_whether_it_can() -> None:
+    service = TTSService(voice_settings(OPENAI_API_KEY="sk-test-key", TTS_SPEED=1.5))
+    status = {
+        "provider": "openai",
+        "model": DEFAULT_TTS_MODEL,
+        "voice": "alloy",
+        "speed": 1.5,
+        "initialized": False,
+        "available": True,
+        "errors": None,
+    }
+
+    assert await service.get_status() == status
+    service._provider_instance = MagicMock()
+    assert await service.get_status() == status | {"initialized": True}
+    service.reset_provider()
+    assert await service.get_status() == status
+    assert await service.is_available()
+
+
+async def test_with_no_key_it_cannot_and_says_why() -> None:
+    service = TTSService(SimpleNamespace())
+    status = await service.get_status()
+
+    [missing] = await service.validate()
+    assert "OPENAI_API_KEY" in missing
+    assert (status["available"], status["errors"]) == (False, [missing])
+    assert not await service.is_available()
+
+
+def test_without_settings_it_is_openais() -> None:
+    service = TTSService()
+
+    assert (service.provider_type, service.model, service.voice) == (
+        TTSProvider.OPENAI,
+        DEFAULT_TTS_MODEL,
+        "alloy",
+    )
+    assert service.config.provider == TTSProvider.OPENAI
+
+
+def _voiced(
+    monkeypatch: pytest.MonkeyPatch, provider: Any, **settings: Any
+) -> TTSService:
+    """The service speaking through ``provider``, its usage recorded on
+    ``_record_usage``."""
+    service = TTSService(voice_settings(OPENAI_API_KEY="k", **settings))
+    monkeypatch.setattr(service, "_get_provider", AsyncMock(return_value=provider))
+    monkeypatch.setattr(service, "_record_usage", AsyncMock())
+    return service
+
+
+class TestStreaming:
+    """What a request leaves unset comes from the settings, and a streamed
+    line is recorded like a whole one, once its last chunk has gone."""
+
+    async def _streamed(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        request: SpeechRequest,
+        *chunks: bytes,
+        **settings: Any,
+    ) -> tuple[SpeechRequest, list[bytes], dict[str, Any]]:
+        """``request`` streamed as ``chunks`` on gpt-4o-mini-tts (the speech
+        endpoint): what the provider was asked, what came out, and what was
+        recorded."""
+        asked: list[SpeechRequest] = []
+
+        async def stream(request: SpeechRequest) -> AsyncIterator[bytes]:
+            asked.append(request)
+            for chunk in chunks:
+                yield chunk
 
-    def test_init_with_settings(self) -> None:
-        """Test initialization with settings object."""
-        settings = voice_settings(TTS_MODEL="tts-1-hd", TTS_VOICE="nova", TTS_SPEED=1.5)
-
-        service = TTSService(settings)
-
-        assert service.provider_type == TTSProvider.OPENAI
-        assert service.model == "tts-1-hd"
-        assert service.voice == "nova"
-
-    def test_init_with_explicit_provider(self) -> None:
-        """Test initialization with explicit provider overrides settings."""
-        settings = MagicMock()
-        settings.TTS_PROVIDER = "openai"
-
-        service = TTSService(settings, provider=TTSProvider.OPENAI)
-
-        assert service.provider_type == TTSProvider.OPENAI
-
-    def test_init_with_explicit_model(self) -> None:
-        """Test initialization with explicit model overrides settings."""
-        settings = MagicMock()
-        settings.TTS_MODEL = "tts-1"
-
-        service = TTSService(settings, model="tts-1-hd")
-
-        assert service.model == "tts-1-hd"
-
-    def test_init_with_explicit_voice(self) -> None:
-        """Test initialization with explicit voice overrides settings."""
-        settings = MagicMock()
-        settings.TTS_VOICE = "alloy"
-
-        service = TTSService(settings, voice="nova")
-
-        assert service.voice == "nova"
-
-    def test_init_without_settings(self) -> None:
-        """Test initialization without settings uses defaults."""
-        service = TTSService()
-
-        assert service.provider_type == TTSProvider.OPENAI
-        assert service.model == DEFAULT_TTS_MODEL
-        assert service.voice == "alloy"
-
-
-class TestTTSServiceProperties:
-    """Test TTSService properties."""
-
-    def test_config_property(self) -> None:
-        """Test config property returns TTSConfig."""
-        service = TTSService()
-
-        config = service.config
-
-        assert config.provider == TTSProvider.OPENAI
-
-    def test_provider_type_property(self) -> None:
-        """Test provider_type property."""
-        service = TTSService(provider=TTSProvider.OPENAI)
-
-        assert service.provider_type == TTSProvider.OPENAI
-
-    def test_model_property_returns_default(self) -> None:
-        """Test model property returns provider default when not set."""
-        service = TTSService()
-
-        assert service.model == DEFAULT_TTS_MODEL
-
-    def test_model_property_returns_explicit(self) -> None:
-        """Test model property returns explicit model when set."""
-        service = TTSService(model="tts-1-hd")
-
-        assert service.model == "tts-1-hd"
-
-    def test_voice_property_returns_default(self) -> None:
-        """Test voice property returns provider default when not set."""
-        service = TTSService()
-
-        assert service.voice == "alloy"
-
-    def test_voice_property_returns_explicit(self) -> None:
-        """Test voice property returns explicit voice when set."""
-        service = TTSService(voice="nova")
-
-        assert service.voice == "nova"
-
-
-class TestTTSServiceProviderManagement:
-    """Test TTSService provider management."""
-
-    def test_provider_lazy_loaded(self) -> None:
-        """Test provider is not created until needed."""
-        service = TTSService()
-
-        assert service._provider_instance is None
-
-    def test_reset_provider_clears_instance(self) -> None:
-        """Test reset_provider clears the cached provider."""
-        service = TTSService()
-        # Force provider creation
-        service._provider_instance = MagicMock()
-
-        service.reset_provider()
-
-        assert service._provider_instance is None
-
-
-class TestTTSServiceValidation:
-    """Test TTSService validation methods."""
-
-    async def test_validate_with_valid_config(self) -> None:
-        """Test validate returns empty list for valid config."""
-        settings = voice_settings(OPENAI_API_KEY="sk-test-key")
-
-        service = TTSService(settings)
-        errors = await service.validate()
-
-        assert len(errors) == 0
-
-    async def test_validate_with_missing_api_key(self) -> None:
-        """Test validate returns errors for missing API key."""
-        settings = MagicMock(spec=[])
-
-        service = TTSService(settings)
-        errors = await service.validate()
-
-        assert len(errors) == 1
-        assert "OPENAI_API_KEY" in errors[0]
-
-    async def test_is_available_true_when_valid(self) -> None:
-        """Test is_available returns True when validation passes."""
-        settings = voice_settings(OPENAI_API_KEY="sk-test-key")
-
-        service = TTSService(settings)
-
-        assert await service.is_available() is True
-
-    async def test_is_available_false_when_invalid(self) -> None:
-        """Test is_available returns False when validation fails."""
-        settings = MagicMock(spec=[])
-
-        service = TTSService(settings)
-
-        assert await service.is_available() is False
-
-
-class TestTTSServiceStatus:
-    """Test TTSService.get_status() method."""
-
-    async def test_get_status_returns_dict(self) -> None:
-        """Test get_status returns status dictionary."""
-        settings = voice_settings(OPENAI_API_KEY="sk-test-key")
-
-        service = TTSService(settings)
-        status = await service.get_status()
-
-        assert isinstance(status, dict)
-        assert status["provider"] == "openai"
-        assert status["model"] == DEFAULT_TTS_MODEL
-        assert status["voice"] == "alloy"
-        assert status["speed"] == 1.0
-        assert status["initialized"] is False
-        assert status["available"] is True
-
-    async def test_get_status_shows_not_available(self) -> None:
-        """Test get_status shows not available when invalid."""
-        settings = MagicMock(spec=[])
-
-        service = TTSService(settings)
-        status = await service.get_status()
-
-        assert status["available"] is False
-        assert status["errors"] is not None
-
-    async def test_get_status_shows_initialized(self) -> None:
-        """Test get_status shows initialized when provider created."""
-        settings = voice_settings(OPENAI_API_KEY="sk-test-key")
-
-        service = TTSService(settings)
-        # Force provider creation
-        service._provider_instance = MagicMock()
-
-        status = await service.get_status()
-
-        assert status["initialized"] is True
-
-
-class TestStreamingRecordsUsage:
-    """A streamed synthesis is recorded like a whole one, against the
-    speaker, once the last chunk has gone."""
-
-    async def test_usage_is_recorded_after_the_stream(self, monkeypatch) -> None:  # noqa: ANN001
-        from unittest.mock import AsyncMock, MagicMock
-
-        from app.services.ai.domains.voice.models import SpeechRequest
-        from app.services.ai.domains.voice.tts.service import TTSService
-
-        async def _chunks(request):  # noqa: ANN001, ANN202
-            yield b"ab"
-            yield b"cde"
-
-        provider = MagicMock()
-        provider.synthesize_stream = _chunks
-        service = TTSService(
-            voice_settings(TTS_MODEL="gpt-4o-mini-tts", OPENAI_API_KEY="k")
+        provider = SimpleNamespace(
+            provider_type=TTSProvider.OPENAI, synthesize_stream=stream
         )
-        monkeypatch.setattr(service, "_get_provider", AsyncMock(return_value=provider))
-        record = AsyncMock()
-        monkeypatch.setattr(service, "_record_usage", record)
+        service: Any = _voiced(
+            monkeypatch, provider, TTS_MODEL="gpt-4o-mini-tts", **settings
+        )
+        got = [c async for c in service.synthesize_stream(request, user_id="0")]
+        return asked[0], got, service._record_usage.await_args.kwargs
 
-        got = [
-            c
-            async for c in service.synthesize_stream(
-                SpeechRequest(text="Hello"), user_id="0"
-            )
-        ]
+    async def test_usage_is_recorded_after_the_stream(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _, got, recorded = await self._streamed(
+            monkeypatch, SpeechRequest(text="Hello"), b"ab", b"cde"
+        )
 
         assert got == [b"ab", b"cde"]
-        kwargs = record.call_args.kwargs
-        assert kwargs["user_id"] == "0"
-        assert kwargs["input_characters"] == 5
-        assert kwargs["success"] is True
+        assert recorded["user_id"] == "0"
+        assert recorded["input_characters"] == 5
+        assert recorded["success"] is True
 
-
-class TestTheConfiguredVoiceIsUsed:
-    """TTS_SPEED was read into the config and never reached the provider:
-    every request carried SpeechRequest's own default of 1.0.
-    What a request leaves unset comes from the settings; what it sets wins."""
-
-    def _service(self, monkeypatch, speed: float, instructions: str | None):  # noqa: ANN001, ANN202
-        from unittest.mock import MagicMock
-
-        from app.services.ai.domains.voice.tts.service import TTSService
-
-        seen: list = []
-
-        async def _chunks(request):  # noqa: ANN001, ANN202
-            seen.append(request)
-            yield b"x"
-
-        provider = MagicMock()
-        provider.synthesize_stream = _chunks
-        settings = voice_settings(
-            TTS_MODEL="gpt-4o-mini-tts",  # the streamed speech endpoint
-            TTS_SPEED=speed,
-            TTS_INSTRUCTIONS=instructions,
-            OPENAI_API_KEY="k",
+    @pytest.mark.parametrize(
+        ("given", "said"),
+        [
+            ({}, (1.4, "Warm and brisk.")),
+            ({"speed": 0.9, "instructions": "Whisper."}, (0.9, "Whisper.")),
+        ],
+    )
+    async def test_speed_and_instructions_are_the_settings_unless_it_sets_them(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        given: dict[str, Any],
+        said: tuple[float, str],
+    ) -> None:
+        """TTS_SPEED was read into the config and never reached the provider:
+        every request carried SpeechRequest's own default of 1.0."""
+        asked, _, _ = await self._streamed(
+            monkeypatch,
+            SpeechRequest.model_validate({"text": "Hi"} | given),
+            b"x",
+            TTS_SPEED=1.4,
+            TTS_INSTRUCTIONS="Warm and brisk.",
         )
-        service = TTSService(settings)
-        monkeypatch.setattr(service, "_get_provider", AsyncMock(return_value=provider))
-        monkeypatch.setattr(service, "_record_usage", AsyncMock())
-        return service, seen
 
-    async def test_speed_and_instructions_come_from_the_settings(
-        self, monkeypatch
-    ) -> None:  # noqa: ANN001
-        from app.services.ai.domains.voice.models import SpeechRequest
+        assert (asked.speed, asked.instructions) == said
 
-        service, seen = self._service(monkeypatch, 1.4, "Warm and brisk.")
-        [c async for c in service.synthesize_stream(SpeechRequest(text="Hi"))]
-        assert seen[0].speed == 1.4
-        assert seen[0].instructions == "Warm and brisk."
+    @pytest.mark.parametrize(
+        ("format", "chunks", "seconds"),
+        [
+            # 50 frames of MP3, 0.024s each: billed by the second of speech.
+            (None, [(b"\xff\xf3\xc4\xc4" + b"\x00" * 380) * 25] * 2, 1.2),
+            # A call asks OpenAI for WAV: measured as its MP3, each sentence
+            # was kept with no length, and cost nothing.
+            (AudioFormat.WAV, [realtime.wav(bytes(2 * realtime.RATE))], 1.0),
+        ],
+        ids=["mp3", "wav"],
+    )
+    async def test_it_is_measured_in_the_format_it_was_asked_for(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        format: AudioFormat | None,
+        chunks: list[bytes],
+        seconds: float,
+    ) -> None:
+        request = SpeechRequest(text="Hello", format=format)
 
-    async def test_a_request_that_sets_them_wins(self, monkeypatch) -> None:  # noqa: ANN001
-        from app.services.ai.domains.voice.models import SpeechRequest
+        _, _, recorded = await self._streamed(monkeypatch, request, *chunks)
 
-        service, seen = self._service(monkeypatch, 1.4, "Warm and brisk.")
-        request = SpeechRequest(text="Hi", speed=0.9, instructions="Whisper.")
-        [c async for c in service.synthesize_stream(request)]
-        assert (seen[0].speed, seen[0].instructions) == (0.9, "Whisper.")
-
-    async def test_a_stream_is_measured_in_the_format_it_was_asked_for(
-        self, monkeypatch
-    ) -> None:  # noqa: ANN001
-        """A call asks OpenAI for WAV: measured as its MP3, each sentence was
-        kept with no length, and cost nothing."""
-        from app.services.ai.domains.voice.models import AudioFormat, SpeechRequest
-        from app.services.ai.domains.voice.tts import realtime
-
-        service, _ = self._service(monkeypatch, 1.0, None)
-
-        async def _second(request):  # noqa: ANN001, ANN202
-            yield realtime.wav(bytes(2 * realtime.RATE))
-
-        (await service._get_provider()).synthesize_stream = _second
-        request = SpeechRequest(text="Hi", format=AudioFormat.WAV)
-        [c async for c in service.synthesize_stream(request)]
-        recorded = service._record_usage.await_args.kwargs
-        assert recorded["output_duration_seconds"] == 1.0
+        assert recorded["output_duration_seconds"] == pytest.approx(seconds)
 
 
 class TestWhatEachSpeaksIn:
@@ -320,31 +208,6 @@ class TestWhatEachSpeaksIn:
         ):
             settings = voice_settings(TTS_PROVIDER=provider, TTS_MODEL=model)
             assert TTSService(settings).media_type == media, (provider, model)
-
-
-class TestStreamingMeasuresTheSpeech:
-    """A streamed reply is billed like a whole one: by the second of speech
-    for gpt-4o-mini-tts, measured from what was streamed."""
-
-    async def test_the_streamed_audio_is_measured(self, monkeypatch) -> None:  # noqa: ANN001
-        from app.services.ai.domains.voice.models import SpeechRequest
-
-        frame = b"\xff\xf3\xc4\xc4" + b"\x00" * 380  # 0.024s of MP3
-
-        async def _chunks(request):  # noqa: ANN001, ANN202
-            yield frame * 20
-            yield frame * 30
-
-        provider = MagicMock()
-        provider.synthesize_stream = _chunks
-        service = TTSService(voice_settings(TTS_MODEL="gpt-4o-mini-tts"))
-        monkeypatch.setattr(service, "_get_provider", AsyncMock(return_value=provider))
-        record = AsyncMock()
-        monkeypatch.setattr(service, "_record_usage", record)
-
-        [c async for c in service.synthesize_stream(SpeechRequest(text="Hello"))]
-
-        assert record.call_args.kwargs["output_duration_seconds"] == pytest.approx(1.2)
 
 
 class TestUnsaid:
@@ -390,13 +253,13 @@ class TestAPreviewHeardOncePlaysAtOnce:
     decides its sound: the voice, model, engine, delivery, speed and line.
     Change any of them and it is said again; a reply is never kept."""
 
-    def _service(self, monkeypatch, said: list, **settings):  # noqa: ANN001, ANN003, ANN202
-        from app.services.ai.domains.voice.models import (
-            AudioFormat,
-            SpeechResult,
-        )
-
-        async def _synthesize(request):  # noqa: ANN001, ANN202
+    def _service(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        said: list[SpeechRequest],
+        **settings: Any,
+    ) -> TTSService:
+        async def synthesize(request: SpeechRequest) -> SpeechResult:
             said.append(request)
             return SpeechResult(
                 audio=f"audio {len(said)}".encode(),
@@ -404,17 +267,15 @@ class TestAPreviewHeardOncePlaysAtOnce:
                 provider=TTSProvider.OPENAI,
             )
 
-        provider = MagicMock()
-        provider.synthesize = _synthesize
-        service = TTSService(voice_settings(OPENAI_API_KEY="k", **settings))
-        monkeypatch.setattr(service, "_get_provider", AsyncMock(return_value=provider))
-        monkeypatch.setattr(service, "_record_usage", AsyncMock())
-        return service
+        provider = SimpleNamespace(
+            provider_type=TTSProvider.OPENAI, synthesize=synthesize
+        )
+        return _voiced(monkeypatch, provider, **settings)
 
-    async def test_a_second_play_is_not_said_again(self, monkeypatch) -> None:  # noqa: ANN001
-        from app.services.ai.domains.voice.models import SpeechRequest
-
-        said: list = []
+    async def test_a_second_play_is_not_said_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        said: list[SpeechRequest] = []
         service = self._service(monkeypatch, said, TTS_INSTRUCTIONS="Warm.")
         line = SpeechRequest(text="Hi", voice="nova")
 
@@ -423,10 +284,10 @@ class TestAPreviewHeardOncePlaysAtOnce:
 
         assert len(said) == 1 and again.audio == first.audio
 
-    async def test_what_decides_its_sound_is_said_apart(self, monkeypatch) -> None:  # noqa: ANN001
-        from app.services.ai.domains.voice.models import SpeechRequest
-
-        said: list = []
+    async def test_what_decides_its_sound_is_said_apart(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        said: list[SpeechRequest] = []
         warm = self._service(monkeypatch, said, TTS_INSTRUCTIONS="Warm.")
         brisk = self._service(monkeypatch, said, TTS_INSTRUCTIONS="Brisk.")
         for request in (
@@ -440,11 +301,8 @@ class TestAPreviewHeardOncePlaysAtOnce:
 
         assert len(said) == 5
 
-    async def test_a_reply_is_never_kept(self, monkeypatch) -> None:  # noqa: ANN001
-        from app.services.ai.domains.voice.models import SpeechRequest
-        from app.services.ai.domains.voice.tts import service as tts
-
-        said: list = []
+    async def test_a_reply_is_never_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        said: list[SpeechRequest] = []
         service = self._service(monkeypatch, said)
         line = SpeechRequest(text="Hi", voice="nova")
 
@@ -453,12 +311,11 @@ class TestAPreviewHeardOncePlaysAtOnce:
 
         assert len(said) == 2 and not tts.KEPT
 
-    async def test_a_voice_forgotten_is_said_again(self, monkeypatch) -> None:  # noqa: ANN001
+    async def test_a_voice_forgotten_is_said_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A clip renamed or reworded speaks differently under the same id."""
-        from app.services.ai.domains.voice.models import SpeechRequest
-        from app.services.ai.domains.voice.tts import service as tts
-
-        said: list = []
+        said: list[SpeechRequest] = []
         service = self._service(monkeypatch, said)
         nova, alloy = (SpeechRequest(text="Hi", voice=v) for v in ("nova", "alloy"))
         await service.synthesize(nova, keep=True)

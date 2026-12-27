@@ -479,6 +479,22 @@ async def store() -> AsyncGenerator[Any]:
     await client.aclose()
 
 
+{%- if include_auth %}
+@pytest.fixture(autouse=True, scope="session")
+def _cheap_password_hashes() -> Generator[None]:
+    """bcrypt at its fewest rounds: at its default each user a test makes
+    costs a fifth of a second."""
+    from functools import partial
+
+    from app.core import security
+
+    with pytest.MonkeyPatch.context() as patch:
+        cheap = partial(security.bcrypt.gensalt, rounds=4)
+        patch.setattr(security.bcrypt, "gensalt", cheap)
+        yield
+
+
+{%- endif %}
 @pytest.fixture(autouse=True, scope="session")
 def _no_real_redis():
     """Every Redis the app builds at import or startup, held in memory for
@@ -645,26 +661,6 @@ def no_mail_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ingest, "import_modules_named", lambda *args: [])
 {%- endif %}
 
-
-{%- if include_database %}
-@pytest.fixture
-def client_with_db(
-    app: FastAPI, db_session: Session
-) -> Generator[TestClient, None, None]:
-    """Create a test client with database dependency override."""
-    from app.core.db import get_db
-
-    def get_test_db() -> Generator[Session, None, None]:
-        yield db_session
-
-    app.dependency_overrides[get_db] = get_test_db
-
-    with TestClient(app) as test_client:
-        yield test_client
-
-    # Clean up dependency override
-    app.dependency_overrides.clear()
-{% endif %}
 
 {%- if include_database %}
 @pytest.fixture(scope="session")

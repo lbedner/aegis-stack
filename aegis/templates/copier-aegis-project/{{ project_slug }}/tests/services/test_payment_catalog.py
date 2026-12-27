@@ -10,12 +10,14 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.services.payment.adapters.providers import stripe as stripe_mod
 from app.services.payment.adapters.providers.base import CatalogEntry
-from app.services.payment.constants import PriceInterval, PriceType
+from app.services.payment.adapters.providers.stripe import StripeProvider
 from app.services.payment.domains.catalog import cache as catalog_module
 from app.services.payment.domains.catalog.cache import (
     _CACHE_TTL_SECONDS,
@@ -23,56 +25,24 @@ from app.services.payment.domains.catalog.cache import (
     invalidate_catalog_cache,
 )
 
-# ---------------------------------------------------------------------------
-# CatalogEntry edge validation
-# ---------------------------------------------------------------------------
+
+def _entry(**said: Any) -> CatalogEntry:
+    facts = {"price_id": "price_1", "product_name": "Pro", "amount": 1000}
+    return CatalogEntry(**{**facts, "currency": "usd", **said})
 
 
-class TestCatalogEntryValidation:
-    """CatalogEntry enforces the Stripe interval/type enums at the boundary."""
-
-    def test_accepts_known_interval(self) -> None:
-        entry = CatalogEntry(
-            price_id="price_1",
-            product_name="Pro",
-            amount=1000,
-            currency="usd",
-            interval=PriceInterval.MONTH,
-            price_type=PriceType.RECURRING,
-        )
-        assert entry.interval == "month"
-
-    def test_rejects_unknown_interval(self) -> None:
-        with pytest.raises(ValueError, match="Invalid interval"):
-            CatalogEntry(
-                price_id="price_1",
-                product_name="Pro",
-                amount=1000,
-                currency="usd",
-                interval="fortnight",  # not a Stripe value
-            )
-
-    def test_allows_null_interval_for_one_time(self) -> None:
-        entry = CatalogEntry(
-            price_id="price_1",
-            product_name="Lifetime",
-            amount=50000,
-            currency="usd",
-            interval=None,
-            price_type=PriceType.ONE_TIME,
-        )
-        assert entry.interval is None
-        assert entry.price_type == "one_time"
-
-    def test_rejects_unknown_price_type(self) -> None:
-        with pytest.raises(ValueError, match="Invalid price_type"):
-            CatalogEntry(
-                price_id="price_1",
-                product_name="Pro",
-                amount=1000,
-                currency="usd",
-                price_type="installment",
-            )
+@pytest.mark.parametrize(
+    ("said", "refusal"),
+    [
+        ({"interval": "fortnight"}, "Invalid interval"),
+        ({"price_type": "installment"}, "Invalid price_type"),
+    ],
+)
+def test_a_price_is_only_what_stripe_can_charge(
+    said: dict[str, str], refusal: str
+) -> None:
+    with pytest.raises(ValueError, match=refusal):
+        _entry(**said)
 
 
 # ---------------------------------------------------------------------------
@@ -81,108 +51,31 @@ class TestCatalogEntryValidation:
 
 
 @pytest.fixture(autouse=True)
-def _clear_cache() -> Generator[None]:
-    """Ensure every test starts with an empty cache."""
+def now(monkeypatch: pytest.MonkeyPatch) -> Generator[list[float]]:
+    """The cache's clock, to be moved. Every test starts with nothing kept."""
+    clock = [1000.0]
+    fake = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(catalog_module, "time", fake)
     invalidate_catalog_cache()
-    yield
+    yield clock
     invalidate_catalog_cache()
 
 
-class TestCatalogCache:
-    """get_catalog respects its TTL and exposes an invalidation hook."""
+@pytest.mark.parametrize("ends", ["not", "invalidated", "expired"])
+async def test_a_catalog_is_kept_until_it_ends(now: list[float], ends: str) -> None:
+    first, later = [_entry()], [_entry(price_id="price_2")]
+    ask = AsyncMock(side_effect=[first, later])
+    service: Any = SimpleNamespace(provider=SimpleNamespace(list_catalog=ask))
 
-    @pytest.mark.asyncio
-    async def test_first_call_hits_provider_and_caches(self) -> None:
-        sample = [
-            CatalogEntry(
-                price_id="price_1",
-                product_name="Pro",
-                amount=1000,
-                currency="usd",
-                interval="month",
-                price_type="recurring",
-            )
-        ]
-        service = SimpleNamespace(
-            provider=SimpleNamespace(list_catalog=AsyncMock(return_value=sample))
-        )
-
-        first = await get_catalog(service)  # type: ignore[arg-type]
-        second = await get_catalog(service)  # type: ignore[arg-type]
-
-        assert first == sample
-        assert second == sample
-        service.provider.list_catalog.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_invalidate_forces_refetch(self) -> None:
-        sample_a = [
-            CatalogEntry(
-                price_id="price_a",
-                product_name="Pro",
-                amount=1000,
-                currency="usd",
-                interval="month",
-                price_type="recurring",
-            )
-        ]
-        sample_b = [
-            CatalogEntry(
-                price_id="price_b",
-                product_name="Enterprise",
-                amount=5000,
-                currency="usd",
-                interval="year",
-                price_type="recurring",
-            )
-        ]
-        service = SimpleNamespace(
-            provider=SimpleNamespace(
-                list_catalog=AsyncMock(side_effect=[sample_a, sample_b])
-            )
-        )
-
-        assert await get_catalog(service) == sample_a  # type: ignore[arg-type]
+    assert await get_catalog(service) == first
+    if ends == "invalidated":
         invalidate_catalog_cache()
-        assert await get_catalog(service) == sample_b  # type: ignore[arg-type]
-        assert service.provider.list_catalog.await_count == 2
+    if ends == "expired":
+        now[0] += _CACHE_TTL_SECONDS + 1
 
-    @pytest.mark.asyncio
-    async def test_cache_expires_after_ttl(self) -> None:
-        sample_a = [
-            CatalogEntry(
-                price_id="price_a",
-                product_name="Pro",
-                amount=1000,
-                currency="usd",
-            )
-        ]
-        sample_b = [
-            CatalogEntry(
-                price_id="price_b",
-                product_name="Pro v2",
-                amount=1500,
-                currency="usd",
-            )
-        ]
-        service = SimpleNamespace(
-            provider=SimpleNamespace(
-                list_catalog=AsyncMock(side_effect=[sample_a, sample_b])
-            )
-        )
-
-        # Freeze then advance time past the TTL between calls.
-        fake_now = [1000.0]
-
-        def _monotonic() -> float:
-            return fake_now[0]
-
-        with patch.object(catalog_module.time, "monotonic", _monotonic):
-            assert await get_catalog(service) == sample_a  # type: ignore[arg-type]
-            fake_now[0] += _CACHE_TTL_SECONDS + 1.0
-            assert await get_catalog(service) == sample_b  # type: ignore[arg-type]
-
-        assert service.provider.list_catalog.await_count == 2
+    kept = ends == "not"
+    assert await get_catalog(service) == (first if kept else later)
+    assert ask.await_count == (1 if kept else 2)
 
 
 # ---------------------------------------------------------------------------
@@ -210,68 +103,39 @@ def _fake_price(
     )
 
 
-class TestStripeListCatalogMapping:
-    """StripeProvider.list_catalog filters archived/tiered rows correctly."""
+async def _listed(key: str, *prices: SimpleNamespace) -> list[CatalogEntry]:
+    """What ``list_catalog`` makes of Stripe's prices."""
+    provider = StripeProvider()
+    answer = AsyncMock(return_value=SimpleNamespace(data=list(prices)))
+    with (
+        patch.object(provider, "_api_key", AsyncMock(return_value=key)),
+        patch.object(stripe_mod.stripe.Price, "list_async", new=answer),
+    ):
+        return await provider.list_catalog()
 
-    @pytest.mark.asyncio
-    async def test_empty_when_api_key_missing(self) -> None:
-        from app.services.payment.adapters.providers.stripe import StripeProvider
 
-        provider = StripeProvider()
-        provider._api_key = AsyncMock(return_value="")  # type: ignore[method-assign]
-        assert await provider.list_catalog() == []
+async def test_without_a_key_there_is_no_catalog() -> None:
+    assert await _listed("", _fake_price("price_live", 1000)) == []
 
-    @pytest.mark.asyncio
-    async def test_maps_recurring_and_one_time(self) -> None:
-        from app.services.payment.adapters.providers import stripe as stripe_mod
-        from app.services.payment.adapters.providers.stripe import StripeProvider
 
-        provider = StripeProvider()
-        provider._api_key = AsyncMock(return_value="sk_test_fake")  # type: ignore[method-assign]
+async def test_a_price_recurs_or_is_paid_once() -> None:
+    monthly, lifetime = await _listed(
+        "sk_test_fake",
+        _fake_price("price_monthly", 1000, interval="month"),
+        _fake_price("price_lifetime", 50000, interval=None, product_name="Lifetime"),
+    )
 
-        response = SimpleNamespace(
-            data=[
-                _fake_price("price_monthly", 1000, interval="month"),
-                _fake_price(
-                    "price_lifetime", 50000, interval=None, product_name="Lifetime"
-                ),
-            ]
-        )
-        with patch.object(
-            stripe_mod.stripe.Price,
-            "list_async",
-            new=AsyncMock(return_value=response),
-        ):
-            entries = await provider.list_catalog()
+    assert (monthly.interval, monthly.price_type) == ("month", "recurring")
+    assert (lifetime.interval, lifetime.price_type) == (None, "one_time")
+    assert lifetime.product_name == "Lifetime"
 
-        assert len(entries) == 2
-        by_id = {e.price_id: e for e in entries}
-        assert by_id["price_monthly"].interval == "month"
-        assert by_id["price_monthly"].price_type == PriceType.RECURRING
-        assert by_id["price_lifetime"].interval is None
-        assert by_id["price_lifetime"].price_type == PriceType.ONE_TIME
-        assert by_id["price_lifetime"].product_name == "Lifetime"
 
-    @pytest.mark.asyncio
-    async def test_skips_archived_products_and_tiered_prices(self) -> None:
-        from app.services.payment.adapters.providers import stripe as stripe_mod
-        from app.services.payment.adapters.providers.stripe import StripeProvider
+async def test_archived_products_and_tiered_prices_are_left_out() -> None:
+    entries = await _listed(
+        "sk_test_fake",
+        _fake_price("price_live", 1000),
+        _fake_price("price_archived_product", 1000, product_active=False),
+        _fake_price("price_tiered", None),  # unit_amount missing
+    )
 
-        provider = StripeProvider()
-        provider._api_key = AsyncMock(return_value="sk_test_fake")  # type: ignore[method-assign]
-
-        response = SimpleNamespace(
-            data=[
-                _fake_price("price_live", 1000),
-                _fake_price("price_archived_product", 1000, product_active=False),
-                _fake_price("price_tiered", None),  # unit_amount missing
-            ]
-        )
-        with patch.object(
-            stripe_mod.stripe.Price,
-            "list_async",
-            new=AsyncMock(return_value=response),
-        ):
-            entries = await provider.list_catalog()
-
-        assert [e.price_id for e in entries] == ["price_live"]
+    assert [e.price_id for e in entries] == ["price_live"]

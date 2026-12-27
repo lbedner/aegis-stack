@@ -12,9 +12,32 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.cli import mcp_tokens_cli
 from app.components.mcp import tokens
 from app.core.tools import register_tool
+from tests._crud import Creates, Deletes
 from tests._session import opens
 
 URL = "/api/v1/mcp/tokens"
+
+
+class TestTokens(Creates, Deletes):
+    path = URL
+    needs = {"name": "laptop"}
+    takes = {"scope": "propose"}
+    refuses = ({"name": ""}, {"scope": "admin"})
+
+    @pytest.fixture
+    def caller(self, token_maker: TestClient) -> TestClient:
+        """Anyone signed in, their own; with no one to sign in, the operator."""
+        return token_maker
+
+    async def test_its_value_is_told_once_and_good_until_revoked(
+        self, caller: TestClient, async_db_session: AsyncSession
+    ) -> None:
+        made = self._made(caller, URL, self.needs)
+
+        assert made["token"] not in caller.get(URL).text
+        assert await tokens.resolve(async_db_session, made["token"]) is not None
+        caller.delete(self.one(URL, made))
+        assert await tokens.resolve(async_db_session, made["token"]) is None
 
 
 async def look(order_id: str) -> dict[str, Any]:
@@ -41,17 +64,6 @@ async def test_a_token_is_shown_once_and_kept_only_as_a_hash(
     assert value not in {str(v) for v in row.model_dump().values()}
     found = await tokens.resolve(async_db_session, value)
     assert found is not None and found.id == row.id and found.user_id == token_owner
-
-
-async def test_a_revoked_token_fails_on_its_next_use(
-    async_db_session: AsyncSession, token_owner: int | None
-) -> None:
-    row, value = await tokens.create(async_db_session, token_owner, "laptop", "read")
-
-    assert await tokens.revoke(async_db_session, row.id, token_owner)
-
-    assert await tokens.resolve(async_db_session, value) is None
-    assert await tokens.live(async_db_session, token_owner) == []
 {%- if include_auth %}
 
 
@@ -91,12 +103,7 @@ def test_a_token_reaches_only_the_tools_its_scope_allows(
 
     assert tokens.scoped(grant, "read") == ["look"]
     assert tokens.scoped(grant, "propose") == ["look", "file_it"]
-{%- if include_auth %}
-
-
-def test_the_api_needs_someone_signed_in(async_client_with_db: TestClient) -> None:
-    assert async_client_with_db.get(URL).status_code == 401
-{%- else %}
+{%- if not include_auth %}
 
 
 def test_without_auth_another_host_is_refused(async_client_with_db: TestClient) -> None:
@@ -110,37 +117,6 @@ def test_without_auth_another_host_may_list_them(async_client_with_db: TestClien
     """A read, not a change: open as Overseer's pages are."""
     assert async_client_with_db.get(URL).status_code == 200
 {%- endif %}
-
-
-def test_the_api_shows_a_token_once_then_lists_it_without_it(token_maker: TestClient) -> None:
-    made = token_maker.post(URL, json={"name": "laptop", "scope": "read"})
-
-    assert made.status_code == 201, made.text
-    value = made.json()["token"]
-    listed = token_maker.get(URL)
-    assert [t["name"] for t in listed.json()] == ["laptop"]
-    assert value not in listed.text
-
-
-async def test_the_api_revokes_a_token(
-    token_maker: TestClient, async_db_session: AsyncSession
-) -> None:
-    made = token_maker.post(URL, json={"name": "laptop", "scope": "propose"})
-
-    gone = token_maker.delete(f"{URL}/{made.json()['id']}")
-
-    assert gone.status_code == 204
-    assert await tokens.resolve(async_db_session, made.json()["token"]) is None
-
-
-def {% if include_auth %}test_the_api_refuses_to_revoke_a_token_that_is_not_yours{% else %}test_the_api_refuses_to_revoke_an_unknown_token{% endif %}(token_maker: TestClient) -> None:
-    assert token_maker.delete(f"{URL}/999").status_code == 404
-
-
-def test_the_api_refuses_an_unknown_scope(token_maker: TestClient) -> None:
-    made = token_maker.post(URL, json={"name": "laptop", "scope": "admin"})
-
-    assert made.status_code == 422
 
 
 @pytest.fixture

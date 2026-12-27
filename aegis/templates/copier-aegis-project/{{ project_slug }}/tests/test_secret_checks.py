@@ -4,11 +4,13 @@ Owners this stack does not have are skipped."""
 
 from importlib import import_module
 from types import ModuleType
+from typing import NamedTuple
 
 import pytest
 
 from app.core import secrets
 from app.core.config import settings
+from tests._fake_dns import resend_domains
 from tests._probe import answering
 
 KEY = "key-0123456789abcd"
@@ -51,94 +53,6 @@ def test_an_ai_key_is_offered_where_its_sdk_is_installed(
     assert entry.offered()
 
 
-async def test_an_ai_key_is_checked_against_its_provider(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _owner("app.services.ai.domains.llm.provider_management")
-    entry = _entry(module, "ANTHROPIC_API_KEY")
-    assert entry.verify is not None
-    sent = answering(monkeypatch, 200)
-    await entry.verify(KEY)
-    assert sent[0].url.host == "api.anthropic.com"
-    assert sent[0].headers["x-api-key"] == KEY
-    answering(monkeypatch, 401)
-    with pytest.raises(secrets.SecretRejectedError):
-        await entry.verify(KEY)
-
-
-async def test_a_send_only_resend_key_counts_as_working(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _owner("app.services.comms.adapters.resend.messages")
-    entry = _entry(module, "RESEND_API_KEY")
-    assert entry.is_needed() and entry.verify is not None
-    answering(monkeypatch, 401, '{"name": "restricted_api_key"}')
-    await entry.verify(KEY)
-    answering(monkeypatch, 401, '{"name": "validation_error"}')
-    with pytest.raises(secrets.SecretRejectedError):
-        await entry.verify(KEY)
-
-
-async def test_a_twilio_token_is_checked_with_its_account(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _owner("app.services.comms.adapters.twilio.client")
-    entry = _entry(module, "TWILIO_AUTH_TOKEN")
-    assert entry.verify is not None
-    monkeypatch.setitem(settings.__dict__, "TWILIO_ACCOUNT_SID", None)
-    with pytest.raises(secrets.SecretUncheckedError, match="TWILIO_ACCOUNT_SID"):
-        await entry.verify(KEY)
-    monkeypatch.setitem(settings.__dict__, "TWILIO_ACCOUNT_SID", "AC123")
-    sent = answering(monkeypatch, 200)
-    await entry.verify(KEY)
-    assert "/Accounts/AC123.json" in sent[0].url.path
-
-
-async def test_a_restricted_stripe_key_counts_as_working(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _owner("app.services.payment.adapters.providers.stripe")
-    entry = _entry(module, "STRIPE_SECRET_KEY")
-    assert entry.is_needed() and entry.verify is not None
-    answering(monkeypatch, 403)
-    await entry.verify(KEY)
-    answering(monkeypatch, 401)
-    with pytest.raises(secrets.SecretRejectedError):
-        await entry.verify(KEY)
-
-
-async def test_a_porkbun_key_is_checked_with_its_pair(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _owner("app.services.ops.adapters.porkbun_keys")
-    entry = _entry(module, "PORKBUN_API_KEY")
-    assert entry.verify is not None and not entry.is_needed()
-    monkeypatch.setitem(settings.__dict__, "PORKBUN_SECRET_KEY", None)
-    with pytest.raises(secrets.SecretUncheckedError, match="PORKBUN_SECRET_KEY"):
-        await entry.verify(KEY)
-    monkeypatch.setitem(settings.__dict__, "PORKBUN_SECRET_KEY", "sk1_pair")
-    sent = answering(monkeypatch, 200, '{"status": "SUCCESS"}')
-    await entry.verify(KEY)
-    assert sent[0].method == "POST" and sent[0].url.path.endswith("/ping")
-    assert b'"apikey"' in sent[0].content and b"sk1_pair" in sent[0].content
-    answering(monkeypatch, 400, '{"status": "ERROR"}')
-    with pytest.raises(secrets.SecretRejectedError):
-        await entry.verify(KEY)
-
-
-async def test_a_hugging_face_token_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
-    module = _owner("app.services.rag.config")
-    entry = _entry(module, "HF_TOKEN")
-    assert entry.verify is not None and not entry.is_needed()
-    sent = answering(monkeypatch, 200)
-    await entry.verify(KEY)
-    assert sent[0].url.host == "huggingface.co"
-    assert sent[0].headers["Authorization"] == f"Bearer {KEY}"
-    answering(monkeypatch, 401)
-    with pytest.raises(secrets.SecretRejectedError):
-        await entry.verify(KEY)
-
-
 def test_s3_credentials_are_listed_read_only() -> None:
     """Storage connects at startup from settings: listed, never set here."""
     module = _owner("app.components.storage.s3")
@@ -147,78 +61,124 @@ def test_s3_credentials_are_listed_read_only() -> None:
 
 
 def test_every_owner_is_registered() -> None:
-    for path in (
+    assert {
         "app.services.ops.adapters.porkbun_keys",
         "app.services.rag.config",
         "app.components.storage.s3",
-    ):
-        assert path in secrets.OWNERS
-
-
-async def test_a_plaid_secret_is_checked_with_its_client_id(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _owner("app.services.finance.adapters.providers.plaid_keys")
-    entry = _entry(module, "PLAID_SECRET")
-    assert entry.verify is not None
-    monkeypatch.setitem(settings.__dict__, "PLAID_CLIENT_ID", None)
-    with pytest.raises(secrets.SecretUncheckedError, match="PLAID_CLIENT_ID"):
-        await entry.verify(KEY)
-    monkeypatch.setitem(settings.__dict__, "PLAID_CLIENT_ID", "client-1")
-    sent = answering(monkeypatch, 200, "{}")
-    await entry.verify(KEY)
-    assert sent[0].method == "POST" and sent[0].url.path == "/institutions/get"
-    answering(monkeypatch, 400, '{"error_code": "INVALID_API_KEYS"}')
-    with pytest.raises(secrets.SecretRejectedError):
-        await entry.verify(KEY)
-
-
-async def test_the_insights_github_token_is_checked(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _owner("app.services.insights.adapters.collectors.base")
-    github = _entry(module, "INSIGHT_GITHUB_TOKEN")
-    assert github.verify is not None
-    sent = answering(monkeypatch, 200)
-    await github.verify(KEY)
-    assert sent[0].url.host == "api.github.com"
-
-
-async def test_the_plausible_key_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
-    module = _owner("app.services.insights.adapters.collectors.base")
-    plausible = _entry(module, "INSIGHT_PLAUSIBLE_API_KEY")
-    assert plausible.verify is not None
-    monkeypatch.setitem(settings.__dict__, "INSIGHT_PLAUSIBLE_SITES", "")
-    with pytest.raises(secrets.SecretUncheckedError, match="INSIGHT_PLAUSIBLE_SITES"):
-        await plausible.verify(KEY)
-    monkeypatch.setitem(settings.__dict__, "INSIGHT_PLAUSIBLE_SITES", "example.com")
-    answering(monkeypatch, 401)
-    with pytest.raises(secrets.SecretRejectedError):
-        await plausible.verify(KEY)
-
-
-def test_the_finance_and_insights_owners_are_registered() -> None:
-    for path in (
         "app.services.finance.adapters.providers.plaid_keys",
         "app.services.finance.adapters.providers.snaptrade",
         "app.services.insights.adapters.collectors.base",
-    ):
-        assert path in secrets.OWNERS
+    } <= set(secrets.OWNERS)
 
 
-def _resend_domains(monkeypatch: pytest.MonkeyPatch, *domains: tuple[str, str]) -> None:
-    from datetime import UTC, datetime
+class Check(NamedTuple):
+    """How one key is told from a typo: the request its ``verify`` sends
+    (``asks``, and what is in its headers or body), the answers it takes
+    for working and for refused, and the setting it is checked with."""
 
-    from app.services.ops.adapters.resend import ResendAdapter
-    from app.services.ops.types import DomainStatus
+    owner: str
+    name: str
+    asks: str
+    carries: tuple[str, ...] = ()
+    works: tuple[int, str] = (200, "{}")
+    refused: tuple[int, str] = (401, "")
+    pair: tuple[str, str] | None = None
+    needed: bool | None = None  # None: only what else is configured says
 
-    async def list_domains(self: object) -> list[DomainStatus]:
-        return [
-            DomainStatus(name, status == "verified", status, datetime.now(UTC))
-            for name, status in domains
-        ]
 
-    monkeypatch.setattr(ResendAdapter, "list_domains", list_domains)
+CHECKS = [
+    Check(
+        "app.services.ai.domains.llm.provider_management",
+        "ANTHROPIC_API_KEY",
+        "GET https://api.anthropic.com/",
+        (f"'x-api-key': '{KEY}'",),
+    ),
+    # A key that may only send answers so: it works.
+    Check(
+        "app.services.comms.adapters.resend.messages",
+        "RESEND_API_KEY",
+        "GET https://api.resend.com/",
+        works=(401, '{"name": "restricted_api_key"}'),
+        refused=(401, '{"name": "validation_error"}'),
+        needed=True,
+    ),
+    Check(
+        "app.services.comms.adapters.twilio.client",
+        "TWILIO_AUTH_TOKEN",
+        "/Accounts/AC123.json",
+        pair=("TWILIO_ACCOUNT_SID", "AC123"),
+    ),
+    # A restricted key may not read this: it works.
+    Check(
+        "app.services.payment.adapters.providers.stripe",
+        "STRIPE_SECRET_KEY",
+        "GET https://api.stripe.com/",
+        works=(403, ""),
+        needed=True,
+    ),
+    Check(
+        "app.services.ops.adapters.porkbun_keys",
+        "PORKBUN_API_KEY",
+        "/ping",
+        ('"apikey"', "sk1_pair"),
+        works=(200, '{"status": "SUCCESS"}'),
+        refused=(400, '{"status": "ERROR"}'),
+        pair=("PORKBUN_SECRET_KEY", "sk1_pair"),
+        needed=False,
+    ),
+    Check(
+        "app.services.rag.config",
+        "HF_TOKEN",
+        "GET https://huggingface.co/",
+        (f"Bearer {KEY}",),
+        needed=False,
+    ),
+    Check(
+        "app.services.finance.adapters.providers.plaid_keys",
+        "PLAID_SECRET",
+        "/institutions/get",
+        refused=(400, '{"error_code": "INVALID_API_KEYS"}'),
+        pair=("PLAID_CLIENT_ID", "client-1"),
+    ),
+    Check(
+        "app.services.insights.adapters.collectors.base",
+        "INSIGHT_GITHUB_TOKEN",
+        "GET https://api.github.com/",
+    ),
+    Check(
+        "app.services.insights.adapters.collectors.base",
+        "INSIGHT_PLAUSIBLE_API_KEY",
+        "",
+        pair=("INSIGHT_PLAUSIBLE_SITES", "example.com"),
+    ),
+]
+
+
+@pytest.mark.parametrize("check", CHECKS, ids=lambda c: c.name)
+async def test_a_key_is_checked_with_one_call_to_its_provider(
+    monkeypatch: pytest.MonkeyPatch, check: Check
+) -> None:
+    entry = _entry(_owner(check.owner), check.name)
+    assert entry.verify is not None
+    if check.needed is not None:
+        assert entry.is_needed() is check.needed
+    if check.pair:
+        name, value = check.pair
+        monkeypatch.setitem(settings.__dict__, name, "")
+        with pytest.raises(secrets.SecretUncheckedError, match=name):
+            await entry.verify(KEY)
+        monkeypatch.setitem(settings.__dict__, name, value)
+
+    sent = answering(monkeypatch, *check.works)
+    await entry.verify(KEY)
+    (request,) = sent
+    assert check.asks in f"{request.method} {request.url}"
+    carried = f"{dict(request.headers)} {request.content.decode()}"
+    assert [part for part in check.carries if part not in carried] == []
+
+    answering(monkeypatch, *check.refused)
+    with pytest.raises(secrets.SecretRejectedError):
+        await entry.verify(KEY)
 
 
 async def test_the_from_address_offers_verified_domains_and_checks_its_own(
@@ -227,7 +187,7 @@ async def test_the_from_address_offers_verified_domains_and_checks_its_own(
     module = _owner("app.services.comms.adapters.resend.messages")
     entry = _entry(module, "RESEND_FROM_EMAIL")
     assert entry.choices is not None and entry.verify is not None
-    _resend_domains(
+    resend_domains(
         monkeypatch, ("mail.example.com", "verified"), ("new.example.com", "pending")
     )
     assert await entry.choices() == [

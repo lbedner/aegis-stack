@@ -37,6 +37,9 @@
   pattern reads the app for the ones that do not, and `patterns check --strict`
   refuses a new one; those a project already has are known debt.
 - **Every CLI command is tested to answer `--help`,** a new one as it is added.
+- **A project's own tests are written that way too,** a fifth fewer of them with
+  none flagged as weak: repeats became one table, routes and reads come from
+  the shared classes, and what a test needs is set up in one place.
 - **Weak tests are flagged.** A **Test** pattern reads a project's own tests
   and says which repeat another (the same call, or a table written out as
   tests) and which pass whether or not the code works (either outcome taken,
@@ -80,6 +83,9 @@
   `data-formula` once on the `rows.js` `<script>` tag instead of repeating it on
   every export button, and `partials/chat/run.html` drops the unused `data-run`
   attribute.
+- **A refund finishes when payments have no sign-in.** With a customer that
+  names a user but keeps no email of its own, the refund went through at Stripe
+  and then failed here, looking for a user table the project does not have.
 - **A voice stack passes its own pattern check** (#2436). A clip's reference
   takes its session and hands back a model, and the two routes that make a
   voice profile have their `Creates` tests. A function that has to start its

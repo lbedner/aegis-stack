@@ -10,8 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services.ai.domains.llm.config import AIServiceConfig, _resolve_effort, _resolve_provider
+from app.services.ai.domains.llm.config import (
+    AIServiceConfig,
+    _resolve_effort,
+    _resolve_provider,
+)
 from app.services.ai.models import AIProvider
+
 {%- if ai_framework == "pydantic-ai" %}
 from collections.abc import AsyncIterator
 
@@ -35,27 +40,25 @@ class TestCustomTemperatureSupport:
     (1), as its pydantic-ai profile says; a newer family needs no name
     added here."""
 
-    def test_fixed_temperature_models(self) -> None:
-        for model in ["gpt-5.5", "gpt-5", "gpt-6-luna", "o1-mini", "o3", "o4-mini"]:
-            assert _supports_custom_temperature(model) is False, model
-
-    def test_custom_temperature_models(self) -> None:
-        # gpt-5.2 reasons only when asked to, so it takes a temperature.
-        custom = ["gpt-4o", "gpt-4o-mini", "openai/gpt-5.2", "claude-sonnet-4-6"]
-        for model in [*custom, "auto", None]:
-            assert _supports_custom_temperature(model) is True, model
-
-    def test_model_settings_omits_temperature_for_fixed(self) -> None:
+    @pytest.mark.parametrize(
+        ("model", "takes"),
+        [
+            *((name, False) for name in ("gpt-5.5", "gpt-5", "gpt-6-luna")),
+            *((name, False) for name in ("o1-mini", "o3", "o4-mini")),
+            # gpt-5.2 reasons only when asked to, so it takes a temperature.
+            *((name, True) for name in ("gpt-4o", "gpt-4o-mini", "openai/gpt-5.2")),
+            *((name, True) for name in ("claude-sonnet-4-6", "auto", None)),
+        ],
+    )
+    def test_a_temperature_is_sent_only_to_a_model_that_takes_one(
+        self, model: str | None, takes: bool
+    ) -> None:
         cfg = SimpleNamespace(
-            model="gpt-5.5", temperature=0.7, max_tokens=4096, timeout_seconds=120.0
+            model=model, temperature=0.7, max_tokens=4096, timeout_seconds=120.0
         )
-        assert "temperature" not in _model_settings(cfg)
 
-    def test_model_settings_keeps_temperature_otherwise(self) -> None:
-        cfg = SimpleNamespace(
-            model="gpt-4o", temperature=0.7, max_tokens=4096, timeout_seconds=120.0
-        )
-        assert _model_settings(cfg)["temperature"] == 0.7
+        assert _supports_custom_temperature(model) is takes
+        assert _model_settings(cfg).get("temperature") == (0.7 if takes else None)
 
 
 _REFUSED = {
@@ -79,7 +82,9 @@ def _refuses_temperature(name: str) -> tuple[FunctionModel, list[bool]]:
         check(info)
         return ModelResponse(parts=[TextPart("fine")])
 
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+    async def stream(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
         check(info)
         yield "fine"
 
@@ -154,57 +159,49 @@ class TestARefusedTemperature:
         with pytest.raises(ModelHTTPError):
             await agent.run("hi")
         assert model_factory._REJECTS_TEMPERATURE == set()
+
+
 {%- endif %}
 
 
-class TestAIProviderFromName:
-    def test_canonical_value(self) -> None:
-        assert AIProvider.from_name("public") is AIProvider.PUBLIC
-        assert AIProvider.from_name("openai") is AIProvider.OPENAI
-
-    def test_case_insensitive(self) -> None:
-        assert AIProvider.from_name("OpenAI") is AIProvider.OPENAI
-        assert AIProvider.from_name(" ANTHROPIC ") is AIProvider.ANTHROPIC
-
-    def test_vendor_display_alias_maps_to_provider(self) -> None:
-        # "LLM7.io" is the public provider's display name, not an enum value.
-        assert AIProvider.from_name("LLM7.io") is AIProvider.PUBLIC
-        assert AIProvider.from_name("llm7.io") is AIProvider.PUBLIC
-
-    def test_unknown_returns_none(self) -> None:
-        assert AIProvider.from_name("bogus") is None
-        assert AIProvider.from_name("") is None
-        assert AIProvider.from_name(None) is None
-
-
-class TestResolveProviderNeverCrashes:
-    def test_vendor_display_name_falls_back_cleanly(self) -> None:
-        # The exact value that bricked boot must now resolve, not raise.
-        assert _resolve_provider("llm7.io") is AIProvider.PUBLIC
-
-    def test_unknown_value_falls_back_to_public(self) -> None:
-        assert _resolve_provider("totally-bogus") is AIProvider.PUBLIC
-
-    def test_valid_value_preserved(self) -> None:
-        assert _resolve_provider("anthropic") is AIProvider.ANTHROPIC
-
-    def test_from_settings_survives_bad_provider(self) -> None:
-        settings = SimpleNamespace(AI_PROVIDER="llm7.io")
-        config = AIServiceConfig.from_settings(settings)
-        assert config.provider is AIProvider.PUBLIC
+@pytest.mark.parametrize(
+    ("name", "provider"),
+    [
+        ("public", AIProvider.PUBLIC),
+        ("openai", AIProvider.OPENAI),
+        ("OpenAI", AIProvider.OPENAI),
+        (" ANTHROPIC ", AIProvider.ANTHROPIC),
+        # The public provider's display name, not an enum value.
+        ("LLM7.io", AIProvider.PUBLIC),
+        ("llm7.io", AIProvider.PUBLIC),
+        ("bogus", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_a_provider_is_known_by_any_name_it_goes_by(
+    name: str | None, provider: AIProvider | None
+) -> None:
+    """A name that is no provider's runs on the public one: a bad
+    ``AI_PROVIDER`` never stops the boot."""
+    assert AIProvider.from_name(name) is provider
+    assert _resolve_provider(name) is (provider or AIProvider.PUBLIC)
 
 
-class TestResolveEffort:
-    def test_valid_levels_normalized(self) -> None:
-        assert _resolve_effort("LOW") == "low"
-        assert _resolve_effort(" high ") == "high"
+def test_a_bad_provider_in_the_settings_is_survived() -> None:
+    config = AIServiceConfig.from_settings(SimpleNamespace(AI_PROVIDER="llm7.io"))
 
-    def test_none_and_blank_pass_through(self) -> None:
-        assert _resolve_effort(None) is None
-        assert _resolve_effort("") is None
+    assert config.provider is AIProvider.PUBLIC
 
-    def test_unknown_falls_back_to_none(self) -> None:
-        assert _resolve_effort("turbo") is None  # warn-don't-crash
+
+@pytest.mark.parametrize(
+    ("said", "effort"),
+    [("LOW", "low"), (" high ", "high"), (None, None), ("", None), ("turbo", None)],
+)
+def test_an_effort_it_does_not_know_is_none(
+    said: str | None, effort: str | None
+) -> None:
+    assert _resolve_effort(said) == effort
 
 
 {%- if ai_framework == "pydantic-ai" %}
@@ -243,4 +240,6 @@ class TestEffortSetting:
             self._cfg(model="gpt-4o", provider=AIProvider.OPENAI)
         )
         assert "anthropic_effort" not in settings
+
+
 {%- endif %}

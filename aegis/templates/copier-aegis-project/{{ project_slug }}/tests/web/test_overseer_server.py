@@ -13,8 +13,8 @@ from app.core import series
 from app.services.system import ui_runtime
 from app.services.system.models import CacheView, ComponentStatus
 from tests._fake_runtime import SERVER, FakeRuntime, use_runtime
-from tests.web.dom import none, one, select, text
-from tests.web.overseer import sign_in, status_with
+from tests.web.dom import figures, none, one, select, text
+from tests.web.overseer import page_html, sign_in, status_with
 
 ROUTES = [
     {
@@ -73,14 +73,11 @@ def signed_in(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestCl
 
 
 def _get(client: TestClient, tab: str = "") -> str:
-    url = "/overseer/components/backend" + (f"/{tab}" if tab else "")
-    response = client.get(url)
-    assert response.status_code == 200
-    return response.text
+    return page_html(client, "/overseer/components/backend", tab)
 
 
 class TestSections:
-    def test_sub_menu_groups_sections_with_overview_first(
+    def test_sub_menu_groups_sections_beside_a_sidebar_that_stays(
         self, signed_in: TestClient
     ) -> None:
         html = _get(signed_in)
@@ -103,10 +100,17 @@ class TestSections:
         assert text(one(subnav, 'a[aria-current="page"]')) == "Overview"
         none(html, '[role="tablist"]')
 
-    def test_current_section_titles_the_page(self, signed_in: TestClient) -> None:
-        html = _get(signed_in, "routes")
-        assert text(one(html, "h1")) == "Routes"
-        assert text(one(html, '#overseer-subnav a[aria-current="page"]')) == "Routes"
+        sidebar_dot = one(html, '#overseer-sidebar a[aria-current="page"] [sse-swap]')
+        subnav_dot = one(html, "#overseer-subnav [sse-swap]")
+        assert subnav_dot.get("sse-swap") == sidebar_dot.get("sse-swap")
+
+        # A sidebar link replaces only what is right of it; app.js moves the sidebar's
+        # current mark (``markCurrent``).
+        links = select(html, "#overseer-sidebar a[hx-get]")
+        assert links
+        assert {(a.get("hx-target"), a.get("hx-select")) for a in links} == {
+            ("#overseer-main", "#overseer-main")
+        }
 
     def test_links_swap_the_sub_menu_and_content_and_keep_the_sidebar(
         self, signed_in: TestClient
@@ -117,25 +121,6 @@ class TestSections:
         html = _get(signed_in, "routes")
         one(html, "#overseer-sidebar")
         one(html, "#overseer-main #overseer-subnav")
-
-    def test_the_sidebar_is_never_swapped_so_it_keeps_its_scroll(
-        self, signed_in: TestClient
-    ) -> None:
-        """A sidebar link replaces only what is right of it; app.js moves
-        the sidebar's current mark (``markCurrent``)."""
-        links = select(_get(signed_in), "#overseer-sidebar a[hx-get]")
-        assert links
-        assert {(a.get("hx-target"), a.get("hx-select")) for a in links} == {
-            ("#overseer-main", "#overseer-main")
-        }
-
-    def test_status_dot_follows_the_live_sidebar_event(
-        self, signed_in: TestClient
-    ) -> None:
-        html = _get(signed_in)
-        sidebar_dot = one(html, '#overseer-sidebar a[aria-current="page"] [sse-swap]')
-        subnav_dot = one(html, "#overseer-subnav [sse-swap]")
-        assert subnav_dot.get("sse-swap") == sidebar_dot.get("sse-swap")
 
     def test_unknown_section_is_404(self, signed_in: TestClient) -> None:
         assert signed_in.get("/overseer/components/backend/nope").status_code == 404
@@ -166,28 +151,22 @@ class TestOverview:
         labels = [text(dt) for dt in select(html, "#server-api dt")]
         assert "Endpoints" in labels
 
-    def test_its_figures_are_its_containers_not_the_hosts(
+    def test_it_leads_with_its_containers_figures_and_live_charts(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The host's are on Resources; the Server shows what its own
-        container uses, live, like every page with one."""
         use_runtime(monkeypatch, FakeRuntime(SERVER))
         asyncio.run(ui_runtime.containers("server"))
         html = _get(signed_in)
+        # The host's are on Resources; the Server shows what its own container uses,
+        # live, like every page with one.
         one(html, f'#runtime-glance [data-glance="{SERVER.name}"]')
         none(html, "#card-resources")
         # Its state is the glance's.
         none(html, "#card-current-status")
 
-    def test_it_leads_with_its_containers_live_charts(
-        self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """CPU, memory, network and disk, the Container section's own charts
-        on the same stream, with its range chips; processes and events stay
-        on Container."""
-        use_runtime(monkeypatch, FakeRuntime(SERVER))
-        asyncio.run(ui_runtime.containers("server"))
-        charts = one(_get(signed_in), "#server-charts")
+        # CPU, memory, network and disk, the Container section's own charts on the
+        # same stream, with its range chips; processes and events stay on Container.
+        charts = one(html, "#server-charts")
         stream = charts.get("sse-connect") or ""
         assert stream.startswith("/overseer/events/container/server?")
         assert "charts=cpu" in stream and "charts=processes" not in stream
@@ -207,7 +186,7 @@ class TestOverview:
 
 
 class TestRoutes:
-    def test_groups_by_first_tag_with_untagged_last(
+    def test_groups_by_first_tag_and_rows_mark_auth_and_deprecation(
         self, signed_in: TestClient
     ) -> None:
         html = _get(signed_in, "routes")
@@ -217,8 +196,9 @@ class TestRoutes:
         ]
         assert groups == ["items", "Untagged"]
 
-    def test_row_marks_auth_and_deprecation(self, signed_in: TestClient) -> None:
-        html = _get(signed_in, "routes")
+        assert text(one(html, "h1")) == "Routes"
+        assert text(one(html, '#overseer-subnav a[aria-current="page"]')) == "Routes"
+
         rows = {
             text(row.cssselect("td")[2]): row
             for row in select(html, "tbody tr:not([data-detail])")
@@ -369,19 +349,16 @@ class TestCache:
 
         monkeypatch.setattr(ui_cache, "load", load)
 
-    def test_kinds_rank_by_room_with_hit_rates(
+    def test_kinds_rank_by_room_and_the_largest_keys_are_listed(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         self._serve(monkeypatch, self._view())
-        rows = select(_get(signed_in, "cache"), "#cache-families tbody tr")
+        html = _get(signed_in, "cache")
+        rows = select(html, "#cache-families tbody tr")
         assert text(select(rows[0], "td")[0]) == "insights:project"
         assert "75.0%" in text(rows[0])
 
-    def test_the_largest_keys_are_listed(
-        self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        self._serve(monkeypatch, self._view())
-        first = select(_get(signed_in, "cache"), "#cache-largest tbody tr")[0]
+        first = select(html, "#cache-largest tbody tr")[0]
         assert "insights:project:1" in text(first)
 
     def test_an_unreadable_cache_says_why(
@@ -458,14 +435,26 @@ class TestConnections:
             for r in select(html, "#server-connections tbody tr")
         ]
 
-    def test_open_is_the_default_and_counts_reconnecting(
+    def test_open_is_the_default_with_each_rows_state_and_the_counts(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         self._serve(monkeypatch)
-        assert self._paths(_get(signed_in, "connections")) == [
+        html = _get(signed_in, "connections")
+        assert self._paths(html) == [
             "/dashboard/ws",
             "/overseer/events",
         ]
+
+        first = select(html, "#server-connections tbody tr")[0]
+        assert "Up" in text(first) and "WebSocket" in text(first)
+        assert text(select(first, "td")[4]) == "2"
+
+        shown = figures(html, "#connection-figures")
+        assert (shown["Up"], shown["Reconnecting"], shown["Closed"]) == (
+            "1",
+            "1",
+            "1",
+        )
 
     def test_the_filters_narrow_by_state_and_kind(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
@@ -475,32 +464,6 @@ class TestConnections:
         assert self._paths(closed) == ["/api/v1/jobs/events"]
         sockets = signed_in.get(f"{self.PAGE}?state=all&kind=websocket").text
         assert self._paths(sockets) == ["/dashboard/ws"]
-
-    def test_a_row_shows_its_state_and_reconnects(
-        self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        self._serve(monkeypatch)
-        first = select(_get(signed_in, "connections"), "#server-connections tbody tr")[
-            0
-        ]
-        assert "Up" in text(first) and "WebSocket" in text(first)
-        assert text(select(first, "td")[4]) == "2"
-
-    def test_the_figures_count_each_state(
-        self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        self._serve(monkeypatch)
-        figures = {
-            text(one(cell, "dt")): text(select(cell, "dd")[0])
-            for cell in select(
-                _get(signed_in, "connections"), "#connection-figures > div"
-            )
-        }
-        assert (figures["Up"], figures["Reconnecting"], figures["Closed"]) == (
-            "1",
-            "1",
-            "1",
-        )
 
     def test_a_connection_opens_its_timeline_in_the_drawer(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch

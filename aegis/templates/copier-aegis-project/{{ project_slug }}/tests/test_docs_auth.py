@@ -9,21 +9,23 @@ rebuilding the app.
 
 from collections.abc import Generator
 
-import pytest
-from app.core.config import settings
-from app.integrations.main import create_integrated_app
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
+
+from app.core.config import settings
 
 DOCS_PATHS = ("/docs", "/redoc", "/openapi.json")
 GATED = (*DOCS_PATHS, "/health/detailed", "/health/dashboard")
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
+def client(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> Generator[TestClient, None, None]:
     """Fresh client with creds cleared; tests opt into setting them."""
     monkeypatch.setattr(settings, "DOCS_USERNAME", "")
     monkeypatch.setattr(settings, "DOCS_PASSWORD", "")
-    app = create_integrated_app()
     with TestClient(app) as test_client:
         yield test_client
 
@@ -107,12 +109,13 @@ def test_the_detailed_health_tree_serves_with_creds(
 
 
 @pytest.fixture
-def local(monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
+def local(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> Generator[TestClient, None, None]:
     """A client calling from loopback, as one inside the container does."""
     monkeypatch.setattr(settings, "APP_ENV", "prod")
     monkeypatch.setattr(settings, "DOCS_USERNAME", "admin")
     monkeypatch.setattr(settings, "DOCS_PASSWORD", "secret")
-    app = create_integrated_app()
     with TestClient(app, client=("127.0.0.1", 50000)) as test_client:
         yield test_client
 

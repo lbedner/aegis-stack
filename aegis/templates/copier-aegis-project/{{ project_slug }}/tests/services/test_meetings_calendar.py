@@ -105,9 +105,11 @@ async def test_each_read_keeps_the_calendar_as_it_is_now(
     hold_the_bot(monkeypatch)
     calendar = Calendar(monkeypatch, STANDUP)
 
-    assert await read_calendars(async_db_session, calendar.read, NOW) == {
-        accounts.DEFAULT_AGENT: 3
-    }
+    once = {accounts.DEFAULT_AGENT: 3}
+    assert await read_calendars(async_db_session, calendar.read, NOW) == once
+    first = [row.model_dump() for row in await kept(async_db_session)]
+    assert await read_calendars(async_db_session, calendar.read, NOW) == once
+    assert [row.model_dump() for row in await kept(async_db_session)] == first
     [sent] = await send_due(async_db_session, at(19, 13))
     calendar.shows(
         STANDUP.replace("COUNT=3", "COUNT=1").replace("20261019T09", "20261020T09"),
@@ -168,11 +170,8 @@ async def test_the_agent_is_sent_into_each_meeting_as_it_starts(
         async_db_session, sent, MeetingStatus.FAILED, from_=(MeetingStatus.REQUESTED,)
     )
     await MeetingsService(async_db_session, None).delete(sent)
-    assert await send_due(async_db_session, at(19, 13, 5)) == []
-    assert await send_due(async_db_session, at(20, 14)) == []
-    assert await send_due(async_db_session, at(21, 13, 20)) == []
-    assert await send_due(async_db_session, at(22, 17)) == []
-    assert await send_due(async_db_session, at(23, 15)) == []
+    for when in (at(19, 13, 5), at(20, 14), at(21, 13, 20), at(22, 17), at(23, 15)):
+        assert await send_due(async_db_session, when) == [], when
     assert started == [sent]
 
 

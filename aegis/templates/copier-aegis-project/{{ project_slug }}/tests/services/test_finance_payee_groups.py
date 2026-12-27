@@ -13,9 +13,19 @@ from datetime import date
 
 import pytest
 
+from app.components.frontend.dashboard.modals.finance_modal import (
+    _DECLARE_GROUP_CHROME,
+    _DENSE_ROW_HEIGHT,
+    _DIALOG_FIXED_CHROME,
+    _GROUP_DIALOG_CHROME,
+    _GROUP_TABLE_MIN_HEIGHT,
+    _declare_body_height,
+    _group_table_height,
+)
+from app.services.finance.models import FinanceMerchant
 from app.services.finance.service import FinanceService
 from tests.services._finance_factories import seed_account as _account
-from tests.services._finance_factories import seed_payee_txn
+from tests.services._finance_factories import seed_payee_txn as _txn
 
 # Verbatim descriptor shapes from a real card export - the point of the test
 # is that these five disagree in every way EXCEPT containing "DOORDASH", so
@@ -29,95 +39,55 @@ _DOORDASH = [
 ]
 
 
-async def _txn(svc: FinanceService, account_id: int, name: str, day: int):
-    return await seed_payee_txn(svc, account_id, name, date(2026, 7, day), -1_500)
+@pytest.fixture
+async def doordash(svc: FinanceService) -> FinanceMerchant:
+    """The payee five orders are waiting to be named for."""
+    account = await _account(svc)
+    for day, descriptor in enumerate(_DOORDASH, start=1):
+        await _txn(svc, account.id, descriptor, date(2026, 7, day), -1_500)
+    return await svc.create_merchant("DoorDash", owner_user_id=1)
 
 
 class TestPayeeGroups:
-    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("doordash")
     async def test_one_brand_shatters_into_many_groups(
         self, svc: FinanceService
     ) -> None:
         """The premise. If these ever collapse on their own the bulk tool
         below is unnecessary - so assert the split explicitly rather than
-        assuming it."""
-        account = await _account(svc)
-        for i, descriptor in enumerate(_DOORDASH):
-            await _txn(svc, account.id, descriptor, i + 1)
+        assuming it. And the totals describe the backlog, not the page: a
+        limit of 300 once reported "300 groups" when there were 2,436."""
+        page, groups, txns = await svc.payee_groups(owner_user_id=1)
+        capped = await svc.payee_groups(owner_user_id=1, limit=2)
 
-        page, total_groups, total_txns = await svc.payee_groups(owner_user_id=1)
+        assert (len(page), groups, txns) == (5, 5, 5)
+        assert (len(capped[0]), *capped[1:]) == (2, 5, 5)
 
-        assert total_txns == 5
-        assert total_groups == len(page) == 5  # five descriptors, five groups
-
-    @pytest.mark.asyncio
-    async def test_totals_describe_the_backlog_not_the_page(
-        self, svc: FinanceService
+    async def test_a_sweep_names_the_selected_groups_and_no_other(
+        self, svc: FinanceService, doordash: FinanceMerchant
     ) -> None:
-        """``total`` used to be ``len(items)``, so a limit of 300 reported
-        "300 groups" when there were 2,436 - a truncation that read as a
-        complete count."""
-        account = await _account(svc)
-        for i, descriptor in enumerate(_DOORDASH):
-            await _txn(svc, account.id, descriptor, i + 1)
-
-        page, total_groups, total_txns = await svc.payee_groups(
-            owner_user_id=1, limit=2
-        )
-
-        assert len(page) == 2  # the page IS capped...
-        assert total_groups == 5  # ...and says so honestly
-        assert total_txns == 5
-
-    @pytest.mark.asyncio
-    async def test_one_sweep_names_every_selected_group(
-        self, svc: FinanceService
-    ) -> None:
-        account = await _account(svc)
-        for i, descriptor in enumerate(_DOORDASH):
-            await _txn(svc, account.id, descriptor, i + 1)
-        merchant = await svc.create_merchant("DoorDash", owner_user_id=1)
-
-        page, _, _ = await svc.payee_groups(owner_user_id=1)
-        updated = await svc.assign_payee_group(
-            [g.key for g in page], merchant.id, owner_user_id=1
-        )
-
-        assert updated == 5
-        _, remaining_groups, remaining_txns = await svc.payee_groups(owner_user_id=1)
-        assert (remaining_groups, remaining_txns) == (0, 0)
-
-    @pytest.mark.asyncio
-    async def test_unselected_groups_are_left_alone(self, svc: FinanceService) -> None:
         """A sweep must touch ONLY the checked keys - the whole reason the
         UI shows what it is about to assign."""
         account = await _account(svc)
-        for i, descriptor in enumerate(_DOORDASH):
-            await _txn(svc, account.id, descriptor, i + 1)
-        await _txn(svc, account.id, "STARBUCKS STORE 1234 POUGHKEEPSIE NY", 20)
-        merchant = await svc.create_merchant("DoorDash", owner_user_id=1)
+        starbucks = "STARBUCKS STORE 1234 POUGHKEEPSIE NY"
+        await _txn(svc, account.id, starbucks, date(2026, 7, 20), -1_500)
 
         page, _, _ = await svc.payee_groups(owner_user_id=1)
-        doordash_keys = [g.key for g in page if "DOORDASH" in g.key.upper()]
-        updated = await svc.assign_payee_group(
-            doordash_keys, merchant.id, owner_user_id=1
-        )
+        keys = [g.key for g in page if "DOORDASH" in g.key.upper()]
+        updated = await svc.assign_payee_group(keys, doordash.id, owner_user_id=1)
 
         assert updated == 5
-        _, remaining_groups, remaining_txns = await svc.payee_groups(owner_user_id=1)
-        assert (remaining_groups, remaining_txns) == (1, 1)  # Starbucks survives
+        _, *left = await svc.payee_groups(owner_user_id=1)
+        assert left == [1, 1]  # Starbucks survives
 
-    @pytest.mark.asyncio
-    async def test_empty_key_list_is_a_no_op(self, svc: FinanceService) -> None:
+    async def test_empty_key_list_is_a_no_op(
+        self, svc: FinanceService, doordash: FinanceMerchant
+    ) -> None:
         """Guards the bulk path: an empty selection must not fall through
         to "matches everything"."""
-        account = await _account(svc)
-        for i, descriptor in enumerate(_DOORDASH):
-            await _txn(svc, account.id, descriptor, i + 1)
-        merchant = await svc.create_merchant("DoorDash", owner_user_id=1)
+        for keys in ([], [""]):
+            assert await svc.assign_payee_group(keys, doordash.id, owner_user_id=1) == 0
 
-        assert await svc.assign_payee_group([], merchant.id, owner_user_id=1) == 0
-        assert await svc.assign_payee_group([""], merchant.id, owner_user_id=1) == 0
         _, _, remaining = await svc.payee_groups(owner_user_id=1)
         assert remaining == 5
 
@@ -134,11 +104,6 @@ class TestGroupDialogSizing:
     """
 
     def test_actions_stay_on_screen_at_every_size(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            _GROUP_DIALOG_CHROME,
-            _group_table_height,
-        )
-
         for window in (400, 600, 700, 800, 973, 1200, 1600):
             for group_count in (1, 3, 12, 20, 40, 300):
                 table = _group_table_height(group_count, window)
@@ -151,20 +116,10 @@ class TestGroupDialogSizing:
     def test_a_sweep_that_fits_is_shown_whole(self) -> None:
         """The other half: don't cap a table that had room. A 12-group
         brand sweep on a normal window shows all 12, no inner scrollbar."""
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            _DENSE_ROW_HEIGHT,
-            _group_table_height,
-        )
-
         needed = 12 * _DENSE_ROW_HEIGHT + 56
         assert _group_table_height(12, 973) >= needed
 
     def test_a_short_window_still_gets_a_usable_table(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            _GROUP_TABLE_MIN_HEIGHT,
-            _group_table_height,
-        )
-
         # Roomy enough for the floor: the floor applies.
         assert _group_table_height(1, 800) == _GROUP_TABLE_MIN_HEIGHT
         # Too short even for that: the ceiling still wins, because a
@@ -189,15 +144,9 @@ class TestMakeRecurringFitsItsWindow:
     """
 
     def test_the_panel_fits_at_every_size_and_group_count(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            _DECLARE_GROUP_CHROME,
-            _DIALOG_FIXED_CHROME,
-            _declare_body_height,
-            _group_table_height,
-        )
-
         for window in (400, 600, 800, 973, 1200, 1600):
             for groups in (1, 2, 3, 5, 12):
+                # 18 rows in one group is the case that was reported.
                 for rows in (1, 18, 100):
                     table = _group_table_height(
                         rows, window, tables=groups, table_chrome=_DECLARE_GROUP_CHROME
@@ -209,47 +158,20 @@ class TestMakeRecurringFitsItsWindow:
                         f"window needs {panel}px - the action row is clipped"
                     )
 
-    def test_the_reported_case_fits(self) -> None:
-        """One group, 18 transactions, an ordinary window."""
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            _DECLARE_GROUP_CHROME,
-            _DIALOG_FIXED_CHROME,
-            _declare_body_height,
-            _group_table_height,
-        )
-
-        table = _group_table_height(
-            18, 1000, tables=1, table_chrome=_DECLARE_GROUP_CHROME
-        )
-        assert _declare_body_height(1, table, 1000) + _DIALOG_FIXED_CHROME <= 1000
-        # And it is not degenerate: the table still gets real room.
-        assert table > 0
-
     def test_more_groups_get_a_smaller_share(self) -> None:
         """Each group brings its own table. They cannot all have the whole
         window, which is what a per-dialog constant assumed."""
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            _DECLARE_GROUP_CHROME,
-            _group_table_height,
-        )
-
-        one = _group_table_height(
-            100, 1600, tables=1, table_chrome=_DECLARE_GROUP_CHROME
-        )
-        three = _group_table_height(
-            100, 1600, tables=3, table_chrome=_DECLARE_GROUP_CHROME
-        )
-        assert three < one
+        one, three = [
+            _group_table_height(
+                100, 1600, tables=tables, table_chrome=_DECLARE_GROUP_CHROME
+            )
+            for tables in (1, 3)
+        ]
+        assert 0 < three < one
 
     def test_the_name_this_payee_dialog_is_unchanged(self) -> None:
         """The default call has to keep sizing exactly as it did: that
         dialog was calibrated correctly and is not what broke."""
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            _DENSE_ROW_HEIGHT,
-            _GROUP_DIALOG_CHROME,
-            _group_table_height,
-        )
-
         for window in (600, 973, 1600):
             for rows in (1, 12, 40):
                 wanted = rows * _DENSE_ROW_HEIGHT + 56
@@ -259,9 +181,4 @@ class TestMakeRecurringFitsItsWindow:
     def test_a_body_that_fits_is_not_padded_out(self) -> None:
         """A short sweep must not stretch the panel to the whole window
         just because it could."""
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            _DECLARE_GROUP_CHROME,
-            _declare_body_height,
-        )
-
         assert _declare_body_height(1, 100, 1600) == 100 + _DECLARE_GROUP_CHROME

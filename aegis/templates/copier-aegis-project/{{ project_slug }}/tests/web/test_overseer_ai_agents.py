@@ -26,7 +26,7 @@ from app.services.ai.domains.chat.context_modules import (  # noqa: E402
 )
 from app.services.ai.models.agents import ContextModule  # noqa: E402
 from tests.web.dom import one, select, text, triggers  # noqa: E402
-from tests.web.overseer import AI, sign_in, status_with  # noqa: E402
+from tests.web.overseer import AI, page_html, sign_in, status_with  # noqa: E402
 
 PAGE = "/overseer/services/ai"
 PARTIALS = "/partials/overseer/ai"
@@ -71,9 +71,7 @@ def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
 
 def _get(client: TestClient, section: str, query: str = "") -> str:
-    response = client.get(f"{PAGE}/{section}" + (f"?{query}" if query else ""))
-    assert response.status_code == 200, response.text
-    return response.text
+    return page_html(client, PAGE, section, query)
 
 
 def test_agents_list_each_definition(client: TestClient) -> None:

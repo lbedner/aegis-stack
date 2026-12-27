@@ -1,963 +1,573 @@
 """The propose/approve queue: AI writes land as pending changes.
 
-FW-05. Confirmation is structural, not prompt discipline: the sandbox's
-only write tool is ``propose``, execution happens exclusively through
-``approve``, and the model cannot skip the confirmation because no
-direct-write tool exists.
+Confirmation is structural, not prompt discipline: the sandbox's only write
+tool is ``propose``, execution happens exclusively through ``approve``, and
+the model cannot skip the confirmation because no direct-write tool exists.
 """
 
-from datetime import date
+from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import date, timedelta
+from typing import Any
 
 import pytest
+from queryspy import record
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core import db as app_db
 from app.services import change_queue
 from app.services.change_queue import PendingChange
+from app.services.finance.domains.ledger.transactions import transaction_tags
+from app.services.finance.models import (
+    FinanceCategory,
+    FinanceRecurringStream,
+    FinanceTransaction,
+)
 from app.services.finance.service import FinanceService
-from tests.services._finance_factories import seed_account as _account
-from tests.services._finance_factories import seed_category as _category
-from tests.services._finance_factories import seed_stream as _stream
-from tests.services._finance_factories import seed_txn as _txn
+from tests.services._finance_factories import (
+    seed_account,
+    seed_category,
+    seed_stream,
+    seed_txn,
+)
+
+CATEGORIZE = "transaction.categorize"
+PAYEE = "transaction.assign_payee"
+TAG = "transaction.tag"
+UNTAG = "transaction.untag"
+MATCH = "recurring.match"
+
+AGENT = "finance-assistant"
+GROCERIES = "Food & Dining:Groceries"
+GROUNDED = "Hudson Valley Grounded"
 
 
-class TestPendingChangeRow:
-    @pytest.mark.asyncio
-    async def test_a_proposal_row_round_trips(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        row = PendingChange(
-            owner_user_id=1,
-            change_type="transaction.categorize",
-            payload={"transaction_id": 7, "category_id": 3},
-            proposed_by_agent="finance-assistant",
-            conversation_id="conv-123",
-        )
-        async_db_session.add(row)
-        await async_db_session.flush()
-
-        assert row.id is not None
-        assert row.status == "pending"
-        assert row.resolved_at is None
-        assert row.payload == {"transaction_id": 7, "category_id": 3}
-
-    @pytest.mark.asyncio
-    async def test_an_unknown_status_is_refused_by_the_table(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        """The status vocabulary is the audit trail's spine; a typo'd
-        status would silently fall out of every pending/resolved read."""
-        from sqlalchemy.exc import IntegrityError
-
-        row = PendingChange(
-            owner_user_id=1,
-            change_type="transaction.categorize",
-            payload={},
-            status="maybe",
-        )
-        async_db_session.add(row)
-        with pytest.raises(IntegrityError):
-            await async_db_session.flush()
-
-
-class TestProposeApproveReject:
-    """The queue's whole contract: propose moves nothing, approve executes
-    the real mutation transactionally, reject leaves the ledger alone,
-    and every resolution keeps its audit row."""
-
-    @staticmethod
-    async def _fixture(svc: FinanceService, session: AsyncSession):
-        account = await _account(svc)
-        groceries = await _category(session, "Food & Dining:Groceries")
-        txn = await _txn(svc, account.id, -897, date(2026, 6, 10), name="Shelly's Deli")
-        return groceries, txn
-
-    @pytest.mark.asyncio
-    async def test_propose_creates_a_pending_row_and_moves_nothing(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        groceries, txn = await self._fixture(svc, async_db_session)
-
-        row = await change_queue.propose(svc.db, "transaction.categorize",
-            {"transaction_id": txn.id, "category_id": groceries.id},
-            owner_user_id=1,
-            proposed_by_agent="finance-assistant",
-            conversation_id="conv-1",
-        )
-
-        assert row.status == "pending"
-        await async_db_session.refresh(txn)
-        assert txn.category_id is None  # nothing in the ledger moved
-
-    @pytest.mark.asyncio
-    async def test_approve_executes_the_real_mutation(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        groceries, txn = await self._fixture(svc, async_db_session)
-        row = await change_queue.propose(svc.db, "transaction.categorize",
-            {"transaction_id": txn.id, "category_id": groceries.id},
-            owner_user_id=1,
-        )
-
-        resolved = await change_queue.approve(svc.db, row.id, owner_user_id=1)
-
-        await async_db_session.refresh(txn)
-        assert txn.category_id == groceries.id
-        assert resolved.status == "approved"
-        assert resolved.resolved_at is not None
-
-    @pytest.mark.asyncio
-    async def test_reject_leaves_the_ledger_and_keeps_the_row(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        groceries, txn = await self._fixture(svc, async_db_session)
-        row = await change_queue.propose(svc.db, "transaction.categorize",
-            {"transaction_id": txn.id, "category_id": groceries.id},
-            owner_user_id=1,
-        )
-
-        resolved = await change_queue.reject(svc.db, row.id, owner_user_id=1)
-
-        await async_db_session.refresh(txn)
-        assert txn.category_id is None
-        assert resolved.status == "rejected"
-        assert resolved.resolved_at is not None
-
-    @pytest.mark.asyncio
-    async def test_an_unknown_change_type_is_refused_at_propose(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        with pytest.raises(ValueError):
-            await change_queue.propose(svc.db, "ledger.set_on_fire", {}, owner_user_id=1)
-
-    @pytest.mark.asyncio
-    async def test_a_malformed_payload_is_refused_at_propose(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Fail at propose, not at approve: a card the user cannot safely
-        approve should never exist."""
-        with pytest.raises(ValueError):
-            await change_queue.propose(svc.db, "transaction.categorize", {"transaction_id": 1}, owner_user_id=1
-            )
-        with pytest.raises(ValueError):
-            await change_queue.propose(svc.db, "transaction.categorize",
-                {"transaction_id": 1, "category_id": 2, "amount": -999999},
-                owner_user_id=1,
-            )
-
-    @pytest.mark.asyncio
-    async def test_a_resolved_row_cannot_be_resolved_again(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        groceries, txn = await self._fixture(svc, async_db_session)
-        row = await change_queue.propose(svc.db, "transaction.categorize",
-            {"transaction_id": txn.id, "category_id": groceries.id},
-            owner_user_id=1,
-        )
-        await change_queue.reject(svc.db, row.id, owner_user_id=1)
-
-        with pytest.raises(ValueError):
-            await change_queue.approve(svc.db, row.id, owner_user_id=1)
-
-    @pytest.mark.asyncio
-    async def test_a_failing_execution_stays_pending_with_the_error_recorded(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Approval of a proposal whose target vanished must not half-land:
-        the row stays pending, the error is in the audit, the user can
-        reject it with full information."""
-        groceries, txn = await self._fixture(svc, async_db_session)
-        row = await change_queue.propose(svc.db, "transaction.categorize",
-            {"transaction_id": 999_999, "category_id": groceries.id},
-            owner_user_id=1,
-        )
-
-        with pytest.raises(Exception):
-            await change_queue.approve(svc.db, row.id, owner_user_id=1)
-
-        await async_db_session.refresh(row)
-        assert row.status == "pending"
-        assert row.result.get("error")
-
-    @pytest.mark.asyncio
-    async def test_pending_changes_list_newest_first(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        groceries, txn = await self._fixture(svc, async_db_session)
-        first = await change_queue.propose(svc.db, "transaction.categorize",
-            {"transaction_id": txn.id, "category_id": groceries.id},
-            owner_user_id=1,
-        )
-        second = await change_queue.propose(svc.db, "transaction.categorize",
-            {"transaction_id": txn.id, "category_id": groceries.id},
-            owner_user_id=1,
-        )
-        await change_queue.reject(svc.db, first.id, owner_user_id=1)
-
-        pending = await change_queue.list_changes(svc.db, owner_user_id=1)
-
-        assert [row.id for row in pending] == [second.id]
-
-
-class TestCategorizeCardCopy:
-    @pytest.mark.asyncio
-    async def test_the_card_shows_before_and_after(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """A recategorization is a MOVE: the card must say what it is
-        moving FROM, or approving is a leap of faith."""
-        account = await _account(svc)
-        shopping = await _category(async_db_session, "Shopping")
-        groceries = await _category(async_db_session, "Food & Dining:Groceries")
-        txn = await _txn(svc, account.id, -1_296, date(2026, 8, 21), name="Target")
-        await svc.categorize_transaction(txn.id, shopping.id, owner_user_id=1)
-
-        row = await change_queue.propose(svc.db, "transaction.categorize",
-            {"transaction_id": txn.id, "category_id": groceries.id},
-            owner_user_id=1,
-        )
-        display = {d.label: d.value for d in await change_queue.describe_change(svc.db, row)}
-
-        assert display["Category"] == "Shopping \u2192 Food & Dining:Groceries"
-
-    @pytest.mark.asyncio
-    async def test_an_uncategorized_transaction_says_so(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        groceries = await _category(async_db_session, "Food & Dining:Groceries")
-        txn = await _txn(svc, account.id, -897, date(2026, 6, 10), name="Deli")
-
-        row = await change_queue.propose(svc.db, "transaction.categorize",
-            {"transaction_id": txn.id, "category_id": groceries.id},
-            owner_user_id=1,
-        )
-        display = {d.label: d.value for d in await change_queue.describe_change(svc.db, row)}
-
-        assert display["Category"] == "Uncategorized \u2192 Food & Dining:Groceries"
-
-
-class TestResolutionFreezesTheRecord:
-    @pytest.mark.asyncio
-    async def test_an_approved_card_keeps_its_before_state(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Read-time resolution is honest while pending; after approval
-        the mutation has happened, and re-resolving showed
-        "Groceries -> Groceries". Resolution snapshots the display into
-        the audit row, and the card reads history from there."""
-        account = await _account(svc)
-        shopping = await _category(async_db_session, "Shopping")
-        groceries = await _category(async_db_session, "Food & Dining:Groceries")
-        txn = await _txn(svc, account.id, -1_296, date(2026, 8, 21), name="Target")
-        await svc.categorize_transaction(txn.id, shopping.id, owner_user_id=1)
-        row = await change_queue.propose(svc.db, "transaction.categorize",
-            {"transaction_id": txn.id, "category_id": groceries.id},
-            owner_user_id=1,
-        )
-
-        resolved = await change_queue.approve(svc.db, row.id, owner_user_id=1)
-        display = {
-            d.label: d.value for d in await change_queue.describe_change(svc.db, resolved)
-        }
-
-        assert display["Category"] == "Shopping \u2192 Food & Dining:Groceries"
-
-    @pytest.mark.asyncio
-    async def test_a_rejected_card_keeps_its_moment_too(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        shopping = await _category(async_db_session, "Shopping")
-        groceries = await _category(async_db_session, "Food & Dining:Groceries")
-        txn = await _txn(svc, account.id, -1_296, date(2026, 8, 21), name="Target")
-        await svc.categorize_transaction(txn.id, shopping.id, owner_user_id=1)
-        row = await change_queue.propose(svc.db, "transaction.categorize",
-            {"transaction_id": txn.id, "category_id": groceries.id},
-            owner_user_id=1,
-        )
-
-        resolved = await change_queue.reject(svc.db, row.id, owner_user_id=1)
-        # the world moves after rejection - the card must not follow it
-        await svc.categorize_transaction(txn.id, groceries.id, owner_user_id=1)
-        display = {
-            d.label: d.value for d in await change_queue.describe_change(svc.db, resolved)
-        }
-
-        assert display["Category"] == "Shopping \u2192 Food & Dining:Groceries"
-
-
-class TestBatches:
-    """ "Approve them all" is one decision over many auditable rows: a
-    batch is a grouping, not a different kind of change - every row
-    still resolves individually and keeps its own audit trail."""
-
-    @staticmethod
-    async def _many(svc: FinanceService, session: AsyncSession, n: int = 3):
-        account = await _account(svc)
-        groceries = await _category(session, "Food & Dining:Groceries")
-        txns = [
-            await _txn(
-                svc, account.id, -1_000 - i, date(2026, 8, 1 + i), name=f"Store {i}"
-            )
-            for i in range(n)
-        ]
-        rows = await change_queue.propose_many(svc.db, "transaction.categorize",
-            [{"transaction_id": t.id, "category_id": groceries.id} for t in txns],
-            owner_user_id=1,
-            proposed_by_agent="finance-assistant",
-        )
-        return txns, groceries, rows
-
-    @pytest.mark.asyncio
-    async def test_a_batch_shares_one_id_and_moves_nothing(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        txns, _groceries, rows = await self._many(svc, async_db_session)
-
-        assert len(rows) == 3
-        assert len({r.batch_id for r in rows}) == 1
-        assert rows[0].batch_id is not None
-        for txn in txns:
-            await async_db_session.refresh(txn)
-            assert txn.category_id is None
-
-    @pytest.mark.asyncio
-    async def test_approve_batch_executes_all_but_the_vetoed(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        txns, groceries, rows = await self._many(svc, async_db_session)
-        vetoed = rows[1]
-
-        summary = await change_queue.approve_rows(
-            svc.db, rows, exclude_ids=[vetoed.id]
-        )
-
-        assert summary.approved == 2
-        assert summary.rejected == 1
-        await async_db_session.refresh(txns[0])
-        await async_db_session.refresh(txns[1])
-        assert txns[0].category_id == groceries.id
-        assert txns[1].category_id is None  # the veto held
-        await async_db_session.refresh(vetoed)
-        assert vetoed.status == "rejected"
-
-    @pytest.mark.asyncio
-    async def test_reject_batch_leaves_the_ledger_untouched(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        txns, _groceries, rows = await self._many(svc, async_db_session)
-
-        summary = await change_queue.reject_rows(svc.db, rows)
-
-        assert summary.rejected == 3
-        for txn in txns:
-            await async_db_session.refresh(txn)
-            assert txn.category_id is None
-
-    @pytest.mark.asyncio
-    async def test_a_bad_row_fails_alone_not_the_batch(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """One vanished target must not hold the other eleven hostage:
-        the failed row stays pending with its error, the rest land."""
-        txns, groceries, rows = await self._many(svc, async_db_session)
-        doomed = rows[2]
-        doomed_payload = dict(doomed.payload)
-        doomed_payload["transaction_id"] = 999_999
-        doomed.payload = doomed_payload
-        async_db_session.add(doomed)
-        await async_db_session.flush()
-
-        summary = await change_queue.approve_rows(svc.db, rows)
-
-        assert summary.approved == 2
-        assert summary.failed == 1
-        await async_db_session.refresh(doomed)
-        assert doomed.status == "pending"
-        assert doomed.result.get("error")
-
-    @pytest.mark.asyncio
-    async def test_an_empty_or_oversized_batch_is_refused(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        with pytest.raises(ValueError):
-            await change_queue.propose_many(svc.db, "transaction.categorize", [], owner_user_id=1
-            )
-        with pytest.raises(ValueError):
-            await change_queue.propose_many(svc.db, "transaction.categorize",
-                [{"transaction_id": i, "category_id": 1} for i in range(101)],
-                owner_user_id=1,
-            )
-
-
-class TestMatchExecutor:
-    """recurring.match: the manual which-payment-paid-this-bill attach,
-    behind the queue. The executor rides the same domain verb the Bills
-    tab's picker calls - approve here and a click there are one code
-    path."""
-
-    @staticmethod
-    async def _fixture(svc: FinanceService, session: AsyncSession):
-        account = await _account(svc)
-        stream = await _stream(
-            svc,
-            name="Eleanor Nursing Care",
-            expected_amount=100_000,
-            next_expected_date=date(2026, 7, 31),
-        )
-        txn = await _txn(
+@pytest.fixture
+async def txns(svc: FinanceService) -> list[FinanceTransaction]:
+    account = await seed_account(svc)
+    return [
+        await seed_txn(
             svc,
             account.id,
-            -100_000,
-            date(2026, 7, 31),
-            name="Recurring Withdrawal CK *Eleanor Nursing Ca",
+            -1_000 - n,
+            date(2026, 7, 31) + timedelta(days=n),
+            name=f"ATM 88{n}",
         )
-        return stream, txn
+        for n in range(3)
+    ]
 
-    @pytest.mark.asyncio
-    async def test_approve_attaches_the_payment_and_advances_the_bill(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        stream, txn = await self._fixture(svc, async_db_session)
 
-        row = await change_queue.propose(svc.db, "recurring.match",
-            {"transaction_id": txn.id, "stream_id": stream.id},
-            owner_user_id=1,
-        )
-        await async_db_session.refresh(txn)
-        assert txn.recurring_stream_id is None  # proposing moved nothing
+@pytest.fixture
+def txn(txns: list[FinanceTransaction]) -> FinanceTransaction:
+    return txns[0]
 
-        resolved = await change_queue.approve(svc.db, row.id, owner_user_id=1)
 
-        assert resolved.status == "approved"
-        await async_db_session.refresh(txn)
-        await async_db_session.refresh(stream)
-        assert txn.recurring_stream_id == stream.id
-        assert stream.next_expected_date == date(2026, 8, 31)
+@pytest.fixture
+async def categories(async_db_session: AsyncSession) -> dict[str, int]:
+    return {
+        name: (await seed_category(async_db_session, name)).id or 0
+        for name in ("Shopping", GROCERIES)
+    }
 
-    @pytest.mark.asyncio
-    async def test_the_card_names_both_sides(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The card must say WHICH payment and WHICH bill, payee-first,
-        with the bill as the arrow's target - approving a match the card
-        only half-describes is a leap of faith."""
-        stream, txn = await self._fixture(svc, async_db_session)
 
-        row = await change_queue.propose(svc.db, "recurring.match",
-            {"transaction_id": txn.id, "stream_id": stream.id},
-            owner_user_id=1,
-        )
-        display = {d.label: d.value for d in await change_queue.describe_change(svc.db, row)}
+@pytest.fixture
+async def bill(svc: FinanceService) -> FinanceRecurringStream:
+    return await seed_stream(
+        svc,
+        name="Eleanor Nursing Care",
+        expected_amount=1_000,
+        next_expected_date=date(2026, 7, 31),
+    )
 
-        assert "$1,000.00" in display["Payment"]
-        assert "Jul 31, 2026" in display["Payment"]
-        assert display["Bill"] == "Unmatched \u2192 Eleanor Nursing Care"
 
-    @pytest.mark.asyncio
-    async def test_the_card_says_when_the_bill_was_deleted_since(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Approving it would fail: the card says so first."""
-        stream, txn = await self._fixture(svc, async_db_session)
-        row = await change_queue.propose(svc.db, "recurring.match",
-            {"transaction_id": txn.id, "stream_id": stream.id},
-            owner_user_id=1,
-        )
+Propose = Callable[..., Awaitable[PendingChange]]
 
-        await svc.delete_recurring(stream.id, owner_user_id=1)
 
-        display = {d.label: d.value for d in await change_queue.describe_change(svc.db, row)}
-        assert display["Bill"] == f"Unmatched \u2192 bill {stream.id} (missing)"
+@pytest.fixture
+def propose(
+    svc: FinanceService,
+    txn: FinanceTransaction,
+    categories: dict[str, int],
+    bill: FinanceRecurringStream,
+) -> Propose:
+    """A change of ``change_type`` to ``txn``: the category, payee or tag
+    named ``to``, or the bill it paid."""
 
-    @pytest.mark.asyncio
-    async def test_a_malformed_match_payload_is_refused_at_propose(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        stream, txn = await self._fixture(svc, async_db_session)
-
-        with pytest.raises(ValueError):
-            await change_queue.propose(svc.db, "recurring.match",
-                {"transaction_id": txn.id, "stream_id": stream.id, "force": True},
-                owner_user_id=1,
-            )
-
-    @pytest.mark.asyncio
-    async def test_a_vanished_stream_fails_the_approval_not_the_queue(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        stream, txn = await self._fixture(svc, async_db_session)
-        row = await change_queue.propose(svc.db, "recurring.match",
-            {"transaction_id": txn.id, "stream_id": stream.id},
-            owner_user_id=1,
-        )
-        await svc.delete_recurring(stream.id, owner_user_id=1)
-
-        with pytest.raises(Exception):
-            await change_queue.approve(svc.db, row.id, owner_user_id=1)
-
-        await async_db_session.refresh(row)
-        assert row.status == "pending"
-        assert row.result.get("error")
-        await async_db_session.refresh(txn)
-        assert txn.recurring_stream_id is None
-
-
-class TestAssignPayeeExecutor:
-    """FW-06's second half: 'these withdrawals are Hudson Valley
-    Grounded' as a proposal. Approval find-or-creates the payee by
-    normalized name and points the rows at it - the same service verbs
-    the register UI calls, no new mutation path."""
-
-    @pytest.mark.asyncio
-    async def test_approve_assigns_the_payee_creating_it_once(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        one = await _txn(svc, account.id, -2_500, date(2026, 8, 3), name="ATM 881")
-        two = await _txn(svc, account.id, -2_500, date(2026, 8, 17), name="ATM 882")
-
-        first = await change_queue.propose(svc.db, "transaction.assign_payee",
-            {"transaction_id": one.id, "payee": "Hudson Valley Grounded"},
-            owner_user_id=1,
-        )
-        second = await change_queue.propose(svc.db, "transaction.assign_payee",
-            {"transaction_id": two.id, "payee": "hudson valley grounded"},
-            owner_user_id=1,
-        )
-        await change_queue.approve(svc.db, first.id, owner_user_id=1)
-        await change_queue.approve(svc.db, second.id, owner_user_id=1)
-
-        await async_db_session.refresh(one)
-        await async_db_session.refresh(two)
-        assert one.merchant_id is not None
-        # Same normalized name = same payee row, not a duplicate.
-        assert two.merchant_id == one.merchant_id
-        rows = await svc.list_merchants(owner_user_id=1)
-        names = [m.name for m in rows]
-        assert names.count("Hudson Valley Grounded") == 1
-
-    @pytest.mark.asyncio
-    async def test_propose_moves_nothing(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        txn = await _txn(svc, account.id, -2_500, date(2026, 8, 3), name="ATM 881")
-
-        await change_queue.propose(svc.db, "transaction.assign_payee",
-            {"transaction_id": txn.id, "payee": "Hudson Valley Grounded"},
-            owner_user_id=1,
-        )
-
-        await async_db_session.refresh(txn)
-        assert txn.merchant_id is None
-        assert await svc.list_merchants(owner_user_id=1) == []
-
-    @pytest.mark.asyncio
-    async def test_the_card_shows_the_move(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        txn = await _txn(svc, account.id, -2_500, date(2026, 8, 3), name="ATM 881")
-
-        row = await change_queue.propose(svc.db, "transaction.assign_payee",
-            {"transaction_id": txn.id, "payee": "Hudson Valley Grounded"},
-            owner_user_id=1,
-        )
-        display = {d.label: d.value for d in await change_queue.describe_change(svc.db, row)}
-
-        assert display["Payee"] == "Unassigned \u2192 Hudson Valley Grounded"
-        assert "ATM 881" in display["Transaction"]
-
-    @pytest.mark.asyncio
-    async def test_the_card_shows_what_it_replaces(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        txn = await _txn(svc, account.id, -2_500, date(2026, 8, 3), name="ATM 881")
-        old = await svc.create_merchant("Chase ATM", owner_user_id=1)
-        await svc.assign_merchant([txn.id], old.id, owner_user_id=1)
-
-        row = await change_queue.propose(svc.db, "transaction.assign_payee",
-            {"transaction_id": txn.id, "payee": "Hudson Valley Grounded"},
-            owner_user_id=1,
-        )
-        display = {d.label: d.value for d in await change_queue.describe_change(svc.db, row)}
-
-        assert display["Payee"] == "Chase ATM \u2192 Hudson Valley Grounded"
-
-    @pytest.mark.asyncio
-    async def test_a_blank_payee_is_refused_at_propose(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        txn = await _txn(svc, account.id, -2_500, date(2026, 8, 3), name="ATM 881")
-
-        with pytest.raises(ValueError, match="payee"):
-            await change_queue.propose(svc.db, "transaction.assign_payee",
-                {"transaction_id": txn.id, "payee": "   "},
-                owner_user_id=1,
-            )
-
-    @pytest.mark.asyncio
-    async def test_a_vanished_transaction_fails_the_approval_not_the_queue(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _account(svc)
-        txn = await _txn(svc, account.id, -2_500, date(2026, 8, 3), name="ATM 881")
-        row = await change_queue.propose(svc.db, "transaction.assign_payee",
-            {"transaction_id": txn.id, "payee": "Hudson Valley Grounded"},
-            owner_user_id=1,
-        )
-        await svc.soft_delete_transactions([txn.id], owner_user_id=1)
-
-        with pytest.raises(ValueError, match="not found"):
-            await change_queue.approve(svc.db, row.id, owner_user_id=1)
-
-        refreshed = await async_db_session.get(PendingChange, row.id)
-        assert refreshed is not None and refreshed.status == "pending"
-
-
-class TestTagExecutors:
-    """transaction.tag / transaction.untag: the label axis, behind the
-    queue. Rides the register's own verbs (get-or-create by normalized
-    name, idempotent attach) - the bulk toolbar and an approval here are
-    one code path."""
-
-    @staticmethod
-    async def _fixture(svc: FinanceService, session: AsyncSession):
-        account = await _account(svc)
-        txn = await _txn(svc, account.id, -900, date(2026, 8, 24), name="Link.com")
-        return txn
-
-    @pytest.mark.asyncio
-    async def test_approve_tags_the_transaction(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        from app.services.finance.domains.ledger.transactions import (
-            transaction_tags,
-        )
-
-        txn = await self._fixture(svc, async_db_session)
-        row = await change_queue.propose(svc.db, "transaction.tag",
-            {"transaction_id": txn.id, "tag": "Business"},
-            owner_user_id=1,
-        )
-        assert (await transaction_tags(async_db_session, [txn.id])).get(
-            txn.id, []
-        ) == []
-
-        await change_queue.approve(svc.db, row.id, owner_user_id=1)
-
-        tags = await transaction_tags(async_db_session, [txn.id])
-        assert [t.name for t in tags[txn.id]] == ["Business"]
-
-    @pytest.mark.asyncio
-    async def test_tags_accumulate_they_do_not_replace(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The whole point of the axis: labels are a SET, never a slot."""
-        from app.services.finance.domains.ledger.transactions import (
-            transaction_tags,
-        )
-
-        txn = await self._fixture(svc, async_db_session)
-        for name in ("Business", "Travel"):
-            row = await change_queue.propose(svc.db, "transaction.tag",
-                {"transaction_id": txn.id, "tag": name},
-                owner_user_id=1,
-            )
-            await change_queue.approve(svc.db, row.id, owner_user_id=1)
-
-        tags = await transaction_tags(async_db_session, [txn.id])
-        assert sorted(t.name for t in tags[txn.id]) == ["Business", "Travel"]
-
-    @pytest.mark.asyncio
-    async def test_the_tag_card_shows_the_set_before_and_after(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        from app.services.finance.domains.ledger.transactions import (
-            tag_transactions,
-        )
-
-        txn = await self._fixture(svc, async_db_session)
-        await tag_transactions(async_db_session, [txn.id], "Travel", owner_user_id=1)
-
-        row = await change_queue.propose(svc.db, "transaction.tag",
-            {"transaction_id": txn.id, "tag": "Business"},
-            owner_user_id=1,
-        )
-        display = {d.label: d.value for d in await change_queue.describe_change(svc.db, row)}
-
-        assert display["Tags"] == "Travel \u2192 Business, Travel"
-
-    @pytest.mark.asyncio
-    async def test_an_untagged_transaction_reads_none(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        txn = await self._fixture(svc, async_db_session)
-        row = await change_queue.propose(svc.db, "transaction.tag",
-            {"transaction_id": txn.id, "tag": "Business"},
-            owner_user_id=1,
-        )
-        display = {d.label: d.value for d in await change_queue.describe_change(svc.db, row)}
-        assert display["Tags"] == "none \u2192 Business"
-
-    @pytest.mark.asyncio
-    async def test_approve_untag_detaches_only_that_tag(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        from app.services.finance.domains.ledger.transactions import (
-            tag_transactions,
-            transaction_tags,
-        )
-
-        txn = await self._fixture(svc, async_db_session)
-        await tag_transactions(async_db_session, [txn.id], "Business", owner_user_id=1)
-        await tag_transactions(async_db_session, [txn.id], "Travel", owner_user_id=1)
-
-        row = await change_queue.propose(svc.db, "transaction.untag",
-            {"transaction_id": txn.id, "tag": "Business"},
-            owner_user_id=1,
-        )
-        await change_queue.approve(svc.db, row.id, owner_user_id=1)
-
-        tags = await transaction_tags(async_db_session, [txn.id])
-        assert [t.name for t in tags[txn.id]] == ["Travel"]
-
-    @pytest.mark.asyncio
-    async def test_untagging_an_unknown_tag_fails_the_approval(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        txn = await self._fixture(svc, async_db_session)
-        row = await change_queue.propose(svc.db, "transaction.untag",
-            {"transaction_id": txn.id, "tag": "Nonesuch"},
-            owner_user_id=1,
-        )
-
-        with pytest.raises(Exception):
-            await change_queue.approve(svc.db, row.id, owner_user_id=1)
-
-        await async_db_session.refresh(row)
-        assert row.status == "pending"
-        assert row.result.get("error")
-
-    @pytest.mark.asyncio
-    async def test_the_card_never_shows_a_duplicate_it_will_not_create(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Execute dedupes by normalized name ("business" attaches the
-        existing "Business" tag); the card must predict with the same
-        rule, not show "Business, business"."""
-        from app.services.finance.domains.ledger.transactions import (
-            tag_transactions,
-        )
-
-        txn = await self._fixture(svc, async_db_session)
-        await tag_transactions(async_db_session, [txn.id], "Business", owner_user_id=1)
-
-        row = await change_queue.propose(svc.db, "transaction.tag",
-            {"transaction_id": txn.id, "tag": "business"},
-            owner_user_id=1,
-        )
-        display = {d.label: d.value for d in await change_queue.describe_change(svc.db, row)}
-
-        assert display["Tags"] == "Business \u2192 Business"
-
-    @pytest.mark.asyncio
-    async def test_untag_describe_matches_by_normalized_name_too(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        from app.services.finance.domains.ledger.transactions import (
-            tag_transactions,
-        )
-
-        txn = await self._fixture(svc, async_db_session)
-        await tag_transactions(async_db_session, [txn.id], "Business", owner_user_id=1)
-
-        row = await change_queue.propose(svc.db, "transaction.untag",
-            {"transaction_id": txn.id, "tag": "BUSINESS!"},
-            owner_user_id=1,
-        )
-        display = {d.label: d.value for d in await change_queue.describe_change(svc.db, row)}
-
-        assert display["Tags"] == "Business \u2192 none"
-
-
-class TestWithdraw:
-    """The cleanup half of propose: an agent retracting its own pending
-    mistake. Guarded to the proposer, lands as a rejection with a note -
-    the audit trail keeps the fumble visible, the user never has to
-    clean it up by hand."""
-
-    @staticmethod
-    async def _proposed(
-        svc: FinanceService, session: AsyncSession, *, agent: str | None
+    async def _propose(
+        change_type: str = CATEGORIZE, to: str = GROCERIES, agent: str | None = None
     ) -> PendingChange:
-        account = await _account(svc)
-        groceries = await _category(session, "Food & Dining:Groceries")
-        txn = await _txn(svc, account.id, -897, date(2026, 6, 10), name="Deli")
-        return await change_queue.propose(svc.db, "transaction.categorize",
-            {"transaction_id": txn.id, "category_id": groceries.id},
+        said: dict[str, Any] = {
+            CATEGORIZE: {"category_id": categories.get(to)},
+            PAYEE: {"payee": to},
+            MATCH: {"stream_id": bill.id},
+        }.get(change_type, {"tag": to})
+        return await change_queue.propose(
+            svc.db,
+            change_type,
+            {"transaction_id": txn.id} | said,
             owner_user_id=1,
             proposed_by_agent=agent,
         )
 
-    @pytest.mark.asyncio
-    async def test_the_proposer_can_withdraw_its_pending_card(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    return _propose
+
+
+async def _approve(svc: FinanceService, row: PendingChange) -> PendingChange:
+    return await change_queue.approve(svc.db, row.id, owner_user_id=1)
+
+
+async def _reject(svc: FinanceService, row: PendingChange) -> PendingChange:
+    return await change_queue.reject(svc.db, row.id, owner_user_id=1)
+
+
+async def _card(svc: FinanceService, row: PendingChange) -> dict[str, str]:
+    return {d.label: d.value for d in await change_queue.describe_change(svc.db, row)}
+
+
+async def _filed(
+    svc: FinanceService, txns: list[FinanceTransaction]
+) -> list[int | None]:
+    """Where each is filed now, by the table."""
+    ids = [txn.id for txn in txns]
+    read = select(FinanceTransaction.id, FinanceTransaction.category_id)
+    now = dict(
+        (await svc.db.exec(read.where(col(FinanceTransaction.id).in_(ids)))).all()
+    )
+    return [now[n] for n in ids]
+
+
+async def test_an_unknown_status_is_refused_by_the_table(
+    async_db_session: AsyncSession,
+) -> None:
+    """A typo'd status would silently fall out of every pending/resolved
+    read, and they are the audit trail."""
+    row = PendingChange(
+        owner_user_id=1, change_type=CATEGORIZE, payload={}, status="maybe"
+    )
+    async_db_session.add(row)
+
+    with pytest.raises(IntegrityError):
+        await async_db_session.flush()
+
+
+# What each type writes on the transaction once it is approved.
+@pytest.mark.parametrize(
+    ("change_type", "wrote"),
+    [
+        (CATEGORIZE, "category_id"),
+        (PAYEE, "merchant_id"),
+        (MATCH, "recurring_stream_id"),
+    ],
+)
+class TestNothingMovesUntilApproved:
+    async def test_approved_it_is_done(
+        self,
+        svc: FinanceService,
+        propose: Propose,
+        txn: FinanceTransaction,
+        change_type: str,
+        wrote: str,
     ) -> None:
-        from app.services import change_queue
+        row = await propose(change_type)
+        waiting = (row.status, row.resolved_at)
+        await svc.db.refresh(txn)
+        before = getattr(txn, wrote)
 
-        row = await self._proposed(svc, async_db_session, agent="finance-assistant")
+        done = await _approve(svc, row)
 
-        withdrawn = await change_queue.withdraw(
-            async_db_session, row.id, agent_slug="finance-assistant", owner_user_id=1
+        await svc.db.refresh(txn)
+        assert (waiting, before) == (("pending", None), None)
+        assert getattr(txn, wrote) is not None
+        assert (done.status, done.resolved_at is not None) == ("approved", True)
+
+    async def test_rejected_it_never_is_and_that_is_final(
+        self,
+        svc: FinanceService,
+        propose: Propose,
+        txn: FinanceTransaction,
+        change_type: str,
+        wrote: str,
+    ) -> None:
+        row = await _reject(svc, await propose(change_type))
+
+        with pytest.raises(ValueError, match="already rejected"):
+            await _approve(svc, row)
+
+        await svc.db.refresh(txn)
+        assert getattr(txn, wrote) is None
+        assert (row.status, row.resolved_at is not None) == ("rejected", True)
+
+    async def test_what_it_names_gone_it_waits_and_says_why(
+        self,
+        svc: FinanceService,
+        propose: Propose,
+        txn: FinanceTransaction,
+        bill: FinanceRecurringStream,
+        change_type: str,
+        wrote: str,
+    ) -> None:
+        """The person can then reject it knowing what happened."""
+        row = await propose(change_type)
+        if change_type == MATCH:
+            await svc.delete_recurring(bill.id, owner_user_id=1)
+        else:
+            await svc.soft_delete_transactions([txn.id], owner_user_id=1)
+
+        with pytest.raises(ValueError, match="not found"):
+            await _approve(svc, row)
+
+        await svc.db.refresh(row)
+        assert row.status == "pending"
+        assert "not found" in row.result["error"]
+        await svc.db.refresh(txn)
+        assert getattr(txn, wrote) is None
+
+
+@pytest.mark.parametrize(
+    ("change_type", "payload", "why"),
+    [
+        ("ledger.set_on_fire", {}, "unknown change type"),
+        (CATEGORIZE, {}, "category_id"),
+        (CATEGORIZE, {"category_id": 2, "amount": -999_999}, "amount"),
+        (MATCH, {"stream_id": 1, "force": True}, "force"),
+        (PAYEE, {"payee": "   "}, "payee"),
+    ],
+)
+async def test_a_card_that_could_not_be_approved_is_never_made(
+    svc: FinanceService, change_type: str, payload: dict[str, Any], why: str
+) -> None:
+    with pytest.raises(ValueError, match=why):
+        await change_queue.propose(
+            svc.db, change_type, {"transaction_id": 1} | payload, owner_user_id=1
         )
 
-        assert withdrawn.status == "rejected"
-        assert (withdrawn.result or {}).get("note") == "Withdrawn by finance-assistant."
 
-    @pytest.mark.asyncio
-    async def test_a_withdraw_reason_rides_on_the_note(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The retracted card stays visible to the user, so it has to say
-        why it went - "superseded" reads as care, a bare "withdrawn" as
-        flailing."""
-        from app.services import change_queue
+@pytest.mark.parametrize(
+    ("already", "change_type", "to", "label", "shown"),
+    [
+        (None, CATEGORIZE, GROCERIES, "Category", f"Uncategorized → {GROCERIES}"),
+        (
+            (CATEGORIZE, "Shopping"),
+            CATEGORIZE,
+            GROCERIES,
+            "Category",
+            f"Shopping → {GROCERIES}",
+        ),
+        (None, PAYEE, GROUNDED, "Payee", f"Unassigned → {GROUNDED}"),
+        ((PAYEE, "Chase ATM"), PAYEE, GROUNDED, "Payee", f"Chase ATM → {GROUNDED}"),
+        (None, TAG, "Business", "Tags", "none → Business"),
+        ((TAG, "Travel"), TAG, "Business", "Tags", "Travel → Business, Travel"),
+        # Tags are one by normalized name, so the card says what will happen.
+        ((TAG, "Business"), TAG, "business", "Tags", "Business → Business"),
+        ((TAG, "Business"), UNTAG, "BUSINESS!", "Tags", "Business → none"),
+    ],
+)
+async def test_a_card_shows_the_move_and_keeps_it_once_approved(
+    svc: FinanceService,
+    propose: Propose,
+    already: tuple[str, str] | None,
+    change_type: str,
+    to: str,
+    label: str,
+    shown: str,
+) -> None:
+    """From what, to what: or approving is a leap of faith, and a card read
+    again after it says "Groceries to Groceries"."""
+    if already is not None:
+        await _approve(svc, await propose(*already))
+    row = await propose(change_type, to)
 
-        row = await self._proposed(svc, async_db_session, agent="finance-assistant")
+    card = await _card(svc, row)
+    await _approve(svc, row)
 
-        withdrawn = await change_queue.withdraw(
-            async_db_session,
-            row.id,
-            agent_slug="finance-assistant",
+    assert card[label] == shown
+    assert "ATM 880" in card["Transaction"]
+    assert await _card(svc, row) == card
+
+
+async def test_a_rejected_card_keeps_its_moment(
+    svc: FinanceService,
+    propose: Propose,
+    txn: FinanceTransaction,
+    categories: dict[str, int],
+) -> None:
+    """The world moves on, and the card must not follow it."""
+    row = await _reject(svc, await propose())
+
+    await svc.categorize_transaction(txn.id, categories["Shopping"], owner_user_id=1)
+
+    assert (await _card(svc, row))["Category"] == f"Uncategorized → {GROCERIES}"
+
+
+async def test_what_waits_is_listed_and_an_agents_own_when_asked(
+    svc: FinanceService, propose: Propose
+) -> None:
+    """What ``pending()`` reads: before filing a replacement, the agent sees
+    what it has open, and nothing anyone else filed."""
+    mine, others, nobodys, answered = [
+        await propose(agent=agent) for agent in (AGENT, "other-agent", None, AGENT)
+    ]
+    await _reject(svc, answered)
+
+    everyones = await change_queue.list_changes(svc.db, owner_user_id=1)
+    own = await change_queue.list_changes(
+        svc.db, owner_user_id=1, proposed_by_agent=AGENT
+    )
+
+    assert [row.id for row in everyones] == [nobodys.id, others.id, mine.id]
+    assert [row.id for row in own] == [mine.id]
+
+
+class TestBatches:
+    """ "Approve them all" is one decision over many auditable rows: every
+    row still resolves individually and keeps its own audit trail."""
+
+    @pytest.fixture
+    async def rows(
+        self,
+        svc: FinanceService,
+        txns: list[FinanceTransaction],
+        categories: dict[str, int],
+    ) -> AsyncIterator[list[PendingChange]]:
+        filed = {"category_id": categories[GROCERIES]}
+        # Held, so that the session has it to hand for each row.
+        _category = await svc.db.get(FinanceCategory, categories[GROCERIES])
+        yield await change_queue.propose_many(
+            svc.db,
+            CATEGORIZE,
+            [{"transaction_id": t.id} | filed for t in txns],
             owner_user_id=1,
-            reason="Superseded by the five-row card.",
+            proposed_by_agent=AGENT,
         )
 
-        assert (withdrawn.result or {}).get("note") == (
-            "Withdrawn by finance-assistant. Superseded by the five-row card."
-        )
-
-    @pytest.mark.asyncio
-    async def test_an_agent_can_list_only_its_own_open_cards(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    async def test_one_is_of_one_id_and_rejected_moves_nothing(
+        self,
+        svc: FinanceService,
+        txns: list[FinanceTransaction],
+        rows: list[PendingChange],
     ) -> None:
-        """What ``pending()`` reads: before filing a replacement, the agent
-        sees what it already has open - and nothing anyone else filed."""
-        from app.services import change_queue
+        [batch_id] = {row.batch_id for row in rows}
+        before = await _filed(svc, txns)
 
-        account = await _account(svc)
-        groceries = await _category(async_db_session, "Food & Dining:Groceries")
-        filed = []
-        for day, agent in ((10, "finance-assistant"), (11, "other-agent"), (12, None)):
-            txn = await _txn(svc, account.id, -897, date(2026, 6, day), name="Deli")
-            filed.append(
-                await change_queue.propose(svc.db, "transaction.categorize",
-                    {"transaction_id": txn.id, "category_id": groceries.id},
-                    owner_user_id=1,
-                    proposed_by_agent=agent,
-                )
+        summary = await change_queue.reject_rows(svc.db, rows)
+
+        assert batch_id is not None
+        assert (len(rows), summary.rejected) == (3, 3)
+        assert before == await _filed(svc, txns) == [None] * 3
+
+    async def test_approved_all_but_the_vetoed_are_done(
+        self,
+        svc: FinanceService,
+        txns: list[FinanceTransaction],
+        categories: dict[str, int],
+        rows: list[PendingChange],
+    ) -> None:
+        summary = await change_queue.approve_rows(
+            svc.db, rows, exclude_ids=[rows[1].id]
+        )
+
+        assert (summary.approved, summary.rejected) == (2, 1)
+        groceries = categories[GROCERIES]
+        assert await _filed(svc, txns) == [groceries, None, groceries]
+        assert [row.status for row in rows] == ["approved", "rejected", "approved"]
+
+    async def test_a_bad_row_fails_alone(
+        self,
+        svc: FinanceService,
+        txns: list[FinanceTransaction],
+        rows: list[PendingChange],
+    ) -> None:
+        """One vanished target must not hold the others hostage."""
+        await svc.soft_delete_transactions([txns[2].id], owner_user_id=1)
+
+        summary = await change_queue.approve_rows(svc.db, rows)
+
+        assert (summary.approved, summary.failed) == (2, 1)
+        assert [row.status for row in rows] == ["approved", "approved", "pending"]
+        assert rows[2].result["error"]
+
+    @pytest.mark.parametrize(("size", "why"), [(0, "at least one"), (101, "100")])
+    async def test_one_of_none_or_too_many_is_refused(
+        self, svc: FinanceService, size: int, why: str
+    ) -> None:
+        payloads = [{"transaction_id": n, "category_id": 1} for n in range(size)]
+
+        with pytest.raises(ValueError, match=why):
+            await change_queue.propose_many(
+                svc.db, CATEGORIZE, payloads, owner_user_id=1
             )
-        mine = filed[0]
 
-        rows = await change_queue.list_changes(
-            async_db_session, owner_user_id=1, proposed_by_agent="finance-assistant"
-        )
-
-        assert [r.id for r in rows] == [mine.id]
-
-    @pytest.mark.asyncio
-    async def test_sqlite_waits_for_a_busy_writer(self) -> None:
-        """Tool calls commit on their own connection while the chat run
-        holds another; SQLite must wait for the lock, not fail on it."""
-        from sqlalchemy import text
-
-        from app.core import db as app_db
-
-        # Every project's tests run on SQLite, so the dialect says nothing
-        # about the project; the knob is only wired on a SQLite project.
-        if getattr(app_db, "SQLITE_BUSY_TIMEOUT_MS", None) is None:
-            pytest.skip("busy_timeout is a SQLite knob")
-        async with app_db.async_engine.connect() as conn:
-            timeout = (await conn.execute(text("PRAGMA busy_timeout"))).scalar()
-        assert timeout == 30000
-
-    @pytest.mark.asyncio
-    async def test_a_whole_batch_withdraws_in_one_call(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    async def test_one_is_withdrawn_in_one_call(
+        self, svc: FinanceService, rows: list[PendingChange]
     ) -> None:
-        """One card, one call, one reason - and a row the user already
+        """One card, one call, one reason; and a row the user already
         decided is not dragged back into it."""
-        from app.services import change_queue
-
-        account = await _account(svc)
-        groceries = await _category(async_db_session, "Food & Dining:Groceries")
-        payloads = []
-        for day in (10, 11, 12):
-            txn = await _txn(svc, account.id, -897, date(2026, 6, day), name="Deli")
-            payloads.append({"transaction_id": txn.id, "category_id": groceries.id})
-        rows = await change_queue.propose_many(
-            async_db_session,
-            "transaction.categorize",
-            payloads,
-            owner_user_id=1,
-            proposed_by_agent="finance-assistant",
-        )
-        batch_id = rows[0].batch_id
-        await change_queue.reject(async_db_session, rows[0].id, owner_user_id=1)
+        await _reject(svc, rows[0])
 
         withdrawn = await change_queue.withdraw_batch(
-            async_db_session,
-            batch_id,
-            agent_slug="finance-assistant",
+            svc.db,
+            rows[0].batch_id,
+            agent_slug=AGENT,
             owner_user_id=1,
             reason="Superseded by the five-row card.",
         )
 
         assert withdrawn == 2
-        notes = {
-            (r.result or {}).get("note")
-            for r in await change_queue.batch_rows(async_db_session, batch_id, owner_user_id=1)
-        }
-        assert "Withdrawn by finance-assistant. Superseded by the five-row card." in notes
-        assert None in notes, "the row the user rejected kept its own resolution"
+        note = "Withdrawn by finance-assistant. Superseded by the five-row card."
+        after = await change_queue.batch_rows(svc.db, rows[0].batch_id, owner_user_id=1)
+        notes = {row.id: (row.result or {}).get("note") for row in after}
+        assert notes == {rows[0].id: None, rows[1].id: note, rows[2].id: note}
 
-    @pytest.mark.asyncio
-    async def test_only_the_proposer_may_withdraw(
-        self, svc: FinanceService, async_db_session: AsyncSession
+
+class TestMatch:
+    """The manual which-payment-paid-this-bill attach, behind the queue: an
+    approval and a click in the Bills tab's picker are one code path."""
+
+    async def test_approved_the_bill_is_paid_and_moves_on(
+        self,
+        svc: FinanceService,
+        propose: Propose,
+        txn: FinanceTransaction,
+        bill: FinanceRecurringStream,
     ) -> None:
-        from app.services import change_queue
+        await _approve(svc, await propose(MATCH))
 
-        row = await self._proposed(svc, async_db_session, agent="finance-assistant")
+        await svc.db.refresh(txn)
+        await svc.db.refresh(bill)
+        assert txn.recurring_stream_id == bill.id
+        assert bill.next_expected_date == date(2026, 8, 31)
+
+    async def test_the_card_names_both_sides_and_says_when_one_is_gone(
+        self, svc: FinanceService, propose: Propose, bill: FinanceRecurringStream
+    ) -> None:
+        """Approving it then would fail: the card says so first."""
+        row = await propose(MATCH)
+
+        card = await _card(svc, row)
+        await svc.delete_recurring(bill.id, owner_user_id=1)
+        after = await _card(svc, row)
+
+        assert "$10.00" in card["Payment"]
+        assert "Jul 31, 2026" in card["Payment"]
+        assert card["Bill"] == "Unmatched → Eleanor Nursing Care"
+        assert after["Bill"] == f"Unmatched → bill {bill.id} (missing)"
+
+
+async def test_a_payee_is_made_once_and_only_when_approved(
+    svc: FinanceService, txns: list[FinanceTransaction]
+) -> None:
+    """Found or created by its normalized name."""
+    rows = [
+        await change_queue.propose(
+            svc.db, PAYEE, {"transaction_id": t.id, "payee": name}, owner_user_id=1
+        )
+        for t, name in zip(txns, (GROUNDED, GROUNDED.lower()), strict=False)
+    ]
+    before = await svc.list_merchants(owner_user_id=1)
+
+    for row in rows:
+        await _approve(svc, row)
+
+    [payee] = await svc.list_merchants(owner_user_id=1)
+    assert (before, payee.name) == ([], GROUNDED)
+    for txn in txns[:2]:
+        await svc.db.refresh(txn)
+        assert txn.merchant_id == payee.id
+
+
+class TestTags:
+    """The label axis: a set, never a slot."""
+
+    async def _on(self, svc: FinanceService, txn: FinanceTransaction) -> list[str]:
+        tags = await transaction_tags(svc.db, [txn.id])
+        return sorted(tag.name for tag in tags.get(txn.id, []))
+
+    async def test_they_add_up_and_come_off_one_at_a_time(
+        self, svc: FinanceService, propose: Propose, txn: FinanceTransaction
+    ) -> None:
+        seen = []
+        for change_type, tag in (
+            (TAG, "Business"),
+            (TAG, "Travel"),
+            (UNTAG, "Business"),
+        ):
+            row = await propose(change_type, tag)
+            seen.append(await self._on(svc, txn))
+            await _approve(svc, row)
+
+        assert seen == [[], ["Business"], ["Business", "Travel"]]
+        assert await self._on(svc, txn) == ["Travel"]
+
+    async def test_one_there_is_none_of_does_not_come_off(
+        self, svc: FinanceService, propose: Propose
+    ) -> None:
+        row = await propose(UNTAG, "Nonesuch")
+
+        with pytest.raises(ValueError, match="Nonesuch"):
+            await _approve(svc, row)
+
+        await svc.db.refresh(row)
+        assert row.status == "pending"
+        assert row.result["error"]
+
+
+class TestWithdraw:
+    """The cleanup half of propose: an agent retracting its own pending
+    mistake. It lands as a rejection with a note, so the audit trail keeps
+    the fumble visible and the user never cleans it up by hand."""
+
+    async def _withdraw(
+        self, svc: FinanceService, row: PendingChange, by: str | None, **more: Any
+    ) -> PendingChange:
+        return await change_queue.withdraw(
+            svc.db, row.id, agent_slug=by, owner_user_id=1, **more
+        )
+
+    @pytest.mark.parametrize(
+        ("said", "note"),
+        [
+            ({}, "Withdrawn by finance-assistant."),
+            ({"reason": "Superseded."}, "Withdrawn by finance-assistant. Superseded."),
+        ],
+    )
+    async def test_the_proposer_takes_back_its_card_saying_why(
+        self, svc: FinanceService, propose: Propose, said: dict[str, str], note: str
+    ) -> None:
+        row = await self._withdraw(svc, await propose(agent=AGENT), AGENT, **said)
+
+        assert (row.status, row.result["note"]) == ("rejected", note)
+
+    @pytest.mark.parametrize("by", ["other-agent", None])
+    async def test_nobody_else_does(
+        self, svc: FinanceService, propose: Propose, by: str | None
+    ) -> None:
+        row = await propose(agent=AGENT)
 
         with pytest.raises(ValueError, match="proposing agent"):
-            await change_queue.withdraw(
-                async_db_session, row.id, agent_slug="other-agent", owner_user_id=1
-            )
-        with pytest.raises(ValueError, match="proposing agent"):
-            await change_queue.withdraw(
-                async_db_session, row.id, agent_slug=None, owner_user_id=1
-            )
+            await self._withdraw(svc, row, by)
 
-    @pytest.mark.asyncio
     async def test_a_resolved_card_cannot_be_withdrawn(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, svc: FinanceService, propose: Propose
     ) -> None:
-        from app.services import change_queue
-
-        row = await self._proposed(svc, async_db_session, agent="finance-assistant")
-        await change_queue.reject(svc.db, row.id, owner_user_id=1)
+        row = await _reject(svc, await propose(agent=AGENT))
 
         with pytest.raises(ValueError, match="already rejected"):
-            await change_queue.withdraw(
-                async_db_session,
-                row.id,
-                agent_slug="finance-assistant",
-                owner_user_id=1,
-            )
+            await self._withdraw(svc, row, AGENT)
+
+
+async def test_sqlite_waits_for_a_busy_writer() -> None:
+    """Tool calls commit on their own connection while the chat run holds
+    another; SQLite must wait for the lock, not fail on it."""
+    # Every project's tests run on SQLite, so the dialect says nothing
+    # about the project; the knob is only wired on a SQLite project.
+    if getattr(app_db, "SQLITE_BUSY_TIMEOUT_MS", None) is None:
+        pytest.skip("busy_timeout is a SQLite knob")
+    async with app_db.async_engine.connect() as conn:
+        timeout = (await conn.execute(text("PRAGMA busy_timeout"))).scalar()
+
+    assert timeout == 30000
 
 
 class TestLegacyInvalidPayloads:
@@ -968,101 +578,75 @@ class TestLegacyInvalidPayloads:
     so resolution and description fall back to the raw payload instead
     of raising."""
 
-    @staticmethod
-    def _legacy_row() -> PendingChange:
+    @pytest.fixture
+    async def row(self, svc: FinanceService) -> PendingChange:
         # Filed directly, the way a pre-validator card exists in the DB.
-        return PendingChange(
+        row = PendingChange(
             owner_user_id=1,
             change_type="transaction.split",
             payload={
                 "transaction_id": 999,
                 "parts": [{"amount": -399, "category_id": 1, "memo": None}],
             },
-            proposed_by_agent="finance-assistant",
+            proposed_by_agent=AGENT,
         )
+        svc.db.add(row)
+        await svc.db.flush()
+        return row
 
-    @pytest.mark.asyncio
-    async def test_a_no_longer_valid_card_can_still_be_rejected(
-        self, async_db_session: AsyncSession
+    async def test_one_is_described_and_can_still_be_rejected(
+        self, svc: FinanceService, row: PendingChange
     ) -> None:
-        from app.services import change_queue
+        card = await _card(svc, row)
 
-        row = self._legacy_row()
-        async_db_session.add(row)
-        await async_db_session.flush()
-
-        rejected = await change_queue.reject(async_db_session, row.id, owner_user_id=1)
+        rejected = await _reject(svc, row)
 
         assert rejected.status == "rejected"
-        display = (rejected.result or {}).get("display")
-        assert display and "-399" in str(display)  # raw payload as the record
+        for shown in (card, rejected.result["display"]):
+            assert "-399" in str(shown)  # the raw payload as the record
 
-    @pytest.mark.asyncio
-    async def test_and_still_be_withdrawn_and_described(
-        self, async_db_session: AsyncSession
+    async def test_one_can_still_be_withdrawn(
+        self, svc: FinanceService, row: PendingChange
     ) -> None:
-        from app.services import change_queue
-
-        row = self._legacy_row()
-        async_db_session.add(row)
-        await async_db_session.flush()
-
-        card = await change_queue.describe_change(async_db_session, row)
-        assert "-399" in str(card)  # renders instead of raising
-
         withdrawn = await change_queue.withdraw(
-            async_db_session, row.id, agent_slug="finance-assistant", owner_user_id=1
+            svc.db, row.id, agent_slug=AGENT, owner_user_id=1
         )
+
         assert withdrawn.status == "rejected"
 
 
-class TestCardsBatch:
-    """A queue of cards costs the same queries however many rows it holds:
-    each change type describes its rows together, never one per card."""
-
-    # Renders the queue twice on purpose (one row per type, then all), so
-    # each type's read repeats by construction rather than by a loop.
-    @pytest.mark.queryspy(allow_n_plus_one=True)
-    @pytest.mark.asyncio
-    async def test_a_full_queue_renders_without_a_query_per_card(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        from queryspy import record
-
-        account = await _account(svc)
-        groceries = await _category(async_db_session, "Food & Dining:Groceries")
-        stream = await _stream(
-            svc, name="Rent", expected_amount=1_000, next_expected_date=date(2026, 8, 1)
+# Renders the queue twice on purpose (one row per type, then all), so each
+# type's read repeats by construction rather than by a loop.
+async def test_a_full_queue_renders_without_a_query_per_card(
+    svc: FinanceService,
+    txns: list[FinanceTransaction],
+    categories: dict[str, int],
+    bill: FinanceRecurringStream,
+) -> None:
+    """Each change type describes its rows together, never one per card."""
+    filed = {"category_id": categories[GROCERIES]}
+    payloads: dict[str, dict[str, Any]] = {
+        CATEGORIZE: filed,
+        PAYEE: {"payee": "Rent Co"},
+        MATCH: {"stream_id": bill.id},
+        TAG: {"tag": "home"},
+        UNTAG: {"tag": "home"},
+        "transaction.split": {"parts": [{"amount": 500} | filed]},
+    }
+    rows = []
+    for change_type, extra in payloads.items():
+        rows += await change_queue.propose_many(
+            svc.db,
+            change_type,
+            [{"transaction_id": t.id} | extra for t in txns],
+            owner_user_id=1,
         )
-        txns = [
-            await _txn(svc, account.id, -1_000 - i, date(2026, 8, 1 + i), name=f"S {i}")
-            for i in range(3)
-        ]
-        payloads = {
-            "transaction.categorize": {"category_id": groceries.id},
-            "transaction.assign_payee": {"payee": "Rent Co"},
-            "recurring.match": {"stream_id": stream.id},
-            "transaction.tag": {"tag": "home"},
-            "transaction.untag": {"tag": "home"},
-            "transaction.split": {
-                "parts": [{"amount": 500, "category_id": groceries.id}]
-            },
-        }
-        rows = []
-        for change_type, extra in payloads.items():
-            rows += await change_queue.propose_many(
-                svc.db,
-                change_type,
-                [{"transaction_id": t.id, **extra} for t in txns],
-                owner_user_id=1,
-            )
-        one_each = rows[:: len(txns)]
 
-        with record(capture_stacks=False) as few:
-            await change_queue.cards(svc.db, one_each)
-        with record(capture_stacks=False) as many:
-            cards = await change_queue.cards(svc.db, rows)
+    with record(capture_stacks=False) as few:
+        await change_queue.cards(svc.db, rows[:: len(txns)])
+    with record(capture_stacks=False) as many:
+        cards = await change_queue.cards(svc.db, rows)
 
-        assert many.query_count == few.query_count
-        assert [c.id for c in cards] == [r.id for r in rows]
-        assert all(c.display for c in cards)
+    assert many.query_count == few.query_count
+    assert [c.id for c in cards] == [r.id for r in rows]
+    assert all(c.display for c in cards)

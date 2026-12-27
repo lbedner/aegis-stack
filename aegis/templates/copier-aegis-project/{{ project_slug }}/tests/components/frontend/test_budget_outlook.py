@@ -11,12 +11,14 @@ import flet as ft
 
 from app.components.frontend.dashboard.modals.finance_modal import (
     budget_stats_cells,
+    equation_rows,
     outlook_chip,
     outlook_month_label,
     outlook_stats_cells,
+    stat_detail_panel,
 )
 from app.components.frontend.theme import AegisTheme as Theme
-from tests.components.frontend._tree import panel_source
+from tests.components.frontend._tree import texts
 
 STATS = {
     "income_total": 500_000,
@@ -34,75 +36,28 @@ STATS = {
 
 class TestTheCells:
     def test_the_four_questions_in_order(self) -> None:
-        labels = [c[0] for c in budget_stats_cells(STATS)]
-        assert labels == ["Income", "Bills", "Budgets", "This month"]
-
-    def test_bills_carry_their_count_and_money(self) -> None:
-        cells = {c[0]: c for c in budget_stats_cells(STATS)}
-        _label, value, caption, _color = cells["Bills"]
-        assert value == "$2,200.00"
-        assert "12 bills" in caption
-
-    def test_budgets_show_spent_against_allocated(self) -> None:
-        cells = {c[0]: c for c in budget_stats_cells(STATS)}
-        _label, value, caption, _color = cells["Budgets"]
-        assert value == "$1,500.00"
-        assert "$400.00 spent" in caption
-
-    def test_a_positive_month_wears_the_accent(self) -> None:
         """The verdict is the one cell allowed a colour in both directions:
         red when short, teal when clear - the month's answer, not decoration."""
-        cells = {c[0]: c for c in budget_stats_cells(STATS)}
-        _label, value, _caption, color = cells["This month"]
-        assert value == "+$1,300.00"
-        assert color == Theme.Colors.PRIMARY
+        income, bills, budgets, month = budget_stats_cells(STATS)
+        assert [income[0], bills[0], budgets[0], month[0]] == [
+            "Income",
+            "Bills",
+            "Budgets",
+            "This month",
+        ]
+        assert bills[1] == "$2,200.00" and "12 bills" in bills[2]
+        assert budgets[1] == "$1,500.00" and "$400.00 spent" in budgets[2]
+        assert month[1] == "+$1,300.00" and month[3] == Theme.Colors.PRIMARY
 
-    def test_a_negative_month_is_red_and_says_so(self) -> None:
-        stats = {**STATS, "month_net": -50_000}
-        cells = {c[0]: c for c in budget_stats_cells(stats)}
-        _label, value, caption, color = cells["This month"]
+    def test_a_negative_month_is_red_and_says_what_budgets_cannot_fix(self) -> None:
+        stats = {**STATS, "month_net": -50_000, "trim_residual": 30_000}
+        *_, (_label, value, caption, color) = budget_stats_cells(stats)
         assert value == "-$500.00"
         assert color == Theme.Colors.ERROR
-        assert "short" in caption.lower()
-
-    def test_the_residual_names_the_part_budgets_cannot_fix(self) -> None:
-        stats = {**STATS, "month_net": -80_000, "trim_residual": 30_000}
-        cells = {c[0]: c for c in budget_stats_cells(stats)}
-        _label, _value, caption, _color = cells["This month"]
         assert "$300.00" in caption
 
-    def test_the_process_stats_are_retired(self) -> None:
-        labels = [c[0] for c in budget_stats_cells(STATS)]
-        assert "On track" not in labels
-        assert "Over budget" not in labels
-        assert "Flexible spending" not in labels
-
-
-class TestTheWiring:
-    def test_the_panel_renders_these_cells(self) -> None:
-        import inspect
-
-        from app.components.frontend.dashboard.modals import finance_modal
-
-        source = inspect.getsource(finance_modal.BudgetPanel._stats_strip)
-        assert "budget_stats_cells(" in source
-
-    def test_a_line_amount_opens_the_edit_dialog(self) -> None:
-        """Budgets are adjustable in place - that is the whole "tune it
-        and watch the month react" loop."""
-        import inspect
-
-        from app.components.frontend.dashboard.modals import finance_modal
-
-        source = inspect.getsource(finance_modal.BudgetPanel._line_row)
-        assert "_open_edit_limit" in source
-
-    def test_a_negative_month_offers_its_trims(self) -> None:
-        from app.components.frontend.dashboard.modals import finance_modal
-
-        source = panel_source(finance_modal.BudgetPanel)
-        assert "_trims_section" in source
-        assert "trims" in source
+        *_, month = budget_stats_cells({**stats, "trim_residual": 0})
+        assert "short" in month[2].lower()
 
 
 class TestGoalsInTheStrip:
@@ -151,6 +106,7 @@ class TestTheMonthPager:
         assert "+ $272.73 to goals" in budgets[2]
         assert verdict[1] == "-$2,834.10"
         assert verdict[3] == Theme.Colors.ERROR
+        assert "ends around -$1,634.10" in verdict[2]
 
     def test_a_good_future_month_wears_the_accent(self) -> None:
         cells = outlook_stats_cells({**self.ENTRY, "month_net": 166_590})
@@ -168,11 +124,6 @@ class TestTheMonthPager:
         label, color = outlook_chip({**self.ENTRY, "end_balance": 124_000})
         assert label == "Oct $1,240"
         assert color == ft.Colors.ON_SURFACE_VARIANT
-
-    def test_the_verdict_caption_names_the_landing(self) -> None:
-        cells = outlook_stats_cells(self.ENTRY)
-        verdict = cells[3]
-        assert "ends around -$1,634.10" in verdict[2]
 
 
 class TestEverythingElseCell:
@@ -197,30 +148,6 @@ class TestEverythingElseCell:
         assert labels[-1] == "October 2026"
 
 
-class TestHeaderStaysShort:
-    """The Budget header spends its height on numbers, not prose: the
-    explainer sentence rides an info-icon tooltip (not its own line) and
-    the month pager shares the title's row instead of claiming one."""
-
-    def test_the_explainer_is_a_tooltip_not_a_line(self) -> None:
-        import inspect
-
-        from app.components.frontend.dashboard.modals import finance_modal
-
-        source = inspect.getsource(finance_modal.BudgetPanel.__init__)
-        start = source.index("Your plan checked against")
-        assert "tooltip=(" in source[max(0, start - 200) : start]
-
-    def test_the_pager_rides_the_title_row(self) -> None:
-        import inspect
-
-        from app.components.frontend.dashboard.modals import finance_modal
-
-        assert "_pager_slot" in inspect.getsource(finance_modal.BudgetPanel.__init__)
-        strip = inspect.getsource(finance_modal.BudgetPanel._stats_strip)
-        assert "_month_pager" not in strip
-
-
 class TestStatPopups:
     """Click a header cell, get its rows: one shared popup, five feeds.
 
@@ -228,10 +155,6 @@ class TestStatPopups:
     cells render from, so the popup can never disagree with the strip."""
 
     def test_equation_rows_state_the_whole_arithmetic(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            equation_rows,
-        )
-
         stats = {
             "income_total": 1_000_000,
             "fixed_total": 563_896,
@@ -253,10 +176,6 @@ class TestStatPopups:
         ]
 
     def test_zero_terms_stay_out_of_the_equation(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            equation_rows,
-        )
-
         stats = {
             "income_total": 1_000_000,
             "fixed_total": 563_896,
@@ -273,10 +192,6 @@ class TestStatPopups:
         assert labels[-1] == "This month"
 
     def test_the_panel_renders_rows_and_footer(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            stat_detail_panel,
-        )
-
         panel = stat_detail_panel(
             "Everything else",
             [
@@ -286,30 +201,8 @@ class TestStatPopups:
             footer="May - Jul 2026 average",
         )
 
-        def texts(node):
-            found = []
-            value = getattr(node, "value", None)
-            if isinstance(value, str) and value:
-                found.append(value)
-            for child in getattr(node, "controls", None) or []:
-                found.extend(texts(child))
-            content = getattr(node, "content", None)
-            if content is not None:
-                found.extend(texts(content))
-            return found
-
         rendered = " ".join(texts(panel))
         assert "Dentist" in rendered
         assert "$732.09" in rendered
         assert "3 rows" in rendered
         assert "May - Jul 2026 average" in rendered
-
-    def test_the_cells_are_wired_to_open_it(self) -> None:
-        from app.components.frontend.dashboard.modals import finance_modal
-
-        source = panel_source(finance_modal.BudgetPanel)
-        assert "_stat_detail" in source
-        assert "_open_stat_detail" in source
-        assert "stat-details" in source
-        # The verdict popup builds from the SAME stats the strip renders.
-        assert "equation_rows(" in source

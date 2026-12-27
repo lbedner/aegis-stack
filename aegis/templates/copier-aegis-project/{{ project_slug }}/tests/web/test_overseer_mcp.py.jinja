@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.core.tools import load_tools, register_tool
 from app.services.system.models import ComponentStatus, ComponentStatusType
 from tests.web.dom import one, select, text
-from tests.web.overseer import on_session, sign_in, status_with
+from tests.web.overseer import on_session, page_html, sign_in, status_with
 
 PAGE = "/overseer/components/mcp"
 MCP = ComponentStatus(
@@ -56,9 +56,7 @@ def signed_in(
 
 
 def _html(client: TestClient, section: str = "") -> str:
-    response = client.get(PAGE + (f"/{section}" if section else ""))
-    assert response.status_code == 200, response.text
-    return response.text
+    return page_html(client, PAGE, section)
 
 
 def test_the_overview_shows_what_a_client_is_and_is_not_served(

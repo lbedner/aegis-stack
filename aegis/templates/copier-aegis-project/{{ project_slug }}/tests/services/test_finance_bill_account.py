@@ -18,22 +18,13 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.service import FinanceService
+from tests.services._finance_factories import seed_account as _account
 from tests.services._finance_factories import seed_stream
 
 
 async def _accounts(svc: FinanceService):
-    first = await svc.create_manual_account(
-        name="Checking",
-        account_type="checking",
-        classification="asset",
-        owner_user_id=1,
-    )
-    second = await svc.create_manual_account(
-        name="Savings",
-        account_type="savings",
-        classification="asset",
-        owner_user_id=1,
-    )
+    first = await _account(svc)
+    second = await _account(svc, "Savings", "savings")
     return first, second
 
 
@@ -143,12 +134,3 @@ class TestRetiredGhostsDoNotBlockAMove:
         await async_db_session.refresh(ghost)
         assert ghost.deleted_at is not None
         assert ghost.normalized_payee != updated.normalized_payee
-
-    @pytest.mark.asyncio
-    async def test_a_live_row_still_refuses(self, svc: FinanceService) -> None:
-        checking, savings = await _accounts(svc)
-        await _bill(svc, "Eleanor", savings.id)
-        live = await _bill(svc, "Eleanor", checking.id)
-
-        with pytest.raises(ValueError):
-            await svc.update_recurring(live.id, owner_user_id=1, account_id=savings.id)

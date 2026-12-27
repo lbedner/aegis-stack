@@ -121,7 +121,6 @@ def _progress(total: int, cache: int, processed: int, time_ms: int) -> bytes:
 async def _through_tee(*pieces: bytes) -> tuple[bytes, waiting.Prefill]:
     """``pieces`` served as the server's reads, through the tee; a line cut
     across two reads must still count."""
-    import httpx
 
     class Pieces(httpx.AsyncByteStream):
         async def __aiter__(self) -> AsyncIterator[bytes]:
@@ -180,45 +179,6 @@ class TestPrefill:
         assert seen.label() is None
 
 
-async def test_a_prompt_being_read_shows_its_progress_while_quiet(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """What the server pushes mid-read reaches the next waiting frame, over
-    the turn's reason."""
-
-    async def explain() -> str:
-        return "thinking"
-
-    async def reads_then_text() -> AsyncIterator[StreamingMessage]:
-        seen.total, seen.processed = 1_000, 500
-        await asyncio.sleep(0.2)
-        yield _message()
-
-    seen = waiting.Prefill()
-    _quick(monkeypatch)
-    monkeypatch.setattr(sse, "waiting_reason", explain)
-    monkeypatch.setattr(sse, "watch_prefill", lambda: seen)
-    frames = _frames([f async for f in sse._events(reads_then_text())])
-
-    waits = [data for name, data in frames if name == "waiting"]
-    assert waits and waits[-1]["reason"] == "prefill 50% · 500 / 1,000"
-
-
-def _frames(body: list[str]) -> list[tuple[str, dict[str, object]]]:
-    pairs = []
-    for frame in body:
-        head, data = frame.strip().split("\n")
-        pairs.append((head.removeprefix("event: "), json.loads(data[6:])))
-    return pairs
-
-
-def _quick(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A stream that counts as quiet after 0.05s."""
-    monkeypatch.setattr(
-        sse, "announce_waiting", functools.partial(sse.announce_waiting, every=0.05)
-    )
-
-
 def _message(**metadata: object) -> StreamingMessage:
     return StreamingMessage(
         content="hi",
@@ -231,80 +191,84 @@ def _message(**metadata: object) -> StreamingMessage:
     )
 
 
-async def test_a_running_tool_is_not_the_model_thinking(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Quiet while a tool runs: the model is not thinking, so its engine
-    is not asked, and the wait has no reason."""
-    asked: list[bool] = []
+class TestAQuietStream:
+    """Each stream says ``first``, is quiet, then answers."""
 
-    async def explain() -> str:
-        asked.append(True)
-        return "thinking"
+    @pytest.fixture
+    def asked(self, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+        """Each time the engine was asked why; it says ``loading``. A stream
+        counts as quiet after 0.05s."""
+        asked: list[bool] = []
 
-    async def tool_then_text() -> AsyncIterator[StreamingMessage]:
-        yield _message(event="tool", tool="run_code")
-        await asyncio.sleep(0.2)
-        yield _message()
+        async def explain() -> str:
+            asked.append(True)
+            return "loading"
 
-    _quick(monkeypatch)
-    monkeypatch.setattr(sse, "waiting_reason", explain)
-    frames = _frames([f async for f in sse._events(tool_then_text())])
+        quick = functools.partial(sse.announce_waiting, every=0.05)
+        monkeypatch.setattr(sse, "announce_waiting", quick)
+        monkeypatch.setattr(sse, "waiting_reason", explain)
+        return asked
 
-    waits = [data for name, data in frames if name == "waiting"]
-    assert waits and all(wait["reason"] is None for wait in waits)
-    assert asked == []
+    @staticmethod
+    async def _frames(*first: StreamingMessage) -> list[tuple[str, dict[str, Any]]]:
+        async def stream() -> AsyncIterator[StreamingMessage]:
+            for message in first:
+                yield message
+            await asyncio.sleep(0.2)
+            yield _message()
 
+        frames = []
+        async for frame in sse._events(stream()):
+            head, data = frame.strip().split("\n")
+            frames.append((head.removeprefix("event: "), json.loads(data[6:])))
+        return frames
 
-async def test_quiet_after_the_model_starts_thinking_says_why(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Thinking is a trail row, not a tool: the quiet after it is the
-    model's, so its engine is asked why."""
+    async def test_it_sends_how_long_and_why(self, asked: list[bool]) -> None:
+        frames = await self._frames()
 
-    async def explain() -> str:
-        return "thinking"
+        names = [name for name, _ in frames]
+        assert names[0] == "connect"
+        assert names.index("waiting") < names.index("chunk")
+        # The words the bubble shows are the server's.
+        assert frames[names.index("waiting")][1] == {
+            "seconds": 0,
+            "reason": "loading",
+            "label": "loading - 0s",
+        }
 
-    async def thinking_then_text() -> AsyncIterator[StreamingMessage]:
-        yield _message(event="tool", tool="", label="Thinking")
-        await asyncio.sleep(0.2)
-        yield _message()
+    @pytest.mark.parametrize(
+        ("step", "reason"),
+        [
+            # The model is not thinking: its engine is not asked.
+            ({"tool": "run_code"}, None),
+            # A trail row, not a tool: the quiet after it is the model's.
+            ({"tool": "", "label": "Thinking"}, "loading"),
+        ],
+        ids=["tool", "thinking"],
+    )
+    async def test_a_running_tool_is_not_the_model_thinking(
+        self, asked: list[bool], step: dict[str, str], reason: str | None
+    ) -> None:
+        frames = await self._frames(_message(event="tool", **step))
 
-    _quick(monkeypatch)
-    monkeypatch.setattr(sse, "waiting_reason", explain)
-    frames = _frames([f async for f in sse._events(thinking_then_text())])
+        waits = [data["reason"] for name, data in frames if name == "waiting"]
+        assert waits and set(waits) == {reason}
+        assert bool(asked) is (reason is not None)
 
-    waits = [data for name, data in frames if name == "waiting"]
-    assert waits and all(wait["reason"] == "thinking" for wait in waits)
+    async def test_a_prompt_being_read_shows_its_progress(
+        self, asked: list[bool], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """What the server pushes mid-read reaches the next waiting frame,
+        over the turn's reason."""
+        seen = waiting.Prefill()
+        monkeypatch.setattr(sse, "watch_prefill", lambda: seen)
+        read = functools.partial(vars(seen).update, total=1_000, processed=500)
+        asyncio.get_running_loop().call_later(0.1, read)
 
+        frames = await self._frames()
 
-async def test_a_quiet_stream_sends_how_long_and_why(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def explain() -> str:
-        return "loading"
-
-    async def slow() -> AsyncIterator[StreamingMessage]:
-        await asyncio.sleep(0.2)
-        yield StreamingMessage(
-            content="hi",
-            is_final=False,
-            is_delta=True,
-            message_id="m",
-            conversation_id="c",
-            timestamp=datetime.now(UTC),
-        )
-
-    _quick(monkeypatch)
-    monkeypatch.setattr(sse, "waiting_reason", explain)
-    frames = _frames([f async for f in sse._events(slow())])
-
-    names = [name for name, _ in frames]
-    assert names[0] == "connect" and "chunk" in names
-    waits = [data for name, data in frames if name == "waiting"]
-    assert waits and names.index("waiting") < names.index("chunk")
-    # The words the bubble shows are the server's.
-    assert waits[0] == {"seconds": 0, "reason": "loading", "label": "loading - 0s"}
+        waits = [data["reason"] for name, data in frames if name == "waiting"]
+        assert waits[0] == "loading" and waits[-1] == "prefill 50% · 500 / 1,000"
 
 
 async def test_a_connection_that_never_opened_is_tried_again() -> None:

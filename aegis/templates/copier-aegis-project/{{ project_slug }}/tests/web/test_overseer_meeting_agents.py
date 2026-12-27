@@ -5,7 +5,6 @@ from the Meetings page."""
 
 import json
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -14,27 +13,19 @@ from app.components.web_frontend import overseer_meetings
 from app.services.meetings.domains.accounts.service import keep_agent
 from app.services.meetings.models import MeetingStatus
 from app.services.meetings.service import MeetingsService, transition
-from app.services.system.models import ComponentStatus
 from tests._meetings import MEET, PIXEL_PNG, hold_the_bot, signed_in_state
 from tests._secret_settings import use_store
 from tests.web.dom import location, none, one, select, text
-from tests.web.overseer import page_html, sign_in, status_with
+from tests.web.overseer import MEETINGS, overseer_with, page_html
 
 PAGE = overseer_meetings.PAGE
 AGENTS = f"{PAGE}/agents"
 PARTIALS = overseer_meetings.PARTIALS
-MEETINGS = ComponentStatus(name="meetings", message="Meetings ready")
 HX = {"HX-Request": "true"}
 SIGNED_IN = signed_in_state()
 
 
-@pytest.fixture
-def overseer(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_client_with_db: TestClient
-) -> TestClient:
-    """Signed in as an admin, on the test's own session."""
-    sign_in(app, monkeypatch, status_with(services=[MEETINGS]))
-    return async_client_with_db
+overseer = overseer_with(services=[MEETINGS])
 
 
 async def test_each_agent_says_who_it_is_its_sign_in_and_where_it_is(

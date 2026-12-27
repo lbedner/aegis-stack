@@ -8,76 +8,41 @@ with a cursor-level listener, so ORM caching cannot mask a round trip.
 from datetime import date
 
 import pytest
-from sqlalchemy import event
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.domains.detection import declare_recurring
 from app.services.finance.domains.planning import budgets
 from app.services.finance.service import FinanceService
 from app.services.finance.utils import current_period_month
-
-
-class QueryCounter:
-    """Counts statements hitting the database through a sync engine."""
-
-    def __init__(self, async_engine) -> None:
-        self._engine = async_engine.sync_engine
-        self.count = 0
-
-    def _increment(self, *args: object, **kwargs: object) -> None:
-        self.count += 1
-
-    def __enter__(self) -> "QueryCounter":
-        event.listen(self._engine, "before_cursor_execute", self._increment)
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        event.remove(self._engine, "before_cursor_execute", self._increment)
-
-
-async def _checking(svc: FinanceService) -> int:
-    account = await svc.create_manual_account(
-        name="Checking",
-        account_type="checking",
-        classification="asset",
-        owner_user_id=1,
-        current_balance=500_000,
-    )
-    return account.id
+from tests._session import statements
+from tests.services._finance_factories import seed_account, seed_budget_line
 
 
 async def _budget_line(svc: FinanceService, hint: str, cents: int) -> None:
     category = await svc.get_or_create_category_from_hint(hint)
     assert category is not None
-    await svc.upsert_budget_line(
-        owner_user_id=1,
-        period_month=current_period_month(),
-        category_id=category.id,
-        payee_key=None,
-        payee_label=None,
-        allocated_amount=cents,
-    )
+    await seed_budget_line(svc, category.id, cents, current_period_month())
 
 
 class TestProjectionDrawdownsAreBatched:
     @pytest.mark.asyncio
     async def test_query_count_does_not_grow_with_budget_lines(
-        self, svc: FinanceService, async_engine
+        self, svc: FinanceService
     ) -> None:
-        await _checking(svc)
+        await seed_account(svc, current_balance=500_000)
         for hint in ("Groceries", "Fuel"):
             await _budget_line(svc, hint, 40_000)
 
-        with QueryCounter(async_engine) as small:
+        with statements() as small:
             await svc.project_balances(owner_user_id=1, days=60)
 
         for hint in ("Dining", "Streaming", "Utilities", "Travel"):
             await _budget_line(svc, hint, 25_000)
 
-        with QueryCounter(async_engine) as large:
+        with statements() as large:
             await svc.project_balances(owner_user_id=1, days=60)
 
-        assert large.count == small.count
+        assert len(large) == len(small)
 
 
 class TestBulkSoftDeleteIsBatched:
@@ -104,27 +69,27 @@ class TestBulkSoftDeleteIsBatched:
 
     @pytest.mark.asyncio
     async def test_query_count_does_not_grow_with_deleted_rows(
-        self, svc: FinanceService, async_engine
+        self, svc: FinanceService
     ) -> None:
-        account_id = await _checking(svc)
+        account_id = (await seed_account(svc, current_balance=500_000)).id
 
         first = await self._split_parents(svc, account_id, 2)
-        with QueryCounter(async_engine) as small:
+        with statements() as small:
             deleted = await svc.soft_delete_transactions(first, owner_user_id=1)
         assert deleted == 2
 
         second = await self._split_parents(svc, account_id, 6)
-        with QueryCounter(async_engine) as large:
+        with statements() as large:
             deleted = await svc.soft_delete_transactions(second, owner_user_id=1)
         assert deleted == 6
 
-        assert large.count == small.count
+        assert len(large) == len(small)
 
 
 class TestAnalystSnapshotIsBatched:
     @pytest.mark.asyncio
     async def test_query_count_does_not_grow_with_goals(
-        self, svc: FinanceService, async_db_session: AsyncSession, async_engine
+        self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
         from app.services.finance.domains.detection import analyst
 
@@ -135,7 +100,7 @@ class TestAnalystSnapshotIsBatched:
             # instead - importing an empty PACKAGE succeeds.)
             pytest.skip("analyst not present in this stack (no AI)")
 
-        await _checking(svc)
+        await seed_account(svc, current_balance=500_000)
         await svc.create_virtual_goal(
             owner_user_id=1, name="Vacation", target_amount=500_000
         )
@@ -143,17 +108,17 @@ class TestAnalystSnapshotIsBatched:
         # Warm-up: first call pays one-time get-or-create costs (budget
         # row, currency) that would skew the comparison.
         await analyst.build_finance_snapshot(async_db_session, owner_user_id=1)
-        with QueryCounter(async_engine) as small:
+        with statements() as small:
             await analyst.build_finance_snapshot(async_db_session, owner_user_id=1)
 
         for name in ("Roof", "Car", "Emergency"):
             await svc.create_virtual_goal(
                 owner_user_id=1, name=name, target_amount=250_000
             )
-        with QueryCounter(async_engine) as large:
+        with statements() as large:
             await analyst.build_finance_snapshot(async_db_session, owner_user_id=1)
 
-        assert large.count == small.count
+        assert len(large) == len(small)
 
 
 class TestBudgetSuggestionAliasesAreBatched:
@@ -198,9 +163,9 @@ class TestBudgetSuggestionAliasesAreBatched:
 
     @pytest.mark.asyncio
     async def test_query_count_does_not_grow_with_streams(
-        self, svc: FinanceService, async_db_session: AsyncSession, async_engine
+        self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
-        account_id = await _checking(svc)
+        account_id = (await seed_account(svc, current_balance=500_000)).id
 
         await self._confirmed_uncategorized_stream(
             svc, async_db_session, account_id, "Rent"
@@ -208,14 +173,14 @@ class TestBudgetSuggestionAliasesAreBatched:
         # Warm-up: the first call pays one-time get-or-create costs
         # (budget row, currency) that would skew the comparison.
         await budgets.suggest_budget_lines(async_db_session, owner_user_id=1)
-        with QueryCounter(async_engine) as small:
+        with statements() as small:
             await budgets.suggest_budget_lines(async_db_session, owner_user_id=1)
 
         for name in ("Water", "Power", "Internet"):
             await self._confirmed_uncategorized_stream(
                 svc, async_db_session, account_id, name
             )
-        with QueryCounter(async_engine) as large:
+        with statements() as large:
             await budgets.suggest_budget_lines(async_db_session, owner_user_id=1)
 
-        assert large.count == small.count
+        assert len(large) == len(small)

@@ -5,12 +5,10 @@ pydantic-ai loop, and the chat_kit test directory is what gets pruned on
 langchain-framework and memory-backend stacks.
 """
 
-from collections.abc import Generator
 from dataclasses import dataclass
 from typing import Any
 
 from pydantic_ai.models.test import TestModel
-import pytest
 
 from app.core.tools import register_tool, unregister_tool
 from app.services.ai.domains.chat.chat_kit import ChatScope, DoneFrame, ToolChatAgent
@@ -20,17 +18,6 @@ from app.services.ai.domains.chat.tools import resolve_tools
 @dataclass
 class _Deps:
     subject_id: int
-
-
-@pytest.fixture
-def registered_lookup() -> Generator[str]:
-    async def lookup(key: str) -> str:
-        """Look up a value for a key."""
-        return f"val-{key}"
-
-    register_tool("lookup", lookup, effect="read")
-    yield "lookup"
-    unregister_tool("lookup")
 
 
 async def _turn(tool: str, scope: ChatScope) -> list[Any]:

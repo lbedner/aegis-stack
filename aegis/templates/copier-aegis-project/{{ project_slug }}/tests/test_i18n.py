@@ -1,5 +1,7 @@
 """Tests for i18n locale completeness and translation mechanics."""
 
+import pytest
+
 from app.i18n.locales.en import MESSAGES as EN_MESSAGES
 from app.i18n.locales.zh import MESSAGES as ZH_MESSAGES
 from app.i18n.registry import set_locale, translate
@@ -27,13 +29,12 @@ def test_translate_unknown_key_returns_raw_key() -> None:
     assert translate("nonexistent.key") == "nonexistent.key"
 
 
-def test_translate_falls_back_to_english() -> None:
-    """Missing locale key falls back to English value."""
+def test_translate_falls_back_to_english(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A key its locale lacks reads as the English value."""
     set_locale("zh")
-    # shared.error exists in both, verify fallback works for a key only in en
-    result = translate("shared.error")
-    assert result  # Should return the English value, not the raw key
-    assert result != "shared.error"
+    assert translate("shared.error") == ZH_MESSAGES["shared.error"]
+    monkeypatch.delitem(ZH_MESSAGES, "shared.error")
+    assert translate("shared.error") == EN_MESSAGES["shared.error"]
 
 
 def test_translate_interpolation() -> None:
@@ -45,8 +46,8 @@ def test_translate_interpolation() -> None:
 
 
 def test_translate_missing_format_kwargs_returns_template() -> None:
-    """Missing format kwargs return the unformatted template string."""
+    """Missing format kwargs return the unformatted template, no crash."""
     set_locale("en")
-    # Call with missing kwargs — should return template without crashing
-    result = translate("main.unsupported_lang")
-    assert "{lang}" in result or "lang" in result
+    key = "main.unsupported_lang"
+    assert translate(key) == EN_MESSAGES[key]
+    assert "{lang}" in EN_MESSAGES[key]

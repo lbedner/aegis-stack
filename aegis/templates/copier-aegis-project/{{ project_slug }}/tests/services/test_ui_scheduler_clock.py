@@ -47,25 +47,46 @@ def test_cron_jobs_sit_on_the_ring_at_their_time_of_day() -> None:
     assert (sync["at"], sync["angle"]) == ("03:30", pytest.approx(52.5))
 
 
-def test_frequent_interval_jobs_light_the_inner_band_instead_of_the_ring() -> None:
+def test_the_clock_has_its_hand_at_now_and_each_job_where_it_runs() -> None:
+    """A job that runs often lights the inner band instead of the ring."""
     clock = ui_scheduler.clock(TASKS, NOW, UTC)
-    assert [j["name"] for j in clock["cron"]] == ["Database backup", "Payment sync"]
+    assert clock["hand"] == 90
+    assert clock["seconds_since_midnight"] == 6 * 3600
+    assert [(j["name"], j["next"]) for j in clock["cron"]] == [
+        ("Database backup", True),
+        ("Payment sync", False),
+    ]
     assert clock["interval"] == [{"name": "Scheduler Heartbeat", "every": "Every 15s"}]
     assert clock["band"]["continuous"] is True
 
 
 def test_a_daily_interval_job_is_a_dot_at_its_time_of_day() -> None:
     """Every 1d fires at the same time each day, so it belongs on the ring."""
-    daily = {"job_id": "cleanup", "name": "Token cleanup", "next_run": "2026-09-27T04:00:00+00:00", "schedule": "Every 1d"}
+    daily = {
+        "job_id": "cleanup",
+        "name": "Token cleanup",
+        "next_run": "2026-09-27T04:00:00+00:00",
+        "schedule": "Every 1d",
+    }
     clock = ui_scheduler.clock([daily], NOW, UTC)
     (job,) = clock["cron"]
-    assert (job["name"], job["at"], job["angle"], job["every"]) == ("Token cleanup", "04:00", 60, "Every 1d")
+    assert (job["name"], job["at"], job["angle"], job["every"]) == (
+        "Token cleanup",
+        "04:00",
+        60,
+        "Every 1d",
+    )
     assert clock["interval"] == []
     assert clock["band"] == {"continuous": False, "dots": []}
 
 
 def test_an_hourly_interval_job_is_a_dot_on_the_band_for_each_run() -> None:
-    every_2h = {"job_id": "sync", "name": "Sync", "next_run": "2026-09-26T07:00:00+00:00", "schedule": "Every 2h"}
+    every_2h = {
+        "job_id": "sync",
+        "name": "Sync",
+        "next_run": "2026-09-26T07:00:00+00:00",
+        "schedule": "Every 2h",
+    }
     clock = ui_scheduler.clock([every_2h], NOW, UTC)
     assert clock["cron"] == []
     assert len(clock["band"]["dots"]) == 12
@@ -75,17 +96,19 @@ def test_an_hourly_interval_job_is_a_dot_on_the_band_for_each_run() -> None:
 
 @pytest.mark.parametrize(
     ("schedule", "seconds"),
-    [("Every 15s", 15), ("Every 5m", 300), ("Every 2h", 7200), ("Every 1.5h", 5400), ("Every 1d", 86400), ("Cron: hour=2", None)],
+    [
+        ("Every 15s", 15),
+        ("Every 5m", 300),
+        ("Every 2h", 7200),
+        ("Every 1.5h", 5400),
+        ("Every 1d", 86400),
+        ("Cron: hour=2", None),
+    ],
 )
-def test_interval_periods_are_read_from_the_schedule(schedule: str, seconds: float | None) -> None:
+def test_interval_periods_are_read_from_the_schedule(
+    schedule: str, seconds: float | None
+) -> None:
     assert ui_scheduler.interval_seconds(schedule) == seconds
-
-
-def test_the_hand_is_now_and_the_next_job_is_marked() -> None:
-    clock = ui_scheduler.clock(TASKS, NOW, UTC)
-    assert clock["hand"] == 90
-    assert clock["seconds_since_midnight"] == 6 * 3600
-    assert [j["next"] for j in clock["cron"]] == [True, False]
 
 
 def test_times_are_read_in_the_scheduler_timezone() -> None:

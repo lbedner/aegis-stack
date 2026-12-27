@@ -7,11 +7,29 @@ row, which is exactly what approval executes, so what the user sees and
 what runs cannot diverge.
 """
 
+import json
+from types import SimpleNamespace
 from typing import Any
 
+import flet as ft
 import pytest
 
-from tests.components.frontend._tree import rendered
+from app.components.frontend.controls.buttons import IconCopyButton
+from app.components.frontend.controls.chat.attachments_ui import ReplayRetention
+from app.components.frontend.controls.chat.components import (
+    CARD_WIDTH,
+    PendingChangeBatchCard,
+    components_from_trace,
+    render_component,
+)
+from app.components.frontend.controls.chat.drawn_card import DrawnCard
+from app.components.frontend.controls.chat.message import ChatMessageBubble
+from app.components.frontend.controls.chat.panel import ChatPanel
+from app.components.frontend.dashboard.modals.modal_sections.chart_line import (
+    LineChartCard,
+)
+from app.components.frontend.theme import AegisTheme as Theme
+from tests.components.frontend._tree import accent_texts, rendered, texts, walk
 
 pytestmark = pytest.mark.usefixtures("card_tools")
 
@@ -27,187 +45,107 @@ _CHANGE = {
 }
 
 
-async def _noop_action(change_id: int, action: str) -> dict[str, Any] | None:
+async def _noop_action(*_: Any) -> None:
     return None
 
 
-class TestComponentRegistry:
-    def test_a_known_kind_renders(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
+def _card(change: dict[str, Any]) -> Any:
+    """The card for a stored change, or for a batch of them."""
+    kind = "pending_change_batch" if "batch_id" in change else "pending_change"
+    return render_component(
+        kind, change, on_action=_noop_action, on_batch_action=_noop_action
+    )
 
-        card = render_component("pending_change", _CHANGE, on_action=_noop_action)
-        assert card is not None
-        assert "Categorize a transaction" in rendered(card)
 
-    def test_an_unknown_kind_renders_nothing(self) -> None:
-        """A payload the frontend does not understand degrades to
-        absence, never to a crash or a raw dict on screen."""
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
+def _from_trace(*trace: dict[str, Any]) -> list[Any]:
+    return components_from_trace(
+        list(trace), on_action=_noop_action, on_batch_action=_noop_action
+    )
 
-        assert render_component("hologram", {"x": 1}, on_action=_noop_action) is None
+
+def _teal(card: Any) -> list[str]:
+    return accent_texts(card, Theme.Colors.PRIMARY)
+
+
+def test_an_unknown_kind_renders_nothing() -> None:
+    """A payload the frontend does not understand degrades to absence,
+    never to a crash or a raw dict on screen."""
+    assert render_component("hologram", {"x": 1}, on_action=_noop_action) is None
 
 
 class TestPendingChangeCard:
     def test_a_pending_card_shows_the_stored_row_and_both_actions(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
+        """Unfolded, and narrow: a confirmation is a focused decision, not
+        a banner stretched across the transcript."""
+        card = _card(
+            {
+                **_CHANGE,
+                "proposed_by_agent": "mcp:claude-code",
+                "error": "Transaction 999 not found.",
+            }
         )
-
-        card = render_component("pending_change", _CHANGE, on_action=_noop_action)
         text = rendered(card)
-        assert "Shelly's Deli ($8.97 on 2026-06-10)" in text
-        assert "Food & Dining:Eating Out" in text
-        assert "Approve" in text
-        assert "Reject" in text
+        for shown in (
+            "Categorize a transaction",
+            "Shelly's Deli ($8.97 on 2026-06-10)",
+            "Food & Dining:Eating Out",
+            "Approve",
+            "Reject",
+            "mcp:claude-code",
+            "Transaction 999 not found.",
+        ):
+            assert shown in text
+        assert card.width == CARD_WIDTH <= 440
 
-    def test_a_card_names_who_proposed_it(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        card = render_component(
-            "pending_change",
-            {**_CHANGE, "proposed_by_agent": "mcp:claude-code"},
-            on_action=_noop_action,
-        )
-
-        assert "mcp:claude-code" in rendered(card)
-
-    def test_a_resolved_card_drops_the_actions(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-        from tests.components.frontend._tree import texts
-
-        resolved = {**_CHANGE, "status": "approved"}
-        card = render_component("pending_change", resolved, on_action=_noop_action)
-        tokens = texts(card)
-        assert "Approved" in tokens  # the status chip
-        assert "Approve" not in tokens  # the button label, gone
-        assert "Reject" not in tokens
+    def test_a_resolved_card_folds_to_its_title_and_outcome(self) -> None:
+        """A decided card is history, not homework: its actions are gone,
+        and its detail opens on demand."""
+        card = _card({**_CHANGE, "status": "approved"})
+        shown = texts(card)
+        assert "Categorize a transaction" in shown
+        assert "Approved" in shown  # the status chip
+        assert "Approve" not in shown  # the button label, gone
+        assert "Reject" not in shown
+        opened = []
+        for _ in range(3):
+            opened.append("Shelly's Deli" in rendered(card))
+            card.toggle_expanded()
+        assert opened == [False, True, False]
 
     def test_a_withdrawn_card_says_so_and_why(self) -> None:
         """A withdrawal is stored as a rejection with a note, but it is not
         the user's "no" - it is the assistant taking its own card back.
         The card says Withdrawn, and shows the reason, even folded."""
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-        from tests.components.frontend._tree import texts
-
         withdrawn = {
             **_CHANGE,
             "status": "rejected",
             "note": "Withdrawn by finance-assistant. Superseded by the five-row card.",
         }
-        card = render_component("pending_change", withdrawn, on_action=_noop_action)
-        tokens = texts(card)
-        assert "Withdrawn" in tokens
-        assert "Rejected" not in tokens
-        assert any("Superseded by the five-row card" in t for t in tokens)
+        shown = texts(_card(withdrawn))
+        assert "Withdrawn" in shown
+        assert "Rejected" not in shown
+        assert any("Superseded by the five-row card" in t for t in shown)
 
-    def test_an_execution_error_is_shown_on_the_card(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
+    @pytest.mark.parametrize("answer", ["approved", None])
+    async def test_a_history_card_refreshes_to_the_queues_truth(
+        self, answer: str | None
+    ) -> None:
+        """A card rendered from a history snapshot says whatever was true at
+        propose time; acting on another surface must reach it. A fetch that
+        failed leaves it alone."""
+        card = _card(_CHANGE)
+        asked: list[int] = []
 
-        errored = {**_CHANGE, "error": "Transaction 999 not found."}
-        card = render_component("pending_change", errored, on_action=_noop_action)
-        assert "Transaction 999 not found." in rendered(card)
+        async def fetch(change_id: int) -> dict[str, Any] | None:
+            asked.append(change_id)
+            return {**_CHANGE, "status": answer} if answer else None
 
+        await card.refresh_from(fetch)
 
-class TestTraceExtraction:
-    def test_propose_calls_become_cards_and_other_tools_do_not(self) -> None:
-        """The trail is the transport: a propose result carries the
-        pending-change data, and the renderer turns exactly those
-        entries into cards."""
-        import json
-
-        from app.components.frontend.controls.chat.components import (
-            components_from_trace,
-        )
-
-        trace = [
-            {"tool": "ledger", "args": "months=3", "result": "{...}"},
-            {
-                "tool": "propose",
-                "args": "",
-                "result": json.dumps(
-                    {
-                        "pending_change_id": 7,
-                        "change_type": "transaction.categorize",
-                        "title": "Categorize a transaction",
-                        "status": "pending",
-                        "display": _CHANGE["display"],
-                    }
-                ),
-            },
-            {"tool": "propose", "args": "", "result": "not json at all"},
-        ]
-
-        cards = components_from_trace(trace, on_action=_noop_action)
-
-        assert len(cards) == 1
-        assert "Categorize a transaction" in rendered(cards[0])
-
-
-class TestCardGeometry:
-    def test_the_card_is_narrow_and_never_message_width(self) -> None:
-        """A confirmation is a focused decision, not a banner: the card
-        holds a fixed narrow width instead of stretching across the
-        transcript."""
-        from app.components.frontend.controls.chat.components import (
-            CARD_WIDTH,
-            render_component,
-        )
-
-        card = render_component("pending_change", _CHANGE, on_action=_noop_action)
-        assert card.width == CARD_WIDTH
-        assert CARD_WIDTH <= 440
-
-
-class TestCardStateSync:
-    def test_a_history_card_refreshes_to_the_queues_truth(self) -> None:
-        """A card rendered from a history snapshot says whatever was
-        true at propose time; acting on another surface must reach it.
-        ``refresh_from`` re-renders from a queue fetch."""
-        import asyncio
-
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        card = render_component("pending_change", _CHANGE, on_action=_noop_action)
-        assert "Approve" in rendered(card)
-
-        async def fetch(change_id: int):
-            assert change_id == 7
-            return {**_CHANGE, "status": "approved"}
-
-        asyncio.run(card.refresh_from(fetch))
-
-        text = rendered(card)
-        assert "Approved" in text
-        assert "Reject" not in text
-
-    def test_a_failed_fetch_leaves_the_card_alone(self) -> None:
-        import asyncio
-
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        card = render_component("pending_change", _CHANGE, on_action=_noop_action)
-
-        async def fetch(change_id: int):
-            return None
-
-        asyncio.run(card.refresh_from(fetch))
-        assert "Approve" in rendered(card)
+        assert asked == [7]
+        shown = texts(card)
+        assert ("Approved" in shown) is bool(answer)
+        assert ("Approve" in shown, "Reject" in shown) == (not answer, not answer)
 
 
 _BATCH = {
@@ -235,237 +173,72 @@ _BATCH = {
 }
 
 
-async def _noop_batch_action(batch_id, action, exclude_ids):
-    return None
-
-
 class TestBatchCard:
-    def _card(self):
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        return render_component(
-            "pending_change_batch",
-            _BATCH,
-            on_action=_noop_action,
-            on_batch_action=_noop_batch_action,
-        )
-
-    def test_a_batch_renders_every_row_and_both_bulk_actions(self) -> None:
-        card = self._card()
-        text = rendered(card)
-        assert "Store 0" in text and "Store 1" in text
-        assert "Approve all (2)" in text
-        assert "Reject all" in text
-
     def test_a_veto_shrinks_the_approve_count(self) -> None:
         """Vetoing a row is a per-row decision inside the one bulk
         decision: the approve button says exactly how many will land."""
-        card = self._card()
-        card.toggle_veto(11)
-        assert "Approve all (1)" in rendered(card)
-        card.toggle_veto(11)
-        assert "Approve all (2)" in rendered(card)
+        card = _card(_BATCH)
+        text = rendered(card)
+        assert "Store 0" in text and "Store 1" in text
+        assert "Reject all" in text
+        for left in (2, 1, 2):
+            assert f"Approve all ({left})" in rendered(card)
+            card.toggle_veto(11)
 
-    def test_a_resolved_batch_shows_the_outcome_summary(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        resolved = {
-            **_BATCH,
-            "items": [
-                {**_BATCH["items"][0], "status": "approved"},
-                {**_BATCH["items"][1], "status": "rejected"},
-            ],
-        }
-        card = render_component(
-            "pending_change_batch",
-            resolved,
-            on_action=_noop_action,
-            on_batch_action=_noop_batch_action,
+    def test_a_resolved_batch_folds_to_its_outcome(self) -> None:
+        first, second = _BATCH["items"]
+        card = _card(
+            {
+                **_BATCH,
+                "items": [
+                    {**first, "status": "approved"},
+                    {**second, "status": "rejected"},
+                ],
+            }
         )
         text = rendered(card)
         assert "1 approved" in text
         assert "1 rejected" in text
         assert "Approve all" not in text
+        assert "Store 0" not in text  # rows folded away
+        card.toggle_expanded()
+        assert "Store 0" in rendered(card)
 
-
-class TestBatchTraceExtraction:
-    def test_a_propose_many_result_becomes_one_batch_card(self) -> None:
-        """A trace kept before markers names its batch; the card reads its
-        rows from the queue, as a marker's card does."""
-        import asyncio
-        import json
-
-        from app.components.frontend.controls.chat.components import (
-            components_from_trace,
-        )
-
-        trace = [
-            {"tool": "propose_many", "args": "", "result": json.dumps(_BATCH)},
-        ]
-        cards = components_from_trace(
-            trace, on_action=_noop_action, on_batch_action=_noop_batch_action
-        )
-        assert [c._batch_id for c in cards] == ["b-1"]
-
-        async def fetch(batch_id: str) -> list[dict[str, Any]]:
-            return _BATCH["items"]
-
-        asyncio.run(cards[0].refresh_from(fetch))
-        assert "Approve all (2)" in rendered(cards[0])
-
-
-class TestWithdrawnOutcomeSummary:
     def test_a_withdrawn_batch_says_withdrawn_not_rejected(self) -> None:
         """The assistant retracting its own card is not the user saying
         no; the folded summary keeps that distinction."""
-        from app.components.frontend.controls.chat.components import (
-            PendingChangeBatchCard,
-        )
-
         items = [
             {"id": 1, "status": "rejected", "note": "Withdrawn by x."},
             {"id": 2, "status": "rejected", "note": "Withdrawn by x."},
             {"id": 3, "status": "rejected"},
         ]
-        assert (
-            PendingChangeBatchCard._outcome_summary(items) == "1 rejected, 2 withdrawn"
-        )
-
-
-class TestResolvedCardsCollapse:
-    def test_a_resolved_card_collapses_to_one_line(self) -> None:
-        """A decided card is history, not homework: it folds to its
-        title and outcome, expandable on demand."""
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        card = render_component(
-            "pending_change",
-            {**_CHANGE, "status": "approved"},
-            on_action=_noop_action,
-        )
-        text = rendered(card)
-        assert "Categorize a transaction" in text
-        assert "Approved" in text
-        assert "Shelly's Deli" not in text  # detail folded away
-
-    def test_the_fold_opens_on_demand(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        card = render_component(
-            "pending_change",
-            {**_CHANGE, "status": "approved"},
-            on_action=_noop_action,
-        )
-        card.toggle_expanded()
-        assert "Shelly's Deli" in rendered(card)
-        card.toggle_expanded()
-        assert "Shelly's Deli" not in rendered(card)
-
-    def test_a_pending_card_never_collapses(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        card = render_component("pending_change", _CHANGE, on_action=_noop_action)
-        assert "Shelly's Deli" in rendered(card)
-
-    def test_a_resolved_batch_collapses_to_its_summary(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        resolved = {
-            **_BATCH,
-            "items": [
-                {**_BATCH["items"][0], "status": "approved"},
-                {**_BATCH["items"][1], "status": "rejected"},
-            ],
-        }
-        card = render_component(
-            "pending_change_batch",
-            resolved,
-            on_action=_noop_action,
-            on_batch_action=_noop_batch_action,
-        )
-        text = rendered(card)
-        assert "1 approved" in text
-        assert "Store 0" not in text  # rows folded away
-        card.toggle_expanded()
-        assert "Store 0" in rendered(card)
+        summary = PendingChangeBatchCard._outcome_summary(items)
+        assert summary == "1 rejected, 2 withdrawn"
 
 
 class TestTargetCategoryHighlight:
     """A "before → after" value renders its target in accent teal: the
     eye lands on what will change, not on the prose around it."""
 
-    @staticmethod
-    def _accent_texts(card: Any) -> list[str]:
-        from app.components.frontend.theme import AegisTheme as Theme
-        from tests.components.frontend._tree import accent_texts
-
-        return accent_texts(card, Theme.Colors.PRIMARY)
-
-    def test_the_single_card_target_is_teal(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        change = {
-            **_CHANGE,
-            "display": [
-                {"label": "Transaction", "value": "Shelly's Deli ($8.97)"},
-                {
-                    "label": "Category",
-                    "value": "Uncategorized \u2192 Food & Dining:Eating Out",
-                },
-            ],
+    def test_only_the_target_is_teal(self) -> None:
+        arrow = {
+            "label": "Category",
+            "value": "Uncategorized \u2192 Food & Dining:Eating Out",
         }
-        card = render_component("pending_change", change, on_action=_noop_action)
-        assert "Food & Dining:Eating Out" in self._accent_texts(card)
-        text = rendered(card)
-        assert "Uncategorized \u2192 " in text
-        assert "Food & Dining:Eating Out" in text
+        card = _card({**_CHANGE, "display": [_CHANGE["display"][0], arrow]})
+        assert _teal(card) == ["Food & Dining:Eating Out"]
+        assert "Uncategorized \u2192 " in rendered(card)
 
-    def test_a_batch_row_target_is_teal(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
+        assert any("Groceries" in t for t in _teal(_card(_BATCH)))
 
-        card = render_component(
-            "pending_change_batch",
-            _BATCH,
-            on_action=_noop_action,
-            on_batch_action=_noop_batch_action,
-        )
-        accents = self._accent_texts(card)
-        assert any("Groceries" in t for t in accents)
-
-    def test_a_rejected_row_stays_dim(self) -> None:
+    @pytest.mark.parametrize("batch", ["_BATCH", "_SPLIT_BATCH"])
+    def test_a_rejected_row_stays_dim(self, batch: str) -> None:
         """Teal marks what WILL happen; a rejected row won't."""
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        rejected = {
-            **_BATCH,
-            "items": [{**i, "status": "rejected"} for i in _BATCH["items"]],
-        }
-        card = render_component(
-            "pending_change_batch",
-            rejected,
-            on_action=_noop_action,
-            on_batch_action=_noop_batch_action,
-        )
+        rows = globals()[batch]
+        rejected = [{**item, "status": "rejected"} for item in rows["items"]]
+        card = _card({**rows, "items": rejected})
         card.toggle_expanded()
-        assert self._accent_texts(card) == []
+        assert _teal(card) == []
 
 
 _SPLIT_CHANGE = {
@@ -502,407 +275,220 @@ class TestReadableDetailRows:
     proposed, so it pops in accent teal the same way an arrow's target
     does; the subject line (payee/amount/date) is context, never teal."""
 
-    @staticmethod
-    def _teal(card: Any) -> list[str]:
-        from app.components.frontend.theme import AegisTheme as Theme
-        from tests.components.frontend._tree import accent_texts
-
-        return accent_texts(card, Theme.Colors.PRIMARY)
-
-    def test_the_single_card_keeps_each_split_line_separate(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        card = render_component("pending_change", _SPLIT_CHANGE, on_action=_noop_action)
-
-        assert "School supplies" in rendered(card)
-        assert "Groceries" in rendered(card)
-        # Never flattened into one dot-joined blob.
-        assert "School supplies  ·" not in rendered(card)
+    @pytest.mark.parametrize("change", [_SPLIT_CHANGE, _SPLIT_BATCH])
+    def test_each_split_line_is_its_own_with_its_amount_teal(
+        self, change: dict[str, Any]
+    ) -> None:
+        card = _card(change)
+        shown = texts(card)
+        assert "School supplies" in shown
+        assert "Groceries" in shown
+        teal = _teal(card)
+        assert "$3.99" in teal
+        assert "$16.48" in teal
+        assert "Target ($20.47 on Aug 27, 2026)" not in teal
+        # OUTLINE is a border token, near-invisible as body text on a dark
+        # card: a live label needs SecondaryText's own legible default.
+        (label,) = [
+            n for n in walk(card) if getattr(n, "value", None) == "School supplies"
+        ]
+        assert label.color != ft.Colors.OUTLINE
 
     def test_a_memo_carrying_value_teals_only_the_price(self) -> None:
         """ "$3.99 · groceries" highlights the money, not the prose - a
         wall of teal marks nothing."""
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
+        memo = {"label": "Groceries", "value": "$3.99 · root beer and candy"}
+        display = [_SPLIT_CHANGE["display"][0], memo]
+        card = _card({**_SPLIT_CHANGE, "display": display})
 
-        change = {
-            **_SPLIT_CHANGE,
-            "display": [
-                _SPLIT_CHANGE["display"][0],
-                {"label": "Groceries", "value": "$3.99 · root beer and candy"},
-            ],
-        }
-        card = render_component("pending_change", change, on_action=_noop_action)
-
-        teal = self._teal(card)
+        teal = _teal(card)
         assert "$3.99" in teal
         assert not any("root beer" in t for t in teal)
         assert "root beer and candy" in rendered(card)
 
-    def test_the_single_card_teals_plain_values_but_not_the_subject(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
 
-        card = render_component("pending_change", _SPLIT_CHANGE, on_action=_noop_action)
-
-        teal = self._teal(card)
-        assert "$3.99" in teal
-        assert "$16.48" in teal
-        assert "Target ($20.47 on Aug 27, 2026)" not in teal
-
-    def test_the_batch_card_keeps_each_split_line_separate_and_teal(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        card = render_component(
-            "pending_change_batch",
-            _SPLIT_BATCH,
-            on_action=_noop_action,
-            on_batch_action=_noop_batch_action,
-        )
-
-        text = rendered(card)
-        assert "School supplies" in text
-        assert "Groceries" in text
-        assert "School supplies  ·" not in text
-        teal = self._teal(card)
-        assert "$3.99" in teal
-        assert "$16.48" in teal
-        assert "Target ($20.47 on Aug 27, 2026)" not in teal
-
-    def test_pending_labels_are_not_border_colored(self) -> None:
-        """OUTLINE is a border token, near-invisible as body text on a
-        dark card - a live label needs SecondaryText's own legible
-        default, not that."""
-        import flet as ft
-
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-        from tests.components.frontend._tree import walk
-
-        card = render_component(
-            "pending_change_batch",
-            _SPLIT_BATCH,
-            on_action=_noop_action,
-            on_batch_action=_noop_batch_action,
-        )
-        label = next(
-            n for n in walk(card) if getattr(n, "value", None) == "School supplies"
-        )
-        assert label.color != ft.Colors.OUTLINE
-
-    def test_a_rejected_batch_item_never_highlights(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            render_component,
-        )
-
-        rejected = {
-            **_SPLIT_BATCH,
-            "items": [{**_SPLIT_BATCH["items"][0], "status": "rejected"}],
-        }
-        card = render_component(
-            "pending_change_batch",
-            rejected,
-            on_action=_noop_action,
-            on_batch_action=_noop_batch_action,
-        )
-        card.toggle_expanded()
-
-        assert self._teal(card) == []
+_SINGLE_MARKER = {
+    "kind": "pending_change",
+    "pending_change_id": 7,
+    "change_type": "transaction.categorize",
+    "title": "Categorize a transaction",
+    "status": "pending",
+}
+_BATCH_MARKER = {
+    "kind": "pending_change_batch",
+    "batch_id": "b-9",
+    "change_type": "transaction.tag",
+    "title": "Tag a transaction",
+    "count": 9,
+}
 
 
-class TestMarkerTraceExtraction:
-    """The card builds from the trace's compact marker when present -
-    the clipped result blob is display-only and may be truncated JSON."""
+class TestTraceExtraction:
+    """The trail is the transport. A card builds from the trace's compact
+    marker when present - the clipped result blob is display-only and may be
+    truncated JSON."""
 
-    def test_a_marker_builds_the_batch_card_despite_a_mangled_result(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            components_from_trace,
-        )
-
-        trace = [
-            {
-                "tool": "propose_many",
-                "args": "",
-                "result": '{"batch_id": "b-9", "items": [{"trunca',
-                "component": {
-                    "kind": "pending_change_batch",
-                    "batch_id": "b-9",
-                    "change_type": "transaction.tag",
-                    "title": "Tag a transaction",
-                    "count": 9,
+    @pytest.mark.parametrize(
+        ("entry", "drawn"),
+        [
+            pytest.param(
+                {
+                    "tool": "propose_many",
+                    "result": '{"batch_id": "b-9", "items": [{"trunca',
+                    "component": _BATCH_MARKER,
                 },
-            },
-        ]
-        cards = components_from_trace(
-            trace, on_action=_noop_action, on_batch_action=_noop_batch_action
-        )
-        assert len(cards) == 1
-        assert cards[0]._batch_id == "b-9"
-
-    def test_a_single_marker_builds_the_single_card(self) -> None:
-        from app.components.frontend.controls.chat.components import (
-            components_from_trace,
-        )
-
-        trace = [
-            {
-                "tool": "propose",
-                "args": "",
-                "result": "not json at all",
-                "component": {
-                    "kind": "pending_change",
-                    "pending_change_id": 7,
-                    "change_type": "transaction.categorize",
-                    "title": "Categorize a transaction",
-                    "status": "pending",
+                ["b-9"],
+                id="a_batch_marker_despite_a_mangled_result",
+            ),
+            pytest.param(
+                {
+                    "tool": "propose",
+                    "result": "not json at all",
+                    "component": _SINGLE_MARKER,
                 },
-            },
-        ]
-        cards = components_from_trace(trace, on_action=_noop_action)
-        assert len(cards) == 1
-        assert cards[0]._change_id == 7
+                [7],
+                id="a_single_marker",
+            ),
+            # "Show the card again": one entry per card still open.
+            pytest.param(
+                {
+                    "tool": "pending",
+                    "result": '{"pending": [...]}',
+                    "component": [_BATCH_MARKER, _SINGLE_MARKER],
+                },
+                ["b-9", 7],
+                id="a_pending_listing_redraws_every_card",
+            ),
+            # Recorded before markers: the result itself is the change.
+            pytest.param(
+                {
+                    "tool": "propose",
+                    "result": json.dumps(
+                        {**_SINGLE_MARKER, "display": _CHANGE["display"]}
+                    ),
+                },
+                [7],
+                id="a_result_with_no_marker",
+            ),
+            # The identity fields lead the blob, so they survive a clip to
+            # invalid JSON: the card fetches its rows from the queue.
+            pytest.param(
+                {
+                    "tool": "propose_many",
+                    "result": '{"batch_id": "b-9", "change_type": "transaction.tag", '
+                    '"title": "Tag a transaction", "count": 9, "items": [{"id": 12, '
+                    '"display": [{"label": "Transaction", "value": "trunca',
+                },
+                ["b-9"],
+                id="a_clipped_result_with_no_marker",
+            ),
+            pytest.param(
+                {"tool": "propose", "result": "not json at all"}, [], id="no_change"
+            ),
+            pytest.param({"tool": "ledger", "result": "{...}"}, [], id="another_tool"),
+        ],
+    )
+    def test_an_entry_becomes_the_cards_it_names(
+        self, entry: dict[str, Any], drawn: list[int | str]
+    ) -> None:
+        cards = _from_trace({"args": "", **entry})
+        assert [getattr(c, "_batch_id", None) or c._change_id for c in cards] == drawn
+        titles = {7: "Categorize a transaction", "b-9": "Tag a transaction"}
+        for card, identity in zip(cards, drawn, strict=True):
+            assert titles[identity] in rendered(card)
 
-    def test_a_pending_listing_redraws_every_card(self) -> None:
-        """ "Show the card again" is a pending() call: its marker is a list,
-        one entry per card the assistant still has open."""
-        from app.components.frontend.controls.chat.components import (
-            components_from_trace,
-        )
+    async def test_a_batch_kept_before_markers_reads_its_rows_from_the_queue(
+        self,
+    ) -> None:
+        (card,) = _from_trace({"tool": "propose_many", "result": json.dumps(_BATCH)})
+        assert card._batch_id == "b-1"
 
-        trace = [
-            {
-                "tool": "pending",
-                "args": "",
-                "result": '{"pending": [...]}',
-                "component": [
-                    {
-                        "kind": "pending_change_batch",
-                        "batch_id": "b-1",
-                        "change_type": "transaction.categorize",
-                        "title": "Categorize",
-                        "count": 5,
-                    },
-                    {
-                        "kind": "pending_change",
-                        "pending_change_id": 7,
-                        "change_type": "transaction.tag",
-                        "title": "Tag",
-                        "status": "pending",
-                    },
-                ],
-            },
-        ]
-        cards = components_from_trace(
-            trace, on_action=_noop_action, on_batch_action=_noop_batch_action
-        )
-        assert [getattr(c, "_batch_id", None) for c in cards] == ["b-1", None]
-        assert cards[1]._change_id == 7
+        async def fetch(batch_id: str) -> list[dict[str, Any]]:
+            return _BATCH["items"]
 
-    def test_a_pre_marker_truncated_result_still_yields_the_card(self) -> None:
-        """Traces recorded before the marker existed clipped big batch
-        results to invalid JSON. The identity fields lead the blob, so
-        they survive the clip - salvage them and let the card fetch its
-        rows from the queue."""
-        from app.components.frontend.controls.chat.components import (
-            components_from_trace,
-        )
-
-        result = (
-            '{"batch_id": "97d8b137-ba64", "change_type": "transaction.tag", '
-            '"title": "Tag a transaction", "count": 9, "items": [{"id": 12, '
-            '"display": [{"label": "Transaction", "value": "trunca'
-        )
-        trace = [{"tool": "propose_many", "args": "", "result": result}]
-        cards = components_from_trace(
-            trace, on_action=_noop_action, on_batch_action=_noop_batch_action
-        )
-        assert len(cards) == 1
-        assert cards[0]._batch_id == "97d8b137-ba64"
-        assert "Tag a transaction" in rendered(cards[0])
+        await card.refresh_from(fetch)
+        assert "Approve all (2)" in rendered(card)
 
 
-class TestReplayAffordance:
-    """The user bubble's replay control: same text again, one click."""
+def test_a_user_bubble_with_a_handler_sends_its_message_again() -> None:
+    """The replay control: same text again, one click."""
 
-    def _replay_buttons(self, bubble: Any) -> list[Any]:
-        from tests.components.frontend._tree import walk
-
+    def replays(bubble: ChatMessageBubble) -> list[Any]:
         return [
             node
             for node in walk(bubble)
             if getattr(node, "tooltip", None) == "Send this message again"
         ]
 
-    def test_user_bubbles_with_a_handler_offer_replay(self) -> None:
-        from app.components.frontend.controls.chat.message import ChatMessageBubble
+    seen: list[str] = []
+    (button,) = replays(
+        ChatMessageBubble(role="user", text="split this", on_replay=seen.append)
+    )
+    button.on_click(None)
+    assert seen == ["split this"]
 
-        bubble = ChatMessageBubble(
-            role="user", text="split this", on_replay=lambda _text: None
-        )
-
-        assert len(self._replay_buttons(bubble)) == 1
-
-    def test_replay_fires_with_the_message_text(self) -> None:
-        from app.components.frontend.controls.chat.message import ChatMessageBubble
-
-        seen: list[str] = []
-        bubble = ChatMessageBubble(
-            role="user", text="split this", on_replay=seen.append
-        )
-
-        (button,) = self._replay_buttons(bubble)
-        button.on_click(None)
-
-        assert seen == ["split this"]
-
-    def test_assistant_bubbles_and_handlerless_user_bubbles_do_not(self) -> None:
-        from app.components.frontend.controls.chat.message import ChatMessageBubble
-
-        assistant = ChatMessageBubble(
-            role="assistant", text="hi", on_replay=lambda _text: None
-        )
-        plain_user = ChatMessageBubble(role="user", text="hi")
-
-        assert self._replay_buttons(assistant) == []
-        assert self._replay_buttons(plain_user) == []
+    assistant = ChatMessageBubble(role="assistant", text="hi", on_replay=seen.append)
+    assert replays(assistant) == []
+    assert replays(ChatMessageBubble(role="user", text="hi")) == []
 
 
-class TestCopyButton:
-    """A finished answer can be copied whole: the button sits by the model
-    footer, invisible until the pointer is over the message."""
+def test_a_finished_answer_is_copied_whole_from_under_the_pointer() -> None:
+    """The button sits by the model footer, invisible until the pointer is
+    over the message; what the user said has nothing to copy."""
 
-    def _copy_buttons(self, bubble: Any) -> list[Any]:
-        from app.components.frontend.controls.buttons import IconCopyButton
-        from tests.components.frontend._tree import walk
-
+    def copies(bubble: ChatMessageBubble) -> list[IconCopyButton]:
         return [node for node in walk(bubble) if isinstance(node, IconCopyButton)]
 
-    def _finished(self) -> Any:
-        from app.components.frontend.controls.chat.message import ChatMessageBubble
+    bubble = ChatMessageBubble(role="assistant")
+    bubble.finalize("Done. Five rows.", {"model": "qwen"})
+    (button,) = copies(bubble)
+    assert button.get_text() == "Done. Five rows."
 
-        bubble = ChatMessageBubble(role="assistant")
-        bubble.finalize("Done. Five rows.", {"model": "qwen"})
-        return bubble
+    seen = [button.opacity]
+    for data in ("true", "false"):
+        bubble.on_hover(SimpleNamespace(data=data))
+        seen.append(button.opacity)
+    assert seen == [0, 1, 0]
 
-    def test_the_footer_carries_one_copy_button(self) -> None:
-        (button,) = self._copy_buttons(self._finished())
-        assert button.get_text() == "Done. Five rows."
-
-    def test_it_hides_until_hovered(self) -> None:
-        bubble = self._finished()
-        (button,) = self._copy_buttons(bubble)
-        assert button.opacity == 0
-
-        bubble.on_hover(_Hover("true"))
-        assert button.opacity == 1
-        bubble.on_hover(_Hover("false"))
-        assert button.opacity == 0
-
-    def test_user_bubbles_have_nothing_to_copy(self) -> None:
-        from app.components.frontend.controls.chat.message import ChatMessageBubble
-
-        assert self._copy_buttons(ChatMessageBubble(role="user", text="hi")) == []
-
-
-class _Hover:
-    def __init__(self, data: str) -> None:
-        self.data = data
+    assert copies(ChatMessageBubble(role="user", text="hi")) == []
 
 
 class TestReplayRetention:
     """Sent images stay replayable in session memory - bounded, and
     cleared IN PLACE on eviction so bubble closures see them vanish."""
 
-    def test_retained_lists_stay_intact_under_the_cap(self) -> None:
-        from app.components.frontend.controls.chat.attachments_ui import (
-            ReplayRetention,
-        )
-
+    def test_only_the_newest_turns_keep_their_images(self) -> None:
         retention = ReplayRetention(max_turns=2)
-        first = [{"name": "a.png"}]
-        second = [{"name": "b.png"}]
+        first, second, third = ([{"name": name}] for name in ("a", "b", "c"))
         retention.retain(first)
         retention.retain(second)
+        assert (first, second) == ([{"name": "a"}], [{"name": "b"}])
 
-        assert first == [{"name": "a.png"}]
-        assert second == [{"name": "b.png"}]
+        retention.retain(third)
+        assert (first, second) == ([], [{"name": "b"}])
 
-    def test_eviction_clears_the_oldest_in_place(self) -> None:
-        from app.components.frontend.controls.chat.attachments_ui import (
-            ReplayRetention,
-        )
-
-        retention = ReplayRetention(max_turns=2)
-        first = [{"name": "a.png"}]
-        retention.retain(first)
-        retention.retain([{"name": "b.png"}])
-        retention.retain([{"name": "c.png"}])
-
-        assert first == []  # the closure holding this list now sends no images
-
-    def test_empty_turns_are_not_retained(self) -> None:
-        from app.components.frontend.controls.chat.attachments_ui import (
-            ReplayRetention,
-        )
-
+    def test_a_text_only_turn_evicts_no_images(self) -> None:
         retention = ReplayRetention(max_turns=1)
         kept = [{"name": "a.png"}]
         retention.retain(kept)
-        retention.retain([])  # a text-only turn must not evict real images
+        retention.retain([])
 
         assert kept == [{"name": "a.png"}]
 
 
-class TestAttachmentChips:
-    """A staged image's chip shows the image itself - a thumbnail you
-    can click for full size - not just a filename."""
-
-    @staticmethod
-    def _chip():
-        from app.components.frontend.controls.chat.panel import ChatPanel
-
-        panel = ChatPanel()
-        return panel._attachment_chip(
-            {"media_type": "image/png", "data_b64": "aGk=", "name": "order.png"}
-        )
-
-    def test_the_chip_carries_a_thumbnail_of_the_actual_image(self) -> None:
-        import flet as ft
-
-        from tests.components.frontend._tree import walk
-
-        chip = self._chip()
-        images = [n for n in walk(chip) if isinstance(n, ft.Image)]
-
-        assert len(images) == 1
-        assert images[0].src_base64 == "aGk="
-
-    def test_the_thumbnail_is_clickable_for_full_size(self) -> None:
-        from tests.components.frontend._tree import walk
-
-        chip = self._chip()
-        clickable = [
-            n
-            for n in walk(chip)
-            if getattr(n, "tooltip", None) == "View full size"
-            and getattr(n, "on_click", None) is not None
-        ]
-
-        assert len(clickable) == 1
-
-    def test_the_name_and_remove_control_remain(self) -> None:
-        from tests.components.frontend._tree import walk
-
-        chip = self._chip()
-        assert "order.png" in rendered(chip)
-        assert any(getattr(n, "tooltip", None) == "Remove" for n in walk(chip))
+def test_a_staged_images_chip_shows_the_image_itself() -> None:
+    """A thumbnail you can click for full size, not just a filename."""
+    chip = ChatPanel()._attachment_chip(
+        {"media_type": "image/png", "data_b64": "aGk=", "name": "order.png"}
+    )
+    (image,) = [n for n in walk(chip) if isinstance(n, ft.Image)]
+    assert image.src_base64 == "aGk="
+    assert "order.png" in rendered(chip)
+    (opens,) = [
+        n for n in walk(chip) if getattr(n, "tooltip", None) == "View full size"
+    ]
+    assert opens.on_click is not None
+    assert any(getattr(n, "tooltip", None) == "Remove" for n in walk(chip))
 
 
 class TestDrawnCards:
@@ -931,10 +517,6 @@ class TestDrawnCards:
     def test_the_last_drawn_card_is_the_answers(self) -> None:
         """One per answer, as the htmx thread draws it: a redraw (the first
         one fixed) replaces the card before it."""
-        from app.components.frontend.controls.chat.components import (
-            components_from_trace,
-        )
-        from app.components.frontend.controls.chat.drawn_card import DrawnCard
 
         async def fetch(card_id: str) -> dict[str, Any] | None:
             return None
@@ -945,12 +527,6 @@ class TestDrawnCards:
         assert [c.card_id for c in cards if isinstance(c, DrawnCard)] == ["fixed"]
 
     async def test_a_chart_kind_draws_and_opens_larger(self) -> None:
-        from app.components.frontend.controls.chat.drawn_card import DrawnCard
-        from app.components.frontend.dashboard.modals.modal_sections.chart_line import (
-            LineChartCard,
-        )
-        from tests.components.frontend._tree import walk
-
         async def fetch(card_id: str) -> dict[str, Any] | None:
             return self._TREND
 
@@ -967,8 +543,6 @@ class TestDrawnCards:
     async def test_a_kind_without_a_drawing_or_a_gone_card_stays_absent(
         self, body: dict[str, Any] | None
     ) -> None:
-        from app.components.frontend.controls.chat.drawn_card import DrawnCard
-
         async def fetch(card_id: str) -> dict[str, Any] | None:
             return body
 

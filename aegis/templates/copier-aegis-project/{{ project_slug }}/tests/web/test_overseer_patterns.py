@@ -14,7 +14,7 @@ from app.services.system.models import ComponentStatus
 from app.services.system.route_patterns import ROUTE
 from tests._conformance import CONFORMANCE
 from tests.web.dom import one, select, text
-from tests.web.overseer import sign_in, status_with
+from tests.web.overseer import page_html, sign_in, status_with
 
 
 @pytest.fixture
@@ -26,9 +26,7 @@ def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClien
 
 
 def _get(client: TestClient, section: str = "") -> str:
-    response = client.get("/overseer/patterns" + (f"/{section}" if section else ""))
-    assert response.status_code == 200
-    return response.text
+    return page_html(client, "/overseer/patterns", section)
 
 
 def _public_macros(path: str) -> set[str]:

@@ -13,7 +13,9 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.rag import knowledge
 from app.services.rag.models import IndexedFile
+from app.services.rag.models.knowledge import KnowledgeBase, KnowledgeBaseSource
 from app.services.shared.deps import get_owner_user_id
+from tests._services import Reruns
 
 INDEXED = datetime(2026, 10, 27, 9, 30)
 
@@ -44,24 +46,28 @@ def index(monkeypatch: pytest.MonkeyPatch) -> _Index:
     return held
 
 
-@pytest.mark.asyncio
-async def test_the_records_hold_what_the_index_holds(
-    async_db_session: AsyncSession, index: _Index
-) -> None:
-    index.held = {"default": [_indexed("/docs/a.md"), _indexed("/docs/b.md", 1)]}
+class TestTheRecords(Reruns):
+    writes = (KnowledgeBase, KnowledgeBaseSource)
 
-    (base,) = await knowledge.current(async_db_session)
+    @pytest.fixture(autouse=True)
+    def two_files(self, index: _Index) -> None:
+        index.held = {"default": [_indexed("/docs/a.md"), _indexed("/docs/b.md", 1)]}
 
-    assert base.name == "default"
-    assert [(s.file_path, s.chunks, s.indexed_at) for s in base.sources] == [
-        ("/docs/a.md", 3, INDEXED),
-        ("/docs/b.md", 1, INDEXED),
-    ]
-    assert {s.name for s in base.sources} == {"a.md", "b.md"}
+    async def run(self, db: AsyncSession) -> None:
+        await knowledge.current(db)
+
+    async def test_they_hold_what_the_index_holds(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        (base,) = await knowledge.current(async_db_session)
+
+        assert base.name == "default"
+        assert [(s.name, s.file_path, s.chunks, s.indexed_at) for s in base.sources] == [
+            ("a.md", "/docs/a.md", 3, INDEXED),
+            ("b.md", "/docs/b.md", 1, INDEXED),
+        ]
 
 
-@pytest.mark.asyncio
-@pytest.mark.queryspy(allow_n_plus_one=True)  # two reads, each reading the records
 async def test_what_left_the_index_leaves_the_records(
     async_db_session: AsyncSession, index: _Index
 ) -> None:
@@ -75,7 +81,6 @@ async def test_what_left_the_index_leaves_the_records(
     assert [s.file_path for s in base.sources] == ["/docs/b.md"]
 
 
-@pytest.mark.asyncio
 async def test_a_file_indexed_before_chunks_said_when_says_none(
     async_db_session: AsyncSession, index: _Index
 ) -> None:
@@ -86,7 +91,6 @@ async def test_a_file_indexed_before_chunks_said_when_says_none(
     assert base.sources[0].indexed_at is None
 
 
-@pytest.mark.asyncio
 async def test_the_records_list_what_the_index_holds(
     app: FastAPI, async_client_with_db: Any, index: _Index
 ) -> None:

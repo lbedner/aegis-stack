@@ -129,6 +129,18 @@ async def _token(db: AsyncSession, token_owner: int | None, scope: str) -> str:
     return value
 
 
+@asynccontextmanager
+async def signed_in(
+    db: AsyncSession, token_owner: int | None, scope: str
+) -> AsyncIterator[Rpc]:
+    """A session opened with a new token of ``token_owner``'s."""
+    value = await _token(db, token_owner, scope)
+    async with serving() as served:
+        rpc = Rpc(served, value)
+        await rpc.open()
+        yield rpc
+
+
 async def _tools(rpc: Rpc) -> list[str]:
     listed = await rpc.call("tools/list")
     return sorted(tool["name"] for tool in listed["result"]["tools"])
@@ -152,28 +164,20 @@ async def test_a_revoked_token_is_refused(
         assert (await Rpc(served, value).open()).status_code == 401
 
 
-async def test_a_read_token_sees_the_reads(
-    granted: None, async_db_session: AsyncSession, token_owner: int | None
+@pytest.mark.parametrize(
+    ("scope", "sees"), [("read", ["look"]), ("propose", ["file_it", "look"])]
+)
+async def test_a_token_sees_the_tools_of_its_scope_never_a_write(
+    granted: None,
+    async_db_session: AsyncSession,
+    token_owner: int | None,
+    scope: str,
+    sees: list[str],
 ) -> None:
-    value = await _token(async_db_session, token_owner, "read")
-    async with serving() as served:
-        rpc = Rpc(served, value)
-        await rpc.open()
+    async with signed_in(async_db_session, token_owner, scope) as rpc:
         tools = await _tools(rpc)
 
-    assert tools == ["look"{% if not include_auth %}, "peek"{% endif %}]
-
-
-async def test_a_propose_token_also_sees_the_proposals_never_a_write(
-    granted: None, async_db_session: AsyncSession, token_owner: int | None
-) -> None:
-    value = await _token(async_db_session, token_owner, "propose")
-    async with serving() as served:
-        rpc = Rpc(served, value)
-        await rpc.open()
-        tools = await _tools(rpc)
-
-    assert tools == ["file_it", "look"{% if not include_auth %}, "peek"{% endif %}]
+    assert tools == {% if include_auth %}sees{% else %}[*sees, "peek"]{% endif %}
 {%- if include_auth %}
 
 
@@ -195,11 +199,8 @@ async def test_an_admins_token_also_sees_the_admin_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user = await user_factory()
-    value = await _token(async_db_session, user.id, "read")
     monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", [user.email])
-    async with serving() as served:
-        rpc = Rpc(served, value)
-        await rpc.open()
+    async with signed_in(async_db_session, user.id, "read") as rpc:
         tools = await _tools(rpc)
 
     assert tools == ["look", "peek"]
@@ -210,10 +211,7 @@ async def test_an_admin_read_is_refused_to_anyone_else(
 ) -> None:
     """Overseer shows its reads (health, errors, logs) to admins only, and
     any user may make a token: the token reaches no further."""
-    value = await _token(async_db_session, (await user_factory()).id, "propose")
-    async with serving() as served:
-        rpc = Rpc(served, value)
-        await rpc.open()
+    async with signed_in(async_db_session, (await user_factory()).id, "propose") as rpc:
         answer = await rpc.call("tools/call", {"name": "peek", "arguments": {}})
 
     assert answer.get("error") or answer["result"]["isError"]
@@ -223,10 +221,7 @@ async def test_a_call_acts_for_the_tokens_owner(
     granted: None, async_db_session: AsyncSession, user_factory: Any
 ) -> None:
     user = await user_factory()
-    value = await _token(async_db_session, user.id, "read")
-    async with serving() as served:
-        rpc = Rpc(served, value)
-        await rpc.open()
+    async with signed_in(async_db_session, user.id, "read") as rpc:
         answer = await rpc.call(
             "tools/call", {"name": "look", "arguments": {"order_id": "A1"}}
         )
@@ -241,10 +236,7 @@ async def test_the_operators_token_acts_for_the_mcp_owner_as_an_admin(
     """Nobody signs in, so a token is the operator's: its calls act for
     ``MCP_OWNER_USER_ID`` and reach the admin reads, as stdio's do."""
     monkeypatch.setattr(settings, "MCP_OWNER_USER_ID", 42)
-    value = await _token(async_db_session, None, "read")
-    async with serving() as served:
-        rpc = Rpc(served, value)
-        await rpc.open()
+    async with signed_in(async_db_session, None, "read") as rpc:
         answer = await rpc.call(
             "tools/call", {"name": "look", "arguments": {"order_id": "A1"}}
         )
@@ -264,10 +256,7 @@ async def test_a_call_is_recorded_with_its_transport_token_and_owner(
     calls = Recorder()
     monkeypatch.setattr(http, "record", calls)
     monkeypatch.setattr(settings, "MCP_OWNER_USER_ID", None)
-    value = await _token(async_db_session, token_owner, "read")
-    async with serving() as served:
-        rpc = Rpc(served, value)
-        await rpc.open()
+    async with signed_in(async_db_session, token_owner, "read") as rpc:
         await rpc.call("tools/call", {"name": "look", "arguments": {"order_id": "A1"}})
 
     [call] = calls
@@ -277,10 +266,7 @@ async def test_a_call_is_recorded_with_its_transport_token_and_owner(
 async def test_a_call_outside_the_scope_is_refused(
     granted: None, async_db_session: AsyncSession, token_owner: int | None
 ) -> None:
-    value = await _token(async_db_session, token_owner, "read")
-    async with serving() as served:
-        rpc = Rpc(served, value)
-        await rpc.open()
+    async with signed_in(async_db_session, token_owner, "read") as rpc:
         answer = await rpc.call(
             "tools/call", {"name": "file_it", "arguments": {"note": "hi"}}
         )

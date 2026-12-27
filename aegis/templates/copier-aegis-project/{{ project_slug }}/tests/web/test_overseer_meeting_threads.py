@@ -2,30 +2,20 @@
 meeting's drawer (loaded once its notes are there), each with the lines
 it cites, and on a person's guide, their commitments across meetings."""
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
-import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.web_frontend import overseer_meetings
 from app.services.meetings.domains.notes.service import notes_of
 from app.services.meetings.models import Commitment, Contradiction, FollowUp, Notes
-from app.services.system.models import ComponentStatus
 from tests._meetings import THEIRS, ended, kept_guide
 from tests.web.dom import none, one, select, text
-from tests.web.overseer import page_html, sign_in, status_with
+from tests.web.overseer import MEETINGS, overseer_with, page_html
 
 PARTIALS = overseer_meetings.PARTIALS
-MEETINGS = ComponentStatus(name="meetings", message="Meetings ready")
 
 
-@pytest.fixture
-def overseer(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_client_with_db: TestClient
-) -> TestClient:
-    """Signed in as an admin, on the test's own session."""
-    sign_in(app, monkeypatch, status_with(services=[MEETINGS]))
-    return async_client_with_db
+overseer = overseer_with(services=[MEETINGS])
 
 
 async def _two_meetings(session: AsyncSession) -> tuple[int, int]:

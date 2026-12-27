@@ -5,6 +5,7 @@ or the standard library, lands in the sink under that id; nothing the
 work does differs.
 """
 
+import asyncio
 from collections.abc import Callable
 import logging
 from typing import Any
@@ -15,6 +16,7 @@ import pytest
 from app.core import run_log
 from app.core.config import settings
 from app.core.log import logger
+from tests._fake_redis import FakeRedis
 
 
 def test_lines_logged_inside_a_run_land_under_its_id(
@@ -87,22 +89,35 @@ def test_the_memory_sink_keeps_the_newest_lines_of_the_newest_runs(
     assert sink.read("u") == ["line 2", "line 3", "line 4"]
 
 
-def test_the_redis_sink_appends_capped_and_expiring() -> None:
-    pytest.importorskip("redis")  # a stack without Redis has no sink to test
-    redis = MagicMock()
-    redis.lrange.return_value = ["a", "b"]
-    redis.llen.return_value = 2
-    sink = run_log.RedisSink(redis, keep_seconds=60)
+class Blocking:
+    """A ``FakeRedis``, or its pipeline, as the sync client answers."""
 
-    sink.append("r", "a")
-    pipe: Any = redis.pipeline.return_value
-    pipe.rpush.assert_called_once_with("aegis:run:r:log", "a")
-    pipe.ltrim.assert_called_once_with("aegis:run:r:log", -run_log.MAX_LINES, -1)
-    pipe.expire.assert_called_once_with("aegis:run:r:log", 60)
-    pipe.execute.assert_called_once()
-    assert sink.count("r") == 2
-    assert sink.read("r", start=1) == ["a", "b"]
-    redis.lrange.assert_called_once_with("aegis:run:r:log", 1, -1)
+    def __init__(self, redis: Any) -> None:
+        self._redis = redis
+
+    def __getattr__(self, name: str) -> Any:
+        def call(*args: Any) -> Any:
+            said = getattr(self._redis, name)(*args)
+            return asyncio.run(said) if asyncio.iscoroutine(said) else Blocking(said)
+
+        return call
+
+
+def test_the_redis_sink_appends_capped_and_expiring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("redis")  # a stack without Redis has no sink to test
+    monkeypatch.setattr(run_log, "MAX_LINES", 3)
+    redis = FakeRedis()
+    sink = run_log.RedisSink(Blocking(redis), keep_seconds=60)
+
+    for line in "abcd":
+        sink.append("r", line)
+
+    assert redis.lists == {"aegis:run:r:log": ["b", "c", "d"]}
+    assert redis.ttl == {"aegis:run:r:log": 60}
+    assert sink.count("r") == 3
+    assert sink.read("r", start=1) == ["c", "d"]
 
 
 def test_the_redis_sink_reports_an_unreachable_store_as_an_oserror() -> None:

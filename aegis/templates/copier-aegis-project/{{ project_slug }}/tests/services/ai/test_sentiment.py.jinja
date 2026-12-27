@@ -1,15 +1,20 @@
 """Tests for batch conversation sentiment scoring."""
 {% if ai_backend != "memory" %}
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.config import Settings, settings
 from app.core.constants import QueueName
 from app.core.discovery import present
 from app.models.conversation import Conversation, ConversationMessage
+from app.services.ai import aggregates
+from app.services.ai.domains.chat.agent_loader import AgentConfig, default_agent_config
 import app.services.ai.domains.chat.sentiment as sentiment_module
 from app.services.ai.domains.chat.sentiment import (
     queue_unscored,
@@ -27,14 +32,6 @@ _GOOD_VERDICT: dict[str, Any] = {
     "issues": [],
     "summary": "A pleasant chat.",
 }
-
-
-@pytest.fixture
-def session(async_db_session: AsyncSession) -> AsyncSession:
-    """The root conftest's transactional async session (rolled back per
-    test). A bare local engine cannot create this project's schema-qualified
-    tables (finance, scheduler, ...)."""
-    return async_db_session
 
 
 async def _add_conversation(
@@ -69,6 +66,17 @@ def _stub_llm(
 
     monkeypatch.setattr(sentiment_module, "_llm_score", fake_llm_score)
     return calls
+
+
+def _agent() -> AgentConfig:
+    return AgentConfig(
+        slug=sentiment_module.SENTIMENT_AGENT_SLUG,
+        name="Sentiment",
+        system_prompt="Rate it.",
+        model_id="qwen3:4b",
+        temperature=0.0,
+        max_tokens=400,
+    )
 
 
 class TestScoreOnce:
@@ -220,17 +228,7 @@ class TestSentimentAgent:
     async def test_the_agents_model_and_prompt_score_it(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from app.services.ai.domains.chat.agent_loader import AgentConfig
-
-        agent = AgentConfig(
-            slug=sentiment_module.SENTIMENT_AGENT_SLUG,
-            name="Sentiment",
-            system_prompt="Rate it.",
-            model_id="qwen3:4b",
-            temperature=0.0,
-            max_tokens=400,
-        )
-        asked = self._resolving(monkeypatch, agent)
+        asked = self._resolving(monkeypatch, _agent())
         config, prompt = await sentiment_module._scorer()
         assert asked == [sentiment_module.SENTIMENT_AGENT_SLUG]
         assert (config.model, config.max_tokens, prompt) == (
@@ -242,9 +240,6 @@ class TestSentimentAgent:
     async def test_without_the_agent_the_built_in_prompt_on_the_active_model(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from app.core.config import settings
-        from app.services.ai.domains.chat.agent_loader import default_agent_config
-
         self._resolving(monkeypatch, default_agent_config())
         config, prompt = await sentiment_module._scorer()
         assert prompt == sentiment_module.SENTIMENT_SYSTEM_PROMPT
@@ -253,17 +248,7 @@ class TestSentimentAgent:
     async def test_a_batch_resolves_it_once_and_records_its_model(
         self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from app.services.ai.domains.chat.agent_loader import AgentConfig
-
-        agent = AgentConfig(
-            slug=sentiment_module.SENTIMENT_AGENT_SLUG,
-            name="Sentiment",
-            system_prompt="Rate it.",
-            model_id="qwen3:4b",
-            temperature=0.0,
-            max_tokens=400,
-        )
-        asked = self._resolving(monkeypatch, agent)
+        asked = self._resolving(monkeypatch, _agent())
         _stub_llm(monkeypatch)
         await _add_conversation(session, "c1")
         await _add_conversation(session, "c2")
@@ -279,13 +264,7 @@ class TestFailureIsolation:
     ) -> None:
         _stub_llm(monkeypatch, fail_for="poison")
         await _add_conversation(session, "good1")
-        session.add(Conversation(id="bad", user_id="u1", title="bad"))
-        session.add(
-            ConversationMessage(
-                conversation_id="bad", role="user", content="poison message"
-            )
-        )
-        await session.commit()
+        await _add_conversation(session, "bad", content="poison message")
 
         counts = await score_unscored_conversations(session=session)
 
@@ -319,8 +298,6 @@ class TestSentimentStats:
     async def test_empty_state_is_zero_filled(
         self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from app.core.config import settings
-
         monkeypatch.setattr(settings, "AI_SENTIMENT_ENABLED", False)
         stats = await sentiment_stats(session=session)
 
@@ -370,10 +347,6 @@ class TestSentimentStats:
     ) -> None:
         """``ai.sentiment``: verdicts by sentiment and by performance, and
         their average, scored in the window; never a summary."""
-        from datetime import UTC, datetime, timedelta
-
-        from app.services.ai import aggregates
-
         old = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=60)
         for conv_id, sentiment_value, score, performance, at in [
             ("c1", "positive", 0.9, "good", None),
@@ -409,42 +382,19 @@ class TestSentimentStats:
 
 
 class TestJobGate:
-    async def test_job_is_off_by_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The scheduled job never touches the scorer until enabled: off as
-        shipped, whatever this machine's ``.env`` turns on."""
-        from app.core.config import Settings, settings
-
-        assert Settings.model_fields["AI_SENTIMENT_ENABLED"].default is False
-        monkeypatch.setattr(settings, "AI_SENTIMENT_ENABLED", False)
-
-        touched = {"ran": False}
-
-        async def fake_sweep(**kwargs: Any) -> int:
-            touched["ran"] = True
-            return 0
-
-        monkeypatch.setattr(sentiment_module, "queue_unscored", fake_sweep)
-
-        await analyze_sentiment_job()
-
-        assert touched["ran"] is False
-
-    async def test_enabled_job_runs_the_batch(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("enabled", [False, True])
+    async def test_the_job_sweeps_only_where_it_is_enabled(
+        self, monkeypatch: pytest.MonkeyPatch, enabled: bool
     ) -> None:
-        from app.core.config import settings
-
-        monkeypatch.setattr(settings, "AI_SENTIMENT_ENABLED", True)
-
-        touched = {"ran": False}
-
-        async def fake_sweep(**kwargs: Any) -> int:
-            touched["ran"] = True
-            return 0
-
-        monkeypatch.setattr(sentiment_module, "queue_unscored", fake_sweep)
+        """Off as shipped, whatever this machine's ``.env`` turns on."""
+        assert Settings.model_fields["AI_SENTIMENT_ENABLED"].default is False
+        monkeypatch.setattr(settings, "AI_SENTIMENT_ENABLED", enabled)
+        sweep = AsyncMock(return_value=0)
+        monkeypatch.setattr(sentiment_module, "queue_unscored", sweep)
 
         await analyze_sentiment_job()
 
-        assert touched["ran"] is True
+        assert sweep.await_count == int(enabled)
+
+
 {% endif %}

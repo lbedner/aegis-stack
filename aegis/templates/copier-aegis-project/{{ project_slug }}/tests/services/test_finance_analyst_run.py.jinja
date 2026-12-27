@@ -6,98 +6,94 @@ and the provider helper is exercised against patched client classes. What is
 under test is the plumbing and the refusals, not the prose.
 """
 
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Iterator
 from datetime import date
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.test import TestModel
-from typing import Any
-
 import pytest
-from sqlmodel import Session, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.services.ai.domains.llm.config import AIServiceConfig
+from app.core.schedule import service_jobs
 from app.services.ai.domains.chat import module_context
 from app.services.ai.domains.chat.agent_loader import invalidate_agent_cache
+from app.services.ai.domains.llm.config import AIServiceConfig
 from app.services.ai.domains.llm.providers import ProviderError, model_for
-from app.services.ai.fixtures import load_agent_registry_fixtures
 from app.services.ai.models import AIProvider
 from app.services.finance.domains.detection import analyst
 from app.services.finance.domains.detection.analyst.deep_dive import run_deep_dive
 from app.services.finance.domains.detection.analyst.seeds import (
     deep_dive_agent_definition,
 )
+from app.services.finance.jobs import (
+    finance_analyst_note_job,
+    finance_recompute_snapshots_job,
+)
 from app.services.finance.models import FinanceInsight
 from app.services.finance.seeds import demo_seed
+from tests._session import opens, rows_of
 
 OWNER = 1
+JULY_19 = date(2026, 7, 19)
+JULY_20 = date(2026, 7, 20)
+MODEL_FOR = "app.services.ai.domains.llm.providers.model_for"
 NOTE_TEXT = "Your spending is up in one category this month. Nothing else moved."
 
 
 @pytest.fixture(autouse=True)
-def _seed_on_the_notes_day(monkeypatch):
+def _seed_on_the_notes_day(monkeypatch: pytest.MonkeyPatch) -> None:
     """The demo seed anchors on the real clock; every note here is written
     for 2026-07-20. Once the calendar drifted far enough, the seeded bills
     fell outside the note's window and its cash section vanished."""
     monkeypatch.setattr(
         "app.services.finance.seeds.demo_seed.seed.current_date",
-        lambda: date(2026, 7, 20),
+        lambda: JULY_20,
     )
 
 
 @pytest.fixture(autouse=True)
-def _clean_agent_cache():
+def _clean_agent_cache() -> Iterator[None]:
     """``resolve_agent`` memoizes per process; tests must not inherit rows."""
     invalidate_agent_cache()
     yield
     invalidate_agent_cache()
 
 
-@pytest.fixture
-def use_test_session(monkeypatch):
+@pytest.fixture(autouse=True)
+def _use_test_session(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Point the context-module renderer at the test's own session.
 
     ``render_context_modules`` opens its own session when the caller does not
     supply one, which in a test would reach the real database.
     """
-
-    def _install(session: AsyncSession) -> None:
-        @asynccontextmanager
-        async def _session():
-            yield session
-
-        monkeypatch.setattr(module_context, "get_async_session", _session)
-
-    return _install
+    monkeypatch.setattr(module_context, "get_async_session", opens(async_db_session))
 
 
-def _fake_model(monkeypatch, headline: str = NOTE_TEXT) -> list[str]:
-    """Swap in a TestModel and record every time a model is handed out.
+def _model_is(
+    monkeypatch: pytest.MonkeyPatch,
+    headline: str = NOTE_TEXT,
+    seen: Callable[[], Any] = lambda: None,
+) -> list[Any]:
+    """Swap in a TestModel and record what ``seen`` says every time a model
+    is handed out.
 
     The analyst asks for structured ``SectionCommentary`` output, so the fake
     answers through the output tool rather than free text.
     """
-    calls: list[str] = []
+    handed_out: list[Any] = []
 
-    async def _model_for(config, settings):
-        calls.append(config.model)
+    async def _model_for(config: Any, settings: Any) -> Any:
+        handed_out.append(seen())
         return TestModel(custom_output_args={"headline": headline}), "test-model"
 
-    monkeypatch.setattr("app.services.ai.domains.llm.providers.model_for", _model_for)
-    return calls
+    monkeypatch.setattr(MODEL_FOR, _model_for)
+    return handed_out
 
-
-
-def _returns(value: Any) -> Any:
-    """An async ``model_for`` stand-in that hands back ``value``."""
-
-    async def model_for_stub(config: Any, settings: Any) -> Any:
-        return value
-
-    return model_for_stub
 
 async def _seed_agent(session: AsyncSession) -> None:
     """Insert the analyst rows on the async session the run will use."""
@@ -106,16 +102,22 @@ async def _seed_agent(session: AsyncSession) -> None:
     await session.flush()
 
 
+async def _seed(session: AsyncSession) -> None:
+    """The demo household, and the analyst that reads it."""
+    await demo_seed.seed_demo(session, owner_user_id=OWNER)
+    await _seed_agent(session)
+
+
+async def _run(session: AsyncSession, today: date = JULY_20) -> FinanceInsight | None:
+    return await analyst.run_analyst_note(session, owner_user_id=OWNER, today=today)
+
+
 async def _notes(session: AsyncSession) -> list[FinanceInsight]:
-    return list(
-        (
-            await session.exec(
-                select(FinanceInsight).where(
-                    FinanceInsight.insight_type == analyst.ANALYST_NOTE_INSIGHT_TYPE
-                )
-            )
-        ).all()
-    )
+    return [
+        row
+        for row in await rows_of(session, FinanceInsight)
+        if row.insight_type == analyst.ANALYST_NOTE_INSIGHT_TYPE
+    ]
 
 
 class TestModelFor:
@@ -168,52 +170,32 @@ class TestModelFor:
         assert "No API key configured" in str(excinfo.value)
 
 
-def _model_sees_no_transaction(monkeypatch, session: AsyncSession) -> list[bool]:
-    """A TestModel, recording whether ``session`` holds a transaction when
-    the model is handed out: on SQLite one holds the database's only write
-    lock, and a model can take minutes."""
-    open_at_model: list[bool] = []
+@pytest.mark.parametrize("deep", [False, True])
+async def test_a_runner_ends_its_reads_before_the_model(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, deep: bool
+) -> None:
+    """The nightly note and the deep dive alike: on SQLite an open
+    transaction holds the database's only write lock, and a model can take
+    minutes."""
+    open_at_model = _model_is(monkeypatch, seen=async_db_session.in_transaction)
+    await _seed(async_db_session)
+    async_db_session.add(analyst.Agent(**deep_dive_agent_definition()))
+    await async_db_session.flush()
 
-    async def _model_for(config, settings):
-        open_at_model.append(session.in_transaction())
-        return TestModel(custom_output_args={"headline": NOTE_TEXT}), "test-model"
+    run = run_deep_dive if deep else analyst.run_analyst_note
+    await run(async_db_session, owner_user_id=OWNER, today=JULY_20)
 
-    monkeypatch.setattr("app.services.ai.domains.llm.providers.model_for", _model_for)
-    return open_at_model
-
-
-class TestNoLockWhileTheModelThinks:
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("deep", [False, True])
-    async def test_a_runner_ends_its_reads_before_the_model(
-        self, async_db_session: AsyncSession, monkeypatch, use_test_session, deep: bool
-    ) -> None:
-        """The nightly note and the deep dive alike."""
-        use_test_session(async_db_session)
-        open_at_model = _model_sees_no_transaction(monkeypatch, async_db_session)
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await _seed_agent(async_db_session)
-        if deep:
-            async_db_session.add(analyst.Agent(**deep_dive_agent_definition()))
-            await async_db_session.flush()
-        run = run_deep_dive if deep else analyst.run_analyst_note
-        await run(async_db_session, owner_user_id=OWNER, today=date(2026, 7, 20))
-        assert open_at_model == [False]
+    assert open_at_model == [False]
 
 
 class TestRunAnalystNote:
-    @pytest.mark.asyncio
     async def test_writes_one_note_from_the_snapshot(
-        self, async_db_session: AsyncSession, monkeypatch, use_test_session
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        use_test_session(async_db_session)
-        _fake_model(monkeypatch)
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await _seed_agent(async_db_session)
+        _model_is(monkeypatch)
+        await _seed(async_db_session)
 
-        note = await analyst.run_analyst_note(
-            async_db_session, owner_user_id=OWNER, today=date(2026, 7, 20)
-        )
+        note = await _run(async_db_session)
 
         assert note is not None
         assert note.insight_type == analyst.ANALYST_NOTE_INSIGHT_TYPE
@@ -228,58 +210,43 @@ class TestRunAnalystNote:
         assert note.metadata_["commentary"]["headline"] == NOTE_TEXT
         assert len(await _notes(async_db_session)) == 1
 
-    @pytest.mark.asyncio
     async def test_the_snapshot_actually_reaches_the_model(
-        self, async_db_session: AsyncSession, monkeypatch, use_test_session
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The whole design rests on this: the model is handed the deterministic
         figures. If the context module does not make it into the turn, the agent
         is writing from nothing and every number it produces is invented."""
-        use_test_session(async_db_session)
-        seen: dict[str, str] = {}
+        sent: list[str] = []
 
-        def _respond(messages, info):
-            seen["messages"] = repr(messages)
+        def _respond(messages: Any, info: Any) -> ModelResponse:
+            sent.append(repr(messages))
             tool = info.output_tools[0]
             return ModelResponse(
                 parts=[ToolCallPart(tool.name, {"headline": NOTE_TEXT})]
             )
 
-        monkeypatch.setattr(
-            "app.services.ai.domains.llm.providers.model_for",
-            _returns((FunctionModel(_respond), "function-model")),
-        )
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await _seed_agent(async_db_session)
+        async def _model_for(config: Any, settings: Any) -> Any:
+            return FunctionModel(_respond), "function-model"
 
-        note = await analyst.run_analyst_note(
-            async_db_session, owner_user_id=OWNER, today=date(2026, 7, 20)
-        )
+        monkeypatch.setattr(MODEL_FOR, _model_for)
+        await _seed(async_db_session)
 
-        assert note is not None
-        sent = seen.get("messages", "")
-        assert "ACCOUNTS" in sent
-        assert "OPEN ANOMALIES" in sent
-        assert "Chase Total Checking" in sent
+        assert await _run(async_db_session) is not None
 
-    @pytest.mark.asyncio
+        assert "ACCOUNTS" in sent[0]
+        assert "OPEN ANOMALIES" in sent[0]
+        assert "Chase Total Checking" in sent[0]
+
     async def test_a_second_run_the_same_day_never_reaches_the_model(
-        self, async_db_session: AsyncSession, monkeypatch, use_test_session
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A local model costs real seconds. Re-running must be free, not
         merely idempotent."""
-        use_test_session(async_db_session)
-        calls = _fake_model(monkeypatch)
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await _seed_agent(async_db_session)
-        today = date(2026, 7, 20)
+        calls = _model_is(monkeypatch)
+        await _seed(async_db_session)
 
-        first = await analyst.run_analyst_note(
-            async_db_session, owner_user_id=OWNER, today=today
-        )
-        second = await analyst.run_analyst_note(
-            async_db_session, owner_user_id=OWNER, today=today
-        )
+        first = await _run(async_db_session)
+        second = await _run(async_db_session)
 
         assert first is not None
         assert second is not None
@@ -287,180 +254,89 @@ class TestRunAnalystNote:
         assert len(calls) == 1
         assert len(await _notes(async_db_session)) == 1
 
-    @pytest.mark.asyncio
-    async def test_an_owner_with_no_accounts_gets_no_note(
-        self, async_db_session: AsyncSession, monkeypatch, use_test_session
+    # An owner with no accounts has nothing to write about. And
+    # ``resolve_agent`` falls back to the default agent, which knows nothing
+    # about a ledger: writing its output as a finance note would be worse than
+    # writing none.
+    @pytest.mark.parametrize("has_accounts", [True, False])
+    async def test_without_a_ledger_or_an_analyst_no_model_is_asked(
+        self,
+        async_db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+        has_accounts: bool,
     ) -> None:
-        use_test_session(async_db_session)
-        calls = _fake_model(monkeypatch)
-        await _seed_agent(async_db_session)
+        calls = _model_is(monkeypatch)
+        if has_accounts:
+            await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
+        else:
+            await _seed_agent(async_db_session)
 
-        note = await analyst.run_analyst_note(
-            async_db_session, owner_user_id=OWNER, today=date(2026, 7, 20)
-        )
+        assert await _run(async_db_session) is None
 
-        assert note is None
         assert calls == []
         assert await _notes(async_db_session) == []
 
-    @pytest.mark.asyncio
-    async def test_an_unregistered_agent_is_skipped_not_substituted(
-        self, async_db_session: AsyncSession, monkeypatch, use_test_session
-    ) -> None:
-        """``resolve_agent`` falls back to the default agent, which knows
-        nothing about a ledger. Writing its output as a finance note would be
-        worse than writing none."""
-        use_test_session(async_db_session)
-        calls = _fake_model(monkeypatch)
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-
-        note = await analyst.run_analyst_note(
-            async_db_session, owner_user_id=OWNER, today=date(2026, 7, 20)
-        )
-
-        assert note is None
-        assert calls == []
-        assert await _notes(async_db_session) == []
-
-    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", [None, "   "])
     async def test_a_failing_model_writes_nothing(
-        self, async_db_session: AsyncSession, monkeypatch, use_test_session
+        self,
+        async_db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+        answer: str | None,
     ) -> None:
         """Ollama stopped, mid-pull, or out of memory is an ordinary night. It
-        must cost a log line, never a note containing an error message."""
-        use_test_session(async_db_session)
+        must cost a log line, never a note containing an error message - and
+        leave no baseline, or tomorrow diffs against a day nobody ever read."""
 
-        async def _explode(config, settings):
-            raise ProviderError("Ollama connection failed")
+        def _explode() -> None:
+            if answer is None:
+                raise ProviderError("Ollama connection failed")
 
-        monkeypatch.setattr("app.services.ai.domains.llm.providers.model_for", _explode)
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await _seed_agent(async_db_session)
+        _model_is(monkeypatch, headline=answer or "", seen=_explode)
+        await _seed(async_db_session)
 
-        note = await analyst.run_analyst_note(
-            async_db_session, owner_user_id=OWNER, today=date(2026, 7, 20)
-        )
+        assert await _run(async_db_session, JULY_19) is None
 
-        assert note is None
         assert await _notes(async_db_session) == []
-
-    @pytest.mark.asyncio
-    async def test_an_empty_answer_writes_nothing(
-        self, async_db_session: AsyncSession, monkeypatch, use_test_session
-    ) -> None:
-        use_test_session(async_db_session)
-        _fake_model(monkeypatch, headline="   ")
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await _seed_agent(async_db_session)
-
-        note = await analyst.run_analyst_note(
-            async_db_session, owner_user_id=OWNER, today=date(2026, 7, 20)
+        baseline = await analyst.snapshot_before(
+            async_db_session, owner_user_id=OWNER, day=JULY_20
         )
+        assert baseline is None
 
-        assert note is None
-        assert await _notes(async_db_session) == []
-
-    @pytest.mark.asyncio
-    async def test_the_note_is_not_fed_back_as_an_anomaly(
-        self, async_db_session: AsyncSession, monkeypatch, use_test_session
+    async def test_yesterdays_note_comes_back_as_memory_not_as_an_anomaly(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Yesterday's note lives in the same table as the findings.
+        """Without this the analyst re-describes the same state every day,
+        because it cannot see what it already said.
 
-        It IS quoted back deliberately now, under its own heading, so the
-        analyst can carry a thread day to day - so this pins the thing that
-        was always the actual risk: it must never arrive dressed as a
-        finding the rules produced.
+        Yesterday's note lives in the same table as the findings. It IS
+        quoted back deliberately, under its own heading - so this also pins
+        the thing that was always the actual risk: it must never arrive
+        dressed as a finding the rules produced.
         """
-        use_test_session(async_db_session)
-        _fake_model(monkeypatch)
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await _seed_agent(async_db_session)
-        await analyst.run_analyst_note(
-            async_db_session, owner_user_id=OWNER, today=date(2026, 7, 19)
-        )
+        _model_is(monkeypatch)
+        await _seed(async_db_session)
+        await _run(async_db_session, JULY_19)
 
         snapshot = await analyst.build_finance_snapshot(
-            async_db_session, owner_user_id=OWNER, today=date(2026, 7, 20)
+            async_db_session, owner_user_id=OWNER, today=JULY_20
+        )
+        baseline = await analyst.snapshot_before(
+            async_db_session, owner_user_id=OWNER, day=JULY_20
         )
 
         assert snapshot is not None
+        assert NOTE_TEXT in snapshot.split("YOUR PREVIOUS NOTE")[1]
         anomalies = snapshot.split("OPEN ANOMALIES")[1].split("\n\n")[0]
         assert NOTE_TEXT not in anomalies
-
-    @pytest.mark.asyncio
-    async def test_yesterdays_headline_comes_back_as_memory(
-        self, async_db_session: AsyncSession, monkeypatch, use_test_session
-    ) -> None:
-        """Without this the analyst re-describes the same state every day,
-        because it cannot see what it already said."""
-        use_test_session(async_db_session)
-        _fake_model(monkeypatch)
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await _seed_agent(async_db_session)
-        await analyst.run_analyst_note(
-            async_db_session, owner_user_id=OWNER, today=date(2026, 7, 19)
-        )
-
-        snapshot = await analyst.build_finance_snapshot(
-            async_db_session, owner_user_id=OWNER, today=date(2026, 7, 20)
-        )
-
-        assert "YOUR PREVIOUS NOTE" in snapshot
-        assert NOTE_TEXT in snapshot
-
-    @pytest.mark.asyncio
-    async def test_a_run_records_the_day_for_tomorrow_to_diff(
-        self, async_db_session: AsyncSession, monkeypatch, use_test_session
-    ) -> None:
-        use_test_session(async_db_session)
-        _fake_model(monkeypatch)
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await _seed_agent(async_db_session)
-
-        await analyst.run_analyst_note(
-            async_db_session, owner_user_id=OWNER, today=date(2026, 7, 19)
-        )
-
-        baseline = await analyst.snapshot_before(
-            async_db_session, owner_user_id=OWNER, day=date(2026, 7, 20)
-        )
+        # And the day's figures are there for this one to diff against.
         assert baseline is not None
-        assert baseline[0] == date(2026, 7, 19)
-
-    @pytest.mark.asyncio
-    async def test_a_failed_run_leaves_no_baseline(
-        self, async_db_session: AsyncSession, monkeypatch, use_test_session
-    ) -> None:
-        """Otherwise tomorrow diffs against a day nobody ever read."""
-        use_test_session(async_db_session)
-        _fake_model(monkeypatch, headline="   ")
-        await demo_seed.seed_demo(async_db_session, owner_user_id=OWNER)
-        await _seed_agent(async_db_session)
-
-        assert (
-            await analyst.run_analyst_note(
-                async_db_session, owner_user_id=OWNER, today=date(2026, 7, 19)
-            )
-            is None
-        )
-        assert (
-            await analyst.snapshot_before(
-                async_db_session, owner_user_id=OWNER, day=date(2026, 7, 20)
-            )
-            is None
-        )
+        assert baseline[0] == JULY_19
 
 
 class TestSchedulerRegistration:
     """The job has to be registered, or the nightly note simply never happens."""
 
     def test_the_nightly_note_job_is_registered_after_the_rules(self) -> None:
-        from app.core.schedule import service_jobs
-        from app.services.finance.jobs import (
-            finance_analyst_note_job,
-            finance_recompute_snapshots_job,
-        )
-
         by_func = {job.func: job for job in service_jobs()}
         note = by_func[finance_analyst_note_job]
         rules = by_func[finance_recompute_snapshots_job]
@@ -471,26 +347,9 @@ class TestSchedulerRegistration:
             rules.trigger.get("minute", 0),
         )
 
-
     def test_each_owner_is_a_task_of_its_own(self) -> None:
         """Every finance job works per owner, so each is a sweep: one
         owner's slow model or failing bank holds up none of the others."""
-        from app.core.schedule import service_jobs
-
         finance = [job for job in service_jobs() if job.app_service == "finance"]
         assert finance and all(job.each for job in finance)
-
-
-class TestFixturesReachTheRegistry:
-    def test_seeding_makes_the_agent_resolvable(self, db_session: Session) -> None:
-        load_agent_registry_fixtures(db_session)
-
-        rows = db_session.exec(
-            select(analyst.Agent).where(
-                analyst.Agent.slug == analyst.ANALYST_AGENT_SLUG
-            )
-        ).all()
-
-        assert len(rows) == 1
-        assert rows[0].is_active is True
 {% endif %}

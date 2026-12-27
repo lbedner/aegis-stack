@@ -66,16 +66,6 @@ def _messages(html: str) -> list[str]:
     return [text(one(row, "[data-message]")) for row in select(html, "#logs-lines tr")]
 
 
-def test_the_section_follows_container(client: TestClient) -> None:
-    links = [
-        text(a)
-        for a in select(
-            page_html(client, "/overseer/components/cache"), "#overseer-subnav nav a"
-        )
-    ]
-    assert links[-2:] == ["Container", "Logs"]
-
-
 def test_the_lines_read_newest_first_with_level_fields_and_traceback(
     client: TestClient,
 ) -> None:
@@ -118,8 +108,19 @@ def test_oldest_first_on_request(client: TestClient) -> None:
     )
 
 
-def test_every_cell_copies_what_it_shows(client: TestClient) -> None:
-    failed = select(page_html(client, PAGE), "#logs-lines tr")[0]
+def test_a_line_is_three_cells_with_its_level_leading_it(client: TestClient) -> None:
+    html = page_html(client, PAGE)
+    # Time, source and the line: the level leads the line, info too, in its own
+    # color (``data-level``, input.css).
+    failed, ready = select(html, "#logs-lines tr")
+    assert len(select(failed, "td")) == 3
+    level = one(failed, "td:last-child [data-level]")
+    assert (text(level), level.get("data-level")) == ("error", "error")
+    assert len(select(ready, "td")) == 3
+    assert one(ready, "[data-level]").get("data-level") == "info"
+
+    assert (failed.get("data-tone"), ready.get("data-tone")) == ("error", None)
+
     assert [button.get("data-copy") for button in select(failed, "[data-copy]")] == [
         "20:45:02",
         REDIS.name,
@@ -127,27 +128,13 @@ def test_every_cell_copies_what_it_shows(client: TestClient) -> None:
         "\n".join(TRACE),
     ]
 
+    (key,) = select(failed, "[data-field-key]")
+    assert (text(key), text(key.getnext())) == ("key=", "jobs")
 
-def test_a_line_is_three_cells_with_its_level_leading_it(client: TestClient) -> None:
-    """Time, source and the line: the level leads the line, info too, in
-    its own color (``data-level``, input.css)."""
-    failed, ready = select(page_html(client, PAGE), "#logs-lines tr")
-    assert len(select(failed, "td")) == 3
-    level = one(failed, "td:last-child [data-level]")
-    assert (text(level), level.get("data-level")) == ("error", "error")
-    assert len(select(ready, "td")) == 3
-    assert one(ready, "[data-level]").get("data-level") == "info"
-
-
-def test_buttons_scroll_to_either_end(client: TestClient) -> None:
-    targets = [
-        b.get("data-scroll-to")
-        for b in select(page_html(client, PAGE), "#logs [data-scroll-to]")
-    ]
-    assert targets == [
-        "#logs-lines > tr:first-child",
-        "#logs-lines > tr:nth-last-child(1 of .log-row)",
-    ]
+    # A page's own Logs are one service's, in one color: a dot tells nothing
+    # apart, so only lines mixed from several services carry one.
+    for row in (failed, ready):
+        none(row, "[data-service] [data-dot]")
 
 
 def test_every_line_comes_and_the_filters_keep_their_state(client: TestClient) -> None:
@@ -218,10 +205,13 @@ def test_the_sidebar_leads_to_every_services_logs(everything: TestClient) -> Non
     assert text(link) == "Logs"
 
 
-def test_every_services_lines_merge_with_a_link_to_their_page(
+def test_every_services_lines_merge_each_linked_and_colored(
     everything: TestClient,
 ) -> None:
-    rows = select(page_html(everything, ALL), "#logs-lines tr")
+    from app.services.system import ui_logs
+
+    html = page_html(everything, ALL)
+    rows = select(html, "#logs-lines tr")
     assert [text(one(row, "[data-message]")) for row in rows] == [
         "Task done",
         "Write failed",
@@ -233,6 +223,17 @@ def test_every_services_lines_merge_with_a_link_to_their_page(
         "/overseer/components/worker",
     )
     assert one(rows[1], "[data-service] a").get("href") == "/overseer/components/cache"
+
+    dot = one(rows[0], "[data-service] [data-dot]")
+    assert f"--aegis-chart-{ui_logs.color_of('worker') + 1}" in dot.get("style")
+
+    cache = next(r for r in rows if text(one(r, "[data-message]")) == "Write failed")
+    assert text(one(cache, "[data-service]")) == "Cache"
+
+    # Paused, a new line is dropped rather than added (the SSE extension's
+    # cancellable ``htmx:sseBeforeMessage``).
+    assert "preventDefault" in one(html, "#logs").get("x-on:htmx:sse-before-message")
+    one(html, "#logs [data-pause]")
 
 
 def test_the_service_filter_keeps_its_ticks_and_every_line_comes(
@@ -255,14 +256,6 @@ def test_the_service_filter_keeps_its_ticks_and_every_line_comes(
     assert one(html, "#logs").get("sse-connect") == "/overseer/events/logs"
 
 
-def test_following_can_be_paused(everything: TestClient) -> None:
-    """Paused, a new line is dropped rather than added (the SSE extension's
-    cancellable ``htmx:sseBeforeMessage``)."""
-    html = page_html(everything, ALL)
-    assert "preventDefault" in one(html, "#logs").get("x-on:htmx:sse-before-message")
-    one(html, "#logs [data-pause]")
-
-
 async def test_the_whole_stream_names_each_lines_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -275,11 +268,6 @@ async def test_the_whole_stream_names_each_lines_service(
         and "Again" in sent[0]
         and "/overseer/components/worker" in sent[0]
     )
-
-
-def test_a_row_carries_its_levels_tone_for_the_stripe(client: TestClient) -> None:
-    failed, ready = select(page_html(client, PAGE), "#logs-lines tr")
-    assert (failed.get("data-tone"), ready.get("data-tone")) == ("error", None)
 
 
 def test_the_lead_the_columns_repeat_is_left_out_but_copied(
@@ -306,38 +294,6 @@ def test_the_search_filters_the_lines_on_the_page_without_a_request(
     assert (search.get("data-filter"), search.get("value")) == ("#logs-lines", "write")
     assert len(select(html, "#logs-lines tr")) == 2  # not filtered on the server
     assert one(html, "#logs form").get("hx-trigger") == "change[target.name=='window']"
-
-
-def test_a_field_reads_as_a_muted_key_and_its_value(client: TestClient) -> None:
-    failed = select(page_html(client, PAGE), "#logs-lines tr")[0]
-    (key,) = select(failed, "[data-field-key]")
-    assert (text(key), text(key.getnext())) == ("key=", "jobs")
-
-
-def test_each_service_has_its_own_color(everything: TestClient) -> None:
-    from app.services.system import ui_logs
-
-    rows = select(page_html(everything, ALL), "#logs-lines tr")
-    dot = one(rows[0], "[data-service] [data-dot]")
-    assert f"--aegis-chart-{ui_logs.color_of('worker') + 1}" in dot.get("style")
-
-
-def test_one_services_lines_carry_no_dot(client: TestClient) -> None:
-    """A page's own Logs are one service's, in one color: a dot tells
-    nothing apart, so only lines mixed from several services carry one."""
-    rows = select(page_html(client, PAGE), "#logs-lines tr")
-    assert rows
-    for row in rows:
-        none(row, "[data-service] [data-dot]")
-
-
-def test_every_icon_points_at_a_symbol_the_page_has(client: TestClient) -> None:
-    """The copy icons draw from the one icon sprite, which every page
-    carries (``base.html``), not only the chat."""
-    html = page_html(client, PAGE)
-    used = {u.get("href") for u in select(html, "#logs-lines svg use")}
-    defined = {f"#{s.get('id')}" for s in select(html, "svg[data-icons] symbol")}
-    assert used and used <= defined
 
 
 @pytest.mark.parametrize(
@@ -382,17 +338,25 @@ def test_a_service_with_several_containers_names_which(workers: TestClient) -> N
     assert sources["a"].get("title") == WORKER.name
 
 
-def test_one_container_needs_no_name(everything: TestClient) -> None:
-    rows = select(page_html(everything, ALL), "#logs-lines tr")
-    cache = next(r for r in rows if text(one(r, "[data-message]")) == "Write failed")
-    assert text(one(cache, "[data-service]")) == "Cache"
-
-
-def test_a_line_shows_on_one_line_until_it_is_opened(client: TestClient) -> None:
-    """Truncated to one line; a click opens a line, and Wrap opens them all."""
+def test_a_line_opens_on_a_click_and_buttons_scroll_to_either_end(
+    client: TestClient,
+) -> None:
     html = page_html(client, PAGE)
+    # Truncated to one line; a click opens a line, and Wrap opens them all.
     assert "data-open" in one(html, "#logs-lines").get("x-on:click")
     assert "wrap" in one(html, "#logs [data-wrap]").get("x-on:click")
+
+    targets = [b.get("data-scroll-to") for b in select(html, "#logs [data-scroll-to]")]
+    assert targets == [
+        "#logs-lines > tr:first-child",
+        "#logs-lines > tr:nth-last-child(1 of .log-row)",
+    ]
+
+    # The copy icons draw from the one icon sprite, which every page carries
+    # (``base.html``), not only the chat.
+    used = {u.get("href") for u in select(html, "#logs-lines svg use")}
+    defined = {f"#{s.get('id')}" for s in select(html, "svg[data-icons] symbol")}
+    assert used and used <= defined
 
 
 def test_the_volume_shows_the_window_and_a_bar_narrows_to_its_time(

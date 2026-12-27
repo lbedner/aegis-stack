@@ -21,8 +21,16 @@ from app.core.config import settings  # noqa: E402
 from app.services.ai.models import PROVIDERS  # noqa: E402
 from app.services.ai.schemas import UsageStatsResponse  # noqa: E402
 from app.services.system.models import ComponentStatus  # noqa: E402
-from tests.web.dom import checked, one, select, text, triggers  # noqa: E402
-from tests.web.overseer import sign_in, status_with  # noqa: E402
+from tests.web.dom import (  # noqa: E402
+    checked,
+    facts,
+    figures,
+    one,
+    select,
+    text,
+    triggers,
+)
+from tests.web.overseer import page_html, sign_in, status_with  # noqa: E402
 
 PAGE = "/overseer/services/ai"
 # A 1x1 transparent PNG.
@@ -92,25 +100,29 @@ def _client(
     return TestClient(app)
 
 
+@pytest.fixture
+def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    return _client(app, monkeypatch)
+
+
+@pytest.fixture
+async def marked(
+    client: TestClient, async_client_with_db: TestClient, async_db_session: Any
+) -> TestClient:
+    """The app on a database whose catalog holds Anthropic and its mark."""
+    from app.services.ai.models.llm.llm_org import LLMOrg
+
+    async_db_session.add(LLMOrg(slug="anthropic", name="Anthropic", icon_b64=PNG_B64))
+    await async_db_session.commit()
+    return async_client_with_db
+
+
 def _get(client: TestClient, section: str = "") -> str:
-    response = client.get(PAGE + (f"/{section}" if section else ""))
-    assert response.status_code == 200, response.text
-    return response.text
+    return page_html(client, PAGE, section)
 
 
-def _facts(html: str, card: str) -> dict[str, str]:
-    dl = one(html, f"#{card} dl")
-    return dict(
-        zip(
-            [text(dt) for dt in select(dl, "dt")],
-            [text(dd) for dd in select(dl, "dd")],
-            strict=True,
-        )
-    )
-
-
-def test_sections(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
-    html = _get(_client(app, monkeypatch))
+def test_sections(client: TestClient) -> None:
+    html = _get(client)
     from app.components.web_frontend.overseer_ai import PERSISTED
 
     activity = ["Usage", "Costs", "Sentiment"] if PERSISTED else []
@@ -138,14 +150,9 @@ def test_sections(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
-def test_the_overview_counts_what_the_service_has_done(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    figures = {
-        text(one(cell, "dt")): text(select(cell, "dd")[0])
-        for cell in select(_get(_client(app, monkeypatch)), "#ai-figures > div")
-    }
-    assert figures == {
+def test_the_overview_counts_what_the_service_has_done(client: TestClient) -> None:
+    shown = figures(_get(client), "#ai-figures")
+    assert shown == {
         "Conversations": "12",
         "Messages": "340",
         "Tokens": "125,000",
@@ -153,22 +160,20 @@ def test_the_overview_counts_what_the_service_has_done(
     }
 
 
-def test_the_active_model_says_where_it_comes_from(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    facts = _facts(_get(_client(app, monkeypatch)), "ai-model")
-    assert facts["Provider"] == "Anthropic"
-    assert facts["Model"] == "claude-haiku-4-5-20251001"
-    assert facts["Set by"] == "AI_MODEL in .env"
-    assert facts["In the catalog"] == "No"
+def test_the_active_model_says_where_it_comes_from(client: TestClient) -> None:
+    shown = facts(_get(client), "#ai-model dl")
+    assert shown["Provider"] == "Anthropic"
+    assert shown["Model"] == "claude-haiku-4-5-20251001"
+    assert shown["Set by"] == "AI_MODEL in .env"
+    assert shown["In the catalog"] == "No"
 
 
 def test_a_stored_choice_is_named_as_such(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _client(app, monkeypatch, current=_current(source="override"))
-    facts = _facts(_get(client), "ai-model")
-    assert "llm use" in facts["Set by"]
+    shown = facts(_get(client), "#ai-model dl")
+    assert "llm use" in shown["Set by"]
 
 
 def test_configuration_problems_are_listed(
@@ -182,21 +187,16 @@ def test_configuration_problems_are_listed(
     assert "Missing API key for openai" in text(one(html, "#ai-problems"))
 
 
-def test_providers_say_what_each_needs(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+def test_providers_say_what_each_needs_and_where_a_key_comes_from(
+    client: TestClient,
 ) -> None:
-    html = _get(_client(app, monkeypatch), "providers")
+    html = _get(client, "providers")
     rows = {text(select(r, "td")[0]): r for r in select(html, "#ai-providers tbody tr")}
     assert "Current" in text(rows["Anthropic"])
     assert "Needs a key" in text(rows["OpenAI"])
     assert "OPENAI_API_KEY" in text(rows["OpenAI"])
     assert "Needs a key" not in text(rows["Pollinations"])
 
-
-def test_a_provider_links_to_where_a_key_comes_from(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    html = _get(_client(app, monkeypatch), "providers")
     links = [a.get("href") for a in select(html, "#ai-providers tbody a")]
     assert "https://platform.openai.com/api-keys" in links
 
@@ -255,39 +255,36 @@ USAGE: dict[str, Any] = {
 }
 
 
-def _usage(monkeypatch: pytest.MonkeyPatch, seen: list[Any] | None = None) -> None:
+def _usage(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Every question asked of it, in the list this gives back."""
+    seen: list[Any] = []
+
     from app.components.web_frontend import overseer_ai
 
     async def usage_stats(**kwargs: Any) -> UsageStatsResponse:
-        if seen is not None:
-            seen.append(kwargs)
+        seen.append(kwargs)
         return UsageStatsResponse.model_validate(USAGE)
 
     monkeypatch.setattr(overseer_ai, "usage_stats", usage_stats)
+    return seen
 
 
 @persisted
 def test_usage_totals_for_the_window(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _client(app, monkeypatch)
     _usage(monkeypatch)
-    figures = {
-        text(one(cell, "dt")): text(select(cell, "dd")[0])
-        for cell in select(_get(client, "usage"), "#ai-usage-figures > div")
-    }
-    assert figures["Requests"] == "40"
-    assert "Cost" not in figures  # the money lives in Costs
-    assert figures["Success rate"] == "97.5%"
+    shown = figures(_get(client, "usage"), "#ai-usage-figures")
+    assert shown["Requests"] == "40"
+    assert "Cost" not in shown  # the money lives in Costs
+    assert shown["Success rate"] == "97.5%"
 
 
 @persisted
 def test_the_window_chips_narrow_the_range(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: list[Any] = []
-    client = _client(app, monkeypatch)
-    _usage(monkeypatch, seen)
+    seen = _usage(monkeypatch)
     client.get(f"{PAGE}/usage?days=7")
     # The window's start on the timestamp columns' clock (naive UTC):
     # an aware one is refused by Postgres, and the page reads empty.
@@ -298,11 +295,10 @@ def test_the_window_chips_narrow_the_range(
 
 @persisted
 def test_the_window_row_is_the_apps_one(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The same chips as every other time-window row (``ranges.WINDOWS``),
     a week unless the address says otherwise."""
-    client = _client(app, monkeypatch)
     _usage(monkeypatch)
     html = _get(client, "usage?days=bogus")
     assert [text(label) for label in select(html, "#ai-usage-window label")] == [
@@ -313,9 +309,8 @@ def test_the_window_row_is_the_apps_one(
 
 @persisted
 def test_each_model_has_its_share(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _client(app, monkeypatch)
     _usage(monkeypatch)
     rows = select(_get(client, "usage"), "#ai-models tbody tr")
     assert "Claude Haiku 4.5" in text(rows[0]) and "66.7%" in text(rows[0])
@@ -324,9 +319,8 @@ def test_each_model_has_its_share(
 
 @persisted
 def test_a_recent_call_expands_to_its_detail(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _client(app, monkeypatch)
     _usage(monkeypatch)
     html = _get(client, "usage")
     detail = text(one(html, "#ai-recent [data-detail]"))
@@ -335,14 +329,12 @@ def test_a_recent_call_expands_to_its_detail(
 
 @persisted
 def test_sentiment_is_a_chart_and_the_negatives(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from datetime import datetime
     import json
 
     from app.components.web_frontend import overseer_ai
-
-    from datetime import datetime
-
     from app.services.ai.domains.chat.sentiment import RecentNegative, SentimentStats
 
     async def sentiment_stats(db: Any) -> SentimentStats:
@@ -362,7 +354,6 @@ def test_sentiment_is_a_chart_and_the_negatives(
             ],
         )
 
-    client = _client(app, monkeypatch)
     monkeypatch.setattr(overseer_ai, "sentiment_stats", sentiment_stats)
     html = _get(client, "sentiment")
     data = json.loads(text(one(html, "#chart-ai-sentiment-data")))
@@ -372,10 +363,9 @@ def test_sentiment_is_a_chart_and_the_negatives(
 
 @persisted
 def test_sentiment_says_when_scoring_is_off(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.components.web_frontend import overseer_ai
-
     from app.services.ai.domains.chat.sentiment import SentimentStats
 
     async def sentiment_stats(db: Any) -> SentimentStats:
@@ -388,7 +378,6 @@ def test_sentiment_says_when_scoring_is_off(
             recent_negatives=[],
         )
 
-    client = _client(app, monkeypatch)
     monkeypatch.setattr(overseer_ai, "sentiment_stats", sentiment_stats)
     assert "AI_SENTIMENT_ENABLED" in text(
         one(_get(client, "sentiment"), "#ai-sentiment")
@@ -397,20 +386,12 @@ def test_sentiment_says_when_scoring_is_off(
 
 @persisted
 async def test_usage_rows_wear_their_vendors_mark(
-    app: FastAPI,
-    monkeypatch: pytest.MonkeyPatch,
-    async_client_with_db: TestClient,
-    async_db_session: Any,
+    marked: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """By model and each recent call carry the vendor's logo; a model the
     catalog cannot place keeps the initial."""
-    from app.services.ai.models.llm.llm_org import LLMOrg
-
-    async_db_session.add(LLMOrg(slug="anthropic", name="Anthropic", icon_b64=PNG_B64))
-    await async_db_session.commit()
-    _client(app, monkeypatch)
     _usage(monkeypatch)
-    html = _get(async_client_with_db, "usage")
+    html = _get(marked, "usage")
     by_model = select(html, "#ai-models tbody tr")
     mark = "/partials/overseer/ai/icons/anthropic"
     assert one(by_model[0], "img").get("src") == mark
@@ -420,18 +401,8 @@ async def test_usage_rows_wear_their_vendors_mark(
 
 
 @persisted
-async def test_a_provider_wears_its_labs_mark(
-    app: FastAPI,
-    monkeypatch: pytest.MonkeyPatch,
-    async_client_with_db: TestClient,
-    async_db_session: Any,
-) -> None:
-    from app.services.ai.models.llm.llm_org import LLMOrg
-
-    async_db_session.add(LLMOrg(slug="anthropic", name="Anthropic", icon_b64=PNG_B64))
-    await async_db_session.commit()
-    _client(app, monkeypatch)
-    html = _get(async_client_with_db, "providers")
+async def test_a_provider_wears_its_labs_mark(marked: TestClient) -> None:
+    html = _get(marked, "providers")
     rows = {text(select(r, "td")[0]): r for r in select(html, "#ai-providers tbody tr")}
     assert (
         one(rows["Anthropic"], "img").get("src")
@@ -441,43 +412,32 @@ async def test_a_provider_wears_its_labs_mark(
 
 
 @persisted
-async def test_the_icon_route_serves_the_mark_cached(
-    app: FastAPI,
-    monkeypatch: pytest.MonkeyPatch,
-    async_client_with_db: TestClient,
-    async_db_session: Any,
-) -> None:
+async def test_the_icon_route_serves_the_mark_cached(marked: TestClient) -> None:
     import base64
 
-    from app.services.ai.models.llm.llm_org import LLMOrg
-
-    async_db_session.add(LLMOrg(slug="anthropic", name="Anthropic", icon_b64=PNG_B64))
-    await async_db_session.commit()
-    _client(app, monkeypatch)
-    response = async_client_with_db.get("/partials/overseer/ai/icons/anthropic")
+    response = marked.get("/partials/overseer/ai/icons/anthropic")
     assert response.status_code == 200 and response.content == base64.b64decode(PNG_B64)
     assert "max-age" in response.headers["cache-control"]
-    again = async_client_with_db.get(
+    again = marked.get(
         "/partials/overseer/ai/icons/anthropic",
         headers={"if-none-match": response.headers["etag"]},
     )
     assert again.status_code == 304
-    assert (
-        async_client_with_db.get("/partials/overseer/ai/icons/groq").status_code == 404
-    )
+    assert marked.get("/partials/overseer/ai/icons/groq").status_code == 404
 
 
 def _catalog(
     monkeypatch: pytest.MonkeyPatch,
-    seen: list[Any] | None = None,
     vendors: list[Any] | None = [],  # noqa: B006 - None: read the real ones
-) -> None:
+) -> list[Any]:
+    """Every question asked of it, in the list this gives back."""
     from app.components.web_frontend import overseer_ai_catalog
     from app.services.ai.domains.llm.catalog import LLMListResult
 
+    seen: list[Any] = []
+
     async def list_models(**kwargs: Any) -> list[LLMListResult]:
-        if seen is not None:
-            seen.append(kwargs)
+        seen.append(kwargs)
         return [
             LLMListResult(
                 model_id="claude-haiku-4-5-20251001",
@@ -520,19 +480,19 @@ def _catalog(
     monkeypatch.setattr(overseer_ai_catalog, "list_models", list_models)
 
     if vendors is None:
-        return
+        return seen
 
     async def catalog_vendors(db: Any) -> list[Any]:
         return vendors
 
     monkeypatch.setattr(overseer_ai_catalog, "catalog_vendors", catalog_vendors)
+    return seen
 
 
 @persisted
 def test_the_catalog_lists_models_with_prices(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _client(app, monkeypatch)
     _catalog(monkeypatch)
     rows = select(_get(client, "catalog"), "#ai-catalog tbody tr")
     assert "Claude Haiku 4.5" in text(rows[0]) and "$1.00" in text(rows[0])
@@ -543,12 +503,10 @@ def test_the_catalog_lists_models_with_prices(
 
 @persisted
 def test_the_catalog_lists_every_kind_of_model(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A place to look: chat and voice models alike, each saying its kind."""
-    seen: list[Any] = []
-    client = _client(app, monkeypatch)
-    _catalog(monkeypatch, seen)
+    seen = _catalog(monkeypatch)
     rows = select(_get(client, "catalog"), "#ai-catalog tbody tr")
     assert seen[-1]["mode"] is None
     assert "Chat" in text(rows[0]) and "Realtime" in text(rows[2])
@@ -563,7 +521,7 @@ def test_the_catalog_lists_every_kind_of_model(
     ],
 )
 def test_a_model_chat_cannot_use_is_not_offered(
-    app: FastAPI,
+    client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     vendor: str,
     mode: str,
@@ -589,7 +547,6 @@ def test_a_model_chat_cannot_use_is_not_offered(
             mode=mode,
         )
 
-    client = _client(app, monkeypatch)
     monkeypatch.setattr(overseer_ai_catalog, "get_model_info", get_model_info)
     drawer = client.get("/partials/overseer/ai/models/drawer?model=gpt-realtime").text
     assert not select(drawer, "form[data-use-model]")
@@ -603,11 +560,9 @@ def test_a_model_chat_cannot_use_is_not_offered(
 
 @persisted
 def test_the_catalog_searches_and_narrows_to_usable(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: list[Any] = []
-    client = _client(app, monkeypatch)
-    _catalog(monkeypatch, seen)
+    seen = _catalog(monkeypatch)
     client.get(f"{PAGE}/catalog?q=haiku")
     assert seen[-1]["pattern"] == "haiku" and seen[-1]["vendors"] is None
     client.get(f"{PAGE}/catalog?usable=1")
@@ -616,7 +571,7 @@ def test_the_catalog_searches_and_narrows_to_usable(
 
 @persisted
 def test_a_model_opens_in_the_drawer_with_use(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def get_model_info(model_id: str) -> Any:
         return SimpleNamespace(
@@ -637,7 +592,6 @@ def test_a_model_opens_in_the_drawer_with_use(
     async def usable_providers(settings: Any) -> list[str]:
         return ["openai"]
 
-    client = _client(app, monkeypatch)
     _catalog(monkeypatch)
     monkeypatch.setattr(overseer_ai_catalog, "get_model_info", get_model_info)
     monkeypatch.setattr(
@@ -655,7 +609,7 @@ def test_a_model_opens_in_the_drawer_with_use(
 
 @persisted
 def test_using_a_model_switches_it(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.components.web_frontend.routes.partials import overseer_ai as partials
 
@@ -665,7 +619,6 @@ def test_using_a_model_switches_it(
         switched.append(model_id)
         return SimpleNamespace(success=True, message=f"Switched to {model_id}")
 
-    client = _client(app, monkeypatch)
     monkeypatch.setattr(partials, "set_active_model", set_active_model)
     response = client.post(
         "/partials/overseer/ai/models/use", data={"model_id": "openai/gpt-4o-mini"}
@@ -676,14 +629,13 @@ def test_using_a_model_switches_it(
 
 @persisted
 def test_a_refused_switch_is_the_toast(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.components.web_frontend.routes.partials import overseer_ai as partials
 
     async def set_active_model(model_id: str, force: bool = False) -> Any:
         return SimpleNamespace(success=False, message="Model not in catalog")
 
-    client = _client(app, monkeypatch)
     monkeypatch.setattr(partials, "set_active_model", set_active_model)
     toast = triggers(
         client.post("/partials/overseer/ai/models/use", data={"model_id": "x"})
@@ -693,15 +645,13 @@ def test_a_refused_switch_is_the_toast(
 
 @persisted
 def test_the_release_chips_window_the_catalog(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from datetime import timedelta
 
     from app.core.time import today
 
-    seen: list[Any] = []
-    client = _client(app, monkeypatch)
-    _catalog(monkeypatch, seen)
+    seen = _catalog(monkeypatch)
     client.get(f"{PAGE}/catalog")
     assert seen[-1]["released_after"] is None
     client.get(f"{PAGE}/catalog?released=6m")
@@ -718,11 +668,9 @@ def test_the_release_chips_window_the_catalog(
 
 @persisted
 def test_the_catalog_narrows_to_chosen_vendors(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: list[Any] = []
-    client = _client(app, monkeypatch)
-    _catalog(monkeypatch, seen)
+    seen = _catalog(monkeypatch)
     html = client.get(f"{PAGE}/catalog?vendor=openai&vendor=anthropic").text
     assert sorted(seen[-1]["vendors"]) == ["anthropic", "openai"]
     checked = [i.get("value") for i in select(html, "#ai-vendor-picker input[checked]")]
@@ -733,46 +681,33 @@ def test_the_catalog_narrows_to_chosen_vendors(
 
 @persisted
 def test_usable_and_chosen_vendors_meet(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: list[Any] = []
-    client = _client(app, monkeypatch)
-    _catalog(monkeypatch, seen)
+    seen = _catalog(monkeypatch)
     client.get(f"{PAGE}/catalog?usable=1&vendor=openai&vendor=anthropic")
     assert seen[-1]["vendors"] == ["anthropic"]  # the only chosen one with a key
 
 
 @persisted
 async def test_the_catalog_reads_its_vendors_on_the_request_session(
-    app: FastAPI,
-    monkeypatch: pytest.MonkeyPatch,
-    async_client_with_db: TestClient,
-    async_db_session: Any,
+    marked: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The vendor counts go through the request's own session. Opened on a
     second session after the request's has taken SQLite's write lock (the
     logo lookup takes it), they wait out the busy timeout and fail with
     "database is locked"."""
-    from app.services.ai.models.llm.llm_org import LLMOrg
-
-    async_db_session.add(LLMOrg(slug="anthropic", name="Anthropic", icon_b64=PNG_B64))
-    await async_db_session.commit()
-    _client(app, monkeypatch)
     _catalog(monkeypatch, vendors=None)  # the real vendor read
     labels = [
         text(label)
-        for label in select(
-            _get(async_client_with_db, "catalog"), "#ai-vendor-picker label"
-        )
+        for label in select(_get(marked, "catalog"), "#ai-vendor-picker label")
     ]
     assert any("Anthropic" in label for label in labels)
 
 
 @persisted
 def test_the_vendor_picker_lists_the_catalogs_vendors(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _client(app, monkeypatch)
     _catalog(monkeypatch)
 
     async def catalog_vendors(db: Any) -> list[Any]:

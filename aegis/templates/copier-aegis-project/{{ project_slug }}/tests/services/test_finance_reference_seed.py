@@ -24,6 +24,7 @@ from sqlmodel import Session, select
 
 from app.services.finance.models import FinanceCurrency, FinanceImportProfile
 from app.services.finance.seeds.seed import seed_finance_tables
+from tests._session import in_turn
 
 
 @pytest.fixture
@@ -49,35 +50,28 @@ def startup_session(engine: Engine) -> Generator[Session]:
         connection.close()
 
 
-def test_a_fresh_database_gets_its_import_profiles(startup_session: Session) -> None:
-    seed_finance_tables(startup_session)
-
-    profiles = startup_session.exec(select(FinanceImportProfile)).all()
-
-    assert profiles, "a fresh install has no CSV import profiles"
-
-
-def test_the_currencies_the_profiles_reference_are_there_too(
+def test_a_fresh_database_gets_its_import_profiles_and_their_currencies(
     startup_session: Session,
 ) -> None:
     seed_finance_tables(startup_session)
 
     codes = {c.code for c in startup_session.exec(select(FinanceCurrency)).all()}
-    used = {
-        p.currency for p in startup_session.exec(select(FinanceImportProfile)).all()
-    }
-
-    assert used <= codes, (
-        f"profiles reference currencies never seeded: {used - codes}"
-    )
+    profiles = startup_session.exec(select(FinanceImportProfile)).all()
+    assert profiles, "a fresh install has no CSV import profiles"
+    assert {p.currency for p in profiles} <= codes
 
 
+@in_turn
 def test_seeding_twice_changes_nothing(startup_session: Session) -> None:
     """The hook runs on every boot."""
-    seed_finance_tables(startup_session)
-    first = len(startup_session.exec(select(FinanceImportProfile)).all())
+    seeded = []
+    for _ in range(2):
+        seed_finance_tables(startup_session)
+        seeded.append(
+            [
+                [row.model_dump() for row in startup_session.exec(select(model)).all()]
+                for model in (FinanceCurrency, FinanceImportProfile)
+            ]
+        )
 
-    seed_finance_tables(startup_session)
-    second = len(startup_session.exec(select(FinanceImportProfile)).all())
-
-    assert first == second
+    assert seeded[0] == seeded[1]

@@ -1,16 +1,20 @@
 """ToolChatAgent turn mechanics — streaming, context, tools, usage, errors.
 
-The LLM never hits an API here: ``TestModel`` is the streaming-capable seam
-(``FunctionModel`` needs a stream_function and is intentionally not used).
+The LLM never hits an API here: ``TestModel`` answers, or a
+``FunctionModel`` where what reached the model is read.
 """
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
 
 from pydantic_ai import RunContext
+from pydantic_ai.messages import ModelMessage
+from pydantic_ai.models import Model
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 import pytest
 
@@ -52,7 +56,7 @@ def _scope() -> ChatScope:
     return ChatScope(user_id="u1", surface="metrics")
 
 
-def _agent(model: TestModel, **overrides):
+def _agent(model: Model, **overrides):
     captured: dict = {}
 
     def recorder(*, action, model_name, usage, user_id, **extra):
@@ -132,13 +136,32 @@ def test_compose_context_wraps_blocks_as_reference_data() -> None:
     assert compose_context([]) is None
 
 
-async def test_context_provider_participates_in_a_turn() -> None:
+async def test_a_turn_sends_the_model_its_context_and_its_history() -> None:
+    sent: list[ModelMessage] = []
+
+    async def heard(messages: list[ModelMessage], _: AgentInfo) -> AsyncIterator[str]:
+        sent.extend(messages)
+        yield "ok"
+
     agent, _ = _agent(
-        TestModel(custom_output_text="ok"),
+        FunctionModel(stream_function=heard),
         context_providers=[StaticContextProvider("briefing", "TODAY: 42 downloads")],
     )
-    frames = await _drain(agent, scope=_scope(), deps=_Deps(7), message="q")
+    frames = await _drain(
+        agent,
+        scope=_scope(),
+        deps=_Deps(7),
+        message="follow up",
+        history=[ChatMessage("user", "first"), ChatMessage("assistant", "reply")],
+    )
+
     assert isinstance(frames[-1], DoneFrame)
+    assert [part.content for m in sent for part in m.parts] == [
+        "first",
+        "reply",
+        "follow up",
+    ]
+    assert "TODAY: 42 downloads" in (sent[-1].instructions or "")
 
 
 async def test_tool_calls_are_counted() -> None:
@@ -153,33 +176,13 @@ async def test_tool_calls_are_counted() -> None:
     assert done.tool_calls == 1
 
 
-async def test_model_failure_becomes_error_frame_not_exception() -> None:
-    agent, _ = _agent(_BoomModel())
+async def test_model_failure_becomes_error_frame_and_records_no_usage() -> None:
+    agent, captured = _agent(_BoomModel())
     frames = await _drain(agent, scope=_scope(), deps=_Deps(7), message="q")
     assert len(frames) == 1
     assert isinstance(frames[0], ErrorFrame)
     assert "went wrong" in frames[0].message.lower()
-
-
-async def test_failure_before_any_delta_records_no_usage() -> None:
-    called = {"n": 0}
-
-    def recorder(**kwargs):
-        called["n"] += 1
-        return 0.0
-
-    agent = ToolChatAgent(
-        model=_BoomModel(),
-        model_name="m",
-        instructions="p",
-        deps_type=_Deps,
-        recorder=recorder,
-    )
-    frames = [
-        f async for f in agent.stream_turn(scope=_scope(), deps=_Deps(1), message="q")
-    ]
-    assert isinstance(frames[-1], ErrorFrame)
-    assert called["n"] == 0  # no ledger write on a failed turn
+    assert captured == {}
 
 
 def test_to_model_history_alternates_request_response() -> None:
@@ -199,20 +202,6 @@ def test_to_model_history_alternates_request_response() -> None:
     ]
     assert isinstance(history[0], ModelRequest)
     assert isinstance(history[1], ModelResponse)
-
-
-async def test_history_is_passed_to_the_model() -> None:
-    # A prior turn should be visible; TestModel echoes nothing useful, so we
-    # assert the run simply succeeds with history present (conversion path).
-    agent, _ = _agent(TestModel(custom_output_text="ok"))
-    frames = await _drain(
-        agent,
-        scope=_scope(),
-        deps=_Deps(7),
-        message="follow up",
-        history=[ChatMessage("user", "first"), ChatMessage("assistant", "reply")],
-    )
-    assert isinstance(frames[-1], DoneFrame)
 
 
 def test_a_step_reads_as_the_chat_trail_does(monkeypatch: pytest.MonkeyPatch) -> None:

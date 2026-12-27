@@ -6,6 +6,9 @@ Offline: cloudflared's metrics endpoint and the Plaid API are both faked.
 """
 
 import asyncio
+from collections.abc import Iterator
+import json
+from typing import Any
 
 import httpx
 import pytest
@@ -21,10 +24,11 @@ from app.services.finance.adapters.providers.plaid import (
     get_webhook_url,
     set_runtime_webhook_url,
 )
+from tests._fake_dns import web_answers
 
 
 @pytest.fixture(autouse=True)
-def _reset_runtime_webhook_url():
+def _reset_runtime_webhook_url() -> Iterator[None]:
     yield
     set_runtime_webhook_url(None)
 
@@ -42,137 +46,109 @@ class _RecordingClient:
         self.updated.append((access_token, webhook_url))
 
 
-class TestRuntimeWebhookUrl:
-    def test_runtime_url_overrides_settings(self, monkeypatch) -> None:
-        monkeypatch.setattr(
-            plaid_mod.settings, "PLAID_WEBHOOK_URL", "https://static.example/wh"
-        )
-        assert get_webhook_url() == "https://static.example/wh"
-        set_runtime_webhook_url("https://abc.trycloudflare.com/wh")
-        assert get_webhook_url() == "https://abc.trycloudflare.com/wh"
-        set_runtime_webhook_url(None)
-        assert get_webhook_url() == "https://static.example/wh"
+_WEBHOOK = "https://abc.trycloudflare.com/wh"
 
-    @pytest.mark.asyncio
-    async def test_link_token_carries_the_resolved_webhook(self, monkeypatch) -> None:
-        set_runtime_webhook_url("https://abc.trycloudflare.com/wh")
-        captured: dict = {}
+
+class TestRuntimeWebhookUrl:
+    def test_runtime_url_overrides_settings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        static = "https://static.example/wh"
+        monkeypatch.setattr(plaid_mod.settings, "PLAID_WEBHOOK_URL", static)
+        assert get_webhook_url() == static
+        set_runtime_webhook_url(_WEBHOOK)
+        assert get_webhook_url() == _WEBHOOK
+        set_runtime_webhook_url(None)
+        assert get_webhook_url() == static
+
+    async def test_link_token_carries_the_resolved_webhook(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        set_runtime_webhook_url(_WEBHOOK)
+        captured: dict[str, Any] = {}
 
         def handler(request: httpx.Request) -> httpx.Response:
-            import json
-
             captured.update(json.loads(request.content))
             return httpx.Response(200, json={"link_token": "lt-1"})
 
-        real_async_client = httpx.AsyncClient
-
-        def fake_async_client(*args, **kwargs):
-            kwargs["transport"] = httpx.MockTransport(handler)
-            return real_async_client(*args, **kwargs)
-
-        monkeypatch.setattr(plaid_mod.httpx, "AsyncClient", fake_async_client)
+        web_answers(monkeypatch, handler)
         client = plaid_mod.PlaidClient(
             client_id="id", secret="sec", environment="sandbox"
         )
+
         await client.create_link_token(user_id=1)
-        assert captured["webhook"] == "https://abc.trycloudflare.com/wh"
+
+        assert captured["webhook"] == _WEBHOOK
 
 
-class TestTunnelDiscovery:
-    def _patch_transport(self, monkeypatch, handler) -> None:
-        real_async_client = httpx.AsyncClient
+@pytest.mark.parametrize(
+    ("answer", "hostname"),
+    [
+        ({"hostname": "abc.trycloudflare.com"}, "abc.trycloudflare.com"),
+        ({}, None),
+        (None, None),
+    ],
+    ids=["up", "no-hostname", "unreachable"],
+)
+async def test_the_hostname_is_what_the_tunnel_says_it_is(
+    answer: dict[str, str] | None,
+    hostname: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = []
 
-        def fake_async_client(*args, **kwargs):
-            kwargs["transport"] = httpx.MockTransport(handler)
-            return real_async_client(*args, **kwargs)
-
-        monkeypatch.setattr(tunnel.httpx, "AsyncClient", fake_async_client)
-
-    @pytest.mark.asyncio
-    async def test_reads_hostname_from_quicktunnel_endpoint(self, monkeypatch) -> None:
-        def handler(request: httpx.Request) -> httpx.Response:
-            assert request.url.path == "/quicktunnel"
-            return httpx.Response(200, json={"hostname": "abc.trycloudflare.com"})
-
-        self._patch_transport(monkeypatch, handler)
-        hostname = await tunnel.discover_tunnel_hostname("http://plaid-tunnel:20241")
-        assert hostname == "abc.trycloudflare.com"
-
-    @pytest.mark.asyncio
-    async def test_unreachable_or_bad_response_returns_none(self, monkeypatch) -> None:
-        def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        if answer is None:
             raise httpx.ConnectError("no tunnel")
+        return httpx.Response(200, json=answer)
 
-        self._patch_transport(monkeypatch, handler)
-        assert (
-            await tunnel.discover_tunnel_hostname("http://plaid-tunnel:20241")
-        ) is None
+    web_answers(monkeypatch, handler)
 
-        def empty_handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json={})
+    found = await tunnel.discover_tunnel_hostname("http://plaid-tunnel:20241")
 
-        self._patch_transport(monkeypatch, empty_handler)
-        assert (
-            await tunnel.discover_tunnel_hostname("http://plaid-tunnel:20241")
-        ) is None
+    assert found == hostname
+    assert asked == ["/quicktunnel"]
 
 
-class TestRefreshWebhookUrls:
-    @pytest.mark.asyncio
-    async def test_updates_every_plaid_connection(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        for item in ("item-1", "item-2"):
-            await connections.create_plaid_connection(
-                async_db_session,
-                owner_user_id=1,
-                access_token=f"tok-{item}",
-                item_id=item,
-            )
-        client = _RecordingClient()
-        updated = await connections.refresh_webhook_urls(
+@pytest.mark.parametrize(
+    ("failing", "told"),
+    [(set(), ["tok-1", "tok-2"]), ({"tok-1"}, ["tok-2"])],
+    ids=["all", "one-fails"],
+)
+async def test_every_plaid_connection_that_can_be_is_told_the_new_url(
+    failing: set[str], told: list[str], async_db_session: AsyncSession
+) -> None:
+    for item in ("1", "2"):
+        await connections.create_plaid_connection(
             async_db_session,
-            webhook_url="https://abc.trycloudflare.com/wh",
-            client=client,
+            owner_user_id=1,
+            access_token=f"tok-{item}",
+            item_id=f"item-{item}",
         )
-        assert updated == 2
-        assert sorted(client.updated) == [
-            ("tok-item-1", "https://abc.trycloudflare.com/wh"),
-            ("tok-item-2", "https://abc.trycloudflare.com/wh"),
-        ]
+    client = _RecordingClient(fail_tokens=failing)
 
-    @pytest.mark.asyncio
-    async def test_one_failing_item_does_not_stop_the_rest(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        for item in ("item-1", "item-2"):
-            await connections.create_plaid_connection(
-                async_db_session,
-                owner_user_id=1,
-                access_token=f"tok-{item}",
-                item_id=item,
-            )
-        client = _RecordingClient(fail_tokens={"tok-item-1"})
-        updated = await connections.refresh_webhook_urls(
-            async_db_session,
-            webhook_url="https://abc.trycloudflare.com/wh",
-            client=client,
-        )
-        assert updated == 1
-        assert client.updated == [("tok-item-2", "https://abc.trycloudflare.com/wh")]
+    updated = await connections.refresh_webhook_urls(
+        async_db_session, webhook_url=_WEBHOOK, client=client
+    )
+
+    assert updated == len(told)
+    assert sorted(client.updated) == [(token, _WEBHOOK) for token in told]
 
 
 class TestStartupHookGating:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("metrics_url", "client_id"),
         [(None, "client-id"), ("http://tunnel:1234", None)],
         ids=["no-tunnel", "no-plaid"],
     )
     async def test_no_tunnel_or_no_plaid_is_a_noop(
-        self, monkeypatch, metrics_url: str | None, client_id: str | None
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        metrics_url: str | None,
+        client_id: str | None,
     ) -> None:
-        """The tunnel only starts with Plaid credentials (#306), so without
+        """The tunnel only starts with Plaid credentials, so without
         them there is nothing to discover and no 20s poll to log about."""
         monkeypatch.setattr(
             tunnel.settings, "PLAID_TUNNEL_METRICS_URL", metrics_url, raising=False
@@ -210,13 +186,23 @@ class TestTaskLifetime:
     """
 
     @pytest.fixture(autouse=True)
-    def _no_task_left_behind(self):
+    def _no_task_left_behind(self) -> Iterator[None]:
+        tunnel._tunnel_task = None
         yield
         tunnel._tunnel_task = None
 
-    async def _start_a_polling_tunnel(self, monkeypatch) -> None:
-        """Start the hook against a tunnel that never answers, so the task
-        is parked mid-poll - the state it is in for most of its life."""
+    async def test_shutdown_cancels_a_tunnel_still_polling(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The leak that actually bit: a task resolving after its app is
+        gone still rewrote the global every other caller reads."""
+
+        # Never answers, so the task is parked mid-poll - the state it is in
+        # for most of its life.
+        async def never_answers(metrics_url: str) -> str | None:
+            return None
+
+        monkeypatch.setattr(tunnel, "discover_tunnel_hostname", never_answers)
         monkeypatch.setattr(
             tunnel.settings,
             "PLAID_TUNNEL_METRICS_URL",
@@ -224,16 +210,7 @@ class TestTaskLifetime:
             raising=False,
         )
         monkeypatch.setattr(tunnel.settings, "PLAID_CLIENT_ID", "client-id")
-
-        async def never_answers(metrics_url: str) -> str | None:
-            return None
-
-        monkeypatch.setattr(tunnel, "discover_tunnel_hostname", never_answers)
         await tunnel.startup_finance_webhook_tunnel()
-
-    @pytest.mark.asyncio
-    async def test_shutdown_cancels_a_tunnel_still_polling(self, monkeypatch) -> None:
-        await self._start_a_polling_tunnel(monkeypatch)
         task = tunnel._tunnel_task
         assert task is not None and not task.done()
 
@@ -241,36 +218,17 @@ class TestTaskLifetime:
 
         assert task.done(), "the discovery task survived shutdown"
         assert tunnel._tunnel_task is None
-
-    @pytest.mark.asyncio
-    async def test_a_cancelled_tunnel_never_sets_the_webhook_url(
-        self, monkeypatch
-    ) -> None:
-        """The leak that actually bit: a task resolving after its app is
-        gone still rewrote the global every other caller reads."""
-        await self._start_a_polling_tunnel(monkeypatch)
-        await shutdown_finance_webhook_tunnel()
         await asyncio.sleep(0)
         assert get_webhook_url() is None
 
-    @pytest.mark.asyncio
     async def test_shutdown_clears_a_url_the_tunnel_had_already_set(self) -> None:
-        """The tunnel is going away, so the URL pointing at it has to go
-        too - otherwise link tokens keep carrying a dead hostname."""
-        set_runtime_webhook_url("https://abc.trycloudflare.com/wh")
-        await shutdown_finance_webhook_tunnel()
-        assert get_webhook_url() is None
+        """The tunnel is going away, so the URL pointing at it has to go too -
+        otherwise link tokens keep carrying a dead hostname. And there is no
+        task to cancel, as on prod and plain compose, or a second time."""
+        for _ in range(2):
+            set_runtime_webhook_url(_WEBHOOK)
 
-    @pytest.mark.asyncio
-    async def test_shutdown_without_a_tunnel_is_a_noop(self) -> None:
-        """The gate fails on prod and plain compose, so most shutdowns
-        have no task to cancel. That must not raise on the way down."""
-        tunnel._tunnel_task = None
-        await shutdown_finance_webhook_tunnel()
+            await shutdown_finance_webhook_tunnel()
 
-    @pytest.mark.asyncio
-    async def test_shutdown_is_idempotent(self, monkeypatch) -> None:
-        await self._start_a_polling_tunnel(monkeypatch)
-        await shutdown_finance_webhook_tunnel()
-        await shutdown_finance_webhook_tunnel()
+            assert get_webhook_url() is None
 {%- endif %}

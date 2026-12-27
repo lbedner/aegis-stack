@@ -36,86 +36,63 @@ from tests._fake_ollama import (
 )
 from tests._speech_server import HALFWAY, HALFWAY_SAID, PARAKEET
 
+M = "qwen2.5:7b"
+HELD = {M: 4.2}
+
 
 class TestActivityTracker:
     """Diff/record behavior of the in-memory activity tracker."""
 
-    def test_first_observation_sets_baseline_without_events(self) -> None:
+    @pytest.mark.parametrize(
+        ("steps", "events"),
+        [
+            # The first reading is where it starts from, not a load.
+            ([HELD], []),
+            ([{}, HELD], [("loaded", M, 4.2, True)]),
+            ([HELD, {}], [("evicted", M, 4.2, True)]),
+            # One asked for is counted once, its memory filled in when seen.
+            ([{}, "load", HELD], [("loaded", M, 4.2, False)]),
+            ([HELD, "unload", {}], [("unloaded", M, 4.2, False)]),
+            # Ollama's /api/ps keeps listing a model for a few seconds after an
+            # unload request; that stale listing must not read as a fresh load
+            # (which would then produce a phantom eviction on the next poll).
+            ([HELD, "unload", HELD, {}], [("unloaded", M, 4.2, False)]),
+            # The mirror race: right after an explicit load, a poll that does
+            # not list the model yet must not read as an eviction.
+            ([{}, "load", {}, HELD], [("loaded", M, 4.2, False)]),
+            (
+                [{}, {"a:1b": 1.0}, {"a:1b": 1.0, "b:2b": 2.0}],
+                [("loaded", "b:2b", 2.0, True), ("loaded", "a:1b", 1.0, True)],
+            ),
+        ],
+        ids=[
+            "first-reading",
+            "load",
+            "eviction",
+            "asked-load",
+            "asked-unload",
+            "stale-listing",
+            "late-listing",
+            "newest-first",
+        ],
+    )
+    def test_readings_and_requests_become_events(
+        self,
+        steps: list[dict[str, float] | str],
+        events: list[tuple[str, str, float, bool]],
+    ) -> None:
         tracker = ActivityTracker()
-        tracker.observe({"qwen2.5:7b": 4.2})
+        for step in steps:
+            if step == "load":
+                tracker.record_loaded(M)
+            elif step == "unload":
+                tracker.record_unloaded(M)
+            elif isinstance(step, dict):
+                tracker.observe(step)
 
-        assert tracker.events() == []
-
-    def test_detected_load_records_event(self) -> None:
-        tracker = ActivityTracker()
-        tracker.observe({})
-        tracker.observe({"qwen2.5:7b": 4.2})
-
-        events = tracker.events()
-        assert len(events) == 1
-        assert events[0].action == "loaded"
-        assert events[0].model == "qwen2.5:7b"
-        assert events[0].vram_gb == 4.2
-        assert events[0].detected is True
-
-    def test_eviction_records_event_with_last_known_vram(self) -> None:
-        tracker = ActivityTracker()
-        tracker.observe({"qwen2.5:7b": 4.2})
-        tracker.observe({})
-
-        events = tracker.events()
-        assert len(events) == 1
-        assert events[0].action == "evicted"
-        assert events[0].model == "qwen2.5:7b"
-        assert events[0].vram_gb == 4.2
-        assert events[0].detected is True
-
-    def test_explicit_load_is_not_double_counted_and_backfills_vram(self) -> None:
-        tracker = ActivityTracker()
-        tracker.observe({})
-        tracker.record_loaded("qwen2.5:7b")
-        tracker.observe({"qwen2.5:7b": 4.2})
-
-        events = tracker.events()
-        assert len(events) == 1
-        assert events[0].action == "loaded"
-        assert events[0].detected is False
-        assert events[0].vram_gb == 4.2
-
-    def test_explicit_unload_is_not_double_counted(self) -> None:
-        tracker = ActivityTracker()
-        tracker.observe({"qwen2.5:7b": 4.2})
-        tracker.record_unloaded("qwen2.5:7b")
-        tracker.observe({})
-
-        events = tracker.events()
-        assert len(events) == 1
-        assert events[0].action == "unloaded"
-        assert events[0].detected is False
-        assert events[0].vram_gb == 4.2
-
-    def test_events_are_newest_first(self) -> None:
-        tracker = ActivityTracker()
-        tracker.observe({})
-        tracker.observe({"a:1b": 1.0})
-        tracker.observe({"a:1b": 1.0, "b:2b": 2.0})
-
-        events = tracker.events()
-        assert [e.model for e in events] == ["b:2b", "a:1b"]
-
-    def test_stale_listing_after_explicit_unload_is_not_a_load(self) -> None:
-        # Ollama's /api/ps keeps listing a model for a few seconds after an
-        # unload request; that stale listing must not read as a fresh load
-        # (which would then produce a phantom eviction on the next poll).
-        tracker = ActivityTracker()
-        tracker.observe({"qwen2.5:7b": 4.2})
-        tracker.record_unloaded("qwen2.5:7b")
-        tracker.observe({"qwen2.5:7b": 4.2})
-        tracker.observe({})
-
-        events = tracker.events()
-        assert len(events) == 1
-        assert events[0].action == "unloaded"
+        assert [
+            (e.action, e.model, e.vram_gb, e.detected) for e in tracker.events()
+        ] == events
 
     def test_appearance_after_grace_expires_is_a_real_load(self) -> None:
         tracker = ActivityTracker(stale_grace_seconds=0.0)
@@ -251,6 +228,13 @@ class TestSampler:
         assert first.status == ComponentStatusType.HEALTHY
         assert RUNNING.name in first.message and first == second
         assert len(fake_server) == 1
+
+    async def test_after_its_own_action_the_modal_reads_now(
+        self, fake_server: list[int]
+    ) -> None:
+        await sampler.current_status()
+        await sampler.current_status(fresh=True)
+        assert len(fake_server) == 2
 
 
 class TestSpeechServer:
@@ -409,13 +393,6 @@ def test_the_inference_page_charts_come_with_the_component() -> None:
     assert ui_runtime.host_of("inference") is sampler.HOST
     assert [c.key for c in sampler.HOST.charts] == ["model-memory", "tokens", "latency"]
     assert ui_runtime.host_of("redis") is None
-
-    async def test_after_its_own_action_the_modal_reads_now(
-        self, fake_server: list[int]
-    ) -> None:
-        await sampler.current_status()
-        await sampler.current_status(fresh=True)
-        assert len(fake_server) == 2
 
 
 class TestHearingServer:

@@ -10,14 +10,12 @@ from sqlmodel import Session, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.ai.domains.chat.agent_loader import AgentConfig
-from app.services.ai.domains.spend import recording
 from app.services.ai.fixtures import load_agent_registry_fixtures
 from app.services.ai.models.agents import Agent, ContextModule
 from app.services.meetings.domains.notes import writer as notes
 from app.services.meetings.domains import agents
 from app.services.meetings.service import MeetingsService
-from tests._meetings import MEET, answering, said
-from tests._session import opens
+from tests._meetings import MEET, answering, metering, said
 
 
 def _slugs(session: Session) -> list[str]:
@@ -85,16 +83,7 @@ async def _notes_written(session: AsyncSession) -> list[str]:
     return [m.instructions for m in messages if getattr(m, "instructions", None)]
 
 
-@pytest.fixture(autouse=True)
-def _on_the_test_session(
-    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(notes, "get_async_session", opens(async_db_session))
-
-    async def record_usage(**_: object) -> float:
-        return 0.0
-
-    monkeypatch.setattr(recording, "record_usage", record_usage)
+metered = metering(notes)
 
 
 async def test_the_rows_prompt_and_model_write_the_notes(

@@ -1,38 +1,20 @@
 """Tests for AI service health checks."""
 
+from unittest.mock import AsyncMock
+
 import pytest
-from app.core.config import settings
+from app.core import config
 from app.services.ai.health import check_ai_service_health
-from app.services.ai.models import AIProvider
 from app.services.system.models import ComponentStatusType
+from tests._fake_dns import web_answers
 
 
-# Every state the check is allowed to settle in. WARNING belongs here
-# because it is the CORRECT answer to a reachability question the test
-# environment cannot control: an Ollama-configured stack with no server
-# running reports "configured for Ollama but server not reachable",
-# which is the check working, not failing.
-#
-# Left out of the original list because nothing built an Ollama stack -
-# and on a developer machine with Ollama running the gap is invisible,
-# since the provider IS reachable there. CI has no Ollama, so the
-# `ai_ollama` row is what surfaced it.
-_SETTLED_STATES = (
-    ComponentStatusType.HEALTHY,
-    ComponentStatusType.WARNING,
-    ComponentStatusType.UNHEALTHY,
-)
-
-
-@pytest.mark.asyncio
 async def test_an_ollama_provider_is_checked_without_the_inference_component(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The ollama provider is selectable on any AI stack, so its check asks
     Ollama's own API, never the inference component's client (absent unless
     that component is installed). Unreachable is an answer, not an error."""
-    from app.core import config  # the settings the check reads, as it reads them
-
     monkeypatch.setattr(config.settings, "AI_PROVIDER", "ollama")
 
     status = await check_ai_service_health()
@@ -41,7 +23,6 @@ async def test_an_ollama_provider_is_checked_without_the_inference_component(
     assert isinstance(status.metadata.get("ollama_available"), bool)
 
 
-@pytest.mark.asyncio
 async def test_a_server_that_is_not_ollama_is_not_ollama(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -51,17 +32,13 @@ async def test_a_server_that_is_not_ollama_is_not_ollama(
 
     from app.services.ai import health
 
-    page = httpx.MockTransport(lambda _: httpx.Response(200, text="<html></html>"))
-    real = httpx.AsyncClient
-    monkeypatch.setattr(
-        health.httpx, "AsyncClient", lambda **kw: real(transport=page, **kw)
-    )
+    page = httpx.Response(200, text="<html></html>")
+    web_answers(monkeypatch, lambda _: page)
 
     assert await health._ollama_models("http://localhost:11434") is None
 
 
 {% if include_inference %}
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provider", "label"),
     [
@@ -77,8 +54,6 @@ async def test_a_local_engine_that_does_not_answer_is_a_warning(
     """A provider served by an inference engine other than Ollama is asked
     through that engine, and said by its name; Ollama is not probed beside
     it."""
-    from app.core import config
-
     monkeypatch.setattr(config.settings, "AI_PROVIDER", provider)
     monkeypatch.setattr(
         config.settings, f"{provider.upper()}_BASE_URL", "http://127.0.0.1:1"
@@ -95,85 +70,53 @@ async def test_a_local_engine_that_does_not_answer_is_a_warning(
 {% endif %}
 
 
-class TestAIHealthCheck:
-    """Test AI service health check functionality."""
+class TestTheCheck:
+    """What it says of a provider reached over its own API."""
 
-    @pytest.mark.asyncio
-    async def test_health_check_returns_component_status(self) -> None:
-        """Test that health check returns valid ComponentStatus."""
+    @pytest.fixture(autouse=True)
+    def ollama(self, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+        """What Ollama beside it has pulled; no request is made."""
+        from app.services.ai import health
+
+        pulled = [{"name": "qwen3:4b"}]
+        monkeypatch.setattr(health, "_ollama_models", AsyncMock(return_value=pulled))
+        monkeypatch.setattr(config.settings, "AI_ENABLED", True)
+        return pulled
+
+    async def test_a_keyless_provider_is_ready(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(config.settings, "AI_PROVIDER", "public")
+        monkeypatch.setattr(config.settings, "AI_MODEL", "auto")
+
         status = await check_ai_service_health()
 
-        assert status.name == "ai"
-        assert isinstance(status.status, ComponentStatusType)
-        assert isinstance(status.message, str)
-        assert isinstance(status.metadata, dict)
+        assert (status.name, status.status) == ("ai", ComponentStatusType.HEALTHY)
+        assert status.message == "AI service ready - public provider"
+        said = {
+            "service_type": "ai",
+            "engine": "{{ ai_framework }}",
+            "enabled": True,
+            "provider": "public",
+            "model": "auto",
+            "agent_ready": True,
+            "configuration_valid": True,
+            "validation_errors_count": 0,
+            "provider_free_tier": True,
+            "provider_supports_streaming": False,
+            "ollama_detected": True,
+            "ollama_detected_models_preview": ["qwen3:4b"],
+        }
+        assert said.items() <= status.metadata.items()
+        assert set(status.metadata["dependencies"]) >= {
+            "backend",
+            "{{ 'pydantic_ai' if ai_framework == 'pydantic-ai' else 'langchain' }}",
+        }
 
-    @pytest.mark.asyncio
-    async def test_health_check_metadata_structure(self) -> None:
-        """Test that health check includes expected metadata fields."""
-        status = await check_ai_service_health()
-
-        # Core metadata fields
-        assert "service_type" in status.metadata
-        assert status.metadata["service_type"] == "ai"
-        assert "engine" in status.metadata
-        assert status.metadata["engine"] == "{{ ai_framework }}"
-        assert "enabled" in status.metadata
-        assert "provider" in status.metadata
-        assert "model" in status.metadata
-
-    @pytest.mark.asyncio
-    async def test_health_check_provider_metadata(self) -> None:
-        """Test provider-specific metadata in health check."""
-        status = await check_ai_service_health()
-
-        # Provider in metadata should be a string value for serialization
-        provider = status.metadata.get("provider")
-        assert isinstance(provider, str)
-        assert provider in [p.value for p in AIProvider]
-
-    @pytest.mark.asyncio
-    async def test_health_check_free_tier_metadata(self) -> None:
-        """Test that free tier status is correctly reported.
-
-        This test would have caught the bug where provider enum
-        was compared to list of strings.
-        """
-        status = await check_ai_service_health()
-
-        # Should have free tier info when service is enabled
-        if status.metadata.get("enabled"):
-            assert "provider_free_tier" in status.metadata
-            assert isinstance(status.metadata["provider_free_tier"], bool)
-
-            # PUBLIC provider should be free
-            if status.metadata["provider"] == "public":
-                assert status.metadata["provider_free_tier"] is True
-
-    @pytest.mark.asyncio
-    async def test_health_check_streaming_capability(self) -> None:
-        """Test that streaming capability is correctly reported."""
-        status = await check_ai_service_health()
-
-        if status.metadata.get("enabled"):
-            assert "provider_supports_streaming" in status.metadata
-            assert isinstance(status.metadata["provider_supports_streaming"], bool)
-
-    @pytest.mark.asyncio
-    async def test_health_check_when_enabled(self) -> None:
-        """Test health check when AI service is enabled."""
-        # Assuming default config has AI enabled
-        if settings.AI_ENABLED:
-            status = await check_ai_service_health()
-
-            assert status.metadata["enabled"] is True
-            assert status.status in _SETTLED_STATES
-
-    @pytest.mark.asyncio
     async def test_switched_off_it_is_not_broken(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(settings, "AI_ENABLED", False)
+        monkeypatch.setattr(config.settings, "AI_ENABLED", False)
 
         status = await check_ai_service_health()
 
@@ -182,71 +125,34 @@ class TestAIHealthCheck:
             "AI service is disabled",
         )
 
-    @pytest.mark.asyncio
-    async def test_health_check_dependencies_metadata(self) -> None:
-        """Test that dependencies are listed in metadata."""
+    async def test_a_provider_without_its_key_is_unhealthy(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(config.settings, "AI_PROVIDER", "openai")
+        monkeypatch.setattr(config.settings, "OPENAI_API_KEY", None)
+
         status = await check_ai_service_health()
 
-        assert "dependencies" in status.metadata
-        dependencies = status.metadata["dependencies"]
+        assert status.status == ComponentStatusType.UNHEALTHY
+        assert "OPENAI_API_KEY" in status.message
+        said = {
+            "configuration_valid": False,
+            "validation_errors_count": 1,
+            "provider_free_tier": False,
+            "provider_supports_streaming": True,
+        }
+        assert said.items() <= status.metadata.items()
 
-        assert "backend" in dependencies
-{% if ai_framework == "pydantic-ai" %}
-        assert "pydantic_ai" in dependencies
-{% else %}
-        assert "langchain" in dependencies
-{% endif %}
+    async def test_a_check_that_breaks_says_so(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.services.ai import health
 
-    @pytest.mark.asyncio
-    async def test_health_check_validation_errors(self) -> None:
-        """Test that validation errors are counted in metadata."""
+        broken = AsyncMock(side_effect=RuntimeError("boom"))
+        monkeypatch.setattr(health, "_ollama_models", broken)
+        monkeypatch.setattr(config.settings, "AI_PROVIDER", "public")
+
         status = await check_ai_service_health()
 
-        assert "validation_errors_count" in status.metadata
-        assert isinstance(status.metadata["validation_errors_count"], int)
-        assert status.metadata["validation_errors_count"] >= 0
-
-    @pytest.mark.asyncio
-    async def test_health_check_handles_errors_gracefully(self) -> None:
-        """Test that health check doesn't crash on errors."""
-        # This should always succeed, even with invalid config
-        status = await check_ai_service_health()
-
-        assert status is not None
-        assert status.name == "ai"
-        # Any settled state, but it must not crash.
-        assert status.status in _SETTLED_STATES
-
-
-class TestAIHealthMetadataAccuracy:
-    """Test accuracy of AI health metadata values."""
-
-    @pytest.mark.asyncio
-    async def test_public_provider_metadata_accuracy(self) -> None:
-        """Test that PUBLIC provider metadata is accurate."""
-        # Assuming default config uses PUBLIC provider
-        status = await check_ai_service_health()
-
-        if status.metadata.get("provider") == "public":
-            # PUBLIC should be free
-            assert status.metadata.get("provider_free_tier") is True
-            # PUBLIC doesn't support streaming
-            assert status.metadata.get("provider_supports_streaming") is False
-
-    @pytest.mark.asyncio
-    async def test_agent_ready_metadata(self) -> None:
-        """Test that agent readiness is reported."""
-        status = await check_ai_service_health()
-
-        assert "agent_ready" in status.metadata
-        # Agents are created per-request, should always be ready when enabled
-        if status.metadata.get("enabled"):
-            assert status.metadata["agent_ready"] is True
-
-    @pytest.mark.asyncio
-    async def test_configuration_valid_metadata(self) -> None:
-        """Test that configuration validity is reported."""
-        status = await check_ai_service_health()
-
-        assert "configuration_valid" in status.metadata
-        assert isinstance(status.metadata["configuration_valid"], bool)
+        assert status.status == ComponentStatusType.UNHEALTHY
+        assert status.metadata["error"] == "boom"

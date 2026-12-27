@@ -25,7 +25,7 @@ from tests._fake_ollama import (
 )
 from tests._speech_server import HALFWAY, HALFWAY_SAID, WHISPER
 from tests.web.dom import chart_json, one, select, stat, table_text, text
-from tests.web.overseer import sent_events, sign_in, status_with
+from tests.web.overseer import page_html, sent_events, sign_in, status_with
 
 PAGE = f"/overseer/components/inference/{hearing_server.SLUG}"
 HOLDING_TWO = HEARING_READY.model_copy(update={"models": [PARAKEET, WHISPER]})
@@ -47,9 +47,7 @@ def signed_in(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestCl
 
 
 def _get(client: TestClient) -> str:
-    response = client.get(PAGE)
-    assert response.status_code == 200
-    return response.text
+    return page_html(client, PAGE)
 
 
 def test_the_nav_has_it_under_hearing(

@@ -12,23 +12,61 @@ comment naming the invariant.
 """
 {% if include_auth_org %}
 
+from collections.abc import Awaitable, Callable
+
 from fastapi import status
 from fastapi.testclient import TestClient
 from httpx import Response
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.security import create_access_token
-from app.models.org import ORG_ROLE_ADMIN, ORG_ROLE_OWNER
+from app.models.org import (
+    ORG_ROLE_ADMIN,
+    ORG_ROLE_MEMBER,
+    ORG_ROLE_OWNER,
+    Organization,
+)
+from app.models.user import User
 from app.services.auth.domains.orgs.memberships import MembershipService
+from tests._audit import recording
 from tests._bearer import bearer
-from tests._crud import Body, Creates, Deletes, Updates
-from tests._session import in_turn
+from tests._crud import Acts, Body, Creates, Deletes, Reads, Thing, Updates
+from tests.conftest import DEFAULT_USER_PASSWORD
+
+MakeUser = Callable[..., Awaitable[User]]
+OwnerWithOrg = tuple[User, Organization]
 
 
-def _token_for(user) -> str:
-    """One-line helper so individual tests stay focused on intent."""
-    return create_access_token(data={"sub": user.email})
+class Orgs(Thing):
+    path = "/api/v1/orgs"
+    needs = {"name": "Lumen Labs", "slug": "lumen-labs"}
+    takes = {"description": "Makes lamps", "is_active": False}
+    kept_from = status.HTTP_403_FORBIDDEN
+
+
+class TestOrgs(Orgs, Creates, Reads, Updates, Deletes):
+    refuses = ({"slug": "Lumen Labs"}, {"slug": "-lumen"}, {"slug": "lumen-"})
+    changes = {"name": "Lumen", "description": "Makes lamps, and light"}
+    changed_in = "params"
+
+    def test_a_slug_is_one_orgs(self, caller: TestClient) -> None:
+        self.send(caller, self.path, self.needs)
+
+        again = self.send(caller, self.path, self.needs | {"name": "Another"})
+
+        assert again.status_code == status.HTTP_400_BAD_REQUEST
+
+
+class TestRestoredOrg(Orgs, Acts):
+    """By a global admin: its members went when it was deleted, so it shows
+    in the list of all."""
+
+    listed_at = "/api/v1/orgs/all"
+    action = "restore"
+    leaves = {"name": "Lumen Labs"}
+
+    def ready(self, caller: TestClient, at: str) -> None:
+        caller.delete(at)
 
 
 class InAnOrg(Creates):
@@ -37,7 +75,7 @@ class InAnOrg(Creates):
     kept_from = status.HTTP_403_FORBIDDEN
 
     def within(self, caller: TestClient) -> dict[str, int]:
-        org = caller.post("/api/v1/orgs", json={"name": "Lumen", "slug": "lumen"})
+        org = caller.post(Orgs.path, json=Orgs.needs)
         return {"org_id": org.json()["id"]}
 
 
@@ -53,7 +91,6 @@ class TestMembers(InAnOrg, Updates, Deletes):
     def send(self, caller: TestClient, at: str, body: Body) -> Response:
         return caller.post(at, params=body)
 
-    @in_turn
     def test_the_owner_hands_it_on_rather_than_drops_it(
         self, caller: TestClient
     ) -> None:
@@ -66,7 +103,6 @@ class TestMembers(InAnOrg, Updates, Deletes):
         assert answer.status_code == status.HTTP_403_FORBIDDEN
         assert caller.get(members).json() == [owner]
 
-    @in_turn
     def test_one_of_two_owners_can_step_down(self, caller: TestClient) -> None:
         members, _ = self._places(caller)
         other = self._made(caller, members, self.needs | {"role": ORG_ROLE_OWNER})
@@ -76,11 +112,75 @@ class TestMembers(InAnOrg, Updates, Deletes):
         assert answer.status_code == status.HTTP_200_OK
 
 
+class TestBulkMembers(InAnOrg):
+    """Added with ``user_ids``, here a list of the one."""
+
+    path = "/api/v1/orgs/{org_id}/members/bulk"
+    listed_at = TestMembers.path
+    needs = TestMembers.needs
+    takes = TestMembers.takes
+    refuses = TestMembers.refuses
+    id_key = "user_id"
+
+    def send(self, caller: TestClient, at: str, body: Body) -> Response:
+        several = {"user_ids": [body["user_id"]]} if "user_id" in body else {}
+        return caller.post(at, json=body | several)
+
+    def made(self, told: list[Body]) -> Body:
+        [one] = told
+        return one
+
+    def test_several_are_added_as_members(self, caller: TestClient) -> None:
+        at, _ = self._places(caller)
+
+        added = caller.post(at, json={"user_ids": [1, 2, 7]}).json()
+
+        roles = {member["user_id"]: member["role"] for member in added}
+        assert roles == dict.fromkeys((1, 2, 7), ORG_ROLE_MEMBER)
+
+
 class TestInvites(InAnOrg):
     path = "/api/v1/orgs/{org_id}/invites"
     needs = {"email": "new.invitee@example.com"}
     takes = {"role": ORG_ROLE_ADMIN}
     refuses = ({"role": "superadmin"}, {"email": "nobody"})
+    hides = ("token",)  # who holds it may join
+
+    def test_someone_with_an_account_is_added_at_once(self, caller: TestClient) -> None:
+        at, _ = self._places(caller)
+        seeded = self._all | {"email": "owner7@example.com"}
+
+        invite = self.send(caller, at, seeded).json()
+
+        members = caller.get(at.replace("invites", "members")).json()
+        assert invite["status"] == "accepted"
+        assert {m["user_id"]: m["role"] for m in members}[7] == ORG_ROLE_ADMIN
+
+    def test_registering_joins_the_org_it_was_invited_to(
+        self, caller: TestClient
+    ) -> None:
+        at, _ = self._places(caller)
+        invited = self._made(caller, at, self._all)
+
+        joined = caller.post(
+            "/api/v1/auth/register",
+            json={"email": invited["email"], "password": DEFAULT_USER_PASSWORD},
+        )
+
+        caller.cookies.clear()  # the one who joined, signed in by registering
+        members = caller.get(at.replace("invites", "members")).json()
+        roles = {member["user_id"]: member["role"] for member in members}
+        assert roles[joined.json()["id"]] == ORG_ROLE_ADMIN
+        assert caller.get(at).json() == []
+
+    def test_an_email_is_invited_once(self, caller: TestClient) -> None:
+        at, _ = self._places(caller)
+        self._made(caller, at, self.needs)
+
+        again = self.send(caller, at, self.needs)
+
+        assert again.status_code == status.HTTP_400_BAD_REQUEST
+        assert "Pending invite already exists" in again.json()["detail"]
 
 
 class TestOnlyAnOwnerMakesAnOwner:
@@ -153,603 +253,138 @@ class TestOnlyAnOwnerMakesAnOwner:
         assert answer.json()["role"] == ORG_ROLE_ADMIN
 
 
-class TestBulkAddMembersEndpoint:
-    """Test POST /{org_id}/members/bulk endpoint."""
-
-    @pytest.mark.asyncio
-    async def test_bulk_add_members(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-        user_factory,
-    ) -> None:
-        """Test bulk adding multiple users to an organization."""
-        owner, org = owner_with_org
-        token = _token_for(owner)
-        users = [await user_factory() for _ in range(3)]
-
-        response = async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/members/bulk",
-            json={"user_ids": [u.id for u in users]},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_201_CREATED
-        data = response.json()
-        assert len(data) == 3
-        added_user_ids = {m["user_id"] for m in data}
-        for u in users:
-            assert u.id in added_user_ids
-        assert all(m["role"] == "member" for m in data)
-
-    @pytest.mark.asyncio
-    async def test_bulk_add_members_with_role(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-        user_factory,
-    ) -> None:
-        """Test bulk adding members with a custom role."""
-        owner, org = owner_with_org
-        token = _token_for(owner)
-        users = [await user_factory() for _ in range(2)]
-
-        response = async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/members/bulk",
-            json={"user_ids": [u.id for u in users], "role": "admin"},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_201_CREATED
-        data = response.json()
-        assert len(data) == 2
-        assert all(m["role"] == "admin" for m in data)
-
-    @pytest.mark.asyncio
-    async def test_bulk_add_members_skips_existing(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-        user_factory,
-    ) -> None:
-        """Test that bulk add skips users who are already members."""
-        owner, org = owner_with_org
-        token = _token_for(owner)
-        users = [await user_factory() for _ in range(4)]
-
-        membership_service = MembershipService(async_db_session)
-        await membership_service.add_member(org.id, users[0].id)
-        await membership_service.add_member(org.id, users[1].id)
-
-        response = async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/members/bulk",
-            json={"user_ids": [u.id for u in users]},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_201_CREATED
-        data = response.json()
-        assert len(data) == 2
-        added_user_ids = {m["user_id"] for m in data}
-        assert users[2].id in added_user_ids
-        assert users[3].id in added_user_ids
-
-    @pytest.mark.asyncio
-    async def test_bulk_add_members_empty_list(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-    ) -> None:
-        """Test bulk add with empty user_ids returns empty list."""
-        owner, org = owner_with_org
-        token = _token_for(owner)
-
-        response = async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/members/bulk",
-            json={"user_ids": []},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_201_CREATED
-        assert response.json() == []
-
-    @pytest.mark.asyncio
-    async def test_bulk_add_members_invalid_role(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-    ) -> None:
-        """Test bulk add with invalid role returns 400."""
-        owner, org = owner_with_org
-        token = _token_for(owner)
-
-        response = async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/members/bulk",
-            json={"user_ids": [1], "role": "superadmin"},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert "Invalid role" in response.json()["detail"]
-
-    @pytest.mark.asyncio
-    async def test_delete_org_with_members(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-        user_factory,
-    ) -> None:
-        """Test deleting an org with members cascades to remove members."""
-        owner, org = owner_with_org
-        token = _token_for(owner)
-        users = [await user_factory() for _ in range(3)]
-
-        async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/members/bulk",
-            json={"user_ids": [u.id for u in users]},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        response = async_client_with_db.delete(
-            f"/api/v1/orgs/{org.id}",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert response.status_code == status.HTTP_204_NO_CONTENT
-
-        response = async_client_with_db.get(
-            f"/api/v1/orgs/{org.id}",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert response.status_code == status.HTTP_404_NOT_FOUND
-
-
-class TestOrgContextIsolation:
-    """Test org-scoped access control (AUTH-011)."""
-
-    @pytest.mark.asyncio
-    async def test_member_can_access_org(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-    ) -> None:
-        """A member of the org can access org details."""
-        owner, org = owner_with_org
-        token = _token_for(owner)
-
-        response = async_client_with_db.get(
-            f"/api/v1/orgs/{org.id}",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["id"] == org.id
-
-    @pytest.mark.asyncio
-    async def test_non_member_cannot_access_org(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-        user_factory,
-    ) -> None:
-        """A non-member cannot access org details."""
-        _, org = owner_with_org
-        outsider = await user_factory()
-        outsider_token = _token_for(outsider)
-
-        response = async_client_with_db.get(
-            f"/api/v1/orgs/{org.id}",
-            headers={"Authorization": f"Bearer {outsider_token}"},
-        )
-
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-
-    @pytest.mark.asyncio
-    async def test_nonexistent_org_returns_404(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-    ) -> None:
-        """Accessing a nonexistent org returns 404."""
-        owner, _ = owner_with_org
-        token = _token_for(owner)
-
-        response = async_client_with_db.get(
-            "/api/v1/orgs/99999",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_404_NOT_FOUND
-
-
-class TestInviteEndpoints:
-    """Test invite API endpoints (AUTH-013)."""
-
-    @pytest.mark.asyncio
-    async def test_create_invite(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-    ) -> None:
-        """Create an invite for a new email."""
-        owner, org = owner_with_org
-        token = _token_for(owner)
-
-        response = async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/invites",
-            json={"email": "newinvitee@test.com", "role": "member"},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_201_CREATED
-        data = response.json()
-        assert data["email"] == "newinvitee@test.com"
-        assert data["status"] == "pending"
-
-    @pytest.mark.asyncio
-    async def test_invite_existing_user_auto_accepts(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-        user_factory,
-    ) -> None:
-        """Inviting an existing user immediately adds them."""
-        owner, org = owner_with_org
-        token = _token_for(owner)
-        # The invite target's email must match an existing user — that's
-        # the invariant being tested, so pin the email explicitly.
-        existing = await user_factory(email="existinginv@test.com")
-
-        response = async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/invites",
-            json={"email": existing.email, "role": "admin"},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_201_CREATED
-        assert response.json()["status"] == "accepted"
-
-    @pytest.mark.skip(
-        reason=(
-            "Flaky: same DB-session isolation issue as "
-            "``test_user_persistence_across_requests`` in test_auth_endpoints. "
-            "Passes alone, 401s on the register-then-login handshake when "
-            "run with siblings. Audit pending."
-        )
-    )
-    @pytest.mark.asyncio
-    async def test_register_accepts_pending_invite(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-    ) -> None:
-        """Registering with a pending invite auto-adds to org."""
-        owner, org = owner_with_org
-        token = _token_for(owner)
-
-        async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/invites",
-            json={"email": "willregister@test.com"},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        response = async_client_with_db.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "willregister@test.com",
-                "full_name": "New User",
-                "password": "password123",
-            },
-        )
-
-        assert response.status_code == status.HTTP_200_OK
-        new_user_id = response.json()["id"]
-
-        membership_service = MembershipService(async_db_session)
-        member = await membership_service.get_member(org.id, new_user_id)
-        assert member is not None
-        assert member.role == "member"
-
-    @pytest.mark.asyncio
-    async def test_list_pending_invites(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-    ) -> None:
-        """List pending invites for an org."""
-        owner, org = owner_with_org
-        token = _token_for(owner)
-
-        for email in ["list1@test.com", "list2@test.com"]:
-            async_client_with_db.post(
-                f"/api/v1/orgs/{org.id}/invites",
-                json={"email": email},
-                headers={"Authorization": f"Bearer {token}"},
-            )
-
-        response = async_client_with_db.get(
-            f"/api/v1/orgs/{org.id}/invites",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_200_OK
-        assert len(response.json()) == 2
-
-    @pytest.mark.asyncio
-    async def test_duplicate_invite_returns_400(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-    ) -> None:
-        """Cannot invite the same email twice."""
-        owner, org = owner_with_org
-        token = _token_for(owner)
-
-        async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/invites",
-            json={"email": "dup-api@test.com"},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        response = async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/invites",
-            json={"email": "dup-api@test.com"},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-
-
 class TestMemberDetails:
     """Test GET /orgs/{org_id}/members/details."""
 
-    @pytest.mark.asyncio
-    async def test_org_admin_can_get_member_details(
+    async def test_only_members_are_told_who_the_members_are(
         self,
         async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-        user_factory,
+        owner_with_org: OwnerWithOrg,
+        user_factory: MakeUser,
     ) -> None:
-        """Org admin can see member emails and names."""
         owner, org = owner_with_org
-        token = _token_for(owner)
-        member = await user_factory(email="det-member@test.com")
-        membership_service = MembershipService(async_db_session)
-        await membership_service.add_member(org.id, member.id)
-
-        response = async_client_with_db.get(
-            f"/api/v1/orgs/{org.id}/members/details",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert len(data) >= 2
-        emails = {m["email"] for m in data}
-        assert "det-member@test.com" in emails
-
-    @pytest.mark.asyncio
-    async def test_non_member_cannot_get_member_details(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-        user_factory,
-    ) -> None:
-        """Non-member cannot see org member details."""
-        _, org = owner_with_org
         outsider = await user_factory()
-        outsider_token = _token_for(outsider)
 
-        response = async_client_with_db.get(
-            f"/api/v1/orgs/{org.id}/members/details",
-            headers={"Authorization": f"Bearer {outsider_token}"},
-        )
+        told, refused = [
+            async_client_with_db.get(
+                f"/api/v1/orgs/{org.id}/members/details", headers=bearer(user.email)
+            )
+            for user in (owner, outsider)
+        ]
 
-        assert response.status_code == status.HTTP_403_FORBIDDEN
+        [member] = told.json()
+        assert (member["email"], member["full_name"]) == (owner.email, owner.full_name)
+        assert refused.status_code == status.HTTP_403_FORBIDDEN
 
 
 class TestOwnershipTransfer:
     """Test POST /orgs/{org_id}/transfer-ownership."""
 
-    @pytest.mark.asyncio
+    @pytest.fixture
+    async def admin(
+        self,
+        async_db_session: AsyncSession,
+        owner_with_org: OwnerWithOrg,
+        user_factory: MakeUser,
+    ) -> User:
+        """An admin of ``owner_with_org``'s org."""
+        _, org = owner_with_org
+        user = await user_factory()
+        await MembershipService(async_db_session).add_member(
+            org.id, user.id, role=ORG_ROLE_ADMIN
+        )
+        return user
+
+    def _transfer(
+        self, client: TestClient, org: Organization, by: User, to: User
+    ) -> Response:
+        return client.post(
+            f"/api/v1/orgs/{org.id}/transfer-ownership",
+            json={"user_id": to.id},
+            headers=bearer(by.email),
+        )
+
     async def test_owner_can_transfer(
         self,
         async_client_with_db: TestClient,
         async_db_session: AsyncSession,
-        owner_with_org,
-        user_factory,
+        owner_with_org: OwnerWithOrg,
+        admin: User,
     ) -> None:
-        """Owner transfers ownership to an admin member."""
         owner, org = owner_with_org
-        token = _token_for(owner)
-        admin = await user_factory()
-        membership_service = MembershipService(async_db_session)
-        await membership_service.add_member(org.id, admin.id, role="admin")
 
-        response = async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/transfer-ownership",
-            json={"user_id": admin.id},
-            headers={"Authorization": f"Bearer {token}"},
-        )
+        response = self._transfer(async_client_with_db, org, by=owner, to=admin)
 
         assert response.status_code == status.HTTP_200_OK
+        members = await MembershipService(async_db_session).list_org_members(org.id)
+        roles = {member.user_id: member.role for member in members}
+        assert roles == {admin.id: ORG_ROLE_OWNER, owner.id: ORG_ROLE_ADMIN}
 
-        new_owner = await membership_service.get_member(org.id, admin.id)
-        assert new_owner.role == "owner"
-
-        old_owner = await membership_service.get_member(org.id, owner.id)
-        assert old_owner.role == "admin"
-
-    @pytest.mark.asyncio
-    async def test_non_owner_cannot_transfer(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-        user_factory,
+    def test_an_admin_does_not_take_it(
+        self, async_client_with_db: TestClient, owner_with_org: OwnerWithOrg, admin: User
     ) -> None:
-        """Admin cannot transfer ownership."""
         _, org = owner_with_org
-        admin = await user_factory()
-        admin_token = _token_for(admin)
-        membership_service = MembershipService(async_db_session)
-        await membership_service.add_member(org.id, admin.id, role="admin")
 
-        response = async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/transfer-ownership",
-            json={"user_id": admin.id},
-            headers={"Authorization": f"Bearer {admin_token}"},
-        )
+        response = self._transfer(async_client_with_db, org, by=admin, to=admin)
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
-    @pytest.mark.asyncio
-    async def test_transfer_to_non_member_fails(
+    async def test_it_goes_to_another_member_or_nobody(
         self,
         async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-        user_factory,
+        owner_with_org: OwnerWithOrg,
+        user_factory: MakeUser,
     ) -> None:
-        """Cannot transfer to someone who isn't a member."""
         owner, org = owner_with_org
-        token = _token_for(owner)
         outsider = await user_factory()
 
-        response = async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/transfer-ownership",
-            json={"user_id": outsider.id},
-            headers={"Authorization": f"Bearer {token}"},
-        )
+        told = [
+            self._transfer(async_client_with_db, org, by=owner, to=to)
+            for to in (outsider, owner)
+        ]
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-
-    @pytest.mark.asyncio
-    async def test_self_transfer_fails(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        owner_with_org,
-    ) -> None:
-        """Cannot transfer ownership to yourself."""
-        owner, org = owner_with_org
-        token = _token_for(owner)
-
-        response = async_client_with_db.post(
-            f"/api/v1/orgs/{org.id}/transfer-ownership",
-            json={"user_id": owner.id},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert "yourself" in response.json()["detail"].lower()
+        assert [answer.status_code for answer in told] == [400, 400]
+        assert "not a member" in told[0].json()["detail"]
+        assert "yourself" in told[1].json()["detail"]
 
 
 class TestDeleteOrgAdminOverride:
     """A global admin can delete any org; others still need owner (issue #709)."""
 
-    async def _make_admin_and_foreign_org(
-        self, db: AsyncSession, user_factory, org_factory
-    ):
-        """Global-admin user + an org owned by a *different*, non-admin user."""
-        admin = await user_factory()
-        admin.role = "admin"
-        db.add(admin)
-        await db.commit()
-        owner = await user_factory()
-        org = await org_factory()
-        await MembershipService(db).add_member(org.id, owner.id, role=ORG_ROLE_OWNER)
-        assert admin.role == "admin" and owner.role != "admin"
-        return admin, owner, org
-
-    @pytest.mark.asyncio
-    async def test_global_admin_can_delete_org_they_do_not_own(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-        org_factory,
+    def test_its_own_owner_deletes_it(
+        self, async_client_with_db: TestClient, owner_with_org: OwnerWithOrg
     ) -> None:
-        admin, _owner, org = await self._make_admin_and_foreign_org(
-            async_db_session, user_factory, org_factory
-        )
-        token = create_access_token(data={"sub": admin.email})
+        owner, org = owner_with_org
+        async_client_with_db.headers.update(bearer(owner.email))
+        at = f"/api/v1/orgs/{org.id}"
 
-        response = async_client_with_db.delete(
-            f"/api/v1/orgs/{org.id}",
-            headers={"Authorization": f"Bearer {token}"},
-        )
+        assert async_client_with_db.delete(at).status_code == status.HTTP_204_NO_CONTENT
+        assert async_client_with_db.get(at).status_code == status.HTTP_404_NOT_FOUND
+
+    def test_global_admin_can_delete_org_they_do_not_own(
+        self, authenticated_client: TestClient, owner_with_org: OwnerWithOrg
+    ) -> None:
+        _, org = owner_with_org
+
+        response = authenticated_client.delete(f"/api/v1/orgs/{org.id}")
+
         assert response.status_code == status.HTTP_204_NO_CONTENT
 
-    @pytest.mark.asyncio
-    async def test_non_admin_non_owner_still_forbidden(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-        org_factory,
-    ) -> None:
-        """The override is admin-only — a plain outsider is still 403, proving
-        the owner check is genuinely enforced (not just auth being off)."""
-        _admin, _owner, org = await self._make_admin_and_foreign_org(
-            async_db_session, user_factory, org_factory
-        )
-        outsider = await user_factory()
-        token = create_access_token(data={"sub": outsider.email})
-
-        response = async_client_with_db.delete(
-            f"/api/v1/orgs/{org.id}",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-
-    @pytest.mark.asyncio
-    async def test_deleting_owner_cascades_org_and_audits_both_events(
-        self,
-        async_client_with_db: TestClient,
-        async_db_session: AsyncSession,
-        user_factory,
-        org_factory,
-        caplog: pytest.LogCaptureFixture,
+    def test_deleting_owner_cascades_org_and_audits_both_events(
+        self, authenticated_client: TestClient, owner_with_org: OwnerWithOrg
     ) -> None:
         """Deleting a sole-owner user cascades their org and the audit trail
         carries both ``auth.user_deleted`` and ``auth.org_deleted``."""
-        admin, owner, org = await self._make_admin_and_foreign_org(
-            async_db_session, user_factory, org_factory
-        )
-        token = create_access_token(data={"sub": admin.email})
+        owner, org = owner_with_org
+        audit = recording(authenticated_client)
 
-        caplog.set_level("INFO", logger="audit")
-        response = async_client_with_db.delete(
-            f"/api/v1/auth/users/{owner.id}",
-            headers={"Authorization": f"Bearer {token}"},
-        )
+        response = authenticated_client.delete(f"/api/v1/auth/users/{owner.id}")
+
         assert response.status_code == status.HTTP_204_NO_CONTENT
-
-        events = [
-            getattr(r, "audit", {}) for r in caplog.records if r.name == "audit"
+        assert [(e["event_type"], e["target_id"]) for e in audit.events] == [
+            ("auth.user_deleted", owner.id),
+            ("auth.org_deleted", org.id),
         ]
-        types = {e.get("event_type") for e in events}
-        assert "auth.user_deleted" in types
-        org_deleted = [e for e in events if e.get("event_type") == "auth.org_deleted"]
-        assert any(e.get("target_id") == org.id for e in org_deleted), (
-            "cascade must emit auth.org_deleted for the orphaned org"
-        )
 {% else %}
 # Organization endpoint tests not included (auth_level != org)
 {% endif %}

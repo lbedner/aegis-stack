@@ -3,31 +3,22 @@ answers, a list with New page over it; each made and edited in the one
 modal, removed from its row; and which of them every meeting shows by
 default, or one meeting shows of its own, chosen in the modal too."""
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.web_frontend import overseer_meetings
 from app.services.meetings.service import PageIn, PagesService, asks_about
-from app.services.system.models import ComponentStatus
 from tests._meetings import a_meeting
 from tests.web.dom import location, one, select, table_text, text, triggers
-from tests.web.overseer import page_html, sign_in, status_with
+from tests.web.overseer import MEETINGS, overseer_with, page_html
 
 PAGES = overseer_meetings.PAGES
 PARTIALS = f"{overseer_meetings.PARTIALS}/pages"
-MEETINGS = ComponentStatus(name="meetings", message="Meetings ready")
 HX = {"HX-Request": "true"}
 
 
-@pytest.fixture
-def overseer(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_client_with_db: TestClient
-) -> TestClient:
-    """Signed in as an admin, on the test's own session."""
-    sign_in(app, monkeypatch, status_with(services=[MEETINGS]))
-    return async_client_with_db
+overseer = overseer_with(services=[MEETINGS])
 
 
 def _saved(response: object) -> None:

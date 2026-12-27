@@ -52,28 +52,18 @@ async def test_only_its_hearing_models_count_as_in_memory(
     assert reading.loaded == [PARAKEET]
 
 
-async def test_a_server_without_speaches_own_routes_still_lists_its_models(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("own", [{}, {"/api/ps": b"<html>"}])
+async def test_a_server_that_is_not_speaches_still_lists_its_models(
+    monkeypatch: pytest.MonkeyPatch, own: dict[str, bytes]
 ) -> None:
-    """Any OpenAI-compatible hearing server: what is in memory goes unsaid."""
-    serving(monkeypatch, {"/v1/models": SPEACHES["/v1/models"]})
-
-    reading = await hearing_server.read(URL)
-
-    assert reading.available
-
-
-async def test_a_server_answering_its_own_page_for_speaches_route_still_lists(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A server that answers every path with a web page: what is in memory
-    goes unsaid, and its models are still listed."""
-    serving(monkeypatch, {"/v1/models": SPEACHES["/v1/models"], "/api/ps": b"<html>"})
+    """Any OpenAI-compatible hearing server, one that answers every path
+    with a web page too: what is in memory goes unsaid."""
+    serving(monkeypatch, {"/v1/models": SPEACHES["/v1/models"]} | own)
 
     reading = await hearing_server.read(URL)
 
     assert reading.available and reading.loaded is None
-    assert reading.loaded is None
+    assert reading.models == sorted([PARAKEET, WHISPER])
 
 
 async def test_a_server_down_is_read_as_down(monkeypatch: pytest.MonkeyPatch) -> None:

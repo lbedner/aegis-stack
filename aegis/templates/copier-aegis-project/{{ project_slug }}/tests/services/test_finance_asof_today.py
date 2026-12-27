@@ -14,6 +14,8 @@ from datetime import date
 import pytest
 
 from app.services.finance.service import FinanceService
+from tests.services._finance_factories import seed_account as _account
+from tests.services._finance_factories import seed_budget_line
 
 # Deliberately not the month these tests run in: the server clock and the
 # asked-about date have to be able to disagree for the rule to be visible.
@@ -33,14 +35,7 @@ async def _two_budgets(svc: FinanceService) -> None:
         (NEXT_PERIOD, "Auto:Gas", 50_000),
     ):
         category = await svc.get_or_create_category_from_hint(hint)
-        await svc.upsert_budget_line(
-            owner_user_id=1,
-            period_month=period,
-            category_id=category.id,
-            payee_key=None,
-            payee_label=None,
-            allocated_amount=cents,
-        )
+        await seed_budget_line(svc, category.id, cents, period)
 
 
 @pytest.mark.asyncio
@@ -48,12 +43,7 @@ async def test_the_projection_spends_the_asked_about_month(
     svc: FinanceService,
 ) -> None:
     await _two_budgets(svc)
-    await svc.create_manual_account(
-        name="Checking",
-        account_type="checking",
-        classification="asset",
-        owner_user_id=1,
-    )
+    await _account(svc)
 
     result = await svc.project_balances(owner_user_id=1, days=40, today=ASKED)
 

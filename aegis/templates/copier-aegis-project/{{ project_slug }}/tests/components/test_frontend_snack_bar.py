@@ -1,8 +1,9 @@
-"""Tests for the snackbar variants."""
+"""The snackbars: one shape, told apart by title and accent."""
 
 from unittest.mock import MagicMock
 
 import flet as ft
+import pytest
 
 from app.components.frontend.controls.snack_bar import (
     BaseSnackBar,
@@ -14,51 +15,47 @@ from app.components.frontend.controls.snack_bar import (
 from app.components.frontend.theme import AegisTheme as Theme
 
 
-def test_success_uses_teal_and_check_icon() -> None:
-    bar = SuccessSnackBar("ok")
-    assert SuccessSnackBar.accent == Theme.Colors.PRIMARY
-    assert SuccessSnackBar.title == "Success"
+def _shown(bar: BaseSnackBar) -> tuple[list[str], str]:
+    """Its lines of text and the color of its icon's circle."""
+    circle, body = bar.content.content.controls
+    return [line.value for line in body.content.controls], circle.bgcolor
+
+
+@pytest.mark.parametrize(
+    ("kind", "title", "accent"),
+    [
+        (SuccessSnackBar, "Success", Theme.Colors.PRIMARY),
+        (ErrorSnackBar, "Error", Theme.Colors.ERROR),
+        (WarningSnackBar, "Warning", Theme.Colors.WARNING),
+        (InfoSnackBar, "Notice", ft.Colors.ON_SURFACE_VARIANT),
+    ],
+)
+def test_each_kind_has_a_title_and_an_accent_of_its_own(
+    kind: type[BaseSnackBar], title: str, accent: str
+) -> None:
+    bar = kind("It happened.")
+
+    assert _shown(bar) == ([title, "It happened."], accent)
     assert bar.duration == 4000
 
 
-def test_error_uses_red_accent() -> None:
-    assert ErrorSnackBar.accent == Theme.Colors.ERROR
-    assert ErrorSnackBar.title == "Error"
+def test_a_title_can_be_given() -> None:
+    assert _shown(SuccessSnackBar("ok", title="Saved"))[0] == ["Saved", "ok"]
 
 
-def test_warning_uses_amber_accent() -> None:
-    assert WarningSnackBar.accent == Theme.Colors.WARNING
-    assert WarningSnackBar.title == "Warning"
-
-
-def test_info_uses_muted_accent() -> None:
-    assert InfoSnackBar.accent == ft.Colors.ON_SURFACE_VARIANT
-    assert InfoSnackBar.title == "Notice"
-
-
-def test_custom_title_overrides_default() -> None:
-    bar = SuccessSnackBar("ok", title="Saved")
-    # The bar's body Column holds title text in its first child.
-    # Easier: just verify constructor accepted the override without raising.
-    assert isinstance(bar, SuccessSnackBar)
-
-
-def test_launch_calls_page_open_without_storing_page() -> None:
-    page = MagicMock()
-    bar = InfoSnackBar("hello")
-    bar.launch(page)
-
-    page.open.assert_called_once_with(bar)
-    # Snackbar must not have stored the page reference.
-    assert not hasattr(bar, "_page")
-    assert not hasattr(bar, "page_ref")
-
-
-def test_base_snackbar_can_be_subclassed_with_overrides() -> None:
+def test_a_kind_can_be_made_of_the_base() -> None:
     class CustomSnack(BaseSnackBar):
         accent = "#123456"
         title = "Custom"
 
-    bar = CustomSnack("hi")
-    assert CustomSnack.accent == "#123456"
-    assert isinstance(bar, BaseSnackBar)
+    assert _shown(CustomSnack("hi")) == (["Custom", "hi"], "#123456")
+
+
+def test_it_opens_on_a_page_and_keeps_no_hold_of_it() -> None:
+    page = MagicMock()
+    bar = InfoSnackBar("hello")
+
+    bar.launch(page)
+
+    page.open.assert_called_once_with(bar)
+    assert page not in vars(bar).values()

@@ -4,7 +4,6 @@ Meetings page has (live while the bot is in, which speaker is me, the
 notes written again), asked to leave or deleted from there. Reads and writes go through ``MeetingsService`` on
 the request's session, unscoped (the admin sees every owner's)."""
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -13,7 +12,6 @@ from app.components.web_frontend import overseer_meetings
 from app.services.meetings.domains.people.participants import keep_heard
 from app.services.meetings.models import MeetingStatus, Notes
 from app.services.meetings.service import MeetingsService, transition
-from app.services.system.models import ComponentStatus
 from tests._meetings import (
     MEET,
     THEIRS,
@@ -23,20 +21,13 @@ from tests._meetings import (
     hold_the_writer,
 )
 from tests.web.dom import location, none, one, select, text
-from tests.web.overseer import page_html, sign_in, status_with
+from tests.web.overseer import MEETINGS, overseer_with, page_html
 
 PAGE = overseer_meetings.PAGE
 PARTIALS = overseer_meetings.PARTIALS
-MEETINGS = ComponentStatus(name="meetings", message="Meetings ready")
 
 
-@pytest.fixture
-def overseer(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_client_with_db: TestClient
-) -> TestClient:
-    """Signed in as an admin, on the test's own session."""
-    sign_in(app, monkeypatch, status_with(services=[MEETINGS]))
-    return async_client_with_db
+overseer = overseer_with(services=[MEETINGS])
 
 
 async def _ended(session: AsyncSession, owner: int | None) -> int:

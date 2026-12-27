@@ -14,7 +14,7 @@ from app.components.runner.models import RunnerToken
 from app.components.runner.protocol import CLAIM, FINISH, RUNS
 from app.core.app_routes import api_routes
 from app.core.tokens import digest
-from tests._crud import Creates
+from tests._crud import AnOperators, Creates, Deletes
 from tests._runner import asked, signed, step
 
 TOKENS = "/api/v1/runner/tokens"
@@ -217,30 +217,17 @@ async def test_a_runner_holding_a_token_from_before_the_component_is_let_in(
     assert claimed.status_code == 204, claimed.text
 
 
-class TestRunnerTokens(Creates):
+class TestRunnerTokens(AnOperators, Creates, Deletes):
     path = TOKENS
+    kept_from = 404  # each is its maker's
     needs = {"name": "laptop"}
     refuses = ({"name": ""},)
 
-    @pytest.fixture
-    def caller(self, token_maker: TestClient) -> TestClient:
-        """Without auth, the operator on the local dev build."""
-        return token_maker
+    def test_its_value_is_told_only_as_it_is_made(self, caller: TestClient) -> None:
+        made = caller.post(TOKENS, json={"name": "laptop"}).json()
 
-
-async def test_an_owner_makes_lists_and_revokes_runner_tokens(
-    token_maker: TestClient,
-) -> None:
-    maker = token_maker
-    made = maker.post(TOKENS, json={"name": "laptop"})
-    listed = maker.get(TOKENS)
-    revoked = maker.delete(f"{TOKENS}/{made.json()['id']}")
-
-    assert made.status_code == 201, made.text
-    assert made.json()["value"].startswith(tokens.PREFIX)
-    assert [(t["name"], "value" in t) for t in listed.json()] == [("laptop", False)]
-    assert revoked.status_code == 204
-    assert maker.get(TOKENS).json() == []
+        assert made["value"].startswith(tokens.PREFIX)
+        assert ["value" in token for token in caller.get(TOKENS).json()] == [False]
 
 
 @pytest.mark.skipif(

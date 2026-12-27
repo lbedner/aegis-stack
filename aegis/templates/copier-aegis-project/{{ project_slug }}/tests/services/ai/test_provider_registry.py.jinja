@@ -13,8 +13,24 @@ beside the enum.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
+from app.core.config import settings
+from app.services.ai.domains.llm.config import (
+    AIServiceConfig,
+    api_key_env,
+    get_ai_config,
+)
+
+{%- if ai_framework == "pydantic-ai" %}
+from app.services.ai.domains.llm.providers import get_supported_providers, model_for
+
+{%- else %}
+from app.services.ai.domains.llm.providers import get_llm, get_supported_providers
+
+{%- endif %}
 from app.services.ai.models import PROVIDERS, AIProvider
 
 
@@ -37,21 +53,15 @@ class TestOpenRouter:
     """It speaks the OpenAI API, so it is a base URL and a key - the same
     shape Ollama already had, now shared rather than special-cased."""
 
-    def test_it_is_a_provider(self) -> None:
-        assert AIProvider.from_name("openrouter") is AIProvider.OPENROUTER
-
-    def test_its_key_is_its_own_variable(self) -> None:
+    def test_it_is_a_provider_at_its_own_address_under_its_own_key(self) -> None:
         """Not OPENAI_API_KEY: this stack has a real OpenAI key too, and
         one must never overwrite the other."""
-        assert PROVIDERS[AIProvider.OPENROUTER].env_var == "OPEN_ROUTER_API_KEY"
-
-    def test_it_points_at_openrouter(self) -> None:
+        assert AIProvider.from_name("openrouter") is AIProvider.OPENROUTER
         spec = PROVIDERS[AIProvider.OPENROUTER]
+        assert spec.env_var == "OPEN_ROUTER_API_KEY"
         assert spec.base_url == "https://openrouter.ai/api/v1"
-
-    def test_it_speaks_tools_and_vision(self) -> None:
-        caps = PROVIDERS[AIProvider.OPENROUTER].capabilities
-        assert caps.supports_function_calling and caps.supports_streaming
+        assert spec.capabilities.supports_function_calling
+        assert spec.capabilities.supports_streaming
 
 
 class TestTheOldLookupsReadTheRegistry:
@@ -60,14 +70,16 @@ class TestTheOldLookupsReadTheRegistry:
 
     @pytest.mark.parametrize("provider", list(AIProvider))
     def test_api_key_env_matches_the_registry(self, provider: AIProvider) -> None:
-        from app.services.ai.domains.llm.config import api_key_env
-
         assert api_key_env(provider) == PROVIDERS[provider].env_var
 
     def test_supported_providers_is_the_enum(self) -> None:
-        from app.services.ai.domains.llm.providers import get_supported_providers
-
         assert set(get_supported_providers()) == set(AIProvider)
+
+
+def _config(provider: AIProvider, model: str) -> AIServiceConfig:
+    config = get_ai_config(settings)
+    config.provider, config.model = provider, model
+    return config
 
 
 {%- if ai_framework == "pydantic-ai" %}
@@ -101,13 +113,7 @@ class TestOneClientForEveryOpenAICompatibleProvider:
         self, provider: AIProvider, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The regression guard: construction, not just configuration."""
-        from app.core.config import settings
-        from app.services.ai.domains.llm.config import get_ai_config
-        from app.services.ai.domains.llm.providers import model_for
-
-        config = get_ai_config(settings)
-        config.provider = provider
-        config.model = "a-model"
+        config = _config(provider, "a-model")
         # Undone after the test: the settings object is shared, and a key
         # left on it makes the provider "usable" for every test after.
         monkeypatch.setitem(
@@ -119,20 +125,14 @@ class TestOneClientForEveryOpenAICompatibleProvider:
         assert name == "a-model"
         assert type(model.wrapped).__name__ == "OpenAIChatModel"
 
-    async def test_the_key_rides_the_client_not_the_environment(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_the_key_rides_the_client_not_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A stack can hold a real OpenAI key AND an OpenRouter one;
         stamping OPENAI_API_KEY would let the last one built answer for
         both."""
-        import os
-
-        from app.core.config import settings
-        from app.services.ai.domains.llm.config import get_ai_config
-        from app.services.ai.domains.llm.providers import model_for
-
         monkeypatch.setenv("OPENAI_API_KEY", "the-real-openai-key")
-        config = get_ai_config(settings)
-        config.provider = AIProvider.OPENROUTER
-        config.model = "deepseek/deepseek-chat"
+        config = _config(AIProvider.OPENROUTER, "deepseek/deepseek-chat")
         monkeypatch.setitem(settings.__dict__, "OPEN_ROUTER_API_KEY", "sk-or-v1-test")
 
         await model_for(config, settings)
@@ -146,24 +146,18 @@ class TestOneClientForEveryOpenAICompatibleProvider:
         """The key goes to the model's client, never into ``os.environ``:
         a key stamped there outlives the call, answers for every model
         built after it, and leaks from one test into the next."""
-        import os
-
-        from app.core.config import settings
-        from app.services.ai.domains.llm.config import get_ai_config
-        from app.services.ai.domains.llm.providers import model_for
-
         env_var = PROVIDERS[provider].env_var
         monkeypatch.delenv(env_var, raising=False)
         monkeypatch.setitem(settings.__dict__, env_var, "sk-test-0123456789")
-        config = get_ai_config(settings)
-        config.provider = provider
-        config.model = "a-model"
+        config = _config(provider, "a-model")
 
         model, _ = await model_for(config, settings)
 
         leaked = os.environ.pop(env_var, None)
         assert leaked is None
         assert model.client.api_key == "sk-test-0123456789"
+
+
 {%- else %}
 
 
@@ -176,14 +170,10 @@ class TestOpenRouterOnLangChain:
     native clients rather than being quietly rerouted.
     """
 
-    async def test_it_builds_through_the_openai_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from app.core.config import settings
-        from app.services.ai.domains.llm.config import get_ai_config
-        from app.services.ai.domains.llm.providers import get_llm
-
-        config = get_ai_config(settings)
-        config.provider = AIProvider.OPENROUTER
-        config.model = "deepseek/deepseek-chat"
+    async def test_it_builds_through_the_openai_client(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config = _config(AIProvider.OPENROUTER, "deepseek/deepseek-chat")
         monkeypatch.setitem(settings.__dict__, "OPEN_ROUTER_API_KEY", "sk-or-v1-test")
 
         llm = await get_llm(config, settings)
@@ -191,20 +181,16 @@ class TestOpenRouterOnLangChain:
         assert type(llm).__name__ == "ChatOpenAI"
         assert str(llm.openai_api_base).startswith("https://openrouter.ai")
 
-    async def test_the_key_rides_the_client_not_the_environment(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        import os
-
-        from app.core.config import settings
-        from app.services.ai.domains.llm.config import get_ai_config
-        from app.services.ai.domains.llm.providers import get_llm
-
+    async def test_the_key_rides_the_client_not_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.setenv("OPENAI_API_KEY", "the-real-openai-key")
-        config = get_ai_config(settings)
-        config.provider = AIProvider.OPENROUTER
-        config.model = "deepseek/deepseek-chat"
+        config = _config(AIProvider.OPENROUTER, "deepseek/deepseek-chat")
         monkeypatch.setitem(settings.__dict__, "OPEN_ROUTER_API_KEY", "sk-or-v1-test")
 
         await get_llm(config, settings)
 
         assert os.environ["OPENAI_API_KEY"] == "the-real-openai-key"
+
+
 {%- endif %}

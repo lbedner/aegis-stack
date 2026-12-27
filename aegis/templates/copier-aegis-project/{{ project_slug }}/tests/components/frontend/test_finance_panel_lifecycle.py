@@ -10,6 +10,8 @@ a panel implements ``_load`` and cannot forget a leg it never writes.
 
 from types import SimpleNamespace
 
+import pytest
+
 from app.components.frontend.dashboard.modals.finance_attention_tab import AttentionTab
 from app.components.frontend.dashboard.modals.finance_modal import (
     AccountsTab,
@@ -79,45 +81,36 @@ class TestEveryPanelInherits:
         PayeesTab,
     ]
 
-    def test_the_roster_rides_the_base(self) -> None:
-        for cls in self.ROSTER:
-            assert issubclass(cls, FinancePanel), cls.__name__
-
-    def test_every_rostered_panel_answers_a_revisit(self) -> None:
-        """The leg Projection forgot - now unforgettable."""
-        for cls in self.ROSTER:
-            assert callable(getattr(cls, "refresh_on_revisit", None)), cls.__name__
-
-    def test_no_panel_inherits_the_abstract_load(self) -> None:
+    @pytest.mark.parametrize("panel", ROSTER)
+    def test_the_roster_rides_the_base_with_a_load_of_its_own(
+        self, panel: type[FinancePanel]
+    ) -> None:
         """The base raises NotImplementedError so a panel cannot forget to
         implement it. ReviewTab did forget: it is pure composition, its
         four sub-tabs each own their own read, so it looked complete - and
         logged a traceback on every mount and every account-filter change.
         A composed panel still has to say so, with a no-op."""
-        for cls in self.ROSTER:
-            assert cls._load is not FinancePanel._load, (
-                f"{cls.__name__} inherits the abstract _load and will raise"
-            )
+        assert issubclass(panel, FinancePanel)
+        assert panel._load is not FinancePanel._load
 
-    def test_custom_filter_behavior_survives(self) -> None:
-        """DRY must not steamroll deliberate differences: Bills & Income
-        refilters its last fetch locally, Uncategorized debounces with
-        kept state - both keep their own handlers."""
-        assert (
-            RecurringTab._on_account_filter_change
-            is not FinancePanel._on_account_filter_change
-        )
-        assert (
-            UncategorizedPanel._on_account_filter_change
-            is not FinancePanel._on_account_filter_change
-        )
-
-    def test_the_standard_panels_share_one_implementation(self) -> None:
-        for cls in (OverviewTab, BudgetPanel, ProjectionPanel, PayeesTab):
-            assert (
-                cls._on_account_filter_change
-                is FinancePanel._on_account_filter_change
-            ), cls.__name__
+    # DRY must not steamroll deliberate differences: Bills & Income refilters
+    # its last fetch locally, Uncategorized debounces with kept state.
+    @pytest.mark.parametrize(
+        ("panel", "own"),
+        [
+            (RecurringTab, True),
+            (UncategorizedPanel, True),
+            (OverviewTab, False),
+            (BudgetPanel, False),
+            (ProjectionPanel, False),
+            (PayeesTab, False),
+        ],
+    )
+    def test_only_the_two_that_refilter_locally_handle_the_filter_themselves(
+        self, panel: type[FinancePanel], own: bool
+    ) -> None:
+        shared = FinancePanel._on_account_filter_change
+        assert (panel._on_account_filter_change is not shared) is own
 
     def test_the_accounts_composite_forwards_revisits(self) -> None:
         """AccountsTab hosts the register rather than loading data itself;

@@ -8,151 +8,116 @@ invisibility claims, plus idempotency and the import-pipeline guard.
 """
 
 from datetime import date
+from typing import Any
 
 import pytest
-from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.finance.adapters.importers.base import ParsedTransaction
+from app.services.finance.adapters.importers.imports import plan_transactions
+from app.services.finance.domains.detection import detect_transfers
 from app.services.finance.domains.ledger.accounts import RECONCILE_MARKER
-from app.services.finance.models import FinanceTransaction, FinanceValuation
+from app.services.finance.models import (
+    FinanceAccount,
+    FinanceTransaction,
+    FinanceValuation,
+)
 from app.services.finance.service import FinanceService
+from tests._session import in_turn, rows_of
+from tests.services._finance_factories import seed_account, seed_txn
 
 STATEMENT_DAY = date(2026, 8, 1)
+REGISTER = 70_000
 
 
-async def _checking(svc: FinanceService):
-    return await svc.create_manual_account(
+@pytest.fixture
+async def account(svc: FinanceService) -> FinanceAccount:
+    """A tiny register: +$1,000 pay, -$300 rent."""
+    account = await seed_account(svc)
+    await seed_txn(svc, account.id, 100_000, date(2026, 7, 20), name="Payroll")
+    await seed_txn(svc, account.id, -30_000, date(2026, 7, 25), name="Rent")
+    return account
+
+
+async def _reconcile(svc: FinanceService, account: FinanceAccount, cents: int) -> Any:
+    return await svc.reconcile_account(
+        account.id,
         owner_user_id=1,
-        name="Chase Checking",
-        account_type="checking",
-        classification="asset",
+        statement_date=STATEMENT_DAY,
+        statement_balance=cents,
     )
 
 
-async def _seed_register(svc: FinanceService, account_id: int) -> int:
-    """A tiny register: +$1,000 pay, -$300 rent. Returns its sum (cents)."""
-    await svc.create_transaction(
-        account_id=account_id,
-        amount=100_000,
-        txn_date=date(2026, 7, 20),
-        owner_user_id=1,
-        name="Payroll",
-    )
-    await svc.create_transaction(
-        account_id=account_id,
-        amount=-30_000,
-        txn_date=date(2026, 7, 25),
-        owner_user_id=1,
-        name="Rent",
-    )
-    return 70_000
+async def _adjustments(db: AsyncSession) -> list[FinanceTransaction]:
+    return [
+        row
+        for row in await rows_of(db, FinanceTransaction)
+        if row.external_id_source == RECONCILE_MARKER and row.deleted_at is None
+    ]
 
 
 class TestReconcileAdjustment:
-    @pytest.mark.asyncio
     async def test_adjustment_fixes_register_and_stays_out_of_spend(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
-        account = await _checking(svc)
-        register = await _seed_register(svc, account.id)
-        statement = register - 12_345  # the bank says we have less
+        statement = REGISTER - 12_345  # the bank says we have less
+        spent = [await svc.spending_summary(owner_user_id=1, month="2026-08")]
 
-        before_spend = dict(
-            await svc.spending_summary(owner_user_id=1, month="2026-08")
-        )
-        result = await svc.reconcile_account(
-            account.id,
-            owner_user_id=1,
-            statement_date=STATEMENT_DAY,
-            statement_balance=statement,
-        )
+        result = await _reconcile(svc, account, statement)
+
         assert result is not None and result.applied
         assert result.delta == -12_345
-
         # The register now agrees with the statement...
         assert await svc.register_balance_as_of(account.id, STATEMENT_DAY) == statement
-        adjustment = await async_db_session.get(
-            FinanceTransaction, result.adjustment_transaction_id
-        )
-        assert adjustment is not None
+        (adjustment,) = await _adjustments(async_db_session)
+        assert adjustment.id == result.adjustment_transaction_id
         assert adjustment.is_transfer is True
-        assert adjustment.external_id_source == RECONCILE_MARKER
         # ...and spending never saw the correction (transfers excluded).
-        after_spend = dict(await svc.spending_summary(owner_user_id=1, month="2026-08"))
-        assert after_spend == before_spend
+        spent.append(await svc.spending_summary(owner_user_id=1, month="2026-08"))
+        assert spent[1] == spent[0]
         # Headline balance + waterline follow the statement.
         assert account.current_balance == statement
         assert account.metadata_["reconciled_through"] == STATEMENT_DAY.isoformat()
 
-    @pytest.mark.asyncio
-    async def test_reconcile_is_idempotent_per_date(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    @in_turn
+    async def test_a_date_has_one_adjustment_however_often_it_is_reconciled(
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
-        account = await _checking(svc)
-        register = await _seed_register(svc, account.id)
+        """The same row, re-measured; never stacked. A statement that exactly
+        matches removes it outright."""
+        first = await _reconcile(svc, account, REGISTER - 5_000)
 
-        first = await svc.reconcile_account(
-            account.id,
-            owner_user_id=1,
-            statement_date=STATEMENT_DAY,
-            statement_balance=register - 5_000,
-        )
-        second = await svc.reconcile_account(
-            account.id,
-            owner_user_id=1,
-            statement_date=STATEMENT_DAY,
-            statement_balance=register - 9_000,
-        )
-        # Same date -> the same adjustment row, re-measured; never stacked.
-        assert second.adjustment_transaction_id == first.adjustment_transaction_id
-        assert second.delta == -9_000
-        adjustments = (
-            await async_db_session.exec(
-                select(FinanceTransaction).where(
-                    FinanceTransaction.external_id_source == RECONCILE_MARKER,
-                    FinanceTransaction.deleted_at.is_(None),
-                )
-            )
-        ).all()
-        assert len(adjustments) == 1
+        for statement, delta in (
+            (REGISTER - 5_000, -5_000),
+            (REGISTER - 9_000, -9_000),
+        ):
+            again = await _reconcile(svc, account, statement)
+            assert again.delta == delta
+            assert again.adjustment_transaction_id == first.adjustment_transaction_id
+            (adjustment,) = await _adjustments(async_db_session)
+            assert adjustment.amount == delta
 
-        # A statement that exactly matches removes the adjustment outright.
-        third = await svc.reconcile_account(
-            account.id,
-            owner_user_id=1,
-            statement_date=STATEMENT_DAY,
-            statement_balance=register,
-        )
-        assert third.delta == 0
-        assert third.adjustment_transaction_id is None
-        remaining = (
-            await async_db_session.exec(
-                select(FinanceTransaction).where(
-                    FinanceTransaction.external_id_source == RECONCILE_MARKER,
-                    FinanceTransaction.deleted_at.is_(None),
-                )
-            )
-        ).all()
-        assert remaining == []
+        matching = await _reconcile(svc, account, REGISTER)
+        assert (matching.delta, matching.adjustment_transaction_id) == (0, None)
+        assert await _adjustments(async_db_session) == []
 
-    @pytest.mark.asyncio
     async def test_import_inserts_beside_adjustment_never_edits_it(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
         """LANE-3 edit matching must not claim an adjustment: an import row
         landing on its (date, amount) is new money, not a rename of the
         correction."""
-        from app.services.finance.adapters.importers.base import ParsedTransaction
-        from app.services.finance.adapters.importers.imports import plan_transactions
+        result = await _reconcile(svc, account, REGISTER - 12_345)
 
-        account = await _checking(svc)
-        register = await _seed_register(svc, account.id)
-        result = await svc.reconcile_account(
-            account.id,
-            owner_user_id=1,
-            statement_date=STATEMENT_DAY,
-            statement_balance=register - 12_345,
-        )
         plan = await plan_transactions(
             async_db_session,
             owner_user_id=1,
@@ -166,108 +131,56 @@ class TestReconcileAdjustment:
             ],
             default_account_id=account.id,
         )
+
         assert [row.status for row in plan.rows] == ["inserted"]
 
-    @pytest.mark.asyncio
     async def test_transfer_pairing_never_claims_an_adjustment(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
     ) -> None:
         """detect_transfers filters ``is_transfer`` rows out of its
         candidates, so an adjustment can never be paired as a transfer leg
         - pin it in case that filter ever loosens."""
-        from app.services.finance.domains.detection import detect_transfers
-
-        account = await _checking(svc)
-        register = await _seed_register(svc, account.id)
-        other = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Chase Savings",
-            account_type="savings",
-            classification="asset",
-        )
-        result = await svc.reconcile_account(
-            account.id,
-            owner_user_id=1,
-            statement_date=STATEMENT_DAY,
-            statement_balance=register - 12_345,
-        )
+        savings = await seed_account(svc, "Savings", "savings")
+        await _reconcile(svc, account, REGISTER - 12_345)
         # A same-day opposite leg that WOULD pair with the adjustment.
-        await svc.create_transaction(
-            account_id=other.id,
-            amount=12_345,
-            txn_date=STATEMENT_DAY,
-            owner_user_id=1,
-            name="Transfer in",
-        )
+        await seed_txn(svc, savings.id, 12_345, STATEMENT_DAY, name="Transfer in")
+
         await detect_transfers(async_db_session, owner_user_id=1)
-        adjustment = await async_db_session.get(
-            FinanceTransaction, result.adjustment_transaction_id
-        )
+
+        (adjustment,) = await _adjustments(async_db_session)
         assert adjustment.transfer_group_id is None
 
 
-class TestReconcileValuationRoute:
-    @pytest.mark.asyncio
-    async def test_no_register_routes_to_valuation(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await svc.create_manual_account(
-            owner_user_id=1,
-            name="House Bedner",
-            account_type="property",
-            classification="asset",
-        )
-        result = await svc.reconcile_account(
-            account.id,
-            owner_user_id=1,
-            statement_date=STATEMENT_DAY,
-            statement_balance=565_000_00,
-        )
-        assert result.route == "valuation"
-        assert result.adjustment_transaction_id is None
-        valuations = (
-            await async_db_session.exec(
-                select(FinanceValuation).where(
-                    FinanceValuation.account_id == account.id
-                )
-            )
-        ).all()
-        assert [v.value for v in valuations] == [565_000_00]
-        # No transaction was minted - the register stays empty.
-        txns = (
-            await async_db_session.exec(
-                select(FinanceTransaction).where(
-                    FinanceTransaction.account_id == account.id,
-                    FinanceTransaction.deleted_at.is_(None),
-                )
-            )
-        ).all()
-        assert txns == []
-        assert account.current_balance == 565_000_00
-        assert account.metadata_["reconciled_through"] == STATEMENT_DAY.isoformat()
+async def test_no_register_routes_to_valuation(
+    svc: FinanceService, async_db_session: AsyncSession
+) -> None:
+    house = await seed_account(svc, "House", "property")
+
+    result = await _reconcile(svc, house, 565_000_00)
+
+    assert result.route == "valuation"
+    assert result.adjustment_transaction_id is None
+    (valuation,) = await rows_of(async_db_session, FinanceValuation)
+    assert (valuation.account_id, valuation.value) == (house.id, 565_000_00)
+    # No transaction was minted - the register stays empty.
+    assert await rows_of(async_db_session, FinanceTransaction) == []
+    assert house.current_balance == 565_000_00
+    assert house.metadata_["reconciled_through"] == STATEMENT_DAY.isoformat()
 
 
-class TestReconcilePreview:
-    @pytest.mark.asyncio
-    async def test_preview_writes_nothing(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        account = await _checking(svc)
-        register = await _seed_register(svc, account.id)
-        preview = await svc.reconcile_preview(
-            account.id,
-            owner_user_id=1,
-            statement_date=STATEMENT_DAY,
-            statement_balance=register - 12_345,
-        )
-        assert preview.delta == -12_345
-        assert preview.applied is False
-        adjustments = (
-            await async_db_session.exec(
-                select(FinanceTransaction).where(
-                    FinanceTransaction.external_id_source == RECONCILE_MARKER
-                )
-            )
-        ).all()
-        assert adjustments == []
-        assert "reconciled_through" not in (account.metadata_ or {})
+async def test_preview_writes_nothing(
+    svc: FinanceService, async_db_session: AsyncSession, account: FinanceAccount
+) -> None:
+    preview = await svc.reconcile_preview(
+        account.id,
+        owner_user_id=1,
+        statement_date=STATEMENT_DAY,
+        statement_balance=REGISTER - 12_345,
+    )
+
+    assert (preview.delta, preview.applied) == (-12_345, False)
+    assert await _adjustments(async_db_session) == []
+    assert "reconciled_through" not in (account.metadata_ or {})

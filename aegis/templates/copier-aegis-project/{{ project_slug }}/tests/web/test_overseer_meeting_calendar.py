@@ -2,7 +2,6 @@
 the viewer's time zone, each agent in its own color, filtered to one agent,
 each meeting the agent was sent into opening in the Meetings drawer."""
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -11,23 +10,15 @@ from app.components.web_frontend import overseer_meetings
 from app.components.web_frontend.rendering import TZ_COOKIE
 from app.services.meetings.domains.accounts.service import DEFAULT_AGENT, keep_agent
 from app.services.meetings.domains.calendar.service import read_calendars, send_due
-from app.services.system.models import ComponentStatus
 from tests._meetings import MEET, STANDUP, Calendar, at, hold_the_bot
 from tests.web.dom import one, select, text
-from tests.web.overseer import page_html, sign_in, status_with
+from tests.web.overseer import MEETINGS, overseer_with, page_html
 
 CALENDAR = f"{overseer_meetings.PAGE}/calendar"
-MEETINGS = ComponentStatus(name="meetings", message="Meetings ready")
 LUNCH = "UID:lunch@example.com\nDTSTART:20261022T170000Z\nDTEND:20261022T180000Z\nSUMMARY:Lunch"
 
 
-@pytest.fixture
-def overseer(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_client_with_db: TestClient
-) -> TestClient:
-    """Signed in as an admin, on the test's own session."""
-    sign_in(app, monkeypatch, status_with(services=[MEETINGS]))
-    return async_client_with_db
+overseer = overseer_with(services=[MEETINGS])
 
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # the calendar read, then a send

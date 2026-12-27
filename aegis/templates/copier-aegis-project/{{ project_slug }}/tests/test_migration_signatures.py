@@ -234,6 +234,18 @@ def _require_models() -> None:
         pytest.skip("this stack declares no models")
 
 
+def _reflected(*tables: str) -> tuple[Any, Any]:
+    """What the hook reads from a database holding ``tables`` (their DDL),
+    and the connection it read it on."""
+    _require_models()
+    import sqlalchemy as sa
+
+    conn = sa.create_engine("sqlite://").connect()
+    for ddl in tables:
+        conn.execute(sa.text(ddl))
+    return _recovery()._reflect_schema(conn), conn
+
+
 class TestSchemaReflection:
     """The hook must read columns and keys while its session is open.
 
@@ -246,77 +258,42 @@ class TestSchemaReflection:
     DDL on every boot.
     """
 
-    def _connection(self):  # type: ignore[no-untyped-def]
-        _require_models()
-        import sqlalchemy as sa
-
-        engine = sa.create_engine("sqlite://")
-        conn = engine.connect()
-        conn.execute(sa.text('CREATE TABLE "user" (id INTEGER PRIMARY KEY)'))
-        conn.execute(
-            sa.text(
-                "CREATE TABLE account (id INTEGER PRIMARY KEY, "
-                'owner_user_id INTEGER REFERENCES "user"(id), nickname TEXT)'
-            )
+    def test_tables_columns_and_foreign_keys_come_back(self) -> None:
+        facts, _ = _reflected(
+            'CREATE TABLE "user" (id INTEGER PRIMARY KEY)',
+            "CREATE TABLE account (id INTEGER PRIMARY KEY, "
+            'owner_user_id INTEGER REFERENCES "user"(id), nickname TEXT)',
         )
-        return conn
-
-    def test_columns_come_back_for_an_existing_table(self) -> None:
-        facts = _recovery()._reflect_schema(self._connection())
+        assert {"user", "account"} <= facts.tables
         assert "nickname" in facts.columns["account"]
-
-    def test_foreign_keys_come_back_for_an_existing_table(self) -> None:
-        facts = _recovery()._reflect_schema(self._connection())
         assert "owner_user_id" in facts.foreign_keys["account"]
 
-    def test_tables_come_back(self) -> None:
-        facts = _recovery()._reflect_schema(self._connection())
-        assert {"user", "account"} <= facts.tables
 
-
-class TestSignatureMatching:
-    """Every signature form must be decidable from reflected facts."""
-
-    def _facts(self):  # type: ignore[no-untyped-def]
-        _require_models()
-        import sqlalchemy as sa
-
-        engine = sa.create_engine("sqlite://")
-        conn = engine.connect()
-        conn.execute(
-            sa.text(
-                'CREATE TABLE "user" (id INTEGER PRIMARY KEY, '
-                "org_id INTEGER REFERENCES org(id), locale TEXT)"
-            )
-        )
-        return _recovery()._reflect_schema(conn), conn
-
-    def test_table_form(self) -> None:
-        facts, conn = self._facts()
-        satisfied = _recovery()._signature_satisfied
-        assert satisfied(("table", "public.user"), facts, conn) is True
-        assert satisfied(("table", "public.absent"), facts, conn) is False
-
-    def test_column_form(self) -> None:
-        facts, conn = self._facts()
-        satisfied = _recovery()._signature_satisfied
-        assert satisfied(("column", "public.user", "locale"), facts, conn) is True
-        assert satisfied(("column", "public.user", "nope"), facts, conn) is False
-
-    def test_no_column_form(self) -> None:
-        """A migration that drops a column: proven by the column's absence,
-        never by a table that is not there at all."""
-        facts, conn = self._facts()
-        satisfied = _recovery()._signature_satisfied
-        assert satisfied(("no_column", "public.user", "nope"), facts, conn) is True
-        assert satisfied(("no_column", "public.user", "locale"), facts, conn) is False
-        assert satisfied(("no_column", "absent", "locale"), facts, conn) is False
-
-    def test_foreign_key_form(self) -> None:
-        facts, conn = self._facts()
-        satisfied = _recovery()._signature_satisfied
-        assert satisfied(("foreign_key", "user", "org_id"), facts, conn) is True
-        assert satisfied(("foreign_key", "user", "locale"), facts, conn) is False
+@pytest.mark.parametrize(
+    ("signature", "satisfied"),
+    [
+        (("table", "public.user"), True),
+        (("table", "public.absent"), False),
+        (("column", "public.user", "locale"), True),
+        (("column", "public.user", "nope"), False),
+        # A migration that drops a column: proven by the column's absence,
+        # never by a table that is not there at all.
+        (("no_column", "public.user", "nope"), True),
+        (("no_column", "public.user", "locale"), False),
+        (("no_column", "absent", "locale"), False),
+        (("foreign_key", "user", "org_id"), True),
+        (("foreign_key", "user", "locale"), False),
+    ],
+    ids=str,
+)
+def test_every_signature_form_is_decided_from_reflected_facts(
+    signature: tuple[str, ...], satisfied: bool
+) -> None:
+    facts, conn = _reflected(
+        'CREATE TABLE "user" (id INTEGER PRIMARY KEY, '
+        "org_id INTEGER REFERENCES org(id), locale TEXT)"
+    )
+    assert _recovery()._signature_satisfied(signature, facts, conn) is satisfied
 
 
 class TestRevisionOrder:

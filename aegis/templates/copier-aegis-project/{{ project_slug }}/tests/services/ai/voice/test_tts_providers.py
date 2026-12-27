@@ -1,7 +1,7 @@
 """Tests for TTS providers."""
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 
 import pytest
 
@@ -21,171 +21,58 @@ from app.services.ai.domains.voice.tts import (
 from tests._voice_errors import AnsweredError
 
 
-class TestGetTTSProvider:
-    """Test get_tts_provider factory function."""
+@pytest.mark.parametrize(
+    ("provider", "made", "model", "voice"),
+    [
+        (TTSProvider.OPENAI, OpenAITTSProvider, DEFAULT_TTS_MODEL, "alloy"),
+        (TTSProvider.GEMINI, GeminiTTSProvider, "gemini-3.8-flash-tts", "Kore"),
+    ],
+)
+def test_a_provider_is_made_with_what_it_is_given_else_its_own(
+    provider: TTSProvider, made: type[BaseTTSProvider], model: str, voice: str
+) -> None:
+    plain: Any = get_tts_provider(provider)
+    given: Any = get_tts_provider(
+        provider, api_key="sk-test", model="another", voice="nova"
+    )
 
-    def test_get_openai_provider(self) -> None:
-        """Test factory returns OpenAITTSProvider."""
-        provider = get_tts_provider(TTSProvider.OPENAI)
-
-        assert isinstance(provider, OpenAITTSProvider)
-        assert provider.provider_type == TTSProvider.OPENAI
-
-    def test_get_provider_with_api_key(self) -> None:
-        """Test factory passes API key to provider."""
-        provider = get_tts_provider(
-            TTSProvider.OPENAI,
-            api_key="sk-test-key",
-        )
-
-        assert isinstance(provider, OpenAITTSProvider)
-        assert provider.api_key == "sk-test-key"
-
-    def test_get_provider_with_model(self) -> None:
-        """Test factory passes model to provider."""
-        provider = get_tts_provider(
-            TTSProvider.OPENAI,
-            model="tts-1-hd",
-        )
-
-        assert isinstance(provider, OpenAITTSProvider)
-        assert provider.model == "tts-1-hd"
-
-    def test_get_provider_with_voice(self) -> None:
-        """Test factory passes voice to provider."""
-        provider = get_tts_provider(
-            TTSProvider.OPENAI,
-            voice="nova",
-        )
-
-        assert isinstance(provider, OpenAITTSProvider)
-        assert provider.default_voice == "nova"
-
-    def test_get_provider_with_kwargs(self) -> None:
-        """Test factory passes kwargs to provider."""
-        provider = get_tts_provider(
-            TTSProvider.OPENAI,
-            base_url="https://custom.api.com",
-        )
-
-        assert isinstance(provider, OpenAITTSProvider)
-        assert provider.base_url == "https://custom.api.com"
+    assert (type(plain), plain.provider_type) == (made, provider)
+    # No client until it is asked to speak: making one needs the key.
+    assert (plain.model, plain.default_voice, plain._client) == (model, voice, None)
+    assert (given.api_key, given.model, given.default_voice) == (
+        "sk-test",
+        "another",
+        "nova",
+    )
 
 
-class TestOpenAITTSProvider:
-    """Test OpenAITTSProvider class."""
+def test_openai_is_asked_with_the_key_and_at_the_address_given() -> None:
+    speaks: Any = get_tts_provider(
+        TTSProvider.OPENAI, api_key="sk-test", base_url="https://custom.api.com"
+    )
 
-    def test_default_model(self) -> None:
-        provider = OpenAITTSProvider()
+    client = speaks._get_client()
 
-        assert provider.model == DEFAULT_TTS_MODEL
-
-    def test_custom_model(self) -> None:
-        """Test custom model can be set."""
-        provider = OpenAITTSProvider(model="tts-1-hd")
-
-        assert provider.model == "tts-1-hd"
-
-    def test_default_voice(self) -> None:
-        """Test default voice is alloy."""
-        provider = OpenAITTSProvider()
-
-        assert provider.default_voice == "alloy"
-
-    def test_custom_voice(self) -> None:
-        """Test custom voice can be set."""
-        provider = OpenAITTSProvider(voice="nova")
-
-        assert provider.default_voice == "nova"
-
-    def test_api_key_stored(self) -> None:
-        """Test API key is stored."""
-        provider = OpenAITTSProvider(api_key="sk-test")
-
-        assert provider.api_key == "sk-test"
-
-    def test_base_url_stored(self) -> None:
-        """Test base URL is stored."""
-        provider = OpenAITTSProvider(base_url="https://custom.com")
-
-        assert provider.base_url == "https://custom.com"
-
-    def test_client_lazy_loaded(self) -> None:
-        """Test client is not created until needed."""
-        provider = OpenAITTSProvider()
-
-        # Client should be None until _get_client is called
-        assert provider._client is None
-
-    def test_provider_type_is_openai(self) -> None:
-        """Test provider_type is OPENAI."""
-        provider = OpenAITTSProvider()
-
-        assert provider.provider_type == TTSProvider.OPENAI
-
-    def test_is_base_tts_provider(self) -> None:
-        """Test inherits from BaseTTSProvider."""
-        provider = OpenAITTSProvider()
-
-        assert isinstance(provider, BaseTTSProvider)
-
-    async def test_a_line_asked_for_as_wav_comes_back_as_wav(self) -> None:
-        """Its own format is MP3; a caller that reads the samples (a
-        cascade call) asks for WAV."""
-        provider = OpenAITTSProvider(model="gpt-4o-mini-tts")
-        asked: dict[str, Any] = {}
-
-        async def create(**kwargs: Any) -> Any:
-            asked.update(kwargs)
-            return SimpleNamespace(content=b"RIFF")
-
-        speech = SimpleNamespace(create=create)
-        provider._client = SimpleNamespace(audio=SimpleNamespace(speech=speech))
-
-        said = await provider.synthesize(
-            SpeechRequest(text="Hi", format=AudioFormat.WAV)
-        )
-
-        assert asked["response_format"] == "wav"
-        assert said.format == AudioFormat.WAV
+    assert (client.api_key, client.base_url.host) == ("sk-test", "custom.api.com")
 
 
-class TestBaseTTSProviderInterface:
-    """Test BaseTTSProvider abstract interface."""
+async def test_a_line_asked_for_as_wav_comes_back_as_wav() -> None:
+    """Its own format is MP3; a caller that reads the samples (a cascade
+    call) asks for WAV."""
+    provider = OpenAITTSProvider(model="gpt-4o-mini-tts")
+    asked: dict[str, Any] = {}
 
-    def test_all_providers_have_synthesize_method(self) -> None:
-        """Test all provider classes have synthesize method."""
-        providers = [
-            OpenAITTSProvider,
-        ]
+    async def create(**kwargs: Any) -> Any:
+        asked.update(kwargs)
+        return SimpleNamespace(content=b"RIFF")
 
-        for provider_class in providers:
-            assert hasattr(provider_class, "synthesize")
-            # Method should be callable
-            provider = provider_class()
-            assert callable(provider.synthesize)
+    speech = SimpleNamespace(create=create)
+    provider._client = SimpleNamespace(audio=SimpleNamespace(speech=speech))
 
-    def test_all_providers_have_synthesize_stream_method(self) -> None:
-        """Test all provider classes have synthesize_stream method."""
-        providers = [
-            OpenAITTSProvider,
-        ]
+    said = await provider.synthesize(SpeechRequest(text="Hi", format=AudioFormat.WAV))
 
-        for provider_class in providers:
-            assert hasattr(provider_class, "synthesize_stream")
-            # Method should be callable
-            provider = provider_class()
-            assert callable(provider.synthesize_stream)
-
-    def test_all_providers_have_provider_type(self) -> None:
-        """Test all provider classes have provider_type class attribute."""
-        providers = [
-            (OpenAITTSProvider, TTSProvider.OPENAI),
-        ]
-
-        for provider_class, expected_type in providers:
-            assert hasattr(provider_class, "provider_type")
-            assert provider_class.provider_type == expected_type
+    assert asked["response_format"] == "wav"
+    assert said.format == AudioFormat.WAV
 
 
 class TestGeminiTTSProvider:
@@ -257,7 +144,7 @@ class _Realtime:
     async def _heard(self, **kwargs: Any) -> None:
         self.audio_sent = True
 
-    async def __aenter__(self) -> "_Realtime":
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *exc: object) -> None:
@@ -267,12 +154,18 @@ class _Realtime:
         for event in self._events:
             yield event
 
-    def client(self) -> Any:
-        def connect(**kwargs: Any) -> "_Realtime":
+    def speaker(self) -> Any:
+        """OpenAI's provider on its realtime model, connected here."""
+
+        def connect(**kwargs: Any) -> _Realtime:
             self.connected = kwargs
             return self
 
-        return SimpleNamespace(realtime=SimpleNamespace(connect=connect))
+        provider: Any = get_tts_provider(
+            TTSProvider.OPENAI, api_key="k", model="gpt-realtime-2.1-mini"
+        )
+        provider._client = SimpleNamespace(realtime=SimpleNamespace(connect=connect))
+        return provider
 
 
 def _done(status: str = "completed") -> Any:
@@ -316,10 +209,7 @@ class TestOpenAIRealtimeSpeech:
                 _done(),
             ]
         )
-        provider = get_tts_provider(
-            TTSProvider.OPENAI, api_key="k", model="gpt-realtime-2.1-mini"
-        )
-        provider._client = realtime.client()
+        provider = realtime.speaker()
 
         result = await provider.synthesize(
             SpeechRequest(
@@ -350,10 +240,7 @@ class TestOpenAIRealtimeSpeech:
         self,
     ) -> None:
         realtime = _Realtime([_done()])
-        provider = get_tts_provider(
-            TTSProvider.OPENAI, api_key="k", model="gpt-realtime-2.1-mini"
-        )
-        provider._client = realtime.client()
+        provider = realtime.speaker()
 
         await provider.synthesize(SpeechRequest(text="Hi.", speed=3.0))
 
@@ -365,10 +252,7 @@ class TestOpenAIRealtimeSpeech:
         """The audio is whole at ``response.done``; OpenAI's side of the
         close took two seconds more, measured, before a line was given back."""
         realtime = _Realtime([_done()])
-        provider = get_tts_provider(
-            TTSProvider.OPENAI, api_key="k", model="gpt-realtime-2.1-mini"
-        )
-        provider._client = realtime.client()
+        provider = realtime.speaker()
 
         await provider.synthesize(SpeechRequest(text="Hi."))
 
@@ -380,10 +264,7 @@ class TestOpenAIRealtimeSpeech:
             [SimpleNamespace(type="error", error=SimpleNamespace(message="bad voice"))],
             [_done("incomplete")],
         ):
-            provider = get_tts_provider(
-                TTSProvider.OPENAI, api_key="k", model="gpt-realtime-2.1-mini"
-            )
-            provider._client = _Realtime(events).client()
+            provider = _Realtime(events).speaker()
 
             with pytest.raises(RuntimeError, match="Speech synthesis failed"):
                 await provider.synthesize(SpeechRequest(text="Hi."))
@@ -453,44 +334,34 @@ class TestGeminiThatDoesNotAnswer:
         provider.tries = tries
         return provider
 
-    async def test_one_that_hangs_is_said_on_lite(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("first", [False, "quota"])
+    async def test_one_that_hangs_or_is_out_of_quota_is_said_on_lite(
+        self, monkeypatch: pytest.MonkeyPatch, first: Any
     ) -> None:
         """The flagship is the one that hangs: the second try is the lite
         model, which speaks the same voices."""
-        provider = self._provider(monkeypatch, [False, True])
+        provider = self._provider(monkeypatch, [first, True])
 
         result = await provider.synthesize(SpeechRequest(text="Hi.", voice="Kore"))
 
         assert result.audio == b"RIFF"
         assert provider.tries == ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 
-    async def test_one_that_never_answers_fails(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("both", "why"),
+        [
+            (False, "Speech synthesis failed: Gemini did not answer"),
+            ("quota", "10 requests per day"),
+        ],
+    )
+    async def test_when_lite_cannot_either_it_fails_saying_why(
+        self, monkeypatch: pytest.MonkeyPatch, both: Any, why: str
     ) -> None:
-        provider = self._provider(monkeypatch, [False, False])
+        provider = self._provider(monkeypatch, [both, both])
 
-        with pytest.raises(RuntimeError, match="Speech synthesis failed"):
+        with pytest.raises(RuntimeError, match=why):
             await provider.synthesize(SpeechRequest(text="Hi.", voice="Kore"))
         assert len(provider.tries) == 2
-
-    async def test_one_out_of_quota_is_said_on_lite(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        provider = self._provider(monkeypatch, ["quota", True])
-
-        result = await provider.synthesize(SpeechRequest(text="Hi.", voice="Kore"))
-
-        assert result.audio == b"RIFF"
-        assert provider.tries == ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
-
-    async def test_both_out_of_quota_fail_saying_so(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        provider = self._provider(monkeypatch, ["quota", "quota"])
-
-        with pytest.raises(RuntimeError, match="10 requests per day"):
-            await provider.synthesize(SpeechRequest(text="Hi.", voice="Kore"))
 
     def test_the_client_never_retries_a_quota_answer(
         self, monkeypatch: pytest.MonkeyPatch

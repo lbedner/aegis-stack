@@ -11,8 +11,9 @@ pytest.importorskip("app.services.comms", reason="no comms service in this stack
 
 from app.core.config import settings  # noqa: E402
 from app.services.system.models import ComponentStatus  # noqa: E402
+from tests._fake_dns import resend_domains
 from tests.web.dom import one, select, text, triggers  # noqa: E402
-from tests.web.overseer import sign_in, status_with  # noqa: E402
+from tests.web.overseer import page_html, sign_in, status_with  # noqa: E402
 
 PAGE = "/overseer/services/comms"
 PARTIALS = "/partials/overseer/comms"
@@ -36,15 +37,13 @@ def comms(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
 
 def _email_ready(monkeypatch: pytest.MonkeyPatch) -> None:
-    _domains(monkeypatch)
+    resend_domains(monkeypatch)
     monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test")
     monkeypatch.setattr(settings, "RESEND_FROM_EMAIL", "ops@example.com")
 
 
 def _get(client: TestClient, section: str = "") -> str:
-    response = client.get(PAGE + (f"/{section}" if section else ""))
-    assert response.status_code == 200, response.text
-    return response.text
+    return page_html(client, PAGE, section)
 
 
 def test_sections(comms: TestClient) -> None:
@@ -53,12 +52,6 @@ def test_sections(comms: TestClient) -> None:
         "Email",
         "SMS and voice",
     ]
-
-
-def test_an_unset_channel_names_what_is_missing(comms: TestClient) -> None:
-    email = one(_get(comms), "[data-channel='email']")
-    assert "Not configured" in text(email)
-    assert "RESEND_API_KEY" in text(email) and "RESEND_FROM_EMAIL" in text(email)
 
 
 def test_a_set_channel_shows_where_it_sends_from(
@@ -70,9 +63,21 @@ def test_a_set_channel_shows_where_it_sends_from(
     assert "RESEND_API_KEY" not in text(email)
 
 
-def test_every_channel_is_listed(comms: TestClient) -> None:
-    channels = [c.get("data-channel") for c in select(_get(comms), "[data-channel]")]
+def test_every_channel_is_listed_with_what_an_unset_one_is_missing(
+    comms: TestClient,
+) -> None:
+    html = _get(comms)
+    channels = [c.get("data-channel") for c in select(html, "[data-channel]")]
     assert channels == ["email", "sms", "voice"]
+
+    email = one(html, "[data-channel='email']")
+    assert "Not configured" in text(email)
+    assert "RESEND_API_KEY" in text(email) and "RESEND_FROM_EMAIL" in text(email)
+
+    from app.components.web_frontend import overseer_secrets
+
+    link = f"[data-channel='email'] a[href='{overseer_secrets.url()}']"
+    assert one(html, link) is not None
 
 
 def test_the_test_send_waits_for_a_configured_channel(
@@ -155,33 +160,11 @@ def test_an_unset_channel_refuses_a_test_send(comms: TestClient) -> None:
     assert toast["tone"] == "error" and "TWILIO_ACCOUNT_SID" in toast["text"]
 
 
-def test_an_unset_channel_links_to_the_secrets_page(comms: TestClient) -> None:
-    from app.components.web_frontend import overseer_secrets
-
-    link = f"[data-channel='email'] a[href='{overseer_secrets.url()}']"
-    assert one(_get(comms), link) is not None
-
-
-def _domains(monkeypatch: pytest.MonkeyPatch, *domains: tuple[str, str]) -> None:
-    from datetime import UTC, datetime
-
-    from app.services.ops.adapters.resend import ResendAdapter
-    from app.services.ops.types import DomainStatus
-
-    async def list_domains(self: object) -> list[DomainStatus]:
-        return [
-            DomainStatus(name, status == "verified", status, datetime.now(UTC))
-            for name, status in domains
-        ]
-
-    monkeypatch.setattr(ResendAdapter, "list_domains", list_domains)
-
-
 def test_the_email_section_lists_resend_domains_with_a_check(
     comms: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _email_ready(monkeypatch)
-    _domains(
+    resend_domains(
         monkeypatch, ("mail.example.com", "verified"), ("new.example.com", "pending")
     )
     page = _get(comms, "email")

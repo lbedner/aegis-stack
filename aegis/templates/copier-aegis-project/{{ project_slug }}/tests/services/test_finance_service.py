@@ -6,665 +6,337 @@ conftest (FK enforcement ON), exercising the same ``FinanceService`` the API,
 CLI, and dashboard card use.
 """
 
-from datetime import date
+from collections.abc import Awaitable, Callable
+from datetime import date, timedelta
+import sys
+from typing import Any
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.finance import aggregates
+from app.services.finance.domains import detection
+from app.services.finance.domains.ledger import networth
+from app.services.finance.models import (
+    FinanceAccount,
+    FinanceBalanceSnapshot,
+    FinanceNetWorthSnapshot,
+)
 from app.services.finance.service import FinanceService
 from app.services.finance.utils import current_date
+from tests._services import Finds, Reruns
+from tests._session import in_turn, rows_of, statements
+from tests.services._finance_factories import seed_account, seed_txn
+
+
+def _days_ago(days: int) -> date:
+    return current_date() - timedelta(days=days)
+
+
+async def _card(svc: FinanceService, **fields: Any) -> FinanceAccount:
+    return await seed_account(svc, "Card", "credit_card", "liability", **fields)
+
+
+@pytest.fixture
+async def checking(svc: FinanceService) -> FinanceAccount:
+    return await seed_account(svc)
+
+
+@pytest.fixture
+async def card(svc: FinanceService) -> FinanceAccount:
+    return await _card(svc)
+
+
+async def _selects(read: Callable[[], Awaitable[Any]]) -> tuple[Any, int]:
+    """What ``read`` answers and how many SELECTs it took."""
+    with statements("SELECT") as seen:
+        return await read(), len(seen)
+
+
+class TestListedAccounts(Finds):
+    async def put(self, db: AsyncSession, place: Any) -> FinanceAccount:
+        return await seed_account(FinanceService(db), owner_user_id=place)
+
+    async def find(self, db: AsyncSession, place: Any, row: Any) -> list[int]:
+        accounts, _ = await FinanceService(db).list_accounts(owner_user_id=place)
+        return [account.id for account in accounts]
+
+    async def delete(self, db: AsyncSession, row: Any) -> None:
+        # The row stays, marked: its history and a re-link both need it.
+        assert await FinanceService(db).soft_delete_account(
+            row.id, owner_user_id=row.owner_user_id
+        )
+        assert row.deleted_at is not None
+
+
+class TestOneAccount(TestListedAccounts):
+    async def find(self, db: AsyncSession, place: Any, row: Any) -> list[int]:
+        account = await FinanceService(db).get_account(row.id, owner_user_id=place)
+        return [account.id] if account else []
 
 
 class TestFinanceAccounts:
-    @pytest.mark.asyncio
-    async def test_create_manual_account_and_net_worth(
+    async def test_list_accounts_excludes_hidden(
+        self, svc: FinanceService, checking: FinanceAccount
+    ) -> None:
+        hidden = await seed_account(svc, "Hidden")
+        await svc.update_account(hidden.id, owner_user_id=1, is_hidden=True)
+
+        for include, shown in (
+            (False, {checking.id}),
+            (True, {checking.id, hidden.id}),
+        ):
+            accounts, total = await svc.list_accounts(
+                owner_user_id=1, include_hidden=include
+            )
+            assert {account.id for account in accounts} == shown
+            assert total == len(shown)
+
+    @in_turn
+    async def test_net_worth_is_what_one_owner_has_less_what_they_owe(
         self, svc: FinanceService
     ) -> None:
-        checking = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Chase Checking",
-            account_type="checking",
-            classification="asset",
-            current_balance=842_650,
-        )
-        await svc.create_manual_account(
-            owner_user_id=1,
-            name="Chase Sapphire",
-            account_type="credit_card",
-            classification="liability",
-            current_balance=310_401,
-        )
-        assert checking.is_manual is True
-        assert checking.provider == "manual"
+        account = await seed_account(svc, current_balance=842_650)
+        await _card(svc, current_balance=310_401)
+        await seed_account(svc, owner_user_id=2, current_balance=999)
+        assert (account.is_manual, account.provider) == (True, "manual")
 
-        net_worth = await svc.get_net_worth(owner_user_id=1)
-        assert net_worth.total_assets_amount == 842_650
-        assert net_worth.total_liabilities_amount == 310_401
-        assert net_worth.net_worth_amount == 532_249
+        for owner, worth in ((1, (842_650, 310_401, 532_249)), (2, (999, 0, 999))):
+            net = await svc.get_net_worth(owner_user_id=owner)
+            assert (
+                net.total_assets_amount,
+                net.total_liabilities_amount,
+                net.net_worth_amount,
+            ) == worth
 
-    @pytest.mark.asyncio
-    async def test_list_accounts_excludes_hidden(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    async def test_an_edit_lands_on_the_owners_account(
+        self, svc: FinanceService, checking: FinanceAccount
     ) -> None:
-        await svc.create_manual_account(
-            owner_user_id=1, name="A", account_type="checking", classification="asset"
+        renamed = await svc.update_account(
+            checking.id, owner_user_id=1, name="New", is_hidden=True
         )
-        hidden = await svc.create_manual_account(
-            owner_user_id=1, name="B", account_type="savings", classification="asset"
-        )
-        hidden.is_hidden = True
-        async_db_session.add(hidden)
-        await async_db_session.flush()
+        assert renamed is not None
+        assert (renamed.name, renamed.is_hidden) == ("New", True)
 
-        accounts, total = await svc.list_accounts(owner_user_id=1)
-        assert total == 1
-        assert [a.name for a in accounts] == ["A"]
-
-        accounts, total = await svc.list_accounts(owner_user_id=1, include_hidden=True)
-        assert total == 2
-
-    @pytest.mark.asyncio
-    async def test_net_worth_is_owner_scoped(self, svc: FinanceService) -> None:
-        await svc.create_manual_account(
-            owner_user_id=1,
-            name="Mine",
-            account_type="checking",
-            classification="asset",
-            current_balance=100,
-        )
-        await svc.create_manual_account(
-            owner_user_id=2,
-            name="Theirs",
-            account_type="checking",
-            classification="asset",
-            current_balance=999,
-        )
-        assert (await svc.get_net_worth(owner_user_id=1)).total_assets_amount == 100
-        assert (await svc.get_net_worth(owner_user_id=2)).total_assets_amount == 999
-
-    @pytest.mark.asyncio
-    async def test_update_account_balance(self, svc: FinanceService) -> None:
-        acct = await svc.create_manual_account(
-            owner_user_id=1,
-            name="House",
-            account_type="property",
-            classification="asset",
-            current_balance=500_000_00,
-        )
         updated = await svc.update_account_balance(
-            acct.id, current_balance=525_000_00, owner_user_id=1
+            checking.id, current_balance=525_000_00, owner_user_id=1
         )
         assert updated is not None
         assert updated.current_balance == 525_000_00
         assert updated.balance_as_of is not None
 
-    @pytest.mark.asyncio
-    async def test_update_missing_account_returns_none(
-        self, svc: FinanceService
+    async def test_an_edit_of_one_missing_or_someone_elses_is_a_noop(
+        self, svc: FinanceService, checking: FinanceAccount
     ) -> None:
-        assert await svc.update_account_balance(999_999, current_balance=1) is None
+        for account_id, owner in ((999_999, 1), (checking.id, 2)):
+            assert (
+                await svc.update_account(account_id, owner_user_id=owner, name="x")
+                is None
+            )
+            assert (
+                await svc.update_account_balance(
+                    account_id, current_balance=1, owner_user_id=owner
+                )
+                is None
+            )
+            assert (
+                await svc.soft_delete_account(account_id, owner_user_id=owner) is False
+            )
+        assert (checking.name, checking.current_balance) == ("Checking", 0)
 
 
 class TestFinanceTransactions:
-    @pytest.mark.asyncio
-    async def test_create_and_list_newest_first(self, svc: FinanceService) -> None:
-        acct = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        await svc.create_transaction(
-            owner_user_id=1,
-            account_id=acct.id,
-            amount=-4_599,
-            txn_date=date(2026, 7, 1),
-            name="Coffee",
-        )
-        await svc.create_transaction(
-            owner_user_id=1,
-            account_id=acct.id,
-            amount=320_000,
-            txn_date=date(2026, 7, 3),
-            name="Payroll",
-        )
+    async def test_the_newest_is_listed_first(
+        self, svc: FinanceService, checking: FinanceAccount
+    ) -> None:
+        for day in (1, 3, 2):
+            await seed_txn(svc, checking.id, -100, date(2026, 7, day))
+
         txns, total = await svc.list_transactions(owner_user_id=1)
-        assert total == 2
-        assert txns[0].name == "Payroll"  # newest first
 
-    @pytest.mark.asyncio
-    async def test_account_transaction_totals(self, svc: FinanceService) -> None:
-        """Per-account register balance = sum of its transactions (one query)."""
-        checking = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        card = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Card",
-            account_type="credit_card",
-            classification="liability",
-        )
+        assert total == 3
+        assert [t.date_.day for t in txns] == [3, 2, 1]
+
+    async def test_account_transaction_totals(
+        self, svc: FinanceService, checking: FinanceAccount, card: FinanceAccount
+    ) -> None:
+        """Per-account register balance = sum of its transactions, for only
+        the accounts asked about: a paginated list must not sum them all."""
+        for account, cents in ((checking, 10_000), (checking, -2_500), (card, -5_000)):
+            await seed_txn(svc, account.id, cents, date(2026, 1, 1))
+
+        for asked, totals in (
+            (None, {checking.id: 7_500, card.id: -5_000}),
+            ([checking.id], {checking.id: 7_500}),
+            ([], {}),
+        ):
+            assert (
+                await svc.account_transaction_totals(owner_user_id=1, account_ids=asked)
+                == totals
+            )
+
+    @in_turn
+    @pytest.mark.parametrize(
+        ("source", "lane"), [("plaid", "external_id"), ("csv", "import_hash")]
+    )
+    async def test_a_row_is_known_by_its_id_or_its_hash(
+        self, source: str, lane: str, svc: FinanceService, checking: FinanceAccount
+    ) -> None:
         await svc.create_transaction(
             owner_user_id=1,
             account_id=checking.id,
-            amount=10_000,
-            txn_date=date(2026, 1, 1),
-            name="Deposit",
-        )
-        await svc.create_transaction(
-            owner_user_id=1,
-            account_id=checking.id,
-            amount=-2_500,
-            txn_date=date(2026, 1, 2),
-            name="Groceries",
-        )
-        await svc.create_transaction(
-            owner_user_id=1,
-            account_id=card.id,
-            amount=-5_000,
-            txn_date=date(2026, 1, 2),
-            name="Dining",
-        )
-        totals = await svc.account_transaction_totals(owner_user_id=1)
-        assert totals[checking.id] == 7_500  # 10,000 - 2,500
-        assert totals[card.id] == -5_000
-
-        # Scoped to a page's accounts: only the requested ids are aggregated
-        # (Copilot review — avoid summing every account on a paginated list).
-        scoped = await svc.account_transaction_totals(
-            owner_user_id=1, account_ids=[checking.id]
-        )
-        assert scoped == {checking.id: 7_500}
-        assert (
-            await svc.account_transaction_totals(owner_user_id=1, account_ids=[]) == {}
-        )
-
-    @pytest.mark.asyncio
-    async def test_two_lane_dedup(self, svc: FinanceService) -> None:
-        acct = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        # LANE 1 — provider external_id.
-        await svc.create_transaction(
-            owner_user_id=1,
-            account_id=acct.id,
             amount=-100,
             txn_date=date(2026, 7, 1),
-            source="plaid",
-            external_id="e1",
+            source=source,
+            **{lane: "known"},
         )
-        assert (
+
+        assert [
             await svc.transaction_exists(
-                account_id=acct.id, source="plaid", external_id="e1"
+                account_id=checking.id, source=source, **{lane: key}
             )
-            is True
-        )
-        assert (
-            await svc.transaction_exists(
-                account_id=acct.id, source="plaid", external_id="e2"
-            )
-            is False
-        )
-        # LANE 2 — id-less file import hash.
-        await svc.create_transaction(
-            owner_user_id=1,
-            account_id=acct.id,
-            amount=-50,
-            txn_date=date(2026, 7, 1),
-            source="csv",
-            import_hash="h1",
-        )
-        assert (
-            await svc.transaction_exists(
-                account_id=acct.id, source="csv", import_hash="h1"
-            )
-            is True
-        )
-        assert (
-            await svc.transaction_exists(
-                account_id=acct.id, source="csv", import_hash="h2"
-            )
-            is False
-        )
+            for key in ("known", "new")
+        ] == [True, False]
 
 
-class TestFinanceStatusSummary:
-    @pytest.mark.asyncio
-    async def test_summary_counts_and_net_worth(self, svc: FinanceService) -> None:
-        await svc.create_manual_account(
-            owner_user_id=1,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-            current_balance=500_000,
-        )
-        await svc.create_manual_account(
-            owner_user_id=1,
-            name="Card",
-            account_type="credit_card",
-            classification="liability",
-            current_balance=50_000,
-        )
-        summary = await svc.get_status_summary(owner_user_id=1)
-        assert summary.net_worth_amount == 450_000
-        assert summary.account_count == 2
-        assert summary.connection_count == 0
-        assert summary.currency == "usd"
-
-    @pytest.mark.asyncio
-    async def test_card_path_folds_counts_and_respects_hidden(
-        self, svc: FinanceService
-    ) -> None:
-        """The dashboard card path issues one aggregate query per table
-        (account, connection, insight rollups — no N+1), and the
-        account-rollup fold keeps the differing filters: a hidden account
-        is counted but excluded from net worth."""
-        from sqlalchemy import event
-        from sqlalchemy.engine import Engine
-
-        await svc.create_manual_account(
-            owner_user_id=1,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-            current_balance=500_000,
-        )
-        await svc.create_manual_account(
-            owner_user_id=1,
-            name="Card",
-            account_type="credit_card",
-            classification="liability",
-            current_balance=50_000,
-        )
-        hidden = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Hidden",
-            account_type="checking",
-            classification="asset",
-            current_balance=999_999,
-        )
-        await svc.update_account(hidden.id, owner_user_id=1, is_hidden=True)
-
-        selects = {"n": 0}
-
-        def _on_exec(conn, cursor, statement, params, context, executemany):
-            if statement.lstrip().upper().startswith("SELECT"):
-                selects["n"] += 1
-
-        event.listen(Engine, "before_cursor_execute", _on_exec)
-        try:
-            selects["n"] = 0
-            summary = await svc.get_status_summary(owner_user_id=1)
-            status_queries = selects["n"]
-            selects["n"] = 0
-            health = await svc.health(owner_user_id=1)
-            health_queries = selects["n"]
-        finally:
-            event.remove(Engine, "before_cursor_execute", _on_exec)
-
-        # One aggregate per table: accounts + connections + insights for the
-        # card summary; accounts + connections for health.
-        assert status_queries == 3, f"status_summary issued {status_queries} queries"
-        assert health_queries == 2, f"health issued {health_queries} queries"
-
-        # Hidden account counts toward totals but not net worth.
-        assert summary.account_count == 3
-        assert health.accounts == 3
-        assert summary.net_worth_amount == 450_000  # hidden asset excluded
-
-
-class TestFinanceHealth:
-    @pytest.mark.asyncio
-    async def test_health_empty_then_with_account(self, svc: FinanceService) -> None:
+class TestFinanceStatus:
+    async def test_nothing_yet_is_ok(self, svc: FinanceService) -> None:
         health = await svc.health(owner_user_id=1)
+
         assert health.status == "ok"
         assert health.accounts == 0
         assert health.connections == 0
         assert health.connections_needing_action == 0
 
-        await svc.create_manual_account(
-            owner_user_id=1,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        health = await svc.health(owner_user_id=1)
-        assert health.accounts == 1
-
-
-class TestFinanceAccountEdits:
-    @pytest.mark.asyncio
-    async def test_update_rename_hide(self, svc: FinanceService) -> None:
-        acct = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Old",
-            account_type="checking",
-            classification="asset",
-        )
-        updated = await svc.update_account(
-            acct.id, owner_user_id=1, name="New", is_hidden=True
-        )
-        assert updated is not None
-        assert updated.name == "New"
-        assert updated.is_hidden is True
-
-    @pytest.mark.asyncio
-    async def test_soft_delete_hides_but_keeps_row(self, svc: FinanceService) -> None:
-        acct = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Temp",
-            account_type="checking",
-            classification="asset",
-        )
-        assert await svc.soft_delete_account(acct.id, owner_user_id=1) is True
-        _, total = await svc.list_accounts(owner_user_id=1)
-        assert total == 0
-        assert await svc.get_account(acct.id, owner_user_id=1) is None
-        # row survives (deleted_at set), just excluded from reads
-        assert acct.deleted_at is not None
-
-    @pytest.mark.asyncio
-    async def test_missing_account_edits_are_noops(self, svc: FinanceService) -> None:
-        assert await svc.update_account(999_999, name="x") is None
-        assert await svc.soft_delete_account(999_999) is False
-
-    @pytest.mark.asyncio
-    async def test_owner_scoping_blocks_other_user(self, svc: FinanceService) -> None:
-        acct = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Mine",
-            account_type="checking",
-            classification="asset",
-        )
-        # user 2 sees nothing and can't edit — surfaces as 404 in the router.
-        assert await svc.get_account(acct.id, owner_user_id=2) is None
-        assert await svc.update_account(acct.id, owner_user_id=2, name="hacked") is None
-
-
-class TestFinanceValuations:
-    @pytest.mark.asyncio
-    async def test_upsert_tracks_latest_as_current_balance(
+    async def test_the_card_counts_a_hidden_account_but_not_its_worth(
         self, svc: FinanceService
     ) -> None:
-        acct = await svc.create_manual_account(
-            owner_user_id=1,
-            name="My House",
-            account_type="property",
-            classification="asset",
-        )
-        await svc.upsert_valuation(
-            account_id=acct.id,
-            owner_user_id=1,
-            as_of_date=date(2026, 7, 1),
-            value=50_000_000,
-        )
-        await svc.upsert_valuation(
-            account_id=acct.id,
-            owner_user_id=1,
-            as_of_date=date(2026, 7, 4),
-            value=50_500_000,
-        )
-        series = await svc.list_valuations(acct.id, owner_user_id=1)
-        assert len(series) == 2
-        refreshed = await svc.get_account(acct.id, owner_user_id=1)
-        assert refreshed is not None
-        assert refreshed.current_balance == 50_500_000  # latest-dated value
+        """And issues one aggregate query per table (account, connection,
+        insight rollups; no N+1)."""
+        await seed_account(svc, current_balance=500_000)
+        await _card(svc, current_balance=50_000)
+        hidden = await seed_account(svc, "Hidden", current_balance=999_999)
+        await svc.update_account(hidden.id, owner_user_id=1, is_hidden=True)
 
-    @pytest.mark.asyncio
-    async def test_upsert_same_date_source_is_idempotent(
-        self, svc: FinanceService
-    ) -> None:
-        acct = await svc.create_manual_account(
-            owner_user_id=1,
-            name="House",
-            account_type="property",
-            classification="asset",
+        summary, status_queries = await _selects(
+            lambda: svc.get_status_summary(owner_user_id=1)
         )
-        await svc.upsert_valuation(
-            account_id=acct.id,
-            owner_user_id=1,
-            as_of_date=date(2026, 7, 1),
-            value=50_000_000,
-        )
-        await svc.upsert_valuation(
-            account_id=acct.id,
-            owner_user_id=1,
-            as_of_date=date(2026, 7, 1),
-            value=51_000_000,
-        )
-        series = await svc.list_valuations(acct.id, owner_user_id=1)
-        assert len(series) == 1  # updated in place, not duplicated
-        assert series[0].value == 51_000_000
+        health, health_queries = await _selects(lambda: svc.health(owner_user_id=1))
+
+        assert (status_queries, health_queries) == (3, 2)
+        assert (summary.account_count, health.accounts) == (3, 3)
+        assert summary.net_worth_amount == 450_000
+        assert summary.connection_count == 0
+        assert summary.currency == "usd"
 
 
-class TestFinanceNetWorth:
-    @staticmethod
-    def _days_ago(n: int) -> date:
-        from datetime import UTC, datetime, timedelta
+class TestNetWorthSnapshots(Reruns):
+    writes = (FinanceBalanceSnapshot, FinanceNetWorthSnapshot)
 
-        return current_date() - timedelta(days=n)
-
-    @pytest.mark.asyncio
-    async def test_recompute_series_liability_sign(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        from app.services.finance.domains.ledger import networth
-
-        house = await svc.create_manual_account(
-            owner_user_id=1,
-            name="My House",
-            account_type="property",
-            classification="asset",
-        )
-        await svc.upsert_valuation(
-            account_id=house.id,
-            owner_user_id=1,
-            as_of_date=self._days_ago(5),
-            value=50_000_000,
-        )
-        await svc.upsert_valuation(
-            account_id=house.id,
-            owner_user_id=1,
-            as_of_date=self._days_ago(2),
-            value=50_500_000,
-        )
-        await svc.create_manual_account(
-            owner_user_id=1,
-            name="Mortgage",
-            account_type="loan",
-            classification="liability",
-            current_balance=30_000_000,
-        )
-
-        await networth.recompute_snapshots(async_db_session, owner_user_id=1)
-        series = await networth.get_net_worth_series(
-            async_db_session, owner_user_id=1, days=90
-        )
-        assert series, "expected net-worth snapshots"
-        latest = series[-1]  # today
-        assert latest.total_assets_amount == 50_500_000
-        assert latest.total_liabilities_amount == 30_000_000
-        assert latest.net_worth_amount == 20_500_000  # 50.5M - 30M
-
-    @pytest.mark.asyncio
-    async def test_series_via_facade(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Routes read the series through the facade, so it must expose it."""
-        from app.services.finance.domains.ledger import networth
-
-        await svc.create_manual_account(
-            owner_user_id=1,
-            name="Cash",
-            account_type="checking",
-            classification="asset",
-            current_balance=1_000_00,
-        )
-        await networth.recompute_snapshots(async_db_session, owner_user_id=1)
-        series = await svc.get_net_worth_series(owner_user_id=1, days=90)
-        assert series
-        assert series[-1].net_worth_amount == 1_000_00
-
-    @pytest.mark.asyncio
-    async def test_recompute_is_idempotent(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        from sqlmodel import func, select
-
-        from app.services.finance.domains.ledger import networth
-        from app.services.finance.models import FinanceNetWorthSnapshot
-
-        await svc.create_manual_account(
-            owner_user_id=1,
-            name="Cash",
-            account_type="cash",
-            classification="asset",
-            current_balance=100_000,
-        )
-        await networth.recompute_snapshots(async_db_session, owner_user_id=1)
-        count_q = select(func.count()).select_from(FinanceNetWorthSnapshot)
-        first = (await async_db_session.exec(count_q)).one()
-        await networth.recompute_snapshots(async_db_session, owner_user_id=1)
-        second = (await async_db_session.exec(count_q)).one()
-        assert first == second and first > 0  # upsert, no duplicate rows
-
-    @pytest.mark.asyncio
-    async def test_gap_days_carry_forward_estimated(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        from sqlmodel import select
-
-        from app.services.finance.domains.ledger import networth
-        from app.services.finance.models import FinanceBalanceSnapshot
-
-        house = await svc.create_manual_account(
-            owner_user_id=1,
-            name="House",
-            account_type="property",
-            classification="asset",
-        )
-        valued_on = self._days_ago(3)
-        await svc.upsert_valuation(
-            account_id=house.id,
-            owner_user_id=1,
-            as_of_date=valued_on,
-            value=50_000_000,
-        )
-        await networth.recompute_snapshots(async_db_session, owner_user_id=1)
-        snaps = (
-            await async_db_session.exec(
-                select(FinanceBalanceSnapshot).where(
-                    FinanceBalanceSnapshot.account_id == house.id
-                )
+    async def given(self, db: AsyncSession) -> None:
+        svc = FinanceService(db)
+        self.house = await seed_account(svc, "House", "property")
+        for days, value in ((5, 50_000_000), (2, 50_500_000)):
+            await svc.upsert_valuation(
+                account_id=self.house.id,
+                owner_user_id=1,
+                as_of_date=_days_ago(days),
+                value=value,
             )
-        ).all()
-        exact = [s for s in snaps if s.balance_date == valued_on]
-        carried = [s for s in snaps if s.balance_date > valued_on]
-        assert exact and exact[0].is_estimated is False
-        assert carried  # days after the valuation
-        assert all(s.is_estimated and s.source == "carried_forward" for s in carried)
-        assert all(s.balance == 50_000_000 for s in snaps)  # value carried
+        await seed_account(
+            svc, "Mortgage", "loan", "liability", current_balance=30_000_000
+        )
 
-    @pytest.mark.asyncio
+    async def run(self, db: AsyncSession) -> None:
+        await networth.recompute_snapshots(db, owner_user_id=1)
+
+    async def test_a_day_with_no_value_carries_the_nearest_known_one(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        """Before the first one too: treating the account as $0 until then
+        drew a cliff that read as a sudden windfall."""
+        await self.given(async_db_session)
+
+        await self.run(async_db_session)
+
+        snaps = {
+            snap.balance_date: (snap.balance, snap.source, snap.is_estimated)
+            for snap in await rows_of(async_db_session, FinanceBalanceSnapshot)
+            if snap.account_id == self.house.id
+        }
+        carried = ("carried_forward", True)
+        assert [snaps[_days_ago(n)] for n in range(6, -1, -1)] == [
+            (50_000_000, *carried),
+            (50_000_000, "manual", False),
+            (50_000_000, *carried),
+            (50_000_000, *carried),
+            (50_500_000, "manual", False),
+            (50_500_000, *carried),
+            (50_500_000, *carried),
+        ]
+
+    async def test_imported_accounts_count_and_debt_subtracts(
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        checking: FinanceAccount,
+        card: FinanceAccount,
+    ) -> None:
+        """The chart and the accounts page must agree.
+
+        Neither account has an authoritative balance: this is exactly a CSV
+        import, where ``current_balance`` stays 0 and the register is the only
+        source of truth. Such accounts were once counted at zero, and debt
+        ADDED instead of subtracted, so the series was simultaneously missing
+        most accounts and too high by twice the debt."""
+        for account, cents in (
+            (checking, 500_000),
+            (checking, -100_000),
+            (card, -30_000),
+        ):
+            await seed_txn(svc, account.id, cents, _days_ago(1))
+
+        written = await networth.recompute_snapshots(
+            async_db_session, owner_user_id=1, start_date=_days_ago(2)
+        )
+
+        assert written > 0
+        latest = (await svc.get_net_worth_series(owner_user_id=1, days=5))[-1]
+        assert latest.total_assets_amount == 400_000
+        assert latest.total_liabilities_amount == 30_000  # a POSITIVE magnitude
+        assert latest.net_worth_amount == 370_000
+
+    @in_turn
     async def test_recompute_query_count_is_constant_in_accounts(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
         """recompute preloads in bulk, so SELECT count does not scale with the
         number of accounts (guards against the old O(accounts x days) N+1)."""
-        from sqlalchemy import event
-        from sqlalchemy.engine import Engine
-
-        from app.services.finance.domains.ledger import networth
-
-        selects = {"n": 0}
-
-        def _on_exec(conn, cursor, statement, params, context, executemany):
-            if statement.lstrip().upper().startswith("SELECT"):
-                selects["n"] += 1
-
-        async def _recompute_owner(owner: int, account_count: int) -> int:
-            for i in range(account_count):
-                await svc.create_manual_account(
+        counts = []
+        for owner, accounts in ((7, 2), (8, 8)):
+            for n in range(accounts):
+                await seed_account(
+                    svc,
+                    f"Acct {n}",
+                    "cash",
                     owner_user_id=owner,
-                    name=f"Acct {owner}-{i}",
-                    account_type="cash",
-                    classification="asset",
-                    current_balance=100_000 + i,
+                    current_balance=100_000 + n,
                 )
-            event.listen(Engine, "before_cursor_execute", _on_exec)
-            try:
-                selects["n"] = 0
-                await networth.recompute_snapshots(
+
+            async def recompute(owner: int = owner) -> int:
+                return await networth.recompute_snapshots(
                     async_db_session, owner_user_id=owner
                 )
-                return selects["n"]
-            finally:
-                event.remove(Engine, "before_cursor_execute", _on_exec)
 
-        # Two owners that exist: with auth in the stack owner_user_id is a
-        # real FK, and these ids are not among the ones conftest seeds. Without
-        # auth there is no user table and the column is a plain integer.
-        import importlib.util
+            counts.append((await _selects(recompute))[1])
 
-        if importlib.util.find_spec("app.models.user") is not None:
-            from app.models.user import User
-
-            async_db_session.add_all(
-                User(id=n, email=f"owner{n}@example.com", hashed_password="!")
-                for n in (101, 102)
-            )
-            await async_db_session.flush()
-        small = await _recompute_owner(owner=101, account_count=2)
-        large = await _recompute_owner(owner=102, account_count=8)
-
-        # 4x the accounts must not mean 4x the queries: bulk preloads keep the
-        # SELECT count flat and small (accounts + valuations + balance snaps +
-        # net-worth snaps).
-        assert small == large, f"query count scaled with accounts: {small} -> {large}"
-        # The ceiling tracks the number of bulk preloads, which grew when
-        # net worth learned to reconstruct investment history: accounts,
-        # valuations, balance snapshots, net-worth snapshots, transaction
-        # activity, holdings, trades. What must NOT change is the line
-        # above - the count staying flat as accounts multiply.
-        assert large <= 8, f"expected a handful of preload queries, got {large}"
-
-
-class TestTransactionVisibility:
-    @pytest.mark.asyncio
-    async def test_removed_account_transactions_hidden_from_register(
-        self, svc: FinanceService
-    ) -> None:
-        """Soft-deleting an account keeps its transactions in the DB (history +
-        re-link reconciliation) but hides them from the default register view."""
-        account = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        await svc.create_transaction(
-            owner_user_id=1,
-            account_id=account.id,
-            amount=-500,
-            txn_date=date(2026, 7, 1),
-            name="Coffee",
-        )
-        _txns, total = await svc.list_transactions(owner_user_id=1)
-        assert total == 1
-
-        await svc.soft_delete_account(account.id, owner_user_id=1)
-        _txns, total = await svc.list_transactions(owner_user_id=1)
-        assert total == 0  # hidden once the account is removed (row kept in DB)
+        assert counts[0] == counts[1], f"query count scaled with accounts: {counts}"
+        # One per bulk preload: accounts, valuations, balance snapshots,
+        # net-worth snapshots, transaction activity, holdings, trades.
+        assert 0 < counts[1] <= 8
 
 
 class TestCategorization:
-    @pytest.mark.asyncio
     async def test_pfc_category_idempotent_and_classified(
         self, svc: FinanceService
     ) -> None:
@@ -673,108 +345,71 @@ class TestCategorization:
         assert again.id == food.id
         assert food.name == "Food And Drink"
         assert food.classification == "expense"
-        assert (await svc.get_or_create_pfc_category("INCOME")).classification == (
-            "income"
-        )
-        assert (
-            await svc.get_or_create_pfc_category("TRANSFER_IN")
-        ).classification == "transfer"
+        for code, classification in (("INCOME", "income"), ("TRANSFER_IN", "transfer")):
+            category = await svc.get_or_create_pfc_category(code)
+            assert category.classification == classification
 
-    @pytest.mark.asyncio
-    async def test_spending_by_category_sums_outflows_largest_first(
-        self, svc: FinanceService
-    ) -> None:
-        account = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        food = await svc.get_or_create_pfc_category("FOOD_AND_DRINK")
-        shopping = await svc.get_or_create_pfc_category("GENERAL_MERCHANDISE")
-        for amount, cat in [
-            (-1200, food),
-            (-800, food),
-            (-5000, shopping),
-            (3000, shopping),  # inflow — must be ignored
-        ]:
-            await svc.create_transaction(
-                owner_user_id=1,
-                account_id=account.id,
-                amount=amount,
-                txn_date=current_date(),
-                name="x",
-                category_id=cat.id,
-            )
-        rows = await svc.spending_by_category(owner_user_id=1, days=30)
-        assert rows == [("General Merchandise", 5000), ("Food And Drink", 2000)]
-
-    @pytest.mark.asyncio
-    async def test_spending_by_category_rolls_up_to_the_parent_segment(
-        self, svc: FinanceService
+    async def test_spending_rolls_up_to_the_parent_and_drills_down_to_its_rows(
+        self, svc: FinanceService, checking: FinanceAccount
     ) -> None:
         """Two "Food & Dining:*" leaves combine into one "Food & Dining"
         total instead of each competing separately for a top-N pie slice -
         the fix for the Overview pie's "Other" slice fragmenting real
         spending across every sub-category (confirmed on live data: 30.7%
-        "Other" leaf-grouped vs 16.3% parent-rolled-up, same window)."""
-        account = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        groceries = await svc.get_or_create_category_from_hint(
-            "Food & Dining:Groceries:Whole Foods"
-        )
-        eating_out = await svc.get_or_create_category_from_hint(
-            "Food & Dining:Eating Out:Chipotle"
-        )
-        shopping = await svc.get_or_create_pfc_category("GENERAL_MERCHANDISE")
-        for amount, cat in [
-            (-1000, groceries),
-            (-1500, eating_out),
-            (-2000, shopping),
-        ]:
-            await svc.create_transaction(
-                owner_user_id=1,
-                account_id=account.id,
-                amount=amount,
-                txn_date=current_date(),
-                name="x",
-                category_id=cat.id,
-            )
-        rows = await svc.spending_by_category(owner_user_id=1, days=30)
-        assert rows == [
-            ("Food & Dining", 2500),
-            ("General Merchandise", 2000),
+        "Other" leaf-grouped vs 16.3% parent-rolled-up, same window). And a
+        slice drills down to exactly what summed to its total."""
+        groceries, eating_out = [
+            await svc.get_or_create_category_from_hint(f"Food & Dining:{leaf}")
+            for leaf in ("Groceries:Whole Foods", "Eating Out:Chipotle")
         ]
+        shopping = await svc.get_or_create_pfc_category("GENERAL_MERCHANDISE")
+        for cents, category, name in (
+            (-1_000, groceries, "Whole Foods"),
+            (-1_500, eating_out, "Chipotle"),
+            (-5_000, shopping, "Best Buy"),
+            (3_000, shopping, "Refund"),  # inflow: must be ignored
+        ):
+            await seed_txn(
+                svc,
+                checking.id,
+                cents,
+                current_date(),
+                name=name,
+                category_id=category.id,
+            )
 
-    @pytest.mark.asyncio
+        # Largest first.
+        assert await svc.spending_by_category(owner_user_id=1, days=30) == [
+            ("General Merchandise", 5_000),
+            ("Food & Dining", 2_500),
+        ]
+        food = {"Whole Foods", "Chipotle"}
+        # A list of names is the "Other" slice.
+        for categories, names in (
+            (["Food & Dining"], food),
+            (["Food & Dining", "General Merchandise"], food | {"Best Buy"}),
+        ):
+            rows = await svc.spending_transactions(
+                owner_user_id=1, days=30, categories=categories
+            )
+            assert {t.name for t in rows} == names
+
     async def test_the_spend_aggregate_rolls_every_owners_spend_up(
         self, svc: FinanceService
     ) -> None:
         """``finance.spend``: every owner's outflows in the window, by parent
         category, as the Overview pie has them; never a payee or account."""
-        from datetime import timedelta
-
-        from app.services.finance import aggregates
-
         food = await svc.get_or_create_pfc_category("FOOD_AND_DRINK")
-        for owner, amount, ago in [(1, -1200, 0), (2, -800, 1), (2, -5000, 60)]:
-            account = await svc.create_manual_account(
-                owner_user_id=owner,
-                name=f"Private {owner}",
-                account_type="checking",
-                classification="asset",
-            )
-            await svc.create_transaction(
-                owner_user_id=owner,
-                account_id=account.id,
-                amount=amount,
-                txn_date=current_date() - timedelta(days=ago),
+        for owner, cents, ago in ((1, -1200, 0), (2, -800, 1), (2, -5000, 60)):
+            account = await seed_account(svc, f"Private {owner}", owner_user_id=owner)
+            await seed_txn(
+                svc,
+                account.id,
+                cents,
+                _days_ago(ago),
                 name="Private payee",
                 category_id=food.id,
+                owner_user_id=owner,
             )
 
         week = await aggregates.spend(svc.db, 7)
@@ -784,286 +419,113 @@ class TestCategorization:
         assert ever.cents_by_category == {"Food And Drink": 7000}
         assert "Private" not in ever.model_dump_json()
 
-    @pytest.mark.asyncio
-    async def test_spending_transactions_matches_the_parent_categorys_leaves(
-        self, svc: FinanceService
-    ) -> None:
-        """The transactions behind a spending_by_category slice - passing
-        the parent name pulls every leaf underneath it, so drilling into
-        a pie slice shows exactly what summed to its total. A list of
-        names (the "Other" drill-down case) matches any of them."""
-        account = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        groceries = await svc.get_or_create_category_from_hint(
-            "Food & Dining:Groceries"
-        )
-        eating_out = await svc.get_or_create_category_from_hint(
-            "Food & Dining:Eating Out"
-        )
-        shopping = await svc.get_or_create_pfc_category("GENERAL_MERCHANDISE")
-        for amount, cat, name in [
-            (-1000, groceries, "Whole Foods"),
-            (-1500, eating_out, "Chipotle"),
-            (-2000, shopping, "Best Buy"),
-        ]:
-            await svc.create_transaction(
-                owner_user_id=1,
-                account_id=account.id,
-                amount=amount,
-                txn_date=current_date(),
-                name=name,
-                category_id=cat.id,
-            )
 
-        food = await svc.spending_transactions(
-            owner_user_id=1, days=30, categories=["Food & Dining"]
-        )
-        assert {t.name for t in food} == {"Whole Foods", "Chipotle"}
+def test_availability_is_answerable_without_the_analyst_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dashboard card asks this on every render, and the analyst module
+    is pruned entirely from a project generated without the AI service. A
+    missing module has to read as "no", not raise ImportError and take the
+    card, the health surface, and the CLI down with it."""
+    # Loaded already, it would be found on its package.
+    monkeypatch.delattr(detection, "analyst", raising=False)
+    monkeypatch.setitem(sys.modules, f"{detection.__name__}.analyst", None)
 
-        combined = await svc.spending_transactions(
-            owner_user_id=1,
-            days=30,
-            categories=["Food & Dining", "General Merchandise"],
-        )
-        assert {t.name for t in combined} == {"Whole Foods", "Chipotle", "Best Buy"}
+    assert networth.analyst_available() is False
 
 
-class TestAnalystAvailability:
-    """Renders on every finance stack, with or without the AI service."""
-
-    def test_availability_is_answerable_without_the_analyst_module(self) -> None:
-        """The dashboard card asks this on every render, and the analyst module
-        is pruned entirely from a project generated without the AI service. A
-        missing module has to read as "no", not raise ImportError and take the
-        card, the health surface, and the CLI down with it."""
-        from app.services.finance.domains.ledger.networth import analyst_available
-
-        assert analyst_available() in (True, False)
-
-
-class TestNetWorthSnapshotsFromRegister:
-    """The chart and the accounts page must agree.
-
-    Both bugs here shipped together and cancelled nothing: imported
-    accounts were counted at zero, and debt was ADDED instead of
-    subtracted, so the series was simultaneously missing most accounts
-    and too high by twice the debt.
-    """
-
-    @pytest.mark.asyncio
-    async def test_imported_accounts_count_and_debt_subtracts(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        from datetime import date, timedelta
-
-        from app.services.finance.domains.ledger import networth
-
-        # Neither account gets an authoritative balance: this is exactly a
-        # CSV import, where ``current_balance`` stays 0 and the register is
-        # the only source of truth.
-        checking = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        card = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Card",
-            account_type="credit_card",
-            classification="liability",
-        )
-        today = current_date()
-        for account_id, amount in (
-            (checking.id, 500_000),  # +$5,000 in
-            (checking.id, -100_000),  # -$1,000 out  -> $4,000 asset
-            (card.id, -30_000),  # -$300 spent  -> $300 owed
-        ):
-            await svc.create_transaction(
-                owner_user_id=1,
-                account_id=account_id,
-                amount=amount,
-                txn_date=today - timedelta(days=1),
-                name="row",
-            )
-        await async_db_session.flush()
-
-        written = await networth.recompute_snapshots(
-            async_db_session, owner_user_id=1, start_date=today - timedelta(days=2)
-        )
-        assert written > 0
-
-        series = await networth.get_net_worth_series(
-            async_db_session, owner_user_id=1, days=5
-        )
-        latest = series[-1]
-        # Zero-balance imported accounts used to contribute nothing at all.
-        assert latest.total_assets_amount == 400_000
-        # Debt is a POSITIVE magnitude owed...
-        assert latest.total_liabilities_amount == 30_000
-        # ...so it subtracts. Adding the raw negative gave 430_000 here.
-        assert latest.net_worth_amount == 370_000
-
-
-class TestInvestmentHistoryReconstruction:
+@pytest.mark.parametrize(
+    ("holdings", "trades", "points"),
+    [
+        # Holds 100 units today. After the Feb buy it held all of them, at
+        # $15; before it 90, at the Jan price of $12.
+        (
+            [(7, 100 * 10**8)],
+            [
+                (date(2026, 1, 10), 7, 10 * 10**8, 1200, 2),
+                (date(2026, 2, 10), 7, 10 * 10**8, 1500, 2),
+            ],
+            {
+                (date(2026, 1, 10), 108_000, "computed"),
+                (date(2026, 2, 10), 150_000, "computed"),
+            },
+        ),
+        # Two securities means a day's value needs BOTH prices, and a trade
+        # only prices the one it touched. Guessing the other would look
+        # precise and be fiction.
+        (
+            [(7, 100 * 10**8), (8, 50 * 10**8)],
+            [(date(2026, 1, 10), 7, 10 * 10**8, 1200, 2)],
+            set(),
+        ),
+        # Fee rows carry a quantity but no price - they cannot value a day.
+        ([(7, 100 * 10**8)], [(date(2026, 1, 10), 7, -1 * 10**8, 0, 2)], set()),
+    ],
+    ids=["one-security", "two-securities", "unpriced"],
+)
+def test_a_brokerages_past_is_valued_from_its_trades(
+    holdings: list[tuple[int, int]],
+    trades: list[tuple[date, int, int, int, int]],
+    points: set[tuple[date, int, str]],
+) -> None:
     """A synced brokerage balance is ONE point in time. Without history the
     chart shows nothing, then a cliff on sync day that reads as a windfall.
     Trades carry unit prices, and quantity is recoverable by undoing them,
     so the days before the sync can be valued rather than left empty."""
+    account = FinanceAccount(
+        owner_user_id=1,
+        name="401k",
+        account_type="brokerage",
+        classification="asset",
+        provider="snaptrade",
+    )
 
-    def test_single_security_account_is_valued_from_its_trades(self) -> None:
-        from datetime import date
-
-        from app.services.finance.domains.ledger.networth import _investment_points
-        from app.services.finance.models import FinanceAccount
-
-        account = FinanceAccount(
-            owner_user_id=1,
-            name="401k",
-            account_type="brokerage",
-            classification="asset",
-            provider="snaptrade",
-        )
-        # Holds 100 units today; bought 10 units at $15 and 10 at $12.
-        holdings = [(7, 100 * 10**8)]
-        trades = [
-            (date(2026, 1, 10), 7, 10 * 10**8, 1200, 2),
-            (date(2026, 2, 10), 7, 10 * 10**8, 1500, 2),
-        ]
-        points = _investment_points(account, holdings, trades)
-        by_date = {d: value for d, value, _src in points}
-        # After the Feb buy the account held all 100 units, at $15 -> $1,500.
-        assert by_date[date(2026, 2, 10)] == 150_000
-        # Before it, 90 units, valued at the Jan price of $12 -> $1,080.
-        assert by_date[date(2026, 1, 10)] == 108_000
-        assert all(src == "computed" for _d, _v, src in points)
-
-    def test_multi_security_accounts_are_left_alone(self) -> None:
-        """Two securities means a day's value needs BOTH prices, and a trade
-        only prices the one it touched. Guessing the other would look
-        precise and be fiction, so reconstruction declines."""
-        from datetime import date
-
-        from app.services.finance.domains.ledger.networth import _investment_points
-        from app.services.finance.models import FinanceAccount
-
-        account = FinanceAccount(
-            owner_user_id=1,
-            name="IRA",
-            account_type="brokerage",
-            classification="asset",
-            provider="snaptrade",
-        )
-        holdings = [(7, 100 * 10**8), (8, 50 * 10**8)]
-        trades = [(date(2026, 1, 10), 7, 10 * 10**8, 1200, 2)]
-        assert _investment_points(account, holdings, trades) == []
-
-    def test_unpriced_trades_yield_nothing(self) -> None:
-        """Fee rows carry a quantity but no price - they cannot value a day."""
-        from datetime import date
-
-        from app.services.finance.domains.ledger.networth import _investment_points
-        from app.services.finance.models import FinanceAccount
-
-        account = FinanceAccount(
-            owner_user_id=1,
-            name="401k",
-            account_type="brokerage",
-            classification="asset",
-            provider="snaptrade",
-        )
-        holdings = [(7, 100 * 10**8)]
-        trades = [(date(2026, 1, 10), 7, -1 * 10**8, 0, 2)]
-        assert _investment_points(account, holdings, trades) == []
+    assert set(networth._investment_points(account, holdings, trades)) == points
 
 
 class TestAccountScopedViews:
     """``account_ids`` narrows the Overview aggregates to the accounts in view."""
 
-    async def _two_accounts(self, svc):
-        checking = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Checking",
-            account_type="checking",
-            classification="asset",
-        )
-        card = await svc.create_manual_account(
-            owner_user_id=1,
-            name="Card",
-            account_type="credit_card",
-            classification="liability",
-        )
-        return checking, card
-
-    @pytest.mark.asyncio
-    async def test_spending_by_category_scopes_to_the_accounts(
-        self, svc: FinanceService
+    async def test_spending_and_cashflow_scope_to_the_accounts(
+        self, svc: FinanceService, checking: FinanceAccount, card: FinanceAccount
     ) -> None:
-        checking, card = await self._two_accounts(svc)
         food = await svc.get_or_create_pfc_category("FOOD_AND_DRINK")
-        for account, amount in ((checking, -1_000), (card, -7_000)):
-            await svc.create_transaction(
-                owner_user_id=1,
-                account_id=account.id,
-                amount=amount,
-                txn_date=current_date(),
-                name="x",
-                category_id=food.id,
-            )
-
-        everything = await svc.spending_by_category(owner_user_id=1, days=30)
-        only_checking = await svc.spending_by_category(
-            owner_user_id=1, days=30, account_ids=[checking.id]
-        )
-
-        assert everything == [("Food And Drink", 8_000)]
-        assert only_checking == [("Food And Drink", 1_000)]
-
-    @pytest.mark.asyncio
-    async def test_cashflow_scopes_to_the_accounts(self, svc: FinanceService) -> None:
-        checking, card = await self._two_accounts(svc)
         today = current_date()
-        await svc.create_transaction(
-            owner_user_id=1,
-            account_id=checking.id,
-            amount=50_000,
-            txn_date=today,
-            name="pay",
-        )
-        await svc.create_transaction(
-            owner_user_id=1,
-            account_id=card.id,
-            amount=-20_000,
-            txn_date=today,
-            name="shop",
-        )
+        for account, cents in ((checking, 50_000), (checking, -1_000), (card, -7_000)):
+            await seed_txn(svc, account.id, cents, today, category_id=food.id)
 
-        scoped = await svc.monthly_cashflow(
-            owner_user_id=1, months=1, today=today, account_ids=[checking.id]
-        )
+        for account_ids, spent in ((None, 8_000), ([checking.id], 1_000)):
+            assert await svc.spending_by_category(
+                owner_user_id=1, days=30, account_ids=account_ids
+            ) == [("Food And Drink", spent)]
+            month = (
+                await svc.monthly_cashflow(
+                    owner_user_id=1, months=1, today=today, account_ids=account_ids
+                )
+            )[-1]
+            assert (month.income, month.expense) == (50_000, spent)
 
-        assert scoped[-1].income == 50_000
-        assert scoped[-1].expense == 0
-
-    @pytest.mark.asyncio
+    @in_turn
     async def test_net_worth_series_scopes_and_signs_by_classification(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        checking: FinanceAccount,
+        card: FinanceAccount,
     ) -> None:
-        from app.services.finance.domains.ledger import networth
-        from app.services.finance.models import FinanceBalanceSnapshot
-
-        checking, card = await self._two_accounts(svc)
-        day = current_date()
-        for account, balance in ((checking, 100_000), (card, -40_000)):
+        """The join back to the owner's accounts is the tenancy guard: passing
+        someone else's account id must not leak their series."""
+        foreign = await seed_account(svc, owner_user_id=2)
+        for account, balance in (
+            (checking, 100_000),
+            (card, -40_000),
+            (foreign, 999_999),
+        ):
             async_db_session.add(
                 FinanceBalanceSnapshot(
                     account_id=account.id,
-                    owner_user_id=1,
-                    balance_date=day,
+                    owner_user_id=account.owner_user_id,
+                    balance_date=current_date(),
                     balance=balance,
                     currency="usd",
                     source="manual",
@@ -1071,51 +533,19 @@ class TestAccountScopedViews:
             )
         await async_db_session.flush()
 
-        both = await networth.get_net_worth_series(
-            async_db_session,
-            owner_user_id=1,
-            days=7,
-            account_ids=[checking.id, card.id],
-        )
-        one = await networth.get_net_worth_series(
-            async_db_session, owner_user_id=1, days=7, account_ids=[checking.id]
-        )
-
-        assert len(both) == 1
-        assert both[0].total_assets_amount == 100_000
-        assert both[0].total_liabilities_amount == 40_000
-        assert both[0].net_worth_amount == 60_000
-        assert one[0].net_worth_amount == 100_000
-
-    @pytest.mark.asyncio
-    async def test_a_foreign_owners_account_id_contributes_nothing(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """The join back to the owner's accounts is the tenancy guard: passing
-        someone else's account id must not leak their series."""
-        from app.services.finance.domains.ledger import networth
-        from app.services.finance.models import FinanceBalanceSnapshot
-
-        foreign = await svc.create_manual_account(
-            owner_user_id=2,
-            name="Not yours",
-            account_type="checking",
-            classification="asset",
-        )
-        async_db_session.add(
-            FinanceBalanceSnapshot(
-                account_id=foreign.id,
-                owner_user_id=2,
-                balance_date=current_date(),
-                balance=999_999,
-                currency="usd",
-                source="manual",
+        for account_ids, worth in (
+            ([checking.id, card.id], [(100_000, 40_000, 60_000)]),
+            ([checking.id], [(100_000, 0, 100_000)]),
+            ([foreign.id], []),
+        ):
+            series = await svc.get_net_worth_series(
+                owner_user_id=1, days=7, account_ids=account_ids
             )
-        )
-        await async_db_session.flush()
-
-        series = await networth.get_net_worth_series(
-            async_db_session, owner_user_id=1, days=7, account_ids=[foreign.id]
-        )
-
-        assert series == []
+            assert [
+                (
+                    day.total_assets_amount,
+                    day.total_liabilities_amount,
+                    day.net_worth_amount,
+                )
+                for day in series
+            ] == worth

@@ -13,7 +13,15 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.storage import FilesystemStorage, get_storage
 from app.services.documents import DocumentService
-from app.services.documents.domains.extraction.pages import extract_document
+from app.services.documents.domains.extraction import ocr
+from app.services.documents.domains.extraction.pages import (
+    PAGE_CONCURRENCY,
+    ExtractionResult,
+    VisionReader,
+    extract_document,
+)
+from app.services.documents.domains.extraction.pdf import encode_png
+from app.services.documents.models import Document
 from app.services.documents.queries import pages_for
 from tests._pdf import pdf_bytes
 
@@ -21,6 +29,22 @@ from tests._pdf import pdf_bytes
 @pytest.fixture
 def svc(async_db_session: AsyncSession, files: FilesystemStorage) -> DocumentService:
     return DocumentService(async_db_session)
+
+
+async def _pdf(svc: DocumentService, texts: list[str]) -> Document:
+    """A PDF of a page for each of ``texts``, filed; an empty one is a scan."""
+    return await svc.ingest(
+        pdf_bytes(texts), title="Scan", media_type="application/pdf", owner_user_id=1
+    )
+
+
+async def _extract(
+    svc: DocumentService, doc: Document, vision: VisionReader | None, **said: bool
+) -> ExtractionResult:
+    assert doc.id is not None
+    return await extract_document(
+        svc.db, doc.id, owner_user_id=1, vision=vision, **said
+    )
 
 
 class FakeVision:
@@ -43,17 +67,13 @@ class FakeVision:
 
 
 class TestTextLayer:
-    @pytest.mark.asyncio
-    async def test_pages_with_text_are_read_without_a_model(self, svc) -> None:
-        doc = await svc.ingest(
-            pdf_bytes(["Hello renewal request", "Second page of the letter"]),
-            title="Letter",
-            media_type="application/pdf",
-            owner_user_id=1,
-        )
+    async def test_pages_with_text_are_read_without_a_model(
+        self, svc: DocumentService
+    ) -> None:
+        doc = await _pdf(svc, ["Hello renewal request", "Second page of the letter"])
         vision = FakeVision()
 
-        result = await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
+        result = await _extract(svc, doc, vision)
 
         assert (result.read, result.unread) == (2, 0)
         assert vision.calls == 0
@@ -61,37 +81,19 @@ class TestTextLayer:
         assert [p.page_number for p in pages] == [1, 2]
         assert all(p.method == "text_layer" and p.status == "read" for p in pages)
         assert "Hello renewal" in (pages[0].text or "")
-        assert (await svc.get(doc.id, owner_user_id=1)).page_count == 2
-
-    @pytest.mark.asyncio
-    async def test_every_page_gets_a_stored_image_for_the_strip(self, svc) -> None:
-        doc = await svc.ingest(
-            pdf_bytes(["The only page of this one"]),
-            title="L",
-            media_type="application/pdf",
-            owner_user_id=1,
-        )
-
-        await extract_document(svc.db, doc.id, owner_user_id=1, vision=None)
-
-        (page,) = await pages_for(svc.db, doc.id)
-        assert page.image_key
-        png = await get_storage().get(page.image_key)
-        assert png is not None and png[:8] == b"\x89PNG\r\n\x1a\n"
+        assert doc.page_count == 2
+        # And each has a stored image, for the strip.
+        for page in pages:
+            png = await get_storage().get(page.image_key or "")
+            assert png is not None and png[:8] == b"\x89PNG\r\n\x1a\n"
 
 
 class TestScans:
-    @pytest.mark.asyncio
-    async def test_blank_text_layers_go_to_vision(self, svc) -> None:
-        doc = await svc.ingest(
-            pdf_bytes(["", ""]),
-            title="Scan",
-            media_type="application/pdf",
-            owner_user_id=1,
-        )
+    async def test_blank_text_layers_go_to_vision(self, svc: DocumentService) -> None:
+        doc = await _pdf(svc, ["", ""])
         vision = FakeVision()
 
-        result = await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
+        result = await _extract(svc, doc, vision)
 
         assert (result.read, result.unread) == (2, 0)
         assert vision.calls == 2
@@ -105,44 +107,28 @@ class TestScans:
             "transcribed page 2",
         ]
 
-    @pytest.mark.asyncio
-    async def test_a_rerun_reads_nothing_and_calls_no_model(self, svc) -> None:
-        doc = await svc.ingest(
-            pdf_bytes([""]), title="Scan", media_type="application/pdf", owner_user_id=1
-        )
+    async def test_a_rerun_calls_no_model_unless_forced(
+        self, svc: DocumentService
+    ) -> None:
+        doc = await _pdf(svc, [""])
         vision = FakeVision()
-        await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
+        await _extract(svc, doc, vision)
 
-        again = await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
+        again = await _extract(svc, doc, vision)
+        calls = vision.calls
+        await _extract(svc, doc, vision, force=True)
 
-        assert vision.calls == 1
         assert (again.read, again.unread, again.skipped) == (0, 0, 1)
-
-    @pytest.mark.asyncio
-    async def test_force_reads_again(self, svc) -> None:
-        doc = await svc.ingest(
-            pdf_bytes([""]), title="Scan", media_type="application/pdf", owner_user_id=1
-        )
-        vision = FakeVision()
-        await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
-
-        await extract_document(
-            svc.db, doc.id, owner_user_id=1, vision=vision, force=True
-        )
-
-        assert vision.calls == 2
+        assert (calls, vision.calls) == (1, 2)
         (page,) = await pages_for(svc.db, doc.id)
         assert page.text == "transcribed page 2"
 
-    @pytest.mark.asyncio
     async def test_without_a_vision_reader_a_scan_is_unread_with_a_reason(
-        self, svc
+        self, svc: DocumentService
     ) -> None:
-        doc = await svc.ingest(
-            pdf_bytes([""]), title="Scan", media_type="application/pdf", owner_user_id=1
-        )
+        doc = await _pdf(svc, [""])
 
-        result = await extract_document(svc.db, doc.id, owner_user_id=1, vision=None)
+        result = await _extract(svc, doc, None)
 
         assert (result.read, result.unread) == (0, 1)
         (page,) = await pages_for(svc.db, doc.id)
@@ -150,79 +136,50 @@ class TestScans:
         assert page.text is None
         assert "vision" in (page.detail or "").lower()
 
-    @pytest.mark.asyncio
-    async def test_a_rerun_retries_only_the_unread_pages(self, svc) -> None:
-        doc = await svc.ingest(
-            pdf_bytes(["A page with a text layer", ""]),
-            title="Mixed",
-            media_type="application/pdf",
-            owner_user_id=1,
-        )
-        await extract_document(svc.db, doc.id, owner_user_id=1, vision=None)
+    async def test_a_rerun_retries_only_the_unread_pages(
+        self, svc: DocumentService
+    ) -> None:
+        doc = await _pdf(svc, ["A page with a text layer", ""])
+        await _extract(svc, doc, None)
         vision = FakeVision()
 
-        result = await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
+        result = await _extract(svc, doc, vision)
 
         assert vision.calls == 1
         assert (result.read, result.skipped) == (1, 1)
 
 
-class TestFailures:
-    @pytest.mark.asyncio
-    async def test_a_model_error_leaves_the_page_unread_with_the_reason(
-        self, svc
-    ) -> None:
-        async def broken(image: bytes, media_type: str) -> tuple[str, str]:
-            raise RuntimeError("model 'llama3.2:3b' not found")
-
-        doc = await svc.ingest(
-            pdf_bytes(["", "A second page with real text on it"]),
-            title="Scan",
-            media_type="application/pdf",
-            owner_user_id=1,
-        )
-
-        result = await extract_document(svc.db, doc.id, owner_user_id=1, vision=broken)
-
-        assert (result.read, result.unread) == (1, 1)
-        pages = await pages_for(svc.db, doc.id)
-        assert pages[0].status == "unread" and "not found" in (pages[0].detail or "")
-        assert pages[1].status == "read"
-
-
 class TestPng:
     def test_only_rgb_and_rgba_buffers_are_encoded(self) -> None:
-        from app.services.documents.domains.extraction.pdf import encode_png
-
         assert encode_png(1, 1, b"\x00\x00\x00\xff", 4, 4)[:8] == b"\x89PNG\r\n\x1a\n"
         with pytest.raises(ValueError, match="channels"):
             encode_png(1, 1, b"\x00", 1, 1)
 
 
 class TestOtherMedia:
-    @pytest.mark.asyncio
-    async def test_an_image_document_is_one_page_read_by_vision(self, svc) -> None:
+    async def test_an_image_document_is_one_page_read_by_vision(
+        self, svc: DocumentService
+    ) -> None:
         png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
         doc = await svc.ingest(
             png, title="Photo", media_type="image/png", owner_user_id=1
         )
         vision = FakeVision()
 
-        result = await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
+        result = await _extract(svc, doc, vision)
 
         assert (result.read, result.unread) == (1, 0)
         (page,) = await pages_for(svc.db, doc.id)
         assert page.method == "vision" and page.image_key == doc.storage_key
 
-    @pytest.mark.asyncio
-    async def test_an_unsupported_type_is_one_unread_page(self, svc) -> None:
+    async def test_an_unsupported_type_is_one_unread_page(
+        self, svc: DocumentService
+    ) -> None:
         doc = await svc.ingest(
             b"hello", title="Note", media_type="text/plain", owner_user_id=1
         )
 
-        result = await extract_document(
-            svc.db, doc.id, owner_user_id=1, vision=FakeVision()
-        )
+        result = await _extract(svc, doc, FakeVision())
 
         assert (result.read, result.unread) == (0, 1)
         (page,) = await pages_for(svc.db, doc.id)
@@ -243,7 +200,9 @@ class TestEachPageLandsOnItsOwn:
     per page, not one per document.
     """
 
-    async def test_each_page_lands_in_its_own_transaction(self, svc) -> None:
+    async def test_each_page_lands_in_its_own_transaction(
+        self, svc: DocumentService
+    ) -> None:
         """More pages than the concurrency limit, on purpose.
 
         With everything in flight at once there is nothing to observe:
@@ -253,16 +212,8 @@ class TestEachPageLandsOnItsOwn:
         wrote at the end is visibly different - its last call still sees
         only the one commit that ended the read.
         """
-        from app.services.documents.domains.extraction.pages import PAGE_CONCURRENCY
-        from tests._pdf import pdf_bytes
-
         pages = PAGE_CONCURRENCY * 2
-        doc = await svc.ingest(
-            pdf_bytes([""] * pages),
-            title="scan.pdf",
-            media_type="application/pdf",
-            owner_user_id=1,
-        )
+        doc = await _pdf(svc, [""] * pages)
         commits_at_call: list[int] = []
         commits = 0
         real_commit = svc.db.commit
@@ -278,7 +229,7 @@ class TestEachPageLandsOnItsOwn:
             return "read", "fake-model"
 
         svc.db.commit = counting_commit  # type: ignore[method-assign]
-        await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
+        await _extract(svc, doc, vision)
 
         # One commit ends the read before any page is touched, then one
         # per page.
@@ -301,16 +252,10 @@ class TestPagesAreReadTogether:
     between pages.
     """
 
-    async def test_several_pages_are_in_the_model_at_once(self, svc) -> None:
-        from app.services.documents.domains.extraction.pages import PAGE_CONCURRENCY
-        from tests._pdf import pdf_bytes
-
-        doc = await svc.ingest(
-            pdf_bytes([""] * 6),
-            title="scan.pdf",
-            media_type="application/pdf",
-            owner_user_id=1,
-        )
+    async def test_several_pages_are_in_the_model_at_once(
+        self, svc: DocumentService
+    ) -> None:
+        doc = await _pdf(svc, [""] * 6)
         live = 0
         peak = 0
         # Each call waits (a while, at most) for a second one to arrive:
@@ -331,22 +276,17 @@ class TestPagesAreReadTogether:
             live -= 1
             return "read", "fake-model"
 
-        await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
+        await _extract(svc, doc, vision)
 
         assert peak > 1, "pages were read one at a time"
         assert peak <= PAGE_CONCURRENCY, f"{peak} at once exceeds the cap"
 
-    async def test_the_session_is_never_used_by_two_pages_at_once(self, svc) -> None:
+    async def test_the_session_is_never_used_by_two_pages_at_once(
+        self, svc: DocumentService
+    ) -> None:
         """The reads are safe to overlap only because none of them touch
         the session. A commit that overlapped another would corrupt it."""
-        from tests._pdf import pdf_bytes
-
-        doc = await svc.ingest(
-            pdf_bytes([""] * 6),
-            title="scan.pdf",
-            media_type="application/pdf",
-            owner_user_id=1,
-        )
+        doc = await _pdf(svc, [""] * 6)
         committing = False
         overlapped = False
         real_commit = svc.db.commit
@@ -364,22 +304,15 @@ class TestPagesAreReadTogether:
             return "read", "fake-model"
 
         svc.db.commit = counting_commit  # type: ignore[method-assign]
-        await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
+        await _extract(svc, doc, vision)
 
         assert not overlapped, "two pages committed at the same time"
 
     async def test_a_page_that_blows_up_does_not_take_the_others_down(
-        self, svc
+        self, svc: DocumentService
     ) -> None:
         """One bad page is an unread row with a reason, not a failed run."""
-        from tests._pdf import pdf_bytes
-
-        doc = await svc.ingest(
-            pdf_bytes([""] * 4),
-            title="scan.pdf",
-            media_type="application/pdf",
-            owner_user_id=1,
-        )
+        doc = await _pdf(svc, [""] * 4)
         seen = 0
 
         async def vision(image: bytes, media_type: str) -> tuple[str, str]:
@@ -389,7 +322,7 @@ class TestPagesAreReadTogether:
                 raise RuntimeError("the model fell over")
             return "read", "fake-model"
 
-        result = await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
+        result = await _extract(svc, doc, vision)
 
         assert (result.read, result.unread) == (3, 1)
         pages = await pages_for(svc.db, doc.id)
@@ -402,88 +335,64 @@ class TestOcrComesBeforeTheModel:
     """A scan is typed more often than not. Tesseract reads those pages
     locally; the model sees only what OCR could not make sense of."""
 
-    async def _scan(self, svc):  # noqa: ANN001, ANN202
-        from tests._pdf import pdf_bytes
-
-        return await svc.ingest(
-            pdf_bytes(["", ""]),
-            title="scan.pdf",
-            media_type="application/pdf",
-            owner_user_id=1,
-        )
-
     async def test_a_typed_page_never_reaches_the_model(
-        self, svc, monkeypatch: pytest.MonkeyPatch
+        self, svc: DocumentService, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from app.services.documents.domains.extraction import ocr
-
         monkeypatch.setattr(
             ocr,
             "read_png",
             lambda image: ("REQUEST FOR INFORMATION\nDue 9/8/2026 $1,500.00", 91.0),
         )
         vision = FakeVision()
-        doc = await self._scan(svc)
+        doc = await _pdf(svc, ["", ""])
 
-        result = await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
+        result = await _extract(svc, doc, vision)
 
         assert (result.read, vision.calls) == (2, 0)
         pages = await pages_for(svc.db, doc.id)
         assert all(p.method == "ocr" and p.model is None for p in pages)
         assert "Due 9/8/2026" in (pages[0].text or "")
 
+    @pytest.mark.parametrize(
+        "read",
+        [("{SHINOW 08 WODNI HS 9 ANY OB8YRISNVEL", 34.0), None],
+        ids=["a-table-on-its-side", "no-tesseract"],
+    )
     async def test_a_page_ocr_cannot_read_goes_to_the_model(
-        self, svc, monkeypatch: pytest.MonkeyPatch
+        self,
+        svc: DocumentService,
+        monkeypatch: pytest.MonkeyPatch,
+        read: tuple[str, float] | None,
     ) -> None:
         """A landscape table read sideways is all letters and no words;
         Tesseract's own confidence is what says so."""
-        from app.services.documents.domains.extraction import ocr
-
-        monkeypatch.setattr(
-            ocr,
-            "read_png",
-            lambda image: ("{SHINOW 08 WODNI HS 9 ANY OB8YRISNVEL", 34.0),
-        )
+        monkeypatch.setattr(ocr, "read_png", lambda image: read)
         vision = FakeVision()
-        doc = await self._scan(svc)
+        doc = await _pdf(svc, ["", ""])
 
-        await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
+        await _extract(svc, doc, vision)
 
         assert vision.calls == 2
         assert all(p.method == "vision" for p in await pages_for(svc.db, doc.id))
 
-    async def test_no_tesseract_reads_as_before(
-        self, svc, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from app.services.documents.domains.extraction import ocr
-
-        monkeypatch.setattr(ocr, "read_png", lambda image: None)
-        vision = FakeVision()
-        doc = await self._scan(svc)
-
-        await extract_document(svc.db, doc.id, owner_user_id=1, vision=vision)
-
-        assert vision.calls == 2
-
 
 class TestWhatCountsAsARead:
-    def test_confident_text_does(self) -> None:
-        from app.services.documents.domains.extraction.ocr import looks_like_text
-
-        assert looks_like_text(
-            "Provide proof of your gross income as of 7/1/2026.", 88.0, 10
-        )
-
-    def test_a_low_confidence_page_or_an_empty_one_does_not(self) -> None:
-        from app.services.documents.domains.extraction.ocr import looks_like_text
-
-        assert not looks_like_text("", 95.0, 10)
-        assert not looks_like_text("{SHINOW 08 WODNI HS 9 ANY", 34.0, 10)
-        assert not looks_like_text("ok", 95.0, 10)
+    @pytest.mark.parametrize(
+        ("text", "confidence", "reads"),
+        [
+            ("Provide proof of your gross income as of 7/1/2026.", 88.0, True),
+            ("", 95.0, False),
+            ("{SHINOW 08 WODNI HS 9 ANY", 34.0, False),
+            ("ok", 95.0, False),
+        ],
+        ids=["confident", "empty", "low-confidence", "too-short"],
+    )
+    def test_only_confident_text_does(
+        self, text: str, confidence: float, reads: bool
+    ) -> None:
+        assert ocr.looks_like_text(text, confidence, 10) is reads
 
     def test_lines_come_back_out_of_the_word_table(self) -> None:
-        from app.services.documents.domains.extraction.ocr import _assemble
-
         data = {
             "text": ["REQUEST", "FOR", "", "Due", "9/8/2026"],
             "conf": [96.0, 95.0, -1.0, 90.0, 80.0],
@@ -491,6 +400,6 @@ class TestWhatCountsAsARead:
             "par_num": [1, 1, 1, 1, 1],
             "line_num": [1, 1, 1, 2, 2],
         }
-        text, confidence = _assemble(data)
+        text, confidence = ocr._assemble(data)
         assert text == "REQUEST FOR\nDue 9/8/2026"
         assert confidence == 90.25

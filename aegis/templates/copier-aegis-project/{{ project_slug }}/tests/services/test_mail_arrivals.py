@@ -20,15 +20,12 @@ from app.services.mail.models import MailMessage
 from tests._mbox import PDF, eml_bytes, mbox_bytes, message
 from tests._session import rows_of
 
-pytestmark = pytest.mark.usefixtures("no_mail_hooks")
+pytestmark = pytest.mark.usefixtures("no_mail_hooks", "dispatched")
 
 
 class TestWhatCameIn:
     async def test_three_mails_and_what_each_became(
-        self,
-        async_db_session: AsyncSession,
-        open_session: OpenSession,
-        dispatched: list[int],
+        self, async_db_session: AsyncSession, open_session: OpenSession
     ) -> None:
         """A statement with an attachment, a letter with none, and a
         newsletter with nothing in it: each says what it became."""
@@ -72,10 +69,7 @@ class TestWhatCameIn:
 
     @pytest.mark.queryspy(allow_n_plus_one=True)  # two imports, one read each
     async def test_days_are_newest_first_and_only_this_owners(
-        self,
-        async_db_session: AsyncSession,
-        open_session: OpenSession,
-        dispatched: list[int],
+        self, async_db_session: AsyncSession, open_session: OpenSession
     ) -> None:
         db = async_db_session
         await ingest.ingest_mail(

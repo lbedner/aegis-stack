@@ -797,6 +797,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
             primary=[
                 "app/components/secrets",
                 "app/components/backend/api/secrets",
+                "tests/_secret_store.py",
                 "tests/components/test_secrets_store.py",
                 "tests/components/test_secret_reads_never_wait.py",
                 "tests/api/test_secrets_endpoints.py",

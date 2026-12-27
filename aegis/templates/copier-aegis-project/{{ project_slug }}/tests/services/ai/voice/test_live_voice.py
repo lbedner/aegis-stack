@@ -5,7 +5,6 @@ back once said. The meeting bot answers in a call this way."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 import time
 from typing import Any
@@ -37,12 +36,13 @@ def _her(
     realtime: Any,
     played: list[Any],
     built: dict[str, Any] | None = None,
-    on_end: Callable[[], Awaitable[None]] | None = None,
+    ended: asyncio.Event | None = None,
     instructions: str | None = None,
     owner_user_id: int | None = None,
 ) -> AbstractAsyncContextManager[LiveVoice | None]:
     """Her live voice on ``realtime`` as the engine's call (a list: one per
-    call, in turn), its audio kept, what she was built with in ``built``."""
+    call, in turn), its audio kept, what she was built with in ``built``, and
+    ``ended`` set as the provider ends one."""
     monkeypatch.setattr(usage_recording, "get_async_session", opens(session))
     calls = realtime if isinstance(realtime, list) else None
 
@@ -52,6 +52,10 @@ def _her(
 
     async def play(chunk: bytes, rate: int) -> None:
         played.append((chunk, rate))
+
+    async def on_end() -> None:
+        if ended is not None:
+            ended.set()
 
     monkeypatch.setattr(realtime_calls, "realtime_for", realtime_for)
     return live_voice(
@@ -220,11 +224,8 @@ async def test_a_call_the_provider_ends_is_opened_again_for_the_next_question(
     built: dict[str, Any] = {}
     ended = asyncio.Event()
 
-    async def on_end() -> None:
-        ended.set()
-
     async with _her(
-        async_db_session, monkeypatch, [dropped, again], [], built, on_end=on_end
+        async_db_session, monkeypatch, [dropped, again], [], built, ended=ended
     ) as voice:
         assert voice is not None
         first = built["conversation"]
@@ -248,13 +249,9 @@ async def test_two_questions_after_a_drop_open_one_call(
     again = FakeRealtime(ANSWER, after_text=True)
     spare = FakeRealtime(ANSWER, after_text=True)
     ended = asyncio.Event()
-
-    async def on_end() -> None:
-        ended.set()
-
     calls = [dropped, again, spare]
 
-    async with _her(async_db_session, monkeypatch, calls, [], on_end=on_end) as voice:
+    async with _her(async_db_session, monkeypatch, calls, [], ended=ended) as voice:
         assert voice is not None
         await dropped.live.close()
         await asyncio.wait_for(ended.wait(), 5)
@@ -271,11 +268,8 @@ async def test_a_call_that_cannot_open_again_is_over(
     dropped = FakeRealtime([], after_text=True)
     ended = asyncio.Event()
 
-    async def on_end() -> None:
-        ended.set()
-
     async with _her(
-        async_db_session, monkeypatch, [dropped, BrokenRealtime()], [], on_end=on_end
+        async_db_session, monkeypatch, [dropped, BrokenRealtime()], [], ended=ended
     ) as voice:
         assert voice is not None
         await dropped.live.close()

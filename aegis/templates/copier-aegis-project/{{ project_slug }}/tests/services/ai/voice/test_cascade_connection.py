@@ -68,69 +68,87 @@ async def _brain(
         yield piece
 
 
-async def test_a_spoken_turn_is_answered_and_said_back() -> None:
-    agent = Agent()
-    looked_up: list[str] = []
+def _agent(**given: Any) -> Agent:
+    """One who can look the balance up, as ``_brain`` does."""
+    agent = Agent(**given)
 
     @agent.tool_plain
     def balance() -> str:
         """The checking balance."""
-        looked_up.append("checking")
         return "$42"
 
-    said: list[bytes] = []
-    realtime = agent.realtime(chain(_brain), instructions="Be brief.")
+    return agent
+
+
+async def _to_the_end(session: Any, within: float = 5) -> list[Any]:
+    """The session's events, to the end of the turn."""
+    events: list[Any] = []
+    async with asyncio.timeout(within):
+        async for event in session:
+            events.append(event)
+            if isinstance(event, RealtimeTurnCompleteEvent):
+                break
+    return events
+
+
+def _spoken(events: list[Any]) -> list[SpeechPartDelta]:
+    """What is said in ``events``, piece by piece."""
+    return [
+        event.delta
+        for event in events
+        if isinstance(event, PartDeltaEvent)
+        and isinstance(event.delta, SpeechPartDelta)
+    ]
+
+
+def _voiced(events: list[Any]) -> list[bytes]:
+    return [delta.audio_chunk for delta in _spoken(events) if delta.audio_chunk]
+
+
+def _parts(session: Any, kind: type[Any]) -> list[Any]:
+    """The parts of a ``kind`` in the session's history."""
+    return [
+        part
+        for message in session.all_messages()
+        for part in message.parts
+        if isinstance(part, kind)
+    ]
+
+
+async def test_a_spoken_turn_is_answered_and_said_back() -> None:
+    realtime = _agent().realtime(chain(_brain), instructions="Be brief.")
     async with realtime.session() as session:
         assert session.audio_input_sample_rate == 16_000
         await ask(session)
-        async for event in session:
-            if isinstance(event, RealtimeTurnCompleteEvent):
-                break
-            if isinstance(event, PartDeltaEvent) and isinstance(
-                event.delta, SpeechPartDelta
-            ):
-                said.append(event.delta.audio_chunk or b"")
-        history = session.all_messages()
+        events = await _to_the_end(session)
 
-    assert looked_up == ["checking"]
-    assert b"".join(said) == b"Your checking has 42 dollars.Nothing else moved."
-    spoken = [
-        part.transcript
-        for message in history
-        for part in message.parts
-        if isinstance(part, SpeechPart)
+    assert [part.content for part in _parts(session, ToolReturnPart)] == ["$42"]
+    assert _voiced(events) == [b"Your checking has 42 dollars.", b"Nothing else moved."]
+    assert [part.transcript for part in _parts(session, SpeechPart)] == [
+        "What is in checking?",
+        ANSWER,
     ]
-    assert spoken == ["What is in checking?", ANSWER]
 
 
 async def test_each_sentences_words_come_before_its_voice() -> None:
     """The page lights the part she names once the voice queued ahead has
     played: her words sent after their own sentence's voice counted it as
     ahead, so a part lit as she finished saying it, not as she began."""
-    agent = Agent()
-
-    @agent.tool_plain
-    def balance() -> str:
-        """The checking balance."""
-        return "$42"
-
-    order: list[str] = []
-    realtime = agent.realtime(chain(_brain), instructions="Be brief.")
+    realtime = _agent().realtime(chain(_brain), instructions="Be brief.")
     async with realtime.session() as session:
         await ask(session)
-        async for event in session:
-            if isinstance(event, RealtimeTurnCompleteEvent):
-                break
-            if (
-                isinstance(event, PartDeltaEvent)
-                and isinstance(event.delta, SpeechPartDelta)
-                and event.delta.speaker == "assistant"
-            ):
-                if event.delta.transcript_delta:
-                    order.append("words")
-                if event.delta.audio_chunk:
-                    order.append("voice")
+        events = await _to_the_end(session)
 
+    order = [
+        kind
+        for delta in _spoken(events)
+        if delta.speaker == "assistant"
+        for kind, given in (
+            ("words", delta.transcript_delta),
+            ("voice", delta.audio_chunk),
+        )
+        if given
+    ]
     assert order == ["words", "voice", "words", "voice"]
 
 
@@ -274,30 +292,13 @@ async def test_a_voice_that_stops_is_told_once_and_the_call_goes_on() -> None:
         down="mlx-audio stopped: Illiana Qwen cannot speak",
     )
     told: list[str] = []
-    agent = Agent()
-
-    @agent.tool_plain
-    def balance() -> str:
-        """The checking balance."""
-        return "$42"
-
     with voice.notices.watching(told.append):
-        async with agent.realtime(model).session() as session:
+        async with _agent().realtime(model).session() as session:
             await ask(session)
-            async with asyncio.timeout(5):
-                async for event in session:
-                    if isinstance(event, RealtimeTurnCompleteEvent):
-                        break
-            history = session.all_messages()
+            await _to_the_end(session)
 
     assert told == ["mlx-audio stopped: Illiana Qwen cannot speak"]
-    spoken = [
-        part.transcript
-        for message in history
-        for part in message.parts
-        if isinstance(part, SpeechPart)
-    ]
-    assert spoken[-1] == ANSWER
+    assert _parts(session, SpeechPart)[-1].transcript == ANSWER
 
 
 async def test_a_call_names_the_engine_and_the_voice_it_speaks_in(
@@ -338,42 +339,23 @@ async def test_the_model_says_the_opening_its_cue_asks_for() -> None:
     a greeting, or picking up where the conversation was), as a realtime
     engine's does; that read of her prompt is what warms the cache."""
     asked: list[list[str]] = []
-    said: list[str] = []
     model = chain(_asking(asked, answer="Welcome back. Still on the budget?"))
     async with Agent().realtime(model).session() as session:
         await session.send("Pick up where you were.")
-        async for event in session:
-            if (
-                isinstance(event, PartDeltaEvent)
-                and isinstance(event.delta, SpeechPartDelta)
-                and event.delta.audio_chunk
-            ):
-                said.append(event.delta.audio_chunk.decode())
-            if isinstance(event, RealtimeTurnCompleteEvent):
-                break
+        events = await _to_the_end(session)
 
     assert asked == [["Pick up where you were."]]
-    assert said == ["Welcome back.", "Still on the budget?"]
+    assert _voiced(events) == [b"Welcome back.", b"Still on the budget?"]
 
 
 async def _staged(model: CascadeRealtimeModel) -> list[Any]:
     """The stages one spoken turn goes through, as a watcher is told them
     (``connection.stages``), to the end of its answer."""
     told: list[Any] = []
-    agent = Agent()
-
-    @agent.tool_plain
-    def balance() -> str:
-        """The checking balance."""
-        return "$42"
-
     with connection.stages.watching(told.append):
-        async with agent.realtime(model).session() as session:
+        async with _agent().realtime(model).session() as session:
             await ask(session)
-            async with asyncio.timeout(5):
-                async for event in session:
-                    if isinstance(event, RealtimeTurnCompleteEvent):
-                        break
+            await _to_the_end(session)
     return told
 
 
@@ -509,19 +491,15 @@ async def test_an_answer_not_yet_said_gives_way_to_more_words() -> None:
         _asking(asked, asyncio.Event()),
         hear=_hearing("Can you show me", "the spending chart?"),
     )
-    kinds: list[str] = []
     async with Agent().realtime(model).session() as session:
         await ask(session)
         async with asyncio.timeout(5):
             while not asked:
                 await asyncio.sleep(0.01)
-            await ask(session)
-            async for event in session:
-                kinds.append(type(event).__name__)
-                if isinstance(event, RealtimeTurnCompleteEvent):
-                    break
+        await ask(session)
+        events = await _to_the_end(session)
 
-    assert "RealtimeResponseInterruptedEvent" not in kinds
+    assert not any(isinstance(e, RealtimeResponseInterruptedEvent) for e in events)
     # Asked again as one, not twice over.
     assert asked == [
         ["Can you show me"],
@@ -646,13 +624,10 @@ async def test_a_turn_of_only_um_waits_for_the_words_after_it() -> None:
     model = chain(_asking(asked), hear=_hearing("Um.", "Hm, show me checking."))
     async with Agent().realtime(model).session() as session:
         await ask(session)
-        async with asyncio.timeout(5):
-            await asyncio.sleep(0.1)
-            assert asked == []
-            await ask(session)
-            async for event in session:
-                if isinstance(event, RealtimeTurnCompleteEvent):
-                    break
+        await asyncio.sleep(0.1)
+        assert asked == []
+        await ask(session)
+        await _to_the_end(session)
 
     assert asked == [["Um. Hm, show me checking."]]
 
@@ -691,17 +666,9 @@ async def test_a_script_function_called_as_a_tool_runs_in_a_script() -> None:
         )
         async with agent.realtime(chain(brain)).session() as session:
             await ask(session)
-            async for event in session:
-                if isinstance(event, RealtimeTurnCompleteEvent):
-                    break
-            history = session.all_messages()
+            await _to_the_end(session)
 
-    returns = [
-        str(part.content)
-        for message in history
-        for part in message.parts
-        if isinstance(part, ToolReturnPart)
-    ]
+    returns = [str(part.content) for part in _parts(session, ToolReturnPart)]
     assert any("page about hard cider" in r for r in returns), returns
 
 
@@ -723,21 +690,13 @@ async def test_she_says_nothing_after_hanging_up() -> None:
         yield "Take care!"
         yield {0: DeltaToolCall("end_call", "{}", tool_call_id="bye")}
 
-    said: list[bytes] = []
     agent = Agent(tools=[end_call])
     async with agent.realtime(chain(brain)).session() as session:
         await ask(session)
-        async with asyncio.timeout(1):  # the turn ends, kept whole
-            async for event in session:
-                if isinstance(event, RealtimeTurnCompleteEvent):
-                    break
-                if isinstance(event, PartDeltaEvent) and isinstance(
-                    event.delta, SpeechPartDelta
-                ):
-                    said.append(event.delta.audio_chunk or b"")
+        events = await _to_the_end(session, within=1)  # the turn ends, kept whole
 
     assert len(asked) == 1
-    assert b"".join(said) == b"Take care!"
+    assert _voiced(events) == [b"Take care!"]
 
 
 async def test_words_written_beside_a_tool_call_are_not_said() -> None:
@@ -754,25 +713,11 @@ async def test_words_written_beside_a_tool_call_are_not_said() -> None:
         async for piece in _brain(messages, info, aside="Let me look that up. "):
             yield piece
 
-    agent = Agent()
-
-    @agent.tool_plain
-    def balance() -> str:
-        """The checking balance."""
-        return "$42"
-
-    said: list[bytes] = []
-    async with agent.realtime(chain(brain)).session() as session:
+    async with _agent().realtime(chain(brain)).session() as session:
         await ask(session)
-        async for event in session:
-            if isinstance(event, RealtimeTurnCompleteEvent):
-                break
-            if isinstance(event, PartDeltaEvent) and isinstance(
-                event.delta, SpeechPartDelta
-            ):
-                said.append(event.delta.audio_chunk or b"")
+        events = await _to_the_end(session)
 
-    assert b"".join(said) == b"Your checking has 42 dollars.Nothing else moved."
+    assert _voiced(events) == [b"Your checking has 42 dollars.", b"Nothing else moved."]
     assert "Let me look that up" not in str(read[-1])
 
 
@@ -795,24 +740,17 @@ async def test_she_cannot_hang_up_before_the_caller_is_heard() -> None:
         yield "Hello!" if replies == 1 else "Bye!"
         yield {0: DeltaToolCall("end_call", "{}", tool_call_id=f"bye-{replies}")}
 
-    async def heard_from(session: Any) -> None:
-        async with asyncio.timeout(5):
-            async for event in session:
-                if isinstance(event, FunctionToolResultEvent):
-                    ended.append(event.part)
-                if isinstance(event, RealtimeTurnCompleteEvent):
-                    return
-
-    ended: list[Any] = []
+    events: list[Any] = []
     agent = Agent(tools=[end_call])
     async with agent.realtime(chain(brain)).session() as session:
         # Refused twice: a refusal spends no retries.
         for cue in ("Greet them.", "Say goodbye."):
             await session.send(cue)
-            await heard_from(session)
+            events += await _to_the_end(session)
         await ask(session)
-        await heard_from(session)
+        events += await _to_the_end(session)
 
+    ended = [e.part for e in events if isinstance(e, FunctionToolResultEvent)]
     assert [part.outcome for part in ended] == ["failed", "failed", "success"]
     # She reads her refusals back as refusals, not as calls that worked.
     returned = [
@@ -846,25 +784,18 @@ async def test_her_prompt_is_read_once_and_last_by_a_local_model(
         async for piece in _brain(messages, info):
             yield piece
 
-    agent = Agent(system_prompt="I'm Illiana. HER RULES")
+    agent = _agent(system_prompt="I'm Illiana. HER RULES")
 
     @agent.instructions
     def tools_text() -> str:
         return "TOOLS TEXT"
-
-    @agent.tool_plain
-    def balance() -> str:
-        """The checking balance."""
-        return "$42"
 
     realtime = agent.realtime(
         chain(brain, rules_last=rules_last), instructions="THREAD SO FAR"
     )
     async with realtime.session() as session:
         await ask(session)
-        async for event in session:
-            if isinstance(event, RealtimeTurnCompleteEvent):
-                break
+        await _to_the_end(session)
 
     assert len(read) == 2
     for text in read:

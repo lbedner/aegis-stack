@@ -171,7 +171,6 @@ class AnOperators(Thing):
 class Creates(Thing):
     """A POST that makes one."""
 
-    @in_turn
     def test_what_is_created_reads_back_as_sent(self, caller: TestClient) -> None:
         _, listed_at, made = self._whole(caller)
 
@@ -212,7 +211,6 @@ class Creates(Thing):
         assert seen == [self.anyone_reads, self.shared or self.anyone_reads]
 
     @with_sign_in
-    @in_turn
     def test_signed_out_nobody_makes_one(self, caller: TestClient) -> None:
         at, _ = self._places(caller)
         del caller.headers["Authorization"]
@@ -266,7 +264,6 @@ class Lists(Thing):
 class Reads(Thing):
     """A GET of one."""
 
-    @in_turn
     def test_one_reads_back_as_sent(self, caller: TestClient) -> None:
         at, _, _ = self._whole(caller)
 
@@ -302,7 +299,6 @@ class Updates(Thing):
         whole = self._all if self.changed_by == "PUT" else {}
         return whole | changes
 
-    @in_turn
     def test_an_update_changes_what_it_says_and_no_more(
         self, caller: TestClient
     ) -> None:
@@ -359,7 +355,6 @@ class Acts(Thing):
     def act(self, caller: TestClient, at: str) -> Response:
         return caller.post(f"{at}/{self.action}", json=self.sends)
 
-    @in_turn
     def test_it_does_what_it_says(self, caller: TestClient) -> None:
         at, listed_at, made = self._whole(caller)
         before = self._kept(caller, listed_at, made) or {}
@@ -382,7 +377,6 @@ class Acts(Thing):
 class Deletes(Thing):
     """A DELETE of one."""
 
-    @in_turn
     def test_deleted_it_is_gone(self, caller: TestClient) -> None:
         at, listed_at, made = self._whole(caller)
 

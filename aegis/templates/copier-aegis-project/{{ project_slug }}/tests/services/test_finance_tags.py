@@ -11,117 +11,72 @@ mechanism covers follow-ups, trips, and audits alike.
 """
 
 from datetime import date
+from typing import Any
 
 import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.finance.models import FinanceTag
 from app.services.finance.service import FinanceService
+from tests._services import Finds
+from tests.services._finance_factories import seed_account, seed_txn
 
 
-async def _three_transactions(
-    svc: FinanceService,
-) -> tuple[int, list[int]]:
-    account = await svc.create_manual_account(
-        name="Checking",
-        account_type="checking",
-        classification="asset",
-        owner_user_id=1,
-    )
-    ids = []
-    for day, amount in ((1, -4_200), (2, -1_150), (3, -980)):
-        txn = await svc.create_transaction(
-            account_id=account.id,
-            amount=amount,
-            txn_date=date(2026, 8, day),
-            owner_user_id=1,
-            name=f"Purchase {day}",
-        )
-        ids.append(txn.id)
-    return account.id, ids
+@pytest.fixture
+async def ids(svc: FinanceService) -> list[int]:
+    """Three transactions."""
+    account = await seed_account(svc)
+    return [
+        (await seed_txn(svc, account.id, -1_000, date(2026, 8, day))).id
+        for day in (1, 2, 3)
+    ]
 
 
-class TestAttachDetach:
-    @pytest.mark.asyncio
-    async def test_tagging_creates_the_tag_and_attaches_it(
-        self, svc: FinanceService
+async def _tagged(svc: FinanceService, ids: list[int]) -> list[list[str]]:
+    by_txn = await svc.transaction_tags(ids)
+    return [[tag.name for tag in by_txn[txn_id]] for txn_id in ids]
+
+
+class TestListedTags(Finds):
+    async def put(self, db: AsyncSession, place: Any) -> FinanceTag:
+        name = f"Tag {await self.count(db, place)}"
+        return await FinanceService(db).get_or_create_tag(name, owner_user_id=place)
+
+    async def count(self, db: AsyncSession, place: Any) -> int:
+        return len(await FinanceService(db).list_tags(owner_user_id=place))
+
+    async def find(self, db: AsyncSession, place: Any, row: Any) -> list[int]:
+        tags = await FinanceService(db).list_tags(owner_user_id=place)
+        return [tag.id for tag, _count in tags]
+
+    async def test_they_carry_usage_counts(
+        self, svc: FinanceService, ids: list[int]
     ) -> None:
-        _, ids = await _three_transactions(svc)
-
-        tag = await svc.tag_transactions(ids[:2], "Flagged", owner_user_id=1)
-
-        assert tag.id is not None
-        by_txn = await svc.transaction_tags(ids)
-        assert [t.name for t in by_txn[ids[0]]] == ["Flagged"]
-        assert [t.name for t in by_txn[ids[1]]] == ["Flagged"]
-        assert by_txn[ids[2]] == []
-
-    @pytest.mark.asyncio
-    async def test_tagging_is_idempotent_and_reuses_by_normalized_name(
-        self, svc: FinanceService
-    ) -> None:
-        """Re-flagging an already-flagged row must not blow up on the
-        composite PK, and "flagged" lands ON "Flagged", not beside it."""
-        _, ids = await _three_transactions(svc)
-
-        first = await svc.tag_transactions(ids[:1], "Flagged", owner_user_id=1)
-        second = await svc.tag_transactions(ids[:2], "flagged", owner_user_id=1)
-
-        assert second.id == first.id
-        by_txn = await svc.transaction_tags(ids[:2])
-        assert [t.name for t in by_txn[ids[0]]] == ["Flagged"]
-        assert [t.name for t in by_txn[ids[1]]] == ["Flagged"]
-
-    @pytest.mark.asyncio
-    async def test_untagging_removes_only_the_join_rows(
-        self, svc: FinanceService
-    ) -> None:
-        """Removing a flag never deletes the tag itself or its other
-        attachments - unflagging one transaction must not strip the rest."""
-        _, ids = await _three_transactions(svc)
-        tag = await svc.tag_transactions(ids, "Flagged", owner_user_id=1)
-
-        removed = await svc.untag_transactions(ids[:1], tag.id, owner_user_id=1)
-
-        assert removed == 1
-        by_txn = await svc.transaction_tags(ids)
-        assert by_txn[ids[0]] == []
-        assert [t.name for t in by_txn[ids[1]]] == ["Flagged"]
-        tags = await svc.list_tags(owner_user_id=1)
-        assert [t.name for t, _count in tags] == ["Flagged"]
-
-
-class TestDirectory:
-    @pytest.mark.asyncio
-    async def test_list_tags_carries_usage_counts(self, svc: FinanceService) -> None:
         """The count is what makes the list a directory - which flags are
         live versus leftovers - and it must be batched, not per-tag."""
-        _, ids = await _three_transactions(svc)
         await svc.tag_transactions(ids, "Flagged", owner_user_id=1)
         await svc.tag_transactions(ids[:1], "Tax 2026", owner_user_id=1)
-        unused = await svc.get_or_create_tag("Vacation", owner_user_id=1)
+        await svc.get_or_create_tag("Vacation", owner_user_id=1)
 
         tags = await svc.list_tags(owner_user_id=1)
 
         by_name = {t.name: count for t, count in tags}
         assert by_name == {"Flagged": 3, "Tax 2026": 1, "Vacation": 0}
-        assert unused.id is not None
 
 
-class TestRegisterFilter:
-    @pytest.mark.asyncio
-    async def test_list_transactions_filters_by_tag(self, svc: FinanceService) -> None:
-        _, ids = await _three_transactions(svc)
-        tag = await svc.tag_transactions(ids[1:], "Flagged", owner_user_id=1)
+async def test_tagging_attaches_and_untagging_removes_only_the_join_rows(
+    svc: FinanceService, ids: list[int]
+) -> None:
+    """Re-flagging an already-flagged row must not blow up on the composite
+    PK, and "flagged" lands ON "Flagged", not beside it. Removing a flag
+    never deletes the tag itself or its other attachments."""
+    first = await svc.tag_transactions(ids[:1], "Flagged", owner_user_id=1)
+    assert await _tagged(svc, ids) == [["Flagged"], [], []]
 
-        rows, total = await svc.list_transactions(owner_user_id=1, tag_id=tag.id)
+    second = await svc.tag_transactions(ids[:2], "flagged", owner_user_id=1)
+    assert second.id == first.id
+    assert await _tagged(svc, ids) == [["Flagged"], ["Flagged"], []]
 
-        assert total == 2
-        assert {r.id for r in rows} == set(ids[1:])
-
-    @pytest.mark.asyncio
-    async def test_no_tag_filter_means_no_filter(self, svc: FinanceService) -> None:
-        _, ids = await _three_transactions(svc)
-        await svc.tag_transactions(ids[:1], "Flagged", owner_user_id=1)
-
-        _rows, total = await svc.list_transactions(owner_user_id=1)
-
-        assert total == 3
+    assert await svc.untag_transactions(ids[:1], first.id, owner_user_id=1) == 1
+    assert await _tagged(svc, ids) == [[], ["Flagged"], []]
+    assert [t.name for t, _count in await svc.list_tags(owner_user_id=1)] == ["Flagged"]

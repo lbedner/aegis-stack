@@ -1,242 +1,88 @@
 """Tests for STT configuration."""
 
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+
+import pytest
 
 from app.services.ai.domains.voice.models import STTProvider
 from app.services.ai.domains.voice.stt import STTConfig, get_stt_config
-
-
-class TestSTTConfigDefaults:
-    """Test STTConfig default values."""
-
-    def test_default_provider(self) -> None:
-        """Test default provider is OpenAI Whisper."""
-        config = STTConfig()
-        assert config.provider == STTProvider.OPENAI_WHISPER
-
-    def test_default_model_is_none(self) -> None:
-        """Test default model is None (uses provider default)."""
-        config = STTConfig()
-        assert config.model is None
-
-    def test_default_language_is_none(self) -> None:
-        """Test default language is None (auto-detect)."""
-        config = STTConfig()
-        assert config.language is None
-
-
-class TestSTTConfigFromSettings:
-    """Test STTConfig.from_settings() method."""
-
-    def test_from_settings_with_all_values(self) -> None:
-        """Test creating config from settings with all values set."""
-        settings = MagicMock()
-        settings.STT_PROVIDER = "groq_whisper"
-        settings.STT_MODEL = "whisper-large-v3"
-        settings.STT_LANGUAGE = "en"
-
-        config = STTConfig.from_settings(settings)
-
-        assert config.provider == STTProvider.GROQ_WHISPER
-        assert config.model == "whisper-large-v3"
-        assert config.language == "en"
-
-    def test_from_settings_with_missing_values(self) -> None:
-        """Test creating config from settings with missing values uses defaults."""
-        settings = MagicMock(spec=[])  # Empty spec means no attributes
-
-        config = STTConfig.from_settings(settings)
-
-        assert config.provider == STTProvider.OPENAI_WHISPER
-        assert config.model is None
-        assert config.language is None
-
-    def test_from_settings_invalid_provider_falls_back(self) -> None:
-        """Test invalid provider string falls back to OpenAI Whisper."""
-        settings = MagicMock()
-        settings.STT_PROVIDER = "invalid_provider"
-        settings.STT_MODEL = None
-        settings.STT_LANGUAGE = None
-
-        config = STTConfig.from_settings(settings)
-
-        assert config.provider == STTProvider.OPENAI_WHISPER
-
-    def test_from_settings_each_provider(self) -> None:
-        """Test each valid provider string is parsed correctly."""
-        providers = [
-            ("openai_whisper", STTProvider.OPENAI_WHISPER),
-            ("groq_whisper", STTProvider.GROQ_WHISPER),
-        ]
-
-        for provider_str, expected_enum in providers:
-            settings = MagicMock()
-            settings.STT_PROVIDER = provider_str
-            settings.STT_MODEL = None
-            settings.STT_LANGUAGE = None
-
-            config = STTConfig.from_settings(settings)
-            assert config.provider == expected_enum, f"Failed for {provider_str}"
-
-
-class TestSTTConfigGetModel:
-    """Test STTConfig.get_model() method."""
-
-    def test_get_model_returns_explicit_model(self) -> None:
-        """Test get_model returns explicit model when set."""
-        config = STTConfig(provider=STTProvider.OPENAI_WHISPER, model="custom-model")
-
-        assert config.get_model() == "custom-model"
-
-    def test_get_model_returns_provider_default_openai(self) -> None:
-        """Test get_model returns OpenAI default when model not set."""
-        config = STTConfig(provider=STTProvider.OPENAI_WHISPER)
-
-        assert config.get_model() == "whisper-1"
-
-    def test_get_model_returns_provider_default_groq(self) -> None:
-        """Test get_model returns Groq default when model not set."""
-        config = STTConfig(provider=STTProvider.GROQ_WHISPER)
-
-        assert config.get_model() == "whisper-large-v3-turbo"
-
-
-class TestSTTConfigGetApiKey:
-    """Test STTConfig.get_api_key() method."""
-
-    async def test_get_api_key_openai(self) -> None:
-        """Test get_api_key returns OpenAI key for OpenAI provider."""
-        settings = MagicMock()
-        settings.OPENAI_API_KEY = "sk-test-openai-key"
-
-        config = STTConfig(provider=STTProvider.OPENAI_WHISPER)
-
-        assert await config.get_api_key(settings) == "sk-test-openai-key"
-
-    async def test_get_api_key_groq(self) -> None:
-        """Test get_api_key returns Groq key for Groq provider."""
-        settings = MagicMock()
-        settings.GROQ_API_KEY = "gsk-test-groq-key"
-
-        config = STTConfig(provider=STTProvider.GROQ_WHISPER)
-
-        assert await config.get_api_key(settings) == "gsk-test-groq-key"
-
-    async def test_get_api_key_missing_returns_none(self) -> None:
-        """Test get_api_key returns None when key not set."""
-        settings = MagicMock(spec=[])  # No attributes
-
-        config = STTConfig(provider=STTProvider.OPENAI_WHISPER)
-
-        assert await config.get_api_key(settings) is None
-
-
-class TestSTTConfigValidation:
-    """Test STTConfig.validation_errors() method."""
-
-    async def test_validate_openai_with_key_passes(self) -> None:
-        """Test validation passes when OpenAI key is set."""
-        settings = MagicMock()
-        settings.OPENAI_API_KEY = "sk-test-key"
-
-        config = STTConfig(provider=STTProvider.OPENAI_WHISPER)
-        errors = await config.validation_errors(settings)
-
-        assert len(errors) == 0
-
-    async def test_validate_openai_missing_key_fails(self) -> None:
-        """Test validation fails when OpenAI key is missing."""
-        settings = MagicMock(spec=[])
-
-        config = STTConfig(provider=STTProvider.OPENAI_WHISPER)
-        errors = await config.validation_errors(settings)
-
-        assert len(errors) == 1
-        assert "OPENAI_API_KEY" in errors[0]
-
-    async def test_validate_groq_with_key_passes(self) -> None:
-        """Test validation passes when Groq key is set."""
-        settings = MagicMock()
-        settings.GROQ_API_KEY = "gsk-test-key"
-
-        config = STTConfig(provider=STTProvider.GROQ_WHISPER)
-        errors = await config.validation_errors(settings)
-
-        assert len(errors) == 0
-
-    async def test_validate_groq_missing_key_fails(self) -> None:
-        """Test validation fails when Groq key is missing."""
-        settings = MagicMock(spec=[])
-
-        config = STTConfig(provider=STTProvider.GROQ_WHISPER)
-        errors = await config.validation_errors(settings)
-
-        assert len(errors) == 1
-        assert "GROQ_API_KEY" in errors[0]
-
-    async def test_validate_invalid_language_code_fails(self) -> None:
-        """Test validation fails for invalid language code format."""
-        settings = MagicMock()
-        settings.OPENAI_API_KEY = "sk-test-key"
-
-        config = STTConfig(provider=STTProvider.OPENAI_WHISPER, language="english")
-        errors = await config.validation_errors(settings)
-
-        assert len(errors) == 1
-        assert "language code" in errors[0].lower()
-
-    async def test_validate_valid_language_code_passes(self) -> None:
-        """Test validation passes for valid ISO 639-1 language code."""
-        settings = MagicMock()
-        settings.OPENAI_API_KEY = "sk-test-key"
-
-        config = STTConfig(provider=STTProvider.OPENAI_WHISPER, language="en")
-        errors = await config.validation_errors(settings)
-
-        assert len(errors) == 0
-
-    async def test_validate_multiple_errors(self) -> None:
-        """Test validation can return multiple errors."""
-        settings = MagicMock(spec=[])
-
-        config = STTConfig(provider=STTProvider.OPENAI_WHISPER, language="invalid")
-        errors = await config.validation_errors(settings)
-
-        assert len(errors) == 2  # Missing API key + invalid language
-
-
-class TestSTTConfigIsAvailable:
-    """Test STTConfig.is_available() method."""
-
-    async def test_is_available_true_when_valid(self) -> None:
-        """Test is_available returns True when validation passes."""
-        settings = MagicMock()
-        settings.OPENAI_API_KEY = "sk-test-key"
-
-        config = STTConfig(provider=STTProvider.OPENAI_WHISPER)
-
-        assert await config.is_available(settings) is True
-
-    async def test_is_available_false_when_invalid(self) -> None:
-        """Test is_available returns False when validation fails."""
-        settings = MagicMock(spec=[])
-
-        config = STTConfig(provider=STTProvider.OPENAI_WHISPER)
-
-        assert await config.is_available(settings) is False
-
-
-class TestGetSTTConfigFunction:
-    """Test get_stt_config() convenience function."""
-
-    def test_get_stt_config_returns_stt_config(self) -> None:
-        """Test get_stt_config returns STTConfig instance."""
-        settings = MagicMock()
-        settings.STT_PROVIDER = "openai_whisper"
-        settings.STT_MODEL = None
-        settings.STT_LANGUAGE = None
-
-        config = get_stt_config(settings)
-
-        assert isinstance(config, STTConfig)
-        assert config.provider == STTProvider.OPENAI_WHISPER
+from tests._voice_settings import voice_settings
+
+
+def test_with_nothing_set_openai_hears_any_language() -> None:
+    for config in (STTConfig(), STTConfig.from_settings(object())):
+        assert (config.provider, config.model, config.language) == (
+            STTProvider.OPENAI_WHISPER,
+            None,
+            None,
+        )
+
+
+@pytest.mark.parametrize(
+    ("named", "provider"),
+    [
+        ("openai_whisper", STTProvider.OPENAI_WHISPER),
+        ("groq_whisper", STTProvider.GROQ_WHISPER),
+        ("hearing_server", STTProvider.HEARING_SERVER),
+        ("invalid_provider", STTProvider.OPENAI_WHISPER),
+    ],
+)
+def test_the_settings_name_what_hears_openai_where_they_name_none_there_is(
+    named: str, provider: STTProvider
+) -> None:
+    config = get_stt_config(
+        voice_settings(STT_PROVIDER=named, STT_MODEL="whisper-x", STT_LANGUAGE="en")
+    )
+
+    assert (config.provider, config.model, config.language) == (
+        provider,
+        "whisper-x",
+        "en",
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "used"),
+    [
+        (STTProvider.OPENAI_WHISPER, None, "whisper-1"),
+        (STTProvider.GROQ_WHISPER, None, "whisper-large-v3-turbo"),
+        (STTProvider.OPENAI_WHISPER, "custom-model", "custom-model"),
+    ],
+)
+def test_it_hears_on_the_model_named_else_its_providers_own(
+    provider: STTProvider, model: str | None, used: str
+) -> None:
+    assert STTConfig(provider=provider, model=model).get_model() == used
+
+
+@pytest.mark.parametrize(
+    ("provider", "setting"),
+    [
+        (STTProvider.OPENAI_WHISPER, "OPENAI_API_KEY"),
+        (STTProvider.GROQ_WHISPER, "GROQ_API_KEY"),
+    ],
+)
+async def test_a_cloud_provider_can_run_only_with_its_own_key(
+    provider: STTProvider, setting: str
+) -> None:
+    config = STTConfig(provider=provider)
+    keyed, keyless = SimpleNamespace(**{setting: "sk-test"}), SimpleNamespace()
+
+    assert await config.get_api_key(keyed) == "sk-test"
+    assert await config.validation_errors(keyed) == []
+    assert await config.is_available(keyed)
+    assert await config.get_api_key(keyless) is None
+    [missing] = await config.validation_errors(keyless)
+    assert setting in missing
+    assert not await config.is_available(keyless)
+
+
+async def test_a_language_is_a_two_letter_code() -> None:
+    keyed = SimpleNamespace(OPENAI_API_KEY="sk-test")
+    spelt_out = STTConfig(language="english")
+
+    assert await STTConfig(language="en").validation_errors(keyed) == []
+    [wrong] = await spelt_out.validation_errors(keyed)
+    assert "Invalid language code 'english'" in wrong
+    # Beside a missing key, both are said.
+    assert len(await spelt_out.validation_errors(SimpleNamespace())) == 2

@@ -7,6 +7,8 @@ width-less column in an expandable table collapsed to a few pixels, wrapping
 its text one character per line.
 """
 
+from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import flet as ft
@@ -40,96 +42,44 @@ def _cells(container: ft.Container) -> list[ft.Container]:
     return list(row.controls)
 
 
-def _expandable_cells(container: ft.Container) -> list[ft.Container]:
-    """Data cells of an expandable row, minus the leading arrow gutter."""
-    cells = _cells(container)
-    assert cells[0].width == EXPAND_ICON_WIDTH, "expected the arrow gutter first"
-    return cells[1:]
+def _expandable_row(cells: list[Any]) -> ft.Container:
+    """The visible line of an expandable row, over its folded detail."""
+    row = ExpandableTableRow(
+        COLUMNS,
+        ExpandableRow(cells=cells, expanded_content=ft.Text("detail")),
+        is_expanded=False,
+        on_toggle=lambda _e: None,
+    )
+    return row.content.controls[0].content
 
 
-def _expandable_row_cells(row_container: ft.Container) -> list[ft.Container]:
-    gesture = row_container.content.controls[0]
-    return _expandable_cells(gesture.content)
-
-
-class TestColumnSizing:
-    """width=N is a fixed pixel width; width=None fills remaining space."""
-
-    def test_header_fixed_columns_use_pixel_width(self) -> None:
-        cells = _cells(DataTableHeader(COLUMNS))
-        assert cells[0].width == 90
-        assert not cells[0].expand
-        assert cells[2].width == 150
-        assert not cells[2].expand
-
-    def test_header_widthless_column_expands(self) -> None:
-        cells = _cells(DataTableHeader(COLUMNS))
-        assert cells[1].width is None
-        assert cells[1].expand
-
-    def test_row_fixed_columns_use_pixel_width(self) -> None:
-        cells = _cells(DataTableRow(COLUMNS, VALUES))
-        assert cells[0].width == 90
-        assert not cells[0].expand
-        assert cells[2].width == 150
-        assert not cells[2].expand
-
-    def test_row_widthless_column_expands(self) -> None:
-        cells = _cells(DataTableRow(COLUMNS, VALUES))
-        assert cells[1].width is None
-        assert cells[1].expand
-
-
-class TestExpandableColumnSizing:
-    """The expandable table obeys the same contract as the plain one."""
-
-    def test_header_fixed_columns_use_pixel_width(self) -> None:
-        cells = _expandable_cells(ExpandableTableHeader(COLUMNS))
-        assert cells[0].width == 90
-        assert not cells[0].expand
-        assert cells[2].width == 150
-        assert not cells[2].expand
-
-    def test_header_widthless_column_expands(self) -> None:
-        cells = _expandable_cells(ExpandableTableHeader(COLUMNS))
-        assert cells[1].width is None
-        assert cells[1].expand
-
-    def test_row_fixed_columns_use_pixel_width(self) -> None:
-        row = ExpandableTableRow(
-            COLUMNS,
-            ExpandableRow(cells=VALUES, expanded_content=ft.Text("detail")),
-            is_expanded=False,
-            on_toggle=lambda _e: None,
-        )
-        cells = _expandable_row_cells(row)
-        assert cells[0].width == 90
-        assert not cells[0].expand
-        assert cells[2].width == 150
-        assert not cells[2].expand
-
-    def test_row_widthless_column_expands(self) -> None:
-        row = ExpandableTableRow(
-            COLUMNS,
-            ExpandableRow(cells=VALUES, expanded_content=ft.Text("detail")),
-            is_expanded=False,
-            on_toggle=lambda _e: None,
-        )
-        cells = _expandable_row_cells(row)
-        assert cells[1].width is None
-        assert cells[1].expand
+@pytest.mark.parametrize(
+    ("line", "gutters"),
+    [
+        pytest.param(lambda: DataTableHeader(COLUMNS), [], id="header"),
+        pytest.param(lambda: DataTableRow(COLUMNS, VALUES), [], id="row"),
+        # An expandable table's cells follow the arrow's gutter.
+        pytest.param(
+            lambda: ExpandableTableHeader(COLUMNS),
+            [EXPAND_ICON_WIDTH],
+            id="expandable_header",
+        ),
+        pytest.param(
+            lambda: _expandable_row(VALUES), [EXPAND_ICON_WIDTH], id="expandable_row"
+        ),
+    ],
+)
+def test_a_column_is_as_wide_as_it_says_or_fills_what_is_left(
+    line: Callable[[], ft.Container], gutters: list[int]
+) -> None:
+    cells = _cells(line())
+    assert [c.width for c in cells] == [*gutters, 90, None, 150]
+    assert [bool(c.expand) for c in cells[len(gutters) :]] == [False, True, False]
 
 
 def _hover(row: DataTableRow, entering: bool) -> None:
     """Drive the row's hover handler the way Flet does."""
-    event = ft.ControlEvent(
-        target="",
-        name="hover",
-        data="true" if entering else "false",
-        control=row,
-        page=None,
-    )
-    row._on_hover(event)
+    row._on_hover(SimpleNamespace(control=row, data="true" if entering else "false"))
 
 
 class TestHoverRevealedCells:
@@ -146,40 +96,18 @@ class TestHoverRevealedCells:
         row = DataTableRow(COLUMNS, ["6643", "FID FRDM 2040", action])
         return row, action
 
-    def test_a_marked_action_starts_hidden(self) -> None:
-        _, action = self._row_with_action()
-
-        assert action.opacity == 0
-
-    def test_hovering_reveals_it(self) -> None:
-        row, action = self._row_with_action()
-
-        _hover(row, True)
-
-        assert action.opacity == 1
-        assert action.disabled is False
-
-    def test_leaving_hides_it_again(self) -> None:
-        row, action = self._row_with_action()
-        _hover(row, True)
-
-        _hover(row, False)
-
-        assert action.opacity == 0
-
-    def test_a_hidden_action_cannot_be_clicked(self) -> None:
+    def test_an_action_shows_and_works_only_under_the_pointer(self) -> None:
         """Invisible but still live would let the pointer trip an action the
-        user cannot see."""
-        _, action = self._row_with_action()
+        user cannot see. ``visible`` stays as it is: collapsing the control
+        would change the row height as the pointer moves down the table,
+        which reads as the whole table twitching."""
+        row, action = self._row_with_action()
+        seen = [(action.opacity, action.disabled, action.visible)]
+        for entering in (True, False):
+            _hover(row, entering)
+            seen.append((action.opacity, action.disabled, action.visible))
 
-        assert action.disabled is True
-
-    def test_the_cell_keeps_its_space_while_hidden(self) -> None:
-        """Collapsing the control would change the row height as the pointer
-        moves down the table, which reads as the whole table twitching."""
-        _, action = self._row_with_action()
-
-        assert action.visible is not False
+        assert seen == [(0, True, True), (1, False, True), (0, True, True)]
 
     def test_an_unmarked_control_is_left_alone(self) -> None:
         plain = ft.Container(content=ft.Text("Always"))
@@ -243,16 +171,8 @@ class TestARowWithAFieldIsNotRepaintedUnderThePointer:
         assert action.opacity == 1
 
     def test_an_expandable_row_with_a_field_is_not_tinted_either(self) -> None:
-        cells = ["6643", "FID FRDM 2040", ft.Dropdown(options=[])]
-        row = ExpandableTableRow(
-            COLUMNS,
-            ExpandableRow(cells=cells, expanded_content=ft.Text("detail")),
-            is_expanded=False,
-            on_toggle=lambda _e: None,
-        )
-        gesture = row.content.controls[0]
-
-        assert gesture.content.on_hover is None
+        line = _expandable_row(["6643", "FID FRDM 2040", ft.Dropdown(options=[])])
+        assert line.on_hover is None
 
 
 def _rendered_first_cells(table: DataTable) -> list[str]:
@@ -359,8 +279,6 @@ class TestSortableColumns:
         assert _rendered_first_cells(untouched) == ["banana", "apple", "cherry"]
 
     def test_unsortable_column_click_is_a_no_op(self) -> None:
-        import flet as ft
-
         columns = [
             DataTableColumn("Name", width=100),
             DataTableColumn("Actions", width=80),
@@ -502,17 +420,24 @@ class TestPerRowSelectability:
         assert boxes[1] != "SelectionCheckbox"
         assert boxes[2] == "SelectionCheckbox"
 
-    def test_select_all_only_takes_the_selectable(self) -> None:
+    @pytest.mark.parametrize(
+        ("row_selectable", "taken"),
+        [(lambda i: i != 1, {0, 2}), (None, {0, 1, 2})],
+        ids=["the_selectable", "every_row_with_no_rule"],
+    )
+    def test_select_all_takes(
+        self, row_selectable: Callable[[int], bool] | None, taken: set[int]
+    ) -> None:
         seen: list[set[int]] = []
         table = DataTable(
             columns=[DataTableColumn("Name", width=100)],
             rows=[["a"], ["b"], ["c"]],
             selectable=True,
-            row_selectable=lambda i: i != 1,
+            row_selectable=row_selectable,
             on_selection_change=seen.append,
         )
         table._toggle_all(True)
-        assert seen[-1] == {0, 2}
+        assert seen[-1] == taken
 
     def test_header_checkbox_fills_from_the_selectable_count(self) -> None:
         """Two of three rows selectable: selecting both must read as
@@ -522,17 +447,6 @@ class TestPerRowSelectability:
         table._toggle_row(2, True)
         header = table._selection_header_cell()
         assert header.content.value is True
-
-    def test_without_the_predicate_every_row_selects(self) -> None:
-        seen: list[set[int]] = []
-        table = DataTable(
-            columns=[DataTableColumn("Name", width=100)],
-            rows=[["a"], ["b"]],
-            selectable=True,
-            on_selection_change=seen.append,
-        )
-        table._toggle_all(True)
-        assert seen[-1] == {0, 1}
 
 
 class TestTheTableKeepsItsScrollContainer:
@@ -555,43 +469,29 @@ class TestTheTableKeepsItsScrollContainer:
             **kwargs,
         )
 
-    def test_set_rows_keeps_the_same_listview(self) -> None:
-        table = self._table()
-        lv = table._data_content
+    @pytest.mark.parametrize(
+        ("change", "rows"),
+        [
+            pytest.param(lambda t: t.set_rows([["X", "Y", "$9.00"]]), 1, id="new_rows"),
+            pytest.param(lambda t: t._on_sort(0), 2, id="a_sort"),
+            pytest.param(lambda t: t._toggle_column(1), 2, id="a_column_toggled"),
+        ],
+    )
+    def test_a_change_keeps_the_same_listview(
+        self, change: Callable[[DataTable], None], rows: int
+    ) -> None:
+        """And the same root: replacing any ancestor remounts the subtree
+        and Flutter forgets the offset. The skeleton is built once and only
+        its hosts' contents change."""
+        table = self._table(column_picker=True)
+        root, lv = table.content, table._data_content
         assert isinstance(lv, ft.ListView)
 
-        table.set_rows([["X", "Y", "$9.00"]])
-
-        assert table._data_content is lv
-        assert len(lv.controls) == 1
-
-    def test_a_resort_keeps_the_same_listview(self) -> None:
-        table = self._table()
-        lv = table._data_content
-
-        table._on_sort(0)
-
-        assert table._data_content is lv
-
-    def test_a_column_toggle_keeps_the_same_listview(self) -> None:
-        table = self._table(column_picker=True)
-        lv = table._data_content
-
-        table._toggle_column(1)
-
-        assert table._data_content is lv
-
-    def test_the_root_content_is_never_replaced(self) -> None:
-        """The ListView surviving is not enough on its own: replacing any
-        ancestor remounts the subtree and Flutter forgets the offset. The
-        skeleton is built once and only its hosts' contents change."""
-        table = self._table()
-        root = table.content
-
-        table.set_rows([["X", "Y", "$9.00"]])
-        table._on_sort(0)
+        change(table)
 
         assert table.content is root
+        assert table._data_content is lv
+        assert len(lv.controls) == rows
 
     def test_sort_choice_survives_new_data(self) -> None:
         """The user sorted by a column; an edit refreshing the rows must
@@ -616,20 +516,17 @@ class TestTheTableKeepsItsScrollContainer:
         assert isinstance(table._data_content, ft.ListView)
         assert len(table._data_content.controls) == 1
 
-    def test_set_rows_clears_selection_by_default(self) -> None:
+    @pytest.mark.parametrize("carried", [None, {1}])
+    def test_set_rows_keeps_only_the_selection_it_is_handed(
+        self, carried: set[int] | None
+    ) -> None:
         table = self._table(selectable=True)
         table._selected = {0}
+        given = {} if carried is None else {"selected_indices": carried}
 
-        table.set_rows([["X", "Y", "$9.00"]])
+        table.set_rows([VALUES, ["A", "B", "$2.00"]], **given)
 
-        assert table._selected == set()
-
-    def test_set_rows_can_seed_a_carried_selection(self) -> None:
-        table = self._table(selectable=True)
-
-        table.set_rows([VALUES, ["A", "B", "$2.00"]], selected_indices={1})
-
-        assert table._selected == {1}
+        assert table._selected == (carried or set())
 
     def test_set_rows_can_swap_the_expand_builder(self) -> None:
         """The register's expand pane closes over the fetched rows, so a
@@ -671,19 +568,14 @@ class TestExpandNeverChangesScrollMode:
         )
 
     def test_an_expandable_table_never_sets_a_sliver_extent(self) -> None:
-        table = self._table()
-        assert table._data_content.item_extent is None
-
-    def test_its_rows_carry_the_fixed_height_instead(self) -> None:
+        """Its rows carry the fixed height instead."""
         table = self._table()
         assert all(c.height == 40 for c in table._data_content.controls)
-
-    def test_expanding_and_collapsing_leave_the_mode_alone(self) -> None:
-        table = self._table()
-        table._toggle_expand(2)
-        assert table._data_content.item_extent is None
-        table._toggle_expand(2)
-        assert table._data_content.item_extent is None
+        extents = [table._data_content.item_extent]
+        for _ in ("expanded", "collapsed"):
+            table._toggle_expand(2)
+            extents.append(table._data_content.item_extent)
+        assert extents == [None, None, None]
 
     def test_the_panel_itself_is_not_height_capped(self) -> None:
         """The whole reason the extent could not stay on the sliver: the
@@ -715,18 +607,13 @@ class TestOneHoverAtATime:
             expand=True,
         )
 
-    def _hover(self, row, hovered):
-        from types import SimpleNamespace
-
-        row._on_hover(SimpleNamespace(control=row, data="true" if hovered else "false"))
-
     def test_entering_a_row_clears_the_stuck_one(self) -> None:
         table = self._table()
         first, second = table._data_content.controls[0], table._data_content.controls[1]
 
-        self._hover(first, True)  # ...and the exit event never arrives
+        _hover(first, True)  # ...and the exit event never arrives
         tinted = first.bgcolor
-        self._hover(second, True)
+        _hover(second, True)
 
         assert first.bgcolor == first._default_bgcolor
         assert second.bgcolor == tinted
@@ -735,8 +622,8 @@ class TestOneHoverAtATime:
         table = self._table()
         first = table._data_content.controls[0]
 
-        self._hover(first, True)
-        self._hover(first, False)
+        _hover(first, True)
+        _hover(first, False)
 
         assert first.bgcolor == first._default_bgcolor
 
@@ -744,7 +631,7 @@ class TestOneHoverAtATime:
         """set_rows swaps every row control; holding a reference to a
         dead one must not clear tints on rows no longer shown."""
         table = self._table()
-        self._hover(table._data_content.controls[0], True)
+        _hover(table._data_content.controls[0], True)
 
         table.set_rows([["X", "x", "$1.00"]])
 

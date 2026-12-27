@@ -10,11 +10,13 @@ the split is stated, and they fail on the drift rather than on a name.
 
 from __future__ import annotations
 
-from datetime import date
 import ast
+from datetime import date
 import inspect
 from pathlib import Path
-from types import FunctionType
+from types import FunctionType, ModuleType
+
+import pytest
 
 from app.services.finance import models
 from app.services.finance.adapters.providers import connections
@@ -125,56 +127,6 @@ BUDGET_GATES = {
 }
 
 
-def test_each_recurring_function_is_defined_by_its_owning_module() -> None:
-    for name, owner in RECURRING_OWNERS.items():
-        fn = getattr(recurring, name)
-        assert (
-            fn.__module__ == f"app.services.finance.domains.planning.recurring.{owner}"
-        ), f"{name} is defined in {fn.__module__}, not the {owner} module"
-
-
-def test_recurring_package_re_exports_its_whole_public_api() -> None:
-    """Callers reach the domain as ``recurring.foo`` and must keep doing
-    so - the package boundary is the API, the submodules are not."""
-    for name in RECURRING_OWNERS:
-        assert name in recurring.__all__, f"{name} missing from recurring.__all__"
-
-
-def test_stream_reads_moved_out_of_the_shared_planning_queries() -> None:
-    for name in RECURRING_QUERIES:
-        assert hasattr(recurring.queries, name), (
-            f"{name} is not in the recurring package's queries module"
-        )
-        assert not isinstance(getattr(planning_queries, name, None), FunctionType), (
-            f"{name} is recurring-only and must not stay in planning/queries.py"
-        )
-
-
-def test_each_budget_function_is_defined_by_its_owning_module() -> None:
-    for name, owner in BUDGET_OWNERS.items():
-        fn = getattr(budgets, name)
-        assert (
-            fn.__module__ == f"app.services.finance.domains.planning.budgets.{owner}"
-        ), f"{name} is defined in {fn.__module__}, not the {owner} module"
-
-
-def test_budget_package_re_exports_its_whole_public_api() -> None:
-    for name in BUDGET_OWNERS:
-        assert name in budgets.__all__, f"{name} missing from budgets.__all__"
-    for gate in BUDGET_GATES:
-        assert gate in budgets.__all__, f"{gate} missing from budgets.__all__"
-
-
-def test_budget_reads_moved_out_of_the_shared_planning_queries() -> None:
-    for name in BUDGET_QUERIES:
-        assert hasattr(budgets.queries, name), (
-            f"{name} is not in the budgets package's queries module"
-        )
-        assert not isinstance(getattr(planning_queries, name, None), FunctionType), (
-            f"{name} is budget-only and must not stay in planning/queries.py"
-        )
-
-
 def test_the_forecast_reads_month_bounds_through_the_package_boundary() -> None:
     """``budget_drawdowns`` reached into ``budgets._month_bounds`` - a
     private name across a domain boundary, which is how a helper ends up
@@ -207,14 +159,6 @@ INSIGHT_OWNERS = {
     "monthly_category_spend": "rules.shared",
     "live_account_ids": "rules.shared",
 }
-
-
-def test_each_insight_function_is_defined_by_its_owning_module() -> None:
-    for name, owner in INSIGHT_OWNERS.items():
-        fn = getattr(insights, name)
-        assert (
-            fn.__module__ == f"app.services.finance.domains.detection.insights.{owner}"
-        ), f"{name} is defined in {fn.__module__}, not the {owner} module"
 
 
 def test_the_commitment_vocabulary_stays_importable_without_the_rules() -> None:
@@ -268,15 +212,6 @@ CONNECTION_OWNERS = {
 }
 
 
-def test_each_connection_function_is_defined_by_its_owning_module() -> None:
-    for name, owner in CONNECTION_OWNERS.items():
-        fn = getattr(connections, name)
-        expected = f"app.services.finance.adapters.providers.connections.{owner}"
-        assert fn.__module__ == expected, (
-            f"{name} is defined in {fn.__module__}, not the {owner} module"
-        )
-
-
 def _imported_modules(package: object) -> dict[str, set[str]]:
     """Every module name imported by every file of a package.
 
@@ -286,9 +221,11 @@ def _imported_modules(package: object) -> dict[str, set[str]]:
     and miss a cross-import sitting in a submodule.
     """
     root = Path(package.__file__).parent
-    files = sorted(root.glob("*.py")) if package.__file__.endswith(
-        "__init__.py"
-    ) else [Path(package.__file__)]
+    files = (
+        sorted(root.glob("*.py"))
+        if package.__file__.endswith("__init__.py")
+        else [Path(package.__file__)]
+    )
     found: dict[str, set[str]] = {}
     for f in files:
         names: set[str] = set()
@@ -404,22 +341,6 @@ LEDGER_QUERY_OWNERS = {
 }
 
 
-def test_each_ledger_read_is_defined_by_its_owning_module() -> None:
-    for name, owner in LEDGER_QUERY_OWNERS.items():
-        fn = getattr(ledger_queries, name)
-        expected = f"app.services.finance.domains.ledger.queries.{owner}"
-        assert fn.__module__ == expected, (
-            f"{name} is defined in {fn.__module__}, not the {owner} module"
-        )
-
-
-def test_the_ledger_queries_package_re_exports_every_read() -> None:
-    """Callers say ``ledger_queries.foo(...)`` and must keep saying it - the
-    split is internal to the package, not a change of address."""
-    for name in LEDGER_QUERY_OWNERS:
-        assert name in ledger_queries.__all__, f"{name} missing from __all__"
-
-
 def test_the_dead_snapshot_read_is_gone() -> None:
     assert not hasattr(ledger_queries, "balance_snapshots_since")
 
@@ -432,15 +353,6 @@ DETECTION_OWNERS = {
     "RecurringPlanGroup": "declare",
     "DeclareRecurringResult": "declare",
 }
-
-
-def test_each_detection_symbol_is_defined_by_its_owning_module() -> None:
-    for name, owner in DETECTION_OWNERS.items():
-        obj = getattr(detection_recurring, name)
-        expected = f"app.services.finance.domains.detection.recurring.{owner}"
-        assert obj.__module__ == expected, (
-            f"{name} is defined in {obj.__module__}, not the {owner} module"
-        )
 
 
 def test_the_cadence_judgement_needs_no_database() -> None:
@@ -603,27 +515,9 @@ SERVICE_OWNERS = {
 }
 
 
-def test_each_facade_method_is_defined_by_its_owning_mixin() -> None:
-    for name, owner in SERVICE_OWNERS.items():
-        method = getattr(FinanceService, name)
-        expected = f"app.services.finance.service.{owner}"
-        assert method.__module__ == expected, (
-            f"{name} is defined in {method.__module__}, not the {owner} mixin"
-        )
-
-
-def test_the_facade_still_exposes_every_method_it_used_to() -> None:
-    """The split is internal. Routes, jobs and the CLI hold a
-    ``FinanceService`` and call it - none of them may notice this happened."""
-    missing = [
-        n for n in SERVICE_OWNERS if not callable(getattr(FinanceService, n, None))
-    ]
-    assert not missing, f"the facade dropped {missing}"
-    assert FinanceService(None).db is None  # the one piece of state, still there
-
-
 def test_the_facade_mirrors_the_domain_gates_it_always_did() -> None:
     for gate in BUDGET_GATES:
+        assert gate in budgets.__all__
         assert getattr(FinanceService, gate) == getattr(budgets, gate)
     for gate in ("_STREAM_DIRECTIONS", "_STREAM_FREQUENCIES"):
         assert getattr(FinanceService, gate) == getattr(recurring, gate)
@@ -673,12 +567,51 @@ MODEL_OWNERS = {
 }
 
 
-def test_each_table_is_declared_by_its_owning_module() -> None:
-    for name, owner in MODEL_OWNERS.items():
-        cls = getattr(models, name)
-        expected = f"app.services.finance.models.{owner}"
-        assert cls.__module__ == expected, (
-            f"{name} is declared in {cls.__module__}, not the {owner} module"
+@pytest.mark.parametrize(
+    ("package", "owners"),
+    [
+        (recurring, RECURRING_OWNERS),
+        (budgets, BUDGET_OWNERS),
+        (insights, INSIGHT_OWNERS),
+        (connections, CONNECTION_OWNERS),
+        (ledger_queries, LEDGER_QUERY_OWNERS),
+        (detection_recurring, DETECTION_OWNERS),
+        (models, MODEL_OWNERS),
+    ],
+    ids=lambda value: getattr(value, "__name__", "").rpartition(".")[2],
+)
+def test_each_name_is_defined_by_its_owner_and_re_exported(
+    package: ModuleType, owners: dict[str, str]
+) -> None:
+    """Callers reach a name as ``recurring.foo`` and must keep doing so: the
+    package boundary is the API, the submodules are not. Alembic's env.py
+    names the models that way too."""
+    defined = {name: getattr(package, name).__module__ for name in owners}
+    assert defined == {n: f"{package.__name__}.{own}" for n, own in owners.items()}
+    assert set(owners) - set(package.__all__) == set()
+
+
+def test_each_facade_method_is_defined_by_its_owning_mixin() -> None:
+    """The split is internal: routes, jobs and the CLI hold a
+    ``FinanceService`` and call it."""
+    defined = {n: getattr(FinanceService, n).__module__ for n in SERVICE_OWNERS}
+    root = "app.services.finance.service"
+    assert defined == {n: f"{root}.{own}" for n, own in SERVICE_OWNERS.items()}
+    assert FinanceService(None).db is None  # the one piece of state
+
+
+@pytest.mark.parametrize(
+    ("package", "reads"),
+    [(recurring, RECURRING_QUERIES), (budgets, BUDGET_QUERIES)],
+    ids=["recurring", "budgets"],
+)
+def test_a_domains_own_reads_left_the_shared_planning_queries(
+    package: ModuleType, reads: set[str]
+) -> None:
+    for name in reads:
+        assert hasattr(package.queries, name), f"{name} is not in its own queries"
+        assert not isinstance(getattr(planning_queries, name, None), FunctionType), (
+            f"{name} is one domain's and must not stay in planning/queries.py"
         )
 
 
@@ -692,13 +625,6 @@ def test_every_table_still_registers_in_the_shared_metadata() -> None:
     for name in MODEL_OWNERS:
         table = getattr(models, name).__tablename__
         assert table in registered, f"{name} ({table}) never reached the metadata"
-
-
-def test_the_models_package_re_exports_every_table() -> None:
-    """Twelve modules import ``from ...finance.models import Finance*`` and
-    alembic's env.py names them explicitly - none of that may move."""
-    for name in MODEL_OWNERS:
-        assert name in models.__all__, f"{name} missing from models.__all__"
 
 
 def test_domains_never_reach_into_adapters() -> None:

@@ -1,379 +1,151 @@
-"""
-Tests for health API endpoints.
+"""The health routes: what the CLI and the dashboard read, field by field."""
 
-These tests focus on the HTTP endpoints that CLI health commands call,
-ensuring API responses match expected CLI input format and handle errors correctly.
-"""
-
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
+from fastapi.testclient import TestClient
 import pytest
-from httpx import AsyncClient, ASGITransport
 
-from app.integrations.main import create_integrated_app
+from app.components.backend.api import health
 from app.services.system import ComponentStatus, ComponentStatusType, SystemStatus
-
-
-class TestHealthEndpoints:
-    """Test health API endpoints with various component states."""
-
-    @pytest.fixture
-    async def async_client(self) -> AsyncIterator[AsyncClient]:
-        """Async HTTP client for testing."""
-        app = create_integrated_app()
-
-        # Manually trigger startup for health check registration
-        from app.components.backend.hooks import backend_hooks
-        await backend_hooks.discover_lifespan_hooks()
-        await backend_hooks.execute_startup_hooks()
-
-        transport = ASGITransport(app=app)
-        async with AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as client:
-            yield client
-
-        # Clean up after test
-        await backend_hooks.execute_shutdown_hooks()
-
-        # Dispose the global async engine so its asyncpg connection pool
-        # doesn't carry pending operations into the next test (which would
-        # otherwise see "another operation is in progress" when a sync
-        # TestClient-based test reuses the same connection).
-        try:
-            from app.core.db import async_engine
-            await async_engine.dispose()
-        except ImportError:
-            pass
-
-    @pytest.mark.asyncio
-    async def test_basic_health_endpoint_accessible(
-        self, async_client: AsyncClient
-    ) -> None:
-        """Test /health/ endpoint is accessible."""
-        response = await async_client.get("/health/")
-
-        # Should return a valid response (200 for healthy, 503 for unhealthy)
-        assert response.status_code in [200, 503]
-        data = response.json()
-
-        # Verify response structure matches HealthResponse model
-        assert "healthy" in data
-        assert "status" in data
-        assert "components" in data
-        assert "timestamp" in data
-
-        # Verify components are included
-        assert isinstance(data["components"], dict)
-
-    @pytest.mark.asyncio
-    async def test_detailed_health_endpoint_accessible(
-        self, async_client: AsyncClient
-    ) -> None:
-        """Test /health/detailed endpoint is accessible."""
-        response = await async_client.get("/health/detailed")
-
-        # Should return a valid response
-        assert response.status_code in [200, 503]
-        data = response.json()
-
-        if response.status_code == 200:
-            # Verify response structure matches DetailedHealthResponse model
-            assert "healthy" in data
-            assert "status" in data
-            assert "service" in data
-            assert "version" in data
-            assert "components" in data
-            assert "system_info" in data
-            assert "timestamp" in data
-            assert "healthy_components" in data
-            assert "unhealthy_components" in data
-            assert "health_percentage" in data
-        else:
-            # For 503 responses, check error structure
-            assert "detail" in data
-
-    @pytest.mark.asyncio
-    async def test_health_endpoints_json_format(
-        self, async_client: AsyncClient
-    ) -> None:
-        """Test that health endpoints return valid JSON for CLI consumption."""
-
-        # Test both endpoints
-        endpoints = ["/health/", "/health/detailed"]
-
-        for endpoint in endpoints:
-            response = await async_client.get(endpoint)
-            assert response.status_code in [200, 503]
-
-            # Should be valid JSON
-            data = response.json()
-            assert isinstance(data, dict)
-
-            # Should have basic health information
-            if response.status_code == 200:
-                assert isinstance(data.get("healthy"), bool)
-                assert isinstance(data.get("components"), dict)
-            elif response.status_code == 503:
-                # Error response should have detail
-                assert "detail" in data
-
-    @pytest.mark.asyncio
-    async def test_health_endpoint_component_structure(
-        self, async_client: AsyncClient
-    ) -> None:
-        """Test that component structure is suitable for CLI tree display."""
-
-        response = await async_client.get("/health/detailed")
-        assert response.status_code in [200, 503]
-
-        data = response.json()
-
-        if response.status_code == 200:
-            components = data["components"]
-
-            # Should have aegis root component
-            assert "aegis" in components
-            aegis_component = components["aegis"]
-
-            # Aegis component should have required fields for CLI display
-            assert "name" in aegis_component
-            assert "healthy" in aegis_component
-            assert "message" in aegis_component
-
-            # Should have sub-components for tree structure
-            if "sub_components" in aegis_component:
-                sub_components = aegis_component["sub_components"]
-                assert isinstance(sub_components, dict)
-
-                # Each sub-component should have required fields
-                for comp_name, comp_data in sub_components.items():
-                    assert "name" in comp_data
-                    assert "healthy" in comp_data
-                    assert "message" in comp_data
-
 {%- if include_worker %}
-
-    @pytest.mark.asyncio
-    async def test_worker_component_appears_in_health_response(
-        self, async_client: AsyncClient
-    ) -> None:
-        """Test that worker component appears in health responses when included."""
-
-        response = await async_client.get("/health/detailed")
-        assert response.status_code in [200, 503]
-
-        data = response.json()
-
-        if response.status_code == 200:
-            components = data["components"]
-
-            # Should have aegis root component
-            assert "aegis" in components
-            aegis_component = components["aegis"]
-
-            if "sub_components" in aegis_component:
-                sub_components = aegis_component["sub_components"]
-
-                # Check if using grouped structure
-                if "components" in sub_components:
-                    components_group = sub_components["components"]
-                    if "sub_components" in components_group:
-                        worker_component = components_group["sub_components"].get(
-                            "worker"
-                        )
-                else:
-                    # Legacy direct structure
-                    worker_component = sub_components.get("worker")
-
-                available_components = (
-                    list(sub_components.keys())
-                    if "components" not in sub_components
-                    else list(components_group.get("sub_components", {}).keys())
-                )
-                assert worker_component is not None, (
-                    f"Worker component missing from health response. "
-                    f"Available: {available_components}"
-                )
-
-                # Worker component should have required structure
-                assert "name" in worker_component
-                assert worker_component["name"] == "worker"
-                assert "healthy" in worker_component
-                assert "message" in worker_component
-                assert isinstance(worker_component["healthy"], bool)
-
-                # Worker should have queue sub-components
-                if "sub_components" in worker_component:
-                    worker_sub_components = worker_component["sub_components"]
-
-                    # Should have queues component
-                    if "queues" in worker_sub_components:
-                        queues_component = worker_sub_components["queues"]
-                        assert "name" in queues_component
-                        assert "healthy" in queues_component
-                        assert "message" in queues_component
-
-                        # Check for individual queue health if available
-                        if "sub_components" in queues_component:
-                            queue_sub_components = queues_component["sub_components"]
-
-                            # Should have system and load_test queues
-                            for queue_name in ["system", "load_test"]:
-                                if queue_name in queue_sub_components:
-                                    queue_comp = queue_sub_components[queue_name]
-                                    assert "name" in queue_comp
-                                    assert "healthy" in queue_comp
-                                    assert "message" in queue_comp
-
-                                    # Verify queue metadata exists
-                                    if "metadata" in queue_comp:
-                                        metadata = queue_comp["metadata"]
-                                        assert "queue_type" in metadata
-                                        assert metadata["queue_type"] == queue_name
-
-    @pytest.mark.asyncio
-    async def test_detailed_health_includes_worker_in_components(
-        self, async_client: AsyncClient
-    ) -> None:
-        """Test that detailed health endpoint includes worker in components dict."""
-
-        response = await async_client.get("/health/detailed")
-        assert response.status_code in [200, 503]
-
-        data = response.json()
-
-        if response.status_code == 200:
-            components = data["components"]
-
-            # Should have aegis root component with worker
-            assert "aegis" in components
-            aegis_component = components["aegis"]
-
-            if "sub_components" in aegis_component:
-                sub_components = aegis_component["sub_components"]
-
-                # Check if using grouped structure
-                if "components" in sub_components:
-                    components_group = sub_components["components"]
-                    if "sub_components" in components_group:
-                        worker_component = components_group["sub_components"].get(
-                            "worker"
-                        )
-                else:
-                    # Legacy direct structure
-                    worker_component = sub_components.get("worker")
-
-                assert worker_component is not None, (
-                    "Worker component should appear in basic health response"
-                )
-                assert worker_component["name"] == "worker"
-                assert isinstance(worker_component["healthy"], bool)
-
+from tests._fake_redis import FakeRedis
 {%- endif %}
 
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("path", ["/health/detailed", "/health/dashboard"])
-    async def test_a_warning_is_reported_as_a_warning(
-        self, async_client: AsyncClient, path: str
-    ) -> None:
-        """Not healthy, and not "unhealthy" either: the CLI reads this field."""
-        root = ComponentStatus(
-            name="aegis", status=ComponentStatusType.WARNING, message="has issues"
-        )
-        warned = SystemStatus(
-            components={"aegis": root},
-            overall_healthy=False,
-            timestamp=datetime.now(UTC),
-        )
-        with patch(
-            "app.components.backend.api.health.get_system_status",
-            AsyncMock(return_value=warned),
-        ):
-            response = await async_client.get(path)
+HEALTHY, UNHEALTHY = ComponentStatusType.HEALTHY, ComponentStatusType.UNHEALTHY
 
-        assert response.json()["status"] == "warning"
 
-    @pytest.mark.asyncio
-    async def test_dashboard_endpoint_accessible(
-        self, async_client: AsyncClient
-    ) -> None:
-        """Test /health/dashboard endpoint is accessible and returns valid structure."""
-        response = await async_client.get("/health/dashboard")
+def _status(
+    name: str, status: ComponentStatusType = HEALTHY, *under: ComponentStatus
+) -> ComponentStatus:
+    return ComponentStatus(
+        name=name,
+        status=status,
+        message=f"{name} says",
+        response_time_ms=1.5,
+        metadata={"of": name},
+        sub_components={part.name: part for part in under},
+    )
 
-        # Should return a valid response
-        assert response.status_code in [200, 503]
-        data = response.json()
 
-        if response.status_code == 200:
-            # Verify top-level structure
-            assert "status" in data
-            assert "service" in data
-            assert "version" in data
-            assert "dashboard_data" in data
+def _told(name: str, healthy: bool = True) -> dict[str, object]:
+    """One part, as the dashboard is told of it."""
+    return {
+        "name": name,
+        "healthy": healthy,
+        "message": f"{name} says",
+        "response_time_ms": 1.5,
+        "metadata": {"of": name},
+    }
 
-            dashboard_data = data["dashboard_data"]
 
-            # Verify dashboard_data structure
-            assert "overall_status" in dashboard_data
-            assert "components" in dashboard_data
-            assert "summary" in dashboard_data
-            assert "services" in dashboard_data
-            assert "system_info" in dashboard_data
-            assert "timestamp" in dashboard_data
-            assert "last_updated" in dashboard_data
+@pytest.fixture
+def walked(monkeypatch: pytest.MonkeyPatch) -> SystemStatus:
+    """What the walk of the parts found: a warning, one service of two down."""
+    services = _status("services", HEALTHY, _status("up"), _status("down", UNHEALTHY))
+    root = _status("aegis", ComponentStatusType.WARNING, services)
+    status = SystemStatus(
+        components={"aegis": root},
+        overall_healthy=False,
+        timestamp=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
+        system_info={"cpus": 4},
+    )
+    monkeypatch.setattr(health, "get_system_status", AsyncMock(return_value=status))
+    return status
 
-            # Verify overall_status structure
-            overall = dashboard_data["overall_status"]
-            assert "healthy" in overall
-            assert "percentage" in overall
-            assert "status_text" in overall
 
-            # Verify services structure (this catches the .items() bug)
-            services = dashboard_data["services"]
-            assert "enabled" in services
-            assert isinstance(services.get("services", {}), dict)
+def test_detailed_health_tells_the_whole_tree_and_counts_it(
+    client: TestClient, walked: SystemStatus
+) -> None:
+    """A warning is not healthy, and not "unhealthy" either."""
+    told = client.get("/health/detailed").json()
 
-            # If services are enabled, verify each service has required fields
-            if services.get("enabled") and services.get("services"):
-                for svc_name, svc_data in services["services"].items():
-                    assert "name" in svc_data, (
-                        f"Service {svc_name} missing 'name'"
-                    )
-                    assert "healthy" in svc_data, (
-                        f"Service {svc_name} missing 'healthy'"
-                    )
-                    assert "message" in svc_data, (
-                        f"Service {svc_name} missing 'message'"
-                    )
-        else:
-            # For 503 responses, check error structure
-            assert "detail" in data
+    assert told.pop("service") and told.pop("version")
+    assert told.pop("components")["aegis"] == walked.components["aegis"].model_dump(
+        mode="json"
+    )
+    assert told == {
+        "healthy": False,
+        "status": "warning",
+        "system_info": {"cpus": 4},
+        "timestamp": "2026-01-02T03:04:05+00:00",
+        "healthy_components": ["aegis.services", "aegis.services.up"],
+        "unhealthy_components": ["aegis", "aegis.services.down"],
+        "health_percentage": 50.0,
+        "has_services": True,
+        "service_names": ["up", "down"],
+        "healthy_services": ["up"],
+        "unhealthy_services": ["down"],
+    }
 
-class TestLivenessProbe:
-    """/health/ is a constant-time liveness probe: no component walk."""
 
-    @pytest.mark.asyncio
-    async def test_basic_health_skips_component_walk(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        import app.components.backend.api.health as health_api
+def test_the_dashboard_is_told_the_status_its_parts_and_their_counts(
+    client: TestClient, walked: SystemStatus
+) -> None:
+    told = client.get("/health/dashboard").json()
 
-        async def _walk_forbidden() -> None:
-            raise AssertionError("liveness probe must not run the component walk")
+    assert told["service"] and told["version"]
+    assert told["status"] == "warning"
+    assert told["dashboard_data"] == {
+        "overall_status": {
+            "healthy": False,
+            "percentage": 50.0,
+            "status_text": "Issues Detected",
+        },
+        "components": {"aegis": _told("aegis", healthy=False)},
+        "summary": {
+            "total_components": 1,
+            "healthy_components": 2,
+            "unhealthy_components": 2,
+            "recent_alerts": 0,
+            "has_services": True,
+            "total_services": 2,
+            "healthy_services": 1,
+            "unhealthy_services": 1,
+        },
+        "services": {
+            "enabled": True,
+            "services": {"up": _told("up"), "down": _told("down", healthy=False)},
+        },
+        "system_info": {"cpus": 4},
+        "timestamp": "2026-01-02T03:04:05+00:00",
+        "last_updated": "03:04:05",
+    }
 
-        monkeypatch.setattr(health_api, "get_system_status", _walk_forbidden)
 
-        # No startup hooks on purpose: liveness must answer even before
-        # (or without) health-check registration.
-        app = create_integrated_app()
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            response = await client.get("/health/")
+def test_every_component_of_the_stack_is_in_the_walk(
+    client: TestClient{% if include_worker %}, monkeypatch: pytest.MonkeyPatch{% endif %}
+) -> None:
+    """The checks the app registers as it starts, walked for real."""
+{%- if include_worker %}
+    monkeypatch.setattr("redis.asyncio.from_url", lambda *_, **__: FakeRedis())
+{%- endif %}
+    [root] = client.get("/health/detailed").json()["components"].values()
+    parts = root["sub_components"]["components"]["sub_components"]
 
-        assert response.status_code == 200
-        data = response.json()
-        assert data["healthy"] is True
-        assert data["components"] == {}
+    assert {name: part["name"] for name, part in parts.items()} == {
+        name: name for name in parts
+    }
+    assert "backend" in parts
+{%- if include_worker %}
+    queues = parts["worker"]["sub_components"]["queues"]["sub_components"]
+    assert {
+        name: queue["metadata"]["queue_type"] for name, queue in queues.items()
+    } == {name: name for name in queues}
+    assert {"system", "load_test"} <= queues.keys()
+{%- endif %}
+
+
+def test_liveness_answers_without_walking_the_components(
+    client: TestClient, walked: SystemStatus
+) -> None:
+    answer = client.get("/health/")
+
+    told = answer.json()
+    assert (answer.status_code, told["healthy"], told["status"]) == (
+        200,
+        True,
+        "healthy",
+    )
+    assert told["components"] == {} and told["timestamp"]
+    health.get_system_status.assert_not_called()  # type: ignore[attr-defined]

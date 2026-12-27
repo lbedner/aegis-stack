@@ -1,26 +1,47 @@
 {%- if finance_plaid %}
-"""Tests for the Plaid connection sync — a mocked client returning payloads in
+"""Tests for the Plaid connection sync: a mocked client returning payloads in
 the exact shape verified against the Plaid sandbox.
 
 Plain ``.py`` (only generated when ``finance_plaid`` is selected). No network:
 ``FakePlaidClient`` stands in for ``PlaidClient``.
 """
 
+import base64
+from collections.abc import Callable
+from datetime import date
+import hashlib
+import json
+import time
+from typing import Any, ClassVar
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+from fastapi.testclient import TestClient
 import httpx
 import pytest
-from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.adapters.providers import connections
+from app.services.finance.adapters.providers.plaid import PlaidClient, PlaidError
 from app.services.finance.models import (
+    FinanceAccount,
+    FinanceConnection,
+    FinanceHolding,
     FinanceImportBatch,
+    FinanceLiabilityDetail,
+    FinanceSecurity,
+    FinanceTrade,
     FinanceTransaction,
     FinanceWebhookEvent,
 )
 from app.services.finance.service import FinanceService
+from tests._fake_dns import web_answers
+from tests._services import Reruns
+from tests._session import in_turn, rows_of
 
 # Shapes copied from a real sandbox response (accounts/get, transactions/sync).
-_ACCOUNTS = [
+_ACCOUNTS: list[dict[str, Any]] = [
     {
         "account_id": "acc_check",
         "name": "Plaid Checking",
@@ -55,7 +76,7 @@ _ACCOUNTS = [
         "balances": {"current": 320.76, "available": None, "iso_currency_code": "USD"},
     },
 ]
-_TXNS = [
+_TXNS: list[dict[str, Any]] = [
     {
         "transaction_id": "txn_mcd",
         "account_id": "acc_check",
@@ -164,233 +185,298 @@ _INVESTMENT_TXNS = [
 ]
 
 
+# /liabilities/get shape (verified against the sandbox): credit entries carry
+# floats for money and percentages; the adapter converts to cents / bps.
+_LIABILITIES: dict[str, Any] = {
+    "credit": [
+        {
+            "account_id": "acc_card",
+            "aprs": [
+                {
+                    "apr_type": "purchase_apr",
+                    "apr_percentage": 15.24,
+                    "balance_subject_to_apr": 1562.32,
+                    "interest_charge_amount": 22.56,
+                }
+            ],
+            "is_overdue": False,
+            "last_payment_amount": 168.25,
+            "last_payment_date": "2026-06-13",
+            "last_statement_issue_date": "2026-06-28",
+            "last_statement_balance": 1708.77,
+            "minimum_payment_amount": 20.0,
+            "next_payment_due_date": "2026-07-28",
+        }
+    ],
+}
+
+
 class FakePlaidClient:
+    """``always`` gives the same page on every sync, whatever the cursor;
+    ``refuses`` is what each call fails with, by the call's name; ``only``
+    keeps those failures to one connection's token."""
+
     environment = "sandbox"
 
     def __init__(
         self,
-        accounts,
-        added,
+        accounts: list[dict[str, Any]] | None = None,
+        added: list[dict[str, Any]] | None = None,
         *,
-        modified=None,
-        removed=None,
-        always=False,
-        holdings=None,
-        securities=None,
-        investment_txns=None,
-        investment_securities=None,
-        public_tokens=None,
-        liabilities=None,
-    ):
-        self._accounts = accounts
-        self._added = added
-        self._modified = modified or []
-        self._removed = removed or []
-        self._always = always
-        self._holdings = holdings or []
-        self._securities = securities or []
-        self._investment_txns = investment_txns or []
-        self._investment_securities = investment_securities or []
-        self._public_tokens = public_tokens or []
-        self.removed_tokens: list[str] = []
-        self.hosted_link_calls: list[dict] = []
-        self.fired_webhooks: list[tuple[str, str]] = []
-        self._liabilities = liabilities
-        self.liabilities_calls = 0
+        removed: list[dict[str, Any]] | None = None,
+        always: bool = False,
+        holdings: list[dict[str, Any]] | None = None,
+        investment_txns: list[dict[str, Any]] | None = None,
+        public_tokens: list[str] | None = None,
+        liabilities: dict[str, Any] | None = None,
+        refuses: dict[str, Exception] | None = None,
+        only: str | None = None,
+    ) -> None:
+        self.accounts = _ACCOUNTS if accounts is None else accounts
+        self.added = _TXNS if added is None else added
+        self.modified: list[dict[str, Any]] = []
+        self.removed = removed or []
+        self.always = always
+        self.holdings = holdings or []
+        self.investment_txns = investment_txns or []
+        self.public_tokens = public_tokens or []
+        self.liabilities = liabilities
+        self.refuses = refuses or {}
+        self.only = only
+        self.calls: list[tuple[str, Any]] = []
 
-    async def fire_sandbox_webhook(self, access_token, webhook_code):
-        self.fired_webhooks.append((access_token, webhook_code))
+    def _called(self, name: str, detail: Any) -> None:
+        self.calls.append((name, detail))
+        if name in self.refuses and self.only in (None, detail):
+            raise self.refuses[name]
 
-    async def get_liabilities(self, _access_token):
-        self.liabilities_calls += 1
-        return self._liabilities or {}
+    def called(self, name: str) -> list[Any]:
+        """What each call of ``name`` was given."""
+        return [detail for call, detail in self.calls if call == name]
+
+    async def fire_sandbox_webhook(self, access_token: str, webhook_code: str) -> None:
+        self._called("fire_webhook", (access_token, webhook_code))
+
+    async def get_liabilities(self, access_token: str) -> dict[str, Any]:
+        self._called("liabilities", access_token)
+        return self.liabilities or {}
 
     async def create_hosted_link(
         self,
         *,
-        user_id,
-        client_name="Aegis Finance",
-        products=None,
-        update_access_token=None,
-    ):
-        self.hosted_link_calls.append(
-            {
-                "user_id": user_id,
-                "products": products,
-                "update_access_token": update_access_token,
-            }
-        )
+        user_id: str,
+        client_name: str = "Aegis Finance",
+        products: list[str] | None = None,
+        update_access_token: str | None = None,
+    ) -> tuple[str, str]:
+        self._called("hosted_link", (products, update_access_token))
         return "https://hosted.example/link", "link-token-x"
 
-    async def link_public_tokens(self, _link_token):
-        return self._public_tokens
+    async def link_public_tokens(self, _link_token: str) -> list[str]:
+        return self.public_tokens
 
-    async def remove_item(self, access_token):
-        self.removed_tokens.append(access_token)
+    async def remove_item(self, access_token: str) -> None:
+        self._called("remove_item", access_token)
 
-    async def exchange_public_token(self, public_token):
+    async def exchange_public_token(self, public_token: str) -> tuple[str, str]:
         return f"access-{public_token}", f"item-{public_token}"
 
-    async def get_accounts(self, _access_token):
-        item = {"institution_id": "ins_109508"}
-        if self._liabilities is not None:
+    async def get_accounts(
+        self, access_token: str
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        self._called("accounts", access_token)
+        item: dict[str, Any] = {"institution_id": "ins_109508"}
+        if self.liabilities is not None:
             item["available_products"] = ["liabilities"]
-        return self._accounts, item
+        return self.accounts, item
 
-    async def get_institution_name(self, _institution_id):
+    async def get_institution_name(self, _institution_id: str) -> str:
         return "First Platypus Bank"
 
-    async def sync_transactions(self, _access_token, cursor=None):
-        give = self._always or cursor is None
+    async def sync_transactions(
+        self, access_token: str, cursor: str | None = None
+    ) -> dict[str, Any]:
+        self._called("transactions", access_token)
+        give = self.always or cursor is None
         return {
-            "added": self._added if give else [],
-            "modified": self._modified if give else [],
-            "removed": self._removed if give else [],
+            "added": self.added if give else [],
+            "modified": self.modified if give else [],
+            "removed": self.removed if give else [],
             "next_cursor": "cursor-1",
             "has_more": False,
         }
 
-    async def get_holdings(self, _access_token):
-        from app.services.finance.adapters.providers.plaid import PlaidError
-
-        if not self._holdings:
+    async def get_holdings(
+        self, _access_token: str
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        if not self.holdings:
             raise PlaidError("NO_INVESTMENT_ACCOUNTS", "item has no investments")
-        return self._holdings, self._securities
+        return self.holdings, _SECURITIES
 
     async def get_investment_transactions(
-        self, _access_token, _start, _end, *, offset=0, count=500
-    ):
-        page = self._investment_txns[offset : offset + count]
+        self,
+        _access_token: str,
+        _start: Any,
+        _end: Any,
+        *,
+        offset: int = 0,
+        count: int = 500,
+    ) -> dict[str, Any]:
         return {
-            "investment_transactions": page,
-            "securities": self._investment_securities,
-            "total_investment_transactions": len(self._investment_txns),
+            "investment_transactions": self.investment_txns[offset : offset + count],
+            "securities": _SECURITIES,
+            "total_investment_transactions": len(self.investment_txns),
         }
 
 
-class TestPlaidConnection:
-    @pytest.mark.asyncio
-    async def test_create_connection_encrypts_token_and_is_idempotent(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        first = await connections.create_plaid_connection(
-            async_db_session,
-            owner_user_id=1,
-            access_token="access-sandbox-secret",
-            item_id="item-1",
-        )
-        assert first.access_token_encrypted != "access-sandbox-secret"
-        assert first.provider == "plaid"
-        # Same item id -> same row (re-linked), not a duplicate.
-        again = await connections.create_plaid_connection(
-            async_db_session,
-            owner_user_id=1,
-            access_token="access-sandbox-rotated",
-            item_id="item-1",
-        )
-        assert again.id == first.id
+async def _connect(
+    db: AsyncSession, item: str = "item-1", token: str = "tok"
+) -> FinanceConnection:
+    return await connections.create_plaid_connection(
+        db, owner_user_id=1, access_token=token, item_id=item
+    )
 
-    @pytest.mark.asyncio
-    async def test_sync_maps_accounts_and_transaction_signs(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        client = FakePlaidClient(_ACCOUNTS, _TXNS)
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        result = await connections.sync_plaid_connection(
+
+@pytest.fixture
+async def conn(async_db_session: AsyncSession) -> FinanceConnection:
+    return await _connect(async_db_session)
+
+
+Sync = Callable[[Any], Any]
+
+
+@pytest.fixture
+def sync(async_db_session: AsyncSession, conn: FinanceConnection) -> Sync:
+    """A pull through ``conn`` with the client it is given."""
+
+    async def _sync(client: Any) -> Any:
+        return await connections.sync_plaid_connection(
             async_db_session, conn, client=client
         )
-        assert result.accounts == 4
-        assert result.added == 2
-        assert conn.sync_cursor == "cursor-1"
 
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        by_name = {a.name: a for a in accounts}
-        # Type/classification mapping.
+    return _sync
+
+
+async def _accounts(svc: FinanceService) -> dict[str, FinanceAccount]:
+    accounts, _ = await svc.list_accounts(owner_user_id=1)
+    by_name = {account.name: account for account in accounts}
+    assert len(by_name) == len(accounts), "one account is listed twice"
+    return by_name
+
+
+async def _plaid_rows(db: AsyncSession) -> dict[str | None, FinanceTransaction]:
+    return {row.external_id: row for row in await rows_of(db, FinanceTransaction)}
+
+
+class TestTheSameItemSyncedAgain(Reruns):
+    """The same pages twice: every row is known by the provider's id, and is
+    refreshed where it stands."""
+
+    writes = (
+        FinanceAccount,
+        FinanceTransaction,
+        FinanceSecurity,
+        FinanceHolding,
+        FinanceTrade,
+        FinanceLiabilityDetail,
+    )
+    # When the balance was last read moves with each sync.
+    touches: ClassVar[set[str]] = {"updated_at", "balance_as_of"}
+
+    async def given(self, db: AsyncSession) -> None:
+        self.conn = await _connect(db)
+        self.client = FakePlaidClient(
+            always=True,
+            holdings=_HOLDINGS,
+            investment_txns=_INVESTMENT_TXNS,
+            liabilities=_LIABILITIES,
+        )
+
+    async def run(self, db: AsyncSession) -> None:
+        self.result = await connections.sync_plaid_connection(
+            db, self.conn, client=self.client
+        )
+
+    @in_turn
+    async def test_each_pass_is_told_and_leaves_its_own_audit_row(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        db = async_db_session
+        await self.given(db)
+
+        told = []
+        for _ in range(2):
+            await self.run(db)
+            result = self.result
+            told.append((result.added, result.updated, result.holdings, result.trades))
+
+        assert told == [(2, 0, 2, 2), (0, 2, 2, 2)]
+        first, second = await rows_of(db, FinanceImportBatch)
+        for batch in (first, second):
+            assert batch.source_type == "plaid_sync"
+            assert batch.connection_id == self.conn.id
+            assert batch.status == "committed"
+            assert batch.finished_at is not None
+        # The first pull starts from scratch, the next where it left off.
+        assert (first.sync_cursor_before, first.sync_cursor_after) == (None, "cursor-1")
+        assert second.sync_cursor_before == "cursor-1"
+        assert (first.rows_inserted, first.rows_updated) == (2, 0)
+        assert (second.rows_inserted, second.rows_updated) == (0, 2)
+        # Imported rows FK back to the batch that brought them (the
+        # reversible unit).
+        rows = await _plaid_rows(db)
+        assert {row.import_batch_id for row in rows.values()} == {first.id}
+
+
+class TestPlaidConnection:
+    async def test_the_token_is_encrypted_and_a_relinked_item_keeps_its_row(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        first = await _connect(async_db_session, token="access-sandbox-secret")
+        assert first.access_token_encrypted != "access-sandbox-secret"
+        assert first.provider == "plaid"
+
+        again = await _connect(async_db_session, token="access-sandbox-rotated")
+
+        assert again.id == first.id
+
+    async def test_sync_maps_accounts_and_transactions(
+        self, svc: FinanceService, conn: FinanceConnection, sync: Sync
+    ) -> None:
+        assert conn.label is None
+
+        result = await sync(FakePlaidClient())
+
+        assert (result.accounts, result.added) == (4, 2)
+        assert conn.sync_cursor == "cursor-1"
+        assert conn.label == "First Platypus Bank"  # UI shows this, not "Plaid"
+
+        by_name = await _accounts(svc)
         assert by_name["Plaid Checking"].account_type == "checking"
         assert by_name["Plaid Saving"].account_type == "savings"
         assert by_name["Plaid Credit Card"].classification == "liability"
         assert by_name["Plaid IRA"].account_type == "brokerage"
-        # Balance in cents; not manual.
         assert by_name["Plaid Checking"].current_balance == 11000
         assert by_name["Plaid Checking"].is_manual is False
 
         txns, _ = await svc.list_transactions(owner_user_id=1)
-        amounts = {t.name: t.amount for t in txns}
-        assert amounts["McDonald's"] == -1200  # Plaid +12.00 -> outflow -1200
-        assert amounts["INTRST PYMNT"] == 422  # Plaid -4.22 -> inflow +422
+        # Plaid's +12.00 is an outflow, its -4.22 an inflow.
+        assert {t.name: t.amount for t in txns} == {
+            "McDonald's": -1200,
+            "INTRST PYMNT": 422,
+        }
+        # FOOD_AND_DRINK, and an outflow, so it is in the spending breakdown.
+        spent = await svc.spending_by_category(owner_user_id=1, days=100000)
+        assert "Food And Drink" in {name for name, _amount in spent}
 
-    @pytest.mark.asyncio
-    async def test_sync_labels_connection_with_institution_name(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        assert conn.label is None
-        await connections.sync_plaid_connection(
-            async_db_session, conn, client=FakePlaidClient(_ACCOUNTS, _TXNS)
-        )
-        assert conn.label == "First Platypus Bank"  # UI shows this, not "Plaid"
-
-    @pytest.mark.asyncio
-    async def test_sync_categorizes_from_plaid_pfc(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        await connections.sync_plaid_connection(
-            async_db_session, conn, client=FakePlaidClient(_ACCOUNTS, _TXNS)
-        )
-        # McDonald's carries PFC FOOD_AND_DRINK and is an outflow, so it lands in
-        # the spending-by-category breakdown under "Food And Drink".
-        rows = await svc.spending_by_category(owner_user_id=1, days=100000)
-        assert any(name == "Food And Drink" for name, _amount in rows)
-
-    @pytest.mark.asyncio
-    async def test_resync_dedups_by_external_id(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        # ``always`` returns the same transactions on every page, so the second
-        # sync must dedup them by (account, source, transaction_id).
-        client = FakePlaidClient(_ACCOUNTS, _TXNS, always=True)
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        first = await connections.sync_plaid_connection(
-            async_db_session, conn, client=client
-        )
-        second = await connections.sync_plaid_connection(
-            async_db_session, conn, client=client
-        )
-        assert first.added == 2
-        assert second.added == 0  # nothing new
-        assert second.updated == 2  # existing rows refreshed, not duplicated
-
-        _txns, total = await svc.list_transactions(owner_user_id=1)
-        assert total == 2  # no duplicate rows
-
-    @pytest.mark.asyncio
     async def test_sync_pulls_holdings_without_clobbering_balance(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, svc: FinanceService, sync: Sync
     ) -> None:
-        client = FakePlaidClient(
-            _ACCOUNTS, _TXNS, holdings=_HOLDINGS, securities=_SECURITIES
-        )
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        result = await connections.sync_plaid_connection(
-            async_db_session, conn, client=client
-        )
-        assert result.holdings == 2
+        await sync(FakePlaidClient(holdings=_HOLDINGS))
 
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        ira = next(a for a in accounts if a.name == "Plaid IRA")
+        ira = (await _accounts(svc))["Plaid IRA"]
         # Balance stays the provider's accounts/get value (320.76), NOT the
-        # holdings sum — sync_account_balance=False for Plaid.
+        # holdings sum: sync_account_balance=False for Plaid.
         assert ira.current_balance == 32076
 
         holdings = await svc.list_current_holdings(owner_user_id=1, account_id=ira.id)
@@ -401,346 +487,177 @@ class TestPlaidConnection:
         assert aapl_holding.cost_basis == 120000  # $1,200.00
         assert aapl_value == 150_000  # 10 shares @ $150.00
 
-    @pytest.mark.asyncio
     async def test_sync_pulls_investment_trades(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, svc: FinanceService, sync: Sync
     ) -> None:
-        client = FakePlaidClient(
-            _ACCOUNTS,
-            _TXNS,
-            holdings=_HOLDINGS,
-            securities=_SECURITIES,
-            investment_txns=_INVESTMENT_TXNS,
-            investment_securities=_SECURITIES,
-        )
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        result = await connections.sync_plaid_connection(
-            async_db_session, conn, client=client
-        )
-        assert result.trades == 2
+        await sync(FakePlaidClient(investment_txns=_INVESTMENT_TXNS))
 
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        ira = next(a for a in accounts if a.name == "Plaid IRA")
+        ira = (await _accounts(svc))["Plaid IRA"]
         trades = await svc.list_trades(owner_user_id=1, account_id=ira.id)
-        assert len(trades) == 2
-        by_type = {t.type: t for t in trades}
         # Coarse "buy" maps straight through; "cash"/"dividend" resolves via
-        # subtype, not the blunt coarse type.
-        assert set(by_type) == {"buy", "dividend"}
-        buy = by_type["buy"]
-        assert buy.quantity_e8 == 10 * 10**8
-        assert buy.amount == -150_000  # $1,500.00 cash out -> negative
-        assert buy.price == 15_000  # $150.00
-        assert by_type["dividend"].amount == 1250  # $12.50 cash in -> positive
+        # subtype, not the blunt coarse type. Cash out is negative, in positive.
+        assert {(t.type, t.amount) for t in trades} == {
+            ("buy", -150_000),
+            ("dividend", 1250),
+        }
+        buy = next(t for t in trades if t.type == "buy")
+        assert (buy.quantity_e8, buy.price) == (10 * 10**8, 15_000)
 
-    @pytest.mark.asyncio
-    async def test_resync_dedups_trades_by_external_id(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    async def test_relinking_the_same_bank_merges_into_what_is_there(
+        self, svc: FinanceService, async_db_session: AsyncSession, sync: Sync
     ) -> None:
-        client = FakePlaidClient(
-            _ACCOUNTS,
-            _TXNS,
-            investment_txns=_INVESTMENT_TXNS,
-            investment_securities=_SECURITIES,
-        )
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        first = await connections.sync_plaid_connection(
-            async_db_session, conn, client=client
-        )
-        second = await connections.sync_plaid_connection(
-            async_db_session, conn, client=client
-        )
-        assert first.trades == 2
-        assert second.trades == 2  # re-applied every window...
+        """A new Item regenerates account AND transaction ids, so LANE-1
+        can't catch them: accounts match by name and mask, transactions by
+        content hash (LANE-2), or everything doubles."""
+        await sync(FakePlaidClient())
+        relinked = [
+            [
+                {
+                    k: f"{v}_v2" if k in ("account_id", "transaction_id") else v
+                    for k, v in row.items()
+                }
+                for row in rows
+            ]
+            for rows in (_ACCOUNTS, _TXNS)
+        ]
+        newest = await _connect(async_db_session, "item-b")
 
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        ira = next(a for a in accounts if a.name == "Plaid IRA")
-        trades = await svc.list_trades(owner_user_id=1, account_id=ira.id)
-        assert len(trades) == 2  # ...but deduped by investment_transaction_id
-
-    @pytest.mark.asyncio
-    async def test_relink_same_bank_dedups_accounts(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Re-linking the same institution (new Item, fresh account_ids) must
-        update the existing accounts, not duplicate them."""
-
-        conn_a = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="a", item_id="item-a"
-        )
-        await connections.sync_plaid_connection(
-            async_db_session, conn_a, client=FakePlaidClient(_ACCOUNTS, [])
+        result = await connections.sync_plaid_connection(
+            async_db_session, newest, client=FakePlaidClient(*relinked)
         )
 
-        # Same accounts (same name + mask), brand-new account_ids.
-        relinked = [{**a, "account_id": a["account_id"] + "_v2"} for a in _ACCOUNTS]
-        conn_b = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="b", item_id="item-b"
-        )
-        await connections.sync_plaid_connection(
-            async_db_session, conn_b, client=FakePlaidClient(relinked, [])
-        )
-
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        plaid = [a for a in accounts if a.provider == "plaid"]
-        assert len(plaid) == len(_ACCOUNTS)  # merged, not doubled
-        assert len([a for a in plaid if a.name == "Plaid Checking"]) == 1
+        assert (result.added, result.updated) == (0, 2)
+        _txns, total = await svc.list_transactions(owner_user_id=1)
+        assert total == 2
+        by_name = await _accounts(svc)
+        assert len(by_name) == len(_ACCOUNTS)
         # The surviving row points at the newest connection + provider id.
-        checking = next(a for a in plaid if a.name == "Plaid Checking")
-        assert checking.connection_id == conn_b.id
+        checking = by_name["Plaid Checking"]
+        assert checking.connection_id == newest.id
         assert checking.provider_account_id == "acc_check_v2"
 
-    @pytest.mark.asyncio
-    async def test_relink_dedups_transactions_by_content(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Re-linking regenerates transaction_ids too, so LANE-1 can't catch
-        them — the content hash (LANE-2) must, or every transaction doubles."""
-
-        conn_a = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="a", item_id="item-a"
-        )
-        first = await connections.sync_plaid_connection(
-            async_db_session, conn_a, client=FakePlaidClient(_ACCOUNTS, _TXNS)
-        )
-        assert first.added == 2
-
-        # Re-link: same accounts AND same transactions, but fresh Plaid ids.
-        relinked_accounts = [
-            {**a, "account_id": a["account_id"] + "_v2"} for a in _ACCOUNTS
-        ]
-        relinked_txns = [
-            {
-                **t,
-                "transaction_id": t["transaction_id"] + "_v2",
-                "account_id": t["account_id"] + "_v2",
-            }
-            for t in _TXNS
-        ]
-        conn_b = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="b", item_id="item-b"
-        )
-        second = await connections.sync_plaid_connection(
-            async_db_session,
-            conn_b,
-            client=FakePlaidClient(relinked_accounts, relinked_txns),
-        )
-        assert second.added == 0  # recognized by content
-        assert second.updated == 2  # reconciled, not re-inserted
-
-        _txns, total = await svc.list_transactions(owner_user_id=1)
-        assert total == 2  # no duplicate transactions
-
-    @pytest.mark.asyncio
-    async def test_disconnect_revokes_and_removes_connection_and_accounts(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        """Disconnect revokes the Item at Plaid, then soft-deletes the connection
-        and every account under it (history rows are kept, not deleted)."""
-        client = FakePlaidClient(_ACCOUNTS, _TXNS)
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        assert len(accounts) == 4
-
-        ok, revoke = await connections.disconnect_connection(
-            async_db_session, conn.id, owner_user_id=1, client=client
-        )
-        assert ok is True
-        # Local teardown never waits on the provider round trip - the caller
-        # runs the returned revoke AFTER responding (BackgroundTasks).
-        assert client.removed_tokens == []
-        assert revoke is not None
-        await revoke()
-        assert client.removed_tokens == ["tok"]  # Item revoked at Plaid
-        # Connection drops from the active listing; accounts drop from listings.
-        conns = await connections.list_plaid_connections(
-            async_db_session, owner_user_id=1
-        )
-        assert conns == []
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        assert accounts == []
-        # Hidden from the register once the account is gone...
-        _txns, total = await svc.list_transactions(owner_user_id=1)
-        assert total == 0
-        # ...but the rows are retained in the DB (history, not hard-deleted).
-        from sqlmodel import func, select
-
-        from app.services.finance.models import FinanceTransaction
-
-        kept = (
-            await async_db_session.exec(
-                select(func.count())
-                .select_from(FinanceTransaction)
-                .where(FinanceTransaction.deleted_at.is_(None))
-            )
-        ).one()
-        assert kept == 2
-
-    @pytest.mark.asyncio
-    async def test_disconnect_missing_connection_returns_false(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        ok, revoke = await connections.disconnect_connection(
-            async_db_session, 999, owner_user_id=1, client=FakePlaidClient([], [])
-        )
-        assert ok is False
-        assert revoke is None
-
-    @pytest.mark.asyncio
-    async def test_disconnect_tears_down_locally_when_plaid_revoke_fails(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        """A stuck/invalid Item must still be removable: a Plaid error on
-        item/remove is swallowed (in the deferred revoke) and the local
-        teardown has already happened."""
-        from app.services.finance.adapters.providers.plaid import PlaidError
-
-        class BoomClient(FakePlaidClient):
-            async def remove_item(self, access_token):
-                raise PlaidError("ITEM_NOT_FOUND", "already gone")
-
-        client = BoomClient(_ACCOUNTS, _TXNS)
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        ok, revoke = await connections.disconnect_connection(
-            async_db_session, conn.id, owner_user_id=1, client=client
-        )
-        assert ok is True
-        conns = await connections.list_plaid_connections(
-            async_db_session, owner_user_id=1
-        )
-        assert conns == []
-        assert revoke is not None
-        await revoke()  # provider error is swallowed and logged, never raised
-
-    @pytest.mark.asyncio
-    async def test_disconnect_tears_down_locally_when_plaid_unreachable(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        """A network failure (httpx error) on item/remove must not block the
-        local teardown — the connection is still removed."""
-
-        class UnreachableClient(FakePlaidClient):
-            async def remove_item(self, access_token):
-                raise httpx.ConnectError("plaid unreachable")
-
-        client = UnreachableClient(_ACCOUNTS, _TXNS)
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        ok, revoke = await connections.disconnect_connection(
-            async_db_session, conn.id, owner_user_id=1, client=client
-        )
-        assert ok is True
-        conns = await connections.list_plaid_connections(
-            async_db_session, owner_user_id=1
-        )
-        assert conns == []
-        assert revoke is not None
-        await revoke()  # network failure is swallowed and logged, never raised
-
-    @pytest.mark.asyncio
-    async def test_disconnect_with_undecryptable_token_still_tears_down(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        """A corrupted/rekeyed ciphertext must not block the local teardown:
-        the disconnect succeeds with no revoke (nothing usable to revoke)."""
-        client = FakePlaidClient(_ACCOUNTS, _TXNS)
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        conn.access_token_encrypted = "not-a-valid-ciphertext"
-        ok, revoke = await connections.disconnect_connection(
-            async_db_session, conn.id, owner_user_id=1, client=client
-        )
-        assert ok is True
-        assert revoke is None
-        assert client.removed_tokens == []
-        conns = await connections.list_plaid_connections(
-            async_db_session, owner_user_id=1
-        )
-        assert conns == []
-
-    @pytest.mark.asyncio
     async def test_complete_hosted_link_exchanges_and_syncs(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
-        # Pending (no public tokens yet) -> no connections, so the frontend
-        # keeps polling.
-        pending = await connections.complete_hosted_link(
-            async_db_session,
-            "link-token-x",
-            owner_user_id=1,
-            client=FakePlaidClient(_ACCOUNTS, _TXNS, public_tokens=[]),
-        )
-        assert pending == []
+        async def complete(*public_tokens: str) -> list[Any]:
+            return await connections.complete_hosted_link(
+                async_db_session,
+                "link-token-x",
+                owner_user_id=1,
+                client=FakePlaidClient(public_tokens=[*public_tokens]),
+            )
 
-        # Completed -> exchange the public token into a synced connection.
-        client = FakePlaidClient(_ACCOUNTS, _TXNS, public_tokens=["public-sandbox-abc"])
-        results = await connections.complete_hosted_link(
-            async_db_session, "link-token-x", owner_user_id=1, client=client
-        )
-        assert len(results) == 1
-        assert results[0].accounts == 4
-        assert results[0].added == 2
+        # Pending: nothing yet, so the frontend keeps polling.
+        assert await complete() == []
 
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        assert any(a.name == "Plaid Checking" for a in accounts)
+        (result,) = await complete("public-sandbox-abc")
+        assert (result.accounts, result.added) == (4, 2)
+        assert "Plaid Checking" in await _accounts(svc)
 
-    @pytest.mark.asyncio
-    async def test_webhook_transactions_update_syncs_the_item(
-        self, svc: FinanceService, async_db_session: AsyncSession
+
+class TestDisconnect:
+    async def test_it_removes_the_connection_and_its_accounts(
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        conn: FinanceConnection,
+        sync: Sync,
     ) -> None:
-        client = FakePlaidClient(_ACCOUNTS, _TXNS)
-        await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        result = await connections.process_plaid_webhook(
-            async_db_session,
-            {
-                "webhook_type": "TRANSACTIONS",
-                "webhook_code": "SYNC_UPDATES_AVAILABLE",
-                "item_id": "item-1",
-            },
-            client=client,
-        )
-        assert result == "synced"
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        assert len(accounts) == 4  # the webhook pulled the item's accounts
+        """Disconnect revokes the Item at Plaid, then soft-deletes the connection
+        and every account under it (history rows are kept, not deleted)."""
+        client = FakePlaidClient()
+        await sync(client)
+        assert len(await _accounts(svc)) == 4
 
-    @pytest.mark.asyncio
-    async def test_webhook_ignores_non_transaction_and_unknown_item(
-        self, async_db_session: AsyncSession
+        ok, revoke = await connections.disconnect_connection(
+            async_db_session, conn.id, owner_user_id=1, client=client
+        )
+
+        assert ok is True
+        # Local teardown never waits on the provider round trip - the caller
+        # runs the returned revoke AFTER responding (BackgroundTasks).
+        assert client.called("remove_item") == []
+        assert revoke is not None
+        await revoke()
+        assert client.called("remove_item") == ["tok"]
+
+        assert await _listed(async_db_session) == []
+        assert await _accounts(svc) == {}
+        _txns, total = await svc.list_transactions(owner_user_id=1)
+        assert total == 0
+        kept = await _plaid_rows(async_db_session)
+        assert [row.deleted_at for row in kept.values()] == [None, None]
+
+    @pytest.mark.parametrize(
+        "refusal",
+        [
+            PlaidError("ITEM_NOT_FOUND", "already gone"),
+            httpx.ConnectError("plaid unreachable"),
+        ],
+        ids=["refused", "unreachable"],
+    )
+    async def test_a_failed_revoke_does_not_keep_the_connection(
+        self,
+        refusal: Exception,
+        async_db_session: AsyncSession,
+        conn: FinanceConnection,
     ) -> None:
-        fake = FakePlaidClient([], [])
-        # ITEM webhook for an item we don't have -> unknown_item, no state flip.
-        non_txn = await connections.process_plaid_webhook(
-            async_db_session,
-            {"webhook_type": "ITEM", "webhook_code": "ERROR", "item_id": "item-1"},
-            client=fake,
+        """A stuck Item must still be removable."""
+        client = FakePlaidClient(refuses={"remove_item": refusal})
+
+        ok, revoke = await connections.disconnect_connection(
+            async_db_session, conn.id, owner_user_id=1, client=client
         )
-        assert non_txn == "unknown_item"
-        # Transaction webhook for an item we don't have -> unknown_item.
-        unknown = await connections.process_plaid_webhook(
-            async_db_session,
-            {
-                "webhook_type": "TRANSACTIONS",
-                "webhook_code": "SYNC_UPDATES_AVAILABLE",
-                "item_id": "not-ours",
-            },
-            client=fake,
+
+        assert ok is True
+        assert await _listed(async_db_session) == []
+        assert revoke is not None
+        await revoke()  # swallowed and logged, never raised
+        assert client.called("remove_item") == ["tok"]
+
+    async def test_an_undecryptable_token_leaves_nothing_to_revoke(
+        self, async_db_session: AsyncSession, conn: FinanceConnection
+    ) -> None:
+        """A corrupted or rekeyed ciphertext must not block the teardown."""
+        conn.access_token_encrypted = "not-a-valid-ciphertext"
+
+        disconnected = await connections.disconnect_connection(
+            async_db_session, conn.id, owner_user_id=1, client=FakePlaidClient()
         )
-        assert unknown == "unknown_item"
+
+        assert disconnected == (True, None)
+        assert await _listed(async_db_session) == []
+
+
+async def _listed(db: AsyncSession) -> list[FinanceConnection]:
+    return list(await connections.list_plaid_connections(db, owner_user_id=1))
+
+
+@in_turn
+@pytest.mark.parametrize(
+    ("act", "answer"),
+    [
+        (connections.disconnect_connection, (False, None)),
+        (connections.relink_connection, None),
+        (connections.sync_one_connection, None),
+    ],
+)
+async def test_an_unknown_or_foreign_connection_is_not_touched(
+    act: Callable[..., Any],
+    answer: Any,
+    async_db_session: AsyncSession,
+    conn: FinanceConnection,
+) -> None:
+    client = FakePlaidClient()
+
+    for connection_id, owner in ((99999, 1), (conn.id, 2)):
+        answered = await act(
+            async_db_session, connection_id, owner_user_id=owner, client=client
+        )
+        assert answered == answer
+
+    assert client.calls == []
+    assert await _listed(async_db_session) == [conn]
 
 
 # A card pre-auth and the posted transaction that later replaces it. Plaid
@@ -772,395 +689,273 @@ _POSTED_TXN = {
 
 
 class TestPlaidPendingAndMutations:
-    """FIN-20 mutation invariants: pending->posted collapse, modified[] category
-    precedence, and removed[] tombstones."""
+    """The mutation invariants: pending->posted collapse, a refreshed row's
+    category precedence, and removed[] tombstones."""
 
-    async def _connect(self, db: AsyncSession):
-        return await connections.create_plaid_connection(
-            db, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-
-    async def _plaid_rows(self, db: AsyncSession) -> list[FinanceTransaction]:
-        return list(
-            (
-                await db.exec(
-                    select(FinanceTransaction).where(
-                        FinanceTransaction.source == "plaid"
-                    )
-                )
-            ).all()
-        )
-
-    @pytest.mark.asyncio
-    async def test_pending_transaction_stored_as_pending(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        conn = await self._connect(async_db_session)
-        await connections.sync_plaid_connection(
-            async_db_session, conn, client=FakePlaidClient(_ACCOUNTS, [_PENDING_TXN])
-        )
-        rows = await self._plaid_rows(async_db_session)
-        assert len(rows) == 1
-        assert rows[0].pending is True
-        assert rows[0].status == "pending"
-
-    @pytest.mark.asyncio
     async def test_pending_to_posted_collapses_to_one_visible_row(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, svc: FinanceService, async_db_session: AsyncSession, sync: Sync
     ) -> None:
-        conn = await self._connect(async_db_session)
-        client = FakePlaidClient(_ACCOUNTS, [_PENDING_TXN], always=True)
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        # Next sync generation: the posted row replaces the pre-auth.
-        client._added = [_POSTED_TXN]
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
+        client = FakePlaidClient(added=[_PENDING_TXN], always=True)
+        await sync(client)
+        (waiting,) = (await _plaid_rows(async_db_session)).values()
+        assert (waiting.pending, waiting.status) == (True, "pending")
 
-        rows = {r.external_id: r for r in await self._plaid_rows(async_db_session)}
+        # Next sync generation: the posted row replaces the pre-auth.
+        client.added = [_POSTED_TXN]
+        await sync(client)
+
+        rows = await _plaid_rows(async_db_session)
         pending = rows["txn_pending_coffee"]
         posted = rows["txn_posted_coffee"]
         assert posted.pending_provider_id == "txn_pending_coffee"
         assert posted.pending_transaction_id == pending.id  # linked via self-FK
         assert pending.deleted_at is not None  # tombstoned, not hard-deleted
-
-        txns, total = await svc.list_transactions(owner_user_id=1)
-        assert total == 1  # one visible row, no double-count
-        assert txns[0].external_id == "txn_posted_coffee"
-        assert txns[0].amount == -475
-
-    @pytest.mark.asyncio
-    async def test_pending_and_posted_in_same_sync_collapse(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        conn = await self._connect(async_db_session)
-        await connections.sync_plaid_connection(
-            async_db_session,
-            conn,
-            client=FakePlaidClient(_ACCOUNTS, [_PENDING_TXN, _POSTED_TXN]),
-        )
-        _txns, total = await svc.list_transactions(owner_user_id=1)
-        assert total == 1
-
-    @pytest.mark.asyncio
-    async def test_phantom_preauth_removed_tombstones_pending(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        conn = await self._connect(async_db_session)
-        client = FakePlaidClient(_ACCOUNTS, [_PENDING_TXN], always=True)
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        # The pre-auth never posts; Plaid retracts it via removed[].
-        client._added = []
-        client._removed = [
-            {"transaction_id": "txn_pending_coffee", "account_id": "acc_check"}
+        txns, _ = await svc.list_transactions(owner_user_id=1)
+        assert [(t.external_id, t.amount) for t in txns] == [
+            ("txn_posted_coffee", -475)
         ]
-        result = await connections.sync_plaid_connection(
-            async_db_session, conn, client=client
-        )
+
+    async def test_pending_and_posted_in_same_sync_collapse(
+        self, svc: FinanceService, sync: Sync
+    ) -> None:
+        await sync(FakePlaidClient(added=[_PENDING_TXN, _POSTED_TXN]))
+
+        txns, _ = await svc.list_transactions(owner_user_id=1)
+        assert [t.external_id for t in txns] == ["txn_posted_coffee"]
+
+    async def test_phantom_preauth_removed_tombstones_pending(
+        self, svc: FinanceService, async_db_session: AsyncSession, sync: Sync
+    ) -> None:
+        await sync(FakePlaidClient(added=[_PENDING_TXN]))
+        # The pre-auth never posts; Plaid retracts it via removed[].
+        retracted = {"transaction_id": "txn_pending_coffee", "account_id": "acc_check"}
+
+        result = await sync(FakePlaidClient(added=[], removed=[retracted], always=True))
+
         assert result.removed == 1
-
-        rows = await self._plaid_rows(async_db_session)
-        assert len(rows) == 1
-        assert rows[0].is_removed is True
-        assert rows[0].status == "removed"
-        assert rows[0].removed_at is not None
-        assert rows[0].deleted_at is not None  # tombstone survives, row hidden
-
+        (row,) = (await _plaid_rows(async_db_session)).values()
+        assert row.is_removed is True
+        assert row.status == "removed"
+        assert row.removed_at is not None
+        assert row.deleted_at is not None  # tombstone survives, row hidden
         _txns, total = await svc.list_transactions(owner_user_id=1)
         assert total == 0  # no phantom spend
 
-    @pytest.mark.asyncio
-    async def test_modified_preserves_user_category(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    @pytest.mark.parametrize("picked", [True, False])
+    async def test_a_bank_that_recategorizes_yields_to_the_user_only(
+        self,
+        picked: bool,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        sync: Sync,
     ) -> None:
-        conn = await self._connect(async_db_session)
-        client = FakePlaidClient(_ACCOUNTS, _TXNS, always=True)
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        rows = {r.external_id: r for r in await self._plaid_rows(async_db_session)}
-        mcd = rows["txn_mcd"]
-        # A real category: the FK to finance_category is enforced, as it always
-        # was in a generated database; a made-up id never survived there.
-        user_pick = await svc.get_or_create_pfc_category("USER_PICK")
-        mcd.category_id = user_pick.id
-        mcd.category_source = "user"
-        mcd.is_user_categorized = True
-        async_db_session.add(mcd)
-        await async_db_session.flush()
-
-        # Bank rewrites history (modified[]): display fields refresh, but the
-        # user's category wins over the provider's.
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        rows = {r.external_id: r for r in await self._plaid_rows(async_db_session)}
-        assert rows["txn_mcd"].category_id == user_pick.id
-        assert rows["txn_mcd"].category_source == "user"
-
-    @pytest.mark.asyncio
-    async def test_modified_refreshes_provider_category_when_not_user_set(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        conn = await self._connect(async_db_session)
-        client = FakePlaidClient(_ACCOUNTS, [dict(_TXNS[0])], always=True)
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        # Plaid re-categorizes the merchant in a later sync generation.
-        client._added = [
-            {**_TXNS[0], "personal_finance_category": {"primary": "TRAVEL"}}
-        ]
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        rows = {r.external_id: r for r in await self._plaid_rows(async_db_session)}
+        client = FakePlaidClient(added=[_TXNS[0]], always=True)
+        await sync(client)
         travel = await svc.get_or_create_pfc_category("TRAVEL")
-        assert rows["txn_mcd"].category_id == travel.id
-        assert rows["txn_mcd"].category_source == "provider"
+        kept = await svc.get_or_create_pfc_category("USER_PICK")
+        if picked:
+            mcd = (await _plaid_rows(async_db_session))["txn_mcd"]
+            mcd.category_id = kept.id
+            mcd.category_source = "user"
+            mcd.is_user_categorized = True
+            async_db_session.add(mcd)
+            await async_db_session.flush()
 
-    @pytest.mark.asyncio
+        client.added, client.modified = (
+            [],
+            [{**_TXNS[0], "personal_finance_category": {"primary": "TRAVEL"}}],
+        )
+        await sync(client)
+
+        mcd = (await _plaid_rows(async_db_session))["txn_mcd"]
+        assert (mcd.category_id, mcd.category_source) == (
+            (kept.id, "user") if picked else (travel.id, "provider")
+        )
+
     async def test_removed_is_scoped_to_the_named_account(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        conn: FinanceConnection,
+        sync: Sync,
     ) -> None:
-        conn = await self._connect(async_db_session)
-        client = FakePlaidClient(_ACCOUNTS, [], always=True)
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        by_name = {a.name: a for a in accounts}
-        from datetime import date as date_type
-
+        await sync(FakePlaidClient(added=[]))
+        by_name = await _accounts(svc)
         # Savings first: an unscoped external-id lookup would tombstone this
         # row instead of the checking one the removed[] entry names.
-        for account in (by_name["Plaid Saving"], by_name["Plaid Checking"]):
+        savings, checking = [
             await svc.create_transaction(
                 owner_user_id=1,
-                account_id=account.id,
+                account_id=by_name[name].id,
                 connection_id=conn.id,
                 amount=-1000,
-                txn_date=date_type(2026, 7, 10),
+                txn_date=date(2026, 7, 10),
                 name="Shared external id",
                 source="plaid",
                 external_id="txn_shared",
                 external_id_source="plaid",
             )
+            for name in ("Plaid Saving", "Plaid Checking")
+        ]
+        gone = {"transaction_id": "txn_shared", "account_id": "acc_check"}
 
-        client._removed = [{"transaction_id": "txn_shared", "account_id": "acc_check"}]
-        result = await connections.sync_plaid_connection(
-            async_db_session, conn, client=client
-        )
+        result = await sync(FakePlaidClient(added=[], removed=[gone], always=True))
+
         assert result.removed == 1
+        rows = await rows_of(async_db_session, FinanceTransaction)
+        assert {row.id: row.deleted_at is None for row in rows} == {
+            savings.id: True,
+            checking.id: False,
+        }
 
-        rows = await self._plaid_rows(async_db_session)
-        by_account = {r.account_id: r for r in rows if r.external_id == "txn_shared"}
-        assert by_account[by_name["Plaid Checking"].id].deleted_at is not None
-        assert by_account[by_name["Plaid Saving"].id].deleted_at is None
+
+_UPDATES = {
+    "webhook_type": "TRANSACTIONS",
+    "webhook_code": "SYNC_UPDATES_AVAILABLE",
+    "item_id": "item-1",
+}
 
 
 class TestPlaidWebhookLifecycle:
-    """FIN-21: ITEM webhooks flip connection health, redelivery is a no-op,
-    relink issues an update-mode Hosted Link, and a successful sync clears the
+    """ITEM webhooks flip connection health, redelivery is a no-op, relink
+    issues an update-mode Hosted Link, and a successful sync clears the
     needs-attention flag."""
 
-    async def _connect(self, db: AsyncSession):
-        return await connections.create_plaid_connection(
-            db, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-
-    @pytest.mark.asyncio
-    async def test_item_login_required_flags_the_connection(
-        self, svc: FinanceService, async_db_session: AsyncSession
+    @pytest.mark.parametrize(
+        ("event", "status", "error"),
+        [
+            (
+                {
+                    "webhook_code": "ERROR",
+                    "error": {
+                        "error_code": "ITEM_LOGIN_REQUIRED",
+                        "error_message": "the login details of this item have changed",
+                    },
+                },
+                "login_required",
+                "ITEM_LOGIN_REQUIRED",
+            ),
+            (
+                {
+                    "webhook_code": "PENDING_EXPIRATION",
+                    "consent_expiration_time": "2026-08-19T12:00:00Z",
+                },
+                "pending_expiration",
+                None,
+            ),
+            ({"webhook_code": "USER_PERMISSION_REVOKED"}, "revoked", None),
+        ],
+    )
+    async def test_an_item_event_asks_for_the_user(
+        self,
+        event: dict[str, Any],
+        status: str,
+        error: str | None,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        conn: FinanceConnection,
     ) -> None:
-        conn = await self._connect(async_db_session)
         result = await connections.process_plaid_webhook(
             async_db_session,
-            {
-                "webhook_type": "ITEM",
-                "webhook_code": "ERROR",
-                "item_id": "item-1",
-                "error": {
-                    "error_code": "ITEM_LOGIN_REQUIRED",
-                    "error_message": "the login details of this item have changed",
-                },
-            },
-            client=FakePlaidClient([], []),
+            {"webhook_type": "ITEM", "item_id": "item-1", **event},
+            client=FakePlaidClient(),
         )
-        assert result == "processed"
-        assert conn.status == "login_required"
-        assert conn.needs_user_action is True
-        assert conn.last_error_code == "ITEM_LOGIN_REQUIRED"
 
+        assert result == "processed"
+        assert (conn.status, conn.needs_user_action) == (status, True)
+        if error is not None:
+            assert conn.last_error_code == error
+        if "consent_expiration_time" in event:
+            assert conn.consent_expiration_at is not None
+            assert conn.consent_expiration_at.date() == date(2026, 8, 19)
         health = await svc.health(owner_user_id=1)
         assert health.status == "attention"  # the card chip goes amber
         assert health.connections_needing_action == 1
 
-    @pytest.mark.asyncio
-    async def test_item_pending_expiration_stores_consent_deadline(
-        self, async_db_session: AsyncSession
+    async def test_an_update_syncs_the_item_once_however_often_it_is_sent(
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        conn: FinanceConnection,
     ) -> None:
-        conn = await self._connect(async_db_session)
+        client = FakePlaidClient()
+
+        answers = [
+            await connections.process_plaid_webhook(
+                async_db_session, dict(_UPDATES), client=client
+            )
+            for _ in range(2)
+        ]
+
+        assert answers == ["synced", "duplicate"]
+        assert len(await _accounts(svc)) == 4
+        assert client.called("accounts") == ["tok"]
+        # The idempotency key blocked a second row.
+        assert len(await rows_of(async_db_session, FinanceWebhookEvent)) == 1
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            {**_UPDATES, "webhook_type": "ITEM", "webhook_code": "ERROR"},
+            _UPDATES,
+        ],
+        ids=["item", "transactions"],
+    )
+    async def test_a_webhook_for_an_item_not_ours_is_passed_over(
+        self, event: dict[str, Any], async_db_session: AsyncSession
+    ) -> None:
+        client = FakePlaidClient()
+
         result = await connections.process_plaid_webhook(
-            async_db_session,
-            {
-                "webhook_type": "ITEM",
-                "webhook_code": "PENDING_EXPIRATION",
-                "item_id": "item-1",
-                "consent_expiration_time": "2026-08-19T12:00:00Z",
-            },
-            client=FakePlaidClient([], []),
+            async_db_session, event, client=client
         )
-        assert result == "processed"
-        assert conn.status == "pending_expiration"
-        assert conn.needs_user_action is True
-        assert conn.consent_expiration_at is not None
-        assert conn.consent_expiration_at.year == 2026
-        assert conn.consent_expiration_at.month == 8
 
-    @pytest.mark.asyncio
-    async def test_item_user_permission_revoked(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        conn = await self._connect(async_db_session)
-        result = await connections.process_plaid_webhook(
-            async_db_session,
-            {
-                "webhook_type": "ITEM",
-                "webhook_code": "USER_PERMISSION_REVOKED",
-                "item_id": "item-1",
-            },
-            client=FakePlaidClient([], []),
-        )
-        assert result == "processed"
-        assert conn.status == "revoked"
-        assert conn.needs_user_action is True
+        assert result == "unknown_item"
+        assert client.calls == []
 
-    @pytest.mark.asyncio
-    async def test_redelivered_webhook_is_a_noop(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        await self._connect(async_db_session)
-        payload = {
-            "webhook_type": "TRANSACTIONS",
-            "webhook_code": "SYNC_UPDATES_AVAILABLE",
-            "item_id": "item-1",
-        }
-        client = FakePlaidClient(_ACCOUNTS, _TXNS)
-        first = await connections.process_plaid_webhook(
-            async_db_session, payload, client=client
-        )
-        second = await connections.process_plaid_webhook(
-            async_db_session, dict(payload), client=client
-        )
-        assert first == "synced"
-        assert second == "duplicate"
-        events = (await async_db_session.exec(select(FinanceWebhookEvent))).all()
-        assert len(events) == 1  # the idempotency key blocked a second row
-
-    @pytest.mark.asyncio
     async def test_successful_sync_clears_needs_user_action(
-        self, async_db_session: AsyncSession
+        self, conn: FinanceConnection, sync: Sync
     ) -> None:
-        conn = await self._connect(async_db_session)
+        """The user re-authenticated via update-mode Link."""
         conn.status = "login_required"
         conn.needs_user_action = True
-        async_db_session.add(conn)
-        await async_db_session.flush()
-        # The user re-authenticated via update-mode Link; the next sync works
-        # and the connection returns to healthy.
-        await connections.sync_plaid_connection(
-            async_db_session, conn, client=FakePlaidClient(_ACCOUNTS, _TXNS)
-        )
-        assert conn.status == "healthy"
-        assert conn.needs_user_action is False
 
-    @pytest.mark.asyncio
+        await sync(FakePlaidClient())
+
+        assert (conn.status, conn.needs_user_action) == ("healthy", False)
+
     async def test_relink_issues_update_mode_hosted_link(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, conn: FinanceConnection
     ) -> None:
-        conn = await self._connect(async_db_session)
-        client = FakePlaidClient([], [])
+        client = FakePlaidClient()
+
         session = await connections.relink_connection(
             async_db_session, conn.id, owner_user_id=1, client=client
         )
-        assert session is not None
-        url, link_token = session
-        assert url == "https://hosted.example/link"
-        assert link_token == "link-token-x"
-        call = client.hosted_link_calls[0]
+
+        assert session == ("https://hosted.example/link", "link-token-x")
         # Update mode: the EXISTING access token rides along and products are
         # omitted (Plaid rejects products in update mode).
-        assert call["update_access_token"] == "tok"
-        assert call["products"] is None
-
-    @pytest.mark.asyncio
-    async def test_relink_unknown_or_foreign_connection_returns_none(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        conn = await self._connect(async_db_session)
-        client = FakePlaidClient([], [])
-        assert (
-            await connections.relink_connection(
-                async_db_session, 99999, owner_user_id=1, client=client
-            )
-            is None
-        )
-        assert (
-            await connections.relink_connection(
-                async_db_session, conn.id, owner_user_id=2, client=client
-            )
-            is None
-        )
-        assert client.hosted_link_calls == []
-
-
-# /liabilities/get shape (verified against the sandbox): credit entries carry
-# floats for money and percentages; the adapter converts to cents / bps.
-_LIABILITIES = {
-    "credit": [
-        {
-            "account_id": "acc_card",
-            "aprs": [
-                {
-                    "apr_type": "purchase_apr",
-                    "apr_percentage": 15.24,
-                    "balance_subject_to_apr": 1562.32,
-                    "interest_charge_amount": 22.56,
-                }
-            ],
-            "is_overdue": False,
-            "last_payment_amount": 168.25,
-            "last_payment_date": "2026-06-13",
-            "last_statement_issue_date": "2026-06-28",
-            "last_statement_balance": 1708.77,
-            "minimum_payment_amount": 20.0,
-            "next_payment_due_date": "2026-07-28",
-        }
-    ],
-}
+        assert client.called("hosted_link") == [(None, "tok")]
 
 
 class TestPlaidLiabilities:
-    """FIN-23: credit liability detail (APR/statement/min-payment) — pulled
-    only when the item supports it, upserted 1:1 per account, and gracefully
-    ABSENT (no calls, no rows, no errors) for AMEX-style items without it."""
+    """Credit liability detail (APR/statement/min-payment): pulled only when
+    the item supports it, upserted 1:1 per account, and gracefully ABSENT (no
+    calls, no rows, no errors) for AMEX-style items without it."""
 
-    async def _liability_rows(self, db: AsyncSession):
-        from app.services.finance.models import FinanceLiabilityDetail
-
-        return list((await db.exec(select(FinanceLiabilityDetail))).all())
-
-    @pytest.mark.asyncio
     async def test_sync_pulls_and_upserts_credit_liability_detail(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, svc: FinanceService, async_db_session: AsyncSession, sync: Sync
     ) -> None:
-        import copy
+        await sync(FakePlaidClient(added=[], liabilities=_LIABILITIES))
 
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        client = FakePlaidClient(_ACCOUNTS, [], liabilities=copy.deepcopy(_LIABILITIES))
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        rows = await self._liability_rows(async_db_session)
-        assert len(rows) == 1
-        detail = rows[0]
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        card = next(a for a in accounts if a.name == "Plaid Credit Card")
-        assert detail.account_id == card.id
+        (detail,) = await rows_of(async_db_session, FinanceLiabilityDetail)
+        assert detail.account_id == (await _accounts(svc))["Plaid Credit Card"].id
         assert detail.liability_type == "credit"
         assert detail.last_statement_balance == 170877
-        assert detail.last_statement_issue_date is not None
+        assert detail.last_statement_issue_date == date(2026, 6, 28)
         assert detail.minimum_payment_amount == 2000
-        assert detail.next_payment_due_date is not None
+        assert detail.next_payment_due_date == date(2026, 7, 28)
         assert detail.last_payment_amount == 16825
         assert detail.is_overdue is False
         assert detail.aprs == [
@@ -1175,139 +970,115 @@ class TestPlaidLiabilities:
 
         # Re-pull with changed values -> same row updated in place, never a
         # second row per account.
-        client._liabilities["credit"][0]["minimum_payment_amount"] = 35.0
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        rows = await self._liability_rows(async_db_session)
-        assert len(rows) == 1
-        assert rows[0].minimum_payment_amount == 3500
+        (credit,) = _LIABILITIES["credit"]
+        dearer = {"credit": [{**credit, "minimum_payment_amount": 35.0}]}
+        await sync(FakePlaidClient(added=[], liabilities=dearer))
 
-    @pytest.mark.asyncio
+        (detail,) = await rows_of(async_db_session, FinanceLiabilityDetail)
+        assert detail.minimum_payment_amount == 3500
+
     async def test_item_without_liabilities_support_makes_zero_calls(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, sync: Sync
     ) -> None:
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        client = FakePlaidClient(_ACCOUNTS, _TXNS)  # no liabilities capability
-        result = await connections.sync_plaid_connection(
-            async_db_session, conn, client=client
-        )
+        client = FakePlaidClient()
+
+        result = await sync(client)
+
         assert result.added == 2  # the sync itself is unaffected
-        assert client.liabilities_calls == 0  # capability-gated, not try/except
-        assert await self._liability_rows(async_db_session) == []
-
-
-class _FailsForToken(FakePlaidClient):
-    """Raises inside the transactions pull for one connection's token."""
-
-    def __init__(self, *args, fail_token: str, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self._fail_token = fail_token
-        self.accounts_calls: list[str] = []
-
-    async def get_accounts(self, _access_token):
-        self.accounts_calls.append(_access_token)
-        return await super().get_accounts(_access_token)
-
-    async def sync_transactions(self, _access_token, cursor=None):
-        from app.services.finance.adapters.providers.plaid import PlaidError
-
-        if _access_token == self._fail_token:
-            raise PlaidError("INTERNAL_SERVER_ERROR", "bank is on fire")
-        return await super().sync_transactions(_access_token, cursor)
+        assert client.called("liabilities") == []  # gated, not try/except
+        assert await rows_of(async_db_session, FinanceLiabilityDetail) == []
 
 
 class TestSyncFailureIsolation:
-    """FIN-22: one failing bank never kills the others, failures are marked on
-    the connection, and needs-user-action connections are skipped."""
+    """One failing bank never kills the others, failures are marked on the
+    connection, and needs-user-action connections are skipped."""
 
-    @pytest.mark.asyncio
     async def test_one_failing_connection_does_not_stop_the_rest(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
-        first = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok-1", item_id="item-1"
-        )
-        second = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok-2", item_id="item-2"
-        )
-        client = _FailsForToken(_ACCOUNTS, _TXNS, fail_token="tok-1")
+        first = await _connect(async_db_session, "item-1", "tok-1")
+        second = await _connect(async_db_session, "item-2", "tok-2")
+        on_fire = PlaidError("INTERNAL_SERVER_ERROR", "bank is on fire")
+
         results = await connections.sync_owner_connections(
-            async_db_session, owner_user_id=1, client=client
+            async_db_session,
+            owner_user_id=1,
+            client=FakePlaidClient(refuses={"transactions": on_fire}, only="tok-1"),
         )
-        # The healthy bank synced; the failing one is marked, not fatal.
+
         assert [r.connection_id for r in results] == [second.id]
         assert second.status == "healthy"
         assert first.status == "error"
         assert first.last_error_code == "INTERNAL_SERVER_ERROR"
-        assert first.status_detail is not None
-        assert "bank is on fire" in first.status_detail
-
-        # SAVEPOINT isolation: the failed connection's partial writes (its
-        # account upserts happened before the pull blew up) are rolled back,
-        # so only the healthy connection's accounts exist.
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
+        assert "bank is on fire" in (first.status_detail or "")
+        # SAVEPOINT isolation: the failed connection's account upserts happened
+        # before the pull blew up, and are rolled back.
+        accounts = await _accounts(svc)
         assert len(accounts) == 4
-        assert {a.connection_id for a in accounts} == {second.id}
+        assert {a.connection_id for a in accounts.values()} == {second.id}
 
-    @pytest.mark.asyncio
     async def test_needs_user_action_connection_is_skipped(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, conn: FinanceConnection
     ) -> None:
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok-1", item_id="item-1"
-        )
         conn.needs_user_action = True
         conn.status = "login_required"
-        async_db_session.add(conn)
-        await async_db_session.flush()
+        client = FakePlaidClient()
 
-        client = _FailsForToken(_ACCOUNTS, _TXNS, fail_token="none")
         results = await connections.sync_owner_connections(
             async_db_session, owner_user_id=1, client=client
         )
+
         assert results == []
-        assert client.accounts_calls == []  # no futile re-auth spam
-        assert conn.status == "login_required"  # untouched
+        assert client.calls == []  # no futile re-auth spam
+        assert conn.status == "login_required"
 
-    @pytest.mark.asyncio
     async def test_sync_one_connection_targets_a_single_bank(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, conn: FinanceConnection
     ) -> None:
-        first = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok-1", item_id="item-1"
-        )
-        await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok-2", item_id="item-2"
-        )
-        client = _FailsForToken(_ACCOUNTS, _TXNS, fail_token="none")
-        result = await connections.sync_one_connection(
-            async_db_session, first.id, owner_user_id=1, client=client
-        )
-        assert result is not None
-        assert result.connection_id == first.id
-        assert client.accounts_calls == ["tok-1"]  # the other bank untouched
+        await _connect(async_db_session, "item-2", "tok-2")
+        client = FakePlaidClient()
 
-    @pytest.mark.asyncio
-    async def test_sync_one_connection_unknown_or_foreign_returns_none(
-        self, async_db_session: AsyncSession
+        result = await connections.sync_one_connection(
+            async_db_session, conn.id, owner_user_id=1, client=client
+        )
+
+        assert result is not None
+        assert result.connection_id == conn.id
+        assert client.called("accounts") == ["tok"]
+
+    async def test_midsync_failure_never_advances_the_cursor(
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        conn: FinanceConnection,
+        sync: Sync,
     ) -> None:
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok-1", item_id="item-1"
-        )
-        client = _FailsForToken(_ACCOUNTS, _TXNS, fail_token="none")
-        assert (
-            await connections.sync_one_connection(
-                async_db_session, 99999, owner_user_id=1, client=client
-            )
-            is None
-        )
-        assert (
-            await connections.sync_one_connection(
-                async_db_session, conn.id, owner_user_id=2, client=client
-            )
-            is None
-        )
+        class ExplodesOnPageTwo(FakePlaidClient):
+            async def sync_transactions(
+                self, access_token: str, cursor: str | None = None
+            ) -> dict[str, Any]:
+                if cursor == "page-1":
+                    raise PlaidError("INTERNAL_SERVER_ERROR", "boom on page 2")
+                page = await super().sync_transactions(access_token, cursor)
+                return {**page, "next_cursor": "page-1", "has_more": True}
+
+        with pytest.raises(PlaidError, match="boom on page 2"):
+            await sync(ExplodesOnPageTwo())
+
+        # THE atomicity invariant: no cursor advance, no partial rows, no
+        # committed batch for a pull that did not fully apply.
+        assert conn.sync_cursor is None
+        assert await _plaid_rows(async_db_session) == {}
+        batches = await rows_of(async_db_session, FinanceImportBatch)
+        assert "committed" not in {batch.status for batch in batches}
+
+        # The next run starts from the last committed cursor and applies
+        # everything exactly once.
+        result = await sync(FakePlaidClient())
+        assert result.added == 2
+        assert conn.sync_cursor == "cursor-1"
+        _txns, total = await svc.list_transactions(owner_user_id=1)
+        assert total == 2
 
 
 class TestPlaidFireSandboxWebhook:
@@ -1315,307 +1086,138 @@ class TestPlaidFireSandboxWebhook:
     a REAL signed webhook to PLAID_WEBHOOK_URL, exercising verification and
     dispatch end to end without waiting for new bank data."""
 
-    @pytest.mark.asyncio
     async def test_fires_for_each_plaid_connection(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, conn: FinanceConnection
     ) -> None:
-        conn = await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        client = FakePlaidClient([], [])
+        client = FakePlaidClient()
+
         fired = await connections.fire_sandbox_webhook(
             async_db_session, owner_user_id=1, client=client
         )
-        assert fired == [conn.id]
-        assert client.fired_webhooks == [("tok", "SYNC_UPDATES_AVAILABLE")]
 
-    @pytest.mark.asyncio
+        assert fired == [conn.id]
+        assert client.called("fire_webhook") == [("tok", "SYNC_UPDATES_AVAILABLE")]
+
+    @pytest.mark.usefixtures("conn")
     async def test_refuses_outside_sandbox(
         self, async_db_session: AsyncSession
     ) -> None:
-        from app.services.finance.adapters.providers.plaid import PlaidError
-
-        await connections.create_plaid_connection(
-            async_db_session, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
-        client = FakePlaidClient([], [])
+        client = FakePlaidClient()
         client.environment = "production"
+
         with pytest.raises(PlaidError):
             await connections.fire_sandbox_webhook(
                 async_db_session, owner_user_id=1, client=client
             )
-        assert client.fired_webhooks == []
+
+        assert client.calls == []
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _jwt(
+    private_key: ec.EllipticCurvePrivateKey,
+    body: bytes,
+    *,
+    alg: str = "ES256",
+    age: int = 0,
+) -> str:
+    """What Plaid sends beside ``body``, ``age`` seconds ago."""
+    header = {"alg": alg, "kid": "test-kid-1", "typ": "JWT"}
+    claims = {
+        "iat": int(time.time()) - age,
+        "request_body_sha256": hashlib.sha256(body).hexdigest(),
+    }
+    signed = ".".join(_b64url(json.dumps(part).encode()) for part in (header, claims))
+    der = private_key.sign(signed.encode(), ec.ECDSA(hashes.SHA256()))
+    r, s = decode_dss_signature(der)
+    return f"{signed}.{_b64url(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}"
 
 
 class TestPlaidWebhookVerification:
-    """FIN-21: the webhook endpoint only processes requests carrying a valid
+    """The webhook endpoint only processes requests carrying a valid
     Plaid-Verification ES256 JWT whose body hash matches the raw body."""
 
-    @staticmethod
-    def _make_key():
-        from cryptography.hazmat.primitives.asymmetric import ec
+    @pytest.fixture
+    def key(self) -> ec.EllipticCurvePrivateKey:
+        return ec.generate_private_key(ec.SECP256R1())
 
-        private_key = ec.generate_private_key(ec.SECP256R1())
-        numbers = private_key.public_key().public_numbers()
-
-        def b64url(data: bytes) -> str:
-            import base64
-
-            return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
-
+    @pytest.fixture
+    def client(self, key: ec.EllipticCurvePrivateKey) -> PlaidClient:
+        """One that Plaid gives the public half of ``key``."""
+        numbers = key.public_key().public_numbers()
         jwk = {
             "alg": "ES256",
             "kty": "EC",
             "crv": "P-256",
             "use": "sig",
             "kid": "test-kid-1",
-            "x": b64url(numbers.x.to_bytes(32, "big")),
-            "y": b64url(numbers.y.to_bytes(32, "big")),
+            "x": _b64url(numbers.x.to_bytes(32, "big")),
+            "y": _b64url(numbers.y.to_bytes(32, "big")),
         }
-        return private_key, jwk
-
-    @staticmethod
-    def _make_jwt(
-        private_key,
-        body: bytes,
-        *,
-        kid: str = "test-kid-1",
-        alg: str = "ES256",
-        iat: int | None = None,
-        body_sha: str | None = None,
-    ) -> str:
-        import base64
-        import hashlib
-        import json
-        import time
-
-        from cryptography.hazmat.primitives import hashes
-        from cryptography.hazmat.primitives.asymmetric import ec
-        from cryptography.hazmat.primitives.asymmetric.utils import (
-            decode_dss_signature,
-        )
-
-        def b64url(data: bytes) -> str:
-            return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
-
-        header = {"alg": alg, "kid": kid, "typ": "JWT"}
-        claims = {
-            "iat": int(time.time()) if iat is None else iat,
-            "request_body_sha256": body_sha or hashlib.sha256(body).hexdigest(),
-        }
-        signing_input = (
-            b64url(json.dumps(header).encode())
-            + "."
-            + b64url(json.dumps(claims).encode())
-        )
-        der = private_key.sign(signing_input.encode(), ec.ECDSA(hashes.SHA256()))
-        r, s = decode_dss_signature(der)
-        signature = r.to_bytes(32, "big") + s.to_bytes(32, "big")
-        return signing_input + "." + b64url(signature)
-
-    def _client(self, jwk):
-        from app.services.finance.adapters.providers.plaid import PlaidClient
 
         class KeyedClient(PlaidClient):
-            def __init__(self) -> None:
-                super().__init__(client_id="id", secret="sec", environment="sandbox")
-
-            async def get_webhook_verification_key(self, key_id: str):
+            async def get_webhook_verification_key(self, key_id: str) -> dict[str, Any]:
                 assert key_id == jwk["kid"]
                 return jwk
 
-        return KeyedClient()
+        return KeyedClient(client_id="id", secret="sec", environment="sandbox")
 
-    @pytest.mark.asyncio
-    async def test_valid_jwt_verifies_and_returns_payload(self) -> None:
-        private_key, jwk = self._make_key()
-        body = b'{"webhook_type": "TRANSACTIONS", "item_id": "item-1"}'
-        token = self._make_jwt(private_key, body)
-        payload = await self._client(jwk).verify_webhook(body, token)
-        assert payload["webhook_type"] == "TRANSACTIONS"
+    async def test_valid_jwt_verifies_and_returns_payload(
+        self, client: PlaidClient, key: ec.EllipticCurvePrivateKey
+    ) -> None:
+        body = json.dumps(_UPDATES).encode()
 
-    @pytest.mark.asyncio
-    async def test_tampered_body_is_rejected(self) -> None:
-        from app.services.finance.adapters.providers.plaid import PlaidError
+        assert await client.verify_webhook(body, _jwt(key, body)) == _UPDATES
 
-        private_key, jwk = self._make_key()
-        token = self._make_jwt(private_key, b'{"item_id": "item-1"}')
-        with pytest.raises(PlaidError):
-            await self._client(jwk).verify_webhook(b'{"item_id": "item-EVIL"}', token)
+    @pytest.mark.parametrize(
+        ("signed", "forged", "why"),
+        [
+            ({"body": b'{"item_id": "item-1"}'}, False, "body hash does not match"),
+            ({"alg": "none"}, False, "unexpected JWT alg 'none'"),
+            ({"age": 600}, False, "missing iat or too old"),
+            ({}, True, "signature verification failed"),
+        ],
+        ids=["tampered-body", "alg", "stale", "another-key"],
+    )
+    async def test_anything_else_is_rejected(
+        self,
+        signed: dict[str, Any],
+        forged: bool,
+        why: str,
+        client: PlaidClient,
+        key: ec.EllipticCurvePrivateKey,
+    ) -> None:
+        signer = ec.generate_private_key(ec.SECP256R1()) if forged else key
+        token = _jwt(signer, **{"body": b"{}", **signed})
 
-    @pytest.mark.asyncio
-    async def test_non_es256_alg_is_rejected(self) -> None:
-        from app.services.finance.adapters.providers.plaid import PlaidError
+        with pytest.raises(PlaidError, match=why):
+            await client.verify_webhook(b"{}", token)
 
-        private_key, jwk = self._make_key()
-        body = b"{}"
-        token = self._make_jwt(private_key, body, alg="none")
-        with pytest.raises(PlaidError):
-            await self._client(jwk).verify_webhook(body, token)
-
-    @pytest.mark.asyncio
-    async def test_stale_iat_is_rejected(self) -> None:
-        import time
-
-        from app.services.finance.adapters.providers.plaid import PlaidError
-
-        private_key, jwk = self._make_key()
-        body = b"{}"
-        token = self._make_jwt(private_key, body, iat=int(time.time()) - 600)
-        with pytest.raises(PlaidError):
-            await self._client(jwk).verify_webhook(body, token)
-
-    @pytest.mark.asyncio
-    async def test_wrong_key_signature_is_rejected(self) -> None:
-        from app.services.finance.adapters.providers.plaid import PlaidError
-
-        _key_a, jwk = self._make_key()
-        other_key, _jwk_b = self._make_key()
-        body = b"{}"
-        token = self._make_jwt(other_key, body)  # signed by a different key
-        with pytest.raises(PlaidError):
-            await self._client(jwk).verify_webhook(body, token)
-
-    @pytest.mark.asyncio
     async def test_webhook_route_rejects_missing_header(
-        self, async_client_with_db
+        self, async_client_with_db: TestClient
     ) -> None:
         response = async_client_with_db.post(
-            "/api/v1/finance/webhook/plaid",
-            json={"webhook_type": "TRANSACTIONS", "item_id": "item-1"},
+            "/api/v1/finance/webhook/plaid", json=_UPDATES
         )
+
         assert response.status_code == 401
         assert "Plaid-Verification" in response.json()["detail"]
 
 
-class TestPlaidSyncAudit:
-    """FIN-20 auditability + atomicity: every sync pass writes a
-    ``finance_import_batch`` row (cursors before/after), and a mid-sync failure
-    never advances the cursor past pages that were not applied."""
+async def test_a_body_that_is_not_json_is_a_plaid_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An HTML 502 from an upstream proxy, say, and not a raw
+    JSONDecodeError."""
+    bad_gateway = httpx.Response(502, text="<html>Bad Gateway</html>")
+    web_answers(monkeypatch, lambda _: bad_gateway)
+    client = PlaidClient(client_id="id", secret="sec", environment="sandbox")
 
-    async def _connect(self, db: AsyncSession):
-        return await connections.create_plaid_connection(
-            db, owner_user_id=1, access_token="tok", item_id="item-1"
-        )
+    with pytest.raises(PlaidError) as exc:
+        await client._post("/accounts/get", {"access_token": "tok"})
 
-    async def _batches(self, db: AsyncSession) -> list[FinanceImportBatch]:
-        return list(
-            (
-                await db.exec(
-                    select(FinanceImportBatch).where(
-                        FinanceImportBatch.source_type == "plaid_sync"
-                    )
-                )
-            ).all()
-        )
-
-    @pytest.mark.asyncio
-    async def test_each_sync_writes_an_audit_batch(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        conn = await self._connect(async_db_session)
-        client = FakePlaidClient(_ACCOUNTS, _TXNS, always=True)
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        batches = await self._batches(async_db_session)
-        assert len(batches) == 1
-        first = batches[0]
-        assert first.connection_id == conn.id
-        assert first.sync_cursor_before is None  # first pull starts from scratch
-        assert first.sync_cursor_after == "cursor-1"
-        assert first.rows_inserted == 2
-        assert first.rows_updated == 0
-        assert first.status == "committed"
-        assert first.finished_at is not None
-
-        # Imported rows FK back to their batch (the reversible unit).
-        txns = (
-            await async_db_session.exec(
-                select(FinanceTransaction).where(FinanceTransaction.source == "plaid")
-            )
-        ).all()
-        assert all(t.import_batch_id == first.id for t in txns)
-
-        # A second pass is its own audit row, resuming from the prior cursor.
-        await connections.sync_plaid_connection(async_db_session, conn, client=client)
-        batches = await self._batches(async_db_session)
-        assert len(batches) == 2
-        second = next(b for b in batches if b.id != first.id)
-        assert second.sync_cursor_before == "cursor-1"
-        assert second.rows_inserted == 0
-        assert second.rows_updated == 2
-
-    @pytest.mark.asyncio
-    async def test_midsync_failure_never_advances_the_cursor(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        from app.services.finance.adapters.providers.plaid import PlaidError
-
-        class ExplodesOnPageTwo(FakePlaidClient):
-            async def sync_transactions(self, _access_token, cursor=None):
-                if cursor == "page-1":
-                    raise PlaidError("INTERNAL_SERVER_ERROR", "boom on page 2")
-                return {
-                    "added": [_TXNS[0]],
-                    "modified": [],
-                    "removed": [],
-                    "next_cursor": "page-1",
-                    "has_more": True,
-                }
-
-        conn = await self._connect(async_db_session)
-        with pytest.raises(PlaidError):
-            await connections.sync_plaid_connection(
-                async_db_session,
-                conn,
-                client=ExplodesOnPageTwo(_ACCOUNTS, []),
-            )
-        # THE atomicity invariant: no cursor advance, no partial rows, no
-        # committed batch for a pull that did not fully apply.
-        assert conn.sync_cursor is None
-        txns = (
-            await async_db_session.exec(
-                select(FinanceTransaction).where(FinanceTransaction.source == "plaid")
-            )
-        ).all()
-        assert txns == []
-        assert all(
-            b.status != "committed" for b in await self._batches(async_db_session)
-        )
-
-        # Recovery: the next run starts from the last committed cursor and
-        # applies everything exactly once.
-        result = await connections.sync_plaid_connection(
-            async_db_session, conn, client=FakePlaidClient(_ACCOUNTS, _TXNS)
-        )
-        assert result.added == 2
-        assert conn.sync_cursor == "cursor-1"
-        _txns, total = await svc.list_transactions(owner_user_id=1)
-        assert total == 2
-
-
-class TestPlaidClientPost:
-    @pytest.mark.asyncio
-    async def test_non_json_body_raises_plaid_error(self, monkeypatch) -> None:
-        """A non-JSON body (e.g. an HTML 502 from an upstream proxy) surfaces as
-        a PlaidError, not a raw JSONDecodeError."""
-        from app.services.finance.adapters.providers import plaid as plaid_mod
-        from app.services.finance.adapters.providers.plaid import (
-            PlaidClient,
-            PlaidError,
-        )
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(502, text="<html>Bad Gateway</html>")
-
-        real_async_client = httpx.AsyncClient
-
-        def fake_async_client(*args, **kwargs):
-            kwargs["transport"] = httpx.MockTransport(handler)
-            return real_async_client(*args, **kwargs)
-
-        monkeypatch.setattr(plaid_mod.httpx, "AsyncClient", fake_async_client)
-        client = PlaidClient(client_id="id", secret="sec", environment="sandbox")
-        with pytest.raises(PlaidError) as exc:
-            await client._post("/accounts/get", {"access_token": "tok"})
-        assert exc.value.error_code == "invalid_response"
+    assert exc.value.error_code == "invalid_response"
 {%- endif %}

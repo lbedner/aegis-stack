@@ -10,7 +10,7 @@ from sqlmodel import Field, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from tests._services import Finds, Reruns
-from tests._session import Own, in_turn, make_own_tables
+from tests._session import Own, make_own_tables
 
 
 class Line(Own, table=True):
@@ -77,7 +77,6 @@ async def db(async_db_session: AsyncSession) -> AsyncSession:
     return async_db_session
 
 
-@in_turn
 @pytest.mark.parametrize(
     ("facts", "test"),
     [
@@ -92,7 +91,6 @@ async def test_what_works_passes(facts: type[Any], test: str, db: AsyncSession) 
     await getattr(facts(), test)(db)
 
 
-@in_turn
 @pytest.mark.parametrize(
     ("broken", "facts", "test"),
     [

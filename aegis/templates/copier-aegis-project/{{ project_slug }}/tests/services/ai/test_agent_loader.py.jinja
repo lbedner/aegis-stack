@@ -1,15 +1,32 @@
 """Tests for the agent config loader (DB source, fallback, cache)."""
 {% if ai_backend != "memory" %}
 
+{% if ai_framework == "pydantic-ai" -%}
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
-{%- if ai_framework == "pydantic-ai" %}
 from typing import Any, TypedDict
+{%- else -%}
+from collections.abc import Generator
 {%- endif %}
 
 import pytest
+from sqlmodel import col, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+{%- if ai_framework == "pydantic-ai" %}
+from app.core.config import settings
+{%- endif %}
+from app.core.time import utcnow
+{%- if ai_framework == "pydantic-ai" %}
+from app.core.tools import (
+    REFUSED_IN_A_SCRIPT,
+    Refused,
+    current_conversation_id,
+    register_tool,
+    unregister_tool,
+)
+from app.services.ai.domains.chat import cards
+{%- endif %}
 from app.services.ai.domains.chat.agent_loader import (
     DEFAULT_AGENT_SLUG,
     AgentConfig,
@@ -20,8 +37,12 @@ from app.services.ai.domains.chat.agent_loader import (
     invalidate_agent_cache,
     resolve_agent,
 )
+{%- if ai_framework == "pydantic-ai" %}
+from app.services.ai.domains.chat.chat_kit.run_code_guard import AGAIN
+{%- endif %}
 from app.services.ai.domains.chat.prompts import length_section
 from app.services.ai.models import Agent, AgentTool, Tool
+from app.services.ai.models.agents import AgentPromptChange
 from app.services.ai.models.answer_length import RULE, SEEDED, AnswerLength
 from app.services.ai.models.providers import AIProvider
 from tests.services.ai._agents import add_agent
@@ -36,14 +57,6 @@ def clean_cache() -> Generator[None]:
     invalidate_agent_cache()
 
 
-@pytest.fixture
-def session(async_db_session: AsyncSession) -> AsyncSession:
-    """The root conftest's transactional async session (rolled back per
-    test). A bare local engine cannot create this project's schema-qualified
-    tables (finance, scheduler, ...)."""
-    return async_db_session
-
-
 async def _add_agent(session: AsyncSession, **overrides: object) -> Agent:
     """Support, unless ``overrides`` say otherwise."""
     fields: dict[str, object] = {
@@ -54,6 +67,15 @@ async def _add_agent(session: AsyncSession, **overrides: object) -> Agent:
         "max_tokens": 512,
     } | overrides
     return await add_agent(session, **fields)  # type: ignore[arg-type]
+
+
+async def _grant(session: AsyncSession, agent: Agent, name: str, **fields: bool) -> None:
+    tool = Tool(name=name, **fields)
+    session.add(tool)
+    # Flushed, not committed: the ids stay loaded, nothing to re-select.
+    await session.flush()
+    session.add(AgentTool(agent_id=agent.id, tool_id=tool.id))
+    await session.commit()
 
 
 class TestResolveFromDb:
@@ -84,8 +106,6 @@ class TestResolveFromDb:
     async def test_its_lengths_are_the_rows_text(self, session: AsyncSession) -> None:
         """How long it answers is the ``answer_length`` rows' text, as
         edited: the code holds only the seeds a new table starts with."""
-        from sqlmodel import col, update
-
         await _add_agent(session, answer_length="detailed")
         level = col(AnswerLength.key) == "detailed"
         await session.exec(update(AnswerLength).where(level).values(text="All of it."))
@@ -104,8 +124,6 @@ class TestResolveFromDb:
     ) -> None:
         """The code's fallback agent reads the same rows: an edited length
         reaches it as it reaches any agent with a row."""
-        from sqlmodel import col, update
-
         normal = col(AnswerLength.key) == "normal"
         await session.exec(update(AnswerLength).where(normal).values(text="Say it."))
         await session.commit()
@@ -131,36 +149,20 @@ class TestResolveFromDb:
         assert (cloud.model_id, cloud.provider) == ("gpt-6-luna", AIProvider.OPENAI)
         assert (local.model_id, local.provider) == ("qwen3:4b", AIProvider.OLLAMA)
 
-    async def test_code_mode_flag_survives_resolution(
-        self, session: AsyncSession
+    @pytest.mark.parametrize(("said", "on"), [({"code_mode": True}, True), ({}, False)])
+    async def test_code_mode_is_the_rows_and_off_unless_said(
+        self, session: AsyncSession, said: dict[str, bool], on: bool
     ) -> None:
-        await _add_agent(session, code_mode=True)
+        await _add_agent(session, **said)
 
         config = await resolve_agent("support", session=session)
 
-        assert config.code_mode is True
-
-    async def test_code_mode_defaults_off(self, session: AsyncSession) -> None:
-        await _add_agent(session)
-
-        config = await resolve_agent("support", session=session)
-
-        assert config.code_mode is False
+        assert config.code_mode is on
 
     async def test_only_active_tools_are_exposed(self, session: AsyncSession) -> None:
         agent = await _add_agent(session)
-        active = Tool(name="lookup")
-        disabled = Tool(name="dangerous", is_active=False)
-        session.add(active)
-        session.add(disabled)
-        await session.commit()
-        # Commit expires instances; re-load before touching .id in async land.
-        await session.refresh(agent)
-        await session.refresh(active)
-        await session.refresh(disabled)
-        session.add(AgentTool(agent_id=agent.id, tool_id=active.id))
-        session.add(AgentTool(agent_id=agent.id, tool_id=disabled.id))
-        await session.commit()
+        await _grant(session, agent, "lookup")
+        await _grant(session, agent, "dangerous", is_active=False)
 
         config = await resolve_agent("support", session=session)
 
@@ -168,6 +170,27 @@ class TestResolveFromDb:
 
 
 {%- if ai_framework == "pydantic-ai" %}
+def _code_mode(*tool_names: str) -> AgentConfig:
+    """A code-mode agent: the tests that use it vary only its tools."""
+    return AgentConfig(
+        slug="coder",
+        name="Coder",
+        system_prompt="...",
+        model_id=None,
+        temperature=0.4,
+        max_tokens=900,
+        tool_names=tool_names,
+        code_mode=True,
+    )
+
+
+def _sandbox(config: AgentConfig) -> Any:
+    """The code-mode capability ``config``'s agent runs its scripts in."""
+    return next(
+        cap for cap in agent_capabilities(config) if type(cap).__name__ == "CodeMode"
+    )
+
+
 class TestCodeModeSplitsReadsFromWrites:
     """Code mode sandboxes the data tools, never the memory writes.
 
@@ -175,31 +198,17 @@ class TestCodeModeSplitsReadsFromWrites:
     user should be able to see in the tool trail has to stay a native
     call. This is also the seam the propose/approve queue needs later.
     """
-
-    def _code_mode_tools(self, config: AgentConfig) -> list[str]:
-        capabilities = agent_capabilities(config)
-        code_mode = next(
-            cap for cap in capabilities if type(cap).__name__ == "CodeMode"
-        )
-        return list(code_mode.tools)
-
-    def test_write_tools_stay_native(self) -> None:
-        config = AgentConfig(
-            slug="finance-assistant",
-            name="Finance Assistant",
-            system_prompt="...",
-            model_id=None,
-            temperature=0.4,
-            max_tokens=900,
-            tool_names=("ledger", "accounts", "save_memory"),
-            code_mode=True,
-        )
-
-        sandboxed = self._code_mode_tools(config)
-
-        assert "ledger" in sandboxed
-        assert "accounts" in sandboxed
-        assert "save_memory" not in sandboxed
+    @pytest.mark.parametrize(
+        ("held", "sandboxed"),
+        [
+            (("ledger", "accounts", "save_memory"), ["ledger", "accounts"]),
+            (("ledger", "accounts"), ["ledger", "accounts"]),
+        ],
+    )
+    def test_only_the_reads_are_sandboxed(
+        self, held: tuple[str, ...], sandboxed: list[str]
+    ) -> None:
+        assert list(_sandbox(_code_mode(*held)).tools) == sandboxed
 
     def test_a_registry_declared_native_write_stays_out_of_the_sandbox(
         self,
@@ -208,8 +217,6 @@ class TestCodeModeSplitsReadsFromWrites:
         (effect="proposes"); the loader asks the registry instead of
         keeping a hardcoded list. This is how ``propose`` - the queue's
         one write tool - stays a visible native call."""
-        from app.core.tools import register_tool, unregister_tool
-
         register_tool(
             "propose_test_tool",
             lambda: None,
@@ -217,44 +224,24 @@ class TestCodeModeSplitsReadsFromWrites:
             replace=True,
         )
         try:
-            config = AgentConfig(
-                slug="finance-assistant",
-                name="Finance Assistant",
-                system_prompt="...",
-                model_id=None,
-                temperature=0.4,
-                max_tokens=900,
-                tool_names=("ledger", "propose_test_tool"),
-                code_mode=True,
-            )
-            sandboxed = self._code_mode_tools(config)
+            config = _code_mode("ledger", "propose_test_tool")
+            sandboxed = list(_sandbox(config).tools)
         finally:
             unregister_tool("propose_test_tool")
 
-        assert "ledger" in sandboxed
-        assert "propose_test_tool" not in sandboxed
-
-    def test_read_only_agent_sandboxes_everything(self) -> None:
-        config = AgentConfig(
-            slug="reader",
-            name="Reader",
-            system_prompt="...",
-            model_id=None,
-            temperature=0.4,
-            max_tokens=900,
-            tool_names=("ledger", "accounts"),
-            code_mode=True,
-        )
-
-        assert self._code_mode_tools(config) == ["ledger", "accounts"]
+        assert sandboxed == ["ledger"]
 {%- endif %}
 
 
 class TestFallback:
-    async def test_missing_row_falls_back_to_default(
-        self, session: AsyncSession
+    @pytest.mark.parametrize("row", [None, {"is_active": False}])
+    async def test_with_no_active_row_the_codes_agent_answers(
+        self, session: AsyncSession, row: dict[str, bool] | None
     ) -> None:
         """Empty DB (memory-mode parity): the code default is the agent."""
+        if row is not None:
+            await _add_agent(session, slug=DEFAULT_AGENT_SLUG, **row)
+
         config = await resolve_agent(DEFAULT_AGENT_SLUG, session=session)
 
         assert config == default_agent_config()
@@ -269,13 +256,6 @@ class TestFallback:
         second = await resolve_agent("support", session=session)
 
         assert second.system_prompt == "You are support."
-
-    async def test_inactive_agent_falls_back(self, session: AsyncSession) -> None:
-        await _add_agent(session, is_active=False)
-
-        config = await resolve_agent("support", session=session)
-
-        assert config == default_agent_config()
 
 
 @pytest.mark.queryspy(threshold=4)  # each resolve reads the prompt version
@@ -299,66 +279,29 @@ class TestCache:
         fresh = await resolve_agent("support", session=session)
         assert fresh.system_prompt == "Updated."
 
-    async def test_a_recorded_change_from_another_process_reaches_the_next_turn(
-        self, session: AsyncSession
+    @pytest.mark.parametrize("recorded", [True, False])
+    async def test_a_change_from_another_process_reaches_the_next_turn(
+        self, session: AsyncSession, recorded: bool
     ) -> None:
-        """The CLI writes in its own process, where this cache never
-        hears of it; the recorded change is what tells it."""
-        from app.services.ai.models.agents import AgentPromptChange
-
+        """The CLI writes in its own process, where this cache never hears
+        of it: the recorded prompt change tells it, or, for a grant, which
+        records none, the row's stamp (``updated_at``)."""
         agent = await _add_agent(session)
         await resolve_agent("support", session=session)
 
         agent.system_prompt = "Updated."
+        if recorded:
+            change = AgentPromptChange(
+                agent_id=agent.id, system_prompt="Updated.", source="cli"
+            )
+            session.add(change)
+        else:
+            agent.updated_at = utcnow()
         session.add(agent)
-        session.add(
-            AgentPromptChange(agent_id=agent.id, system_prompt="Updated.", source="cli")
-        )
         await session.commit()
 
         fresh = await resolve_agent("support", session=session)
         assert fresh.system_prompt == "Updated."
-
-    async def test_an_edit_from_another_process_reaches_the_next_turn(
-        self, session: AsyncSession
-    ) -> None:
-        """A grant made by the CLI records no prompt change: its stamp
-        (``updated_at``) is what tells this process's cache."""
-        from app.core.time import utcnow
-
-        agent = await _add_agent(session)
-        await resolve_agent("support", session=session)
-
-        agent.code_mode = True
-        agent.updated_at = utcnow()
-        session.add(agent)
-        await session.commit()
-
-        fresh = await resolve_agent("support", session=session)
-        assert fresh.code_mode is True
-
-    async def test_invalidate_all_clears_every_slug(
-        self, session: AsyncSession
-    ) -> None:
-        agent = await _add_agent(session)
-        await resolve_agent("support", session=session)
-
-        agent.name = "Renamed"
-        session.add(agent)
-        await session.commit()
-
-        invalidate_agent_cache()
-        fresh = await resolve_agent("support", session=session)
-        assert fresh.name == "Renamed"
-
-
-async def _grant(session: AsyncSession, agent: Agent, name: str) -> None:
-    tool = Tool(name=name)
-    session.add(tool)
-    # Flushed, not committed: the ids stay loaded, nothing to re-select.
-    await session.flush()
-    session.add(AgentTool(agent_id=agent.id, tool_id=tool.id))
-    await session.commit()
 
 
 class TestExtends:
@@ -366,7 +309,6 @@ class TestExtends:
     section (in front, or in place of the parent's of that name) and its
     own model and sampling, so an edit to the
     parent's prompt, tools or modules reaches both."""
-
     async def _family(self, session: AsyncSession, **child: object) -> Agent:
         parent = await _add_agent(
             session,
@@ -387,17 +329,15 @@ class TestExtends:
         data.update(child)
         return await _add_agent(session, **data)
 
-    async def test_the_childs_section_comes_first(self, session: AsyncSession) -> None:
+    async def test_the_childs_section_comes_first_and_the_rest_is_inherited(
+        self, session: AsyncSession
+    ) -> None:
         await self._family(session)
         config = await resolve_agent("writer-voice", session=session)
         # First, because an instruction at the end of a long prompt is the
         # one that gets ignored.
         assert config.system_prompt == "Answer aloud, briefly.\n\nYou are the writer."
         assert config.extends == "writer"
-
-    async def test_tools_and_modules_are_inherited(self, session: AsyncSession) -> None:
-        await self._family(session)
-        config = await resolve_agent("writer-voice", session=session)
         assert config.tool_names == ("lookup",)
         assert config.context_modules == ("notes",)
 
@@ -447,8 +387,6 @@ class TestExtends:
         parent = await resolve_agent("writer", session=session)
         assert parent.system_prompt == "You are the writer."
 
-        from sqlmodel import select
-
         row = (await session.exec(select(Agent).where(Agent.slug == "writer"))).one()
         row.system_prompt = "You are the writer, revised."
         session.add(row)
@@ -458,20 +396,6 @@ class TestExtends:
         child = await resolve_agent("writer-voice", session=session)
         assert child.system_prompt.endswith("You are the writer, revised.")
 {%- if ai_framework == "pydantic-ai" %}
-
-
-def _code_mode(*tool_names: str) -> AgentConfig:
-    """A code-mode agent: the tests that use it vary only its tools."""
-    return AgentConfig(
-        slug="coder",
-        name="Coder",
-        system_prompt="...",
-        model_id=None,
-        temperature=0.4,
-        max_tokens=900,
-        tool_names=tool_names,
-        code_mode=True,
-    )
 
 
 def _run_code_once(code: str, times: int = 1) -> Any:
@@ -527,7 +451,6 @@ class TestAWriteCalledFromAScript:
     fails "Unknown function". A model that only hears what went wrong
     retries the identical script and stalls; the failure says how to
     recover."""
-
     def test_the_hint_names_the_tool_to_call_directly(self) -> None:
         from app.services.ai.domains.chat.chat_kit.run_code_guard import (
             native_write_hint,
@@ -581,8 +504,6 @@ def a_script_function(*also: str) -> Iterator[AgentConfig]:
     """A code-mode agent holding one read, ``find_page``, that answers
     "page about <query>", or an ``error`` for "nothing" (and the tools
     ``also`` names); registered while the block runs."""
-    from app.core.tools import register_tool, unregister_tool
-
     async def find_page(query: str) -> _Page | _NoPage:
         """Find a page."""
         if query == "nothing":
@@ -634,16 +555,6 @@ async def test_a_refusal_inside_a_script_stops_it_with_its_reason() -> None:
     ``draw_card`` answered, and printed "done": she said the card was
     there, and nothing was drawn. A tool that refuses inside a script
     raises there, so the script stops on it and she reads why."""
-    from pydantic_ai import Agent as PydanticAgent
-
-    from app.core.tools import (
-        REFUSED_IN_A_SCRIPT,
-        Refused,
-        register_tool,
-        unregister_tool,
-    )
-    from app.services.ai.domains.chat.tools import resolve_tools
-
     async def draw_it(rows: list[str]) -> Refused:
         """Draw a thing."""
         return Refused(error="rows.0 should be a dictionary")
@@ -651,12 +562,7 @@ async def test_a_refusal_inside_a_script_stops_it_with_its_reason() -> None:
     register_tool("draw_it", draw_it, effect="read", replace=True)
     try:
         config = _code_mode("draw_it")
-        agent = PydanticAgent(
-            _run_code_once('await draw_it(rows=["a"])\nprint("done")'),
-            tools=resolve_tools(config.tool_names),
-            capabilities=agent_capabilities(config),
-        )
-        told = (await agent.run("draw it")).output
+        told = await _answered(config, _run_code_once('await draw_it(rows=["a"])\nprint("done")'))
     finally:
         unregister_tool("draw_it")
 
@@ -669,21 +575,16 @@ async def test_a_read_that_may_refuse_is_typed_as_its_answer_in_a_script() -> No
     sandbox's checker on ``found["options"]``, a key ``Refused`` lacks, so
     a script asking a right question never ran (2026-12-14). In a script
     it is typed as its answer; a refusal raises instead (above)."""
-    from pydantic_ai import Agent as PydanticAgent
-
-    from app.services.ai.domains.chat.tools import resolve_tools
     import app.services.system.stack_menu  # noqa: F401  registers it
 
     config = _code_mode("stack_part")
-    agent = PydanticAgent(
+    told = await _answered(
+        config,
         _run_code_once(
             'found = await stack_part(name="auth")\n'
             'print([option["name"] for option in found["options"]])'
         ),
-        tools=resolve_tools(config.tool_names),
-        capabilities=agent_capabilities(config),
     )
-    told = (await agent.run("what does auth offer")).output
 
     assert "oauth" in told
 
@@ -696,8 +597,6 @@ async def test_a_selection_checked_where_cards_can_be_drawn_is_drawn() -> None:
     from pydantic_ai import Agent as PydanticAgent
     from pydantic_ai.messages import ToolReturnPart
 
-    from app.core.tools import current_conversation_id
-    from app.services.ai.domains.chat.cards import card_stage
     from app.services.ai.domains.chat.tools import resolve_tools
     from app.services.ai.service.trace import sandbox_calls
     import app.services.system.stack_menu  # noqa: F401  registers it
@@ -712,7 +611,7 @@ async def test_a_selection_checked_where_cards_can_be_drawn_is_drawn() -> None:
     )
     token = current_conversation_id.set("a-build")
     try:
-        with card_stage() as staged:
+        with cards.card_stage() as staged:
             run = await agent.run("a login site")
     finally:
         current_conversation_id.reset(token)
@@ -735,23 +634,18 @@ async def test_a_read_of_several_shapes_is_one_in_a_script() -> None:
     union, ``found["rules"]`` failed the checker, ``Buildable`` lacking it,
     as ``Part | Refused`` did. In a script the shapes are one, every key
     there, a key the answer lacks empty."""
-    from pydantic_ai import Agent as PydanticAgent
-
-    from app.services.ai.domains.chat.tools import resolve_tools
     import app.services.system.stack_menu  # noqa: F401  registers it
 
     config = _code_mode("stack_check")
-    agent = PydanticAgent(
+    told = await _answered(
+        config,
         _run_code_once(
             'built = await stack_check(services="ai")\n'
             'refused = await stack_check(components="redis", services="auth")\n'
             'print(len(built["rules"]), refused["command"] or "none", '
             'refused["missing"])'
         ),
-        tools=resolve_tools(config.tool_names),
-        capabilities=agent_capabilities(config),
     )
-    told = (await agent.run("is redis with auth buildable")).output
 
     assert "0 none ['database']" in told
 
@@ -759,23 +653,14 @@ async def test_a_read_of_several_shapes_is_one_in_a_script() -> None:
 async def test_no_card_is_drawn_for_an_agent_that_draws_none() -> None:
     """The draw is the agent's own: one that may check a selection but
     holds no ``draw_card`` has nothing drawn for it."""
-    from pydantic_ai import Agent as PydanticAgent
-
-    from app.core.tools import current_conversation_id
-    from app.services.ai.domains.chat.cards import card_stage
-    from app.services.ai.domains.chat.tools import resolve_tools
     import app.services.system.stack_menu  # noqa: F401  registers it
 
     config = _code_mode("stack_check")
-    agent = PydanticAgent(
-        _run_code_once('print(await stack_check(components="database"))'),
-        tools=resolve_tools(config.tool_names),
-        capabilities=agent_capabilities(config),
-    )
+    script = 'print(await stack_check(components="database"))'
     token = current_conversation_id.set("a-check")
     try:
-        with card_stage() as staged:
-            await agent.run("is a database buildable")
+        with cards.card_stage() as staged:
+            await _answered(config, _run_code_once(script))
     finally:
         current_conversation_id.reset(token)
 
@@ -805,8 +690,6 @@ async def test_a_script_that_drew_no_card_on_a_heard_turn_is_told_so(
     drew nothing and read them out (2026-12-20): the rule sat in the
     prompt, far from where she decides. The script's own result says it,
     the last thing she reads before she speaks."""
-    from app.services.ai.domains.chat import cards
-
     with a_script_function(*also) as config, cards.card_stage(heard):
         told = await _answered(config, _run_code_once(code))
 
@@ -817,14 +700,11 @@ async def test_a_script_that_drew_no_card_on_a_heard_turn_is_told_so(
 class TestAScriptSentAgain:
     """A script run a moment ago is given back with ``AGAIN``, not run
     again."""
-
     async def test_it_reads_what_the_script_printed_not_how_it_was_kept(
         self,
     ) -> None:
         """The repeat was the whole kept return written out (every inner
         call's own return, the harness's parts), not the script's result."""
-        from app.services.ai.domains.chat.chat_kit.run_code_guard import AGAIN
-
         with a_script_function() as config:
             told = await _answered(config, _run_code_once(_PRINTS, times=2))
 
@@ -832,17 +712,12 @@ class TestAScriptSentAgain:
         assert "ToolReturn(" not in told and "metadata" not in told
 
     async def test_a_scripts_own_value_reads_as_it_did_the_first_time(self) -> None:
-        from app.services.ai.domains.chat.chat_kit.run_code_guard import AGAIN
-
         with a_script_function() as config:
             told = await _answered(config, _run_code_once('{"ok": True}', times=2))
 
         assert told == '{"ok":true}' + f"\n\n{AGAIN}"
 
     async def test_it_still_says_no_card_was_drawn(self) -> None:
-        from app.services.ai.domains.chat import cards
-        from app.services.ai.domains.chat.chat_kit.run_code_guard import AGAIN
-
         with a_script_function("draw_card") as config, cards.card_stage(heard=True):
             told = await _answered(config, _run_code_once(_PRINTS, times=2))
 
@@ -854,9 +729,6 @@ class TestAScriptSentAgain:
         """Given back, it said its card was up while nothing was drawn:
         on a call the guard outlives the turn, and the page showed the
         card of whatever was asked since."""
-        from app.services.ai.domains.chat import cards
-        from app.services.ai.domains.chat.chat_kit.run_code_guard import AGAIN
-
         monkeypatch.setattr(cards, "drew", lambda: True)
         with a_script_function("draw_card") as config:
             told = await _answered(config, _run_code_once(_PRINTS, times=2))
@@ -875,7 +747,7 @@ class TestAScriptSentAgain:
         with a_script_function() as config:
             told = await _answered(config, _run_code_once(_PRINTS, times=2))
 
-        assert run_code_guard.AGAIN not in told and "page about x" in told
+        assert AGAIN not in told and "page about x" in told
 
 
 async def test_run_code_asks_for_one_script_not_a_repl() -> None:
@@ -902,21 +774,13 @@ class TestCodeModeLimits:
     """Scripts run inside the webserver process, and any chat can start
     one: each is held to the configured time and memory, and a user runs
     one at a time."""
-
     def test_the_configured_limits_are_the_sandboxes(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from app.core.config import settings
-
         monkeypatch.setattr(settings, "AI_CODE_MODE_MAX_SECONDS", 7.0)
         monkeypatch.setattr(settings, "AI_CODE_MODE_MAX_MEMORY_BYTES", 12345678)
-        code_mode = next(
-            cap
-            for cap in agent_capabilities(_code_mode("lookup"))
-            if type(cap).__name__ == "CodeMode"
-        )
 
-        assert code_mode.resource_limits == {
+        assert _sandbox(_code_mode("lookup")).resource_limits == {
             "max_duration_seconds": 7.0,
             "max_memory": 12345678,
         }
@@ -932,19 +796,12 @@ class TestCodeModeLimits:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The setting reaches Monty itself, not just the capability."""
-        from pydantic_ai import Agent as PydanticAgent
-
-        from app.core.config import settings
-
         monkeypatch.setattr(settings, "AI_CODE_MODE_MAX_MEMORY_BYTES", 1024 * 1024)
-        agent = PydanticAgent(
-            _run_code_once("x = [0] * 5_000_000\nlen(x)"),
-            capabilities=agent_capabilities(_code_mode()),
+        told = await _answered(
+            _code_mode(), _run_code_once("x = [0] * 5_000_000\nlen(x)")
         )
 
-        result = await agent.run("allocate")
-
-        assert "memory limit exceeded" in result.output
+        assert "memory limit exceeded" in told
 
     @pytest.mark.parametrize(
         ("users", "overlapped"),
@@ -1019,7 +876,6 @@ async def _returned(tool: str, result: Any, *, code_mode: bool = True) -> Any:
 class TestRunCodeShowsDollars:
     """A script's result is its own dict, past the tools' seam: its cents
     get their dollars where it reaches the model."""
-
     async def test_a_run_code_result_carries_dollars(self) -> None:
         from pydantic_ai.messages import ToolReturn
 

@@ -1,5 +1,5 @@
 {%- if finance_snaptrade %}
-"""Tests for the SnapTrade connection flow + sync — a mocked client returning
+"""Tests for the SnapTrade connection flow + sync: a mocked client returning
 payloads in the shape of the SDK's typed responses.
 
 Plain ``.py`` (only generated when ``finance_snaptrade`` is selected). No
@@ -7,16 +7,29 @@ network: ``FakeSnapTradeClient`` stands in for ``SnapTradeClient``.
 """
 
 from datetime import date, timedelta
+from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
 import pytest
-from sqlmodel import func, select
+from snaptrade_client.apis.tags.account_information_api import AccountInformationApi
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.adapters.providers import connections
-from app.services.finance.models import FinanceSecurity
+from app.services.finance.adapters.providers.snaptrade import (
+    SnapTradeClient,
+    SnapTradeError,
+)
+from app.services.finance.models import (
+    FinanceAccount,
+    FinanceConnection,
+    FinanceHolding,
+    FinanceSecurity,
+    FinanceTrade,
+)
 from app.services.finance.service import FinanceService
 from app.services.finance.utils import current_date
+from tests._services import Reruns
+from tests._session import rows_of
 
 _AAPL_FIGI = "BBG000B9XRY4"
 
@@ -79,7 +92,7 @@ _POSITIONS = {
     ]
 }
 
-# SnapTrade signs ``amount`` positive for cash INTO the account — a BUY is
+# SnapTrade signs ``amount`` positive for cash INTO the account: a BUY is
 # negative. That is already this project's convention (no negation on ingest).
 _ACTIVITIES = {
     "acct-roth": [
@@ -112,82 +125,112 @@ _ACTIVITIES = {
 
 
 class FakeSnapTradeClient:
+    """``linked`` is an owner who finished the portal; ``refuses`` fails the
+    registration until the user is deleted."""
+
     def __init__(
         self,
         *,
-        authorizations=None,
-        accounts=None,
-        positions=None,
-        activities=None,
-        is_personal=False,
-    ):
-        self._authorizations = authorizations or []
-        self._accounts = accounts or []
-        self._positions = positions or {}
-        self._activities = activities or {}
+        linked: bool = True,
+        is_personal: bool = False,
+        refuses: SnapTradeError | None = None,
+    ) -> None:
+        self.linked = linked
         self.is_personal = is_personal
+        self.refuses = refuses
         self.registered: list[str] = []
         self.deleted_users: list[str] = []
         self.removed_authorizations: list[str] = []
         self.activity_pulls: list[str] = []  # account_id per activities call
 
-    async def register_user(self, user_id):
+    async def register_user(self, user_id: str) -> str:
+        if self.refuses is not None and not self.deleted_users:
+            raise self.refuses
         self.registered.append(user_id)
         return "user-secret-1"
 
-    async def delete_user(self, user_id):
+    async def delete_user(self, user_id: str) -> None:
         self.deleted_users.append(user_id)
 
-    async def login_url(
-        self, user_id, user_secret, *, broker=None, custom_redirect=None
-    ):
+    async def login_url(self, *_args: Any, **_kwargs: Any) -> str:
         return "https://app.snaptrade.com/connect?token=abc"
 
-    async def list_authorizations(self, user_id, user_secret):
-        return self._authorizations
+    async def list_authorizations(
+        self, user_id: str, user_secret: str
+    ) -> list[dict[str, Any]]:
+        return _AUTHORIZATIONS if self.linked else []
 
-    async def remove_authorization(self, user_id, user_secret, authorization_id):
+    async def remove_authorization(
+        self, user_id: str, user_secret: str, authorization_id: str
+    ) -> None:
         self.removed_authorizations.append(authorization_id)
 
-    async def list_accounts(self, user_id, user_secret):
-        return self._accounts
+    async def list_accounts(
+        self, user_id: str, user_secret: str
+    ) -> list[dict[str, Any]]:
+        return _ACCOUNTS
 
-    async def get_positions(self, user_id, user_secret, account_id):
-        return self._positions.get(account_id, [])
+    async def get_positions(
+        self, user_id: str, user_secret: str, account_id: str
+    ) -> list[dict[str, Any]]:
+        return _POSITIONS.get(account_id, [])
 
     async def get_activities(
         self,
-        user_id,
-        user_secret,
-        account_id,
+        user_id: str,
+        user_secret: str,
+        account_id: str,
         *,
-        start_date,
-        end_date,
-        offset=0,
-        limit=500,
-    ):
+        start_date: date,
+        end_date: date,
+        offset: int = 0,
+        limit: int = 500,
+    ) -> dict[str, Any]:
         self.activity_pulls.append(account_id)
-        rows = self._activities.get(account_id, [])
+        rows = _ACTIVITIES.get(account_id, [])
         return {
             "data": rows[offset : offset + limit],
             "pagination": {"total": len(rows)},
         }
 
 
-def _client() -> FakeSnapTradeClient:
-    return FakeSnapTradeClient(
-        authorizations=_AUTHORIZATIONS,
-        accounts=_ACCOUNTS,
-        positions=_POSITIONS,
-        activities=_ACTIVITIES,
-    )
+async def _start(
+    db: AsyncSession, client: FakeSnapTradeClient
+) -> tuple[FinanceConnection, str]:
+    return await connections.start_snaptrade_connect(db, owner_user_id=1, client=client)
 
 
-async def _connect_and_complete(db: AsyncSession, client: FakeSnapTradeClient):
-    await connections.start_snaptrade_connect(db, owner_user_id=1, client=client)
+async def _complete(db: AsyncSession, client: FakeSnapTradeClient) -> list[Any]:
     return await connections.complete_snaptrade_connect(
         db, owner_user_id=1, client=client
     )
+
+
+async def _listed(db: AsyncSession) -> list[FinanceConnection]:
+    rows = await connections.list_provider_connections(
+        db, provider="snaptrade", owner_user_id=1
+    )
+    return list(rows)
+
+
+async def _roth(svc: FinanceService) -> FinanceAccount:
+    accounts, _ = await svc.list_accounts(owner_user_id=1)
+    return next(a for a in accounts if a.name == "ROTH IRA")
+
+
+@pytest.fixture
+def client() -> FakeSnapTradeClient:
+    return FakeSnapTradeClient()
+
+
+@pytest.fixture
+async def connection(
+    async_db_session: AsyncSession, client: FakeSnapTradeClient
+) -> FinanceConnection:
+    """One that finished the portal and synced."""
+    connection, _url = await _start(async_db_session, client)
+    await _complete(async_db_session, client)
+    return connection
 
 
 class TestSnapTradeClientCalls:
@@ -196,14 +239,7 @@ class TestSnapTradeClientCalls:
     ``spec``-ed mock of the SDK's own API class is the cheapest place to
     catch it."""
 
-    @pytest.mark.asyncio
     async def test_get_positions_hits_the_sdk_and_unwraps_results(self) -> None:
-        from snaptrade_client.apis.tags.account_information_api import (
-            AccountInformationApi,
-        )
-
-        from app.services.finance.adapters.providers.snaptrade import SnapTradeClient
-
         row = {"instrument": {"id": "sym-aapl", "kind": "stock"}, "units": "10.0"}
         api = MagicMock(spec=AccountInformationApi)
         api.get_all_account_positions.return_value = MagicMock(body={"results": [row]})
@@ -216,116 +252,108 @@ class TestSnapTradeClientCalls:
         )
 
 
-class TestSnapTradeConnect:
-    @pytest.mark.asyncio
-    async def test_start_creates_pending_row_with_encrypted_secret(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        client = _client()
-        connection, url = await connections.start_snaptrade_connect(
-            async_db_session, owner_user_id=1, client=client
+class TestTheSameBrokerageSyncedAgain(Reruns):
+    """A day later, so the activities it knows come round again in the
+    overlap window; each is known by its activity id."""
+
+    writes = (FinanceAccount, FinanceSecurity, FinanceHolding, FinanceTrade)
+    # When the balance was last read moves with each sync.
+    touches: ClassVar[set[str]] = {"updated_at", "balance_as_of"}
+
+    async def given(self, db: AsyncSession) -> None:
+        self.client = FakeSnapTradeClient()
+        self.connection, _url = await _start(db, self.client)
+        self.connection.provider_item_id = "auth-1"
+
+    async def run(self, db: AsyncSession) -> None:
+        self.connection.sync_cursor = (current_date() - timedelta(days=1)).isoformat()
+        result = await connections.sync_snaptrade_connection(
+            db, self.connection, client=self.client
         )
+        assert result.trades == 2, "it was not given the activities again"
+
+
+class TestSnapTradeConnect:
+    async def test_start_creates_pending_row_with_encrypted_secret(
+        self, async_db_session: AsyncSession, client: FakeSnapTradeClient
+    ) -> None:
+        connection, url = await _start(async_db_session, client)
+
         assert url.startswith("https://")
-        assert client.registered == ["user-1"]
         assert connection.provider == "snaptrade"
         assert connection.connection_type == "aggregator_token"
         assert connection.status == "loading"  # portal not completed yet
         assert connection.provider_item_id is None
-        # The userSecret is the credential — never stored in the clear.
+        # The userSecret is the credential, never stored in the clear.
         assert connection.access_token_encrypted != "user-secret-1"
 
-    @pytest.mark.asyncio
-    async def test_start_reuses_the_owners_existing_secret(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        client = _client()
-        await connections.start_snaptrade_connect(
-            async_db_session, owner_user_id=1, client=client
-        )
-        await connections.start_snaptrade_connect(
-            async_db_session, owner_user_id=1, client=client
-        )
         # One SnapTrade user per owner: the second connect must NOT re-register.
+        await _start(async_db_session, client)
         assert client.registered == ["user-1"]
 
-    @pytest.mark.asyncio
     async def test_complete_pending_returns_empty(
         self, async_db_session: AsyncSession
     ) -> None:
-        client = FakeSnapTradeClient()  # portal not finished: no authorizations
-        await connections.start_snaptrade_connect(
-            async_db_session, owner_user_id=1, client=client
-        )
-        results = await connections.complete_snaptrade_connect(
-            async_db_session, owner_user_id=1, client=client
-        )
-        assert results == []  # frontend keeps polling
+        client = FakeSnapTradeClient(linked=False)
+        await _start(async_db_session, client)
 
-    @pytest.mark.asyncio
+        assert await _complete(async_db_session, client) == []  # keep polling
+
+    @pytest.mark.parametrize("is_personal", [False, True])
     async def test_complete_adopts_authorization_and_syncs(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, is_personal: bool, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
-        client = _client()
-        results = await _connect_and_complete(async_db_session, client)
-        assert len(results) == 1
-        assert results[0].accounts == 2
-        assert results[0].holdings == 1
-        assert results[0].trades == 2
+        client = FakeSnapTradeClient(is_personal=is_personal)
+        await _start(async_db_session, client)
 
-        connection_rows = await connections.list_provider_connections(
-            async_db_session, provider="snaptrade", owner_user_id=1
-        )
-        assert len(connection_rows) == 1
-        connection = connection_rows[0]
+        (result,) = await _complete(async_db_session, client)
+
+        assert (result.accounts, result.holdings, result.trades) == (2, 1, 2)
+        assert client.registered == ([] if is_personal else ["user-1"])
+        (connection,) = await _listed(async_db_session)
         assert connection.provider_item_id == "auth-1"
         assert connection.label == "Fidelity"
         assert connection.status == "healthy"
-
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        by_name = {a.name: a for a in accounts}
-        roth = by_name["ROTH IRA"]
+        roth = await _roth(svc)
         assert roth.account_type == "brokerage"
         assert roth.classification == "asset"
-        assert roth.current_balance == 100_010  # $1,000.10 in cents
+        # SnapTrade's balance.total ($1,000.10), not the holdings sum.
+        assert roth.current_balance == 100_010
         assert roth.mask == "1164"  # last 4 of the account number
         assert roth.is_manual is False
 
-    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("connection")
     async def test_sync_maps_positions_and_activity_signs(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self, svc: FinanceService
     ) -> None:
-        client = _client()
-        await _connect_and_complete(async_db_session, client)
+        roth = await _roth(svc)
 
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        roth = next(a for a in accounts if a.name == "ROTH IRA")
-
-        holdings = await svc.list_current_holdings(owner_user_id=1, account_id=roth.id)
-        assert len(holdings) == 1
-        holding, security, value = holdings[0]
+        ((holding, security, value),) = await svc.list_current_holdings(
+            owner_user_id=1, account_id=roth.id
+        )
         assert security.ticker == "AAPL"
         assert security.figi == _AAPL_FIGI
         assert holding.quantity_e8 == 10 * 10**8
         assert holding.cost_basis == 120_000  # 10 shares @ $120.00 avg cost
         assert value == 150_000  # 10 shares @ $150.00
-        # Balance stays SnapTrade's balance.total, not the holdings sum.
-        assert roth.current_balance == 100_010
 
         trades = await svc.list_trades(owner_user_id=1, account_id=roth.id)
-        by_type = {t.type: t for t in trades}
-        assert set(by_type) == {"buy", "dividend"}
-        # SnapTrade amounts arrive in our convention — asserted verbatim.
-        assert by_type["buy"].amount == -150_000  # cash out
-        assert by_type["buy"].quantity_e8 == 10 * 10**8
-        assert by_type["buy"].price == 15_000
-        assert by_type["dividend"].amount == 1_250  # cash in
+        # SnapTrade amounts arrive in our convention: cash out is negative.
+        assert {(t.type, t.amount) for t in trades} == {
+            ("buy", -150_000),
+            ("dividend", 1_250),
+        }
+        buy = next(t for t in trades if t.type == "buy")
+        assert (buy.quantity_e8, buy.price) == (10 * 10**8, 15_000)
 
-    @pytest.mark.asyncio
     async def test_same_figi_as_plaid_lands_on_one_security_row(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        client: FakeSnapTradeClient,
     ) -> None:
-        """FIN-25 acceptance: a security held at a Plaid brokerage AND a
-        SnapTrade brokerage resolves to ONE finance_security row (FIGI merge)."""
+        """A security held at a Plaid brokerage AND a SnapTrade brokerage
+        resolves to ONE finance_security row (FIGI merge)."""
         plaid_row = await svc.upsert_provider_security(
             provider="plaid",
             provider_security_id="plaid-aapl",
@@ -333,89 +361,52 @@ class TestSnapTradeConnect:
             name="Apple Inc.",
             figi=_AAPL_FIGI,
         )
-        await _connect_and_complete(async_db_session, _client())
-        count = (
-            await async_db_session.exec(
-                select(func.count())
-                .select_from(FinanceSecurity)
-                .where(FinanceSecurity.figi == _AAPL_FIGI)
-            )
-        ).one()
-        assert count == 1
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        roth = next(a for a in accounts if a.name == "ROTH IRA")
-        holdings = await svc.list_current_holdings(owner_user_id=1, account_id=roth.id)
-        _holding, security, _value = holdings[0]
-        assert security.id == plaid_row.id  # the SnapTrade sync reused the row
+        await _start(async_db_session, client)
 
-    @pytest.mark.asyncio
+        await _complete(async_db_session, client)
+
+        assert [s.id for s in await rows_of(async_db_session, FinanceSecurity)] == [
+            plaid_row.id
+        ]
+        ((_holding, security, _value),) = await svc.list_current_holdings(
+            owner_user_id=1, account_id=(await _roth(svc)).id
+        )
+        assert security.id == plaid_row.id
+
     async def test_activities_pull_at_most_once_per_day(
-        self, async_db_session: AsyncSession
+        self,
+        async_db_session: AsyncSession,
+        client: FakeSnapTradeClient,
+        connection: FinanceConnection,
     ) -> None:
         """SnapTrade's polling budget: positions refresh every sync, but the
         activities endpoint is hit at most once per day per account."""
-        client = _client()
-        await _connect_and_complete(async_db_session, client)
         assert sorted(client.activity_pulls) == ["acct-401k", "acct-roth"]
+        yesterday = (current_date() - timedelta(days=1)).isoformat()
 
-        connection_rows = await connections.list_provider_connections(
-            async_db_session, provider="snaptrade", owner_user_id=1
-        )
-        connection = connection_rows[0]
-        await connections.sync_snaptrade_connection(
-            async_db_session, connection, client=client
-        )
-        # Same day: no account is pulled again.
-        assert sorted(client.activity_pulls) == ["acct-401k", "acct-roth"]
+        # The same day, then a stale cursor, which re-opens the window.
+        for cursor, pulled in (
+            (connection.sync_cursor, []),
+            (yesterday, ["acct-401k", "acct-roth"]),
+        ):
+            client.activity_pulls.clear()
+            connection.sync_cursor = cursor
+            await connections.sync_snaptrade_connection(
+                async_db_session, connection, client=client
+            )
+            assert sorted(client.activity_pulls) == pulled
 
-        # A stale cursor (yesterday) re-opens the window — one pull per account.
-        connection.sync_cursor = (current_date() - timedelta(days=1)).isoformat()
-        await connections.sync_snaptrade_connection(
-            async_db_session, connection, client=client
-        )
-        assert sorted(client.activity_pulls) == [
-            "acct-401k",
-            "acct-401k",
-            "acct-roth",
-            "acct-roth",
-        ]
-
-    @pytest.mark.asyncio
-    async def test_rewindowed_activities_dedup_by_id(
-        self, svc: FinanceService, async_db_session: AsyncSession
-    ) -> None:
-        client = _client()
-        await _connect_and_complete(async_db_session, client)
-        connection_rows = await connections.list_provider_connections(
-            async_db_session, provider="snaptrade", owner_user_id=1
-        )
-        connection = connection_rows[0]
-        connection.sync_cursor = (current_date() - timedelta(days=1)).isoformat()
-        second = await connections.sync_snaptrade_connection(
-            async_db_session, connection, client=client
-        )
-        assert second.trades == 2  # re-applied from the overlap window...
-
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        roth = next(a for a in accounts if a.name == "ROTH IRA")
-        trades = await svc.list_trades(owner_user_id=1, account_id=roth.id)
-        assert len(trades) == 2  # ...but deduped by activity id
-
-    @pytest.mark.asyncio
     async def test_disconnect_revokes_authorization_and_soft_deletes(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        client: FakeSnapTradeClient,
+        connection: FinanceConnection,
     ) -> None:
-        client = _client()
-        await _connect_and_complete(async_db_session, client)
-        connection_rows = await connections.list_provider_connections(
-            async_db_session, provider="snaptrade", owner_user_id=1
-        )
         ok, revoke = await connections.disconnect_connection(
-            async_db_session,
-            connection_rows[0].id,
-            owner_user_id=1,
-            snaptrade_client=client,
+            async_db_session, connection.id, owner_user_id=1, snaptrade_client=client
         )
+
         assert ok is True
         # Local teardown never waits on the provider round trip - the caller
         # runs the returned revoke AFTER responding (BackgroundTasks).
@@ -423,14 +414,25 @@ class TestSnapTradeConnect:
         assert revoke is not None
         await revoke()
         assert client.removed_authorizations == ["auth-1"]
-        remaining = await connections.list_provider_connections(
-            async_db_session, provider="snaptrade", owner_user_id=1
-        )
-        assert remaining == []
-        accounts, _ = await svc.list_accounts(owner_user_id=1)
-        assert accounts == []
+        assert await _listed(async_db_session) == []
+        assert await svc.list_accounts(owner_user_id=1) == ([], 0)
 
-    @pytest.mark.asyncio
+    async def test_an_undecryptable_secret_leaves_nothing_to_revoke(
+        self,
+        async_db_session: AsyncSession,
+        client: FakeSnapTradeClient,
+        connection: FinanceConnection,
+    ) -> None:
+        """A corrupted or rekeyed ciphertext must not block the teardown."""
+        connection.access_token_encrypted = "not-a-valid-ciphertext"
+
+        disconnected = await connections.disconnect_connection(
+            async_db_session, connection.id, owner_user_id=1, snaptrade_client=client
+        )
+
+        assert disconnected == (True, None)
+        assert await _listed(async_db_session) == []
+
     async def test_personal_key_connect_skips_registration(
         self, async_db_session: AsyncSession
     ) -> None:
@@ -440,117 +442,56 @@ class TestSnapTradeConnect:
         dashboard, so connect returns an EMPTY url and the frontend goes
         straight to adopting whatever authorizations exist."""
         client = FakeSnapTradeClient(is_personal=True)
-        connection, url = await connections.start_snaptrade_connect(
-            async_db_session, owner_user_id=1, client=client
-        )
-        assert url == ""  # no portal for personal keys
-        assert client.registered == []  # never calls registerUser
+
+        connection, url = await _start(async_db_session, client)
+
+        assert url == ""
+        assert client.registered == []
         assert connection.provider == "snaptrade"
         assert connection.status == "loading"
         # The empty secret is still stored encrypted, keeping sync uniform.
         assert connection.access_token_encrypted
-        assert connection.access_token_encrypted != ""
 
-    @pytest.mark.asyncio
-    async def test_personal_key_complete_adopts_existing_authorization(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        client = FakeSnapTradeClient(
-            is_personal=True,
-            authorizations=_AUTHORIZATIONS,
-            accounts=_ACCOUNTS,
-            positions=_POSITIONS,
-            activities=_ACTIVITIES,
-        )
-        results = await _connect_and_complete(async_db_session, client)
-        assert len(results) == 1
-        assert results[0].accounts == 2
-        assert results[0].holdings == 1
-        assert client.registered == []
-        connection_rows = await connections.list_provider_connections(
-            async_db_session, provider="snaptrade", owner_user_id=1
-        )
-        assert connection_rows[0].status == "healthy"
-
-    @pytest.mark.asyncio
-    async def test_disconnect_with_undecryptable_secret_still_tears_down(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        """A corrupted/rekeyed ciphertext must not block the local teardown:
-        the disconnect succeeds with no revoke (nothing usable to revoke)."""
-        client = _client()
-        await _connect_and_complete(async_db_session, client)
-        connection_rows = await connections.list_provider_connections(
-            async_db_session, provider="snaptrade", owner_user_id=1
-        )
-        connection_rows[0].access_token_encrypted = "not-a-valid-ciphertext"
-        ok, revoke = await connections.disconnect_connection(
-            async_db_session,
-            connection_rows[0].id,
-            owner_user_id=1,
-            snaptrade_client=client,
-        )
-        assert ok is True
-        assert revoke is None
-        assert client.removed_authorizations == []
-        remaining = await connections.list_provider_connections(
-            async_db_session, provider="snaptrade", owner_user_id=1
-        )
-        assert remaining == []
-
-    @pytest.mark.asyncio
     async def test_transient_register_error_never_deletes_the_user(
         self, async_db_session: AsyncSession
     ) -> None:
         """The delete+re-register recovery is destructive (it revokes the
         user's existing authorizations), so it must NOT fire on transient
         failures - only on SnapTrade's "user already exists" code."""
-        from app.services.finance.adapters.providers.snaptrade import SnapTradeError
+        refusal = SnapTradeError("500", "internal server error")
+        client = FakeSnapTradeClient(refuses=refusal)
 
-        class FlakyClient(FakeSnapTradeClient):
-            async def register_user(self, user_id):
-                raise SnapTradeError("500", "internal server error")
+        with pytest.raises(SnapTradeError, match="internal server error"):
+            await _start(async_db_session, client)
 
-        client = FlakyClient()
-        with pytest.raises(SnapTradeError):
-            await connections.start_snaptrade_connect(
-                async_db_session, owner_user_id=1, client=client
-            )
         assert client.deleted_users == []
 
-    @pytest.mark.asyncio
     async def test_lost_secret_recovery_gated_on_user_exists_code(
         self, async_db_session: AsyncSession
     ) -> None:
         """User exists at SnapTrade but no local row holds its secret: the
         recovery deletes and re-registers - gated on the specific code."""
-        from app.services.finance.adapters.providers.snaptrade import SnapTradeError
-
-        class ExistsClient(FakeSnapTradeClient):
-            async def register_user(self, user_id):
-                if not self.deleted_users:
-                    raise SnapTradeError("1010", "user already exists")
-                return await super().register_user(user_id)
-
-        client = ExistsClient()
-        connection, url = await connections.start_snaptrade_connect(
-            async_db_session, owner_user_id=1, client=client
+        client = FakeSnapTradeClient(
+            refuses=SnapTradeError("1010", "user already exists")
         )
+
+        _connection, url = await _start(async_db_session, client)
+
         assert url.startswith("https://")
         assert client.deleted_users == ["user-1"]
         assert client.registered == ["user-1"]
 
-    @pytest.mark.asyncio
     async def test_sync_owner_connections_dispatches_to_snaptrade(
-        self, async_db_session: AsyncSession
+        self,
+        async_db_session: AsyncSession,
+        client: FakeSnapTradeClient,
+        connection: FinanceConnection,
     ) -> None:
         """The provider-agnostic sync path picks up SnapTrade rows without a
         Plaid client ever being constructed (no Plaid connections exist)."""
-        client = _client()
-        await _connect_and_complete(async_db_session, client)
-        results = await connections.sync_owner_connections(
+        (result,) = await connections.sync_owner_connections(
             async_db_session, owner_user_id=1, snaptrade_client=client
         )
-        assert len(results) == 1
-        assert results[0].accounts == 2
+
+        assert (result.connection_id, result.accounts) == (connection.id, 2)
 {%- endif %}

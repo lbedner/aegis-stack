@@ -95,27 +95,16 @@ def test_the_fake_asks_what_the_real_client_requires() -> None:
     )
 
 
-async def test_each_query_names_the_window_it_reads(fresh: ModuleType) -> None:
+async def test_three_queries_run_in_turn_each_over_a_window(fresh: ModuleType) -> None:
     before = datetime.now(UTC)
     await fresh._query_logfire_trace_data(TOKEN)
 
-    assert len(FakeClient.since) == 3
-    assert all(before - timedelta(days=2) < t < before for t in FakeClient.since)
-
-
-async def test_row_caps_go_to_the_sdk_not_the_sql(fresh: ModuleType) -> None:
-    """The SDK returns at most 100 rows unless told otherwise, so a LIMIT in
-    the SQL above that is silently cut to 100."""
-    await fresh._query_logfire_trace_data(TOKEN)
-
-    assert not [sql for sql in FakeClient.queries if "LIMIT" in sql.upper()]
-
-
-async def test_the_three_queries_run_one_at_a_time(fresh: ModuleType) -> None:
-    await fresh._query_logfire_trace_data(TOKEN)
-
-    assert len(FakeClient.queries) == 3
+    assert len(FakeClient.queries) == len(FakeClient.since) == 3
     assert FakeClient.max_in_flight == 1
+    assert all(before - timedelta(days=2) < t < before for t in FakeClient.since)
+    # The SDK returns at most 100 rows unless told otherwise, so a LIMIT in
+    # the SQL above that is silently cut to 100.
+    assert not [sql for sql in FakeClient.queries if "LIMIT" in sql.upper()]
 
 
 async def test_a_reload_reuses_the_cached_result(

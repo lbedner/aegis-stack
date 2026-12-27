@@ -29,31 +29,21 @@ def _isolate_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(Settings, "is_docker", property(lambda self: False))
 
 
-class TestLocalhostUrlHelper:
-    def test_swaps_docker_hostname_for_localhost(self) -> None:
-        url = Settings.localhost_url(
-            "postgresql://u:p@postgres:5432/db", {"postgres"}
-        )
-        assert url == "postgresql://u:p@127.0.0.1:5432/db"
-
-    def test_host_port_overrides_container_port(self) -> None:
-        url = Settings.localhost_url(
-            "postgresql://u:p@postgres:5432/db", {"postgres"}, 5433
-        )
-        assert url == "postgresql://u:p@127.0.0.1:5433/db"
-
-    def test_preserves_auth_and_path(self) -> None:
-        url = Settings.localhost_url(
-            "postgresql://user:secret@postgres:5432/mydb", {"postgres"}, 5499
-        )
-        assert url == "postgresql://user:secret@127.0.0.1:5499/mydb"
-
-    def test_passthrough_when_host_not_a_docker_service(self) -> None:
-        # An already host-reachable URL is returned untouched, host port and all.
-        url = Settings.localhost_url(
-            "postgresql://u:p@db.example.com:5432/db", {"postgres"}, 5433
-        )
-        assert url == "postgresql://u:p@db.example.com:5432/db"
+@pytest.mark.parametrize(
+    ("url", "host_port", "expected"),
+    [
+        ("user:secret@postgres:5432/mydb", None, "user:secret@127.0.0.1:5432/mydb"),
+        ("user:secret@postgres:5432/mydb", 5433, "user:secret@127.0.0.1:5433/mydb"),
+        # Already reachable from the host: untouched, host port and all.
+        ("u:p@db.example.com:5432/db", 5433, "u:p@db.example.com:5432/db"),
+    ],
+    ids=["the_containers_port", "the_published_port", "not_a_docker_service"],
+)
+def test_a_docker_hostname_becomes_localhost(
+    url: str, host_port: int | None, expected: str
+) -> None:
+    found = Settings.localhost_url(f"postgresql://{url}", {"postgres"}, host_port)
+    assert found == f"postgresql://{expected}"
 
 
 {% if database_engine == "postgres" %}

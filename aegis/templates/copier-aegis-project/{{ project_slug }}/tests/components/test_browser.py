@@ -15,9 +15,12 @@ import pytest
 from app.components.browser import client, health
 from app.services.system.models import ComponentStatusType
 from tests._browser import live_browser
+from tests._fake_dns import web_answers
 
 
-async def test_connect_sends_the_launch_options(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_connect_sends_the_launch_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     seen: dict[str, Any] = {}
 
     class FakeBrowser:
@@ -53,12 +56,7 @@ async def test_connect_sends_the_launch_options(monkeypatch: pytest.MonkeyPatch)
 
 
 def _serve(monkeypatch: pytest.MonkeyPatch, handler: Any) -> None:
-    real = httpx.AsyncClient
-    monkeypatch.setattr(
-        health.httpx,
-        "AsyncClient",
-        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
-    )
+    web_answers(monkeypatch, handler)
     monkeypatch.setattr(health, "browser_url", lambda: "ws://browser:3000/")
 
 

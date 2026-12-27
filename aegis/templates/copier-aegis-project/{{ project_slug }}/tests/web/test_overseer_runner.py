@@ -6,7 +6,6 @@ it up from a terminal."""
 from datetime import datetime, timedelta
 from typing import Any
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 from sqlmodel import col, update
@@ -43,7 +42,12 @@ from tests.web.dom import (
     text,
     unfolded,
 )
-from tests.web.overseer import frame_html, page_html, sent_events, sign_in, status_with
+from tests.web.overseer import (
+    frame_html,
+    overseer_with,
+    page_html,
+    sent_events,
+)
 
 PAGE = "/overseer/components/runner"
 RUNNER = ComponentStatus(
@@ -54,12 +58,7 @@ BRANCH = WHERE.rsplit("/", 1)[1]
 RUNS = "#runner-runs > div > table"
 
 
-@pytest.fixture
-def overseer(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_client_with_db: TestClient
-) -> TestClient:
-    sign_in(app, monkeypatch, status_with(RUNNER))
-    return async_client_with_db
+overseer = overseer_with(RUNNER)
 
 
 def test_a_stack_that_asked_nothing_says_so(overseer: TestClient) -> None:

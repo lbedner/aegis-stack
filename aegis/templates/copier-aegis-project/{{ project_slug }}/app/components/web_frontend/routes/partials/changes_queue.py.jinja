@@ -227,7 +227,11 @@ async def _waiting_of(
     """The kind's rows still waiting for ``owner``, in proposal order: what
     its card holds."""
     rows = await change_queue.list_changes(
-        db, owner_user_id=owner, status="pending", kind=change_type
+        db,
+        owner_user_id=owner,
+        status="pending",
+        change_type=change_type,
+        unbatched=True,
     )
     return rows[::-1]
 

@@ -11,18 +11,23 @@
    Markdown table. Copying and the toast are app.js's. */
 
 // A cell a spreadsheet would run as a formula becomes text: ``formula`` is
-// the server's rule (``app.core.untrusted.FORMULA``, sent as data-formula).
-function defused(value, formula) {
-  return formula.test(value) ? `'${value}` : value;
+// the server's rule (``app.core.untrusted.FORMULA``), sent once on this
+// script's tag (``data-formula``).
+const FORMULA_RULE =
+  typeof document !== 'undefined' && document.currentScript?.dataset?.formula
+    ? new RegExp(document.currentScript.dataset.formula)
+    : null;
+function defused(value, formula = FORMULA_RULE) {
+  return formula && formula.test(value) ? `'${value}` : value;
 }
-function toCsv(columns, rows, formula) {
+function toCsv(columns, rows, formula = FORMULA_RULE) {
   const cell = (value) => {
     const text = defused(value, formula);
     return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
   };
   return [columns, ...rows].map((row) => row.map(cell).join(',')).join('\r\n');
 }
-function toTsv(columns, rows, formula) {
+function toTsv(columns, rows, formula = FORMULA_RULE) {
   const flat = (value) => defused(value, formula).replace(/[\t\r\n]+/g, ' ');
   return [columns, ...rows].map((row) => row.map(flat).join('\t')).join('\n');
 }
@@ -138,7 +143,7 @@ if (typeof document !== 'undefined') {
       return;
     }
     const format = FORMATS[button.dataset.export];
-    const text = format.as(found.columns, found.rows, new RegExp(button.dataset.formula));
+    const text = format.as(found.columns, found.rows);
     if (button.dataset.exportTo === 'file') {
       save(`${button.dataset.exportName}.${format.ext}`, text, format.type);
       return;

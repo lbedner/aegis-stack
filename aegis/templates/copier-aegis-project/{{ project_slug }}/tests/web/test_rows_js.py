@@ -25,6 +25,7 @@ def test_a_cell_is_defused_in_the_page_as_on_the_server() -> None:
         "@SUM(A1)",
         "\tx",
         "-5",
+        "-1,234",
         "+3.5",
         "-.5",
         "a=b",
@@ -32,7 +33,32 @@ def test_a_cell_is_defused_in_the_page_as_on_the_server() -> None:
     assert call(ROWS_JS, f"{cells}.map((v) => c.defused(v, {RULE}))") == [
         defused(cell) for cell in cells
     ]
-    assert [defused(cell) != cell for cell in cells] == [True] * 6 + [False] * 4
+    assert [defused(cell) != cell for cell in cells] == [True] * 6 + [False] * 5
+
+
+def test_rows_js_reads_formula_once_from_its_script_tag() -> None:
+    """When loaded in a page, rows.js reads ``data-formula`` from
+    ``document.currentScript`` so callers of ``defused``/``toCsv``/``toTsv``
+    need not pass the rule."""
+    script = f"""
+global.document = {{
+  currentScript: {{ dataset: {{ formula: {json.dumps(FORMULA.pattern)} }} }},
+  addEventListener() {{}},
+}};
+const c = require(ROWS_JS);
+console.log(JSON.stringify([
+  c.defused('=1+1'),
+  c.defused('-1,234'),
+  c.toCsv(['a', 'b'], [['=1+1', '-1,234']]),
+  c.toTsv(['a', 'b'], [['=1+1', '-1,234']]),
+]));
+"""
+    assert run(script, ROWS_JS=ROWS_JS) == [
+        "'=1+1",
+        "-1,234",
+        'a,b\r\n\'=1+1,"-1,234"',
+        "a\tb\n'=1+1\t-1,234",
+    ]
 
 
 def test_csv_quotes_what_needs_it_and_defuses_formulas() -> None:

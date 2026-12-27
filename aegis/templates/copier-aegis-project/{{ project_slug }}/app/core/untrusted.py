@@ -46,9 +46,11 @@ def untrusted_picture(data: bytes) -> Response:
 
 
 # A cell a spreadsheet would run as a formula: =, +, -, @, a tab or a return
-# first, unless it is a number ("-20.00"). One rule: the server's exports
-# apply it, and rows.js gets it from the page (the ``formula`` global).
-FORMULA = re.compile(r"^(?![-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$)[=+\-@\t\r]")
+# first, unless it is a number ("-20.00", "-1,234"). One rule: the server's
+# exports apply it, and rows.js gets it once on its script tag (``formula``).
+FORMULA = re.compile(
+    r"^(?![-+]?(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?|[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$)[=+\-@\t\r]"
+)
 
 
 def defused(value: str) -> str:

@@ -533,8 +533,10 @@ class TestRows:
             ("copy", "json"),
             ("copy", "markdown"),
         ]
-        # Each carries the server's formula rule, which rows.js applies.
-        assert {f.get("data-formula") for f in formats} == {FORMULA.pattern}
+        # Export buttons omit data-formula; rows.js reads it once from its script tag.
+        assert all(f.get("data-formula") is None for f in formats)
+        script = one(_get(sqlite), 'script[src*="js/rows.js"]')
+        assert script.get("data-formula") == FORMULA.pattern
 
     def test_off_outside_dev_until_it_is_turned_on(
         self, sqlite: TestClient, monkeypatch: pytest.MonkeyPatch

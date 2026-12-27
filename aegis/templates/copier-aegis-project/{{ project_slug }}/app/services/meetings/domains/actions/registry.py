@@ -68,6 +68,13 @@ def actions_for(kind: str) -> list[Action]:
 # conversation of the meetings' own (``SURFACE``, kept out of her chat's list).
 ANSWERS = "ai"
 SURFACE = "meetings"
+
+
+def chat_user(owner_user_id: int | None) -> str:
+    """The chat ``user_id`` of a meeting's owner: the default with none."""
+    return "default" if owner_user_id is None else str(owner_user_id)
+
+
 # Ask Illiana: rendered only with an AI that runs her.
 ASK_ILLIANA = "app.services.meetings.domains.actions.ask_ai"
 # What a coding agent can take: a question, asked of the bot by name or not.

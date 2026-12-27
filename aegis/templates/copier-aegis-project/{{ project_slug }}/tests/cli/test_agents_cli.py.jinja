@@ -133,13 +133,13 @@ class TestATestTurnIsAChatTurn:
         asked: dict[str, Any] = {}
         deleted: list[str] = []
 
-        async def delete(conversation_id: str) -> bool:
-            deleted.append(conversation_id)
-            return True
-
         class _Service:
             def __init__(self, settings: Any) -> None:
-                self.conversation_manager = SimpleNamespace(delete_conversation=delete)
+                pass
+
+            async def delete_conversation(self, conversation_id: str) -> bool:
+                deleted.append(conversation_id)
+                return True
 
             async def chat(self, message: str, **kwargs: Any) -> Any:
                 asked.update(kwargs, message=message)

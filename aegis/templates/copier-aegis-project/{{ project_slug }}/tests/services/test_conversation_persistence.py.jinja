@@ -308,6 +308,57 @@ class TestATurnsConversation:
 
 {%- endif %}
 
+    async def test_a_conversation_is_deleted_through_the_service(self, mock_settings):
+        """Once: a second time there is none to delete."""
+        ai_service = AIService(mock_settings)
+        conv = await ai_service.conversation_manager.create_conversation(
+            provider=AIProvider.OPENAI, model="gpt-4", user_id="deletes"
+        )
+
+        assert await ai_service.delete_conversation(conv.id) is True
+        assert await ai_service.delete_conversation(conv.id) is False
+        assert await ai_service.get_conversation(conv.id) is None
+{%- if ai_backend != "memory" %}
+
+    async def test_a_deleted_conversation_takes_its_cards_not_what_it_cost(
+        self, conversation_manager
+    ):
+        """Its own cards only: another conversation's stay."""
+        from app.core.db import get_async_session
+        from app.services.ai.models.chat_card import ChatCard
+        from app.services.ai.models.llm import LLMUsage
+        from tests._session import rows_of
+
+        gone, stays = [
+            await conversation_manager.create_conversation(
+                provider=AIProvider.OPENAI, model="gpt-4", user_id="deletes"
+            )
+            for _ in range(2)
+        ]
+        async with get_async_session() as session:
+            spent = len(await rows_of(session, LLMUsage))
+            session.add_all(
+                ChatCard(conversation_id=conv.id, kind="table") for conv in (gone, stays)
+            )
+            session.add(
+                LLMUsage(
+                    model_id="gpt-4",
+                    input_tokens=3,
+                    output_tokens=5,
+                    total_cost=0.01,
+                    action="chat",
+                )
+            )
+            await session.commit()
+
+        assert await conversation_manager.delete_conversation(gone.id) is True
+
+        async with get_async_session() as session:
+            cards = {card.conversation_id for card in await rows_of(session, ChatCard)}
+            assert gone.id not in cards and stays.id in cards
+            assert len(await rows_of(session, LLMUsage)) == spent + 1
+{%- endif %}
+
 
 class TestSurfaceScopingAndTitles:
     """New conversations carry a surface tag and a first-message title."""

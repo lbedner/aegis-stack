@@ -7,7 +7,7 @@ from app.services.ai.service.base import AIServiceBase
 
 
 class StatusMixin(AIServiceBase):
-    """Read-only surface: conversations, status, configuration checks."""
+    """Conversations, status, configuration checks."""
 
     async def get_conversation(
         self, conversation_id: str, user_id: str | None = None
@@ -28,6 +28,11 @@ class StatusMixin(AIServiceBase):
         return await self.conversation_manager.list_conversations(
             user_id, surface=surface, subject=subject
         )
+
+    async def delete_conversation(self, conversation_id: str) -> bool:
+        """Delete a conversation, its messages and the cards drawn in it
+        (what it cost is kept); whether there was one."""
+        return await self.conversation_manager.delete_conversation(conversation_id)
 
     async def get_service_status(self) -> dict[str, Any]:
         """How the service is set up (the conversations it holds are the

@@ -32,6 +32,7 @@ from app.services.ai.domains.chat import queries
 {% if ai_framework == "pydantic-ai" -%}
 from app.services.ai.domains.chat.summary import SUMMARY_KEY, merged_summary
 {% endif -%}
+from app.services.ai.models.chat_card import ChatCard
 {% endif %}
 
 from app.services.ai.models import (
@@ -73,8 +74,14 @@ def _to_conversation(conv_db: ConversationModel, messages_db: Any) -> Conversati
 async def delete_conversations(
     session: AsyncSession, conversation_ids: list[str]
 ) -> int:
-    """The conversations named and their messages (first, for the foreign
-    key), in two statements; how many conversations went."""
+    """The conversations named, the cards drawn in them and their messages
+    (first, for the foreign key), in three statements; how many conversations
+    went. What they cost (``llm_usage``) is kept."""
+    await session.execute(
+        delete(ChatCard).where(
+            ChatCard.conversation_id.in_(conversation_ids)  # type: ignore[union-attr]
+        )
+    )
     await session.execute(
         delete(MessageModel).where(
             MessageModel.conversation_id.in_(conversation_ids)  # type: ignore[union-attr]
@@ -258,24 +265,10 @@ class ConversationManager:
         return conversations
 {% else %}
         async with get_async_session() as session:
-            all_convs = await queries.conversations_with_messages(session)
-
-            conversations = []
-            for conv_db in all_convs:
-                meta_data = conv_db.meta_data or {}
-
-                # Filter by user_id / surface if specified
-                if user_id and meta_data.get("user_id") != user_id:
-                    continue
-                if surface and meta_data.get("surface") != surface:
-                    continue
-                if subject and meta_data.get("subject") != subject:
-                    continue
-
-                # Messages already loaded via selectinload
-                conversations.append(_to_conversation(conv_db, conv_db.messages))
-
-            return conversations
+            found = await queries.conversations_with_messages(
+                session, user_id=user_id, surface=surface, subject=subject
+            )
+            return [_to_conversation(conv, conv.messages) for conv in found]
 {% endif %}
 
     async def delete_conversation(self, conversation_id: str) -> bool:
@@ -295,18 +288,10 @@ class ConversationManager:
         return False
 {% else %}
         async with get_async_session() as session:
-            conv_db = await session.get(ConversationModel, conversation_id)
-            if not conv_db:
-                return False
-
-            # Delete messages first
-            for msg in await queries.messages_for_conversation(session, conversation_id):
-                await session.delete(msg)
-
-            await session.delete(conv_db)
+            deleted = await delete_conversations(session, [conversation_id])
             await session.commit()
 
-            return True
+            return deleted > 0
 {% endif %}
 
     async def get_conversation_count(self, user_id: str | None = None) -> int:

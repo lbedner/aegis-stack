@@ -26,6 +26,7 @@ from app.services.meetings.domains.actions.registry import (
     QUESTIONS,
     SURFACE,
     Action,
+    chat_user,
     register_action,
 )
 from app.services.meetings.models import LineAbout
@@ -133,19 +134,38 @@ FOR_A_PAGE = (
 )
 
 
-async def for_a_page(question: str, owner_user_id: int | None) -> LineAbout:
-    """Her answer to a page that asks ``question``, as the meeting's owner."""
-    return await _aside(FOR_A_PAGE.format(question=question), owner_user_id)
+async def for_a_page(
+    question: str, owner_user_id: int | None, *, token: str
+) -> LineAbout:
+    """Her answer to a page that asks ``question``, as the meeting's owner,
+    in a conversation of its own (no earlier answer is replayed), known by
+    ``token`` until it is forgotten (``forget_page_answer``)."""
+    return await _aside(
+        FOR_A_PAGE.format(question=question), owner_user_id, subject=token
+    )
+
+
+async def forget_page_answer(owner_user_id: int | None, token: str) -> None:
+    """Remove the conversation ``for_a_page`` answered in, however far it
+    got, its card with it."""
+    ai = her()
+    for talk in await ai.list_conversations(
+        chat_user(owner_user_id), surface=SURFACE, subject=token
+    ):
+        await ai.delete_conversation(talk.id)
 
 
 async def _aside(
-    prompt: str, owner_user_id: int | None, admin: bool | None = None
+    prompt: str,
+    owner_user_id: int | None,
+    admin: bool | None = None,
+    subject: str | None = None,
 ) -> LineAbout:
     """A turn of hers not said in the call: her words, and the card she
     drew."""
     from app.core.chat_transcript import last_drawn
 
-    said = await _her_turn(prompt, owner_user_id, admin=admin)
+    said = await _her_turn(prompt, owner_user_id, admin=admin, subject=subject)
     trace = (said.metadata or {}).get("tool_trace", [])
     return LineAbout(summary=said.content, card_id=last_drawn(trace))
 
@@ -155,19 +175,20 @@ async def _her_turn(
     owner_user_id: int | None,
     instructions: str | None = None,
     admin: bool | None = None,
+    subject: str | None = None,
 ) -> Any:
     """A turn of her own agent, as the meeting's owner (its chat ``user_id``
     theirs, else the default), in the meetings' conversations, its manners
     (``instructions``) over her prompt."""
-    owner = {} if owner_user_id is None else {"user_id": str(owner_user_id)}
     return await her().chat(
         prompt,
+        user_id=chat_user(owner_user_id),
         owner_user_id=owner_user_id,
         admin=admin,
         agent_slug=None,
         surface=SURFACE,
+        subject=subject,
         instructions=instructions,
-        **owner,
     )
 
 

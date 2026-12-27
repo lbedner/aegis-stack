@@ -4,13 +4,18 @@ choice else its owner's default, else the one made with no owner (from
 the terminal or Overseer)."""
 
 import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+import json
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.concurrency import settle
+from app.core.db import get_async_session
 from app.services.meetings.domains.bot import card, pages
+from app.services.meetings.domains.bot.meet import CallState
 from app.services.meetings.domains.pages import boards
 from app.services.meetings.domains.pages.queries import shown
 from app.services.meetings.domains.pages.service import (
@@ -28,7 +33,8 @@ from app.services.meetings.models import (
     PagesShown,
     TilePage,
 )
-from tests._meetings import a_meeting
+from tests._meetings import FakeCall, a_meeting, needs_her
+from tests._session import rows_of
 
 
 async def _titles(db: AsyncSession, meeting_id: int) -> list[str] | None:
@@ -590,3 +596,133 @@ def test_a_preview_document_keeps_a_title_inside_its_script() -> None:
     document = card.preview_document(TilePage(title="</script><b>", text=""))
 
     assert document.count("</script>") == 1
+
+
+BUGS = {
+    "title": "Top bugs",
+    "measure": "Reports",
+    "rows": [
+        {"label": "Login loops", "value": 4},
+        {"label": "Slow search", "value": 2},
+    ],
+}
+
+
+class _Her:
+    """Illiana's own turn on a scripted model: she draws a card, then says
+    so, or does ``then`` with the card already kept."""
+
+    def __init__(self, then: Callable[[], Awaitable[None]] | None = None) -> None:
+        self.then = then
+        self.told: list[str] = []  # what each turn began with
+
+    async def get_agent(self, *_: Any, **__: Any) -> Any:
+        from pydantic_ai import Agent
+        from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+        from app.services.ai.domains.chat.cards import draw_card
+
+        async def answers(messages: Any, _info: Any) -> AsyncIterator[Any]:
+            if messages[-1].parts[-1].part_kind != "tool-return":
+                self.told.append(str(messages))
+                drawn = json.dumps({"kind": "bar", "payload": BUGS})
+                yield {0: DeltaToolCall(name="draw_card", json_args=drawn)}
+                return
+            if self.then is not None:
+                await self.then()
+            yield "Two bugs are open."
+
+        return Agent(FunctionModel(stream_function=answers), tools=[draw_card])
+
+
+class _Call(FakeCall):
+    """Her call, which can picture only a card still kept."""
+
+    async def picture(self, card_id: str) -> bool:
+        from app.services.ai.models.chat_card import ChatCard
+
+        async with get_async_session() as db:
+            assert await db.get(ChatCard, card_id) is not None
+        return await super().picture(card_id)
+
+
+def _asker(her: _Her, monkeypatch: pytest.MonkeyPatch) -> pages.Ask:
+    from app.services.ai.service import prompt
+
+    monkeypatch.setattr(prompt, "get_agent", her.get_agent)
+    ask = pages.asker(_Call([CallState.IN_CALL]), None)
+    assert ask is not None
+    return ask
+
+
+async def _kept() -> tuple[dict[str, int], int]:
+    """How many rows a turn's answer has, by table, and how many its cost."""
+    from app.models.conversation import Conversation, ConversationMessage
+    from app.services.ai.models.chat_card import ChatCard
+    from app.services.ai.models.llm import LLMUsage
+
+    await settle()  # the forgetting, aside
+    async with get_async_session() as db:
+        answers = {
+            table.__name__: len(await rows_of(db, table))
+            for table in (Conversation, ConversationMessage, ChatCard)
+        }
+        return answers, len(await rows_of(db, LLMUsage))
+
+
+@needs_her
+async def test_a_page_answered_twice_leaves_only_what_it_cost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each answer goes once its card is pictured, and is not read back into
+    the next; a question a person asked in the call is kept."""
+    from app.services.meetings.domains.actions import ask_ai
+
+    her = _Her()
+    ask = _asker(her, monkeypatch)
+    before, _ = await _kept()
+    await ask_ai.answer("Who owns billing?", None)
+    asked, cost = await _kept()
+
+    said = [await ask("Top bugs?"), await ask("Top bugs?")]
+
+    assert [s.summary for s in said] == ["Two bugs are open."] * 2
+    assert len({s.card_id for s in said}) == 2
+    assert "Two bugs are open." not in her.told[-1]
+    assert all(asked[table] > before[table] for table in before)
+    assert await _kept() == (asked, cost + 2)
+
+
+@needs_her
+async def test_an_answer_that_fails_leaves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail() -> None:
+        raise RuntimeError("The model went away")
+
+    ask = _asker(_Her(fail), monkeypatch)
+    before, _ = await _kept()
+    with pytest.raises(Exception, match="The model went away"):
+        await ask("Top bugs?")
+
+    assert (await _kept())[0] == before
+
+
+@needs_her
+async def test_an_answer_cancelled_leaves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drew, never = asyncio.Event(), asyncio.Event()
+
+    async def hang() -> None:
+        drew.set()
+        await never.wait()
+
+    before, _ = await _kept()
+    asking = asyncio.ensure_future(_asker(_Her(hang), monkeypatch)("Top bugs?"))
+    await asyncio.wait_for(drew.wait(), 10)
+    asking.cancel()
+    await asyncio.wait({asking})
+
+    assert asking.cancelled()
+    assert (await _kept())[0] == before

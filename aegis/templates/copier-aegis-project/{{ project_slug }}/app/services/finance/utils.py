@@ -19,6 +19,14 @@ from app.services.finance.constants import (
 DEFAULT_CURRENCY = "usd"
 
 
+class UnknownRowError(LookupError, ValueError):
+    """A row named by its id that is not there, or not the asker's: the
+    finance router answers either with a 404 (``rows_are_the_callers``)."""
+
+    def __init__(self, what: str, row_id: int) -> None:
+        super().__init__(f"{what} {row_id} not found.")
+
+
 def current_period_month(today: date | None = None) -> int:
     today = today or current_date()
     return today.year * 100 + today.month

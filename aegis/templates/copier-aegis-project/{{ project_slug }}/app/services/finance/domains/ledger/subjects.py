@@ -11,6 +11,7 @@ from __future__ import annotations
 from app.core.time import utcnow
 from app.services.finance.domains.ledger import queries
 from app.services.finance.models import FinanceAccount, FinanceSubject
+from app.services.finance.utils import UnknownRowError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 # What a subject can be. The table constrains these too; validating here
@@ -70,7 +71,7 @@ async def assign_subject(
     if subject_id is not None:
         subject = await get_subject(db, subject_id, owner_user_id=owner_user_id)
         if subject is None:
-            raise ValueError(f"Subject {subject_id} not found.")
+            raise UnknownRowError("Subject", subject_id)
     account.subject_id = subject_id
     account.updated_at = utcnow()
     db.add(account)

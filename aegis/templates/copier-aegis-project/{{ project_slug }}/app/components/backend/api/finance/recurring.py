@@ -214,14 +214,6 @@ async def create_recurring(
     Hand-entered streams are commitments: the missed-payment rule chases
     them at any cadence, unlike detected merchant rhythms.
     """
-    if body.account_id is not None:
-        account = await service.get_account(
-            body.account_id, owner_user_id=owner_user_id
-        )
-        if account is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND
-            )
     with value_errors_as(status.HTTP_409_CONFLICT):
         stream = await service.create_recurring_stream(
             owner_user_id=owner_user_id,
@@ -267,24 +259,15 @@ async def categorize_recurring(
     service: FinanceService = Depends(get_finance_service),
     owner_user_id: int | None = Depends(get_owner_user_id),
 ) -> RecurringCategorizeResult:
-    """Set one category across several bills.
-
-    The bills only: their member transactions keep whatever categories
-    they already carry, because a bill's category is otherwise inferred
-    from them and a cascade would overwrite corrections made by hand.
-    """
+    """Set one category across several bills, not on their transactions."""
     if not body.stream_ids:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Provide at least one bill.",
         )
-    updated = 0
-    for stream_id in body.stream_ids:
-        stream = await service.update_recurring(
-            stream_id, owner_user_id=owner_user_id, category_id=body.category_id
-        )
-        if stream is not None:
-            updated += 1
+    updated = await service.categorize_recurring(
+        body.stream_ids, body.category_id, owner_user_id=owner_user_id
+    )
     await service.db.commit()
     return RecurringCategorizeResult(updated=updated)
 

@@ -24,6 +24,7 @@ from app.services.finance.models import (
 )
 from app.services.finance.schemas import CashflowMonth, PayeeTotal
 from app.services.finance.utils import (
+    UnknownRowError,
     DEFAULT_CURRENCY,
     current_date,
 )
@@ -186,6 +187,19 @@ async def list_tags(
     return await queries.tags_with_counts(db, store_owner=store_owner)
 
 
+async def _asked_for(
+    db: AsyncSession, transaction_ids: list[int], owner_user_id: int | None
+) -> list[int]:
+    """The owner's transactions among a list picked from the register: any
+    other is skipped, and to have asked only for such is an error."""
+    rows = await queries.live_transactions_by_ids(
+        db, transaction_ids, owner_user_id=owner_user_id
+    )
+    if transaction_ids and not rows:
+        raise UnknownRowError("Transaction", transaction_ids[0])
+    return [txn.id for txn in rows]
+
+
 async def tag_transactions(
     db: AsyncSession,
     transaction_ids: list[int],
@@ -197,6 +211,7 @@ async def tag_transactions(
 
     Idempotent: rows already wearing it are left alone, so re-flagging
     a mixed selection never trips the composite PK."""
+    transaction_ids = await _asked_for(db, transaction_ids, owner_user_id)
     tag = await get_or_create_tag(db, name, owner_user_id=owner_user_id)
     already = await queries.tagged_transaction_ids(
         db, tag_id=tag.id, transaction_ids=transaction_ids
@@ -217,6 +232,7 @@ async def untag_transactions(
 ) -> int:
     """Detach one tag from the given transactions; the tag itself and
     its other attachments stay. Returns how many rows were removed."""
+    transaction_ids = await _asked_for(db, transaction_ids, owner_user_id)
     links = await queries.tag_links(db, tag_id=tag_id, transaction_ids=transaction_ids)
     for link in links:
         await db.delete(link)

@@ -95,6 +95,13 @@ class AccountsMixin(FinanceServiceBase):
             owner_user_id=owner_user_id,
         )
 
+    async def known_account(
+        self, account_id: int, *, owner_user_id: int | None
+    ) -> FinanceAccount:
+        return await accounts.known_account(
+            self.db, account_id, owner_user_id=owner_user_id
+        )
+
     async def create_subject(
         self,
         *,

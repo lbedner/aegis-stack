@@ -173,6 +173,7 @@ async def split_describe(
             if part.category_id is not None
         }
         | {t.category_id for t in txns.values() if t.category_id is not None},
+        owner_user_id=owner_user_id,
     )
     return [
         _split_card(p, txns.get(p.transaction_id), names) for p in payloads

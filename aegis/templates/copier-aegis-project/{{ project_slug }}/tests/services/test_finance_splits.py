@@ -26,6 +26,7 @@ from app.services.finance.domains.planning.budgets import (
 )
 from app.services.finance.schemas import SplitPart
 from app.services.finance.service import FinanceService
+from tests._session import in_turn
 
 AUG = date(2026, 8, 15)
 
@@ -96,6 +97,7 @@ class TestSplitTransaction:
         assert [s.amount for s in splits] == [-2_500, -5_100]
         assert sum(s.amount for s in splits) == -7_600
 
+    @in_turn
     @pytest.mark.asyncio
     async def test_resplitting_replaces_the_prior_lines(
         self, svc: FinanceService

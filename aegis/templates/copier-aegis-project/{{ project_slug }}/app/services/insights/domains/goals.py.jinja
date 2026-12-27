@@ -24,7 +24,7 @@ from app.services.insights.models import (
     GoalStatus,
     InsightMetric,
 )
-from app.services.insights.utils import day_end, day_start
+from app.services.insights.utils import day_start
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -158,43 +158,6 @@ class GoalService:
     # Progress
     # -------------------------------------------------------------------
 
-    async def current_value(
-        self,
-        metric_key: GoalMetric,
-        kind: GoalKind = GoalKind.ABSOLUTE,
-        window_days: int | None = None,
-    ) -> float:
-        """Live reference value for a metric, contextualized by goal kind.
-
-        - ABSOLUTE: sum-to-today (used to block pre-achieved goals).
-        - DELTA:    sum over the last `window_days` (matches the goal window).
-        - RATE:     sum over the last `window_days` (current rate in-window).
-
-        Honors the metric's aggregation strategy (SUM vs COUNT) via the
-        shared resolver.
-        """
-        info = get_metric_info(metric_key)
-        today = utc_today()
-
-        if kind == GoalKind.ABSOLUTE:
-            return await self._aggregate_up_to(
-                info.source_key,
-                info.metric_type_key,
-                info.aggregation,
-                to_date=today,
-            )
-
-        # DELTA and RATE both look at the rolling window ending today.
-        window = window_days or (30 if kind == GoalKind.DELTA else 7)
-        start = today - timedelta(days=window)
-        return await self._aggregate_between(
-            info.source_key,
-            info.metric_type_key,
-            info.aggregation,
-            start,
-            today,
-        )
-
     async def compute_progress(self, goal: Goal) -> GoalProgress:
         """Current progress for a goal, derived from insight_metric.
 
@@ -208,44 +171,6 @@ class GoalService:
         """
         results = await self.compute_progress_batch([goal])
         return results[goal.id or 0]
-
-    # -------------------------------------------------------------------
-    # Internal query helpers
-    # -------------------------------------------------------------------
-
-    async def _aggregate_between(
-        self,
-        source_key: str,
-        metric_type_key: str,
-        strategy: AggregationStrategy,
-        start: date,
-        end: date,
-    ) -> float:
-        """Aggregate (sum or count) rows in [start, end] for source+metric."""
-        return await queries.aggregate_metric(
-            self.db,
-            source_key=source_key,
-            metric_type_key=metric_type_key,
-            strategy=strategy,
-            since=day_start(start),
-            until=day_end(end),
-        )
-
-    async def _aggregate_up_to(
-        self,
-        source_key: str,
-        metric_type_key: str,
-        strategy: AggregationStrategy,
-        to_date: date,
-    ) -> float:
-        """Aggregate from epoch up to `to_date` inclusive."""
-        return await queries.aggregate_metric(
-            self.db,
-            source_key=source_key,
-            metric_type_key=metric_type_key,
-            strategy=strategy,
-            until=day_end(to_date),
-        )
 
     # -------------------------------------------------------------------
     # Batched progress computation — kills the N+1 on list endpoints.
@@ -274,11 +199,6 @@ class GoalService:
         # Resolve metric metadata up-front so we group + iterate without
         # re-resolving inside the inner loop.
         goal_info = {goal.id: get_metric_info(goal.metric_key) for goal in goals}
-
-        groups: dict[tuple[str, str], AggregationStrategy] = {}
-        for goal in goals:
-            info = goal_info[goal.id]
-            groups[(info.source_key, info.metric_type_key)] = info.aggregation
 
         # Bound the SELECT to the earliest row any goal in the group could
         # need. ABSOLUTE goals are summed from epoch (their baseline is
@@ -314,13 +234,18 @@ class GoalService:
                 )
                 since = day_start(earliest_needed)
             group_rows[(source_key, mt_key)] = await queries.metrics_for_source_metric(
-                self.db, source_key=source_key, metric_type_key=mt_key, since=since
+                self.db,
+                source_key=source_key,
+                metric_type_key=mt_key,
+                project_ids={goal.project_id for goal in goals_in_group},
+                since=since,
             )
 
         out: dict[int, GoalProgress] = {}
         for goal in goals:
             info = goal_info[goal.id]
-            rows = group_rows[(info.source_key, info.metric_type_key)]
+            group = group_rows[(info.source_key, info.metric_type_key)]
+            rows = [row for row in group if row.project_id == goal.project_id]
             out[goal.id or 0] = self._progress_from_rows(
                 goal, rows, info.aggregation, today
             )

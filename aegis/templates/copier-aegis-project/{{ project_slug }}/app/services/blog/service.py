@@ -20,7 +20,7 @@ from .domains.transfer.formats import (
     posts_to_zip,
     zip_to_posts,
 )
-from .domains.transfer.payloads import export_posts as _export_posts
+from .domains.transfer.payloads import SlugTakenError, export_posts as _export_posts
 from .domains.transfer.payloads import import_posts as _import_posts
 from .models import (
     BlogHealthSummary,
@@ -43,6 +43,7 @@ from .schemas import (
 )
 
 __all__ = [
+    "SlugTakenError",
     "BlogService",
     "count_posts_by_status",
     "json_to_posts",
@@ -328,7 +329,7 @@ class BlogService:
             query = query.where(BlogPost.id != exclude_post_id)
         result = await self.db.exec(query)
         if result.first():
-            raise ValueError(f"Post slug already exists: {slug}")
+            raise SlugTakenError(slug)
 
     async def _ensure_tag_available(
         self,

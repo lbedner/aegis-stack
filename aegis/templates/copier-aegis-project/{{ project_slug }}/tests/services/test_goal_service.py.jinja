@@ -29,6 +29,8 @@ from app.services.insights.models import (
 )
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from tests._session import in_turn
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -251,6 +253,7 @@ async def test_compute_progress_absolute_baseline_clamp(
     assert progress.baseline_value == 5.0  # only pre-creation rows
 
 
+@in_turn
 @pytest.mark.asyncio
 async def test_compute_progress_batch_one_query_per_group(
     async_db_session: AsyncSession,
@@ -458,4 +461,42 @@ def test_on_track_absolute_pre_creation_returns_truthy() -> None:
     # Per `_is_on_track` docstring: "any non-zero progress counts as on-track"
     # when the elapsed/total ratio degenerates.
     assert _is_on_track(goal, current=0.1, today=today)
+
+
+@in_turn
+@pytest.mark.asyncio
+async def test_a_goals_progress_is_its_own_projects(
+    async_db_session: AsyncSession,
+) -> None:
+    mt = await _seed_metric_chain(async_db_session)
+    service = GoalService(async_db_session)
+    goals = []
+    for name, stars in (("mine", 3), ("theirs", 40)):
+        user = await _seed_user(async_db_session, email=f"{name}@example.com")
+        project = await _seed_project(async_db_session, user, slug=name)
+        goals.append(
+            await service.create(
+                user_id=user.id,  # type: ignore[arg-type]
+                project_id=project.id,  # type: ignore[arg-type]
+                metric_key=GoalMetric.GITHUB_STARS,
+                kind=GoalKind.DELTA,
+                target_value=100.0,
+                window_days=7,
+            )
+        )
+        async_db_session.add_all(
+            InsightMetric(
+                date=_now(),
+                metric_type_id=mt.id,  # type: ignore[arg-type]
+                project_id=project.id,  # type: ignore[arg-type]
+                value=1.0,
+                period=Periods.EVENT,
+            )
+            for _ in range(stars)
+        )
+    await async_db_session.flush()
+
+    progress = await service.compute_progress_batch(goals)
+
+    assert [progress[goal.id].current_value for goal in goals] == [3.0, 40.0]  # type: ignore[index]
 {%- endif %}

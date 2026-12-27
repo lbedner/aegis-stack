@@ -37,17 +37,6 @@ def pct(current: float, previous: float) -> int | None:
     return int(((current - previous) / previous) * 100)
 
 
-def extract_max_number(text: str) -> str:
-    """The largest number in ``text``, commas preserved.
-
-    e.g. '5,292 clones, 777 unique' -> '5,292'
-    """
-    numbers = re.findall(r"\d[\d,]*", text)
-    if not numbers:
-        return ""
-    return max(numbers, key=lambda n: int(n.replace(",", "")))
-
-
 def event_color(event_type: str) -> str:
     return EVENT_COLORS.get(event_type, "primary")
 

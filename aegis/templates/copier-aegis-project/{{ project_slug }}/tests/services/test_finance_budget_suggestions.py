@@ -17,6 +17,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.models import FinanceCategory
 from app.services.finance.service import FinanceService
+from tests._session import in_turn
 from tests.services._finance_factories import seed_account as _account
 from tests.services._finance_factories import seed_category as _category
 from tests.services._finance_factories import seed_stream
@@ -335,6 +336,7 @@ class TestSuggestionDismissals:
         )
         return account, groceries
 
+    @in_turn
     @pytest.mark.asyncio
     async def test_dismissed_suggestion_stays_gone_until_restored(
         self, svc: FinanceService, async_db_session: AsyncSession

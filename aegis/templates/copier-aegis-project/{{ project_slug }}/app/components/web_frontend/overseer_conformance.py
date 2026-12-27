@@ -35,7 +35,9 @@ def conformance() -> Conformance:
         by_part.setdefault(finding.subject, []).append(finding)
     for report in reports.values():
         for finding in pattern_findings.findings(report):
-            found.setdefault(registry_of(finding.subject), []).append(finding)
+            # A module no part owns is its own subject, and on no map.
+            if ":" in finding.subject:
+                found.setdefault(registry_of(finding.subject), []).append(finding)
     lacks: dict[str, list[str]] = {}
     for instance in parts.instances:
         lacks.setdefault(registry_of(instance.label), []).extend(instance.missed)

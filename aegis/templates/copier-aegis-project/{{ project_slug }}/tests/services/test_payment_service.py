@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.payment.adapters.providers.base import (
@@ -593,8 +594,6 @@ class TestHandleWebhookDispatch:
         result = await service.handle_webhook(b"{}", "sig")
 
         assert result["event_type"] == "checkout.session.completed"
-        from sqlmodel import select
-
         txns = (
             await async_db_session.exec(
                 select(PaymentTransaction).where(
@@ -627,8 +626,6 @@ class TestHandleWebhookDispatch:
         )
 
         await service.handle_webhook(b"{}", "sig")
-
-        from sqlmodel import select
 
         txn = (
             await async_db_session.exec(
@@ -665,8 +662,6 @@ class TestHandleWebhookDispatch:
 
         # Must not raise; must create a row keyed off the session id.
         await service.handle_webhook(b"{}", "sig")
-
-        from sqlmodel import select
 
         txn = (
             await async_db_session.exec(
@@ -706,8 +701,6 @@ class TestHandleWebhookDispatch:
 
         await service.handle_webhook(b"{}", "sig")
         await service.handle_webhook(b"{}", "sig")  # replay
-
-        from sqlmodel import select
 
         rows = (
             await async_db_session.exec(
@@ -852,8 +845,6 @@ class TestSubscriptionCreatedDuplicateActive:
     ) -> None:
         """Empty or null status defaults to ACTIVE on insert; the pre-check
         must use that same effective status, not the raw value."""
-        from sqlmodel import select
-
         await self._seed_customer_with_active_sub(async_db_session)
 
         service = PaymentService(async_db_session)
@@ -903,6 +894,32 @@ class TestSubscriptionCreatedDuplicateActive:
         )
         assert rows[0].provider_subscription_id == "sub_existing"
 
+    @pytest.mark.asyncio
+    async def test_an_update_changes_the_row_it_read(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        """Read once: the N+1 gate fails this if the row is read again."""
+        await self._seed_customer_with_active_sub(async_db_session)
+        service = PaymentService(async_db_session)
+        service.provider.verify_webhook = AsyncMock(
+            return_value=WebhookEvent(
+                event_type="customer.subscription.updated",
+                provider_key=ProviderKeys.STRIPE,
+                data={
+                    "id": "sub_existing",
+                    "customer": "cus_dup_active",
+                    "status": SubscriptionStatus.PAST_DUE,
+                    "cancel_at_period_end": True,
+                },
+            )
+        )
+
+        await service.handle_webhook(b"{}", "sig")
+
+        row = (await async_db_session.exec(select(PaymentSubscription))).one()
+        assert row.status == SubscriptionStatus.PAST_DUE
+        assert row.cancel_at_period_end
+
 
 # ---------------------------------------------------------------------------
 # Tests: fraud and dispute webhook handling
@@ -935,8 +952,6 @@ class TestEarlyFraudWarning:
     async def test_efw_creates_warning_row(
         self, async_db_session: AsyncSession
     ) -> None:
-        from sqlmodel import select
-
         txn = await _seed_charge(async_db_session, "ch_efw_1")
         service = PaymentService(async_db_session)
         service.provider.verify_webhook = AsyncMock(
@@ -972,8 +987,6 @@ class TestEarlyFraudWarning:
     @pytest.mark.asyncio
     async def test_efw_is_idempotent(self, async_db_session: AsyncSession) -> None:
         """Duplicate webhook deliveries don't create duplicate rows."""
-        from sqlmodel import select
-
         await _seed_charge(async_db_session, "ch_efw_idem")
         service = PaymentService(async_db_session)
         event = WebhookEvent(
@@ -1004,8 +1017,6 @@ class TestEarlyFraudWarning:
         self, async_db_session: AsyncSession
     ) -> None:
         """An EFW for a charge we don't have doesn't crash or create a row."""
-        from sqlmodel import select
-
         service = PaymentService(async_db_session)
         service.provider.verify_webhook = AsyncMock(
             return_value=WebhookEvent(
@@ -1040,8 +1051,6 @@ class TestDisputeLifecycle:
     async def test_dispute_created_sets_needs_response(
         self, async_db_session: AsyncSession
     ) -> None:
-        from sqlmodel import select
-
         txn = await _seed_charge(async_db_session, "ch_dp_1")
         service = PaymentService(async_db_session)
         service.provider.verify_webhook = AsyncMock(
@@ -1082,8 +1091,6 @@ class TestDisputeLifecycle:
         self, async_db_session: AsyncSession
     ) -> None:
         """An update event on an existing dispute mutates that row in place."""
-        from sqlmodel import select
-
         await _seed_charge(async_db_session, "ch_dp_upsert")
         service = PaymentService(async_db_session)
 
@@ -1137,8 +1144,6 @@ class TestDisputeLifecycle:
         self, async_db_session: AsyncSession
     ) -> None:
         """Stripe 'won' / 'lost' map to our DisputeStatus values."""
-        from sqlmodel import select
-
         # Seed provider once; each iteration creates a charge on it.
         provider = await _seed_provider(async_db_session)
 
@@ -1283,8 +1288,6 @@ class TestCustomerUpsertOnCheckout:
         self, async_db_session: AsyncSession
     ) -> None:
         """First checkout for a user creates Stripe customer + DB row."""
-        from sqlmodel import select
-
         service = PaymentService(async_db_session)
         service.provider.create_customer = AsyncMock(
             return_value=CustomerResult(

@@ -7188,6 +7188,14 @@ inherits <code>SoftDeletes</code>) to starting from <code>live(Table, owner_user
 taking <code>live_filters(Table, owner_user_id)</code> for a column or a total: deleted
 rows and other owners' are left out, and <code>with_deleted=True</code> asks for the
 deleted. It is gated the same way.</p>
+<p><strong>Session</strong> (with a database) holds an async function that waits on something outside
+it (a model, a payment provider, an email, a bucket) to having no transaction
+open while it waits: <code>await release_lock(session)</code> after its last query, or a
+commit. The query and the wait can be in different functions; calls are followed
+from one to the next, and the function whose query is still open is the one
+flagged, at the line it waits on. An object with no type hint is not followed, nor
+work started as a task.
+It is gated the same way.</p>
 <p><a class="glightbox" href="../../images/overseer/patterns.png" data-type="image" data-width="100%" data-height="auto" data-desc-position="bottom"><img alt="Overseer &gt; Patterns: the Route pattern's steps, how many routes follow each, and its rules" src="../../images/overseer/patterns.png" /></a></p>
 <p><strong>Frontend.</strong> The shared macros every page is built from (layout, feedback,
 forms, tables), each rendered live with how to call it. A new page reuses

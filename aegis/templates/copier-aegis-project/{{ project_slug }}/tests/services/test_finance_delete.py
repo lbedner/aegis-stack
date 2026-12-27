@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.finance.domains.detection import detect_transfers
 from app.services.finance.models import FinanceTransaction, FinanceTransactionSplit
 from app.services.finance.service import FinanceService
 from tests._services import Finds
@@ -63,10 +64,8 @@ async def _transfer(
     checking, card = await _account(svc), await _account(svc, "Card")
     out_leg = await _txn(svc, checking.id, -50_000, DAY, name="Payment out")
     in_leg = await _txn(svc, card.id, 50_000, DAY, name="Payment in")
-    out_leg.is_transfer = in_leg.is_transfer = True
-    out_leg.transfer_pair_transaction_id = in_leg.id
-    in_leg.transfer_pair_transaction_id = out_leg.id
-    await db.flush()
+    paired = await detect_transfers(db, owner_user_id=1, today=DAY)
+    assert paired.auto_paired == 1
     return out_leg, in_leg
 
 

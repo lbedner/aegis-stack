@@ -173,6 +173,56 @@ class TestTransferDetection:
         unbounded = await _detect(async_db_session, lookback_days=0)
         assert unbounded.auto_paired == 1
 
+    async def test_deleting_one_half_undoes_transfer_and_allows_repairing(
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        checking: FinanceAccount,
+        card: FinanceAccount,
+        expense: FinanceCategory,
+    ) -> None:
+        """Deleting one half of a transfer returns the surviving leg to reports,
+        removes the transfer row, and lets a replacement leg pair with it."""
+        out = await seed_txn(
+            svc,
+            checking.id,
+            -50_000,
+            DAY,
+            name="AUTOPAY PAYMENT",
+            category_id=expense.id,
+        )
+        inflow = await seed_txn(svc, card.id, 50_000, DAY, name="AUTOPAY PAYMENT")
+        assert (await _detect(async_db_session)).auto_paired == 1
+
+        deleted = await svc.soft_delete_transactions([out.id], owner_user_id=1)
+        assert deleted == 1
+        await async_db_session.refresh(inflow)
+        assert _kept_in_reports(inflow) == [True]
+        assert inflow.transfer_group_id is None
+        assert inflow.transfer_pair_transaction_id is None
+        assert await rows_of(async_db_session, FinanceTransfer) == []
+
+        replacement = await seed_txn(
+            svc,
+            checking.id,
+            -50_000,
+            DAY,
+            name="AUTOPAY PAYMENT",
+            category_id=expense.id,
+        )
+        assert (await _detect(async_db_session)).auto_paired == 1
+        await async_db_session.refresh(inflow)
+        await async_db_session.refresh(replacement)
+        assert _kept_in_reports(replacement, inflow) == [False, False]
+        (pair,) = await rows_of(async_db_session, FinanceTransfer)
+        assert (pair.from_transaction_id, pair.to_transaction_id, pair.status) == (
+            replacement.id,
+            inflow.id,
+            "confirmed",
+        )
+        summary = await svc.spending_summary(owner_user_id=1, month="2026-06")
+        assert expense.name not in {name for name, _ in summary}
+
 
 class TestCategoryClassifiedTransfers:
     """A transaction CATEGORIZED as a transfer is one, even unpaired.

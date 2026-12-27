@@ -18,6 +18,7 @@ from app.core.time import utcnow
 from app.services.finance.adapters.providers import queries
 from app.services.finance.adapters.providers.connections import plaid_mapping
 from app.services.finance.constants import Provider
+from app.services.finance.domains.ledger.transfers import release_transfers
 from app.services.finance.models import (
     FinanceConnection,
     FinanceTransaction,
@@ -164,6 +165,7 @@ async def _apply_transactions(
     # Pending -> posted: link the posted row to its pre-auth via the self-FK
     # and tombstone the pre-auth so exactly one row stays visible.
     now = utcnow()
+    replacements: dict[int, int] = {}
     for account_id, plaid_pending_id, posted in collapse:
         pending_row = lane1.get((account_id, plaid_pending_id))
         if (
@@ -176,8 +178,16 @@ async def _apply_transactions(
         pending_row.deleted_at = now
         db.add(posted)
         db.add(pending_row)
+        if pending_row.id is not None and posted.id is not None:
+            replacements[pending_row.id] = posted.id
     if collapse:
         await db.flush()
+    if replacements:
+        await release_transfers(
+            db,
+            transaction_ids=list(replacements),
+            replacements=replacements,
+        )
     return added, reconciled
 
 
@@ -194,6 +204,7 @@ async def _remove_transactions(
     """
     count = 0
     now = utcnow()
+    removed_ids: list[int] = []
     for item in removed:
         conditions = [
             FinanceTransaction.source == Provider.PLAID,
@@ -213,5 +224,9 @@ async def _remove_transactions(
             txn.status = "removed"
             txn.deleted_at = now
             db.add(txn)
+            if txn.id is not None:
+                removed_ids.append(txn.id)
             count += 1
+    if removed_ids:
+        await release_transfers(db, transaction_ids=removed_ids)
     return count

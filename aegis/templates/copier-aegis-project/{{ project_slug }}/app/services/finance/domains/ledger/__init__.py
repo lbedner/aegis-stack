@@ -10,12 +10,13 @@ from app.services.finance.domains.ledger import (
     categories,
     merchant_icon,
     merchants,
-    payee_aliases,
     networth,
+    payee_aliases,
     queries,
     splits,
     subjects,
     transactions,
+    transfers,
 )
 
 __all__ = [
@@ -29,4 +30,5 @@ __all__ = [
     "splits",
     "subjects",
     "transactions",
+    "transfers",
 ]

@@ -86,6 +86,14 @@
   again and brought it back, balance and all. They now leave out a deleted
   account whose connection is still there, and store nothing for it. Linking a
   disconnected bank again still brings its accounts back, in place.
+- **Deleting or replacing one half of a transfer undoes the transfer so the
+  surviving half returns to reports and can pair again** (#2495). A shared
+  `release_transfers` helper (`app/services/finance/domains/ledger/transfers.py`)
+  unflags both legs (including `excluded_from_reports`) and removes the
+  `finance_transfer` row across `soft_delete_transactions`, Plaid's pending-to-posted
+  collapse and `removed[]` tombstoning, and demo clear, while preserving and
+  repointing user-rejected pairings so replaced pending rows are not suggested
+  again.
 - **An answer to a question page on the meeting tile leaves nothing behind**
   (#2443). Each one kept a conversation, its messages and its card for good,
   up to 60 an hour in a call; they now go once the card is pictured, or the

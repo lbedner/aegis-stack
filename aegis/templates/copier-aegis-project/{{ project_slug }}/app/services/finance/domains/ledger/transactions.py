@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from datetime import date
 
+from sqlmodel.ext.asyncio.session import AsyncSession
+
 from app.core.time import utcnow
 from app.services.finance.constants import (
     Provider,
@@ -16,6 +18,7 @@ from app.services.finance.domains.ledger import queries
 from app.services.finance.domains.ledger.queries import (  # noqa: F401  (re-export)
     transaction_search_filter,
 )
+from app.services.finance.domains.ledger.transfers import release_transfers
 from app.services.finance.models import (
     FinanceTag,
     FinanceTransaction,
@@ -24,11 +27,10 @@ from app.services.finance.models import (
 )
 from app.services.finance.schemas import CashflowMonth, PayeeTotal
 from app.services.finance.utils import (
-    UnknownRowError,
     DEFAULT_CURRENCY,
+    UnknownRowError,
     current_date,
 )
-from sqlmodel.ext.asyncio.session import AsyncSession
 from app.services.shared.queries import stored_owner
 
 
@@ -257,14 +259,6 @@ async def soft_delete_transactions(
     if not rows:
         return 0
     now = utcnow()
-    deleting = {txn.id for txn in rows}
-    surviving_pair_ids = [
-        txn.transfer_pair_transaction_id
-        for txn in rows
-        if txn.transfer_pair_transaction_id is not None
-        and txn.transfer_pair_transaction_id not in deleting
-    ]
-    survivors = await queries.transactions_by_ids(db, surviving_pair_ids)
     splits_by_parent = await queries.splits_for_parents(
         db, [txn.id for txn in rows if txn.is_split]
     )
@@ -272,16 +266,11 @@ async def soft_delete_transactions(
         txn.deleted_at = now
         txn.updated_at = now
         db.add(txn)
-        pair_id = txn.transfer_pair_transaction_id
-        survivor = survivors.get(pair_id) if pair_id is not None else None
-        if survivor is not None:
-            survivor.is_transfer = False
-            survivor.transfer_pair_transaction_id = None
-            survivor.transfer_group_id = None
-            survivor.updated_at = now
-            db.add(survivor)
         for split in splits_by_parent.get(txn.id, []):
             await db.delete(split)
+    await release_transfers(
+        db, transaction_ids=[txn.id for txn in rows if txn.id is not None]
+    )
     await db.flush()
     return len(rows)
 

@@ -57,20 +57,28 @@ def _written(lines: tuple[str, ...], node: ast.expr | None) -> str | None:
     return text[node.col_offset : end].decode(errors="replace")
 
 
-def _params(
-    node: ast.FunctionDef | ast.AsyncFunctionDef, lines: tuple[str, ...]
-) -> tuple[Param, ...]:
+def parameters(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[tuple[ast.arg, ast.expr | None]]:
+    """A function's parameters, each with its default."""
     args = node.args
     positional = args.posonlyargs + args.args
     defaults: list[ast.expr | None] = [None] * (len(positional) - len(args.defaults))
-    pairs = zip(
-        positional + args.kwonlyargs,
-        [*defaults, *args.defaults, *args.kw_defaults],
-        strict=True,
+    return list(
+        zip(
+            positional + args.kwonlyargs,
+            [*defaults, *args.defaults, *args.kw_defaults],
+            strict=True,
+        )
     )
+
+
+def _params(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, lines: tuple[str, ...]
+) -> tuple[Param, ...]:
     return tuple(
         Param(arg.arg, _written(lines, arg.annotation), _written(lines, default))
-        for arg, default in pairs
+        for arg, default in parameters(node)
     )
 
 
@@ -79,6 +87,11 @@ def called(func: ast.expr) -> str | None:
     if isinstance(func, ast.Name):
         return func.id
     return func.attr if isinstance(func, ast.Attribute) else None
+
+
+def passed(call: ast.Call) -> list[ast.expr]:
+    """Everything a call is given, by place or by name."""
+    return [*call.args, *(k.value for k in call.keywords)]
 
 
 def arguments(call: ast.Call, positional: tuple[str, ...]) -> dict[str, ast.expr]:
@@ -202,7 +215,7 @@ def _given(node: ast.AST, calls: list[ast.Call]) -> frozenset[tuple[str, str]]:
     }
     found = set()
     for call in calls:
-        name, given = called(call.func), [*call.args, *(k.value for k in call.keywords)]
+        name, given = called(call.func), passed(call)
         if name in ("join", "outerjoin"):
             given = call.args[:1]
             if any(k.arg == "isouter" for k in call.keywords):

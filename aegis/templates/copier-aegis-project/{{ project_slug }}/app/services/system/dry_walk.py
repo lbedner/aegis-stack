@@ -229,14 +229,7 @@ class Walker:
             return
         module, found = code
         scope = Scope(module, parent, mode, depth)
-        member = symbol[1] or ""
-        if "." in member:
-            scope.owner = (symbol[0], member.rpartition(".")[0])
-        args = found.args
-        for arg in args.posonlyargs + args.args + args.kwonlyargs:
-            scope.params[arg.arg] = arg.annotation is not None
-            if typed := self.names.source.typed(module.name, arg.annotation):
-                scope.types[arg.arg] = typed
+        self.names.enter(scope, symbol, found)
         scope.types |= given or {}
         self._locals(found, scope)
         for statement in found.body:

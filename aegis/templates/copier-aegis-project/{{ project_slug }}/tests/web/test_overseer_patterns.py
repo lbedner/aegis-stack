@@ -93,7 +93,8 @@ def test_every_installed_pattern_renders_its_report(
     html = _get(client, "" if key == "route" else key)
     assert select(html, "#pattern-steps [data-step]")
     assert select(html, "#pattern-rules [data-rule]")
-    assert select(html, "#pattern-instances [data-route-group]")
+    # One nothing in this stack is yet says so.
+    assert select(html, "#pattern-instances :is([data-route-group], [data-empty])")
 
 
 class TestMacroCatalog:

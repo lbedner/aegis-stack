@@ -27,6 +27,7 @@ from pydantic import BaseModel
 
 from app.core import source_index
 from app.core.concurrency import once
+from app.core.discovery import present
 from app.core.log import logger
 from app.core.source_functions import Function, statements
 from app.core.source_index import Module
@@ -167,6 +168,14 @@ class AppFunction:
 Read = TypeVar("Read")
 
 
+def index_of(source: Any, folder: str) -> source_index.Index:
+    """The files a pattern reads: ``source``'s, when it is a ``Path``
+    (another root: tests), else this project's under ``folder``."""
+    if isinstance(source, Path):
+        return source_index.at(source)
+    return source_index.at(PROJECT_ROOT, folder)
+
+
 def read_functions(
     source: Any, folder: str, read: Callable[[Function, Module, str], Read | None]
 ) -> list[tuple[str, Read]]:
@@ -174,10 +183,8 @@ def read_functions(
     project's root; ``source``, when a ``Path``, is another root: tests),
     each labelled ``path: qualname`` by its path under ``folder``. Read
     with ``ast``, never imported: no import side effects."""
-    if isinstance(source, Path):
-        index, prefix = source_index.at(source), ""
-    else:
-        index, prefix = source_index.at(PROJECT_ROOT, folder), f"{folder}/"
+    index = index_of(source, folder)
+    prefix = "" if isinstance(source, Path) else f"{folder}/"
     found = []
     for name, path in sorted(index.paths.items(), key=lambda item: item[1]):
         module = index.get(name)
@@ -367,17 +374,21 @@ def source(func: Any) -> tuple[str, str]:
 def installed_patterns() -> dict[str, Pattern]:
     """Every pattern this project has: routes, services and their parts,
     async functions and tests always, queries with a table that keeps its
-    deleted rows, worker tasks with the worker."""
+    deleted rows, functions that wait on something outside with a database,
+    worker tasks with the worker."""
     from app.services.system.async_patterns import ASYNC
     from app.services.system.query_patterns import QUERY, tables
     from app.services.system.route_patterns import ROUTE
     from app.services.system.service_parts import PARTS
     from app.services.system.service_patterns import SERVICE
+    from app.services.system.session_patterns import SESSION
     from app.services.system.testing_patterns import TEST
 
     found = {p.key: p for p in (ROUTE, SERVICE, PARTS, ASYNC, TEST)}
     if tables():
         found[QUERY.key] = QUERY
+    if present("app.core.db"):
+        found[SESSION.key] = SESSION
     try:
         from app.components.worker.patterns import TASK
     except ImportError:  # no worker component in this project

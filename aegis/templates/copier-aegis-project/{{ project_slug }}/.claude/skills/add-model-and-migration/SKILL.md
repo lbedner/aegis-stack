@@ -57,6 +57,11 @@ for non-database state.
 
 ## Pitfalls
 
+- A query opens a transaction that lasts until a commit, and a
+  model, a provider or an email waited on inside it keeps every other write
+  waiting too. `await release_lock(session)` (`app/core/db.py`) after the last
+  query, before the wait; `patterns check --strict` refuses a new one that does
+  not (`session.release-first`).
 - Never query inside a loop (N+1): batch with `WHERE id IN (...)` or eager-load
   relationships with `selectinload()` or `joinedload()`, or the query count
   grows with the row count.

@@ -65,6 +65,11 @@ use for an HTTP endpoint (see the `add-api-endpoint` skill).
 
 ## Pitfalls
 
+- With a database, a query opens a transaction that lasts until a commit, and a
+  model, a provider or an email waited on inside it keeps every other write
+  waiting too. `await release_lock(session)` after the last query, before the
+  wait; `patterns check --strict` refuses a new one that does not
+  (`session.release-first`).
 - A docstring that describes the code and not the questions leaves the model
   guessing which tool answers.
 - A second tool over the same data splits the model's choice, and it often

@@ -81,6 +81,11 @@
 
 - **An OFX or QFX statement with no transactions in it imports as empty,**
   rather than failing; and finance projects type-check with ofxtools 1.5.
+- **A bank account you deleted stays deleted when its bank syncs again**
+  (#2493). Both the Plaid and the SnapTrade sync took it for a bank linked
+  again and brought it back, balance and all. They now leave out a deleted
+  account whose connection is still there, and store nothing for it. Linking a
+  disconnected bank again still brings its accounts back, in place.
 - **An answer to a question page on the meeting tile leaves nothing behind**
   (#2443). Each one kept a conversation, its messages and its card for good,
   up to 60 an hour in a call; they now go once the card is pictured, or the

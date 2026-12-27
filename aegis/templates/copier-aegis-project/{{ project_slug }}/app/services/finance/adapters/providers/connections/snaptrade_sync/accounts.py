@@ -13,6 +13,7 @@ from app.core.time import utcnow
 from app.services.finance.adapters.providers import queries
 from app.services.finance.adapters.providers.connections.common import (
     _to_cents,
+    deleted_by_user,
     relinked_account,
 )
 from app.services.finance.constants import Provider
@@ -51,8 +52,12 @@ async def _upsert_snaptrade_accounts(
 ) -> dict[str, int]:
     """Upsert one FinanceAccount per SnapTrade account; return
     {snaptrade_id: account_id}. SnapTrade accounts are brokerages (assets);
-    the account's ``balance.total`` is the provider-authoritative value."""
+    the account's ``balance.total`` is the provider-authoritative value.
+
+    An account the user deleted is left out of the map, so nothing else the
+    sync brings for it is stored either."""
     mapping: dict[str, int] = {}
+    still_linked: dict[int | None, bool] = {connection.id: True}
     for raw in snaptrade_accounts:
         snaptrade_id = str(raw.get("id") or "")
         if not snaptrade_id:
@@ -75,6 +80,8 @@ async def _upsert_snaptrade_accounts(
                 name=name,
                 is_manual=False,
             )
+        elif await deleted_by_user(db, account, still_linked):
+            continue
         account.connection_id = connection.id
         account.provider_account_id = snaptrade_id
         account.currency = currency

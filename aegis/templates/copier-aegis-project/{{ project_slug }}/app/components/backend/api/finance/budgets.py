@@ -142,10 +142,10 @@ async def upsert_budget_line(
 ) -> BudgetLineResponse:
     """Create or replace one budget line for the month (default: the
     current one) - a category limit or a payee limit, not both."""
-    if body.category_id is not None and body.payee_key is not None:
+    if (body.category_id is None) == (body.payee_key is None):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="A budget line targets a category or a payee, not both.",
+            detail="A budget line targets either a category or a payee.",
         )
     result = await service.upsert_budget_line(
         owner_user_id=owner_user_id,

@@ -3,6 +3,9 @@
 One sub-router of the finance API (see ``router.py``, the aggregator).
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from fastapi import (
     APIRouter,
     Depends,
@@ -13,8 +16,9 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse
 
-from app.components.backend.api.finance.base import _MAX_IMPORT_BYTES, _NOT_FOUND
+from app.components.backend.api.finance.base import _MAX_IMPORT_BYTES
 from app.components.backend.api.finance.declare import _preview_payload
+from app.components.backend.api.utils import value_errors_as
 from app.core.db import get_async_session as _job_session
 from app.services.finance.adapters.importers import (
     csv_profiles,
@@ -54,6 +58,22 @@ def _import_result_payload(result: imports.ImportResult) -> dict:
     ).model_dump()
 
 
+@contextmanager
+def _refusals() -> Iterator[None]:
+    """A file it cannot take: of a kind, or laid out, as none it knows, or
+    with no account to go to."""
+    with (
+        value_errors_as(status.HTTP_400_BAD_REQUEST),
+        value_errors_as(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, csv_profiles.UnknownCsvLayoutError
+        ),
+        value_errors_as(
+            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, imports.UnsupportedFileTypeError
+        ),
+    ):
+        yield
+
+
 @router.post("/import", response_model=None)
 async def import_file(
     file: UploadFile = File(...),
@@ -80,14 +100,9 @@ async def import_file(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail="File too large (max 10 MB).",
         )
-    if account_id is not None:
-        account = await service.get_account(account_id, owner_user_id=owner_user_id)
-        if account is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND
-            )
-
     if background:
+        if account_id is not None:  # before a job that would only fail
+            await service.known_account(account_id, owner_user_id=owner_user_id)
         file_name = file.filename
 
         async def work(handle: JobHandle) -> dict:
@@ -107,25 +122,13 @@ async def import_file(
         )
         return JSONResponse({"job_id": job_id}, status_code=status.HTTP_202_ACCEPTED)
 
-    try:
+    with _refusals():
         result = await service.import_file(
             owner_user_id=owner_user_id,
             file_name=file.filename,
             file_bytes=data,
             account_id=account_id,
         )
-    except imports.UnsupportedFileTypeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)
-        ) from exc
-    except csv_profiles.UnknownCsvLayoutError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-        ) from exc
-    except ValueError as exc:  # e.g. QIF/CSV without an account_id
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
     return ImportResultResponse(**_import_result_payload(result))
 
 
@@ -149,31 +152,13 @@ async def preview_import(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail="File too large (max 10 MB).",
         )
-    if account_id is not None:
-        account = await service.get_account(account_id, owner_user_id=owner_user_id)
-        if account is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND
-            )
-    try:
+    with _refusals():
         plan = await service.preview_file(
             owner_user_id=owner_user_id,
             file_name=file.filename,
             file_bytes=data,
             account_id=account_id,
         )
-    except imports.UnsupportedFileTypeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)
-        ) from exc
-    except csv_profiles.UnknownCsvLayoutError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-        ) from exc
-    except ValueError as exc:  # e.g. QIF/CSV without an account_id
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
     return await _preview_payload(service.db, plan)
 
 

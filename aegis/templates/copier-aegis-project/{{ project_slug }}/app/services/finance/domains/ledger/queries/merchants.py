@@ -20,13 +20,18 @@ from app.services.finance.models import (
     FinanceRecurringStream,
     FinanceTransaction,
 )
-from app.services.shared.queries import live, owner_filters
+from app.services.shared.queries import is_visible_to, live, owner_filters
 
 
-async def merchant_by_id(db: AsyncSession, merchant_id: int) -> FinanceMerchant | None:
-    """The payee, unless it was deleted (merged into another)."""
+async def merchant_by_id(
+    db: AsyncSession, merchant_id: int, *, owner_user_id: int | None
+) -> FinanceMerchant | None:
+    """The payee, the owner's or a shared seed, unless it was deleted
+    (merged into another)."""
     merchant = await db.get(FinanceMerchant, merchant_id)
-    return merchant if merchant and merchant.deleted_at is None else None
+    if merchant is None or merchant.deleted_at is not None:
+        return None
+    return merchant if is_visible_to(merchant, owner_user_id) else None
 
 
 async def merchants_for_owner(
@@ -92,27 +97,16 @@ async def merchants_by_ids(
 
 
 async def live_merchants_by_ids(
-    db: AsyncSession, ids: list[int]
+    db: AsyncSession, ids: Iterable[int], *, owner_user_id: int | None
 ) -> list[FinanceMerchant]:
-    if not ids:
-        return []
-    return list(
-        (
-            await db.exec(
-                select(FinanceMerchant).where(
-                    FinanceMerchant.id.in_(ids),
-                    FinanceMerchant.deleted_at.is_(None),
-                )
-            )
-        ).all()
-    )
+    """The owner's own payees among ``ids``."""
+    query = live(FinanceMerchant, owner_user_id).where(FinanceMerchant.id.in_(ids))
+    return list((await db.exec(query)).all())
 
 
 async def live_transactions_by_merchants(
-    db: AsyncSession, merchant_ids: list[int]
+    db: AsyncSession, merchant_ids: Iterable[int]
 ) -> list[FinanceTransaction]:
-    if not merchant_ids:
-        return []
     return list(
         (
             await db.exec(
@@ -126,10 +120,8 @@ async def live_transactions_by_merchants(
 
 
 async def live_streams_by_merchants(
-    db: AsyncSession, merchant_ids: list[int]
+    db: AsyncSession, merchant_ids: Iterable[int]
 ) -> list[FinanceRecurringStream]:
-    if not merchant_ids:
-        return []
     return list(
         (
             await db.exec(

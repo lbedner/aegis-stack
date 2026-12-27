@@ -6,7 +6,6 @@ bootstrap default. The override has to take effect without a restart, which
 is what these tests pin.
 """
 
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -15,15 +14,6 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.services.ai.domains.llm import active_model
 from app.services.ai.domains.llm.config import get_ai_config
 from tests._session import opens
-
-
-@pytest.fixture(autouse=True)
-def _fresh_env_capture() -> Iterator[None]:
-    """The .env capture is once per process: one test's settings left in it
-    were handed to the next test's on a cleared pick."""
-    active_model._env_defaults = None
-    yield
-    active_model._env_defaults = None
 
 
 class _Settings:

@@ -14,12 +14,11 @@ from app.services.insights.schemas.views import (
     EventTypeOption,
     MilestoneView,
 )
-from app.services.insights.utils import range_cutoffs
+from app.services.insights.utils import range_cutoffs, recorded
 from app.services.insights.domains.views.formatting import (
     MILESTONE_COLORS,
     day_str,
     event_color,
-    extract_max_number,
     pretty_date,
     short_date,
 )
@@ -230,10 +229,7 @@ def milestones(bulk: BulkInsightsResponse) -> list[MilestoneView]:
         meta = ev.metadata_ if isinstance(ev.metadata_, dict) else {}
         category = meta.get("category", ev.description)
 
-        hero_str = (
-            extract_max_number(ev.description) if ev.event_type != "feature" else ""
-        )
-        value = int(hero_str.replace(",", "")) if hero_str else 0
+        value = recorded(ev.description) if ev.event_type != "feature" else 0
 
         existing = best_per_category.get(category)
         if existing is None or value > existing.get("_value", 0):
@@ -242,7 +238,6 @@ def milestones(bulk: BulkInsightsResponse) -> list[MilestoneView]:
                 "description": ev.description,
                 "event_type": ev.event_type,
                 "category": category,
-                "hero_str": hero_str,
                 "_value": value,
             }
 
@@ -259,7 +254,7 @@ def milestones(bulk: BulkInsightsResponse) -> list[MilestoneView]:
         if m["event_type"] == "feature":
             display_value = m["description"]
         else:
-            display_value = m["hero_str"] or "—"
+            display_value = f"{m['_value']:,}" if m["_value"] else "—"
 
         result.append(
             MilestoneView(

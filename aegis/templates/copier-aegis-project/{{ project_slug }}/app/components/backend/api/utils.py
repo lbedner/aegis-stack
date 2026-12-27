@@ -51,11 +51,16 @@ def raise_bad_request(detail: str) -> None:
 
 
 @contextmanager
-def value_errors_as(status_code: int) -> Iterator[None]:
-    """A ValueError inside is the caller's to put right, and says why."""
+def value_errors_as(
+    status_code: int, error: type[ValueError] = ValueError
+) -> Iterator[None]:
+    """A ValueError inside is the caller's to put right, and says why. One
+    that is a LookupError too named something that is not there: a 404."""
     try:
         yield
-    except ValueError as exc:
+    except error as exc:
+        if isinstance(exc, LookupError):
+            status_code = status.HTTP_404_NOT_FOUND
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
 

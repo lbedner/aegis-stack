@@ -32,7 +32,6 @@ from app.services.insights.queries.metrics import (
 {%- if insights_per_user %}
 from app.services.insights.queries import goals, projects
 from app.services.insights.queries.goals import (
-    aggregate_metric,
     goals_for_user,
     metrics_for_source_metric,
 )
@@ -63,7 +62,6 @@ __all__ = [
     "sources",
     "sum_metric_values",
 {%- if insights_per_user %}
-    "aggregate_metric",
     "goals",
     "goals_for_user",
     "metrics_for_source_metric",

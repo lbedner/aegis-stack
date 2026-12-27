@@ -13,6 +13,7 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.service import FinanceService
+from app.services.finance.utils import UnknownRowError
 from tests.services._finance_factories import seed_account as _account
 from tests.services._finance_factories import seed_payee_txn as _txn
 
@@ -101,8 +102,9 @@ class TestUpdateMerchant:
         assert updated.website_url is None
 
     @pytest.mark.asyncio
-    async def test_an_unknown_payee_returns_none(self, svc: FinanceService) -> None:
-        assert await svc.update_merchant(9_999, name="Nope", owner_user_id=1) is None
+    async def test_an_unknown_payee_is_refused(self, svc: FinanceService) -> None:
+        with pytest.raises(UnknownRowError):
+            await svc.update_merchant(9_999, name="Nope", owner_user_id=1)
 
 
 class TestMerchantUsage:
@@ -200,8 +202,8 @@ class TestMergeMerchants:
         names = {m.id for m in await svc.list_merchants(owner_user_id=1)}
         assert keep.id in names
         assert drop.id not in names
-        gone = await svc.update_merchant(drop.id, name="Shoprite", owner_user_id=1)
-        assert gone is None, "one no list shows is still there to edit"
+        with pytest.raises(UnknownRowError):  # one no list shows
+            await svc.update_merchant(drop.id, name="Shoprite", owner_user_id=1)
 
     @pytest.mark.asyncio
     async def test_a_website_is_inherited_only_when_the_survivor_lacks_one(
@@ -283,10 +285,12 @@ class TestMergeMerchants:
         assert keep.id in {m.id for m in await svc.list_merchants(owner_user_id=1)}
 
     @pytest.mark.asyncio
-    async def test_an_unknown_survivor_is_a_no_op(self, svc: FinanceService) -> None:
+    async def test_an_unknown_survivor_takes_nothing(self, svc: FinanceService) -> None:
         drop = await svc.create_merchant("ShopRite", owner_user_id=1)
 
-        assert await svc.merge_merchants([drop.id], 9_999, owner_user_id=1) == 0
+        with pytest.raises(UnknownRowError):
+            await svc.merge_merchants([drop.id], 9_999, owner_user_id=1)
+
         assert drop.id in {m.id for m in await svc.list_merchants(owner_user_id=1)}
 
 

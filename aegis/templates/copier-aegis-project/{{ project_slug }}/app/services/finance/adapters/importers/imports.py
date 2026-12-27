@@ -68,6 +68,7 @@ from app.services.finance.adapters.importers.classify import (  # noqa: F401
 from app.services.finance.adapters.importers.ingest import (  # noqa: F401
     ingest_transactions,
 )
+from app.services.finance.domains.ledger import accounts
 from app.services.shared.queries import stored_owner
 
 
@@ -164,6 +165,8 @@ async def import_file(
     routes rows by an account column. Unknown extensions raise
     ``UnsupportedFileTypeError`` (HTTP 415).
     """
+    if account_id is not None:
+        await accounts.known_account(db, account_id, owner_user_id=owner_user_id)
     if _extension(file_name) == "csv":
         # Single-account layouts still require account_id; import_csv enforces
         # it after detecting the profile (a multi-account layout self-routes).

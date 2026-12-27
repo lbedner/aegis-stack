@@ -7,6 +7,7 @@ orchestration and delegates every fetch.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Collection
 from datetime import date, timedelta
 
 from app.core.time import utcnow
@@ -22,6 +23,7 @@ from app.services.finance.schemas import (
     CategoryUsageResponse,
 )
 from app.services.finance.utils import (
+    UnknownRowError,
     current_date,
     transaction_payee_key,
 )
@@ -158,13 +160,40 @@ async def get_or_create_pfc_category(
     return category
 
 
-async def category_names(db: AsyncSession, ids: set[int] | list[int]) -> dict[int, str]:
+async def known_category(
+    db: AsyncSession, category_id: int, *, owner_user_id: int | None
+) -> FinanceCategory:
+    """The category, the owner's or a shared seed: what files something
+    under one asks here first."""
+    category = await queries.category_by_id(
+        db, category_id, owner_user_id=owner_user_id
+    )
+    if category is None:
+        raise UnknownRowError("Category", category_id)
+    return category
+
+
+async def check_categories(
+    db: AsyncSession, category_ids: Collection[int], *, owner_user_id: int | None
+) -> None:
+    """``known_category`` of many, in one query."""
+    known = await queries.visible_category_ids(
+        db, category_ids, owner_user_id=owner_user_id
+    )
+    for category_id in category_ids:
+        if category_id not in known:
+            raise UnknownRowError("Category", category_id)
+
+
+async def category_names(
+    db: AsyncSession, ids: set[int] | list[int], *, owner_user_id: int | None = None
+) -> dict[int, str]:
     """Category names by id, in one query.
 
     Rows carry ``category_id``; a table that wants to SHOW the category
     would otherwise fetch one name per row.
     """
-    return await queries.category_names_by_id(db, ids)
+    return await queries.category_names_by_id(db, ids, owner_user_id=owner_user_id)
 
 
 async def list_categories(
@@ -329,6 +358,7 @@ async def categorize_transaction(
     )
     if txn is None:
         return None
+    category = await known_category(db, category_id, owner_user_id=owner_user_id)
     txn.category_id = category_id
     txn.category_source = source
     txn.is_user_categorized = source == "user"
@@ -339,8 +369,7 @@ async def categorize_transaction(
     # (transfer_group_id NULL): a pairing is evidence from both sides
     # of the money, and dissolving it is Review's reject, which
     # restores both legs together.
-    category = await queries.category_by_id(db, category_id)
-    to_transfer = category is not None and category.classification == "transfer"
+    to_transfer = category.classification == "transfer"
     if to_transfer and not txn.is_transfer:
         txn.is_transfer = True
         txn.excluded_from_reports = True

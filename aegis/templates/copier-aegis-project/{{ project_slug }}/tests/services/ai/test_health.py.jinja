@@ -170,6 +170,19 @@ class TestAIHealthCheck:
             assert status.status in _SETTLED_STATES
 
     @pytest.mark.asyncio
+    async def test_switched_off_it_is_not_broken(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings, "AI_ENABLED", False)
+
+        status = await check_ai_service_health()
+
+        assert (status.status, status.message) == (
+            ComponentStatusType.INFO,
+            "AI service is disabled",
+        )
+
+    @pytest.mark.asyncio
     async def test_health_check_dependencies_metadata(self) -> None:
         """Test that dependencies are listed in metadata."""
         status = await check_ai_service_health()

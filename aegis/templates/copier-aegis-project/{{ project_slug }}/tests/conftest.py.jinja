@@ -353,6 +353,18 @@ def _no_background_sampling(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(series, "get_store", lambda: history)
 
 
+{% if include_ai and ai_backend != "memory" -%}
+@pytest.fixture(autouse=True)
+def _no_model_remembered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The .env model is the process's, kept at its first start and put back
+    at each one after: a test that starts the app keeps its own, not the one
+    an earlier test started with."""
+    from app.services.ai.domains.llm import active_model
+
+    monkeypatch.setattr(active_model, "_env_defaults", None)
+
+
+{% endif -%}
 {% if include_ai and ai_voice -%}
 @pytest.fixture(autouse=True)
 def _no_voice_kept(monkeypatch: pytest.MonkeyPatch) -> None:

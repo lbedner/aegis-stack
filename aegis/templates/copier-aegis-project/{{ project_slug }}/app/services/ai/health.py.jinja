@@ -64,7 +64,7 @@ async def check_ai_service_health() -> ComponentStatus:
 
         # Determine overall health using fresh config
         if not current_config.enabled:
-            status = ComponentStatusType.DEGRADED
+            status = ComponentStatusType.INFO
             message = "AI service is disabled"
         elif validation_errors:
             status = ComponentStatusType.UNHEALTHY

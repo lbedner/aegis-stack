@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import date
 from typing import TYPE_CHECKING, Literal
 
+from app.services.finance.schemas.text import NonBlank
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
@@ -39,7 +40,7 @@ class BudgetOutlookResponse(BaseModel):
 
 
 class EnvelopeCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=255)
+    name: NonBlank = Field(max_length=255)
     monthly_credit: int | None = Field(default=None, ge=0)
     cadence: Literal["weekly", "monthly"] = "monthly"
     starting_balance: int = Field(default=0, ge=0)
@@ -113,7 +114,7 @@ class BudgetLineUpsert(BaseModel):
     category_id: int | None = None
     payee_key: str | None = None
     payee_label: str | None = None
-    allocated_amount: int
+    allocated_amount: int = Field(ge=0)
     rollover_enabled: bool = False
 
 

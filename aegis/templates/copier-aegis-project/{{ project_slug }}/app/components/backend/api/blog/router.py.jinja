@@ -14,8 +14,10 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse
 
+from app.components.backend.api.utils import value_errors_as
 from app.services.blog.service import (
     BlogService,
+    SlugTakenError,
     json_to_posts,
     markdown_to_post,
     posts_to_json,
@@ -336,7 +338,7 @@ async def import_posts_endpoint(
 {% endif %}
     data = await file.read()
     name = (file.filename or "").lower()
-    try:
+    with value_errors_as(status.HTTP_400_BAD_REQUEST):
         if name.endswith(".json"):
             posts = json_to_posts(data.decode("utf-8"))
         elif name.endswith(".zip"):
@@ -353,7 +355,5 @@ async def import_posts_endpoint(
                 status_code=400,
                 detail="Unsupported file type. Use .md, .zip, or .json.",
             )
-    except UnicodeDecodeError as e:
-        raise HTTPException(status_code=400, detail=f"Invalid UTF-8: {e}") from e
-
-    return await service.import_posts(posts, on_conflict=on_conflict)
+    with value_errors_as(status.HTTP_409_CONFLICT, SlugTakenError):
+        return await service.import_posts(posts, on_conflict=on_conflict)

@@ -1257,6 +1257,29 @@ class TestImportPreviewAndCategoryGuard:
         assert target.category_source == "rule"
 
     @pytest.mark.asyncio
+    async def test_a_new_category_reaches_a_row_that_had_none(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        """No category held and one not made yet are both None to the plan:
+        they are not the same category."""
+        account, _ = await self._baseline(async_db_session)
+        target = await self._blue_bottle(async_db_session)
+        assert target is not None
+        target.category_id, target.category_source = None, "unset"
+        await async_db_session.flush()
+
+        await imports.import_file(
+            async_db_session,
+            owner_user_id=1,
+            file_name="q2.qif",
+            file_bytes=_qif_edited(),
+            account_id=account.id,
+        )
+
+        assert target.category_id is not None
+        assert target.category_source == "rule"
+
+    @pytest.mark.asyncio
     async def test_preview_counts_match_commit_and_write_nothing(
         self, async_db_session: AsyncSession
     ) -> None:

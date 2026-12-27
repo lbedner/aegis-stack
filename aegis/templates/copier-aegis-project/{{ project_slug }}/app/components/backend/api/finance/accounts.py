@@ -235,9 +235,6 @@ async def add_valuation(
 ) -> ValuationResponse:
     """Add or update a dated value mark; account ``current_balance`` follows the
     latest-dated valuation. Repeating a (date, source) updates in place."""
-    account = await service.get_account(account_id, owner_user_id=owner_user_id)
-    if account is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
     valuation = await service.upsert_valuation(
         account_id=account_id,
         owner_user_id=owner_user_id,
@@ -292,9 +289,7 @@ async def list_valuations(
     owner_user_id: int | None = Depends(get_owner_user_id),
 ) -> ValuationListResponse:
     """The account's valuation series, oldest first."""
-    account = await service.get_account(account_id, owner_user_id=owner_user_id)
-    if account is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
+    await service.known_account(account_id, owner_user_id=owner_user_id)
     valuations = await service.list_valuations(account_id, owner_user_id=owner_user_id)
     return ValuationListResponse(
         items=[ValuationResponse.from_row(v) for v in valuations],

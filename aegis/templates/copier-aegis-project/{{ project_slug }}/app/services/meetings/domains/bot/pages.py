@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 import contextvars
 import math
 from typing import Any
+import uuid
 
 from app.core.concurrency import background
 from app.core.discovery import optional
@@ -43,17 +44,24 @@ NO_ANSWER = "Couldn't answer that"
 
 def asker(call: Any, owner_user_id: int | None) -> Ask | None:
     """Who answers the pages of this call (``MeetPage``): Illiana, as the
-    meeting's owner, the card she draws handed to the call as a picture.
+    meeting's owner, the card she draws handed to the call as a picture and
+    then forgotten with the answer's conversation: only the picture is shown.
     None where the stack has no Illiana, or her camera is off."""
     answer = optional(ASK_ILLIANA, "for_a_page")
+    forget = optional(ASK_ILLIANA, "forget_page_answer")
     if answer is None or not call.camera:
         return None
 
     async def ask(question: str) -> LineAbout:
-        said = await answer(question, owner_user_id)
-        if said.card_id is None or await call.picture(said.card_id):
-            return said
-        return LineAbout(summary=said.summary)  # no picture: her words
+        token = f"page:{uuid.uuid4().hex}"
+        try:
+            said = await answer(question, owner_user_id, token=token)
+            if said.card_id is None or await call.picture(said.card_id):
+                return said
+            return LineAbout(summary=said.summary)  # no picture: her words
+        finally:
+            # Aside: an answer cancelled, or the bot closing, still does it.
+            background(forget(owner_user_id, token), finish=True)
 
     return ask
 

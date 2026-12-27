@@ -6,7 +6,6 @@ claimed once by what runs it and finished with what it came back with."""
 import asyncio
 from collections.abc import Awaitable
 from datetime import datetime
-from importlib.util import find_spec
 from typing import Any
 
 import pytest
@@ -18,7 +17,6 @@ from app.components.runner.runs import claim, finish, watching
 from app.core.config import settings
 from app.services.meetings.domains.actions import registry, runs
 from app.services.meetings.domains.actions.registry import (
-    ASK_ILLIANA,
     Action,
     register_action,
 )
@@ -36,16 +34,10 @@ from tests._meetings import (
     a_run,
     a_runner_looked_in,
     asked_a_question,
+    needs_her,
     said,
     someone_else,
     topic,
-)
-
-# Ask Illiana (``ask_ai``) renders only with the AI service on pydantic-ai and a
-# database.
-needs_her = pytest.mark.skipif(
-    find_spec(ASK_ILLIANA) is None,
-    reason="this stack has no Ask Illiana",
 )
 
 

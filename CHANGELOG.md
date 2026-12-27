@@ -69,6 +69,11 @@
 
 ### Fixed
 
+- **An answer to a question page on the meeting tile leaves nothing behind**
+  (#2443). Each one kept a conversation, its messages and its card for good,
+  up to 60 an hour in a call; they now go once the card is pictured, or the
+  answer fails or is cancelled. What the turns cost is kept. Deleting any
+  conversation now deletes the cards drawn in it.
 - **Spreadsheet export keeps comma-formatted numbers like `-1,234` intact and
   ships the formula rule once on `rows.js`** (#2437). `app.core.untrusted.FORMULA`
   recognizes thousands-separated numbers, `layouts/overseer.html` sets

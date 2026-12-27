@@ -5,6 +5,7 @@ import base64
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from importlib.util import find_spec
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.components.runner.models import RunnerRun
 from app.services.meetings import service as meetings_service
 from app.services.meetings.domains.actions import runs as action_runs
+from app.services.meetings.domains.actions.registry import ASK_ILLIANA
 from app.services.meetings.domains.bot import run as bot
 from app.services.meetings.domains.bot import transcript
 from app.services.meetings.domains.bot.audio import RATE
@@ -52,6 +54,12 @@ from tests._runner import (  # noqa: F401 - asked for here
 from tests._secret_settings import use_store
 from tests._session import opens
 
+# Ask Illiana (``ask_ai``) renders only with the AI service on pydantic-ai and a
+# database.
+needs_her = pytest.mark.skipif(
+    find_spec(ASK_ILLIANA) is None,
+    reason="this stack has no Ask Illiana",
+)
 MEET = "https://meet.google.com/abc-defg-hij"
 # A meeting on another link: another series.
 OTHER = "https://meet.google.com/xyz-wxyz-xyz"

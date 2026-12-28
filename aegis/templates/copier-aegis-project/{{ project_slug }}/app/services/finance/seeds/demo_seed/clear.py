@@ -15,6 +15,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.change_queue import PendingChange
 from app.services.finance.domains.ledger import networth
+from app.services.finance.domains.ledger.transfers import release_transfers
 from app.services.finance.models import (
     FinanceAccount,
     FinanceBalanceSnapshot,
@@ -29,10 +30,8 @@ from app.services.finance.models import (
     FinanceTransaction,
     FinanceTransactionSplit,
     FinanceTransactionTag,
-    FinanceTransfer,
     FinanceValuation,
 )
-from app.services.shared.queries import owner_clause
 from app.services.finance.seeds.demo_plan import (  # noqa: F401
     _DEFAULT_MONTHS,
     _SEED,
@@ -48,6 +47,7 @@ from app.services.finance.seeds.demo_seed.shared import (
     _is_demo,
     _seeded_window_start,
 )
+from app.services.shared.queries import owner_clause
 
 
 async def _delete_demo_rows(
@@ -140,9 +140,7 @@ async def _delete_demo_rows(
         or (p.payload or {}).get("transaction_id") in gone
     ]
     if proposal_ids:
-        await _delete_where(
-            db, PendingChange, PendingChange.id, proposal_ids
-        )
+        await _delete_where(db, PendingChange, PendingChange.id, proposal_ids)
     await _delete_where(db, FinanceAccount, FinanceAccount.id, account_ids)
 
     # Net-worth snapshots are per-owner, not per-account, so they can't be
@@ -173,44 +171,7 @@ async def _release_transfers(db: AsyncSession, account_ids: list[int]) -> None:
     real transaction marked ``is_transfer`` and hidden from reports, pointing
     at a transfer that no longer exists.
     """
-    transfers = list(
-        (
-            await db.exec(
-                select(FinanceTransfer).where(
-                    or_(
-                        FinanceTransfer.from_account_id.in_(account_ids),
-                        FinanceTransfer.to_account_id.in_(account_ids),
-                    )
-                )
-            )
-        ).all()
-    )
-    if not transfers:
-        return
-    leg_ids = {
-        leg_id
-        for transfer in transfers
-        for leg_id in (transfer.from_transaction_id, transfer.to_transaction_id)
-        if leg_id is not None
-    }
-    if leg_ids:
-        legs = (
-            await db.exec(
-                select(FinanceTransaction).where(
-                    FinanceTransaction.id.in_(sorted(leg_ids))
-                )
-            )
-        ).all()
-        for leg in legs:
-            leg.is_transfer = False
-            leg.excluded_from_reports = False
-            leg.transfer_group_id = None
-            leg.transfer_pair_transaction_id = None
-            db.add(leg)
-        await db.flush()
-    for transfer in transfers:
-        await db.delete(transfer)
-    await db.flush()
+    await release_transfers(db, account_ids=account_ids, include_rejected=True)
 
 
 async def _delete_insights_for(

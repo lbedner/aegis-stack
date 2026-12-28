@@ -24,6 +24,10 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.adapters.providers import connections
 from app.services.finance.adapters.providers.plaid import PlaidClient, PlaidError
+from app.services.finance.domains.detection import detect_transfers
+from app.services.finance.domains.planning.recurring import (
+    queries as recurring_queries,
+)
 from app.services.finance.models import (
     FinanceAccount,
     FinanceConnection,
@@ -33,6 +37,7 @@ from app.services.finance.models import (
     FinanceSecurity,
     FinanceTrade,
     FinanceTransaction,
+    FinanceTransfer,
     FinanceWebhookEvent,
 )
 from app.services.finance.service import FinanceService
@@ -895,6 +900,245 @@ class TestPlaidPendingAndMutations:
             savings.id: True,
             checking.id: False,
         }
+
+    async def test_pending_payment_posting_keeps_one_transfer_and_settled_card(
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        sync: Sync,
+    ) -> None:
+        """When a card payment's pending half posts, the old transfer is undone
+        so the posted row re-pairs, stays out of spend, and keeps the card
+        settled for recurring projections."""
+        checking_payment = {
+            "transaction_id": "txn_chk_pmt",
+            "account_id": "acc_check",
+            "amount": 500.0,
+            "date": "2026-07-10",
+            "name": "AUTOPAY PAYMENT",
+            "merchant_name": None,
+            "iso_currency_code": "USD",
+            "pending": False,
+            "personal_finance_category": {"primary": "GENERAL_MERCHANDISE"},
+        }
+        card_pending = {
+            "transaction_id": "txn_card_pmt_pending",
+            "account_id": "acc_card",
+            "amount": -500.0,
+            "date": "2026-07-10",
+            "name": "AUTOPAY PAYMENT (PENDING)",
+            "merchant_name": None,
+            "iso_currency_code": "USD",
+            "pending": True,
+        }
+        card_posted = {
+            "transaction_id": "txn_card_pmt_posted",
+            "account_id": "acc_card",
+            "amount": -500.0,
+            "date": "2026-07-11",
+            "name": "AUTOPAY PAYMENT",
+            "merchant_name": None,
+            "iso_currency_code": "USD",
+            "pending": False,
+            "pending_transaction_id": "txn_card_pmt_pending",
+        }
+
+        client = FakePlaidClient(added=[checking_payment, card_pending], always=True)
+        await sync(client)
+        assert (
+            await detect_transfers(
+                async_db_session, owner_user_id=1, today=date(2026, 7, 15)
+            )
+        ).auto_paired == 1
+
+        by_name = await _accounts(svc)
+        rows = await _plaid_rows(async_db_session)
+        chk_row = rows["txn_chk_pmt"]
+        stream = await svc.create_recurring_stream(
+            owner_user_id=1,
+            name="Card Autopay",
+            direction="outflow",
+            expected_amount=50_000,
+            frequency="monthly",
+            next_expected_date=date(2026, 8, 10),
+            account_id=by_name["Plaid Checking"].id,
+        )
+        chk_row.recurring_stream_id = stream.id
+        async_db_session.add(chk_row)
+        await async_db_session.flush()
+        card_id = by_name["Plaid Credit Card"].id
+        assert await recurring_queries.settled_account_ids(
+            async_db_session, [stream.id]
+        ) == {card_id}
+
+        client.added = [card_posted]
+        await sync(client)
+        await detect_transfers(
+            async_db_session, owner_user_id=1, today=date(2026, 7, 15)
+        )
+
+        rows = await _plaid_rows(async_db_session)
+        chk_row = rows["txn_chk_pmt"]
+        pending_row = rows["txn_card_pmt_pending"]
+        posted_row = rows["txn_card_pmt_posted"]
+        assert pending_row.deleted_at is not None
+        assert pending_row.transfer_group_id is None
+        (pair,) = await rows_of(async_db_session, FinanceTransfer)
+        assert (pair.from_transaction_id, pair.to_transaction_id, pair.status) == (
+            chk_row.id,
+            posted_row.id,
+            "confirmed",
+        )
+        assert (chk_row.is_transfer, chk_row.excluded_from_reports) == (True, True)
+        assert (posted_row.is_transfer, posted_row.excluded_from_reports) == (
+            True,
+            True,
+        )
+        assert await svc.spending_summary(owner_user_id=1, month="2026-07") == []
+        assert await recurring_queries.settled_account_ids(
+            async_db_session, [stream.id]
+        ) == {card_id}
+
+    async def test_pending_payment_removed_by_plaid_releases_surviving_half(
+        self,
+        async_db_session: AsyncSession,
+        sync: Sync,
+    ) -> None:
+        """Retracting a pending transfer half via removed[] puts the surviving
+        half back in reports and clears the transfer row so a replacement pairs."""
+        checking_pending = {
+            "transaction_id": "txn_chk_pmt_pending",
+            "account_id": "acc_check",
+            "amount": 500.0,
+            "date": "2026-07-10",
+            "name": "AUTOPAY PAYMENT",
+            "merchant_name": None,
+            "iso_currency_code": "USD",
+            "pending": True,
+        }
+        card_posted = {
+            "transaction_id": "txn_card_pmt",
+            "account_id": "acc_card",
+            "amount": -500.0,
+            "date": "2026-07-10",
+            "name": "AUTOPAY PAYMENT",
+            "merchant_name": None,
+            "iso_currency_code": "USD",
+            "pending": False,
+        }
+
+        await sync(FakePlaidClient(added=[checking_pending, card_posted]))
+        assert (
+            await detect_transfers(
+                async_db_session, owner_user_id=1, today=date(2026, 7, 15)
+            )
+        ).auto_paired == 1
+
+        retracted = {"transaction_id": "txn_chk_pmt_pending", "account_id": "acc_check"}
+        result = await sync(FakePlaidClient(added=[], removed=[retracted], always=True))
+        assert result.removed == 1
+        assert await rows_of(async_db_session, FinanceTransfer) == []
+
+        rows = await _plaid_rows(async_db_session)
+        card_row = rows["txn_card_pmt"]
+        assert card_row.is_transfer is False
+        assert card_row.excluded_from_reports is False
+        assert card_row.transfer_group_id is None
+        assert card_row.transfer_pair_transaction_id is None
+
+        replacement = {
+            **checking_pending,
+            "transaction_id": "txn_chk_pmt_posted",
+            "pending": False,
+        }
+        await sync(FakePlaidClient(added=[replacement], always=True))
+        assert (
+            await detect_transfers(
+                async_db_session, owner_user_id=1, today=date(2026, 7, 15)
+            )
+        ).auto_paired == 1
+
+    async def test_rejected_pairing_stays_rejected_when_pending_half_posts(
+        self,
+        async_db_session: AsyncSession,
+        sync: Sync,
+    ) -> None:
+        """Replacing a pending half with its posted row must not drop a user's
+        rejection and re-pair the same payment."""
+        checking_pending = {
+            "transaction_id": "txn_chk_rej_pending",
+            "account_id": "acc_check",
+            "amount": 500.0,
+            "date": "2026-07-10",
+            "name": "AUTOPAY PAYMENT",
+            "merchant_name": None,
+            "iso_currency_code": "USD",
+            "pending": True,
+        }
+        card_pending = {
+            "transaction_id": "txn_card_rej_pending",
+            "account_id": "acc_card",
+            "amount": -500.0,
+            "date": "2026-07-10",
+            "name": "AUTOPAY PAYMENT",
+            "merchant_name": None,
+            "iso_currency_code": "USD",
+            "pending": True,
+        }
+        client = FakePlaidClient(added=[checking_pending, card_pending], always=True)
+        await sync(client)
+
+        rows = await _plaid_rows(async_db_session)
+        chk_pend = rows["txn_chk_rej_pending"]
+        card_pend = rows["txn_card_rej_pending"]
+        rejected = FinanceTransfer(
+            owner_user_id=1,
+            from_account_id=chk_pend.account_id,
+            to_account_id=card_pend.account_id,
+            from_transaction_id=chk_pend.id,
+            to_transaction_id=card_pend.id,
+            amount=50_000,
+            currency="usd",
+            transfer_date=date(2026, 7, 10),
+            is_credit_card_payment=True,
+            match_method="auto_amount_date",
+            confidence=90,
+            status="rejected",
+        )
+        async_db_session.add(rejected)
+        await async_db_session.flush()
+
+        # Both halves post in turn: neither replacement may resurrect the pair.
+        client.added = [
+            {
+                **checking_pending,
+                "transaction_id": "txn_chk_rej_posted",
+                "pending": False,
+                "pending_transaction_id": "txn_chk_rej_pending",
+            },
+            {
+                **card_pending,
+                "transaction_id": "txn_card_rej_posted",
+                "pending": False,
+                "pending_transaction_id": "txn_card_rej_pending",
+            },
+        ]
+        await sync(client)
+        detected = await detect_transfers(
+            async_db_session, owner_user_id=1, today=date(2026, 7, 15)
+        )
+        assert (detected.auto_paired, detected.payment_paired) == (0, 0)
+
+        rows = await _plaid_rows(async_db_session)
+        chk_posted = rows["txn_chk_rej_posted"]
+        card_posted = rows["txn_card_rej_posted"]
+        (kept,) = await rows_of(async_db_session, FinanceTransfer)
+        assert (kept.status, kept.from_transaction_id, kept.to_transaction_id) == (
+            "rejected",
+            chk_posted.id,
+            card_posted.id,
+        )
+        assert (chk_posted.is_transfer, card_posted.is_transfer) == (False, False)
 
 
 _UPDATES = {

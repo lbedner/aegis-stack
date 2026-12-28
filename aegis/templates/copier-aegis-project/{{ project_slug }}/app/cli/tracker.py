@@ -3,12 +3,13 @@ terminal."""
 
 from typing import get_args
 
+from rich.markup import escape
 from rich.table import Table
 import typer
 
 from app.cli import theme
 from app.core.db import get_async_session
-from app.core.formatting import format_relative_time
+from app.core.formatting import counted, format_relative_time
 from app.services.tracker.service import (
     ITEMS,
     MOST_ITEMS,
@@ -46,6 +47,17 @@ async def sources() -> None:
         synced = format_relative_time(s.synced_at)
         table.add_row(str(s.id), s.provider, s.location, synced, s.error or "")
     console.print(table)
+
+
+@app.command()
+async def counts() -> None:
+    """How much is kept here, pull requests left out."""
+    async with get_async_session() as session:
+        held = await TrackerService(session).counts()
+    console.print(
+        f"{counted(held.sources, 'source')}, {counted(held.milestones, 'milestone')}, "
+        f"{held.open_items:,} open and {held.closed_items:,} closed items"
+    )
 
 
 @app.command()
@@ -109,7 +121,7 @@ async def milestones(source: int | None = SOURCE, state: str | None = STATE) -> 
     for m in rows:
         due = m.due_on.isoformat() if m.due_on else ""
         table.add_row(
-            m.key, m.title, m.state, due, str(m.open_items), str(m.closed_items)
+            m.key, escape(m.title), m.state, due, str(m.open_items), str(m.closed_items)
         )
     console.print(table)
 
@@ -124,6 +136,7 @@ async def items(
     assignee: str | None = typer.Option(None, "--assignee", "-a"),
     pull_requests: bool = typer.Option(False, "--pull-requests"),
     limit: int = typer.Option(ITEMS, "--limit", "-n", min=1, max=MOST_ITEMS),
+    offset: int = typer.Option(0, "--offset", min=0, help="Pass over this many"),
 ) -> None:
     """Items, the last changed first."""
     async with get_async_session(read_only=True) as session:
@@ -136,11 +149,29 @@ async def items(
             text=text,
             pull_requests=pull_requests,
             limit=limit,
+            offset=offset,
         )
     table = Table(title=f"{len(rows)} items")
     for column in ("Key", "State", "Changed", "Labels", "Title"):
         table.add_column(column)
     for i in rows:
         changed = format_relative_time(i.updated_at)
-        table.add_row(i.key, i.state, changed, ", ".join(i.labels), i.title)
+        labels = escape(", ".join(i.labels))
+        table.add_row(i.key, i.state, changed, labels, escape(i.title))
     console.print(table)
+
+
+@app.command()
+async def item(
+    source_id: int = typer.Argument(..., help="Its source, by id"),
+    number: int = typer.Argument(..., help="Its number on GitHub"),
+) -> None:
+    """One issue or pull request, with its body."""
+    async with get_async_session(read_only=True) as session:
+        found = await TrackerService(session).item(source_id, number)
+    if found is None:
+        theme.fail(f"No item {number} in source {source_id}")
+    # A stranger's text: printed as typed, never read as markup.
+    for line in (f"#{found.key} {found.title}", f"{found.state}  {found.url}"):
+        console.print(line, markup=False)
+    console.print(found.body or "No description.", markup=False)

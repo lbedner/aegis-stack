@@ -1,0 +1,21 @@
+{# Every milestone, those still open first and the soonest due among them;
+   one opens to its own items. All of them are on the page, so the filters
+   narrow the rows with no request (``data-facets``). #}
+{% from "components/macros/layout.html" import card %}
+{% from "components/macros/table.html" import data_table %}
+{% from "components/macros/form.html" import checklist, filter_input, range_chips %}
+{% from "pages/overseer/tracker/_macros.html" import along %}
+{% set several = source_options|length > 1 %}
+<form data-facets="#tracker-milestones tbody" x-data x-on:submit.prevent class="flex flex-wrap items-center gap-3 mb-4">
+  {{ filter_input("#tracker-milestones tbody", "q", request.query_params.get("q"), placeholder="Filter milestones") }}
+  {{ range_chips(states, ticked, field="state", aria="State", multiple=True) }}
+  {% if several %}{{ checklist("tracker-milestone-sources", "source", "Sources", source_options) }}{% endif %}
+</form>
+{% call card(None, id="tracker-milestones") %}
+  {{ data_table([
+    {"key": "title", "label": "Milestone", "kind": "link", "target": "#overseer-main", "wrap": True},
+    {"key": "progress", "label": "Progress", "render": along},
+    {"key": "due", "label": "Due", "kind": "status"},
+    {"key": "state", "label": "State", "kind": "status"},
+  ] + ([{"key": "source", "label": "Source"}] if several else []), rows, empty="No milestones yet") }}
+{% endcall %}

@@ -1888,6 +1888,15 @@ SERVICES: dict[str, ServiceSpec] = {
                 "tests/cli/test_tracker_cli.py",
                 "tests/_tracker.py",
             ],
+            extras={
+                # The Overseer's Tracker page, only where the htmx frontend is.
+                "include_htmx": [
+                    "app/components/web_frontend/overseer_tracker.py",
+                    "app/components/web_frontend/routes/partials/overseer_tracker.py",
+                    "app/components/web_frontend/templates/pages/overseer/tracker",
+                    "tests/web/test_overseer_tracker.py",
+                ],
+            },
         ),
     ),
     "meetings": ServiceSpec(

@@ -72,6 +72,8 @@ EXAMPLES: dict[str, dict[str, str]] = {
               {{ progress(0.8, "warn", size="h-2") }}
               {{ progress(0.97, "error", size="h-2") }}
             </div>""",
+        "progress_said": """
+            {{ progress_said(0.6, "6 of 10", label="6 of 10 closed") }}""",
         "resource_bar": """
             {% set memory = {"metadata": {"percent_used": 62.5}, "status": {"value": "healthy"}} %}
             {{ resource_bar("Memory", memory, "2.5 GB of 4 GB") }}""",

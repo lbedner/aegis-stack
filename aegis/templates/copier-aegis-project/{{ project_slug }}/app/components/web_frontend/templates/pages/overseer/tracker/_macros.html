@@ -1,0 +1,8 @@
+{# Pieces the Tracker page's sections share. #}
+{% from "components/macros/layout.html" import progress_said %}
+
+{# How far along a milestone is: its bar, and closed of all. #}
+{% macro along(value) %}{{ progress_said(value.ratio, value.said, value.said ~ " closed") }}{% endmacro %}
+
+{# A way out to where the work is tracked. #}
+{% macro on_site(url) %}{% if url %}<a href="{{ url }}" target="_blank" rel="noopener" class="text-xs text-aegis-teal hover:underline">Open on GitHub</a>{% endif %}{% endmacro %}

@@ -16,11 +16,11 @@ Work tracked elsewhere, kept in the app's own tables: each GitHub repo's milesto
 
 ## What You Get
 
-- **Sources** - each place work is tracked, a GitHub repo. Add one over the API or with `tracker add`, or name them in `TRACKER_GITHUB_REPOS`.
+- **Sources** - each place work is tracked, a GitHub repo. Add one in Overseer, over the API or with `tracker add`, or name them in `TRACKER_GITHUB_REPOS`.
 - **Milestones** - title, state, due date, and GitHub's own open and closed counts. One deleted on GitHub is removed here.
 - **Items** - each issue with its body, state, labels, assignees, milestone and parent. Pull requests are kept too, marked in `extra`, and listed only when asked for.
 - **Only what changed** - the first sync takes everything; after it, each asks only for what changed since, and an unchanged repo costs a call or two. A very large repo is taken in over several syncs, each carrying on from the last, and a read that fails partway keeps what it read.
-- **The last good copy** - a sync that fails loses nothing already kept, and says why in the source's `error`, which `tracker sources`, the API and the service's health show.
+- **The last good copy** - a sync that fails loses nothing already kept, and says why in the source's `error`, which Overseer, `tracker sources`, the API and the service's health show.
 
 ## Reading GitHub
 
@@ -33,6 +33,14 @@ Disconnecting (`DELETE /api/v1/auth/oauth/github/connection`) goes back to the p
 
 !!! warning "Private repos through a connected account"
     Connecting asks for no more than sign-in does, which reads public repos. For private ones add `?private=1`: GitHub's only scope that reads them, `repo`, can also write to them. The tracker only reads. A fine-grained token is the narrower choice.
+
+## In Overseer
+
+With the `htmx` component, **Services > Tracker** has three pages:
+
+- **Overview** - what the tracker holds, and each source with its last sync and, where that failed, why. Add a repo here, and sync or remove one from its options menu. A repo named in `TRACKER_GITHUB_REPOS` is removed there instead.
+- **Milestones** - how far along each is, by GitHub's own counts, and when it is due. Opening one lists its items.
+- **Items** - searched by title and text, and narrowed by state and source. Pull requests are left out until ticked. An item opens beside the list, with its body as it was typed, and has its own link.
 
 ## Agents
 
@@ -49,11 +57,12 @@ The tracker is the app's, so reading it is an admin's and changing it an operato
 
 | Method | Path | What it does |
 |---|---|---|
+| `GET` | `/api/v1/tracker/counts` | How many sources, milestones, and open and closed items it holds |
 | `GET` | `/api/v1/tracker/sources` | Each source, its last sync and last error |
 | `POST` | `/api/v1/tracker/sources` | Keep a repo in sync (`location`) |
 | `POST` | `/api/v1/tracker/sources/{id}/sync` | Read it again now |
 | `DELETE` | `/api/v1/tracker/sources/{id}` | Stop keeping it and drop what it held here |
 | `GET` | `/api/v1/tracker/milestones` | Milestones (`source_id`, `state`), the soonest due first |
-| `GET` | `/api/v1/tracker/items` | Items (`source_id`, `state`, `milestone`, `label`, `assignee`, `text`, `pull_requests`, `limit`), the last changed first |
+| `GET` | `/api/v1/tracker/items` | Items (`source_id`, `state`, `milestone`, `number`, `label`, `assignee`, `text`, `pull_requests`, `limit`, `offset`), the last changed first |
 
-The CLI has the same: `tracker sources`, `add`, `remove`, `sync`, `milestones` and `items`.
+The CLI has the same: `tracker sources`, `counts`, `add`, `remove`, `sync`, `milestones`, `items` and `item`, which prints one with its body.

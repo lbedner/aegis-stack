@@ -1,10 +1,10 @@
 {# What is in the cache, grouped by what it is for (``ui_cache``). Hits and
    misses count the process serving this page; with Redis the entries are
    shared, the counts are not. #}
-{% from "components/macros/layout.html" import card, stats_strip, progress, badge %}
+{% from "components/macros/layout.html" import card, stats_strip, progress_said, badge %}
 {% from "components/macros/table.html" import data_table %}
 {% from "components/macros/feedback.html" import empty_state %}
-{% macro share(value) %}<span class="inline-flex items-center gap-2 w-40">{{ progress(value, "ok", size="h-1.5") }}<span class="tabular-nums text-xs text-aegis-muted">{{ (value * 100)|round(1) }}%</span></span>{% endmacro %}
+{% macro share(value) %}{{ progress_said(value, (value * 100)|round(1) ~ "%") }}{% endmacro %}
 {% from "pages/overseer/_macros.html" import named %}
 {% macro what(group) %}<span data-kind class="block min-w-0">{{ named(group.name, group.about, mono=not group.family) }}</span>{% endmacro %}
 {% macro rate(value) %}{% if value is none %}<span class="text-aegis-muted">-</span>{% else %}{{ badge(value ~ "%", "ok" if value >= 80 else ("warn" if value >= 50 else "error")) }}{% endif %}{% endmacro %}

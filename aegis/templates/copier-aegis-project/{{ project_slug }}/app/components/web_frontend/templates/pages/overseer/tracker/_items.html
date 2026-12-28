@@ -1,0 +1,37 @@
+{# Items, the last changed first, filtered and paged on the server; one
+   milestone's when it was opened from Milestones. An item opens in the
+   drawer. Titles and labels are strangers' text: only ever escaped. #}
+{% from "components/macros/layout.html" import card, chip, drawer_sync %}
+{% from "components/macros/table.html" import data_table, pager as page_links %}
+{% from "components/macros/form.html" import checkbox, hidden_fields, range_chips, search_input, select %}
+{% from "pages/overseer/tracker/_macros.html" import along, on_site %}
+{% set several = source_options|length > 1 %}
+{% if milestone %}
+<section id="tracker-milestone" class="mb-4 space-y-2">
+  <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+    <h2 class="text-sm font-semibold text-aegis-text">{{ milestone.title }}</h2>
+    {{ along(progress) }}
+    {% if due %}<span class="text-xs text-aegis-muted">Due {{ due.label }}</span>{% endif %}
+    {{ on_site(milestone.url) }}
+    {{ chip("All items", False, clear_url, hx_replace(clear_url, "#overseer-main")) }}
+  </div>
+  {% if milestone.description %}<p class="max-w-3xl whitespace-pre-line break-words text-xs text-aegis-muted">{{ milestone.description }}</p>{% endif %}
+</section>
+{% endif %}
+<form {{ hx_replace(path, "#overseer-main") }} hx-trigger="submit, change, keyup changed delay:250ms from:input[name=q], search" class="flex flex-wrap items-center gap-3 mb-4">
+  {{ search_input("q", q, placeholder="Search titles and text") }}
+  {{ range_chips(states, state, field="state", aria="State") }}
+  {% if milestone %}{{ hidden_fields({"source": source, "milestone": milestone.key}.items()) }}
+  {% elif several %}{{ select("source", source_options, source, blank="All sources", label="Source") }}{% endif %}
+  {{ checkbox("pull_requests", pull_requests, "Pull requests", value="1") }}
+</form>
+{% call card(None, id="tracker-items") %}
+  {{ data_table([
+    {"key": "title", "label": "Title", "kind": "link", "target": "#overseer-main", "wrap": True},
+    {"key": "state", "label": "State", "kind": "status"},
+    {"key": "assignees", "label": "Assignees", "wrap": True},
+  ] + ([] if milestone else [{"key": "milestone", "label": "Milestone", "kind": "link", "target": "#overseer-main", "wrap": True}])
+    + [{"key": "updated", "label": "Changed"}], rows, empty="No items here") }}
+  {{ page_links(pager, "#overseer-main") }}
+{% endcall %}
+{{ drawer_sync(open_drawer, drawer_param) }}

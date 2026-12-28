@@ -25,6 +25,7 @@ from app.services.tracker.models import (
     BugWeeks,
     SourceRow,
     State,
+    TrackerCounts,
     TrackerItem,
     TrackerMilestone,
     TrackerSource,
@@ -33,6 +34,9 @@ from app.services.tracker.queries import bug_weeks, item_counts
 
 # What a list holds unless told, and at most.
 ITEMS, MOST_ITEMS = 50, 500
+# As many as a list passes over: more than any holds, and few enough for a
+# database to count to.
+MOST_PASSED = 1_000_000_000
 
 __all__ = [
     "DEFAULT_AGENT_MODULES",
@@ -46,6 +50,7 @@ __all__ = [
     "SourceRow",
     "State",
     "SyncFailedError",
+    "TrackerCounts",
     "TrackerItem",
     "TrackerMilestone",
     "TrackerService",
@@ -85,6 +90,13 @@ class TrackerService:
         await self.db.execute(statement.on_conflict_do_nothing())
         await self.db.commit()
         return await queries.every_source(self.db)
+
+    async def counts(self, sources: list[TrackerSource] | None = None) -> TrackerCounts:
+        """What the tracker holds, over every source (``sources``, where the
+        caller has read them)."""
+        if sources is None:
+            sources = await self.sources()
+        return await queries.tracker_counts(self.db, sources)
 
     async def add_source(
         self, provider: str, location: str, owner_user_id: int | None = None
@@ -147,8 +159,11 @@ class TrackerService:
         text: str | None = None,
         pull_requests: bool = False,
         limit: int = ITEMS,
+        offset: int = 0,
+        bodies: bool = True,
     ) -> list[TrackerItem]:
-        """Items, the last changed first; pull requests only when asked."""
+        """Items, the last changed first; pull requests only when asked, and
+        without ``bodies`` their ``body`` and ``extra`` are not to be read."""
         return await queries.items(
             self.db,
             source_id=source_id,
@@ -160,4 +175,13 @@ class TrackerService:
             text=text,
             pull_requests=pull_requests,
             limit=min(limit, MOST_ITEMS),
+            offset=min(offset, MOST_PASSED),
+            bodies=bodies,
         )
+
+    async def item(self, source_id: int, number: int) -> TrackerItem | None:
+        """One issue or pull request, by its number where it is tracked."""
+        found = await self.items(
+            source_id=source_id, number=number, pull_requests=True, limit=1
+        )
+        return found[0] if found else None

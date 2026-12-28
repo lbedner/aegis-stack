@@ -397,8 +397,9 @@ def split_matches(text: str, query: str) -> list[tuple[str, bool]]:
 
 
 def page_number(raw: str | None) -> int:
-    """A ``?page=`` value as a page number, 1 when missing or not a number."""
+    """A ``?page=`` value as a page number, 1 when missing or not a number.
+    Never past a million: a database cannot take the offset of any number."""
     try:
-        return max(1, int(raw or 1))
+        return min(max(1, int(raw or 1)), 1_000_000)
     except ValueError:
         return 1

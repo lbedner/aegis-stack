@@ -100,6 +100,9 @@ async def test_items_are_found_by_any_of_what_they_say(svc: TrackerService) -> N
     assert await keys(milestone="7") == ["1"]
     assert await keys(text="EVERYONE") == ["2"]
     assert await keys(text="100%") == []
+    every = await svc.items(pull_requests=True)
+    rest = await svc.items(pull_requests=True, limit=2, offset=1)
+    assert rest == every[1:]
 
 
 async def test_removing_a_source_takes_what_it_held(svc: TrackerService) -> None:

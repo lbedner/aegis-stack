@@ -13,6 +13,9 @@
   "Illiana, you can leave now", and she says goodbye and goes. She has the
   tool (`leave_meeting`) only when answering someone in a call; any tool can
   say which turns it is for (`register_tool(offered=)`).
+- **A guide to contributing, coding agents included.** `CONTRIBUTING.md` says
+  how to pick an issue, set up, test a template change and open the pull
+  request. `SECURITY.md` says how to report a security hole privately.
 - **A thing's routes are tested from its facts.** A test class says where it
   is, what it needs, what it may take and what it refuses, and inherits what it
   has routes for: `Creates`, `Reads`, `Lists`, `Updates`, `Deletes`, `Acts`
@@ -99,6 +102,9 @@
   caption again.** Captions laid out again more than three seconds after they
   were said were taken as said again: a second line in the transcript, and
   her answer asked again.
+- **A clone of this repository installs on Python 3.14.** `uv.lock` held
+  versions of `pydantic-core`, `pyyaml` and `markupsafe` with no 3.14 wheel, so
+  `make install` built them from source and failed.
 - **An OFX or QFX statement with no transactions in it imports as empty,**
   rather than failing; and finance projects type-check with ofxtools 1.5.
 - **A bank account you deleted stays deleted when its bank syncs again**

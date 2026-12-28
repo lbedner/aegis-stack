@@ -1,0 +1,50 @@
+name: Sensitive Files
+
+# Holds a pull request from a fork that touches what a maintainer reads first
+# (scripts/sensitive_files.py says what), until one adds the label
+# ``maintainer-read``. The required check is the status it posts, "Sensitive
+# files", not this job.
+#
+# ``pull_request_target``, so it runs from main, where the pull request
+# cannot edit it, with a token that can post the status. That token is why
+# this workflow never checks out the pull request or runs anything from it:
+# it asks GitHub for the list of files, and takes its one script from main.
+# tests/core/test_ci_outside_prs.py holds it to that.
+
+on:
+  pull_request_target:
+    # Whatever the branch, and again when it changes (``edited``): a pull
+    # request moved to main later must not arrive with no verdict.
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: write  # takes the label off after a push
+  statuses: write
+
+jobs:
+  look:
+    name: Look for sensitive files
+    # Any other label, or a new title, says nothing about this.
+    if: >-
+      ${{ (!github.event.label || github.event.label.name == 'maintainer-read')
+      && (github.event.action != 'edited' || github.event.changes.base) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Judge the files, by main's rules
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MAIN: ${{ github.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          ACTION: ${{ github.event.action }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -o pipefail
+          gh api "repos/$REPO/contents/scripts/sensitive_files.py?ref=$MAIN" \
+            -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/sensitive_files.py"
+          python3 "$RUNNER_TEMP/sensitive_files.py" | tee -a "$GITHUB_STEP_SUMMARY"

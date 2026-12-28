@@ -18,8 +18,8 @@ WORKFLOWS = Path(__file__).parents[2] / ".github/workflows"
 # themselves, and the jobs that run no repo code at all.
 HANDOFFS = {
     # ``conformance`` (Illiana) generates the base branch too, and needs the
-    # history the copy leaves out.
-    "stack-matrix.yml": ("changes", {"changes", "conformance"}, set()),
+    # history the copy leaves out. ``stacks`` only collects the jobs' results.
+    "stack-matrix.yml": ("changes", {"changes", "conformance"}, {"stacks"}),
     # ``test`` only collects the shards' results.
     "ci.yml": ("repo", {"repo"}, {"test"}),
     # The publish jobs upload what ``build`` built and read no repo.

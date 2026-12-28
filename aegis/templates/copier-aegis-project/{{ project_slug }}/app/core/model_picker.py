@@ -94,17 +94,18 @@ def format_context_window(tokens: int | None) -> str:
 
     Whichever thousand divides it exactly: a hosted catalog's 128000 by
     1000, Ollama's 131072 by 1024 (128k, not 131k). One decimal stays only
-    when rounding would lie (1.5k, not 2k).
+    when rounding would lie (1.5k, not 2k; 1.5M, not 2M).
     """
     if not tokens:
         return ""
-    if tokens >= 1_000_000:
-        millions = tokens / 1_000_000
-        return f"{millions:.0f}M" if millions >= 1.05 or millions < 1.0 else "1M"
     if tokens < 1_000:
         return str(tokens)
-    k = tokens / (1024 if tokens % 1000 and not tokens % 1024 else 1000)
-    return f"{k:.0f}k" if abs(k - round(k)) < 0.05 else f"{k:.1f}k"
+    thousand = 1024 if tokens % 1000 and not tokens % 1024 else 1000
+    figure, unit = tokens / thousand, "k"
+    if tokens >= 1_000_000:
+        figure, unit = figure / thousand, "M"
+    whole = abs(figure - round(figure)) < 0.05
+    return f"{figure:.0f}{unit}" if whole else f"{figure:.1f}{unit}"
 
 
 def _usd(value: float) -> str:

@@ -1,11 +1,15 @@
 """Tests for the agent registry CLI commands."""
 {% if ai_backend != "memory" %}
 
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.services.ai.domains.chat.agent_loader import AgentConfig
+from app.services.ai.domains.chat.agent_loader import (
+    AgentConfig,
+    default_agent_config,
+)
 from app.services.ai.models.agents import (
     Agent,
     AgentPromptChange,
@@ -123,7 +127,6 @@ class TestATestTurnIsAChatTurn:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from types import SimpleNamespace
-        from typing import Any
 
         from app.cli import agents as agents_cli
         from app.services.ai.domains.chat import agent_loader
@@ -158,6 +161,78 @@ class TestATestTurnIsAChatTurn:
         assert (found, reply) == (config, "PONG")
         assert (asked["message"], asked["agent_slug"]) == ("ping", "assistant")
         assert deleted == ["c1"]
+
+
+# Square brackets are Rich's markup, and ":x:" its emoji.
+AS_IS = "[diagram] [/x] :x:"
+NAMED = "Hal [/x]"
+
+
+def _module(**fields: Any) -> ContextModule:
+    return ContextModule(
+        **{"slug": "diet", "name": "Diet", "context_key": "diet"} | fields
+    )
+
+
+@pytest.mark.parametrize(
+    ("command", "loader", "stored", "text"),
+    [
+        ("agents show assistant", "_load_agent", _agent(system_prompt=AS_IS), AS_IS),
+        (
+            "agents test assistant",
+            "_run_test_turn",
+            (default_agent_config(), AS_IS),
+            AS_IS,
+        ),
+        (
+            "context-modules show diet",
+            "_load_modules",
+            [_module(prompt_content=AS_IS)],
+            AS_IS,
+        ),
+        ("agents list", "_load_agents", [_agent(name=NAMED)], NAMED),
+        ("agents show assistant", "_load_agent", _agent(name=NAMED), NAMED),
+        (
+            "agents prompt history helper",
+            "_load_history",
+            [
+                AgentPromptChange(
+                    id=1, agent_id=1, system_prompt="x", source="cli", note=NAMED
+                )
+            ],
+            NAMED,
+        ),
+        ("context-modules list", "_load_modules", [_module(name=NAMED)], NAMED),
+        ("context-modules show diet", "_load_modules", [_module(name=NAMED)], NAMED),
+    ],
+)
+def test_stored_text_is_printed_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, command: str, loader: str, stored: Any, text: str
+) -> None:
+    monkeypatch.setattr(f"app.cli.agents.{loader}", AsyncMock(return_value=stored))
+
+    result = invoke(command.split())
+
+    assert result.exit_code == 0, result.output
+    assert text in result.output
+
+
+@pytest.mark.parametrize(
+    ("command", "loader", "found"),
+    [
+        (["agents", "show", NAMED], "_load_agent", None),
+        (["context-modules", "show", NAMED], "_load_modules", []),
+    ],
+)
+def test_a_slug_with_brackets_that_is_not_there_says_so(
+    monkeypatch: pytest.MonkeyPatch, command: list[str], loader: str, found: Any
+) -> None:
+    monkeypatch.setattr(f"app.cli.agents.{loader}", AsyncMock(return_value=found))
+
+    result = invoke(command)
+
+    assert result.exit_code == 1
+    assert NAMED in result.output
 
 
 @pytest.mark.parametrize(("flag", "on"), [("--on", True), ("--off", False)])

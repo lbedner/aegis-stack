@@ -51,9 +51,6 @@ def generate_drop(message: str, scratch_dir: Path | None = None) -> list[Path]:
             include_object=lambda obj, name, type_, reflected, compare_to: (
                 _table_of(obj, type_) in orphans
             ),
-            compare_type=False,
-            compare_server_default=False,
-            render_as_batch=True,
         )
         written = write_revision(cfg, message)
     for path in written:

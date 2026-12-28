@@ -95,6 +95,48 @@
 
 ### Fixed
 
+- **A rollback of a PostgreSQL stack restores its database** (#2509). Since
+  0.16.0 any rollback to a backup without a SQLite snapshot, the automatic one
+  after a failed health check too, stopped the services, failed and left them
+  stopped; and the PostgreSQL dump never reached the database. The dump is now
+  restored whole or not at all, into a new database that takes the live one's
+  place, before the stored files are. The services start again whichever step
+  fails. A dump that fails leaves no file for a later rollback to use, and a
+  rollback to a backup with no dump says the database stays as it is.
+- **Restoring a PostgreSQL backup from the app works, and is all or nothing**
+  (#2510). The app's PostgreSQL 17 client sets a timeout the stack's PostgreSQL
+  16 does not know, so every restore was reported failed, and one over a table
+  added since left the data half restored. It now empties the database and loads
+  the backup in one transaction, an older `.sql` backup too, and stops when its
+  safety backup fails instead of going on with no way back.
+- **`make migrate-fix` finds what is missing in a PostgreSQL schema** (#2511).
+  Tables and columns outside `public` were left out and the schema called up to
+  date. It now writes its revision as every other is written, so a column keeps
+  its length and precision, and a required text column no longer breaks it.
+- **Migrations run with a percent-encoded database password** (#2512).
+- **Storage on S3 tells a refused request from a missing file** (#2513). A
+  delete that was refused read as done, and left the bytes with nothing naming
+  them; it is now tried again at the next purge.
+- **`aegis plugins update` says when a plugin's migration is held** (#2514) by
+  merge conflicts, and how to finish. It counted the plugin as updated. `aegis
+  add` stops at a plugin's dependency held the same way.
+- **`aegis add`, `aegis remove`, `aegis remove-service` and `aegis plugins
+  update` refuse to start while the running stack holds the SQLite file**
+  (#2515), as `add-service` does, when what they change has a migration. They
+  wrote every file first.
+- **A path value with `?`, `#` or `%` in it reaches the route** (#2516), in a
+  request sent from Overseer, in a load test and in `bench`. `{name:path}`
+  parameters take their value too.
+- **`agents show`, `agents test` and `context-modules show` print stored text as
+  it is** (#2517). Square brackets were read as markup: words went missing, or
+  the command failed.
+- **An upload that is still being written is waited for** (#2518), in documents,
+  chat and agent pictures, as finance's import did, until every byte is there:
+  one that stalls is reported, never kept cut short.
+- **A meeting page's title is taken by any page it can be shown beside** (#2519),
+  whichever was made first. Of two that already share one, your own is shown.
+- **A context window of 1,500,000 tokens reads `1.5M`** (#2520), not `2M`,
+  and in the model catalog too.
 - **The dev stack's runner no longer mounts your whole home folder.** Docker
   followed every file change in it, and on a Mac the system's file-event
   service could take all the memory. It now sees its repository, that one's

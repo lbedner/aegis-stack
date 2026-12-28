@@ -7,7 +7,9 @@ chat's image attachments, and the document store alike.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from uuid import uuid4
 
 import flet as ft
@@ -34,6 +36,33 @@ def signed_upload_url(server_name: str, *, expires_seconds: int = 600) -> str:
     )
 
 
+async def settled_upload(
+    path: Path, size: int, *, attempts: int = 30, pause: float = 0.1
+) -> bytes | None:
+    """Read an uploaded file once it has fully landed, then remove it.
+
+    Flet reports upload progress from the browser's side: 1.0 means the last
+    byte was SENT, while the server may still be writing. Reading at that
+    instant said "file did not arrive" about a file that arrived a moment
+    later. So: wait until all ``size`` bytes the browser picked are there, up
+    to a few seconds without a new one. ``None``: they never were.
+    """
+    landed = -1
+    waited = 0
+    try:
+        while landed < size:
+            before = landed
+            landed = path.stat().st_size if path.exists() else -1
+            waited = 0 if landed > before else waited + 1
+            if waited >= attempts:
+                return None
+            if landed < size:
+                await asyncio.sleep(pause)
+        return await asyncio.to_thread(path.read_bytes)
+    finally:
+        path.unlink(missing_ok=True)
+
+
 class BrowserUploads:
     """Pick files in the browser and hand their bytes to ``on_file``.
 
@@ -54,7 +83,7 @@ class BrowserUploads:
     ) -> None:
         self._on_file = on_file
         self._on_change = on_change
-        self._in_flight: dict[str, list[str]] = {}
+        self._in_flight: dict[str, list[tuple[str, int]]] = {}
         self.picker = ft.FilePicker(
             on_result=self._on_picked, on_upload=self._on_progress
         )
@@ -88,7 +117,7 @@ class BrowserUploads:
         for picked in event.files:
             name = picked.name or "file"
             server_name = f"{uuid4().hex}-{name}"
-            self._in_flight.setdefault(name, []).append(server_name)
+            self._in_flight.setdefault(name, []).append((server_name, picked.size))
             uploads.append(
                 ft.FilePickerUploadFile(name, upload_url=signed_upload_url(server_name))
             )
@@ -106,22 +135,19 @@ class BrowserUploads:
 
     async def _arrived(self, name: str) -> None:
         """The upload landed: read it, drop the temp file, hand it over."""
-        server_name = self._take(name)
-        if server_name is None:
+        taken = self._take(name)
+        if taken is None:
             return
-        path = dashboard_upload_dir() / server_name
-        try:
-            data = path.read_bytes()
-        except OSError:
+        server_name, size = taken
+        data = await settled_upload(dashboard_upload_dir() / server_name, size)
+        self._changed()
+        if data is None:
             logger.warning("browser_upload.missing", name=name)
             self._error(f"{name} did not arrive on the server.")
             return
-        finally:
-            path.unlink(missing_ok=True)
-            self._changed()
         await self._on_file(name, data)
 
-    def _take(self, name: str) -> str | None:
+    def _take(self, name: str) -> tuple[str, int] | None:
         """The next server-side name queued under this local filename."""
         queue = self._in_flight.get(name)
         if not queue:

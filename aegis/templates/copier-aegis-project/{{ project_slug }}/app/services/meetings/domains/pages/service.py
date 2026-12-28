@@ -98,7 +98,10 @@ class PagesService:
         """What ``page`` says, its title checked, on ``kept``."""
         if page.board and not boards.offered():
             raise PageRefusedError("This app has no tracker to draw bugs from")
-        title = await self._title(page.title, kept.id)
+        # Kept as it was, there is nothing to refuse: two may share one already.
+        title = page.title.strip()
+        if kept.id is None or title != kept.title:
+            title = await self._title(page.title, kept.id)
         kept.sqlmodel_update(
             page.model_dump() | {"title": title, "text": page.text.strip()}
         )
@@ -155,16 +158,20 @@ class PagesService:
         if not (kept := title.strip()[:MOST_TITLE_CHARS]):
             raise PageRefusedError("A page needs a title")
         if any(
-            spoken_key(p.title) == spoken_key(kept) and p.id != page_id
-            for p in await self.pages()
+            spoken_key(taken) == spoken_key(kept) and taken_id != page_id
+            for taken_id, taken in await queries.titles_beside(
+                self.db, self.owner_user_id
+            )
         ):
             raise PageRefusedError(f"There is a page called {kept} already")
         return kept
 
 
 def pages_named(pages: list[MeetingPage], titles: list[str]) -> list[int]:
-    """The ids of ``pages`` by title, as said ("top bugs"), in that order."""
-    by_title = {spoken_key(p.title): p.id for p in pages}
+    """The ids of ``pages`` by title, as said ("top bugs"), in that order.
+    Of two with one title (kept before it was refused), the owner's own."""
+    own_last = sorted(pages, key=lambda p: p.owner_user_id is not None)
+    by_title = {spoken_key(p.title): p.id for p in own_last}
     if missing := [t for t in titles if spoken_key(t) not in by_title]:
         raise PageNotFoundError(f"No page called {', '.join(missing)}")
     return [by_title[spoken_key(t)] for t in titles]  # type: ignore[misc]

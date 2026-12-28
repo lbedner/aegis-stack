@@ -316,6 +316,13 @@ class UpdateResult(BaseModel):
         "and the command that finishes it (FINISH_ADD)",
     )
 
+    def warn_held(self) -> bool:
+        """Say what a held schema waits for, if it is held: the command is
+        not done with this part yet."""
+        if self.held:
+            brand.warn("\n" + self.held)
+        return bool(self.held)
+
 
 class ManualUpdater:
     """

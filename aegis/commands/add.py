@@ -5,6 +5,7 @@ Adds components to an existing Aegis Stack project using Copier's update mechani
 """
 
 from pathlib import Path
+from typing import Any
 
 import typer
 
@@ -13,6 +14,7 @@ from ..cli.utils import detect_scheduler_backend
 from ..cli.validation import (
     parse_comma_separated_list,
     validate_copier_project,
+    validate_database_is_free,
     validate_git_repository,
 )
 from ..constants import (
@@ -33,6 +35,7 @@ from ..core.components import COMPONENTS, CORE_COMPONENTS
 from ..core.copier_manager import load_copier_answers
 from ..core.dependency_resolver import DependencyResolver
 from ..core.manual_updater import ManualUpdater
+from ..core.migration_generator import get_services_needing_migrations
 from ..core.option_spec import (
     VariantConflictError,
     installed_delta,
@@ -220,6 +223,11 @@ def _install_plugin(
         )
         raise typer.Exit(1)
 
+    if any(
+        spec.migrations for spec in (plugin_spec, *(d.spec for d in plan.to_install))
+    ):
+        validate_database_is_free(target_path)
+
     # Single confirmation gate. Show the dep plan (if any) + the target
     # plugin's identity, then ask once. Declining leaves the project
     # untouched; accepting commits to installing deps + target as one
@@ -280,6 +288,8 @@ def _install_plugin(
                 err=True,
             )
             raise typer.Exit(1)
+        if dep_result.warn_held():
+            raise typer.Exit(1)
 
     updater = ManualUpdater(target_path)
     result = updater.add_plugin(
@@ -292,8 +302,9 @@ def _install_plugin(
     if not result.success:
         brand.error(f"\nPlugin install failed: {result.error_message}", err=True)
         raise typer.Exit(1)
-    if result.held:
-        brand.warn("\n" + result.held)
+    if result.warn_held():
+        if not run_post_gen:  # What it is a dependency of cannot go on.
+            raise typer.Exit(1)
         return
 
     # One sync + format pass for the entire dependency tree. Recursive
@@ -637,12 +648,6 @@ def add_command(
     ):
         typer.echo(f"\n{t('add.scheduler_backend', backend=scheduler_backend)}")
 
-    # Confirm before proceeding
-    typer.echo()
-    if not yes and not typer.confirm(t("add.confirm"), default=True):
-        brand.error(t("shared.operation_cancelled"))
-        raise typer.Exit(0)
-
     # Prepare update data for Copier
     update_data: dict[str, bool | str] = {}
 
@@ -677,6 +682,23 @@ def add_command(
             )
             raise typer.Exit(1)
         update_data[AnswerKeys.WORKER_BACKEND] = worker_backend
+
+    def tables_new_in(answers: dict[str, Any]) -> bool:
+        """Whether ``answers`` have a spec with tables that the project,
+        as it was, does not: init's rule."""
+        return bool(
+            set(get_services_needing_migrations(answers))
+            - set(get_services_needing_migrations(existing_answers))
+        )
+
+    if tables_new_in({**existing_answers, **update_data}):
+        validate_database_is_free(target_path)
+
+    # Confirm before proceeding
+    typer.echo()
+    if not yes and not typer.confirm(t("add.confirm"), default=True):
+        brand.error(t("shared.operation_cancelled"))
+        raise typer.Exit(0)
 
     # Add components using ManualUpdater
     # This is the standard approach for adding components at the same template version
@@ -768,19 +790,13 @@ def add_command(
 
         # Revisions for whatever this add brought that owns tables (a
         # persistent scheduler, secrets, mcp's activity record once a
-        # database lands): init's rule, before and after, then applied. A
+        # database lands), then applied. A
         # spec keeping no tables on the backend chosen (a memory scheduler)
         # brings none, and no empty alembic/ to fail the project's own
         # revision check (aegis-stack#1424).
         # A conflict left in a shared file holds them for ``--finish``, as
         # ``add-service`` does: writing them imports the app (#2202).
-        from ..core.migration_generator import get_services_needing_migrations
-
-        answers_now = load_copier_answers(target_path)
-        new_tables = set(get_services_needing_migrations(answers_now)) - set(
-            get_services_needing_migrations(existing_answers)
-        )
-        if new_tables and (
+        if tables_new_in(load_copier_answers(target_path)) and (
             held := updater.write_schema_or_hold([], installed=installed)
         ):
             brand.warn("\n" + held)

@@ -74,6 +74,27 @@ async def test_an_object_nothing_names_goes_once_purged(
     assert await async_db_session.get(StoredObject, key) is None
 
 
+async def test_a_refused_delete_keeps_the_row_to_try_again(
+    files: FilesystemStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the row gone nothing would name the bytes left in the store."""
+
+    async def refused(self: FilesystemStorage, key: str) -> bool:
+        raise PermissionError("403")
+
+    async with get_async_session() as session:
+        key = await store(session, f"refused {uuid4()}".encode())
+    with monkeypatch.context() as store_down:
+        store_down.setattr(FilesystemStorage, "delete", refused)
+        async with get_async_session() as session:
+            await release(session, key)
+    async with get_async_session() as session:
+        kept = await session.get(StoredObject, key)
+        assert kept is not None and kept.released_at is not None
+        assert key in await purge(session)
+    assert not await files.exists(key)
+
+
 async def test_storing_a_released_object_again_keeps_it(
     async_db_session: AsyncSession, files: FilesystemStorage
 ) -> None:

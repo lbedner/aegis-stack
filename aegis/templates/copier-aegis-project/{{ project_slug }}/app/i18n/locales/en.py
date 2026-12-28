@@ -556,7 +556,6 @@ MESSAGES: dict[str, str] = {
     "migrate.apply_now": "Apply migration now?",
     "migrate.applied_migration": "Migration applied successfully.",
     "migrate.apply_later": "Migration saved. Run 'make migrate' to apply later.",
-    "migrate.no_fixable_differences": "No fixable differences found.",
     # ── AI ───────────────────────────────────────────────────────────
     "ai.header_inline": "Illiana: ",
     "ai.header": "Illiana:",

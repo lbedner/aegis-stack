@@ -13,6 +13,7 @@ from ..cli import brand
 from ..cli.validation import (
     parse_comma_separated_list,
     validate_copier_project,
+    validate_database_is_free,
 )
 from ..constants import AnswerKeys, ComponentNames, Messages, StorageBackends
 from ..core.component_utils import (
@@ -24,6 +25,7 @@ from ..core.components import COMPONENTS, CORE_COMPONENTS
 from ..core.copier_manager import load_copier_answers
 from ..core.dependency_resolver import DependencyResolver
 from ..core.manual_updater import ManualUpdater
+from ..core.migration_generator import MIGRATION_SPECS
 from ..core.option_spec import answer_on, compute_auto_requires, options_in
 from ..core.plugins.compat import installed, reverse_dependents
 from ..core.plugins.discovery import discover_plugins
@@ -59,6 +61,9 @@ def _uninstall_plugin(
     refuse_dependents([plugin_spec.name], answers, force, candidates)
     unused = unused_after([plugin_spec.name], answers, candidates)
 
+    if plugin_spec.migrations:
+        validate_database_is_free(target_path)
+
     typer.echo(f"\n{t('remove.plugin_removing', name=plugin_spec.name)}")
     if not yes and not typer.confirm(
         t("remove.plugin_confirm", name=plugin_spec.name), default=False
@@ -72,8 +77,7 @@ def _uninstall_plugin(
     if not result.success:
         brand.error(f"\nPlugin remove failed: {result.error_message}", err=True)
         raise typer.Exit(1)
-    if result.held:
-        brand.warn("\n" + result.held)
+    if result.warn_held():
         return
 
     brand.success(f"\n{t('remove.plugin_success', name=plugin_spec.name)}")
@@ -404,6 +408,9 @@ def remove_command(
             desc = _translated_desc(component, COMPONENTS[component].description)
             typer.echo(f"   • {component}: {desc}")
 
+    if MIGRATION_SPECS.keys() & set(components_to_remove):
+        validate_database_is_free(target_path)
+
     # Confirm before proceeding
     typer.echo()
     brand.warn(t("remove.warning_delete"))
@@ -441,8 +448,7 @@ def remove_command(
                 brand.success(
                     f"   {t('remove.removed_files', count=len(result.files_deleted))}"
                 )
-            if result.held:
-                brand.warn("\n" + result.held)
+            if result.warn_held():
                 return
 
         brand.success(f"\n{t('remove.success')}")

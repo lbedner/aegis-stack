@@ -148,6 +148,29 @@ async def _run_blocking(cmd: list[str]) -> "subprocess.CompletedProcess[str]":
         subprocess.run, cmd, capture_output=True, text=True
     )
 
+
+async def _dump_database(path: Path) -> None:
+    """``pg_dump`` the database into ``path``. Raises when it fails, with no
+    partial dump left behind."""
+    try:
+        result = await _run_blocking(["pg_dump", client_url(), "-Fc", "-f", str(path)])
+    except FileNotFoundError as e:
+        raise RuntimeError(
+            "pg_dump not found. Install the PostgreSQL client "
+            "(postgresql-client), or run this inside the container where a "
+            "matching client is available."
+        ) from e
+    if result.returncode != 0:
+        path.unlink(missing_ok=True)
+        stderr = result.stderr.strip()
+        # pg_dump refuses to dump a server newer than the client.
+        if "server version" in stderr:
+            stderr += (
+                " (the local pg_dump is older than the database server -- run "
+                "this inside the container, or upgrade your pg_dump client)"
+            )
+        raise RuntimeError(f"pg_dump failed: {stderr}")
+
 {% endif %}
 
 async def backup_database_job() -> None:
@@ -180,34 +203,9 @@ async def backup_database_job() -> None:
     logger.info(f"Database backup created: {backup_path}")
 {% else %}
 
-    # Run pg_dump. Raise on failure so the run is recorded as failed instead
-    # of a silent "success" that left no usable dump behind.
-    try:
-        result = await _run_blocking(
-            [
-                "pg_dump",
-                client_url(),
-                "-Fc",
-                "-f",
-                str(backup_path),
-            ]
-        )
-    except FileNotFoundError as e:
-        raise RuntimeError(
-            "pg_dump not found. Install the PostgreSQL client "
-            "(postgresql-client), or run this inside the container where a "
-            "matching client is available."
-        ) from e
-    if result.returncode != 0:
-        backup_path.unlink(missing_ok=True)  # drop any partial dump
-        stderr = result.stderr.strip()
-        # pg_dump refuses to dump a server newer than the client.
-        if "server version" in stderr:
-            stderr += (
-                " (the local pg_dump is older than the database server -- run "
-                "this inside the container, or upgrade your pg_dump client)"
-            )
-        raise RuntimeError(f"pg_dump failed: {stderr}")
+    # A failure raises, so the run is recorded as failed instead of a silent
+    # "success" that left no usable dump behind.
+    await _dump_database(backup_path)
     logger.info(f"Database backup created: {backup_path}")
 {% endif %}
 
@@ -263,24 +261,40 @@ async def _cleanup_old_backups(
 
 {% if database_engine != "sqlite" %}
 
-def _restore_command(backup_path: Path) -> list[str]:
-    """The client invocation that restores ``backup_path``.
+# Every schema but Postgres's own, emptied for the dump to fill.
+_EMPTY = """\
+DO $$ DECLARE each text; BEGIN
+  FOR each IN SELECT nspname FROM pg_namespace
+    WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
+  LOOP EXECUTE format('DROP SCHEMA %I CASCADE', each); END LOOP;
+END $$;
+CREATE SCHEMA public AUTHORIZATION pg_database_owner;
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+COMMENT ON SCHEMA public IS 'standard public schema'"""
 
-    Custom-format dumps need pg_restore; the older plain dumps are SQL text
-    and still need psql. ``--clean --if-exists`` makes the restore
-    idempotent against a populated database instead of failing on every
-    object that already exists.
-    """
+# The database in $1 emptied and given the dump the rest prints, in one
+# transaction: all of it, or the data as it was. A newer client than the
+# server sets a timeout the server does not know, and a dump cut short ends
+# in what is no SQL, so it is never taken for a whole one.
+_RESTORE = """\
+url=$1 empty=$2; shift 2
+{ "$@" || echo "the dump was not read whole;"; } |
+  sed '1,50{/^SET transaction_timeout = 0;$/d;}' |
+  PGOPTIONS="-c client_min_messages=warning" psql -Xq -v ON_ERROR_STOP=1 \\
+    --single-transaction -c "$empty" -f - "$url" > /dev/null"""
+
+# An older, plain dump: SQL already, whole if it says so at its end.
+_PRINT_LEGACY = """\
+tail -n 10 "$0" | grep -q 'PostgreSQL database dump complete' && cat "$0" """
+
+
+def _restore_command(backup_path: Path) -> list[str]:
+    """The invocation that restores ``backup_path``, whichever its format."""
     if backup_path.suffix == LEGACY_BACKUP_FILE_SUFFIX:
-        return ["psql", client_url(), "-f", str(backup_path)]
-    return [
-        "pg_restore",
-        "-d",
-        client_url(),
-        "--clean",
-        "--if-exists",
-        str(backup_path),
-    ]
+        dump = ["sh", "-c", _PRINT_LEGACY, str(backup_path)]
+    else:
+        dump = ["pg_restore", "-f", "-", str(backup_path)]
+    return ["sh", "-c", _RESTORE, "sh", client_url(), _EMPTY, *dump]
 
 {% endif %}
 
@@ -322,24 +336,14 @@ async def restore_database_from_backup(backup_filename: str) -> bool:
         logger.info(f"Database restored from backup: {backup_filename}")
         return True
 {% else %}
-        # Create backup before restore
+        # The way back from this restore: without it (it raises), no restore.
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         pre_restore_path = (
             directory / f"pre_restore_backup_{timestamp}{BACKUP_FILE_SUFFIX}"
         )
-        pre_result = await _run_blocking(
-            [
-                "pg_dump",
-                client_url(),
-                "-Fc",
-                "-f",
-                str(pre_restore_path),
-            ]
-        )
-        if pre_result.returncode == 0:
-            logger.info(f"Created pre-restore backup: {pre_restore_path}")
+        await _dump_database(pre_restore_path)
+        logger.info(f"Created pre-restore backup: {pre_restore_path}")
 
-        # Restore with the client that matches the dump's format
         result = await _run_blocking(_restore_command(backup_path))
         if result.returncode == 0:
             logger.info(f"Database restored from backup: {backup_filename}")

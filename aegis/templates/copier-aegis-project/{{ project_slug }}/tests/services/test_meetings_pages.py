@@ -133,6 +133,46 @@ async def test_pages_are_chosen_by_title_and_only_ones_own(
     assert (edited.title, edited.text) == ("Bugs", "Fewer")
 
 
+async def test_pages_that_share_a_title_already_can_still_be_edited(
+    async_db_session: AsyncSession,
+) -> None:
+    pages = [MeetingPage(owner_user_id=1, title="Goals") for _ in range(2)]
+    async_db_session.add_all(pages)
+    await async_db_session.commit()
+
+    svc = PagesService(async_db_session, 1)
+    edited = await svc.edit(pages[0].id, PageIn(title="Goals", text="Ship"))  # type: ignore[arg-type]
+
+    assert edited.text == "Ship"
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # one flow, read back after each step
+async def test_a_title_is_taken_by_any_page_it_can_be_shown_beside(
+    async_db_session: AsyncSession,
+) -> None:
+    """A page with no owner is shown beside anyone's, so whichever of the
+    two is made first has the title. Two owners' pages never meet."""
+    anyone, mine, theirs = (
+        PagesService(async_db_session, owner) for owner in (None, 1, 2)
+    )
+    await mine.add(PageIn(title="Top bugs", text=""))
+    await anyone.add(PageIn(title="Standup", text=""))
+
+    await theirs.add(PageIn(title="Top bugs", text=""))
+    with pytest.raises(PageRefusedError):
+        await anyone.add(PageIn(title="top bugs", text=""))
+    with pytest.raises(PageRefusedError):
+        await mine.add(PageIn(title="standup", text=""))
+
+
+def test_of_two_pages_with_one_title_the_owners_own_is_meant() -> None:
+    """Kept before the title was refused."""
+    own = MeetingPage(id=1, owner_user_id=1, title="Top bugs")
+    unowned = MeetingPage(id=2, owner_user_id=None, title="Top bugs")
+
+    assert pages_named([own, unowned], ["top bugs"]) == [1]
+
+
 @pytest.mark.queryspy(allow_n_plus_one=True)  # one flow, read back after each step
 async def test_a_meetings_choice_is_the_meetings_whoever_made_it(
     async_db_session: AsyncSession,

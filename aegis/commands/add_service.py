@@ -13,6 +13,7 @@ from ..cli import brand
 from ..cli.utils import detect_scheduler_backend
 from ..cli.validation import (
     validate_copier_project,
+    validate_database_is_free,
     validate_git_repository,
 )
 from ..constants import (
@@ -47,7 +48,6 @@ from ..core.option_spec import (
 )
 from ..core.overseer_url import local_url
 from ..core.plugins.compat import installed as installed_specs
-from ..core.post_gen_tasks import stack_holds_sqlite
 from ..core.project_map import render_project_map
 from ..core.selection import split_services
 from ..core.service_resolver import ServiceResolver
@@ -419,9 +419,8 @@ def add_service_command(
         if service_base_map[s] in MIGRATION_SPECS
         and (service_base_map[s] != AnswerKeys.SERVICE_AI or ai_needs_migrations)
     ]
-    if services_with_migrations and stack_holds_sqlite(target_path):
-        brand.error(t("postgen.db_in_use"), err=True)
-        raise typer.Exit(1)
+    if services_with_migrations:
+        validate_database_is_free(target_path)
 
     # Confirm before proceeding
     typer.echo()

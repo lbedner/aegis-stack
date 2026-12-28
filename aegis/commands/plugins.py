@@ -43,6 +43,7 @@ from ..core.plugins.compat import CompatStatus, check_compat
 from ..core.plugins.discovery import discover_plugin_cli_apps, discover_plugins
 from ..core.plugins.naming import dist_name, package_name
 from ..core.plugins.spec import PluginKind, PluginSpec
+from ..core.post_gen_tasks import stack_holds_sqlite
 from ..core.services import SERVICES
 from ..i18n import lazy_t, t
 
@@ -547,6 +548,7 @@ def plugins_update_command(
     skipped: list[str] = []
     failed: list[tuple[str, str]] = []
     rebuild = False
+    database_held = stack_holds_sqlite(target_path)
 
     for entry in targets:
         name = entry.get("name", "")
@@ -592,6 +594,9 @@ def plugins_update_command(
             else:
                 failed.append((name, error_msg))
                 continue
+        if installed_spec.migrations and database_held:
+            failed.append((name, t("postgen.db_in_use")))
+            continue
 
         typer.echo(
             "\n"
@@ -618,6 +623,8 @@ def plugins_update_command(
             plugin_module_name=module_name,
             plugin_options=entry.get("options") or None,
         )
+        if result.warn_held():
+            continue
         if result.success:
             updated.append(f"{name} → {installed_version}")
             rebuild = rebuild or project_deps.dependencies(target_path) != installed

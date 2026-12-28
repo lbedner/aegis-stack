@@ -16,6 +16,8 @@ import yaml
 from typer.testing import CliRunner
 
 from aegis.commands.plugins import plugins_app
+from aegis.core.manual_updater import ManualUpdater, UpdateResult
+from aegis.core.plugins.spec import PluginSpec
 
 runner = CliRunner()
 
@@ -160,8 +162,8 @@ class TestUpdateFlow:
         installed_spec.version = "9.9.9"  # bump
 
         mock_updater = MagicMock()
-        mock_updater.add_plugin.return_value = MagicMock(
-            success=True, error_message=None
+        mock_updater.add_plugin.return_value = UpdateResult(
+            component="test_plugin", success=True
         )
         with (
             patch(
@@ -196,8 +198,8 @@ class TestUpdateFlow:
         installed_spec.version = "9.9.9"
 
         mock_updater = MagicMock()
-        mock_updater.add_plugin.return_value = MagicMock(
-            success=False, error_message="boom"
+        mock_updater.add_plugin.return_value = UpdateResult(
+            component="test_plugin", success=False, error_message="boom"
         )
         with (
             patch(
@@ -223,6 +225,80 @@ class TestUpdateFlow:
         assert result.exit_code == 1
         assert "Failed: 1" in result.output
         assert "boom" in result.output
+
+    def test_a_held_update_says_how_to_finish_and_the_rest_go_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Conflicts hold back a plugin's migration: it is not updated yet."""
+        from aegis_plugin_test.spec import get_spec
+
+        (tmp_path / ".copier-answers.yml").write_text(
+            COPIER_ANSWERS_BASE
+            + yaml.safe_dump(
+                {
+                    "_plugins": [
+                        {"name": "held", "version": "0.0.0", "options": {"mode": "x"}},
+                        {"name": "clean", "version": "0.0.0"},
+                    ]
+                }
+            )
+        )
+        asked: dict[str, object] = {}
+
+        def installed(name: str) -> tuple[PluginSpec, str]:
+            spec = get_spec()
+            spec.name, spec.version = name, "9.9.9"
+            return spec, "aegis_plugin_test"
+
+        def add_plugin(
+            _self: object, spec: PluginSpec, plugin_options: object, **_: object
+        ) -> UpdateResult:
+            asked[spec.name] = plugin_options
+            held = "Resolve app/main.py" if spec.name == "held" else None
+            return UpdateResult(component=spec.name, success=True, held=held)
+
+        monkeypatch.setattr("aegis.commands.plugins._resolve_installed_spec", installed)
+        monkeypatch.setattr(ManualUpdater, "add_plugin", add_plugin)
+
+        result = runner.invoke(
+            plugins_app, ["update", "--all", "--yes", "--project-path", str(tmp_path)]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "Resolve app/main.py" in result.output
+        assert "Updated: 1" in result.output
+        assert "held → 9.9.9" not in result.output
+        assert asked == {"held": {"mode": "x"}, "clean": None}
+
+    def test_a_plugin_with_tables_is_refused_while_the_stack_holds_its_database(
+        self, project_with_plugin: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from aegis_plugin_test.spec import get_spec
+
+        spec = get_spec()
+        spec.version, spec.migrations = "9.9.9", [MagicMock()]
+        monkeypatch.setattr(
+            "aegis.commands.plugins._resolve_installed_spec",
+            lambda _name: (spec, "aegis_plugin_test"),
+        )
+        monkeypatch.setattr(
+            "aegis.commands.plugins.stack_holds_sqlite", lambda _path: True
+        )
+        monkeypatch.setattr(ManualUpdater, "add_plugin", pytest.fail)
+
+        result = runner.invoke(
+            plugins_app,
+            [
+                "update",
+                "test_plugin",
+                "--yes",
+                "--project-path",
+                str(project_with_plugin),
+            ],
+        )
+
+        assert result.exit_code == 1
+        assert "make stop" in result.output
 
     def test_aegis_version_mismatch_blocks_update(
         self, project_with_plugin: Path
@@ -268,8 +344,8 @@ class TestUpdateFlow:
         installed_spec.aegis_version = ">=99.0"
 
         mock_updater = MagicMock()
-        mock_updater.add_plugin.return_value = MagicMock(
-            success=True, error_message=None
+        mock_updater.add_plugin.return_value = UpdateResult(
+            component="test_plugin", success=True
         )
         with (
             patch(

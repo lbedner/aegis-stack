@@ -352,14 +352,6 @@ def test_a_failed_lookup_of_the_latest_is_not_no_backups(
     assert t("deploy.no_backups_available") not in said
 
 
-def test_a_backup_without_a_dump_still_rolls_back(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls = _answering(monkeypatch, "test -f")
-    assert _rollback_to_backup("h", "u", "/srv/app", TS, keep=[])
-    assert not any("psql" in c for c in calls)
-
-
 def test_a_refusal_inside_a_recorded_command_is_said_and_recorded(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -22,6 +22,8 @@ from fastapi.openapi.utils import get_openapi
 import httpx
 from starlette.routing import BaseRoute
 
+from app.services.load_test.api.discovery import fill_path
+
 WRITES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 # Form field names: ``path.<name>`` and ``query.<name>`` for parameters,
 # ``body`` for the JSON body, ``confirm`` to send a write.
@@ -78,9 +80,7 @@ class Request:
     @property
     def url(self) -> str:
         """The path with its parameters in, and the query after it."""
-        path = self.path
-        for name, value in self.path_params.items():
-            path = path.replace("{" + name + "}", value)
+        path = fill_path(self.path, self.path_params)
         return f"{path}?{urlencode(self.query)}" if self.query else path
 
     @property

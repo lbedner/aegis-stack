@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 import httpx
 from app.services.load_test.common.storage import RedisResultStore
-from app.services.load_test.api.discovery import extract_path_params
+from app.services.load_test.api.discovery import fill_path
 from app.services.load_test.api.models import (
     ErrorSample,
     APILoadTestConfiguration,
@@ -47,7 +47,7 @@ class APILoadTestService:
         if config.in_process and app is None:
             raise ValueError("in_process=True requires an app argument")
 
-        resolved_path = _substitute_path_params(config.path, config.path_params)
+        resolved_path = fill_path(config.path, config.path_params)
 
         test_id = config.test_id or _generate_test_id()
         start_dt = datetime.now(timezone.utc)
@@ -183,30 +183,6 @@ class APILoadTestService:
 def _generate_test_id() -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     return f"htl_{stamp}_{uuid.uuid4().hex[:6]}"
-
-
-def _substitute_path_params(path: str, values: dict[str, str]) -> str:
-    """Substitute ``{name}`` placeholders in ``path`` using ``values``.
-
-    Raises ``ValueError`` listing every still-unsubstituted placeholder. The
-    check happens once, before any requests are issued, so a misconfigured
-    run fails fast instead of producing a stream of 404s.
-    """
-    declared = extract_path_params(path)
-    if not declared:
-        return path
-    missing = [name for name in declared if name not in values]
-    if missing:
-        raise ValueError(
-            f"path {path} has unsubstituted params: {', '.join(missing)}. "
-            f"Pass --path-param "
-            f"{'='.join([missing[0], '<value>'])}"
-            + (f" (and {len(missing) - 1} more)" if len(missing) > 1 else "")
-        )
-    resolved = path
-    for name, value in values.items():
-        resolved = resolved.replace("{" + name + "}", str(value))
-    return resolved
 
 
 def _compute_percentiles(

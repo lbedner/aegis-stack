@@ -12,11 +12,9 @@ from app.components.frontend.controls.snack_bar import SuccessSnackBar
 from app.components.frontend.theme import SERIES
 from app.components.frontend.theme import AegisTheme as Theme
 from app.core.formatting import format_number
+from app.core.model_picker import format_context_window
 
 from ..modal_sections import MetricCard
-from .formatting import (
-    _format_context,
-)
 
 
 class CatalogStatsSection(ft.Container):
@@ -78,7 +76,7 @@ class ActiveModelSection(ft.Container):
             SecondaryText(f"via {provider}", size=12),
         ]
         if context:
-            facts.append(SecondaryText(_format_context(int(context)), size=12))
+            facts.append(SecondaryText(format_context_window(int(context)), size=12))
         if source == "override":
             note = "set from the dashboard"
             if env_model and env_model != model:

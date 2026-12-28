@@ -1,6 +1,6 @@
 """Table registration goes through ``app/core/model_registry.py``, nowhere else.
 
-Autogenerate (``migrate-fix`` today, migration generation tomorrow), the
+Autogenerate (``migrate_gen``, which ``migrate-fix`` runs too), the
 startup re-adoption check and the test suite all need every table in
 ``SQLModel.metadata``. Each used to keep its own hand-written import list;
 the AI service's 22 tables, payment, rag, the voice usage tables and the org
@@ -26,7 +26,7 @@ CONSUMERS = (
     "alembic/env.py.jinja",
     "tests/conftest.py.jinja",
     "app/components/backend/startup/database_init.py.jinja",
-    "app/cli/migrate_fix.py.jinja",
+    "app/cli/migrate_gen.py.jinja",
 )
 MODEL_IMPORT = re.compile(
     r"^(from|import) app\.(models|services\.[a-z_]+\.models)", re.M

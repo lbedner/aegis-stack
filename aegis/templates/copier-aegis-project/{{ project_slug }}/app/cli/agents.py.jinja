@@ -15,8 +15,11 @@ from pathlib import Path
 from typing import Any
 
 import typer
+from rich.console import Group
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from app.cli import theme
 from app.i18n import lazy_t, t
@@ -132,7 +135,7 @@ async def list_agents() -> None:
     for agent in agents:
         table.add_row(
             agent.slug,
-            agent.name,
+            escape(agent.name),
             agent.model_id or t("agents.default_model"),
             _active_text(agent.is_active),
             str(len(agent.tools)),
@@ -147,9 +150,7 @@ async def show_agent(slug: str = typer.Argument(...)) -> None:
 
     agent = await _load_agent(slug)
     if agent is None:
-        console.print(
-            f"[{theme.ERROR}]{t('agents.not_found', slug=slug)}[/{theme.ERROR}]"
-        )
+        _error(t("agents.not_found", slug=slug))
         sys.exit(1)
 
     none_text = t("agents.none")
@@ -157,7 +158,7 @@ async def show_agent(slug: str = typer.Argument(...)) -> None:
     modules = ", ".join(agent.context_modules) or none_text
     kbs = ", ".join(agent.knowledge_base_ids) or none_text
     lines = [
-        f"[dim]{t('agents.col_name')}[/dim]  {agent.name}",
+        f"[dim]{t('agents.col_name')}[/dim]  {escape(agent.name)}",
         f"[dim]{t('agents.col_model')}[/dim] "
         f"{agent.model_id or t('agents.default_model')}",
         f"[dim]{t('agents.col_active')}[/dim] {_active_text(agent.is_active)}",
@@ -170,11 +171,10 @@ async def show_agent(slug: str = typer.Argument(...)) -> None:
         f"[dim]{t('agents.show_kbs')}[/dim] {kbs}",
         "",
         f"[dim]{t('agents.show_prompt')}[/dim]",
-        agent.system_prompt,
     ]
     console.print(
         Panel(
-            "\n".join(lines),
+            Group("\n".join(lines), Text(agent.system_prompt)),
             title=f"[bold {theme.ACCENT}]{agent.slug}[/bold {theme.ACCENT}]",
             border_style=theme.ACCENT,
             padding=(1, 2),
@@ -198,12 +198,14 @@ async def test_agent(
     try:
         config, reply = await _run_test_turn(slug, message)
     except Exception as e:
-        console.print(f"[{theme.ERROR}]{t('shared.error')}[/{theme.ERROR}] {e}")
+        console.print(
+            f"[{theme.ERROR}]{t('shared.error')}[/{theme.ERROR}] {escape(str(e))}"
+        )
         sys.exit(1)
     title = t("agents.test_reply_title", slug=config.slug)
     console.print(
         Panel(
-            reply,
+            Text(reply),
             title=f"[bold {theme.ACCENT}]{title}[/bold {theme.ACCENT}]",
             border_style=theme.ACCENT,
             padding=(1, 2),
@@ -212,7 +214,7 @@ async def test_agent(
 
 
 def _error(message: str) -> None:
-    console.print(f"[{theme.ERROR}]{message}[/{theme.ERROR}]")
+    console.print(f"[{theme.ERROR}]{escape(message)}[/{theme.ERROR}]")
 
 
 @contextmanager
@@ -324,7 +326,7 @@ async def show_prompt_history(slug: str = typer.Argument(...)) -> None:
             f"{change.created_at:%Y-%m-%d %H:%M}",
             change.source,
             str(len(change.system_prompt)),
-            change.note or "",
+            escape(change.note or ""),
         )
     console.print(table)
 
@@ -358,7 +360,7 @@ async def list_modules() -> None:
     for module in modules:
         table.add_row(
             module.slug,
-            module.name,
+            escape(module.name),
             _module_kind(module),
             str(module.priority),
             _active_text(module.is_active),
@@ -373,15 +375,12 @@ async def show_module(slug: str = typer.Argument(...)) -> None:
     modules = await _load_modules()
     module = next((m for m in modules if m.slug == slug), None)
     if module is None:
-        console.print(
-            f"[{theme.ERROR}]{t('agents.module_not_found', slug=slug)}"
-            f"[/{theme.ERROR}]"
-        )
+        _error(t("agents.module_not_found", slug=slug))
         sys.exit(1)
 
     none_text = t("agents.none")
     lines = [
-        f"[dim]{t('agents.col_name')}[/dim] {module.name}",
+        f"[dim]{t('agents.col_name')}[/dim] {escape(module.name)}",
         f"[dim]{t('agents.col_kind')}[/dim] {_module_kind(module)}",
         f"[dim]{t('agents.col_priority')}[/dim] {module.priority}  "
         f"[dim]{t('agents.col_active')}[/dim] {_active_text(module.is_active)}",
@@ -389,11 +388,10 @@ async def show_module(slug: str = typer.Argument(...)) -> None:
         f"[dim]fetch_function[/dim] {module.fetch_function or none_text}",
         "",
         f"[dim]{t('agents.module_content')}[/dim]",
-        module.prompt_content or none_text,
     ]
     console.print(
         Panel(
-            "\n".join(lines),
+            Group("\n".join(lines), Text(module.prompt_content or none_text)),
             title=f"[bold {theme.ACCENT}]{module.slug}[/bold {theme.ACCENT}]",
             border_style=theme.ACCENT,
             padding=(1, 2),

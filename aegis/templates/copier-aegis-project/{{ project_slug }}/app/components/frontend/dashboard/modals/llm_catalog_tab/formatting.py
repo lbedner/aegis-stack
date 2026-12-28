@@ -43,12 +43,3 @@ def _format_price(price: float | None) -> str:
     if price is None:
         return "-"
     return f"${price:.2f}"
-
-
-def _format_context(ctx: int) -> str:
-    """Format context window size."""
-    if ctx >= 1_000_000:
-        return f"{ctx // 1_000_000}M"
-    elif ctx >= 1_000:
-        return f"{ctx // 1_000}K"
-    return str(ctx)

@@ -55,24 +55,6 @@ class Sample(NamedTuple):
     failed: int
 
 
-def substitute_path_params(path: str, params: dict[str, str]) -> str:
-    """Fill ``{name}`` placeholders, refusing to benchmark a template.
-
-    An unsubstituted placeholder does not 404 cleanly: it becomes a URL
-    with a literal brace in it, and the run reports fast, uniform 404s
-    that look like a real result.
-    """
-    filled = path
-    for key, value in params.items():
-        filled = filled.replace("{" + key + "}", value)
-    if missing := re.findall(r"\{([^}/]+)\}", filled):
-        raise ValueError(
-            f"unsubstituted path params in {path!r}: {', '.join(missing)}. "
-            f"Pass --path-param {missing[0]}=<value>."
-        )
-    return filled
-
-
 def parse_ab(stdout: str) -> Sample:
     """Pull the numbers out of an ApacheBench report.
 

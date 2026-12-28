@@ -5,8 +5,6 @@ One mixin of ``TransactionsPanel`` - state contract in ``base``.
 
 from __future__ import annotations
 
-import asyncio
-from pathlib import Path
 from uuid import uuid4
 
 import flet as ft
@@ -20,7 +18,10 @@ from app.components.frontend.controls.form_fields import (
 from app.components.frontend.controls.loading_overlay import LoadingOverlay
 from app.components.frontend.controls.snack_bar import ErrorSnackBar
 from app.components.frontend.controls.text import SecondaryText
-from app.components.frontend.controls.uploads import signed_upload_url
+from app.components.frontend.controls.uploads import (
+    settled_upload,
+    signed_upload_url,
+)
 from app.components.frontend.dashboard.modals.finance_modal.constants import (
     _NEW_ACCOUNT_KEY,
 )
@@ -46,33 +47,6 @@ from app.components.frontend.dashboard.modals.finance_modal.transactions_panel.b
 )
 from app.components.frontend.theme import AegisTheme as Theme
 from app.core.constants import dashboard_upload_dir
-
-async def _settled_upload(
-    path: Path, *, attempts: int = 30, pause: float = 0.1
-) -> bytes | None:
-    """Read an uploaded file once it has fully landed, then remove it.
-
-    Flet reports upload progress from the browser's side: 1.0 means the last
-    byte was SENT, while the server may still be writing. Reading at that
-    instant said "file did not arrive" about a file that arrived a moment
-    later. So: wait for it to exist and stop growing, up to a few seconds.
-    """
-    size = -1
-    for _ in range(attempts):
-        try:
-            current = path.stat().st_size
-        except OSError:
-            current = -1
-        if current >= 0 and current == size:
-            break
-        size = current
-        await asyncio.sleep(pause)
-    try:
-        return path.read_bytes()
-    except OSError:
-        return None
-    finally:
-        path.unlink(missing_ok=True)
 
 
 class ImportsFlowMixin(ImportTargetMixin):
@@ -136,8 +110,9 @@ class ImportsFlowMixin(ImportTargetMixin):
         # Unique server-side name so concurrent sessions cannot collide
         # (uuid4().hex has no dashes, so split on the first dash recovers
         # the original file name later).
-        self._pending_upload = f"{uuid4().hex}-{name}"
-        upload_url = signed_upload_url(self._pending_upload)
+        server_name = f"{uuid4().hex}-{name}"
+        self._pending_upload = (server_name, picked.size)
+        upload_url = signed_upload_url(server_name)
         # Block the page for the whole upload+import; cleared by
         # _finish_import (success) or fail() (any error).
         LoadingOverlay.of(self.page).show(f"Uploading {name}...")
@@ -161,7 +136,8 @@ class ImportsFlowMixin(ImportTargetMixin):
         pending, self._pending_upload = self._pending_upload, None
         if pending is None:
             return
-        data = await _settled_upload(dashboard_upload_dir() / pending)
+        server_name, size = pending
+        data = await settled_upload(dashboard_upload_dir() / server_name, size)
         if data is None:
             overlay.fail(
                 "Upload failed: file did not arrive on the server.",
@@ -169,7 +145,7 @@ class ImportsFlowMixin(ImportTargetMixin):
             )
             return
 
-        original_name = pending.split("-", 1)[1]
+        original_name = server_name.split("-", 1)[1]
         if self._import_is_investment:
             await self._finish_investment_import(data, original_name)
             return

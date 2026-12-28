@@ -4,6 +4,7 @@ once (Execute), its load tests many times, so both agree about a route."""
 
 import asyncio
 from enum import Enum
+import json
 
 from fastapi import FastAPI
 from pydantic import BaseModel
@@ -31,6 +32,10 @@ def _app() -> FastAPI:
         item_id: int, q: str | None = None, colour: Colour = Colour.RED
     ) -> dict:
         return {"item_id": item_id, "q": q, "colour": colour}
+
+    @app.get("/files/{name:path}")
+    async def read_file(name: str) -> str:
+        return name
 
     @app.post("/items")
     async def create_item(item: NewItem) -> NewItem:
@@ -82,6 +87,17 @@ def test_a_filled_form_makes_its_request() -> None:
 
     assert built.url == "/items/5?q=hi"
     assert built.path_params == {"item_id": "5"} and built.payload is None
+
+
+def test_a_path_value_reaches_the_route_as_it_was_typed() -> None:
+    built = request_form.build(
+        _op("GET", "/files/{name}"), {"path.name": "a?b#c/d {name}%"}
+    )
+
+    answer = asyncio.run(request_form.execute(built, _app(), {}))
+
+    assert answer.status == 200
+    assert json.loads(answer.body) == "a?b#c/d {name}%"
 
 
 @pytest.mark.parametrize(

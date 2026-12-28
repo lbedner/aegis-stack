@@ -922,6 +922,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
                     "tests/components/test_mcp_activity.py",
                     "app/components/mcp/models/tokens.py",
                     "app/components/mcp/tokens.py",
+                    "app/components/mcp/user_hooks.py",
                     "app/components/mcp/http.py",
                     "app/components/backend/startup/mcp_lifespan.py",
                     "app/components/backend/shutdown/mcp_lifespan.py",

@@ -14,7 +14,7 @@ commits them.
 from collections.abc import Iterable
 
 from sqlalchemy.sql.elements import ColumnElement
-from sqlmodel import col, select, update
+from sqlmodel import col, delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.time import utcnow
@@ -123,3 +123,8 @@ async def revoke(db: AsyncSession, token_id: int, user_id: int | None) -> bool:
     db.add(row)
     await db.flush()
     return True
+
+
+async def forget_user(db: AsyncSession, user_id: int) -> None:
+    """Drop every token ``user_id`` holds (live or revoked)."""
+    await db.exec(delete(McpToken).where(_held_by(user_id)))

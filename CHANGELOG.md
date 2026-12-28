@@ -95,6 +95,15 @@
 
 ### Fixed
 
+- **Hard-deleting a user clears their finance, insights, change-queue and MCP
+  token rows** (#2502). `DELETE /api/v1/auth/users/{user_id}?hard=true` failed
+  with a foreign-key `IntegrityError` when the user owned rows in those tables.
+  Each service now deletes the user's rows in `user_hooks.forget_user` (never
+  re-pointing finance rows to `NULL`, which belongs to a standalone install),
+  and `hard_delete_user` / `why_kept` also discover `user_hooks.py` on
+  components so MCP tokens are purged too. Their banks are then closed at
+  Plaid or SnapTrade, whose tokens go with the rows. Soft deletes leave all of these
+  untouched.
 - **A rollback of a PostgreSQL stack restores its database** (#2509). Since
   0.16.0 any rollback to a backup without a SQLite snapshot, the automatic one
   after a failed health check too, stopped the services, failed and left them

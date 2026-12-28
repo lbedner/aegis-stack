@@ -5,7 +5,7 @@ Live. The ear, the transcriber, the voice and the chat model are stood in
 for (``turns`` has its own tests)."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 from types import SimpleNamespace
 from typing import Any
@@ -516,7 +516,17 @@ def _saying(seconds: float) -> Any:
     return say
 
 
-async def test_speaking_over_an_answer_written_but_not_yet_said_cuts_it_off() -> None:
+@pytest.mark.parametrize(
+    "stop",
+    [
+        lambda call: call.send(BinaryContent(said(), media_type="audio/pcm")),
+        lambda call: call.interrupt(),
+    ],
+    ids=["spoken-over", "told-to-stop"],
+)
+async def test_an_answer_written_but_not_yet_said_is_cut_off(
+    stop: Callable[[Any], Awaitable[Any]],
+) -> None:
     """A fast model has written its whole answer while the first sentence
     still plays: told to stop, she talked on to the end of it, the reply
     no longer in flight to cut (Splash, 2026-12-06). What is not yet heard
@@ -526,7 +536,7 @@ async def test_speaking_over_an_answer_written_but_not_yet_said_cuts_it_off() ->
         async with asyncio.timeout(5):  # never told, it waits here
             async for event in session:
                 if isinstance(event, RealtimeTurnCompleteEvent):
-                    await session.send(BinaryContent(said(), media_type="audio/pcm"))
+                    await stop(session)
                 if isinstance(event, RealtimeResponseInterruptedEvent):
                     break
 

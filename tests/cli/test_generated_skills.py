@@ -1,15 +1,13 @@
-"""Per-stack tests for the skills shipped inside generated projects.
-
-Assert each stack ships exactly the skills matching its selection, that every
-repo-relative path a shipped skill references exists in that stack (no dangling
-references), and that the worker skill is rendered for the chosen backend.
-"""
+"""The skills a generated project ships: those of its parts, written for
+them, pointing only at files it has."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from pathlib import Path
+
+import pytest
+
+from .conftest import ProjectFactory
 
 # A backtick-quoted, repo-relative path a shipped skill points at. Placeholder
 # paths like `tests/api/test_<name>.py` do not match (the char class stops at
@@ -25,57 +23,43 @@ _ALWAYS = {
     "plan-with-the-twin",
 }
 
-# Extra skills expected per stack, on top of the always-on set. auth pulls in
-# migrations, so it also gets add-model-and-migration.
-_EXTRA_BY_STACK: dict[str, set[str]] = {
-    "base": set(),
-    "base_with_auth_service": {"protect-an-endpoint", "add-model-and-migration"},
-    "base_with_worker": {"add-background-job"},
-    "base_with_worker_dramatiq": {"add-background-job"},
-    "base_with_worker_taskiq": {"add-background-job"},
-    "base_with_scheduler": {"add-scheduled-job"},
+# How each worker backend is handed a task.
+_ENQUEUES = {
+    "arq": "arq runs it from that queue's function list",
+    "dramatiq": "`.send(...)`",
+    "taskiq": "`.kiq(...)`",
 }
 
 
-def _shipped_skill_names(project: Path) -> set[str]:
-    root = project / ".claude" / "skills"
-    return {p.parent.name for p in root.glob("*/SKILL.md")}
-
-
-def test_each_stack_ships_exactly_its_skills(
-    project_factory: Callable[..., Path],
+@pytest.mark.parametrize(
+    ("stack", "extra", "worker"),
+    [
+        ("base", set(), None),
+        # auth pulls in migrations.
+        (
+            "base_with_auth_service",
+            {"protect-an-endpoint", "add-model-and-migration"},
+            None,
+        ),
+        ("base_with_scheduler", {"add-scheduled-job"}, None),
+        ("base_with_worker", {"add-background-job"}, "arq"),
+        ("base_with_worker_dramatiq", {"add-background-job"}, "dramatiq"),
+        ("base_with_worker_taskiq", {"add-background-job"}, "taskiq"),
+    ],
+)
+def test_a_stack_ships_the_skills_of_its_parts(
+    stack: str, extra: set[str], worker: str | None, project_factory: ProjectFactory
 ) -> None:
-    for stack, extra in _EXTRA_BY_STACK.items():
-        project = project_factory(name=stack)
-        assert _shipped_skill_names(project) == _ALWAYS | extra, stack
+    project = project_factory(stack)
+    files = (project / ".claude" / "skills").glob("*/SKILL.md")
+    skills = {file.parent.name: file.read_text() for file in files}
 
-
-def test_shipped_skills_have_no_dangling_paths(
-    project_factory: Callable[..., Path],
-) -> None:
-    for stack in _EXTRA_BY_STACK:
-        project = project_factory(name=stack)
-        skills = sorted((project / ".claude" / "skills").glob("*/SKILL.md"))
-        assert skills, f"{stack}: no skills shipped"
-        for skill in skills:
-            for path in _ROOTED_PATH.findall(skill.read_text()):
-                target = project / path.rstrip("/")
-                assert target.exists(), (
-                    f"{stack}: {skill.parent.name} references missing path {path!r}"
-                )
-
-
-def test_background_job_skill_is_rendered_for_the_backend(
-    project_factory: Callable[..., Path],
-) -> None:
-    # arq (default) stack.
-    arq = project_factory(name="base_with_worker")
-    arq_skill = (arq / ".claude/skills/add-background-job/SKILL.md").read_text()
-    assert "arq" in arq_skill
-    assert "{% if" not in arq_skill, "jinja not rendered"
-
-    # dramatiq variant names its own idiom.
-    dramatiq = project_factory(name="base_with_worker_dramatiq")
-    dq_skill = (dramatiq / ".claude/skills/add-background-job/SKILL.md").read_text()
-    assert "Dramatiq" in dq_skill or "dramatiq" in dq_skill
-    assert ".send(" in dq_skill
+    assert skills.keys() == _ALWAYS | extra
+    for name, text in skills.items():
+        assert "{%" not in text, name
+        named = _ROOTED_PATH.findall(text)
+        assert [path for path in named if not (project / path).exists()] == [], name
+    if worker:
+        job = " ".join(skills["add-background-job"].split())
+        assert f"Background work runs on the {worker} worker" in job
+        assert [w for w, how in _ENQUEUES.items() if how in job] == [worker]

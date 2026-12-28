@@ -8,6 +8,7 @@ it when its owner goes. The routes are in ``tests/api/test_org_endpoints.py``.
 from collections.abc import Awaitable, Callable, Collection
 
 import pytest
+from app.core.time import utcnow
 from app.models.org import (
     ORG_ROLE_ADMIN,
     ORG_ROLE_MEMBER,
@@ -22,6 +23,7 @@ from app.services.auth.domains.orgs.invites import InviteService
 from app.services.auth.domains.orgs.memberships import MembershipService, UnknownUserError
 from app.services.auth.domains.orgs.organizations import OrgService, RestoreConflictError
 from app.services.auth.domains.users.accounts import UserService
+from app.services.auth.health import _tally
 from sqlmodel.ext.asyncio.session import AsyncSession
 from tests._services import Finds
 from tests._session import in_turn, rows_of
@@ -101,6 +103,41 @@ class TestOrgs:
         assert org.id not in left
         assert await _kept(async_db_session, org.id) is row
 
+    @pytest.mark.queryspy(allow_n_plus_one=True)  # read before and after
+    async def test_who_is_gone_is_in_no_list_or_count(
+        self,
+        async_db_session: AsyncSession,
+        members: MembershipService,
+        org_factory: MakeOrg,
+        user_factory: MakeUser,
+    ) -> None:
+        """Deleting a user keeps their memberships, to restore them to, and
+        takes the org that was theirs alone along."""
+        shared, own = await org_factory(), await org_factory()
+        stays, goes = await user_factory(), await user_factory()
+        await members.bulk_add_members(shared.id, [stays.id, goes.id])
+        await members.add_member(own.id, goes.id, ORG_ROLE_OWNER)
+
+        async def found() -> tuple[set[int], set[str], int, int]:
+            people = await members.list_org_members_with_details(shared.id)
+            counts = await async_db_session.run_sync(_tally)
+            return (
+                {p["user_id"] for p in people},
+                {m["org_slug"] for m in await members.list_all_memberships()},
+                counts.users,
+                counts.orgs,
+            )
+
+        everyones = await members.list_all_memberships()
+        owns = [m["user_id"] for m in everyones if m["org_slug"] == own.slug]
+        assert owns == [goes.id]
+        people, slugs, users, orgs = await found()
+        assert users == len(await UserService(async_db_session).list_users())
+        await UserService(async_db_session).delete_user(goes.id)
+
+        left = (people - {goes.id}, slugs - {own.slug}, users - 1, orgs - 1)
+        assert await found() == left
+
     async def test_a_deleted_one_is_restored(
         self, orgs: OrgService, org_factory: MakeOrg
     ) -> None:
@@ -155,6 +192,22 @@ class TestMembersOfAnOrg(InAnOrg):
         members = MembershipService(db)
         assert await members.remove_member(row.organization_id, row.user_id) is True
         assert await members.remove_member(row.organization_id, row.user_id) is False
+
+
+    async def test_one_whose_account_is_deleted_is_not_among_them(
+        self, async_db_session: AsyncSession, owner_with_org: tuple[User, Organization]
+    ) -> None:
+        """Or the last owner left would not be the last, and could step down."""
+        owner, org = owner_with_org
+        members = MembershipService(async_db_session)
+        assert len(await members.list_org_members(org.id)) == 1
+
+        await UserService(async_db_session).deactivate_user(owner.id)
+        assert len(await members.list_org_members(org.id)) == 1
+
+        owner.deleted_at = utcnow()
+        await async_db_session.flush()
+        assert await members.list_org_members(org.id) == []
 
 
 class TestOrgsOfAUser(Finds):
@@ -315,6 +368,10 @@ class TestAUserGoes:
             await members.add_member(org.id, user.id, ORG_ROLE_OWNER)
         await members.add_member(shared.id, 1)
         users = UserService(async_db_session)
+        # One who left before them is no one else.
+        left = await user_factory()
+        await members.add_member(alone.id, left.id)
+        await users.delete_user(left.id)
         # What the router audits from.
         assert await users.orphaned_sole_owner_org_ids(user.id) == [alone.id]
 

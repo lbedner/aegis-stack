@@ -12,12 +12,15 @@ previously-encrypted value, by design.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+
 import pytest
 from app.core.encryption import (
     decrypt_secret,
     encrypt_secret,
 )
-from cryptography.fernet import InvalidToken
+from cryptography.fernet import Fernet, InvalidToken
 
 
 class TestEncryption:
@@ -124,6 +127,28 @@ class TestEncryption:
 
         # Restore for the rest of the test session.
         _reset_cache()
+
+    def test_a_value_kept_before_v2_is_still_read(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Kept with Fernet, under ``SECRET_KEY`` alone and bound to no row:
+        read whatever ``ENCRYPTION_KEY`` or context there is now."""
+        from app.core import encryption
+        from app.core.config import settings
+
+        monkeypatch.setattr(encryption, "_cached_fernet", None)
+        monkeypatch.setattr(settings, "SECRET_KEY", "the-old-secret")
+        key = base64.urlsafe_b64encode(hashlib.sha256(b"the-old-secret").digest())
+        kept = Fernet(key).encrypt(b"ghp_abc123").decode()
+
+        assert encryption.is_legacy_ciphertext(kept)
+        assert decrypt_secret(kept) == "ghp_abc123"
+        assert decrypt_secret(kept, context="project:7:token") == "ghp_abc123"
+
+    @pytest.mark.parametrize("kept", ["v2:not base64", "v2:", "v2:c2hvcnQ=", "plain"])
+    def test_what_was_never_encrypted_is_refused(self, kept: str) -> None:
+        with pytest.raises(InvalidToken):
+            decrypt_secret(kept)
 
     def test_v2_prefix_is_present(self) -> None:
         """New ciphertexts use the v2 prefix so legacy detection works."""

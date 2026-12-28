@@ -15,10 +15,8 @@ import re
 from typing import Any
 
 import pytest
-import yaml
-from jinja2 import Environment, FileSystemLoader
 
-from aegis.core.component_files import get_copier_defaults, get_template_path
+from tests.core._compose import load, render
 
 PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
 # Everything that runs in the background rather than for a waiting person.
@@ -34,19 +32,8 @@ WORKERS = ("worker-system", "worker-load-test")
 
 
 def _compose(**overrides: Any) -> dict[str, Any]:
-    env = Environment(loader=FileSystemLoader(str(get_template_path())))
-    context = {
-        **get_copier_defaults(),
-        "project_slug": "demo",
-        "include_worker": True,
-        "include_scheduler": True,
-        "include_redis": True,
-        **overrides,
-    }
-    rendered = env.get_template(
-        f"{PROJECT_SLUG_PLACEHOLDER}/docker-compose.yml.jinja"
-    ).render(context)
-    return yaml.safe_load(rendered)
+    parts = {f"include_{name}": True for name in ("worker", "scheduler", "redis")}
+    return load(render("docker-compose.yml.jinja", **parts | overrides))
 
 
 def _cpus(service: dict[str, Any]) -> float:

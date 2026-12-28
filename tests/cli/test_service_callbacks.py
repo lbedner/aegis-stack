@@ -9,29 +9,17 @@ pinned — it follows user input order after the collapse.
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 import typer
 
 from aegis.cli.callbacks import validate_and_resolve_services
-from aegis.cli.interactive import (
-    clear_all_ai_selections,
-    get_auth_level_selection,
-)
+from aegis.cli.interactive import get_auth_level_selection
 
 
 class _Ctx:
     """Minimal stand-in for typer.Context in callback signature."""
 
     resilient_parsing = False
-
-
-@pytest.fixture(autouse=True)
-def _reset_selections() -> Any:
-    clear_all_ai_selections()
-    yield
-    clear_all_ai_selections()
 
 
 def _run(value: str) -> list[str] | None:

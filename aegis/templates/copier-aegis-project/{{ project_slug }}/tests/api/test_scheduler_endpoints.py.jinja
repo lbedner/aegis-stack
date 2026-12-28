@@ -1,5 +1,6 @@
 {%- if scheduler_backend != "memory" %}
-"""The scheduled jobs' routes, over jobs stored as APScheduler stores them."""
+"""The scheduled jobs' routes, and the ``tasks`` commands, over jobs stored as
+APScheduler stores them."""
 
 from datetime import datetime
 import pickle
@@ -9,8 +10,11 @@ from unittest.mock import AsyncMock, patch
 from apscheduler.triggers.cron import CronTrigger
 from fastapi.testclient import TestClient
 import pytest
+from sqlalchemy import delete
 from sqlmodel.ext.asyncio.session import AsyncSession
+import typer
 
+from app.cli import tasks
 from app.services.scheduler import scheduled_task_manager
 from app.services.scheduler.models import APSchedulerJob, JobExecution
 from app.services.scheduler.scheduled_task_manager import ScheduledTaskManager
@@ -166,4 +170,48 @@ def test_a_job_still_running_is_not_started_again(scheduler: TestClient) -> None
 
     assert answer.status_code == 409
     run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("job", "force", "ran", "code"),
+    [
+        ("database_backup", False, True, 0),
+        ("database_backup", False, False, 1),
+        ("paused", True, True, 0),
+        ("paused", False, None, 1),  # still in its last run
+        ("none", True, None, 1),
+    ],
+)
+async def test_a_job_is_triggered_from_a_shell(
+    scheduler: TestClient, job: str, force: bool, ran: bool | None, code: int
+) -> None:
+    with patch.object(tasks, "run_triggered_job", AsyncMock(return_value=ran)) as run:
+        with pytest.raises(typer.Exit) as left:
+            await tasks.trigger_job(job, force=force)
+
+    assert left.value.exit_code == code
+    asked = [(call.args[1], list(call.args[3])) for call in run.await_args_list]
+    assert asked == ([] if ran is None else [(job, BACKUP["args"])])
+
+
+async def test_the_jobs_and_their_runs_are_shown_in_a_shell(
+    scheduler: TestClient,
+    async_db_session: AsyncSession,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    async def shown(command: Any, *args: Any) -> str:
+        await command(*args)
+        return capsys.readouterr().out
+
+    listed = await shown(tasks.list_jobs)
+    stats = await shown(tasks.job_stats, "database_backup")
+    history = await shown(tasks.job_history, None, 2)
+    await async_db_session.exec(delete(JobExecution))
+    none = await shown(tasks.job_history, None, 2)
+
+    assert [listed.count(word) for word in ("Active", "Paused", "cron")] == [1, 1, 2]
+    assert "50.0%" in stats and "100 ms" in stats
+    assert history.index("failed") < history.index("success")
+    assert "running" not in history  # the third newest
+    assert "failed" not in none and "No " in none
 {%- endif %}

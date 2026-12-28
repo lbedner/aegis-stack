@@ -19,7 +19,7 @@ from aegis.core.components import COMPONENTS, ComponentType
 from aegis.core.option_spec import compute_auto_requires, parse_options
 from aegis.core.services import SERVICES
 from aegis.core.template_generator import TemplateGenerator
-from tests.core._compose import load
+from tests.core._compose import load, render
 
 
 def test_inference_is_an_infrastructure_component() -> None:
@@ -413,19 +413,7 @@ def test_without_the_component_it_is_off() -> None:
 
 
 def _render(path: str, **overrides: object) -> str:
-    from jinja2 import Environment, FileSystemLoader
-
-    from aegis.core.component_files import get_copier_defaults, get_template_path
-
-    env = Environment(loader=FileSystemLoader(str(get_template_path())))
-    context = {
-        **get_copier_defaults(),
-        "project_slug": "demo",
-        "include_ai": True,
-        "ai_backend": "sqlite",
-        **overrides,
-    }
-    return env.get_template("{{ project_slug }}/" + path).render(context)
+    return render(path, **{"include_ai": True, "ai_backend": "sqlite", **overrides})
 
 
 def test_the_catalog_takes_local_models_whenever_inference_is_present() -> None:
@@ -618,17 +606,14 @@ def test_a_local_provider_with_its_engine_is_accepted() -> None:
 def test_an_unnamed_engine_follows_the_local_provider() -> None:
     """The interactive flow asks only the placement: ``inference[docker]``
     beside ``ai[llamacpp]`` is llama.cpp, not the default."""
-    from aegis.cli.interactive import clear_all_ai_selections, set_ai_service_config
+    from aegis.cli.interactive import set_ai_service_config
 
     set_ai_service_config("ai", providers=["llamacpp"])
-    try:
-        context = TemplateGenerator(
-            "demo",
-            ["inference[docker]"],
-            selected_services=["ai[pydantic-ai,sqlite,llamacpp]"],
-        ).get_template_context()
-    finally:
-        clear_all_ai_selections()
+    context = TemplateGenerator(
+        "demo",
+        ["inference[docker]"],
+        selected_services=["ai[pydantic-ai,sqlite,llamacpp]"],
+    ).get_template_context()
     assert context[AnswerKeys.INFERENCE_ENGINE] == "llamacpp"
     assert "llamacpp" in context["docker_services"]
 

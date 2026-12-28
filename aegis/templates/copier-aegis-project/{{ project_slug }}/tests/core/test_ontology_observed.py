@@ -93,6 +93,7 @@ def test_a_model_provider_reached_around_the_gateway_is_flagged() -> None:
         NOW,
     )
     assert _states(found)[("service:finance", "external:OpenAI")] is State.BYPASS
+    assert [n.id for n in found.nodes].count("external:OpenAI") == 1  # the model's own
 
 
 def test_an_unknown_host_becomes_a_node_of_its_own() -> None:

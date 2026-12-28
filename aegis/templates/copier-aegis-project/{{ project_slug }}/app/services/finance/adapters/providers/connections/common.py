@@ -128,7 +128,6 @@ async def relinked_account(
     filters = [
         FinanceAccount.provider == provider,
         FinanceAccount.name == name,
-        FinanceAccount.deleted_at.is_(None),
         FinanceAccount.mask == mask
         if mask is not None
         else FinanceAccount.mask.is_(None),

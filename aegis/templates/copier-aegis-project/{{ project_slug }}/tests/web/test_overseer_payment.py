@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("app.services.payment", reason="no payment service in this stack")
 
 from sqlmodel.ext.asyncio.session import AsyncSession  # noqa: E402
+import stripe  # noqa: E402
 
 from app.core.config import settings  # noqa: E402
 from app.services.payment.adapters.providers.base import CatalogEntry  # noqa: E402
@@ -264,6 +265,21 @@ def test_checkout_offers_the_catalog(
     options = select(_get(pay, "checkout"), "#payment-checkout select option")
     assert [o.get("value") for o in options] == ["price_pro"]
     assert "Pro" in text(options[0]) and "month" in text(options[0])
+
+
+def test_checkout_says_why_stripe_gave_no_prices(
+    pay: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.components.web_frontend import overseer_payment
+
+    async def refused(service: object) -> list[CatalogEntry]:
+        raise stripe.AuthenticationError("Invalid API Key provided")
+
+    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "sk_test_x")
+    monkeypatch.setattr(overseer_payment, "get_catalog", refused)
+    html = _get(pay, "checkout")
+    assert "Invalid API Key provided" in text(one(html, "#payment-checkout"))
+    assert not select(html, "#payment-checkout form")
 
 
 def test_a_checkout_link_comes_back(

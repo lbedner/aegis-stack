@@ -368,7 +368,7 @@ def plugins_info_command(
             )
             auto = f" {t('plugins.option_auto_requires')}" if opt.auto_requires else ""
             lines.append(
-                f"  {_escape(opt.name):<10} [{mode:<6}]  "
+                f"  {_escape(opt.name):<10} {_escape(f'[{mode}]'):<9}  "
                 f"{t('plugins.option_choices')} {choices}  "
                 f"{t('plugins.option_default')} {default}{auto}"
             )

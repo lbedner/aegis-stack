@@ -14,7 +14,7 @@ from app.components.frontend.controls import (
     Tag,
 )
 from app.components.frontend.theme import AegisTheme as Theme
-from app.core.formatting import format_cost, format_number
+from app.core.formatting import format_cost, format_duration_ms, format_number
 
 from .shaping import _format_relative_time
 
@@ -96,10 +96,8 @@ DASH = "-"
 
 
 def _format_duration(ms: float | None) -> str:
-    """``840 ms`` / ``2.4 s`` / ``-`` when it was never timed."""
-    if ms is None:
-        return DASH
-    return f"{ms / 1000:.1f} s" if ms >= 1000 else f"{ms:.0f} ms"
+    """``format_duration_ms``, or a dash when it was never timed."""
+    return DASH if ms is None else format_duration_ms(ms)
 
 
 def _detail(activity: dict[str, Any]) -> ft.Control:

@@ -226,10 +226,10 @@ class SnapTradeClient:
         """Revoke one brokerage authorization at SnapTrade."""
         await self._ready()
         await self._call(
-            self._sdk().connections.remove_brokerage_authorization,
+            self._sdk().connections.delete_connection,
             user_id=user_id,
             user_secret=user_secret,
-            authorization_id=authorization_id,
+            connection_id=authorization_id,
         )
 
     # -- Data fetch ------------------------------------------------------------

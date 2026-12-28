@@ -45,18 +45,14 @@ async def recompute_stream_amounts(
     changed.
     """
     today = current_date()
-    streams = [
-        s
-        for s in await queries.all_live_streams(db)
-        if owner_user_id is None or s.owner_user_id == owner_user_id
-    ]
+    streams = await queries.all_live_streams(db, owner_user_id=owner_user_id)
     members = await queries.members_of_streams(
         db, [s.id for s in streams if s.id is not None]
     )
     changed = 0
     released = 0
     for stream in streams:
-        rows = [t for t in members.get(stream.id or 0, []) if t.deleted_at is None]
+        rows = members.get(stream.id or 0, [])
         if not rows:
             # No evidence is not the same as "it costs nothing": a bill
             # nothing points at yet keeps whatever it was told.

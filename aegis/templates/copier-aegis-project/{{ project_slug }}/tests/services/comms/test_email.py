@@ -13,7 +13,9 @@ from app.services.comms.adapters.resend.messages import (
     send_email_simple,
     validate_email_config,
 )
+from app.services.comms.health import check_comms_service_health
 from app.services.comms.models import MessageStatus, SendEmailRequest
+from tests.services.comms._settings import COMMS_KEYS
 
 EMAIL: dict[str, Any] = {"to": ["user@example.com"], "subject": "Test"}
 
@@ -77,3 +79,28 @@ async def test_the_simple_form_takes_one_address_or_several(
 
     assert result.id == "email-123"
     assert resend.call_args.args[0]["to"] == ([to] if isinstance(to, str) else to)
+
+
+@pytest.mark.parametrize(
+    ("missing", "status", "channels"),
+    [
+        ([], "healthy", ["email", "sms", "voice"]),
+        (["RESEND_API_KEY"], "info", ["sms", "voice"]),
+        (["RESEND_FROM_EMAIL"], "info", ["sms", "voice"]),
+        (["TWILIO_ACCOUNT_SID"], "info", ["email"]),
+        (["TWILIO_AUTH_TOKEN"], "info", ["email"]),
+        (["TWILIO_PHONE_NUMBER"], "info", ["email"]),
+        (["RESEND_API_KEY", "TWILIO_AUTH_TOKEN"], "warning", []),
+    ],
+)
+async def test_its_health_is_of_the_channels_that_can_send(
+    keys: Any, missing: list[str], status: str, channels: list[str]
+) -> None:
+    for name in missing:
+        setattr(keys, name, None)
+
+    health = await check_comms_service_health()
+
+    told = " ".join(health.metadata.get("configuration_warnings", []))
+    assert (health.status, health.metadata["capabilities"]) == (status, channels)
+    assert [name for name in COMMS_KEYS if name in told] == missing

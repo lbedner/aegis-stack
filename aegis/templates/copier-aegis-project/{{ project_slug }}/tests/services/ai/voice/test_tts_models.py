@@ -4,8 +4,10 @@ import pytest
 
 from app.services.ai.domains.voice.models import (
     AudioFormat,
+    ModelInfo,
     SpeechRequest,
     SpeechResult,
+    SpeechTokens,
     TTSProvider,
 )
 
@@ -38,3 +40,24 @@ def test_speech_not_measured_has_no_length_or_tokens() -> None:
     )
 
     assert (said.duration_seconds, said.tokens) == (None, None)
+    assert said.media_type == "audio/mpeg"
+
+
+def test_tokens_a_model_did_not_bill_cost_nothing() -> None:
+    assert set(SpeechTokens().model_dump().values()) == {0}
+
+
+@pytest.mark.parametrize(
+    ("described", "note"),
+    [
+        ({}, ""),
+        ({"description": "Fast."}, "Fast."),
+        ({"description": "Fast.", "retires": "May 1"}, "Shuts down May 1; Fast."),
+    ],
+)
+def test_a_model_going_away_says_when_first(
+    described: dict[str, str], note: str
+) -> None:
+    model = ModelInfo(id="m", name="M", provider_id="openai", **described)
+
+    assert model.note == note

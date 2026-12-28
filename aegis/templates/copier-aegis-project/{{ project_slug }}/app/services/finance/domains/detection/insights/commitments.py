@@ -15,7 +15,7 @@ import it without dragging in the rules that read the database.
 from __future__ import annotations
 
 from datetime import date, timedelta
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from app.services.finance.constants import CADENCES
 from app.services.finance.models import FinanceRecurringStream
@@ -76,17 +76,40 @@ def is_paused(stream: FinanceRecurringStream, today: date | None = None) -> bool
     return (today or current_date()) < stream.paused_until
 
 
-def not_paused_clause(today: date):
-    """SQL half of ``is_paused`` for the rules that filter in the query.
+def is_quiet(stream: FinanceRecurringStream, today: date | None = None) -> bool:
+    """Muted or paused: it charges and pays nothing, whoever asks."""
+    return stream.is_muted or is_paused(stream, today)
+
+
+def not_quiet_clauses(today: date) -> list[Any]:
+    """SQL half of ``is_quiet``, for the rules that filter in the query.
 
     Kept adjacent to the Python predicate so the two cannot drift: a rule
     firing about a paused bill is precisely the nag the pause exists to
     silence.
     """
-    return or_(
-        FinanceRecurringStream.paused_until.is_(None),
-        FinanceRecurringStream.paused_until <= today,
-    )
+    return [
+        FinanceRecurringStream.is_muted.is_(False),
+        or_(
+            FinanceRecurringStream.paused_until.is_(None),
+            FinanceRecurringStream.paused_until <= today,
+        ),
+    ]
+
+
+def income_streams(
+    streams: list[FinanceRecurringStream], today: date | None = None
+) -> list[FinanceRecurringStream]:
+    """The confirmed income that comes in on a rhythm: what the Income figure
+    adds up, and the rows behind it."""
+    return [
+        s
+        for s in streams
+        if s.direction == "inflow"
+        and not is_quiet(s, today)
+        and is_commitment(s)
+        and MONTHLY_FACTOR.get(s.frequency, 0.0) > 0
+    ]
 
 
 def shown_cadence(frequency: str) -> str | None:
@@ -127,7 +150,7 @@ def commitment_rollup(
         # the forecast already honors. Counting them (the original mute
         # behavior) made the Bills cell and the Projected tab disagree
         # by the whole bill.
-        if stream.is_muted or is_paused(stream, today):
+        if is_quiet(stream, today):
             continue
         if not (
             stream.direction == "outflow"

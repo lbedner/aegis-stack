@@ -4,7 +4,10 @@ on the browser the bot joins with, so Meet lets it in as that account."""
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import json
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -12,7 +15,7 @@ from app.cli import meetings as meetings_cli
 from app.core import secrets
 from app.core.config import settings
 from app.services.meetings.domains.accounts.service import login_secret_for
-from app.services.meetings.domains.bot import meet
+from app.services.meetings.domains.bot import login, meet
 from app.services.meetings.domains.bot.login import CALENDAR, LOGIN, signed_in
 from app.services.meetings.models import BotAccount
 from tests._cli import invoke
@@ -87,6 +90,104 @@ def test_only_a_google_session_counts_as_signed_in() -> None:
 
     assert signed_in(STATE)
     assert not signed_in({"cookies": [visitor], "origins": []})
+
+
+@pytest.mark.parametrize(
+    ("said", "still"),
+    [
+        ({}, True),
+        ({"expires": -1}, True),  # when Chrome closes
+        ({"expires": 101}, True),
+        ({"expires": 100}, False),
+        ({"expires": 0}, False),
+        ({"domain": ".example.com"}, False),
+    ],
+)
+def test_a_session_is_googles_and_not_over(said: dict[str, Any], still: bool) -> None:
+    cookies = [STATE["cookies"][0] | said]
+
+    assert signed_in({"cookies": cookies}, now=100) is still
+
+
+@pytest.mark.parametrize(
+    ("there", "on_path", "found"),
+    [
+        ("/opt/chrome", None, "/opt/chrome"),
+        (None, "/usr/bin/chromium", "/usr/bin/chromium"),
+        (None, None, None),
+    ],
+)
+def test_chrome_is_found_where_it_is_or_on_the_path(
+    monkeypatch: pytest.MonkeyPatch,
+    there: str | None,
+    on_path: str | None,
+    found: str | None,
+) -> None:
+    monkeypatch.setattr(
+        login, "CHROMES", ("/nowhere/chrome", "/opt/chrome", "chromium")
+    )
+    monkeypatch.setattr(Path, "exists", lambda path: str(path) == there)
+    monkeypatch.setattr(
+        login.shutil, "which", lambda name: on_path if name == "chromium" else None
+    )
+
+    assert login.find_chrome() == found
+
+
+@pytest.mark.parametrize(
+    ("exited", "kept", "refusal"),
+    [
+        (None, STATE, None),
+        (None, {"cookies": []}, "No Google sign-in"),
+        (3, STATE, "exited"),
+    ],
+    ids=["signed-in", "closed-before", "will-not-open"],
+)
+async def test_the_sign_in_is_read_from_the_profile_it_was_made_in(
+    monkeypatch: pytest.MonkeyPatch,
+    exited: int | None,
+    kept: dict[str, Any],
+    refusal: str | None,
+) -> None:
+    """A person signs in in a plain Chrome; reopened on the same profile,
+    out of sight, it is asked over the port it wrote there."""
+    opened: list[list[str]] = []
+    closed: list[bool] = []
+
+    def chrome(args: list[str], **_: Any) -> SimpleNamespace:
+        opened.append(args)
+        port = Path(args[1].removeprefix("--user-data-dir=")) / "DevToolsActivePort"
+        if "--headless=new" in args:
+            port.write_text("5123\n/devtools/browser/x")
+        return SimpleNamespace(
+            poll=lambda: exited,
+            returncode=exited,
+            terminate=lambda: closed.append(True),
+            wait=lambda: 0,
+        )
+
+    context = SimpleNamespace(storage_state=AsyncMock(return_value=kept))
+    connect = AsyncMock(return_value=SimpleNamespace(contexts=[context]))
+
+    @asynccontextmanager
+    async def playwright() -> AsyncIterator[SimpleNamespace]:
+        yield SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=connect))
+
+    monkeypatch.setattr(login, "async_playwright", playwright)
+    for way in ("run", "Popen"):
+        monkeypatch.setattr(login.subprocess, way, chrome)
+
+    if refusal:
+        with pytest.raises(login.LoginError, match=refusal):
+            await login.capture_login("chrome")
+    else:
+        assert await login.capture_login("chrome") == kept
+        connect.assert_awaited_once_with("http://127.0.0.1:5123")
+
+    [by_hand, read] = opened
+    assert by_hand[:2] == read[:2] and by_hand[0] == "chrome"
+    assert not [flag for flag in by_hand if "debugging" in flag or "headless" in flag]
+    assert closed == [True]
 
 
 def _agents_kept(monkeypatch: pytest.MonkeyPatch) -> list[BotAccount]:

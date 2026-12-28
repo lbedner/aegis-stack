@@ -4,25 +4,26 @@ Detection fetches are analytical one-offs, so alongside the named
 fetchers this module exposes generic executors taking caller-built
 predicate lists (built from the models plus ``owner_clause``). Either
 way, every statement executes here - no ``db.exec`` in the detectors.
+Each leaves deleted rows out unless asked for them (a purge is).
 """
 
 from __future__ import annotations
 
 from datetime import date
 
+from sqlmodel import or_, select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
 from app.services.finance.models import (
     FinanceAccount,
     FinanceAnalystSnapshot,
     FinanceCategory,
     FinanceInsight,
-    FinanceMerchant,
     FinanceRecurringStream,
     FinanceTransaction,
     FinanceTransfer,
 )
-from app.services.shared.queries import owner_clause
-from sqlmodel import select
-from sqlmodel.ext.asyncio.session import AsyncSession
+from app.services.shared.queries import live, live_filters, owner_clause
 
 # -- generic executors --------------------------------------------------------
 
@@ -33,8 +34,9 @@ async def transaction_rows_where(
     *,
     order_by_id: bool = False,
     limit: int | None = None,
+    with_deleted: bool = False,
 ) -> list[FinanceTransaction]:
-    query = select(FinanceTransaction).where(*filters)
+    query = live(FinanceTransaction, None, with_deleted=with_deleted).where(*filters)
     if order_by_id:
         query = query.order_by(FinanceTransaction.id)
     if limit is not None:
@@ -43,7 +45,7 @@ async def transaction_rows_where(
 
 
 async def account_rows_where(db: AsyncSession, filters: list) -> list[FinanceAccount]:
-    return list((await db.exec(select(FinanceAccount).where(*filters))).all())
+    return list((await db.exec(live(FinanceAccount, None).where(*filters))).all())
 
 
 # -- transfers ----------------------------------------------------------------
@@ -79,19 +81,12 @@ async def promotable_streams(
     db: AsyncSession, *, store_owner: int
 ) -> list[FinanceRecurringStream]:
     """Derived outflow streams not yet marked subscriptions."""
-    return list(
-        (
-            await db.exec(
-                select(FinanceRecurringStream).where(
-                    FinanceRecurringStream.owner_user_id == store_owner,
-                    FinanceRecurringStream.deleted_at.is_(None),
-                    FinanceRecurringStream.direction == "outflow",
-                    FinanceRecurringStream.is_subscription.is_(False),
-                    FinanceRecurringStream.source == "derived",
-                )
-            )
-        ).all()
+    query = live(FinanceRecurringStream, store_owner).where(
+        FinanceRecurringStream.direction == "outflow",
+        FinanceRecurringStream.is_subscription.is_(False),
+        FinanceRecurringStream.source == "derived",
     )
+    return list((await db.exec(query)).all())
 
 
 async def stream_member_categories(
@@ -109,7 +104,7 @@ async def stream_member_categories(
             )
             .where(
                 owner_clause(FinanceTransaction.owner_user_id, owner_user_id),
-                FinanceTransaction.deleted_at.is_(None),
+                *live_filters(FinanceTransaction, None),
                 FinanceTransaction.recurring_stream_id.in_(stream_ids),
                 FinanceTransaction.category_id.is_not(None),
             )
@@ -130,15 +125,18 @@ async def insight_first_where(db: AsyncSession, filters: list) -> FinanceInsight
 
 
 async def stream_rows_where(
-    db: AsyncSession, filters: list
+    db: AsyncSession, filters: list, *, with_deleted: bool = False
 ) -> list[FinanceRecurringStream]:
-    return list((await db.exec(select(FinanceRecurringStream).where(*filters))).all())
+    streams = live(FinanceRecurringStream, None, with_deleted=with_deleted)
+    query = streams.where(*filters)
+    return list((await db.exec(query)).all())
 
 
 async def stream_ids_where(db: AsyncSession, filters: list) -> list[int]:
-    return list(
-        (await db.exec(select(FinanceRecurringStream.id).where(*filters))).all()
+    query = select(FinanceRecurringStream.id).where(
+        *live_filters(FinanceRecurringStream, None), *filters
     )
+    return list((await db.exec(query)).all())
 
 
 async def insight_exists(
@@ -166,19 +164,12 @@ async def sibling_streams_raw(
 ) -> list[FinanceRecurringStream]:
     """Every live local (non-provider) stream on this account+direction;
     the caller narrows to the payee base and its splits."""
-    return list(
-        (
-            await db.exec(
-                select(FinanceRecurringStream).where(
-                    FinanceRecurringStream.owner_user_id == owner_user_id,
-                    FinanceRecurringStream.account_id == account_id,
-                    FinanceRecurringStream.direction == direction,
-                    FinanceRecurringStream.provider_stream_id.is_(None),
-                    FinanceRecurringStream.deleted_at.is_(None),
-                )
-            )
-        ).all()
+    query = live(FinanceRecurringStream, owner_user_id).where(
+        FinanceRecurringStream.account_id == account_id,
+        FinanceRecurringStream.direction == direction,
+        FinanceRecurringStream.provider_stream_id.is_(None),
     )
+    return list((await db.exec(query)).all())
 
 
 async def any_member_linked(
@@ -190,6 +181,7 @@ async def any_member_linked(
             select(FinanceTransaction.id).where(
                 FinanceTransaction.recurring_stream_id == stream_id,
                 FinanceTransaction.id.in_(list(member_ids)),
+                *live_filters(FinanceTransaction, None, with_deleted=True),
             )
         )
     ).first()
@@ -198,8 +190,6 @@ async def any_member_linked(
 
 async def confirmed_stream_ids(db: AsyncSession) -> list[int]:
     """Ids of user-confirmed or user-created live streams."""
-    from sqlmodel import or_
-
     rows = (
         await db.exec(
             select(FinanceRecurringStream.id).where(
@@ -207,7 +197,7 @@ async def confirmed_stream_ids(db: AsyncSession) -> list[int]:
                     FinanceRecurringStream.is_user_confirmed.is_(True),
                     FinanceRecurringStream.source == "user",
                 ),
-                FinanceRecurringStream.deleted_at.is_(None),
+                *live_filters(FinanceRecurringStream, None),
             )
         )
     ).all()
@@ -224,24 +214,12 @@ async def member_ids_of_streams(
         await db.exec(
             select(FinanceTransaction.id).where(
                 FinanceTransaction.recurring_stream_id.in_(stream_ids),
-                FinanceTransaction.deleted_at.is_(None),
+                *live_filters(FinanceTransaction, None),
                 owner_clause(FinanceTransaction.owner_user_id, owner_user_id),
             )
         )
     ).all()
     return {t for t in rows if t is not None}
-
-
-async def merchant_names_by_ids(
-    db: AsyncSession, ids: set[int] | list[int]
-) -> dict[int, str]:
-    wanted = [i for i in set(ids) if i is not None]
-    if not wanted:
-        return {}
-    rows = (
-        await db.exec(select(FinanceMerchant).where(FinanceMerchant.id.in_(wanted)))
-    ).all()
-    return {m.id: m.name for m in rows}
 
 
 async def streams_by_ids(
@@ -250,25 +228,24 @@ async def streams_by_ids(
     wanted = list(set(ids))
     if not wanted:
         return []
-    return list(
-        (
-            await db.exec(
-                select(FinanceRecurringStream).where(
-                    FinanceRecurringStream.id.in_(wanted)
-                )
-            )
-        ).all()
+    query = live(FinanceRecurringStream, None, with_deleted=True).where(
+        FinanceRecurringStream.id.in_(wanted)
     )
+    return list((await db.exec(query)).all())
 
 
-async def linked_stream_ids(db: AsyncSession) -> set[int]:
-    """Every stream id with at least one live member transaction."""
+async def linked_stream_ids(db: AsyncSession, stream_ids: list[int]) -> set[int]:
+    """Those of ``stream_ids`` with at least one live member transaction."""
+    if not stream_ids:
+        return set()
     rows = (
         await db.exec(
-            select(FinanceTransaction.recurring_stream_id).where(
-                FinanceTransaction.recurring_stream_id.is_not(None),
-                FinanceTransaction.deleted_at.is_(None),
+            select(FinanceTransaction.recurring_stream_id)
+            .where(
+                FinanceTransaction.recurring_stream_id.in_(stream_ids),
+                *live_filters(FinanceTransaction, None),
             )
+            .distinct()
         )
     ).all()
     return {sid for sid in rows if sid is not None}
@@ -283,17 +260,13 @@ async def local_stream_by_key(
     normalized_payee: str,
 ) -> FinanceRecurringStream | None:
     """The stream occupying the detected unique key, live or retired."""
-    return (
-        await db.exec(
-            select(FinanceRecurringStream).where(
-                FinanceRecurringStream.owner_user_id == owner_user_id,
-                FinanceRecurringStream.account_id == account_id,
-                FinanceRecurringStream.direction == direction,
-                FinanceRecurringStream.normalized_payee == normalized_payee,
-                FinanceRecurringStream.provider_stream_id.is_(None),
-            )
-        )
-    ).first()
+    query = live(FinanceRecurringStream, owner_user_id, with_deleted=True).where(
+        FinanceRecurringStream.account_id == account_id,
+        FinanceRecurringStream.direction == direction,
+        FinanceRecurringStream.normalized_payee == normalized_payee,
+        FinanceRecurringStream.provider_stream_id.is_(None),
+    )
+    return (await db.exec(query)).first()
 
 
 # -- analyst snapshots --------------------------------------------------------

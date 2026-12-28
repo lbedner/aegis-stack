@@ -20,7 +20,7 @@ from app.services.finance.constants import (
 )
 from app.services.finance.domains.detection.insights.commitments import (
     is_commitment,
-    is_paused,
+    is_quiet,
 )
 from app.services.finance.domains.ledger import accounts, categories
 from app.services.finance.domains.planning import (
@@ -78,8 +78,7 @@ async def budget_month_outlook(
     due_in: dict[tuple[int, int, str], int] = {}
     for stream in streams:
         if (
-            stream.is_muted
-            or is_paused(stream, today)
+            is_quiet(stream, today)
             or stream.id in transfer_ids
             or not is_commitment(stream)
             or stream.next_expected_date is None

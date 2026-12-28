@@ -206,18 +206,10 @@ def format_next_run_time(iso_time_str: str) -> str:
         return "Unknown"
 
     try:
-        # Handle both timezone-aware and naive datetimes
-        if iso_time_str.endswith("Z"):
-            next_run = datetime.fromisoformat(iso_time_str.replace("Z", "+00:00"))
-        elif "+" in iso_time_str or iso_time_str.endswith("00:00"):
-            next_run = datetime.fromisoformat(iso_time_str)
-        else:
-            # Assume UTC if no timezone info
-            next_run = datetime.fromisoformat(iso_time_str).replace(tzinfo=UTC)
-
+        next_run = datetime.fromisoformat(iso_time_str)
         now = datetime.now(UTC)
 
-        # Make sure both datetimes are timezone-aware
+        # Assume UTC if no timezone info
         if next_run.tzinfo is None:
             next_run = next_run.replace(tzinfo=UTC)
 
@@ -245,46 +237,26 @@ def format_next_run_time(iso_time_str: str) -> str:
         return "Unknown"
 
 
-def format_schedule_human_readable(schedule: str) -> str:
+def format_schedule_human_readable(schedule: str, zone: str = "UTC") -> str:
+    """A job's schedule (``describe_trigger``'s words) as its days and time:
+    "Daily at 02:00 UTC", "Mon at 09:00 UTC". One that says more than that is
+    left as it is.
+
+    ``zone`` is the timezone its jobs run in (``SCHEDULER_TIMEZONE``).
     """
-    Convert schedule format to human readable description.
-
-    Generic utility that can be used by any component card/modal to display
-    scheduling patterns in a user-friendly format.
-
-    Args:
-        schedule: Schedule string (typically from APScheduler or similar)
-
-    Returns:
-        Human-readable schedule description ("Daily at 2:00 AM UTC", etc.)
-        Returns original schedule string if no pattern matches
-        Returns "Unknown schedule" for empty/invalid input
-    """
-    import re
-
-    from app.core.log import logger
-
     if not schedule or "Unknown" in schedule:
         return "Unknown schedule"
-
-    # Handle common cron patterns
-    if "hour=2, minute=0, second=0" in schedule:
-        return "Daily at 2:00 AM UTC"
-    elif "hour=" in schedule and "minute=" in schedule:
-        # Extract hour and minute from the schedule string
-        try:
-            hour_match = re.search(r"hour=([0-9]+)", schedule)
-            minute_match = re.search(r"minute=([0-9]+)", schedule)
-            if hour_match and minute_match:
-                hour = int(hour_match.group(1))
-                minute = int(minute_match.group(1))
-                time_str = f"{hour:02d}:{minute:02d}"
-                return f"Daily at {time_str} UTC"
-        except Exception as e:
-            logger.debug(f"Failed to parse schedule pattern '{schedule}': {e}")
-
-    # Fallback to original schedule
-    return schedule
+    parts = schedule.removeprefix("Cron: ").split(", ")
+    said = dict(part.split("=", 1) for part in parts if "=" in part)
+    hour, minute = said.get("hour", ""), said.get("minute", "")
+    days = said.get("day_of_week", "daily")
+    if (
+        not (hour.isdigit() and minute.isdigit())
+        or not re.fullmatch(r"[a-z,-]+", days)
+        or said.keys() & {"year", "month", "day", "week"}
+    ):
+        return schedule
+    return f"{days.title()} at {int(hour):02d}:{int(minute):02d} {zone}"
 
 
 def format_duration_ms(duration_ms: int | float | str | None) -> str:
@@ -293,14 +265,14 @@ def format_duration_ms(duration_ms: int | float | str | None) -> str:
         return "\u2014"
     try:
         ms = float(duration_ms)
-        if ms < 1000:
+        # Rounded before its unit is picked, so none reads "60.0s" or "1m 60s".
+        if round(ms) < 1000:
             return f"{ms:.0f}ms"
         s = ms / 1000
-        if s < 60:
+        if round(s, 1) < 60:
             return f"{s:.1f}s"
-        m = int(s // 60)
-        s = s % 60
-        return f"{m}m {s:.0f}s"
+        m, rest = divmod(round(s), 60)
+        return f"{m}m {rest}s"
     except (ValueError, TypeError):
         return "\u2014"
 

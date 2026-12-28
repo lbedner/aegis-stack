@@ -4,8 +4,9 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from rich.text import Text
 
-from app.cli import health, health_display
+from app.cli import health, health_display, theme
 from app.cli.health_messages import _translate_health_msg
 from app.services.system.models import (
     ComponentStatus,
@@ -73,6 +74,86 @@ def test_labels_take_their_colon_from_the_locale() -> None:
         _translate_health_msg("Load testing and performance testing: 10 processing")
         == "Load testing and performance testing: 10 processing"
     )
+
+
+@pytest.mark.parametrize(
+    ("said", "shown"),
+    [
+        ("Aegis Stack application", "Aegis Stack Anwendung"),
+        ("Memory usage: 41.5%", "Speichernutzung: 41.5%"),
+        ("2/3 workers active", "2/3 Worker aktiv"),
+        ("FastAPI backend active: 12 routes", "FastAPI-Backend aktiv"),
+        (
+            "Image and file processing: idle, 3 queued, 4 failed (1.5%)",
+            "Bild- und Dateiverarbeitung: Leerlauf, 3 in Warteschlange, "
+            "4 fehlgeschlagen (1.5%)",
+        ),
+        # A queue of the project's own has no words to translate its name by.
+        ("Mine: idle, 3 queued", "Mine: Leerlauf, 3 in Warteschlange"),
+        ("Something of a plugin's", "Something of a plugin's"),
+    ],
+)
+def test_a_message_is_shown_in_the_users_language(said: str, shown: str) -> None:
+    from app.i18n.registry import set_locale
+
+    set_locale("de")
+    try:
+        assert _translate_health_msg(said) == shown
+    finally:
+        set_locale("en")
+
+
+@pytest.mark.parametrize(
+    ("statuses", "says", "color"),
+    [
+        ("healthy healthy", "2 healthy", theme.ACCENT),
+        ("healthy warning", "1 healthy, 1 warning", theme.WARNING),
+        ("warning warning info", "2 warnings, 1 info", theme.WARNING),
+        ("healthy info", "1 healthy, 1 info", "dim"),
+        ("unhealthy warning", "1 warning, 1 unhealthy", theme.ERROR),
+        ("", "0 components", theme.ACCENT),
+    ],
+)
+def test_the_components_are_counted_in_the_color_of_the_worst(
+    statuses: str, says: str, color: str
+) -> None:
+    parts = {
+        f"part{n}": _part(f"part{n}", ComponentStatusType(status))
+        for n, status in enumerate(statuses.split())
+    }
+
+    line = Text.from_markup(health_display._group_line("health.title", parts))
+
+    assert line.plain.endswith(f" {says}")
+    assert [str(span.style) for span in line.spans] == [f"bold {color.lower()}"]
+
+
+def test_only_the_detailed_report_has_what_each_part_measured() -> None:
+    """The scheduler's own as its tasks, any other's as it is."""
+    due = [
+        {"name": "Backup", "next_run": "2026-01-02T03:04:00Z"},
+        {"id": "sync", "next_run": None},
+    ]
+    counts = {"total_tasks": 3, "active_tasks": 2, "paused_tasks": 1}
+    cache, scheduler = _part("cache"), _part("scheduler")
+    cache.metadata = {"keys": 7}
+    scheduler.metadata = counts | {"upcoming_tasks": due}
+    root = _part("aegis", cache=cache, scheduler=scheduler)
+    answer = _response(
+        "healthy", components={"aegis": root}, system_info={"python_version": "3.13.1"}
+    )
+
+    detailed, plain = _report(answer), _report(answer, detailed=False)
+
+    measured = [
+        '({"keys":7})',
+        "Total: 3, Active: 2, Paused: 1",
+        "Backup - Next: 2026-01-02 03:04 UTC",
+        "sync - Next: Unknown",
+        "3.13.1",
+    ]
+    assert [text for text in measured if text not in detailed] == []
+    assert [text for text in measured if text in plain] == []
 
 
 @pytest.mark.parametrize("engine", ["Ollama", "llama.cpp"])

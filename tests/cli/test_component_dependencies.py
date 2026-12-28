@@ -11,6 +11,8 @@ Tests the core logic in aegis.core.dependency_resolver and ensures
 component combinations work as expected.
 """
 
+import re
+
 import pytest
 
 from aegis.core.components import COMPONENTS, ComponentSpec, ComponentType
@@ -18,76 +20,14 @@ from aegis.core.dependency_resolver import DependencyResolver
 
 from .conftest import ProjectFactory
 
-
-class DependencyTestCase:
-    """Test case for component dependency validation."""
-
-    def __init__(
-        self,
-        name: str,
-        requested_components: list[str],
-        expected_resolved: list[str],
-        description: str,
-    ):
-        self.name = name
-        self.requested_components = requested_components
-        self.expected_resolved = expected_resolved
-        self.description = description
-
-
-# Test cases for dependency resolution
-DEPENDENCY_TEST_CASES = [
-    DependencyTestCase(
-        name="base_only",
-        requested_components=[],
-        expected_resolved=[],  # Core components (backend, frontend) are always included
-        description="Base stack with no additional components",
-    ),
-    DependencyTestCase(
-        name="redis_explicit",
-        requested_components=["redis"],
-        expected_resolved=["redis"],
-        description="Explicitly requesting Redis",
-    ),
-    DependencyTestCase(
-        name="scheduler_standalone",
-        requested_components=["scheduler"],
-        expected_resolved=["scheduler"],
-        description="Scheduler runs standalone without Redis dependency",
-    ),
-    DependencyTestCase(
-        name="worker_includes_redis",
-        requested_components=["worker"],
-        expected_resolved=["redis", "worker"],
-        description="Worker automatically includes Redis dependency",
-    ),
-    DependencyTestCase(
-        name="full_stack",
-        requested_components=["worker", "scheduler"],
-        expected_resolved=["redis", "worker", "scheduler"],
-        description="Full stack resolves all dependencies without duplicates",
-    ),
-    DependencyTestCase(
-        name="redundant_redis",
-        requested_components=["redis", "worker"],
-        expected_resolved=["redis", "worker"],
-        description="Explicitly including Redis with worker doesn't duplicate",
-    ),
-    DependencyTestCase(
-        name="mixed_dependencies",
-        requested_components=["worker", "scheduler"],
-        expected_resolved=["redis", "worker", "scheduler"],
-        description=(
-            "Mix of Redis-dependent (worker) and standalone (scheduler) components"
-        ),
-    ),
+# What is asked for, and what that comes to.
+RESOLVED = [
+    (["redis"], ["redis"]),
+    (["scheduler"], ["scheduler"]),
+    (["worker"], ["redis", "worker"]),
+    (["worker", "scheduler"], ["redis", "worker", "scheduler"]),
+    (["redis", "worker"], ["redis", "worker"]),
 ]
-
-
-@pytest.fixture
-def dependency_resolver() -> DependencyResolver:
-    """Create a dependency resolver for testing."""
-    return DependencyResolver()
 
 
 def test_component_registry_structure() -> None:
@@ -113,6 +53,19 @@ def test_component_registry_structure() -> None:
         assert isinstance(spec.type, ComponentType)
         assert isinstance(spec.description, str)
         assert len(spec.description) > 0
+
+
+@pytest.mark.parametrize(
+    ("asked", "added"),
+    [
+        (["worker"], ["redis"]),
+        (["worker", "redis"], []),
+        # It needs the backend too, which every project has.
+        (["runner"], ["database"]),
+    ],
+)
+def test_what_is_added_for_a_component(asked: list[str], added: list[str]) -> None:
+    assert DependencyResolver.get_missing_dependencies(asked) == added
 
 
 def test_worker_component_specification() -> None:
@@ -177,25 +130,9 @@ def test_redis_component_specification() -> None:
     assert pyproject_deps is not None and any("redis" in dep for dep in pyproject_deps)
 
 
-@pytest.mark.parametrize("test_case", DEPENDENCY_TEST_CASES, ids=lambda x: x.name)
-def test_dependency_resolution(
-    test_case: DependencyTestCase, dependency_resolver: DependencyResolver
-) -> None:
-    """Test dependency resolution logic."""
-    resolved = dependency_resolver.resolve_dependencies(test_case.requested_components)
-
-    # Convert to sets for comparison (order doesn't matter)
-    resolved_set = set(resolved)
-    expected_set = set(test_case.expected_resolved)
-
-    assert resolved_set == expected_set, (
-        f"Dependency resolution failed for {test_case.description}\n"
-        f"Requested: {test_case.requested_components}\n"
-        f"Expected: {sorted(test_case.expected_resolved)}\n"
-        f"Got: {sorted(resolved)}\n"
-        f"Missing: {sorted(expected_set - resolved_set)}\n"
-        f"Extra: {sorted(resolved_set - expected_set)}"
-    )
+@pytest.mark.parametrize(("asked", "resolved"), RESOLVED)
+def test_dependency_resolution(asked: list[str], resolved: list[str]) -> None:
+    assert set(DependencyResolver.resolve_dependencies(asked)) == set(resolved)
 
 
 def test_dependency_resolution_order() -> None:
@@ -233,76 +170,19 @@ def test_invalid_component_handling() -> None:
         resolver.resolve_dependencies(["invalid_component"])
 
 
-@pytest.mark.parametrize("test_case", DEPENDENCY_TEST_CASES, ids=lambda x: x.name)
-def test_generated_project_dependencies(
-    test_case: DependencyTestCase, project_factory: ProjectFactory
+@pytest.mark.parametrize(("asked", "resolved"), RESOLVED)
+def test_generated_project_has_what_each_component_needs(
+    project_factory: ProjectFactory, asked: list[str], resolved: list[str]
 ) -> None:
-    """Test that generated projects have correct dependencies resolved."""
-    if not test_case.requested_components:
-        # Skip base-only test for project generation
-        pytest.skip("Base-only test doesn't need project generation validation")
-
-    # A cached project: the same component set is generated once per session
-    # and shared, where a fresh init per case was 10-15s each.
-    project_path = project_factory(components=test_case.requested_components)
-    pyproject_path = project_path / "pyproject.toml"
-    assert pyproject_path.exists(), "pyproject.toml not found"
-
-    pyproject_content = pyproject_path.read_text()
-
-    # Verify all expected components have their dependencies
-    expected_resolved = test_case.expected_resolved
-    if expected_resolved is not None:
-        for component_name in expected_resolved:
-            if component_name in COMPONENTS:
-                component_spec = COMPONENTS[component_name]
-
-                # Check that component's pyproject dependencies are present
-                pyproject_deps = component_spec.pyproject_deps
-                if pyproject_deps is not None:
-                    for dep in pyproject_deps:
-                        # Extract base package name (before version specifiers)
-                        base_dep = dep.split(">=")[0].split("==")[0].split("[")[0]
-
-                        assert (
-                            f'"{base_dep}' in pyproject_content
-                            or f"'{base_dep}" in pyproject_content
-                        ), (
-                            f"Missing dependency '{base_dep}' for component "
-                            f"'{component_name}' in generated project pyproject.toml"
-                        )
-
-
-@pytest.mark.parametrize("test_case", DEPENDENCY_TEST_CASES, ids=lambda x: x.name)
-def test_generated_project_docker_services(
-    test_case: DependencyTestCase, project_factory: ProjectFactory
-) -> None:
-    """Test that generated projects have correct Docker services."""
-    if not test_case.requested_components:
-        # Skip base-only test
-        pytest.skip("Base-only test doesn't need Docker service validation")
-
-    project_path = project_factory(components=test_case.requested_components)
-    docker_compose_path = project_path / "docker-compose.yml"
-    assert docker_compose_path.exists(), "docker-compose.yml not found"
-
-    docker_compose_content = docker_compose_path.read_text()
-
-    # Verify all expected components have their Docker services
-    expected_resolved = test_case.expected_resolved
-    if expected_resolved is not None:
-        for component_name in expected_resolved:
-            if component_name in COMPONENTS:
-                component_spec = COMPONENTS[component_name]
-
-                # Check that component's Docker services are present
-                docker_services = component_spec.docker_services
-                if docker_services is not None:
-                    for service in docker_services:
-                        assert f"{service}:" in docker_compose_content, (
-                            f"Missing Docker service '{service}' for component "
-                            f"'{component_name}' in generated docker-compose.yml"
-                        )
+    project = project_factory(components=asked)
+    pyproject = (project / "pyproject.toml").read_text()
+    compose = (project / "docker-compose.yml").read_text()
+    for spec in (COMPONENTS[name] for name in resolved):
+        for dep in spec.pyproject_deps:
+            package = re.split(r">=|==|\[", dep)[0]
+            assert re.search(rf"[\"']{re.escape(package)}", pyproject), dep
+        for service in spec.docker_services:
+            assert f"{service}:" in compose, service
 
 
 def test_dependency_resolver_edge_cases() -> None:

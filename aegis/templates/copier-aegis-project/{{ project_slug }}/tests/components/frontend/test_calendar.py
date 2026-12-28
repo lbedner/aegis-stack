@@ -51,6 +51,7 @@ class TestShiftMonth:
     def test_a_year_in_either_direction(self) -> None:
         assert shift_month(date(2026, 6, 1), 12) == date(2027, 6, 1)
         assert shift_month(date(2026, 6, 1), -12) == date(2025, 6, 1)
+        assert shift_month(date(2026, 7, 22), -19) == date(2024, 12, 1)
 
 
 class TestCalendarPanel:

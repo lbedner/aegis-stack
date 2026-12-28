@@ -42,7 +42,6 @@ async def _pair_payment_history(db: AsyncSession, *, owner_user_id: int | None) 
     acct_rows = await queries.account_rows_where(
         db,
         [
-            FinanceAccount.deleted_at.is_(None),
             owner_clause(FinanceAccount.owner_user_id, owner_user_id),
         ],
     )
@@ -56,7 +55,6 @@ async def _pair_payment_history(db: AsyncSession, *, owner_user_id: int | None) 
             FinanceTransaction.amount > 0 if inflow else FinanceTransaction.amount < 0
         )
         return [
-            FinanceTransaction.deleted_at.is_(None),
             FinanceTransaction.dedup_status != "duplicate",
             FinanceTransaction.transfer_group_id.is_(None),
             amount_clause,

@@ -68,13 +68,14 @@ def _generate_supported_versions(min_version: str, max_version: str) -> list[str
         Only works for same major version. Falls back to hardcoded list
         if major versions differ (e.g., 3.x → 4.x transition).
     """
+    fallback = ["3.11", "3.12", "3.13", "3.14"]
     try:
         min_parts = min_version.split(".")
         max_parts = max_version.split(".")
 
         # Only works if same major version
         if min_parts[0] != max_parts[0]:
-            return ["3.11", "3.12", "3.13", "3.14"]  # Fallback
+            return fallback
 
         major = min_parts[0]
         min_minor = int(min_parts[1])
@@ -82,7 +83,7 @@ def _generate_supported_versions(min_version: str, max_version: str) -> list[str
 
         return [f"{major}.{i}" for i in range(min_minor, max_minor + 1)]
     except (ValueError, IndexError):
-        return ["3.11", "3.12", "3.13"]  # Fallback
+        return fallback
 
 
 # Parse bounds from pyproject.toml (single source of truth)

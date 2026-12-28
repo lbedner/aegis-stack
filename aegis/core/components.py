@@ -1038,22 +1038,3 @@ COMPONENTS: dict[str, ComponentSpec] = {
         ),
     ),
 }
-
-
-def get_component(name: str) -> ComponentSpec:
-    """Get component specification by name."""
-    if name not in COMPONENTS:
-        raise ValueError(f"Unknown component: {name}")
-    return COMPONENTS[name]
-
-
-def get_components_by_type(component_type: ComponentType) -> dict[str, ComponentSpec]:
-    """Get all components of a specific type."""
-    return {
-        name: spec for name, spec in COMPONENTS.items() if spec.type == component_type
-    }
-
-
-def list_available_components() -> list[str]:
-    """Get list of all available component names."""
-    return list(COMPONENTS.keys())

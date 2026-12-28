@@ -23,7 +23,7 @@ from app.services.finance.models import (
 from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
-from app.services.shared.queries import owner_filters
+from app.services.shared.queries import live, live_filters, live_row
 
 
 async def currency_by_code(db: AsyncSession, code: str) -> FinanceCurrency | None:
@@ -52,12 +52,7 @@ async def institution_exists(db: AsyncSession, institution_id: int) -> bool:
 async def account_by_id(
     db: AsyncSession, account_id: int, *, owner_user_id: int | None = None
 ) -> FinanceAccount | None:
-    query = select(FinanceAccount).where(
-        FinanceAccount.id == account_id,
-        FinanceAccount.deleted_at.is_(None),
-    )
-    query = query.where(*owner_filters(FinanceAccount.owner_user_id, owner_user_id))
-    return (await db.exec(query)).first()
+    return await live_row(db, FinanceAccount, account_id, owner_user_id)
 
 
 async def account_owner_ids(db: AsyncSession) -> list[int | None]:
@@ -65,7 +60,7 @@ async def account_owner_ids(db: AsyncSession) -> list[int | None]:
     rows = (
         await db.exec(
             select(FinanceAccount.owner_user_id)
-            .where(FinanceAccount.deleted_at.is_(None))
+            .where(*live_filters(FinanceAccount, None))
             .distinct()
         )
     ).all()
@@ -88,29 +83,21 @@ async def accounts_page(
     assigned), and None for everything, which is what every caller that
     predates subjects means.
     """
-    query = select(FinanceAccount).where(FinanceAccount.deleted_at.is_(None))
-    count_query = (
-        select(func.count())
-        .select_from(FinanceAccount)
-        .where(FinanceAccount.deleted_at.is_(None))
-    )
-    if owner_user_id is not None:
-        query = query.where(FinanceAccount.owner_user_id == owner_user_id)
-        count_query = count_query.where(FinanceAccount.owner_user_id == owner_user_id)
+    filters = live_filters(FinanceAccount, owner_user_id)
     if not include_hidden:
-        query = query.where(~FinanceAccount.is_hidden)
-        count_query = count_query.where(~FinanceAccount.is_hidden)
+        filters.append(~FinanceAccount.is_hidden)
     if subject_id is not None:
-        clause = (
+        filters.append(
             FinanceAccount.subject_id.is_(None)
             if subject_id == 0
             else FinanceAccount.subject_id == subject_id
         )
-        query = query.where(clause)
-        count_query = count_query.where(clause)
+    count_query = select(func.count()).select_from(FinanceAccount).where(*filters)
     total = (await db.exec(count_query)).one()
     query = (
-        query.order_by(FinanceAccount.classification, FinanceAccount.name)
+        select(FinanceAccount)
+        .where(*filters)
+        .order_by(FinanceAccount.classification, FinanceAccount.name)
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
@@ -143,10 +130,9 @@ async def transaction_totals_by_account(
     if account_ids is not None and not account_ids:
         return {}
     filters = [
-        FinanceTransaction.deleted_at.is_(None),
+        *live_filters(FinanceTransaction, owner_user_id),
         FinanceTransaction.dedup_status != "duplicate",
     ]
-    filters.extend(owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     if account_ids is not None:
         filters.append(FinanceTransaction.account_id.in_(account_ids))
     query = (
@@ -232,8 +218,8 @@ async def register_balance_through(
     total = (
         await db.exec(
             select(func.coalesce(func.sum(FinanceTransaction.amount), 0)).where(
+                *live_filters(FinanceTransaction, None),
                 FinanceTransaction.account_id == account_id,
-                FinanceTransaction.deleted_at.is_(None),
                 FinanceTransaction.status == "posted",
                 FinanceTransaction.date_ <= as_of,
             )
@@ -245,16 +231,12 @@ async def register_balance_through(
 async def reconcile_adjustment_on(
     db: AsyncSession, account_id: int, statement_date: date
 ) -> FinanceTransaction | None:
-    return (
-        await db.exec(
-            select(FinanceTransaction).where(
-                FinanceTransaction.account_id == account_id,
-                FinanceTransaction.external_id_source == RECONCILE_MARKER,
-                FinanceTransaction.date_ == statement_date,
-                FinanceTransaction.deleted_at.is_(None),
-            )
-        )
-    ).first()
+    query = live(FinanceTransaction, None).where(
+        FinanceTransaction.account_id == account_id,
+        FinanceTransaction.external_id_source == RECONCILE_MARKER,
+        FinanceTransaction.date_ == statement_date,
+    )
+    return (await db.exec(query)).first()
 
 
 async def has_nonreconcile_register(db: AsyncSession, account_id: int) -> bool:
@@ -264,8 +246,8 @@ async def has_nonreconcile_register(db: AsyncSession, account_id: int) -> bool:
         await db.exec(
             select(FinanceTransaction.id)
             .where(
+                *live_filters(FinanceTransaction, None),
                 FinanceTransaction.account_id == account_id,
-                FinanceTransaction.deleted_at.is_(None),
                 func.coalesce(FinanceTransaction.external_id_source, "")
                 != RECONCILE_MARKER,
             )

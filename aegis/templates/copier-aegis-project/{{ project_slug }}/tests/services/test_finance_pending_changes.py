@@ -440,19 +440,47 @@ class TestMatch:
         assert bill.next_expected_date == date(2026, 8, 31)
 
     async def test_the_card_names_both_sides_and_says_when_one_is_gone(
-        self, svc: FinanceService, propose: Propose, bill: FinanceRecurringStream
+        self,
+        svc: FinanceService,
+        propose: Propose,
+        txn: FinanceTransaction,
+        bill: FinanceRecurringStream,
     ) -> None:
         """Approving it then would fail: the card says so first."""
         row = await propose(MATCH)
 
         card = await _card(svc, row)
         await svc.delete_recurring(bill.id, owner_user_id=1)
+        await svc.soft_delete_transactions([txn.id], owner_user_id=1)
         after = await _card(svc, row)
 
         assert "$10.00" in card["Payment"]
         assert "Jul 31, 2026" in card["Payment"]
         assert card["Bill"] == "Unmatched → Eleanor Nursing Care"
-        assert after["Bill"] == f"Unmatched → bill {bill.id} (missing)"
+        assert after == {
+            "Payment": f"transaction {txn.id} (missing)",
+            "Bill": f"Unmatched → bill {bill.id} (missing)",
+        }
+
+    async def test_the_card_says_which_bill_loses_the_payment(
+        self,
+        svc: FinanceService,
+        propose: Propose,
+        txn: FinanceTransaction,
+        bill: FinanceRecurringStream,
+    ) -> None:
+        holder = await seed_stream(
+            svc,
+            name="Water",
+            expected_amount=1_000,
+            next_expected_date=date(2026, 8, 1),
+        )
+        txn.recurring_stream_id = holder.id
+        await svc.db.flush()
+
+        card = await _card(svc, await propose(MATCH))
+
+        assert card["Bill"] == "Water → Eleanor Nursing Care"
 
 
 async def test_a_payee_is_made_once_and_only_when_approved(

@@ -9,6 +9,8 @@ onto an internal service. DNS and the web are faked (``tests/_fake_dns``).
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -48,6 +50,22 @@ async def test_a_host_resolving_inward_is_refused_before_connecting(
                 pass
 
     assert sent == []
+
+
+@pytest.mark.parametrize(
+    "url", ["ftp://innocent.example/x", "file:///etc/passwd", "/x"]
+)
+async def test_only_a_web_url_is_fetched(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    looked_up = resolving_to(monkeypatch, ["93.184.216.34"])
+
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(safe_fetch.BlockedAddressError, match="not a web URL"):
+            async with safe_fetch.guarded_get(client, url):
+                pass
+
+    assert looked_up == []
 
 
 async def test_one_inward_address_among_public_ones_refuses_the_host(
@@ -105,6 +123,28 @@ async def test_a_public_ipv6_host_keeps_its_port(
     assert request.headers["host"] == "innocent.example:8443"
 
 
+async def test_a_host_is_looked_up_for_the_port_it_is_asked_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looked_up: list[tuple[str, int]] = []
+
+    async def getaddrinfo(host: str, port: int, **_: object) -> list[tuple]:
+        looked_up.append((host, port))
+        return [(2, 1, 6, "", ("93.184.216.34", port))] * 2
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "getaddrinfo", getaddrinfo, raising=False)
+    sent = answering(monkeypatch, httpx.Response(200, text="ok"))
+
+    async with httpx.AsyncClient() as client:
+        for url in ("https://a.example/", "http://a.example/", "http://a.example:81/"):
+            async with safe_fetch.guarded_get(client, url):
+                pass
+
+    assert looked_up == [("a.example", port) for port in (443, 80, 81)]
+    assert {request.url.host for request in sent} == {"93.184.216.34"}
+
+
 def test_public_addresses_are_public() -> None:
     assert safe_fetch.is_public("93.184.216.34")
     assert safe_fetch.is_public("2606:4700::1111")
@@ -150,13 +190,14 @@ class TestGuardedFollow:
         assert asked == ["innocent.example", "inside.example"]
         assert len(sent) == 1
 
+    @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
     async def test_a_public_redirect_is_followed_to_its_answer(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, status: int
     ) -> None:
         resolving_to(monkeypatch, ["93.184.216.34"])
         sent = answering(
             monkeypatch,
-            httpx.Response(301, headers={"location": "/moved"}),
+            httpx.Response(status, headers={"location": "/moved"}),
             httpx.Response(200, text="here"),
         )
 
@@ -218,17 +259,18 @@ class TestFetchImage:
 
         assert image == b"\x89PNG"
 
+    @pytest.mark.parametrize(("over", "kept"), [(0, True), (1, False)])
     async def test_an_image_past_the_cap_is_a_miss_not_a_cut_image(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, over: int, kept: bool
     ) -> None:
         resolving_to(monkeypatch, ["93.184.216.34"])
-        answering(
-            monkeypatch,
-            httpx.Response(200, content=b"x" * (safe_fetch.MAX_IMAGE_BYTES + 1)),
-        )
+        image = b"x" * (safe_fetch.MAX_IMAGE_BYTES + over)
+        answering(monkeypatch, httpx.Response(200, content=image))
 
         async with httpx.AsyncClient() as client:
-            assert await safe_fetch.fetch_image(client, "https://cdn.example/") is None
+            found = await safe_fetch.fetch_image(client, "https://cdn.example/")
+
+        assert found == (image if kept else None)
 
     async def test_an_error_status_is_a_miss(
         self, monkeypatch: pytest.MonkeyPatch

@@ -9,12 +9,9 @@ from sqlmodel import or_, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.domains.detection import queries
-from app.services.finance.models import (
-    FinanceAccount,
-    FinanceTransaction,
-    FinanceTransfer,
-)
-from app.services.shared.queries import owner_clause
+from app.services.finance.domains.ledger.queries.filters import payment_leg
+from app.services.finance.models import FinanceTransaction
+from app.services.shared.queries import live_filters, owner_clause
 
 
 class RecurringDetectionResult(BaseModel):
@@ -30,51 +27,20 @@ def candidate_filters(owner_user_id: int | None) -> list[Any]:
     non-duplicate rows, ordinary only. Transfer legs and excluded
     bookkeeping recur with steady descriptors, exactly the shape this
     hunts, and must not become "bills"; the one carve-out is the cash leg
-    of a card/loan payment (``_payment_leg``), a transfer the cash forecast
+    of a card/loan payment (``payment_leg``), a transfer the cash forecast
     genuinely has to know about. Detection and declaration share this so a
     declared stream and a detected one are made of the same kind of rows.
     """
     return [
         owner_clause(FinanceTransaction.owner_user_id, owner_user_id),
-        FinanceTransaction.deleted_at.is_(None),
         FinanceTransaction.dedup_status != "duplicate",
         or_(
             (FinanceTransaction.is_transfer.is_(False))
             & (FinanceTransaction.excluded_from_reports.is_(False)),
-            _payment_leg(),
+            payment_leg(),
         ),
         FinanceTransaction.status == "posted",
     ]
-
-
-def _payment_leg():
-    """SQL predicate: this row is the CASH side of a confirmed transfer
-    into a liability account - a credit-card or loan payment.
-
-    A payment is a transfer, but it is a payment FIRST: it drains the
-    checking account on a rhythm the cash forecast has to know about.
-    Excluding all transfer legs from detection meant the largest single
-    monthly outflow (the card autopay) could never form a stream -
-    nothing to confirm, nothing to project, and a runway optimistic by
-    the whole payment (confirmed live). Only the outflow leg qualifies;
-    the card-side inflow, and asset-to-asset moves, stay out.
-    """
-    return (
-        select(FinanceTransfer.id)
-        .join(
-            FinanceAccount,
-            FinanceAccount.id
-            == select(FinanceTransaction.account_id)
-            .where(FinanceTransaction.id == FinanceTransfer.to_transaction_id)
-            .scalar_subquery(),
-        )
-        .where(
-            FinanceTransfer.from_transaction_id == FinanceTransaction.id,
-            FinanceTransfer.status == "confirmed",
-            FinanceAccount.classification == "liability",
-        )
-        .exists()
-    )
 
 
 async def _curated_members(db: AsyncSession, owner_user_id: int | None) -> set[int]:

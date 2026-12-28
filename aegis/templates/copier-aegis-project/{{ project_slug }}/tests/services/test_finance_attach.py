@@ -43,6 +43,7 @@ from typing import Any
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.time import utcnow
 from app.services.finance.service import FinanceService
 from tests._services import Finds
 from tests.services._finance_factories import seed_account as _account
@@ -170,6 +171,24 @@ class TestAttach:
 
         claimed = await _claimed_ids(async_db_session, bill.id)
         assert claimed == {row.id for row in history}
+
+    async def test_a_deleted_payment_leaves_its_month_to_the_real_one(
+        self, svc: FinanceService, async_db_session: AsyncSession
+    ) -> None:
+        account = await _account(svc)
+        bill = await _bill(svc, account)
+        deleted, real, latest = [
+            await _payment(svc, account, day=date(2026, month, day))
+            for month, day in ((6, 2), (6, 3), (8, 2))
+        ]
+        deleted.recurring_stream_id = bill.id
+        deleted.deleted_at = utcnow()
+        await _of_one_payee(svc, async_db_session, deleted, real, latest)
+
+        await svc.attach_transaction_to_stream(latest.id, bill.id, owner_user_id=1)
+
+        claimed = await _claimed_ids(async_db_session, bill.id)
+        assert claimed == {deleted.id, real.id, latest.id}
 
     @pytest.mark.asyncio
     async def test_backfill_never_steals_claimed_rows(

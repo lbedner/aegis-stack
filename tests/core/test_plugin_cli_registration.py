@@ -6,7 +6,7 @@ exposing a typer ``app``; the generated project's CLI entrypoint registers
 it in ``GROUPS`` (loaded when run) so ``<project> <cli_name> ...`` works the
 same way the in-tree ``auth`` / ``llm`` subcommands do.
 
-``app/cli/main.py`` is a shared file — no component/service manifest
+``app/cli/main.py`` is a shared file: no component/service manifest
 claims it, so it falls into the render-diff engine's scope automatically
 (``get_shared_scope``) and the block below re-renders whenever a plugin is
 added or removed.
@@ -16,107 +16,61 @@ from __future__ import annotations
 
 import ast
 
-from jinja2 import Environment, FileSystemLoader
+import pytest
 
 from aegis.core.component_files import get_template_path
 from aegis.core.plugins.composer import PLUGINS_ANSWER_KEY, serialize_plugin_to_answer
 from aegis.core.plugins.spec import PluginKind, PluginSpec
+from aegis.core.render_diff import build_template_env
 
-CLI_MAIN = "app/cli/main.py"
-PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
-
-
-def _render(context: dict) -> str:
-    """Render ``app/cli/main.py`` the way ``ManualUpdater`` does."""
-    env = Environment(
-        loader=FileSystemLoader(str(get_template_path())),
-        trim_blocks=False,
-        lstrip_blocks=False,
-    )
-    template = env.get_template(f"{PROJECT_SLUG_PLACEHOLDER}/{CLI_MAIN}.jinja")
-    return template.render(context)
+CLI_MAIN = "{{ project_slug }}/app/cli/main.py.jinja"
 
 
-def _plugin(name: str, cli_name: str | None) -> dict:
-    spec = PluginSpec(
-        name=name,
-        kind=PluginKind.SERVICE,
-        description="x",
-        version="0.1.0",
-        verified=False,
-        cli_name=cli_name,
-    )
-    return serialize_plugin_to_answer(spec)
-
-
-class TestPluginCliRegistration:
-    def test_registers_declared_verb(self) -> None:
-        out = _render({PLUGINS_ANSWER_KEY: [_plugin("crawl4ai", "crawl")]})
-        assert '"crawl": ("app.cli.crawl", "app"),' in out
-
-    def test_verb_is_decoupled_from_install_name(self) -> None:
-        """The plugin installs as ``crawl4ai`` but the verb is ``crawl``."""
-        out = _render({PLUGINS_ANSWER_KEY: [_plugin("crawl4ai", "crawl")]})
-        assert "app.cli.crawl4ai" not in out
-
-    def test_plugin_without_cli_name_registers_nothing(self) -> None:
-        out = _render({PLUGINS_ANSWER_KEY: [_plugin("metrics", None)]})
-        assert "app.cli.metrics" not in out
-
-    def test_no_plugins_renders_clean(self) -> None:
-        """The default (no plugins) render must be unaffected."""
-        out = _render({})
-        assert '"health": ("app.cli.health", "app"),' in out  # in-tree intact
-        assert "app.cli.crawl" not in out
-
-    def test_hyphenated_verb_yields_valid_identifier(self) -> None:
-        """``cli_name`` may contain hyphens; the local variable may not."""
-        out = _render({PLUGINS_ANSWER_KEY: [_plugin("web-scraper", "web-scrape")]})
-        assert '"web-scrape": ("app.cli.web_scrape", "app"),' in out
-
-    def test_hyphenated_verb_imports_a_valid_module_path(self) -> None:
-        """The dotted path must be normalized too, not just the variable.
-
-        ``app.cli.web-scrape`` is not an importable name, and the failure
-        mode is silent: ``import_module`` raises ``ModuleNotFoundError``,
-        a subclass of the ``ImportError`` the lazy loader catches, so the
-        plugin's CLI would vanish with no signal.
-        """
-        out = _render({PLUGINS_ANSWER_KEY: [_plugin("web-scraper", "web-scrape")]})
-        assert '"app.cli.web_scrape"' in out
-        assert "app.cli.web-scrape" not in out
-
-    def test_multiple_plugins_each_register(self) -> None:
-        out = _render(
-            {
-                PLUGINS_ANSWER_KEY: [
-                    _plugin("crawl4ai", "crawl"),
-                    _plugin("reporter", "report"),
-                ]
-            }
-        )
-        assert '"crawl": ("app.cli.crawl", "app"),' in out
-        assert '"report": ("app.cli.report", "app"),' in out
-
-
-class TestRenderedFileIsValidPython:
-    """Whatever the plugin loop emits has to parse; a syntax error here
-    breaks the generated project's entire CLI."""
-
-    def test_parses_with_plugin(self) -> None:
-        ast.parse(_render({PLUGINS_ANSWER_KEY: [_plugin("crawl4ai", "crawl")]}))
-
-    def test_parses_without_plugins(self) -> None:
-        ast.parse(_render({}))
-
-    def test_parses_with_multiple_plugins(self) -> None:
-        ast.parse(
-            _render(
-                {
-                    PLUGINS_ANSWER_KEY: [
-                        _plugin("crawl4ai", "crawl"),
-                        _plugin("reporter", "report"),
-                    ]
-                }
+def _groups(plugins: dict[str, str | None]) -> dict[str, tuple[str, str]]:
+    """The ``GROUPS`` of a project with these plugins and their verbs."""
+    answers = [
+        serialize_plugin_to_answer(
+            PluginSpec(
+                name=name,
+                kind=PluginKind.SERVICE,
+                description="x",
+                version="0.1.0",
+                verified=False,
+                cli_name=verb,
             )
         )
+        for name, verb in plugins.items()
+    ]
+    template = build_template_env(get_template_path()).get_template(CLI_MAIN)
+    for node in ast.parse(template.render({PLUGINS_ANSWER_KEY: answers})).body:
+        if isinstance(node, ast.AnnAssign) and ast.unparse(node.target) == "GROUPS":
+            assert node.value is not None
+            return ast.literal_eval(node.value)
+    raise AssertionError("app/cli/main.py has no GROUPS")
+
+
+@pytest.mark.parametrize(
+    ("plugins", "added"),
+    [
+        # The verb, not the name it installs as.
+        ({"crawl4ai": "crawl"}, {"crawl": ("app.cli.crawl", "app")}),
+        # Its module cannot have a hyphen: the import would fail, and the
+        # loader reads that as a stack without the command.
+        ({"web-scraper": "web-scrape"}, {"web-scrape": ("app.cli.web_scrape", "app")}),
+        (
+            {"crawl4ai": "crawl", "reporter": "report"},
+            {
+                "crawl": ("app.cli.crawl", "app"),
+                "report": ("app.cli.report", "app"),
+            },
+        ),
+        ({"metrics": None}, {}),
+    ],
+)
+def test_a_plugins_verb_joins_the_projects_own(
+    plugins: dict[str, str | None], added: dict[str, tuple[str, str]]
+) -> None:
+    own = _groups({})
+
+    assert own["health"] == ("app.cli.health", "app")
+    assert _groups(plugins) == own | added

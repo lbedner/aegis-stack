@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 from aegis.core.project_map import render_project_map
 from aegis.core.services import SERVICES
@@ -24,6 +25,29 @@ def _skeleton(root: Path, *service_dirs: str) -> Path:
     for name in service_dirs:
         (project / "app" / "services" / name).mkdir(parents=True)
     return project
+
+
+@pytest.mark.parametrize(
+    ("answers", "backend"),
+    [
+        ({"worker_backend": "taskiq"}, "taskiq"),
+        ({"scheduler_backend": "sqlite"}, "arq"),
+        (None, "arq"),
+    ],
+)
+def test_the_worker_is_listed_by_its_backend(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    answers: dict[str, str] | None,
+    backend: str,
+) -> None:
+    project = _skeleton(tmp_path)
+    (project / "app/components/worker").mkdir()
+    if answers is not None:
+        (project / ".copier-answers.yml").write_text(yaml.safe_dump(answers))
+    render_project_map(project)
+    (line,) = (ln for ln in capsys.readouterr().out.splitlines() if "worker/" in ln)
+    assert line.partition("←")[2].strip() == backend
 
 
 class TestServiceSection:

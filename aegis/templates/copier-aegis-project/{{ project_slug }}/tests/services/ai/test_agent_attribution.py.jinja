@@ -323,13 +323,14 @@ class TestTheTurnCarriesItsSubject:
 
         async def render(modules: Any, **kwargs: Any) -> str:
             asked.update(kwargs)
-            return ""
+            return "Downloads: 7 yesterday."
 
         turn.patch.setattr(turn_module, "render_context_modules", render)
 
         await turn.streams("downloads?", user_id="7", subject="3")
 
         assert (asked["user_id"], asked["subject"]) == ("7", "3")
+        assert "Downloads: 7 yesterday." in turn.built["system_prompt"]
 
     @pytest.mark.parametrize("admin", [True, False])
     async def test_a_briefing_is_rendered_as_the_caller(

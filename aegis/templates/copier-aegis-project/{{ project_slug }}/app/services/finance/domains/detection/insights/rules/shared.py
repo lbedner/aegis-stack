@@ -20,17 +20,15 @@ from pydantic import BaseModel
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.time import shift_month
 from app.services.finance.domains.detection import queries
-from app.services.finance.domains.detection.insights.formatting import (
-    month_key,
-    month_start_before,
-)
+from app.services.finance.domains.detection.insights.formatting import month_key
 from app.services.finance.models import (
     FinanceAccount,
     FinanceInsight,
     FinanceTransaction,
 )
-from app.services.shared.queries import owner_clause
+from app.services.shared.queries import live_filters, owner_clause
 
 PRICE_HIKE_THRESHOLD = 1.10  # >10% over the stream's average
 OVERSPEND_MULTIPLE = 1.5  # > 1.5x the 3-month median
@@ -80,7 +78,7 @@ class InsightGenerationResult(BaseModel):
 def live_account_ids(owner_user_id: int | None):
     """Subquery selecting the owner's non-deleted account ids."""
     return select(FinanceAccount.id).where(
-        FinanceAccount.deleted_at.is_(None),
+        *live_filters(FinanceAccount, None),
         owner_clause(FinanceAccount.owner_user_id, owner_user_id),
     )
 
@@ -110,12 +108,11 @@ async def monthly_category_spend(
         db,
         [
             owner_clause(FinanceTransaction.owner_user_id, owner_user_id),
-            FinanceTransaction.deleted_at.is_(None),
             FinanceTransaction.dedup_status != "duplicate",
             FinanceTransaction.excluded_from_reports.is_(False),
             FinanceTransaction.amount < 0,
             FinanceTransaction.category_id.is_not(None),
-            FinanceTransaction.date_ >= month_start_before(today, months_back),
+            FinanceTransaction.date_ >= shift_month(today, -months_back),
             FinanceTransaction.account_id.in_(live_account_ids(owner_user_id)),
         ],
     )

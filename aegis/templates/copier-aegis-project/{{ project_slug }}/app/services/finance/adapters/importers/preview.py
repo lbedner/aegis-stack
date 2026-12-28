@@ -21,7 +21,6 @@ from app.services.finance.adapters.importers.imports import (
 )
 from app.services.finance.adapters.importers.ingest import _prior_batch
 from app.services.finance.adapters.importers.plan import ImportPlan
-from app.services.finance.models import FinanceAccount
 from app.services.finance.domains.ledger import accounts
 from app.services.shared.queries import stored_owner
 
@@ -63,8 +62,11 @@ async def preview_file(
     An exact-bytes re-upload returns a plan carrying ``identical_batch_id``
     and no rows: importing it again would change nothing.
     """
+    account = None
     if account_id is not None:
-        await accounts.known_account(db, account_id, owner_user_id=owner_user_id)
+        account = await accounts.known_account(
+            db, account_id, owner_user_id=owner_user_id
+        )
     batch_owner = stored_owner(owner_user_id)
     file_sha256 = hashlib.sha256(file_bytes).hexdigest()
     prior = await _prior_batch(db, batch_owner=batch_owner, file_sha256=file_sha256)
@@ -120,8 +122,7 @@ async def preview_file(
             default_account_id=account_id,
         )
     plan.layout = layout
-    if account_id is not None:
-        account = await db.get(FinanceAccount, account_id)
-        plan.account_name = account.name if account is not None else None
+    if account is not None:
+        plan.account_name = account.name
     plan.file_name = file_name
     return plan

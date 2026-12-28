@@ -67,6 +67,7 @@ class TestSplitTransaction:
         [
             # The $51 difference, filed under the parent's own category.
             (-7_600, [2_500], [(-2_500, "food"), (-5_100, "shopping")]),
+            (-7_600, [7_599], [(-7_599, "food"), (-1, "shopping")]),
             # Exact parts add no remainder line.
             (-7_600, [2_500, 5_100], [(-2_500, "food"), (-5_100, "food")]),
             # Magnitudes follow the parent's sign: a refund, a paycheck.
@@ -113,7 +114,12 @@ class TestSplitTransaction:
 
     @pytest.mark.parametrize(
         ("parts", "why"),
-        [([9_999], "exceed"), ([-2_500], "positive"), ([], "at least one")],
+        [
+            ([9_999], "exceed"),
+            ([-2_500], "positive"),
+            ([0], "positive"),
+            ([], "at least one"),
+        ],
     )
     async def test_parts_that_cannot_be_are_rejected(
         self, parts: list[int], why: str, svc: FinanceService, run: Run
@@ -190,12 +196,18 @@ class TestSplitAwareReporting:
     ) -> None:
         """Filtering the register by a line's category must find the
         parent - the $76 Target row IS where the $25 of food lives."""
+        account = await seed_account(svc, "Other")
+        whole, _gas = [
+            await seed_txn(svc, account.id, -4_000, AUG, category_id=category)
+            for category in (split.food_id, split.shopping_id)
+        ]
+
         rows, total = await ledger_queries.transactions_page(
             svc.db, owner_user_id=1, category_id=split.food_id
         )
 
-        assert total == 1
-        assert [t.id for t in rows] == [split.txn_id]
+        assert total == 2
+        assert {t.id for t in rows} == {split.txn_id, whole.id}
 
     async def test_split_parents_never_count_as_uncategorized(
         self, svc: FinanceService, run: Run
@@ -229,6 +241,23 @@ class TestSplitChangeType:
     magnitudes, described with the remainder the approval will create,
     executed only on the user's nod."""
 
+    @pytest.mark.parametrize("filed", [True, False])
+    async def test_a_card_names_the_rest_only_when_there_is_some(
+        self, filed: bool, svc: FinanceService, run: Run
+    ) -> None:
+        parent = await ledger_queries.transaction_by_id(svc.db, run.txn_id)
+        assert parent is not None
+        parent.category_id = run.shopping_id if filed else None
+        whole, part = [await _propose(svc, run, a) for a in (7_600, 7_599)]
+
+        cards = [await change_queue.describe_change(svc.db, c) for c in (whole, part)]
+
+        rest = ("Shopping" if filed else "Uncategorized", "$0.01 · the rest")
+        assert [[(row.label, row.value) for row in card[2:]] for card in cards] == [
+            [],
+            [rest],
+        ]
+
     async def test_propose_describes_and_approve_executes(
         self, svc: FinanceService, run: Run
     ) -> None:
@@ -252,7 +281,11 @@ class TestSplitChangeType:
 
     @pytest.mark.parametrize(
         ("parts", "why"),
-        [([-2_500], "positive magnitudes"), ([], "at least one part")],
+        [
+            ([-2_500], "positive magnitudes"),
+            ([0], "positive magnitudes"),
+            ([], "at least one part"),
+        ],
     )
     async def test_bad_magnitudes_die_at_propose_not_as_cards(
         self, parts: list[int], why: str, svc: FinanceService, run: Run

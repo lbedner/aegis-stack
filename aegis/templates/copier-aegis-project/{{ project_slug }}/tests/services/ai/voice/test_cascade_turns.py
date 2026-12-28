@@ -36,7 +36,11 @@ def test_a_finished_turn_is_heard_whole_from_just_before_it_began() -> None:
 
     assert [h.kind for h in heard] == ["start", "end"]
     assert len(judged) == 1
-    assert len(heard[1].audio) == len(before) + len(said()) + len(pause())
+    kept, sent = (
+        np.frombuffer(pcm, "<i2").astype(int)
+        for pcm in (heard[1].audio, before + said() + pause())
+    )
+    assert len(kept) == len(sent) and abs(kept - sent).max() <= 1  # rounded
 
 
 def test_a_pause_mid_thought_waits_for_more() -> None:

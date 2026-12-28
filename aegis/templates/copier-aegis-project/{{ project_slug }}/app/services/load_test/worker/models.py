@@ -24,7 +24,7 @@ class LoadTestConfiguration(BaseModel):
         default=0, ge=0, le=5000, description="Delay between batches (ms)"
     )
     target_queue: str | None = Field(
-        default=None, description="Target queue for testing"
+        default=None, description="Target queue for testing", validate_default=True
     )
 
     @field_validator("target_queue")

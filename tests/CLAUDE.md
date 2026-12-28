@@ -58,9 +58,7 @@ NAMED_PROJECT_SPECS: dict[str, ProjectTemplateSpec] = {
     "scheduler_and_database": ProjectTemplateSpec(components=("database", "scheduler")),
     # Service-based
     "base_with_auth_service": ProjectTemplateSpec(services=("auth",)),
-    "base_with_ai_service": ProjectTemplateSpec(services=("ai",)),
     "base_with_ai_sqlite_service": ProjectTemplateSpec(services=("ai[sqlite]",)),
-    "base_with_auth_and_ai_services": ProjectTemplateSpec(services=("auth", "ai")),
 }
 ```
 
@@ -90,7 +88,7 @@ class TestMyFeature:
 
     def test_with_ai(self, project_factory: ProjectFactory) -> None:
         # Get a cached copy of AI service project
-        project_path = project_factory("base_with_ai_service")
+        project_path = project_factory("base_with_ai_sqlite_service")
 ```
 
 ### Performance Impact

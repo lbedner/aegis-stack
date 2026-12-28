@@ -84,10 +84,9 @@ class AKeylessProvider:
     ) -> None:
         asked = self.lists(monkeypatch, self.picks[1][2])
 
-        await self.resolve("auto")
-        await self.resolve("auto")
+        first, again = [await self.resolve("auto") for _ in range(2)]
 
-        assert len(asked) == 1
+        assert len(asked) == 1 and again == first == self.picks[1][3]
 
     async def test_a_key_that_is_set_is_used(
         self, monkeypatch: pytest.MonkeyPatch

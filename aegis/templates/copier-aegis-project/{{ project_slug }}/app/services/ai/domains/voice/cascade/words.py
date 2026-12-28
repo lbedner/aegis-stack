@@ -41,7 +41,7 @@ def without_offer(text: str) -> str:
 
 def filler(words: str) -> bool:
     """Only sounds of thinking ("Um", "Hm."), no words (``FILLERS``)."""
-    return set(re.findall(r"[a-z]+", words.lower())) <= FILLERS
+    return set(re.findall(r"\w+", words.lower())) <= FILLERS
 
 
 def text_of(event: Any) -> str:

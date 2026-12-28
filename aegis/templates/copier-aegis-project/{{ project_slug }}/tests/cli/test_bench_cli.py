@@ -5,9 +5,15 @@ boundary is mocked: these cover the argument handling and the reporting,
 which is where the quiet wrong answers live.
 """
 
+from contextlib import nullcontext
+import json
+from pathlib import Path
+import subprocess
+import sys
 from typing import Any
 from unittest.mock import patch
 
+import pytest
 
 from app.cli import bench
 from tests._cli import invoke
@@ -189,3 +195,51 @@ class TestEnginesCommand:
 
         assert result.exit_code != 0
         assert "job_id" in result.output
+
+
+@pytest.mark.parametrize(
+    ("driver", "program"),
+    [
+        ("ab", "ab"),
+        ("ab-docker", "docker"),
+        ("api-load-test", Path(sys.executable).name),
+    ],
+)
+def test_each_driver_asks_the_route_and_its_numbers_are_shown(
+    monkeypatch: pytest.MonkeyPatch, driver: str, program: str
+) -> None:
+    ran: list[list[str]] = []
+    percentiles = {f"latency_ms_p{p}": p for p in (50, 95, 99)}
+    metrics = percentiles | {"overall_throughput": 1234.0, "tasks_failed": 17}
+    ab = (
+        "Failed requests:        17\n"
+        "Requests per second:    1234.00 [#/sec] (mean)\n"
+        "  50%     50\n  95%     95\n  99%     99\n"
+    )
+
+    def run(args: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        ran.append(args)
+        said = ab if driver.startswith("ab") else json.dumps({"metrics": metrics})
+        if len(ran) % 2 == 0:  # an engine's second round
+            said = said.replace("1234", "900")
+        return subprocess.CompletedProcess(args, 0, stdout=said)
+
+    monkeypatch.setattr(bench, "_serving", lambda *_: nullcontext())
+    monkeypatch.setattr(subprocess, "run", run)
+    of = ["--path", "/api/x", "--header", "X-Of=mine", "--driver", driver]
+
+    result = invoke(["bench", "engines", *of, "--anon", "--rounds", "2", "-n", "7"])
+
+    assert result.exit_code == 0, result.output
+    rows = [line.split() for line in result.output.splitlines() if "1,234" in line]
+    assert rows and "900" not in result.output
+    assert {tuple(row[2:]) for row in rows} == {
+        ("1,234", "50.00", "95.00", "99.00", "17")
+    }
+    # It is as slow as either engine, so the two look alike.
+    slow_client = "This driver tops out" in result.output
+    assert slow_client is (driver == "api-load-test")
+    for args in ran:
+        assert Path(args[0]).name == program
+        assert "7" in args and any("X-Of" in arg for arg in args)
+        assert any(arg.endswith("/api/x") for arg in args)

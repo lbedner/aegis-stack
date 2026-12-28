@@ -8,10 +8,15 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.meetings.domains.moments import detectors
 from app.services.meetings.domains.moments.detectors import Heard, register_detector
-from app.services.meetings.domains.moments.service import find_again, moments_of
+from app.services.meetings.domains.moments.queries import before_in
+from app.services.meetings.domains.moments.service import (
+    find_again,
+    moments_of,
+    state_of,
+)
 from app.services.meetings.domains.moments.tidy import meeting_ids_of
 from app.services.meetings.domains.notes.queries import delete_in
-from app.services.meetings.models import Caption, MeetingMoment
+from app.services.meetings.models import Caption, MeetingMoment, TranscriptLine
 from app.services.meetings.service import MeetingsService, write_captions
 from tests._meetings import (
     MEET,
@@ -23,6 +28,7 @@ from tests._meetings import (
     someone_else,
     topic,
 )
+from tests._session import rows_of
 
 
 async def test_a_question_someone_asks_is_a_moment(
@@ -394,6 +400,15 @@ def test_a_line_about_the_bot_or_asking_nothing_does_not(said: str) -> None:
     assert detectors.addressed(heard) is None
 
 
+def test_a_number_or_another_alphabet_said_back_is_something_said() -> None:
+    def back(text: str) -> str | None:
+        return detectors.addressed(
+            Heard(1, "Dana", text, False, addressee="Illiana", replying=True)
+        )
+
+    assert [back(said) for said in ("42.", "\u0414\u0430.")] == ["42.", "\u0414\u0430."]
+
+
 def test_only_a_speaker_who_may_wake_the_bot_does() -> None:
     """``addressee`` is the bot's name only where that speaker may wake it
     (anyone, or only the owner: its agent's setting) and is not the bot."""
@@ -659,3 +674,53 @@ async def test_after_a_stop_what_its_asker_says_next_is_not_put_to_it(
 
     kinds = [m.kind for m in await moments_of(async_db_session, meeting_id)]
     assert kinds == ["addressed", "question"]  # the room's question, not hers
+
+
+async def test_a_line_knows_who_spoke_before_it_and_how_long_ago(
+    async_db_session: AsyncSession,
+) -> None:
+    """Below zero is talking over them. Who last put something to the bot
+    is kept until somebody stops it."""
+    meeting_id = await a_meeting(async_db_session)
+    lines = await said(
+        async_db_session,
+        meeting_id,
+        *(("Dana", "One."), ("Sam", "Two."), ("Dana", "Three."), ("Sam", "Four.")),
+        at=(0, 10, 14, 20),
+    )
+    ends = dict(zip(lines, (4, 15, 16, 21), strict=True))
+    for row in await rows_of(async_db_session, TranscriptLine):
+        row.end_seconds = ends[row.id]
+    for line, kind in ((lines[0], "addressed"), (lines[2], "stop")):
+        async_db_session.add(
+            MeetingMoment(meeting_id=meeting_id, line_id=line, kind=kind, text="-")
+        )
+    await async_db_session.flush()
+
+    before = await before_in(async_db_session, [meeting_id])
+
+    assert before == {
+        lines[1]: ("Dana", 6.0, "Dana", "One."),
+        lines[2]: ("Sam", -1.0, "Dana", "Two."),
+        lines[3]: ("Dana", 4.0, "", "Three."),
+    }
+
+
+@pytest.mark.parametrize(
+    ("status", "where", "runner", "stalled", "says"),
+    [
+        ("asked", "app", None, False, "Asked"),
+        ("asked", "runner", None, False, "Waiting for a runner"),
+        ("asked", "runner", None, True, "No runner is running"),
+        ("claimed", "runner", "laptop", False, "Answering on laptop"),
+        ("claimed", "app", "app", False, "Answering"),
+        ("done", "runner", "laptop", False, "Answered on laptop"),
+        ("failed", "runner", None, False, "Answered"),
+    ],
+)
+def test_where_a_run_stands_is_said_with_its_runner(
+    status: str, where: str, runner: str | None, stalled: bool, says: str
+) -> None:
+    said = state_of(status, where, runner, stalled, "Answered")
+
+    assert said.removesuffix("\u2026").split(":")[0] == says

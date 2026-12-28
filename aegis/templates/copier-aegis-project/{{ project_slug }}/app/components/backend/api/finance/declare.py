@@ -35,6 +35,7 @@ async def _preview_payload(db, plan: imports.ImportPlan) -> ImportPreviewRespons
     from sqlmodel import select
 
     from app.services.finance.service import FinanceAccount, FinanceCategory
+    from app.services.shared.queries import live_filters
 
     if plan.identical_batch_id is not None:
         return ImportPreviewResponse(
@@ -63,7 +64,8 @@ async def _preview_payload(db, plan: imports.ImportPlan) -> ImportPreviewRespons
         rows = (
             await db.exec(
                 select(FinanceAccount.id, FinanceAccount.name).where(
-                    FinanceAccount.id.in_(account_ids)
+                    FinanceAccount.id.in_(account_ids),
+                    *live_filters(FinanceAccount, None, with_deleted=True),
                 )
             )
         ).all()

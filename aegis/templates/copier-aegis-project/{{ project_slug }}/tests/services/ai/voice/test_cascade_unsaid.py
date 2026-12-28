@@ -16,7 +16,7 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall
 import pytest
 
 from app.services.ai.domains.chat import cards
-from app.services.ai.domains.voice.cascade import unsaid
+from app.services.ai.domains.voice.cascade import unsaid, words
 from app.services.ai.domains.voice.lines import line
 from tests._cascade import ask, chain
 
@@ -41,6 +41,21 @@ LONG = "It is going well, and there is more to say about that. " * 8
 )
 def test_a_figure_is_counted_in_words_or_digits(text: str, count: int) -> None:
     assert unsaid.figures(text) == count
+
+
+@pytest.mark.parametrize(
+    ("heard", "thinking"),
+    [
+        ("Um.", True),
+        ("Hm, uh...", True),
+        ("Um, yes.", False),
+        ("Umbrella", False),
+        ("42.", False),
+        ("Да.", False),
+    ],
+)
+def test_only_sounds_of_thinking_are_no_question(heard: str, thinking: bool) -> None:
+    assert words.filler(heard) is thinking
 
 
 Write = Callable[[list[str], bool], str | None]

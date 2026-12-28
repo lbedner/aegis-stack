@@ -20,8 +20,8 @@ import pytest
 
 from aegis.core.render_diff import FileAction, RenderDiffEngine
 from aegis.core.template_cleanup import ruff_executable
+from tests._files import write_tree
 from tests.core.conftest import make_render_diff_engine
-from tests.core.conftest import write_template_file as _write
 
 PROJECT_SLUG = "{{ project_slug }}"
 
@@ -33,33 +33,25 @@ def template_root(tmp_path: Path) -> Path:
     root = tmp_path / "template"
     slug_dir = root / PROJECT_SLUG
 
-    _write(slug_dir / "always.txt", 'print("{{ not_a_jinja_var }}")\n')
-
-    _write(
-        slug_dir / "gated.py.jinja",
-        "{% if include_thing %}\ndef handler() -> None:\n    pass\n{% endif %}\n",
+    write_tree(
+        slug_dir,
+        {
+            "always.txt": 'print("{{ not_a_jinja_var }}")\n',
+            "gated.py.jinja": "{% if include_thing %}\ndef handler() -> None:\n    pass\n{% endif %}\n",
+            "plain.py.jinja": "def before() -> None:\n"
+            "    pass\n"
+            "\n"
+            "\n"
+            "def value() -> str:\n"
+            '    return "{{ label }}"\n'
+            "\n"
+            "\n"
+            "def after() -> None:\n"
+            "    pass\n",
+            "unconditional.py.jinja": "CONST = 1\n",
+            "__init__.py.jinja": "",
+        },
     )
-
-    _write(
-        slug_dir / "plain.py.jinja",
-        "def before() -> None:\n"
-        "    pass\n"
-        "\n"
-        "\n"
-        "def value() -> str:\n"
-        '    return "{{ label }}"\n'
-        "\n"
-        "\n"
-        "def after() -> None:\n"
-        "    pass\n",
-    )
-
-    _write(
-        slug_dir / "unconditional.py.jinja",
-        "CONST = 1\n",
-    )
-
-    _write(slug_dir / "__init__.py.jinja", "")
 
     return root
 

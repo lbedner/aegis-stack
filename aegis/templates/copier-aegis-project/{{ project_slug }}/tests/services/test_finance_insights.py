@@ -15,6 +15,11 @@ from app.services.finance.domains.detection import (
     generate_insights,
     stream_staleness,
 )
+from app.services.finance.domains.detection.insights.formatting import (
+    card_apr_bps,
+    days_in_month,
+    pace_day,
+)
 from app.services.finance.models import (
     FinanceAccount,
     FinanceInsight,
@@ -283,6 +288,46 @@ class TestRecurringDetection:
         assert (await _detect(async_db_session)).detected == 0
 
 
+@pytest.mark.parametrize(
+    ("today", "days", "pace"),
+    [
+        (date(2026, 2, 27), 28, 27),
+        # A month that is over is measured against whole months.
+        (date(2026, 2, 28), 28, None),
+        (date(2028, 2, 28), 29, 28),
+        (date(2026, 12, 1), 31, 1),
+        (date(2026, 12, 31), 31, None),
+    ],
+)
+def test_a_month_is_paced_until_its_last_day(
+    today: date, days: int, pace: int | None
+) -> None:
+    assert (days_in_month(today), pace_day(today)) == (days, pace)
+
+
+@pytest.mark.parametrize(
+    ("aprs", "flat", "bps"),
+    [
+        # What a carried balance pays, whatever else the card charges.
+        ({"cash_apr": 2_999, "purchase_apr": 1_999, "penalty": 3_500}, 900, 1_999),
+        ({"cash_apr": 2_999, "penalty": 3_500, "promo": 0}, 900, 3_500),
+        ({"purchase_apr": None}, 900, 900),
+        ({}, 900, 900),
+        ({}, None, None),
+    ],
+)
+def test_the_rate_quoted_is_the_one_a_balance_pays(
+    aprs: dict[str, int | None], flat: int | None, bps: int | None
+) -> None:
+    detail = FinanceLiabilityDetail(
+        account_id=1,
+        aprs=[{"apr_type": k, "apr_percentage_bps": v} for k, v in aprs.items()],
+        interest_rate_bps=flat,
+    )
+
+    assert card_apr_bps(detail) == bps
+
+
 class TestFees:
     async def test_a_fee_is_told_until_it_is_dismissed(
         self,
@@ -445,8 +490,18 @@ class TestMissedRecurring:
         (row,) = await _told(async_db_session, "missed_recurring", date(2026, 7, 10))
 
         assert row.severity == "warning"
+        assert row.title == "ACME UTILITIES hasn't been paid"
         assert row.related_stream_id == stream.id
         assert row.detected_amount == 5_000
+
+    async def test_income_does_not_arrive_and_is_not_unpaid(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        await _stream(async_db_session, name="PAYROLL", direction="inflow")
+
+        (row,) = await _told(async_db_session, "missed_recurring", date(2026, 7, 10))
+
+        assert row.title == "PAYROLL hasn't arrived"
 
     @pytest.mark.parametrize(
         ("fields", "today", "severities"),
@@ -551,9 +606,21 @@ class TestMissedRecurring:
 
         assert after == []
 
-    @pytest.mark.parametrize("already_told", [False, True])
+    @pytest.mark.parametrize(
+        ("already_told", "paid"),
+        [
+            (False, date(2026, 7, 3)),
+            (True, date(2026, 7, 3)),
+            # On the very day it was due.
+            (False, date(2026, 7, 1)),
+        ],
+    )
     async def test_a_bill_that_moved_accounts_does_not_ghost_alert(
-        self, already_told: bool, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        already_told: bool,
+        paid: date,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
     ) -> None:
         """A commitment migrating accounts (card bill moved to checking)
         leaves the old stream permanently 'overdue'; a live sibling stream
@@ -570,28 +637,38 @@ class TestMissedRecurring:
             async_db_session,
             name="ELEANOR",
             account_id=checking.id,
-            last_date=date(2026, 7, 3),
+            last_date=paid,
             next_expected_date=date(2026, 8, 3),
         )
 
         day = date(2026, 7, 16)
         assert await _told(async_db_session, "missed_recurring", day) == []
 
+    @pytest.mark.parametrize("already_told", [False, True])
     async def test_an_internal_transfer_rhythm_is_never_a_missed_bill(
         self,
+        already_told: bool,
         svc: FinanceService,
         async_db_session: AsyncSession,
         account: FinanceAccount,
     ) -> None:
-        """A monthly checking->savings sweep is money moved, not money owed."""
+        """A monthly checking->savings sweep is money moved, not money owed.
+        One leg can be imported before the other says so: the alert is then
+        taken back, and the one of a real bill is not."""
         stream = await _stream(async_db_session, name="Transfer to Savings")
+        bill = await _stream(async_db_session)
+        if already_told:
+            told = await _told(async_db_session, "missed_recurring", date(2026, 7, 15))
+            assert len(told) == 2
         leg = await seed_txn(svc, account.id, -75_000, date(2026, 6, 1), name="Sweep")
         leg.is_transfer = True
         leg.recurring_stream_id = stream.id
         async_db_session.add(leg)
         await async_db_session.flush()
 
-        assert await _told(async_db_session, "missed_recurring") == []
+        rows = await _told(async_db_session, "missed_recurring")
+
+        assert [row.related_stream_id for row in rows] == [bill.id]
 
 
 @pytest.mark.parametrize(
@@ -687,6 +764,12 @@ async def _card(
     await session.flush()
 
 
+_DUE_SOON = {
+    "minimum_payment_amount": 180_111,
+    "next_payment_due_date": date(2026, 7, 25),
+}
+
+
 class TestCreditCardRules:
     """The predefined credit checks: past due, minimum vs cash, APR, limit.
 
@@ -699,23 +782,14 @@ class TestCreditCardRules:
         ("kind", "cash", "card", "told"),
         [
             # $1,801.11 due against $1,203.96 of cash.
+            ("min_payment_gap", 120_396, _DUE_SOON, ("critical", "short $597.15")),
+            ("min_payment_gap", 180_110, _DUE_SOON, ("critical", "short $0.01")),
+            ("min_payment_gap", 180_111, _DUE_SOON, None),
             (
                 "min_payment_gap",
-                120_396,
-                {
-                    "minimum_payment_amount": 180_111,
-                    "next_payment_due_date": date(2026, 7, 25),
-                },
-                ("critical", "short $597.15"),
-            ),
-            (
-                "min_payment_gap",
-                500_000,
-                {
-                    "minimum_payment_amount": 180_111,
-                    "next_payment_due_date": date(2026, 7, 25),
-                },
-                None,
+                0,
+                _DUE_SOON | {"next_payment_due_date": _TODAY},
+                ("critical", "short $1,801.11"),
             ),
             # A payday can land before a due date months out.
             (
@@ -731,13 +805,15 @@ class TestCreditCardRules:
                 "high_apr_carry",
                 0,
                 {"aprs": _apr(2_999, carried=4_341_575)},
-                ("warning", "29.99%"),
+                ("warning", "29.99% - roughly $1,085.03 a month"),
             ),
-            # A 30% APR on a card that never carries a balance costs nothing.
+            # A 30% APR on a card that never carries a balance costs nothing,
+            # and with no minimum stated there is no payment to fall short of.
             (
                 "high_apr_carry",
                 0,
                 {
+                    "next_payment_due_date": date(2026, 7, 25),
                     "aprs": _apr(2_999),
                     "last_statement_balance": 250_000,
                     "last_payment_amount": 250_000,
@@ -754,25 +830,31 @@ class TestCreditCardRules:
                     "last_statement_balance": 4_341_575,
                     "last_payment_amount": 180_111,
                 },
-                ("warning", "29.99%"),
+                ("warning", "About $41,614.64"),
             ),
-            ("high_apr_carry", 0, {"aprs": _apr(799, carried=4_341_575)}, None),
+            (
+                "high_apr_carry",
+                0,
+                {"aprs": _apr(2_000, carried=10_000)},
+                ("warning", "20.00%"),
+            ),
+            ("high_apr_carry", 0, {"aprs": _apr(1_999, carried=4_341_575)}, None),
             (
                 "credit_utilization",
                 0,
-                {"balance": 85_000, "credit_limit": 100_000},
-                ("warning", "85%"),
+                {"balance": 80_000, "credit_limit": 100_000},
+                ("warning", "80%"),
             ),
             (
                 "credit_utilization",
                 0,
-                {"balance": 96_000, "credit_limit": 100_000},
-                ("critical", "96%"),
+                {"balance": 95_000, "credit_limit": 100_000},
+                ("critical", "95%"),
             ),
             (
                 "credit_utilization",
                 0,
-                {"balance": 20_000, "credit_limit": 100_000},
+                {"balance": 79_999, "credit_limit": 100_000},
                 None,
             ),
             (
@@ -799,9 +881,11 @@ class TestCreditCardRules:
         await _account(svc, current_balance=cash)
         await _card(async_db_session, svc, **card)
 
-        rows = await _told(async_db_session, kind)
+        await generate_insights(async_db_session, owner_user_id=1, today=_TODAY)
 
-        assert [row.severity for row in rows] == ([told[0]] if told else [])
+        rows = await rows_of(async_db_session, FinanceInsight)
+        said = [(row.insight_type, row.severity) for row in rows]
+        assert said == ([(kind, told[0])] if told else [])
         assert all(told and told[1] in f"{row.title} {row.body}" for row in rows)
 
 
@@ -817,7 +901,14 @@ async def _rent(session: AsyncSession, account_id: int) -> None:
 
 
 @pytest.mark.parametrize(
-    ("cash", "severities"), [(100_000, ["critical"]), (1_000_000, [])]
+    ("cash", "severities"),
+    [
+        (100_000, ["critical"]),
+        # Two rents, to the cent.
+        (400_000, []),
+        # Nothing may be a balance nobody has told.
+        (0, []),
+    ],
 )
 async def test_bills_that_outrun_the_cash_are_told_with_the_day(
     cash: int,
@@ -892,6 +983,19 @@ class TestSubscriptionCreep:
         assert await _told(async_db_session, "subscription_creep") == []
 
 
+@pytest.mark.parametrize("cash", [None, 100_000], ids=["no-accounts", "all-well"])
+async def test_a_household_with_no_trouble_is_told_nothing(
+    cash: int | None, svc: FinanceService
+) -> None:
+    if cash is not None:
+        await _account(svc, current_balance=cash)
+        await _account(svc, "Visa", "credit_card", "liability")
+
+    told = await generate_insights(svc.db, owner_user_id=1, today=_TODAY)
+
+    assert told.created == 0
+
+
 class TestTheRulesTheDayAfter(Reruns):
     """A household with something for every rule, read again each day."""
 
@@ -931,9 +1035,13 @@ class TestTheRulesTheDayAfter(Reruns):
         self, async_db_session: AsyncSession
     ) -> None:
         await self.given(async_db_session)
-        await self.run(async_db_session)
+        told = [
+            await generate_insights(async_db_session, owner_user_id=1, today=_TODAY)
+            for _again in range(2)
+        ]
 
         rows = await rows_of(async_db_session, FinanceInsight)
+        assert [each.created for each in told] == [len(rows), 0]
         assert {row.insight_type for row in rows} == {
             "price_hike",
             "fee_charged",

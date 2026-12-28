@@ -66,6 +66,7 @@ class CreatedRecord:
     record: DnsRecord
     provider_id: str
     created_at: datetime
+    reused: bool = False  # it was there already
 
 
 @dataclass(frozen=True)

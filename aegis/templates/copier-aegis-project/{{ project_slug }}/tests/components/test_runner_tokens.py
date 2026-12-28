@@ -2,10 +2,13 @@
 an owner's runs and post their results. The value is shown once; only its
 digest is kept, with a hint to tell tokens apart."""
 
+from typing import Any
+
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.runner import tokens
+from app.core.time import utcnow
 from tests._runner import someone_else
 from tests._session import flushes_alone
 
@@ -48,6 +51,24 @@ async def test_an_unknown_or_revoked_token_resolves_to_nothing(
     assert await tokens.resolve(async_db_session, value) is None
     with pytest.raises(tokens.RunnerTokenNotFoundError):
         await tokens.revoke(async_db_session, row.id or 0, None)
+
+
+@pytest.mark.parametrize("gone", [{"is_active": False}, {"deleted_at": utcnow()}])
+async def test_a_token_whose_owner_is_gone_resolves_to_nothing(
+    async_db_session: AsyncSession, gone: dict[str, Any]
+) -> None:
+    """Their runner takes no more work the moment their account ends."""
+    user = pytest.importorskip("app.models.user").User
+    theirs = await someone_else(async_db_session)
+    _, value = await tokens.create(async_db_session, theirs, "desk")
+    assert await tokens.resolve(async_db_session, value) is not None
+
+    owner = await async_db_session.get(user, theirs)
+    assert owner is not None
+    owner.sqlmodel_update(gone)
+    await async_db_session.flush()
+
+    assert await tokens.resolve(async_db_session, value) is None
 
 
 async def test_an_owner_lists_and_revokes_only_their_own(

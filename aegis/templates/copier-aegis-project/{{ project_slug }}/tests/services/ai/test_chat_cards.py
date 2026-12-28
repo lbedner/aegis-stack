@@ -24,8 +24,10 @@ from app.services.ai.domains.chat import cards, redraw
 from app.services.ai.domains.chat.cards import attach_cards, card_stage, draw_card
 from app.services.ai.domains.chat.chart_cards import (
     EVERYTHING_ELSE,
+    BarRow,
     PiePayload,
     TablePayload,
+    TableRow,
 )
 from app.services.ai.domains.chat.user_memory import memory_user
 from app.services.ai.models.chat_card import ChatCard
@@ -191,19 +193,23 @@ class TestDrawing:
     def test_a_pie_folds_its_smallest_slices_itself(self) -> None:
         """Refused at twelve categories, she wrote the same card a second
         time to fold them: a whole turn of the model for a sum (2026-12-22)."""
-        rows = [{"label": f"Category {n}", "value": n} for n in range(1, 13)]
-        pie = PiePayload(title="Spending", measure="Spent", rows=rows)
 
-        assert [row.label for row in pie.rows[:2]] == ["Category 12", "Category 11"]
-        assert len(pie.rows) == cards.SLICE_CAP
-        assert pie.rows[-1].label == EVERYTHING_ELSE
-        assert sum(row.value for row in pie.rows) == sum(range(1, 13))
+        def slices(count: int) -> list[tuple[str, float]]:
+            rows = [BarRow(label=str(n), value=n) for n in range(1, count + 1)]
+            pie = PiePayload(title="Spending", measure="Spent", rows=rows)
+            return [(row.label, row.value) for row in pie.rows]
+
+        # The palette has eight colours: a ninth slice would repeat one.
+        assert slices(8) == [(str(n), n) for n in range(1, 9)]
+        biggest = [(str(n), n) for n in range(12, 5, -1)]
+        assert slices(12) == [*biggest, (EVERYTHING_ELSE, 1 + 2 + 3 + 4 + 5)]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("kind", "figures"),
         [
             ("bar", {"rows": [{"label": "House", "value": 533_470.0}]}),
+            ("bar", {"rows": [{"label": "House", "value": "5334.70"}]}),
             (
                 "compare",
                 {
@@ -388,6 +394,27 @@ class TestDrawing:
         for call in calls:
             parsed = ast.parse(call, mode="eval").body
             assert isinstance(parsed, ast.Call) and not parsed.args, call
+
+    @pytest.mark.parametrize(
+        ("column", "figures"),
+        [
+            ([1_800, -2.5], True),
+            (["$1,800.00", "-25%", "(12.5)", "3k"], True),
+            (["$5", "—", "n/a", ""], True),  # a blank does not decide
+            (["$5", "about $6"], False),
+            (["", "-"], False),
+            ([], False),
+        ],
+    )
+    def test_a_column_of_figures_is_told_from_one_of_words(
+        self, column: list[Any], figures: bool
+    ) -> None:
+        """Figures sit right, to compare; words read left and wrap."""
+        rows = [TableRow(label="a", values=["words", value]) for value in column]
+
+        table = TablePayload(title="t", columns=["Payee", "Is", "Spent"], rows=rows)
+
+        assert table.figures == [False, figures]
 
     def test_a_table_names_its_label_column_or_leaves_it_unnamed(self) -> None:
         """Columns naming only the values (the shape a model keeps writing)

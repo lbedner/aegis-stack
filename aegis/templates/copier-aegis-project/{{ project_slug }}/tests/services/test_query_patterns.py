@@ -46,6 +46,17 @@ def _broken(root: Path, *reads: str) -> list[int]:
     return [int(i.label.rpartition("_")[2]) for i in rule.violations]
 
 
+def test_a_routes_answer_is_no_read(tmp_path: Path) -> None:
+    """``@router.get(..., response_model=...)`` is no row got by its id."""
+    source = """from app.notes.models import Note
+@router.get("/notes", response_model=list[Note])
+async def notes(svc): return await svc.notes()
+"""
+    write_tree(tmp_path / "app", {"notes/router.py": source})
+    (rule,) = patterns.report(QUERY, tmp_path / "app").rules
+    assert not rule.violations
+
+
 def test_the_rule_holds_a_change() -> None:
     assert all(rule.gate for rule in QUERY.rules)
 
@@ -58,6 +69,7 @@ def test_a_table_with_deleted_rows_read_by_hand_is_flagged(tmp_path: Path) -> No
         "return await db.exec(select(func.count(Note.id)))",
         "return await db.exec(select(func.count()).select_from(Note))",
         "return await db.get(Note, 1)",
+        "from app.models import Note as _Note; return await db.get(_Note, 1)",
         "return await db.exec(select(Tag).join(Note, Note.id == Tag.note_id))",
         "return await db.exec(select(aliased(Note)))",
         "n = aliased(Note); return await db.exec(select(n.id))",

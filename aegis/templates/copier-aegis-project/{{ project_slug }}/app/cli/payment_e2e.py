@@ -35,12 +35,12 @@ async def _e2e(
 
     from app.core import secrets
     from app.core.db import get_async_session
-    from app.models.user import User
     from app.services.payment.service import (
         PaymentCustomer,
         PaymentService,
         PaymentTransaction,
     )
+    from app.services.shared.queries import live
 
     primary = primary_price
     secondary = secondary_price
@@ -64,6 +64,15 @@ async def _e2e(
         console.print(f"[{theme.ERROR}]{t('payment.refuse_live_key')}[/]")
         raise typer.Exit(1)
 
+    try:
+        from app.models.user import User
+    except ImportError:  # no auth service in this stack
+        console.print(
+            f"[{theme.ERROR}]FAIL[/] e2e runs as one of the project's users: "
+            "it needs the auth service."
+        )
+        raise typer.Exit(1) from None
+
     stripe.api_key = api_key
 
     # Outcomes - one row per leg; we print the table at the end.
@@ -76,7 +85,9 @@ async def _e2e(
 
     async with get_async_session() as session:
         # ---- Resolve user + customer ----
-        user_row = await session.exec(select(User).where(User.email == user_email))
+        user_row = await session.exec(
+            live(User, None).where(User.email == user_email)
+        )
         user = user_row.first()
         if user is None:
             console.print(f"[{theme.ERROR}]FAIL[/] no user with email {user_email}")

@@ -238,6 +238,8 @@ def remove_service_command(
 
         say_unused(unused)
 
+    except typer.Exit:
+        raise
     except Exception as e:
         brand.error(f"\n{t('remove_service.failed', error=e)}", err=True)
         raise typer.Exit(1)

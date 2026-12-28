@@ -4,6 +4,8 @@ counted where it happens, the caller read from the code on the stack."""
 import asyncio
 from collections.abc import Callable, Iterator
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -146,11 +148,55 @@ async def test_every_process_reads_every_processs_hops(
     assert (seen.count, seen.errors, seen.max_ms, seen.total_ms) == (2, 1, 30, 40)
 
 
+async def test_the_other_processes_are_read_again_once_a_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page asks for them many times over; what they wrote changes only
+    as they flush."""
+    reads: list[str] = []
+
+    class _Cache:
+        async def values_with_prefix(self, prefix: str) -> dict[str, object]:
+            reads.append(prefix)
+            return {}
+
+    clock = SimpleNamespace(now=1_000_000.0)
+    monkeypatch.setattr(edges, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr(edges, "get_cache", _Cache)
+
+    for later in (0, edges.FLUSH_SECONDS, 1):
+        clock.now += later
+        await edges.observed()
+
+    assert len(reads) == 2
+
+
+@pytest.mark.parametrize(
+    ("module", "argv", "role"),
+    [
+        ("app.entrypoints.worker", ["x"], "worker"),
+        ("app.entrypoints.worker.__main__", ["x"], "worker"),
+        (None, ["/code/.venv/bin/my-app", "health"], "my-app"),
+        (None, [""], "app"),
+        (None, [], "app"),
+    ],
+)
+def test_a_process_is_named_for_the_program_it_runs(
+    monkeypatch: pytest.MonkeyPatch, module: str | None, argv: list[str], role: str
+) -> None:
+    spec = SimpleNamespace(name=module) if module else None
+    monkeypatch.setitem(sys.modules, "__main__", SimpleNamespace(__spec__=spec))
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert frames.role_of(frames.process()) == role
+
+
 async def test_with_no_cache_a_reader_has_this_processs_hops(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Redis down, or none (a shell, CI): the others' counts cannot be read,
     so a reader has this process's alone, rather than no answer at all."""
+
     class _Down:
         async def values_with_prefix(self, prefix: str) -> dict[str, object]:
             raise ConnectionError("no redis")
@@ -269,6 +315,7 @@ async def test_counts_are_written_only_from_the_loop_they_were_first_on(
 
     first = edges.FLUSH_SECONDS + 1
     await counted(first)
+    await counted(first + 1)  # too soon to write again
     await asyncio.to_thread(asyncio.run, counted(first * 2))
     assert wrote == [asyncio.get_running_loop()]
     await counted(first * 2)

@@ -1,7 +1,10 @@
 """Tests for slash command handler."""
 
 from io import StringIO
-from unittest.mock import MagicMock
+import sys
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from rich.console import Console
@@ -86,6 +89,43 @@ def test_models_and_collections_are_offered_as_loaded(
     assert command_handler.get_collection_completions() == ["my-code", "docs", "tests"]
 
 
+async def test_a_model_is_offered_where_its_provider_has_a_key(
+    command_handler: SlashCommandHandler,
+    output: StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm_service = pytest.importorskip(
+        "app.services.ai.domains.llm.llm_service", reason="no catalog"
+    )
+    from app.services.ai.domains.llm import provider_management
+
+    async def listed(vendor: str, **_: Any) -> list[SimpleNamespace]:
+        return [SimpleNamespace(model_id=f"{vendor}-model")]
+
+    keys = {"openai": "sk", "groq": "gsk"}
+    local = AsyncMock(return_value=[SimpleNamespace(model_id="local-model")])
+    engine = SimpleNamespace(fetch_models=local)
+    # The engine is a part a stack may not have.
+    inference = SimpleNamespace(get_inference_engine=lambda: engine)
+    monkeypatch.setitem(sys.modules, "app.components.inference", inference)
+    monkeypatch.setattr(llm_service, "list_models", listed)
+    monkeypatch.setattr(provider_management, "get_existing_api_key", keys.get)
+    monkeypatch.setattr(
+        provider_management,
+        "check_provider_dependency_installed",
+        lambda provider: provider != "groq",
+    )
+
+    await command_handler.load_model_cache()
+    offered = command_handler.get_model_completions()
+    keys.clear()
+    local.side_effect = ConnectionError("not running")
+    await command_handler.load_model_cache()
+
+    assert offered == ["local-model", "OpenAI-model"]
+    assert "No models available" in output.getvalue()
+
+
 async def _run(handler: SlashCommandHandler, text: str) -> CommandResult:
     result = await handler.execute(text)
     assert result is not None, "not taken as a command"
@@ -111,6 +151,32 @@ async def test_help_shows_every_command(
     shown = output.getvalue()
     assert result.success is True
     assert [n for n in command_handler.commands if f"/{n}" not in shown] == []
+
+
+@pytest.mark.parametrize(
+    ("text", "says"),
+    [
+        ("/model", ["openai", "gpt-4o"]),
+        ("/status", ["openai", "gpt-4o", "0.7", "4096"]),
+    ],
+)
+async def test_what_is_in_use_is_shown(
+    command_handler: SlashCommandHandler, output: StringIO, text: str, says: list[str]
+) -> None:
+    result = await _run(command_handler, text)
+
+    assert (result.success, result.update_model) == (True, None)
+    assert [word for word in says if word not in output.getvalue()] == []
+
+
+async def test_clear_clears_the_screen_and_nothing_else(
+    command_handler: SlashCommandHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[str] = []
+    monkeypatch.setattr("app.cli.slash_commands.os.system", ran.append)
+
+    assert await _run(command_handler, "/clear") == CommandResult(success=True)
+    assert ran in (["clear"], ["cls"])
 
 
 async def test_exit_ends_the_chat(command_handler: SlashCommandHandler) -> None:
@@ -194,3 +260,41 @@ async def test_model_refused_for_an_unkeyed_provider_stays_refused(
     assert calls == [False]
     assert result.success is False
     assert "OPENAI_API_KEY" in (result.message or "")
+
+
+@pytest.mark.parametrize(
+    ("vendor", "known", "provider"),
+    [
+        ("Anthropic", True, "anthropic"),
+        ("OpenAI", False, None),  # the one in use already
+        (None, False, None),  # not in the catalog: taken at its word
+    ],
+)
+async def test_a_model_is_switched_to_with_its_provider(
+    command_handler: SlashCommandHandler,
+    monkeypatch: pytest.MonkeyPatch,
+    vendor: str | None,
+    known: bool,
+    provider: str | None,
+) -> None:
+    llm_service = pytest.importorskip(
+        "app.services.ai.domains.llm.llm_service", reason="no catalog"
+    )
+
+    async def switch(model_id: str, force: bool = False) -> llm_service.SetModelResult:
+        return llm_service.SetModelResult(
+            success=force or vendor is not None,
+            model_id=model_id,
+            vendor=vendor,
+            provider_updated=known,
+            message="",
+        )
+
+    monkeypatch.setattr(llm_service, "set_active_model", switch)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda **_: True)
+
+    result = await _run(command_handler, "/model Some-Model")
+
+    assert (result.success, result.update_model) == (True, "Some-Model")
+    assert result.update_provider == provider
+    assert "Some-Model" in (result.message or "")

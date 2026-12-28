@@ -1111,8 +1111,9 @@ def update_command(
             typer.echo(f"   Backup tag preserved: {backup_tag}")
 
     except Exception as e:
-        typer.echo("")
-        brand.error(t("update.failed", error=e), err=True)
+        if not isinstance(e, typer.Exit):  # which has said why itself
+            typer.echo("")
+            brand.error(t("update.failed", error=e), err=True)
 
         # Offer rollback if backup exists
         if backup_tag:

@@ -15,7 +15,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.services.finance.domains.detection import queries
 from app.services.finance.domains.detection.insights.commitments import (
     is_commitment,
-    not_paused_clause,
+    not_quiet_clauses,
     stream_staleness,
 )
 from app.services.finance.domains.detection.insights.formatting import (
@@ -48,11 +48,9 @@ async def _missed_recurring(
         db,
         [
             FinanceRecurringStream.owner_user_id == store_owner,
-            FinanceRecurringStream.deleted_at.is_(None),
             FinanceRecurringStream.status == "mature",
             FinanceRecurringStream.is_active.is_(True),
-            FinanceRecurringStream.is_muted.is_(False),
-            not_paused_clause(today),
+            *not_quiet_clauses(today),
             FinanceRecurringStream.next_expected_date.is_not(None),
             or_(
                 FinanceRecurringStream.account_id.is_(None),

@@ -22,9 +22,11 @@ from app.services.finance.domains.detection.insights.commitments import (
     MONTHLY_FACTOR,
     CommitmentRollup,
     commitment_rollup,
+    income_streams,
     is_commitment,
     is_paused,
-    not_paused_clause,
+    is_quiet,
+    not_quiet_clauses,
     stream_staleness,
 )
 from app.services.finance.domains.detection.insights.formatting import (
@@ -34,7 +36,6 @@ from app.services.finance.domains.detection.insights.formatting import (
     format_usd,
     month_is_complete,
     month_key,
-    month_start_before,
     pace_day,
 )
 from app.services.finance.domains.detection.insights.rules import (
@@ -96,14 +97,15 @@ __all__ = [
     "format_usd",
     "formatting",
     "generate_insights",
+    "income_streams",
     "is_commitment",
     "is_paused",
+    "is_quiet",
     "live_account_ids",
     "month_is_complete",
     "month_key",
-    "month_start_before",
     "monthly_category_spend",
-    "not_paused_clause",
+    "not_quiet_clauses",
     "pace_day",
     "rules",
     "stream_staleness",

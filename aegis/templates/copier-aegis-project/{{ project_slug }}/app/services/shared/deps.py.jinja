@@ -29,6 +29,7 @@ from app.services.auth.deps import (
     is_admin,
     require_admin,
 )
+from app.services.shared.queries import live_row
 {%- else %}
 from typing import TYPE_CHECKING
 
@@ -183,14 +184,35 @@ async def get_token_holder(actor: Actor = Depends(get_admin_actor)) -> int | Non
 {%- endif %}
 
 
+{%- if include_auth %}
+
+
+async def active_user(session: "AsyncSession", user_id: int) -> User | None:
+    """The user, while they have an account to act with."""
+    user = await live_row(session, User, user_id, None)
+    return user if user is not None and user.is_active else None
+{%- endif %}
+
+
+async def owner_is_there(session: "AsyncSession", owner_user_id: int | None) -> bool:
+    """Whether what a token of ``owner_user_id``'s does may still be done{% if include_auth %}:
+    while they have an account to act with. Nobody's is the operator's{% else %}: anyone's,
+    with no accounts{% endif %}."""
+{%- if include_auth %}
+    return owner_user_id is None or await active_user(session, owner_user_id) is not None
+{%- else %}
+    return True
+{%- endif %}
+
+
 async def owner_is_admin(session: "AsyncSession", owner_user_id: int | None) -> bool:
     """Whether what is done for ``owner_user_id`` is done for an admin{% if include_auth %}: the
-    user by ``is_admin``. Where sign-in is off, everyone is one; nobody
+    user by ``is_admin``, while they have an account. Where sign-in is off, everyone is one; nobody
     signed in is not{% else %}: anyone, with no one to sign in{% endif %}."""
 {%- if include_auth %}
     if not settings.AUTH_ENABLED or owner_user_id is None:
         return not settings.AUTH_ENABLED
-    user = await session.get(User, owner_user_id)
+    user = await active_user(session, owner_user_id)
     return user is not None and is_admin(user)
 {%- else %}
     return True

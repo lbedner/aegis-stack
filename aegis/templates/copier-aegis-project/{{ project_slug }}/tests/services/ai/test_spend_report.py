@@ -75,12 +75,11 @@ async def ledger(async_db_session: AsyncSession) -> AsyncSession:
             ),
             # The same conversation typed into a day later is not the call.
             _row(conversation_id="c-1", total_cost=0.05),
-            # A call priced by its tokens, that failed.
+            # A call priced by its tokens, that failed before it was timed.
             _row(
                 action="realtime",
                 model_id="gpt-realtime-2.1",
                 conversation_id="c-2",
-                audio_seconds=120,
                 input_tokens=30_000,
                 total_cost=0.17,
                 success=False,
@@ -114,7 +113,7 @@ async def test_each_model_under_the_kind_it_was_used_for(
         ("Speech", "gpt-4o-mini-tts"),
     }
     chat = keyed[("Model calls", "gpt-x")]
-    assert (chat.uses, chat.tokens) == (5, 1_200)
+    assert (chat.uses, chat.tokens, chat.seconds) == (5, 1_200, 0)
     assert chat.cost == pytest.approx(0.02 + 0.03 + 0.04 + 0.05 + 0.01)
     assert keyed[("Live calls", "gpt-live-1")].seconds == pytest.approx(600)
     # Most spent first.
@@ -132,7 +131,7 @@ async def test_a_call_costs_itself_plus_its_answers(ledger: AsyncSession) -> Non
     assert call.answers_cost == pytest.approx(0.07)
     assert call.total == pytest.approx(0.57)
     assert call.success and not failed.success
-    assert failed.answers_cost == 0.0
+    assert (failed.seconds, failed.answers_cost) == (0.0, 0.0)
 
 
 async def test_no_calls_is_no_rows(async_db_session: AsyncSession) -> None:

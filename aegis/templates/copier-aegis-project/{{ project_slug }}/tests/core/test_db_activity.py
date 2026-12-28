@@ -5,11 +5,13 @@ Database pages. Against a real SQLite file: the lock is SQLite's own."""
 
 import asyncio
 from collections.abc import AsyncIterator, Coroutine, Iterator
+from itertools import count
 from pathlib import Path
 import socket
 import sqlite3
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -239,11 +241,15 @@ def test_a_begin_that_never_got_the_lock_is_not_left_open(path: Path) -> None:
     assert db_activity._open == before
 
 
-async def test_a_short_transaction_is_never_published(engine: Engine) -> None:
+async def test_a_short_transaction_is_never_published(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nor while it is open, looked at before it has been held long."""
+    monkeypatch.setattr(db_activity, "SHOWN_AFTER", 60)
     with engine.begin() as conn:
         conn.execute(text("SELECT 1"))
-    await asyncio.sleep(0.1)
-    assert await db_activity.held() == []
+        await asyncio.sleep(0.1)
+        assert await db_activity.held() == []
 
 
 async def test_a_write_that_found_it_locked_names_who_waited(
@@ -344,6 +350,8 @@ def test_grouped_by_code_the_longest_held_first() -> None:
     assert (ingest["count"], ingest["held_s"], ingest["longest_s"]) == (2, 9.9, 7.7)
     assert ingest["last"] == events[0]["at"]
     assert groups[2]["kinds"] == ["locked"]
+    # A write refused the lock held nothing.
+    assert (groups[2]["held_s"], groups[2]["longest_s"]) == (0, 0)
     assert groups[0]["processes"] == ["webserver"]
 
 
@@ -376,6 +384,10 @@ def test_a_statement_is_a_hop_to_the_database_and_to_its_tables(
     notes.metadata.create_all(engine)
     edges.reset()
     monkeypatch.setattr(edges, "on_stack", lambda **_: (["service:finance"], []))
+    clock = SimpleNamespace(  # each statement takes two seconds
+        monotonic=time.monotonic, perf_counter=count(5, 2).__next__
+    )
+    monkeypatch.setattr(db_activity, "time", clock)
 
     with engine.connect() as conn:
         conn.execute(sa.select(notes)).all()
@@ -384,7 +396,9 @@ def test_a_statement_is_a_hop_to_the_database_and_to_its_tables(
 
     seen = edges._seen
     assert seen[("service:finance", "component:database")].count == 2
+    assert seen[("service:finance", "component:database")].total_ms == 4000
     assert seen[("service:finance", "object:notes")].count == 1
+    assert seen[("service:finance", "object:notes")].total_ms == 2000
     assert seen[("service:finance", "object:gone")].errors == 1
     edges.reset()
 

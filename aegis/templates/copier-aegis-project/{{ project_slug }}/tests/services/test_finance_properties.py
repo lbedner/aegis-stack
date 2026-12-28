@@ -15,7 +15,6 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.domains.ledger.properties import (
     PROPERTY_ACCOUNT_TYPE,
-    clear_property_metadata,
     property_metadata,
     secured_position,
     set_property_metadata,
@@ -55,7 +54,7 @@ class TestTheStoredFacts:
         meta = property_metadata(stored)
         assert meta is not None
         assert {name: getattr(meta, name) for name in FACTS} == FACTS
-        assert clear_property_metadata(stored) == {"unrelated": 1}
+        assert stored["unrelated"] == 1
 
     def test_defaults_are_conservative(self) -> None:
         meta = property_metadata(set_property_metadata(None, purchase_price=1))
@@ -74,6 +73,20 @@ class TestTheStoredFacts:
             assert property_metadata(blob) is None
 
     @pytest.mark.parametrize(
+        "facts",
+        [
+            {"purchase_price": 0, "down_payment": 0},
+            {"purchase_price": 100, "down_payment": 100},
+            {"ownership_share_bps": 1},
+        ],
+        ids=["given", "paid in full", "a sliver"],
+    )
+    def test_the_least_and_the_most_there_can_be(self, facts: dict[str, int]) -> None:
+        meta = property_metadata(set_property_metadata(None, **facts))
+
+        assert {name: getattr(meta, name) for name in facts} == facts
+
+    @pytest.mark.parametrize(
         ("bad", "why"),
         [
             ({"purchase_price": -1}, "cannot be negative, got -1"),
@@ -81,6 +94,7 @@ class TestTheStoredFacts:
             ({"valuation_source": "vibes"}, "vibes"),
             ({"property_kind": "spaceship"}, "spaceship"),
             ({"ownership_share_bps": 10_001}, "between 1 and 10000 bps"),
+            ({"ownership_share_bps": 0}, "between 1 and 10000 bps"),
             # A data-entry slip that would silently distort every equity
             # figure derived from it.
             (
@@ -208,16 +222,38 @@ class TestSecuredDebtService:
         # trust updated_at, and a silent write hides the unlink from both.
         assert detail.updated_at > linked_at
 
+    @pytest.mark.parametrize(("said", "kept"), [(None, 1), (2, 2)])
+    async def test_liens_count_from_the_first(
+        self,
+        said: int | None,
+        kept: int,
+        svc: FinanceService,
+        house: FinanceAccount,
+        mortgage: FinanceAccount,
+    ) -> None:
+        detail = await svc.set_secured_debt(
+            mortgage.id,
+            owner_user_id=1,
+            secured_by_account_id=house.id,
+            lien_position=said,
+        )
+
+        assert detail.lien_position == kept
+
     async def test_only_a_property_secures_and_only_a_liability_is_secured(
         self, svc: FinanceService, house: FinanceAccount, mortgage: FinanceAccount
     ) -> None:
         checking = await seed_account(svc)
 
-        for debt, security in ((mortgage, checking), (house, house)):
+        for debt, security, lien in (
+            (mortgage, checking, 1),
+            (house, house, 1),
+            (mortgage, house, 0),
+        ):
             with pytest.raises(ValueError):
                 await svc.set_secured_debt(
                     debt.id,
                     owner_user_id=1,
                     secured_by_account_id=security.id,
-                    lien_position=1,
+                    lien_position=lien,
                 )

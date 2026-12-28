@@ -83,6 +83,14 @@ def test_create_user_refuses_an_email_already_taken(
     assert "already exists" in result.output
 
 
+def test_a_test_users_taken_email_is_said_once(made: dict[str, UserCreate]) -> None:
+    made["me@example.com"] = UserCreate(email="me@example.com", password=PASSWORD)
+    result = invoke(["auth", "create-test-user", "--email", "me@example.com"])
+    assert result.exit_code == 1
+    assert "already exists" in result.output
+    assert len(result.output.strip().splitlines()) == 1
+
+
 def test_create_user_refuses_a_short_password(made: dict[str, UserCreate]) -> None:
     result = invoke(
         ["auth", "create-user", "--email", "me@example.com"], input="short\nshort\n"

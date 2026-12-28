@@ -47,7 +47,7 @@ from app.services.finance.seeds.demo_seed.shared import (
     _is_demo,
     _seeded_window_start,
 )
-from app.services.shared.queries import owner_clause
+from app.services.shared.queries import live, owner_clause
 
 
 async def _delete_demo_rows(
@@ -70,15 +70,10 @@ async def _delete_demo_rows(
     if window_start is None:
         window_start = await _seeded_window_start(db, account_ids)
 
-    txns = list(
-        (
-            await db.exec(
-                select(FinanceTransaction).where(
-                    FinanceTransaction.account_id.in_(account_ids)
-                )
-            )
-        ).all()
+    query = live(FinanceTransaction, None, with_deleted=True).where(
+        FinanceTransaction.account_id.in_(account_ids)
     )
+    txns = (await db.exec(query)).all()
     txn_ids = [t.id for t in txns]
     batch_ids = sorted(
         {t.import_batch_id for t in txns if t.import_batch_id is not None}
@@ -152,9 +147,7 @@ async def _delete_demo_rows(
             await db.exec(
                 select(FinanceNetWorthSnapshot).where(
                     FinanceNetWorthSnapshot.as_of_date >= window_start,
-                    FinanceNetWorthSnapshot.owner_user_id.is_(None)
-                    if owner_user_id is None
-                    else FinanceNetWorthSnapshot.owner_user_id == owner_user_id,
+                    owner_clause(FinanceNetWorthSnapshot.owner_user_id, owner_user_id),
                 )
             )
         ).all()
@@ -190,21 +183,10 @@ async def _delete_insights_for(
         conditions.append(FinanceInsight.related_account_id.in_(account_ids))
     if txn_ids:
         conditions.append(FinanceInsight.related_transaction_id.in_(txn_ids))
-    stream_ids = (
-        [
-            s.id
-            for s in (
-                await db.exec(
-                    select(FinanceRecurringStream).where(
-                        FinanceRecurringStream.account_id.in_(account_ids)
-                    )
-                )
-            ).all()
-            if s.id is not None
-        ]
-        if account_ids
-        else []
+    query = live(FinanceRecurringStream, None, with_deleted=True).where(
+        FinanceRecurringStream.account_id.in_(account_ids)
     )
+    stream_ids = [s.id for s in (await db.exec(query)).all()] if account_ids else []
     if stream_ids:
         conditions.append(FinanceInsight.related_stream_id.in_(stream_ids))
     rows = (await db.exec(select(FinanceInsight).where(or_(*conditions)))).all()
@@ -238,11 +220,9 @@ async def count_foreign_accounts(
     which is exact for accounts with a valuation series and lossy for
     provider-synced accounts that only carry a current balance.
     """
-    query = select(FinanceAccount).where(FinanceAccount.deleted_at.is_(None))
-    if owner_user_id is None:
-        query = query.where(FinanceAccount.owner_user_id.is_(None))
-    else:
-        query = query.where(FinanceAccount.owner_user_id == owner_user_id)
+    query = live(FinanceAccount, None).where(
+        owner_clause(FinanceAccount.owner_user_id, owner_user_id)
+    )
     return len([a for a in (await db.exec(query)).all() if not _is_demo(a)])
 
 
@@ -264,9 +244,7 @@ async def clear_demo(db: AsyncSession, *, owner_user_id: int | None = None) -> i
     oldest_snapshot = (
         await db.exec(
             select(func.min(FinanceNetWorthSnapshot.as_of_date)).where(
-                FinanceNetWorthSnapshot.owner_user_id.is_(None)
-                if owner_user_id is None
-                else FinanceNetWorthSnapshot.owner_user_id == owner_user_id
+                owner_clause(FinanceNetWorthSnapshot.owner_user_id, owner_user_id)
             )
         )
     ).first()

@@ -12,7 +12,6 @@ import re
 from typing import Any
 
 import pytest
-import yaml
 from jinja2 import Environment, FileSystemLoader
 
 from aegis.constants import AnswerKeys, ComponentNames
@@ -20,6 +19,7 @@ from aegis.core.component_files import get_copier_defaults, get_template_path
 from aegis.core.components import COMPONENTS, OFFSITE_FILES, ComponentType
 from aegis.core.stack_rules import component_option_answers
 from aegis.core.template_generator import TemplateGenerator
+from tests.core._compose import load, render
 
 PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
 DOCKER_SOCKET = "/var/run/docker.sock"
@@ -27,12 +27,7 @@ PROXY_SOCKET = "/var/run/docker-proxy/docker.sock"
 
 
 def _compose(**overrides: Any) -> dict[str, Any]:
-    env = Environment(loader=FileSystemLoader(str(get_template_path())))
-    context = {**get_copier_defaults(), "project_slug": "demo", **overrides}
-    rendered = env.get_template(
-        f"{PROJECT_SLUG_PLACEHOLDER}/docker-compose.yml.jinja"
-    ).render(context)
-    return yaml.safe_load(rendered)
+    return load(render("docker-compose.yml.jinja", **overrides))
 
 
 def _allowed(proxy: dict[str, Any], verb: str = "GET") -> re.Pattern[str]:

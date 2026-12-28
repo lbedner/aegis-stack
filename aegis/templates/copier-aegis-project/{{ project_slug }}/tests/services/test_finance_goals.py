@@ -8,7 +8,7 @@ typed accessors in ``app/services/finance/goals.py`` - the service layer
 owns the shape, SQL never reads it.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 import pytest
@@ -32,12 +32,16 @@ from app.services.finance.domains.planning.goals import (
     goal_progress,
     set_goal_metadata,
 )
-from app.services.finance.models import FinanceAccount, FinanceTransfer
+from app.services.finance.models import (
+    FinanceAccount,
+    FinanceBalanceSnapshot,
+    FinanceTransfer,
+)
 from app.services.finance.service import FinanceService
 from tests._services import Finds
 from tests._session import in_turn
 from tests.services._finance_factories import seed_account as _account
-from tests.services._finance_factories import seed_stream
+from tests.services._finance_factories import seed_budget_line, seed_stream
 from tests.services._finance_factories import seed_txn as _txn
 
 TODAY = date(2026, 8, 10)
@@ -181,12 +185,19 @@ class TestPureMath:
     material (it must never do this math itself)."""
 
     @pytest.mark.parametrize(
-        ("balance", "progress"), [(120_000, 0.4), (350_000, 1.0), (-500, 0.0)]
+        ("balance", "target", "progress"),
+        [
+            (120_000, 300_000, 0.4),
+            (350_000, 300_000, 1.0),
+            (-500, 300_000, 0.0),
+            # A target worked out from no bills at all.
+            (120_000, 0, 0.0),
+        ],
     )
     def test_progress_is_a_fraction_clamped_at_one(
-        self, balance: int, progress: float
+        self, balance: int, target: int, progress: float
     ) -> None:
-        assert goal_progress(balance=balance, target=300_000) == progress
+        assert goal_progress(balance=balance, target=target) == progress
 
     @pytest.mark.parametrize(
         ("facts", "balance", "need"),
@@ -195,11 +206,16 @@ class TestPureMath:
             ({"target_date": date(2027, 2, 10)}, 120_000, 30_000),
             # Due this month wants the rest now.
             ({"target_date": date(2026, 8, 20)}, 250_000, 50_000),
+            ({"target_date": date(2026, 6, 20)}, 250_000, 50_000),
+            # Seven months of 42,857 would leave it a cent short.
+            ({"target_date": date(2027, 3, 10)}, 0, 42_858),
             # Without a date it is the declared rate.
             ({"monthly_contribution": 25_000}, 0, 25_000),
+            ({}, 0, 0),
             ({"status": "reached"}, 0, 0),
             ({"status": "paused", "monthly_contribution": 5_000}, 0, 0),
             ({"target_date": date(2027, 1, 1)}, 350_000, 0),
+            ({"target_date": date(2027, 1, 1)}, 299_999, 1),
         ],
     )
     def test_monthly_need(self, facts: dict[str, Any], balance: int, need: int) -> None:
@@ -212,6 +228,9 @@ class TestPureMath:
         [
             # $1,800 to go at $300/mo -> six months out.
             (120_000, 30_000, date(2027, 2, 10)),
+            # Three months do not get there: the fourth does.
+            (0, 90_000, date(2026, 12, 10)),
+            (299_999, 90_000, date(2026, 9, 10)),
             (300_000, 0, TODAY),
             (0, 0, None),
             (0, None, None),
@@ -224,6 +243,43 @@ class TestPureMath:
             goal_eta(balance=balance, target=300_000, monthly_rate=rate, today=TODAY)
             == eta
         )
+
+
+@pytest.mark.parametrize(
+    ("balances", "facts", "rate"),
+    [
+        # $280 in two weeks is $600 a month.
+        ({14: 100_000, 0: 128_000}, {}, 60_000),
+        ({14: 100_000, 7: 900_000, 0: 128_000}, {}, 60_000),
+        # What was declared is the rate, whatever the balance did.
+        ({14: 100_000, 0: 128_000}, {"monthly_contribution": 25_000}, 25_000),
+        # Not enough history to tell.
+        ({13: 100_000, 0: 128_000}, {}, None),
+        ({0: 128_000}, {}, None),
+        ({}, {}, None),
+        # A goal that is not growing never lands.
+        ({14: 100_000, 0: 100_000}, {}, None),
+        ({14: 128_000, 0: 100_000}, {}, None),
+        # A balance from long ago is no pace.
+        ({200: 0, 30: 100_000, 0: 130_000}, {}, 30_000),
+    ],
+)
+async def test_the_pace_of_a_goal_is_what_was_declared_or_how_it_grew(
+    balances: dict[int, int],
+    facts: dict[str, Any],
+    rate: int | None,
+    svc: FinanceService,
+) -> None:
+    goal = await _goal(svc, **facts)
+    svc.db.add_all(
+        FinanceBalanceSnapshot(
+            account_id=goal.id, balance_date=TODAY - timedelta(days=ago), balance=cents
+        )
+        for ago, cents in balances.items()
+    )
+    await svc.db.flush()
+
+    assert await svc.goal_rate(goal, today=TODAY) == rate
 
 
 class TestMyGoals(Finds):
@@ -447,7 +503,7 @@ class TestAllocationEngine:
             (
                 ROOMY,
                 {
-                    "Paused": ({"status": "paused", "monthly_contribution": 50_000}, 0),
+                    "Paused": ({**SWEEP, "status": "paused"}, 0),
                     "Full": ({"monthly_contribution": 50_000}, 1_000_000),
                 },
                 {"Paused": 0, "Full": 0},
@@ -466,6 +522,12 @@ class TestAllocationEngine:
                 {"Fund": ({"monthly_contribution": 140_500}, 0)},
                 {"Fund": 140_500},
             ),
+            # Due in five months, as of the day asked about.
+            (
+                ROOMY,
+                {"Trip": ({"target_date": date(2027, 1, 10)}, 0)},
+                {"Trip": 200_000},
+            ),
         ],
     )
     def test_what_each_goal_asks_of_the_month(
@@ -479,7 +541,7 @@ class TestAllocationEngine:
             for name, (facts, balance) in goals.items()
         ]
 
-        assert allocate_month(figures, entries) == asks
+        assert allocate_month(figures, entries, today=TODAY) == asks
 
     @pytest.mark.parametrize(
         ("figures", "asks", "short"),
@@ -732,11 +794,14 @@ class TestTheMeasuredRunRate:
         mortgage = await _account(svc, "Mortgage", "loan", "liability")
         await self._pays(svc, checking, card, 98_300)
         await self._pays(svc, checking, mortgage, 250_000)
+        food = await svc.get_or_create_category_from_hint("Food")
+        await seed_budget_line(svc, food.id, 40_000, 202608)
         # Ordinary spending, so the measured path has something and wins.
         await _txn(svc, checking.id, -30_000, date(2026, 7, 12), name="Groceries")
 
         figures = await self._figures(async_db_session)
 
+        assert figures.committed == 98_300 + 250_000 + 40_000
         assert figures.expense_base_by_account == {checking.id: 250_000}
         # $2,500 mortgage + $300 groceries over three months = $933.33/mo,
         # and not one cent of the card payment.

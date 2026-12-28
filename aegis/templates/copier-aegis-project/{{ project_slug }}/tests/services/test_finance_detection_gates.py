@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.time import utcnow
 from app.services.finance.domains.detection import (
     detect_recurring,
     detect_transfers,
@@ -25,6 +26,7 @@ from app.services.finance.domains.detection.recurring.cadence import (
     _frequency_for,
     _rhythm_ratio,
 )
+from app.services.finance.domains.planning.recurring import queries
 from app.services.finance.models import FinanceRecurringStream, FinanceTransaction
 from app.services.finance.service import FinanceService
 from tests._session import rows_of
@@ -447,6 +449,43 @@ class TestPaymentStreamsReachTheForecast:
         stream = await self._payment_stream(svc, async_db_session)
 
         assert await svc.payment_stream_ids([stream.id]) == {stream.id}
+
+    @pytest.mark.queryspy(allow_n_plus_one=True)  # read before and after
+    async def test_a_payment_since_deleted_says_nothing_of_it(
+        self, svc: FinanceService, async_db_session: AsyncSession
+    ) -> None:
+        db = async_db_session
+        stream = await self._payment_stream(svc, db)
+        reads = (
+            queries.transfer_flagged_stream_ids,
+            queries.payment_flagged_stream_ids,
+            queries.card_payment_stream_ids,
+            queries.settled_account_ids,
+        )
+        before = [len(await read(db, [stream.id])) for read in reads]
+
+        for payment in await queries.stream_members(db, stream.id):
+            payment.deleted_at = utcnow()
+        await db.flush()
+
+        assert before == [1, 1, 1, 1]
+        assert [await read(db, [stream.id]) for read in reads] == [set()] * 4
+
+    async def test_a_card_is_still_paid_once_its_side_of_the_payment_posts(
+        self, svc: FinanceService, async_db_session: AsyncSession
+    ) -> None:
+        """A pending charge is deleted when it posts, and the transfer keeps
+        pointing at it: the payment itself is there as before."""
+        _, card = await _card_payments(svc, async_db_session)
+        [stream] = await _live_streams(async_db_session)
+        for leg in await rows_of(async_db_session, FinanceTransaction):
+            if leg.account_id == card.id:
+                leg.deleted_at = utcnow()
+        await async_db_session.flush()
+
+        paid = await queries.settled_account_ids(async_db_session, [stream.id])
+
+        assert paid == {card.id}
 
     @pytest.mark.parametrize(
         ("confirmed", "charged"),

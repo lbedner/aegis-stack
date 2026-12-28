@@ -38,7 +38,6 @@ async def _pair_transfers(
     result = TransferDetectionResult()
 
     acct_filters = [
-        FinanceAccount.deleted_at.is_(None),
         owner_clause(FinanceAccount.owner_user_id, owner_user_id),
     ]
     accounts = await queries.account_rows_where(db, acct_filters)
@@ -51,7 +50,6 @@ async def _pair_transfers(
     paired_ids = await queries.claimed_leg_ids(db, owner_user_id)
 
     txn_filters = [
-        FinanceTransaction.deleted_at.is_(None),
         FinanceTransaction.dedup_status != "duplicate",
         FinanceTransaction.is_transfer.is_(False),
         FinanceTransaction.transfer_group_id.is_(None),

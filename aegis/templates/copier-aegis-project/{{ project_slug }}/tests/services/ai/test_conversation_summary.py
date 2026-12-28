@@ -45,6 +45,13 @@ def folds(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(summary, "FOLDS", True)
 
 
+def test_a_thread_with_nothing_in_it_is_no_history() -> None:
+    """What a live call opens on when nothing was typed before it."""
+    empty = Conversation(id="c1", provider=AIProvider.OLLAMA, model="test-model")
+
+    assert built(empty, 6_000) == ""
+
+
 class TestTheSummaryRides:
     def test_an_early_turn_answers_from_the_summary(self, folds: None) -> None:
         """The dog's name fell out of the window; the summary still has it."""

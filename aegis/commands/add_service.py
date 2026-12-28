@@ -661,6 +661,8 @@ def add_service_command(
             typer.echo(t("add_service.ai_test_cli", cmd=cmd))
 
         succeeded = True
+    except typer.Exit:
+        raise
     except Exception as e:
         brand.error(f"\n{t('add_service.failed', error=e)}", err=True)
         raise typer.Exit(1) from None

@@ -137,7 +137,9 @@ def _job_rows(
                 "id": task.get("job_id"),
                 "name": task.get("name") or task.get("job_id"),
                 "next_run": next_run,
-                "schedule": format_schedule_human_readable(task.get("schedule", "")),
+                "schedule": format_schedule_human_readable(
+                    task.get("schedule", ""), settings.SCHEDULER_TIMEZONE
+                ),
                 "state": status_cell(label, color_tone(color)),
                 "function": task.get("function"),
                 "description": task.get("description"),

@@ -43,6 +43,7 @@ from app.services.payment.domains.base import (
 )
 from app.services.payment.domains.subscriptions.plans import SubscriptionsMixin
 from app.services.shared import facade
+from app.services.shared.queries import live_row
 from app.services.payment.domains.webhooks.billing import BillingWebhookMixin
 from app.services.payment.domains.webhooks.invoices import InvoiceWebhookMixin
 from app.services.payment.domains.webhooks.subscriptions import SubscriptionWebhookMixin
@@ -202,13 +203,14 @@ class PaymentService(
         return None if customer is None else await self._email_of(customer)
 
     async def _email_of(self, customer: PaymentCustomer) -> str | None:
-        """The customer's own address, else that of the user it is for."""
+        """The customer's own address, else that of the user it is for; none
+        once that user deleted their account."""
 {%- if include_auth %}
-        if not customer.email and customer.user_id:
-            from app.models.user import User as _User
+        if customer.user_id:
+            from app.models.user import User
 
-            user = await self.db.get(_User, customer.user_id)
-            return None if user is None else user.email
+            user = await live_row(self.db, User, customer.user_id, None)
+            return None if user is None else customer.email or user.email
 {%- endif %}
         return customer.email or None
 

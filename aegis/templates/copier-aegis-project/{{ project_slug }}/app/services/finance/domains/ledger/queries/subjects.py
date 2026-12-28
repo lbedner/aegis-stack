@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.models import FinanceSubject
-from app.services.shared.queries import live
+from app.services.shared.queries import live, live_row
 
 
 async def subjects_for_owner(
@@ -18,5 +18,4 @@ async def subjects_for_owner(
 async def subject_by_id(
     db: AsyncSession, subject_id: int, *, owner_user_id: int | None = None
 ) -> FinanceSubject | None:
-    query = live(FinanceSubject, owner_user_id).where(FinanceSubject.id == subject_id)
-    return (await db.exec(query)).first()
+    return await live_row(db, FinanceSubject, subject_id, owner_user_id)

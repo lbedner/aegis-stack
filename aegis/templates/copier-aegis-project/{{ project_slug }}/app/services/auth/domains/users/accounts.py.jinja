@@ -15,8 +15,8 @@ from app.core.security import get_password_hash, verify_password
 from app.core.time import utcnow
 {%- if include_auth_rbac %}
 from app.core.visitor import GUEST_EMAIL
-from app.services.auth.domains.users.queries import member_count
 {%- endif %}
+from app.services.auth.domains.users.queries import {% if include_auth_rbac %}member_count, {% endif %}people
 from app.services.auth.domains.users.base import (
     FixedRoleError as FixedRoleError,
     RegistrationClosedError as RegistrationClosedError,
@@ -27,6 +27,7 @@ from app.services.auth.domains.users.deletion import DeletionMixin
 from app.services.auth.domains.users.hooks import run_post_user_created
 from app.services.auth.domains.users.passwords import PasswordsMixin
 from app.services.auth.domains.users.verification import VerificationMixin
+from app.services.shared.queries import live, live_filters, live_row
 {% if include_auth_org %}
 from app.models.org import (
     ORG_ROLE_OWNER,
@@ -108,30 +109,21 @@ class UserService(
 
     async def get_user_by_email(self, email: str) -> User | None:
         """Get user by email address asynchronously. Skips soft-deleted users."""
-        statement = select(User).where(
-            User.email == email.lower(),
-            User.deleted_at.is_(None),
-        )
+        statement = live(User, None).where(User.email == email.lower())
         result = await self.db.exec(statement)
         return result.first()
 
     async def get_user_by_id(self, user_id: int) -> User | None:
-        """Get user by ID, skipping soft-deleted rows.
-
-        ``Session.get`` not ``select()``: the identity map answers a repeat PK
-        lookup without SQL, and ``deleted_at`` is filtered here instead.
-        """
-        user = await self.db.get(User, user_id)
-        return None if user is None or user.deleted_at is not None else user
+        """Get user by ID, skipping soft-deleted rows."""
+        return await live_row(self.db, User, user_id, None)
 
     async def get_users_by_ids(self, user_ids: list[int]) -> dict[int, User]:
         """``{id: user}`` for the given ids in one query; soft-deleted and
         unknown ids are absent."""
         if not user_ids:
             return {}
-        statement = select(User).where(
-            User.id.in_(user_ids),  # type: ignore[union-attr]
-            User.deleted_at.is_(None),
+        statement = live(User, None).where(
+            User.id.in_(user_ids)  # type: ignore[union-attr]
         )
         result = await self.db.exec(statement)
         return {user.id: user for user in result.all() if user.id is not None}
@@ -144,7 +136,7 @@ class UserService(
             return {}
         statement = select(User.email, User.id).where(
             User.email.in_(wanted),  # type: ignore[attr-defined]
-            User.deleted_at.is_(None),
+            *live_filters(User, None),
         )
         result = await self.db.exec(statement)
         return dict(result.all())  # type: ignore[arg-type]
@@ -188,13 +180,8 @@ class UserService(
 {% endif %}
 
     async def list_users(self) -> list[User]:
-        """List all users in the system asynchronously. Skips soft-deleted
-        users and row 0, the finance owner placeholder, which is no person."""
-        statement = (
-            select(User)
-            .where(User.deleted_at.is_(None), User.id != 0)
-            .order_by(User.created_at.desc())
-        )
+        """List all users in the system asynchronously: the ``people``."""
+        statement = select(User).where(*people()).order_by(User.created_at.desc())
         result = await self.db.exec(statement)
         return list(result.all())
 
@@ -210,7 +197,7 @@ class UserService(
         pattern = f"{prefix}%@{domain}"
         statement = select(User.email).where(
             User.email.like(pattern),
-            User.deleted_at.is_(None),
+            *live_filters(User, None),
         )
         result = await self.db.exec(statement)
         return list(result.all())
@@ -268,11 +255,9 @@ class UserService(
                 # - truly missing (hard delete or never existed) → delete
                 #   the orphan identity row and fall through to Path 2/3
                 #   for a fresh signup.
-                raw_user = (
-                    await self.db.exec(
-                        select(User).where(User.id == identity.user_id)
-                    )
-                ).first()
+                raw_user = await live_row(
+                    self.db, User, identity.user_id, None, with_deleted=True
+                )
                 if raw_user is not None and raw_user.deleted_at is not None:
                     # Same conflict guard as ``restore_user``: if someone
                     # re-registered with this email while the user was
@@ -281,9 +266,8 @@ class UserService(
                     # identity and fall through so Path 2/3 produces a
                     # fresh account (best-effort UX; admin can hard-delete
                     # the soft-deleted row later if needed).
-                    conflict_stmt = select(User).where(
+                    conflict_stmt = live(User, None).where(
                         User.email == raw_user.email,
-                        User.deleted_at.is_(None),
                         User.id != raw_user.id,
                     )
                     conflict = (await self.db.exec(conflict_stmt)).first()

@@ -4,19 +4,20 @@ the ClickHouse query, and the shapes of what is kept.
 """
 
 from datetime import datetime
+from typing import Any
 
 import httpx
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.insights import schemas
 from app.services.insights.adapters.collectors import base
 from app.services.insights.adapters.collectors.base import CollectionResult
 from app.services.insights.adapters.collectors.github_traffic import (
     GitHubTrafficCollector,
 )
 from app.services.insights.constants import MetricKeys, Periods, SourceKeys
-from app.services.insights.schemas import ReferrerEntry, StarProfileMetadata
 
 from ._collector_fixtures import collector_kwargs, seed_project_for_collector
 from .test_collector_service import seed_source, written
@@ -139,13 +140,48 @@ def test_a_result_starts_with_nothing_done() -> None:
     assert (result.records_broken, result.error, result.skipped) == ([], None, False)
 
 
-def test_a_count_is_never_negative() -> None:
-    with pytest.raises(ValidationError):
-        CollectionResult(source_key="test", success=True, rows_written=-1)
-    with pytest.raises(ValidationError):
-        ReferrerEntry(views=-1, uniques=0)
+@pytest.mark.parametrize(
+    ("kind", "needs", "counts"),
+    [
+        (
+            CollectionResult,
+            {"source_key": "test", "success": True},
+            ["rows_written", "rows_skipped"],
+        ),
+        (
+            schemas.StarProfileMetadata,
+            {"username": "one"},
+            ["followers", "following", "public_repos", "stars_given"],
+        ),
+        (schemas.PlausiblePageEntry, {"url": "/"}, ["visitors", "pageviews"]),
+        (schemas.PlausibleCountryEntry, {"country": "US"}, ["visitors"]),
+        (schemas.PlausibleSourceEntry, {"source": "Google"}, ["visitors"]),
+        (schemas.RedditPostMetadata, {"post_id": "1"}, ["comments"]),
+    ],
+)
+def test_a_count_is_none_unless_told_and_never_less(
+    kind: type[BaseModel], needs: dict[str, Any], counts: list[str]
+) -> None:
+    assert set(kind(**needs).model_dump(include=set(counts)).values()) == {0}
+    assert kind(**needs, **dict.fromkeys(counts, 0))
+    for name in counts:
+        with pytest.raises(ValidationError):
+            kind(**needs, **{name: -1})
+
+
+def test_what_github_counts_may_be_none_but_not_less() -> None:
+    page = {"path": "/", "title": "Home"}
+    for views, uniques in ((-1, 0), (0, -1)):
+        with pytest.raises(ValidationError):
+            schemas.ReferrerEntry(views=views, uniques=uniques)
+        with pytest.raises(ValidationError):
+            schemas.PopularPathEntry(**page, views=views, uniques=uniques)
+    assert schemas.ReferrerEntry(views=0, uniques=0)
+    assert schemas.PopularPathEntry(**page, views=0, uniques=0)
+    assert set(schemas.ActivitySummaryMetadata().model_dump().values()) == {0}
+    assert set(schemas.PyPIVersionDetail().model_dump().values()) == {0}
 
 
 def test_a_profile_needs_only_its_name() -> None:
-    minimal = StarProfileMetadata(username="anonymous")
+    minimal = schemas.StarProfileMetadata(username="anonymous")
     assert (minimal.followers, minimal.location) == (0, None)

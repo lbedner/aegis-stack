@@ -47,9 +47,4 @@ def _discover() -> dict[str, Blueprint]:
 BLUEPRINTS: dict[str, Blueprint] = _discover()
 
 
-def get_blueprint(slug: str) -> Blueprint | None:
-    """The registered blueprint for ``slug``, or None."""
-    return BLUEPRINTS.get(slug)
-
-
-__all__ = ["BLUEPRINTS", "Blueprint", "blueprint_selection", "get_blueprint"]
+__all__ = ["BLUEPRINTS", "Blueprint", "blueprint_selection"]

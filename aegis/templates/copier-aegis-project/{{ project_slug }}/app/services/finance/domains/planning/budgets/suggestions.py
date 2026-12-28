@@ -9,14 +9,16 @@ writes a line, which is ``lines``) lands here as a dismissal marker.
 from __future__ import annotations
 
 import statistics
+from collections import Counter
 from datetime import date
 
+from app.core.time import shift_month
 from app.services.finance.constants import UNCATEGORIZED_CATEGORY_NAMES
 from app.services.finance.domains.detection.insights.commitments import (
-    MONTHLY_FACTOR,
     is_commitment,
-    is_paused,
+    is_quiet,
 )
+from app.services.finance.domains.detection.insights.formatting import month_key
 from app.services.finance.domains.ledger import categories
 from app.services.finance.domains.ledger import queries as ledger_queries
 from app.services.finance.domains.planning import recurring
@@ -62,11 +64,6 @@ _BUDGET_MAX_UNUSUAL_MONTHS = 1
 _BUDGET_MIN_AMOUNT = 2_000
 
 
-# Share of a category's monthly spend that bills must already account
-# for before a budget line on it would be double-counting.
-_BUDGET_BILLED_SHARE = 0.6
-
-
 async def suggest_budget_lines(
     db: AsyncSession,
     *,
@@ -86,37 +83,28 @@ async def suggest_budget_lines(
     already set a line for.
     """
     today = today or current_date()
-    current = today.year * 12 + today.month - 1
-    first = current - _BUDGET_LOOKBACK_MONTHS
+    # Complete months only - the current one is still filling up and would
+    # drag every suggestion down.
+    rows = await queries.categorized_outflow_history(
+        db,
+        owner_user_id=owner_user_id,
+        start=shift_month(today, -_BUDGET_LOOKBACK_MONTHS),
+        end=today.replace(day=1),
+    )
+    per_month: dict[int, Counter[str]] = {}
+    for category_id, day, amount in rows:
+        per_month.setdefault(category_id, Counter())[month_key(day)] -= amount
 
-    rows = await queries.categorized_outflow_history(db, owner_user_id=owner_user_id)
-
-    per_month: dict[int, dict[int, int]] = {}
-    for txn in rows:
-        index = txn.date_.year * 12 + txn.date_.month - 1
-        # Complete months only - the current one is still filling up
-        # and would drag every suggestion down.
-        if not (first <= index < current):
-            continue
-        per_month.setdefault(txn.category_id, {}).setdefault(index, 0)
-        per_month[txn.category_id][index] += -txn.amount
-
-    # A category is "already billed" if any live stream carries it -
-    # or if the category INFERRED from a stream's own transactions
-    # matches. Most bills carry no stored category (the column is a
-    # provider field the detector never fills), so checking the stored
-    # one alone missed nearly every real overlap: a $460 productivity
-    # subscription was suggested as a budget line while also being
-    # billed, which would charge the forecast twice.
-    live_streams = await recurring.queries.all_live_streams(db)
-    # How much of each category the bills already account for, per
-    # month. Presence is the wrong test: nearly every stream INFERS a
-    # category from its transactions, so one detected rhythm holding a
-    # single grocery charge would block the whole groceries budget
-    # (19 suggestions collapsed to 2 when tried that way). Magnitude
-    # is the right test - if bills already cover most of what a
-    # category costs, budgeting it too charges the forecast twice; if
-    # they cover a sliver, the budget is still the useful number.
+    # What the forecast already charges: the bills the user stated or
+    # confirmed. A detected rhythm projects nothing, so it covers nothing
+    # - counting those let 19 shopping streams block the groceries budget.
+    bills = [
+        stream
+        for stream in await recurring.queries.all_live_streams(
+            db, owner_user_id=owner_user_id
+        )
+        if is_commitment(stream) and not is_quiet(stream, today)
+    ]
     all_categories = await ledger_queries.all_categories(
         db, owner_user_id=owner_user_id
     )
@@ -129,52 +117,21 @@ async def suggest_budget_lines(
     # "Transfer" at $1,599/month, money moving between the user's own
     # accounts.
     spendable = {c.id for c in all_categories if c.classification == "expense"}
-    inferred = await recurring.stream_category_names(db, [s.id for s in live_streams])
-    billed_per_month: dict[int, int] = {}
-    # Categories a CONFIRMED bill claims. Presence, not magnitude: the
-    # user already said this money is a bill, so no arithmetic gets to
-    # re-suggest it - the magnitude test below stays for unconfirmed
-    # detector rhythms only (where it is what keeps one grocery-store
-    # rhythm from blocking the whole groceries budget).
-    # A confirmed bill stripped of its members infers nothing from them
-    # (the Mortgage bill sat at 0 members and Mortgage got suggested).
-    # The stream's own name through the alias table is the fallback
-    # signal - resolved for every such stream in one query up front.
-    fallback_names = {
-        stream.name
-        for stream in live_streams
-        if not (stream.is_muted or is_paused(stream))
-        and bool(stream.is_user_confirmed or stream.source == "user")
-        and (stream.category_id or by_name.get(inferred.get(stream.id, ""))) is None
+    # Most bills carry no category of their own (the column is a provider
+    # field the detector never fills): it is inferred from what their
+    # payments are filed under, and for one with no payments either, from
+    # its name through the alias table. Presence, not magnitude: the user
+    # already said this money is a bill.
+    inferred = await recurring.stream_category_names(db, [b.id for b in bills])
+    billed = {
+        bill.id: bill.category_id or by_name.get(inferred.get(bill.id, ""))
+        for bill in bills
     }
-    alias_fallback = await ledger_queries.category_alias_ids(
-        db, fallback_names, owner_user_id=owner_user_id
+    unfiled = {bill.name for bill in bills if billed[bill.id] is None}
+    by_alias = await ledger_queries.category_alias_ids(
+        db, unfiled, owner_user_id=owner_user_id
     )
-
-    confirmed_categories: set[int] = set()
-    for stream in live_streams:
-        if stream.is_muted or is_paused(stream):
-            continue
-        confirmed = bool(stream.is_user_confirmed or stream.source == "user")
-        category_id = stream.category_id or by_name.get(inferred.get(stream.id, ""))
-        if category_id is None and confirmed:
-            category_id = alias_fallback.get(stream.name)
-        if category_id is None:
-            continue
-        if confirmed:
-            confirmed_categories.add(category_id)
-            continue
-        # Only what the FORECAST charges can double-count. Most
-        # merchant rhythms fail the commitment gate and project
-        # nothing - counting them here blocked groceries with 19
-        # shopping streams that never touch the balance.
-        if not is_commitment(stream):
-            continue
-        amount = stream.amount
-        factor = MONTHLY_FACTOR.get(stream.frequency, 0)
-        billed_per_month[category_id] = billed_per_month.get(category_id, 0) + int(
-            amount * factor
-        )
+    billed_categories = {billed[b.id] or by_alias.get(b.name) for b in bills}
     budget = await get_or_create_budget(
         db, owner_user_id=owner_user_id, period_month=current_period_month(today)
     )
@@ -182,10 +139,7 @@ async def suggest_budget_lines(
         line.category_id
         for line in await queries.budget_lines_with_category(db, budget.id)
     }
-    names = {
-        c.id: c.name
-        for c in await ledger_queries.all_categories(db, owner_user_id=owner_user_id)
-    }
+    names = {c.id: c.name for c in all_categories}
 
     picks: list[BudgetSuggestion] = []
     for category_id, months in per_month.items():
@@ -194,7 +148,7 @@ async def suggest_budget_lines(
         # declined suggestion is excluded by the same set as a set one.
         if category_id in already:
             continue
-        if category_id in confirmed_categories:
+        if category_id in billed_categories:
             continue
         if category_id not in spendable:
             continue
@@ -216,11 +170,6 @@ async def suggest_budget_lines(
         high = amount * (1 + _BUDGET_UNUSUAL_BAND)
         unusual = sum(1 for v in spends if v < low or v > high)
         if unusual > _BUDGET_MAX_UNUSUAL_MONTHS:
-            continue
-        # Bills already cover most of this category - the forecast has
-        # counted it once, and a budget line would count it again.
-        covered = billed_per_month.get(category_id, 0)
-        if covered >= amount * _BUDGET_BILLED_SHARE:
             continue
         picks.append(
             BudgetSuggestion(

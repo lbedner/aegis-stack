@@ -20,6 +20,7 @@ from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.finance.domains.ledger.queries.filters import live_account_ids
 from app.services.finance.models import (
     FinanceAccount,
     FinanceInsight,
@@ -27,7 +28,7 @@ from app.services.finance.models import (
     FinanceTransactionSplit,
 )
 from app.services.finance.utils import transaction_payee_key
-from app.services.shared.queries import owner_filters
+from app.services.shared.queries import live, live_filters, owner_filters
 
 
 def spend_filters(
@@ -38,13 +39,12 @@ def spend_filters(
 ) -> list[object]:
     """The shared "countable spend" predicate: live accounts,
     non-duplicate, report-included outflows from ``start`` (exclusive of
-    ``end`` when given, optionally scoped to ``account_ids``)."""
-    live_accounts = select(FinanceAccount.id).where(FinanceAccount.deleted_at.is_(None))
+    ``end`` when given, optionally scoped to ``account_ids``). The query
+    asks for live transactions itself (``live_filters``)."""
     filters: list[object] = [
-        FinanceTransaction.deleted_at.is_(None),
         FinanceTransaction.dedup_status != "duplicate",
         FinanceTransaction.excluded_from_reports.is_(False),
-        FinanceTransaction.account_id.in_(live_accounts),
+        FinanceTransaction.account_id.in_(live_account_ids()),
         FinanceTransaction.amount < 0,
         FinanceTransaction.date_ >= start,
     ]
@@ -76,7 +76,10 @@ async def spend_by_category(
     wanted = set(category_ids)
     if not wanted:
         return {}
-    filters = _spend_filters(owner_user_id, start, end)
+    filters = [
+        *live_filters(FinanceTransaction, None),
+        *_spend_filters(owner_user_id, start, end),
+    ]
     parent_rows = (
         await db.exec(
             select(
@@ -140,7 +143,7 @@ async def spend_by_payee_key(
                 FinanceTransaction.original_description,
                 FinanceTransaction.name,
                 FinanceTransaction.amount,
-            ).where(*filters)
+            ).where(*live_filters(FinanceTransaction, None), *filters)
         )
     ).all()
     spent: dict[str, int] = {}
@@ -164,10 +167,10 @@ async def goal_transfer_dates(
     rows = (
         await db.exec(
             select(FinanceTransaction.account_id, FinanceTransaction.date_).where(
+                *live_filters(FinanceTransaction, None),
                 FinanceTransaction.account_id.in_(account_ids),
                 FinanceTransaction.is_transfer.is_(True),
                 FinanceTransaction.amount > 0,
-                FinanceTransaction.deleted_at.is_(None),
                 FinanceTransaction.date_ >= start,
                 FinanceTransaction.date_ <= end,
             )
@@ -182,11 +185,9 @@ async def goal_transfer_dates(
 async def accounts_of_type(
     db: AsyncSession, *, account_type: str, owner_user_id: int | None = None
 ) -> list[FinanceAccount]:
-    query = select(FinanceAccount).where(
-        FinanceAccount.deleted_at.is_(None),
-        FinanceAccount.account_type == account_type,
+    query = live(FinanceAccount, owner_user_id).where(
+        FinanceAccount.account_type == account_type
     )
-    query = query.where(*owner_filters(FinanceAccount.owner_user_id, owner_user_id))
     return list((await db.exec(query.order_by(FinanceAccount.id))).all())
 
 

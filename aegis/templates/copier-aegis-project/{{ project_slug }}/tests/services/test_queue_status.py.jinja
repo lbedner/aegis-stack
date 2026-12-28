@@ -75,9 +75,19 @@ def test_taskiq_group_reports_its_own_lag() -> None:
     assert taskiq_group_stats(groups, stream_length=6) == (2, 1, 4, 2)
 
 
-def test_taskiq_group_with_unknown_lag_counts_the_stream() -> None:
-    groups = [{"name": "taskiq", "consumers": 1, "pending": 0, "entries-read": None, "lag": None}]
-    assert taskiq_group_stats(groups, stream_length=5) == (1, 0, 0, 5)
+@pytest.mark.parametrize(
+    ("figures", "stats"),
+    [
+        ({"consumers": 1, "pending": 0, "entries-read": None}, (1, 0, 0, 5)),
+        ({}, (0, 0, 0, 5)),
+    ],
+)
+def test_taskiq_group_with_unknown_lag_counts_the_stream(
+    figures: dict[str, Any], stats: tuple[int, ...]
+) -> None:
+    groups = [{"name": "taskiq", "lag": None} | figures]
+    assert taskiq_group_stats(groups, stream_length=5) == stats
+
 
 def test_only_consumers_seen_lately_count_as_live() -> None:
     """Redis keeps a consumer in the group after its process dies (every

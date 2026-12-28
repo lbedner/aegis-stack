@@ -148,16 +148,16 @@ async def _recompute_snapshots(days: int) -> None:
 
     from app.core.db import get_async_session
     from app.services.finance.service import FinanceAccount, recompute_snapshots
+    from app.services.shared.queries import live_filters
 
     start = current_date() - timedelta(days=max(days, 1) - 1)
     async with get_async_session() as session:
-        owners = (
-            await session.exec(
-                select(FinanceAccount.owner_user_id)
-                .where(FinanceAccount.deleted_at.is_(None))
-                .distinct()
-            )
-        ).all()
+        query = (
+            select(FinanceAccount.owner_user_id)
+            .where(*live_filters(FinanceAccount, None))
+            .distinct()
+        )
+        owners = (await session.exec(query)).all()
         total = 0
         for owner_user_id in owners:
             total += await recompute_snapshots(

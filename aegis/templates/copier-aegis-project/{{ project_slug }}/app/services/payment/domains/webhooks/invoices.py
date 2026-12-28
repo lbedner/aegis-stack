@@ -50,7 +50,9 @@ class InvoiceWebhookMixin(PaymentServiceBase):
                 PaymentTransaction.provider_transaction_id == invoice.id
             )
         )
-        if existing.first():
+        txn = existing.first()
+        # One that failed is paid once a retry goes through.
+        if txn and txn.status != TransactionStatus.FAILED:
             return
 
         provider = await self.get_or_create_provider()
@@ -124,17 +126,24 @@ class InvoiceWebhookMixin(PaymentServiceBase):
         if pi_from_invoice:
             metadata["payment_intent"] = pi_from_invoice
 
-        txn = PaymentTransaction(
-            provider_id=provider.id,  # type: ignore[arg-type]
-            customer_id=customer_id,
-            provider_transaction_id=invoice.id,
-            type=TransactionType.CHARGE,
-            status=TransactionStatus.SUCCEEDED,
-            amount=amount,
-            currency=currency,
-            description=f"Invoice {number}",
-            metadata_=metadata,
-        )
+        paid: dict[str, Any] = {
+            "status": TransactionStatus.SUCCEEDED,
+            "amount": amount,
+            "currency": currency,
+            "description": f"Invoice {number}",
+            "metadata_": metadata,
+        }
+        if txn:  # it failed first: the money is of the day it came
+            now = utcnow()
+            txn.sqlmodel_update(paid | {"created_at": now, "updated_at": now})
+        else:
+            txn = PaymentTransaction(
+                provider_id=provider.id,  # type: ignore[arg-type]
+                customer_id=customer_id,
+                provider_transaction_id=invoice.id,
+                type=TransactionType.CHARGE,
+                **paid,
+            )
         self.db.add(txn)
         await self.db.flush()
 

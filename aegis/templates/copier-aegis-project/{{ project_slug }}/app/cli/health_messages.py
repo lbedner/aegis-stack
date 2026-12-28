@@ -142,8 +142,8 @@ def _translate_health_msg(msg: str) -> str:
             translated = _translate_single_part(part)
             translated_parts.append(translated)
         status = ", ".join(translated_parts)
-        if desc_key:
-            return t("health.labeled", label=t(desc_key), value=status)
+        label = t(desc_key) if desc_key else desc
+        return t("health.labeled", label=label, value=status)
 
     # No translation found — return original
     return msg

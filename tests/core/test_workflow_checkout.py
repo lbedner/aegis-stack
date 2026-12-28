@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import yaml
 
-from tests.core.test_dev_deps_one_mechanism import _render
+from tests.core._compose import render
 
 WORKFLOWS = Path(__file__).parents[2] / ".github/workflows"
 
@@ -46,7 +46,7 @@ ON_EVERY_PUSH = ["ci.yml", "generated"]
 def _workflow(name: str) -> dict[Any, Any]:
     # Not ``str`` keys: PyYAML reads the bare ``on`` key as the boolean True.
     if name in GENERATED:
-        text = _render(".github/workflows/ci.yml.jinja", **GENERATED[name])
+        text = render(".github/workflows/ci.yml.jinja", **GENERATED[name])
     else:
         text = (WORKFLOWS / name).read_text()
     workflow: dict[Any, Any] = yaml.safe_load(text)

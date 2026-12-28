@@ -61,9 +61,11 @@ class TestRuntimeWebhookUrl:
         set_runtime_webhook_url(None)
         assert get_webhook_url() == static
 
-    async def test_link_token_carries_the_resolved_webhook(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("redirect", [None, "https://app.example/oauth"])
+    async def test_link_token_carries_the_webhook_and_where_to_return(
+        self, redirect: str | None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setattr(plaid_mod.settings, "PLAID_REDIRECT_URI", redirect)
         set_runtime_webhook_url(_WEBHOOK)
         captured: dict[str, Any] = {}
 
@@ -76,9 +78,11 @@ class TestRuntimeWebhookUrl:
             client_id="id", secret="sec", environment="sandbox"
         )
 
-        await client.create_link_token(user_id=1)
+        token = await client.create_link_token(user_id=1)
 
+        assert (token, captured["products"]) == ("lt-1", ["transactions"])
         assert captured["webhook"] == _WEBHOOK
+        assert captured.get("redirect_uri") == redirect
 
 
 @pytest.mark.parametrize(

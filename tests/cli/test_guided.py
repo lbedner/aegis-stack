@@ -1,831 +1,546 @@
-"""The guided setup is a renderer over the shared selection engine.
+"""The guided setup draws the shared selection engine; it has no rules of
+its own.
 
-These drive ``GuidedSelectionUI`` with scripted keypresses (no TTY, rendering
-no-ops, welcome page skipped) through the real ``run_project_selection``
-engine, asserting the resulting ``ProjectSelection``. They prove the guided
-setup reuses the engine and rules — there is no separate selection logic to
-test, only the key->action wiring. Quick mode and guided mode converge on the
-same state object.
-
-Confirm prompts accept ``y``/``n`` shortcuts; the engine asks about each
-optional component in INFRASTRUCTURE_ORDER, then every service in the
-order ``asked_services`` gives.
+Scripted keys drive ``GuidedSelectionUI`` (no terminal, nothing drawn, the
+welcome page skipped) through the real engine. The engine asks about each
+optional component in INFRASTRUCTURE_ORDER, then every service in the order
+``asked_services`` gives. ``y`` and ``n`` answer; enter takes the focused choice.
 """
 
 from __future__ import annotations
 
-import pytest
+import dataclasses
+import io
+from operator import methodcaller
+from pathlib import Path
 
+import pytest
+import typer
+from rich.console import Console
+
+import aegis.cli.guided as guided
+from aegis.cli.build_plan import BuildPlan
 from aegis.cli.guided import (
+    _NEON_DOCS_URL,
     GuidedBuildError,
     GuidedSelectionUI,
+    _Choice,
+    _fit_url,
     run_guided_init_flow,
     run_guided_selection,
 )
 from aegis.cli.interactive import run_project_selection
+from aegis.commands.init import _print_replay
 from aegis.constants import ComponentNames
+from aegis.core.build_reporter import BuildReporter
+from aegis.core.components import COMPONENTS
+from aegis.core.plugins.spec import PluginSpec
+from aegis.core.selection import build_replay_command
 from aegis.core.services import SERVICES
 from tests.cli.test_utils import asked_services
 
-
-def _ui(keys: list[str]) -> GuidedSelectionUI:
-    """A scripted UI that declines whatever the script did not cover.
-
-    A test scripts the screens it cares about and means "no" to the rest.
-    Without the padding, adding a service turns every partial script in
-    this file into a StopIteration that says nothing about what broke.
-    Bounded, so a script that never reaches the review screen still
-    fails loudly rather than looping forever.
-    """
-    return GuidedSelectionUI(keys=list(keys) + ["n"] * _expected_screen_count())
-
-
-def _drive(keys: list[str]):
-    return run_guided_selection(_ui(keys))
-
-
-def _expected_screen_count() -> int:
-    """One journal entry per screen the guided flow asks about.
-
-    Derived rather than hardcoded: adding an optional component or a
-    service adds a screen, and a literal count turns that into a failing
-    test in an unrelated file with a number for a message.
-    """
-    return len(ComponentNames.INFRASTRUCTURE_ORDER) + len(SERVICES)
-
-
-# Every component in INFRASTRUCTURE_ORDER, then every service. (redis is
-# skipped entirely when an accepted worker already bundled it.)
-_DECLINE_ALL = ["n"] * _expected_screen_count()
-
 # One "no" per optional component: where the service screens start.
-_DECLINE_COMPONENTS = ["n"] * len(ComponentNames.INFRASTRUCTURE_ORDER)
+_NO_COMPONENTS = ["n"] * len(ComponentNames.INFRASTRUCTURE_ORDER)
+_DECLINE_ALL = _NO_COMPONENTS + ["n"] * len(SERVICES)
 
-
-def _before(service: str) -> list[str]:
-    """One "no" for each service screen ahead of ``service``."""
-    return ["n"] * asked_services().index(service)
-
-
-# The full init flow opens with the starting-point screen; enter selects
-# Blank canvas. (run_guided_selection alone never shows it.)
+# What the full flow opens with: enter on Blank canvas.
 _BLANK = ["\r"]
 
+_DATABASE = ["n", "n", "y", "\r"]
+# The scheduler's own screen offers In-memory, SQLite, PostgreSQL.
+_SCHEDULER_POSTGRES = ["n", "y", "right", "right", "\r"]
+_TO_AI = ["n"] * asked_services().index("ai")
+_AI = _NO_COMPONENTS + _TO_AI + ["y", "\r"]  # and its default framework
+_NEXT = ["up", "\r"]  # on a list of many, up wraps to Continue
 
-class TestGuidedDrivesEngine:
-    def test_decline_everything(self) -> None:
-        state = _drive(_DECLINE_ALL)
-        assert state.components == []
-        assert state.services == []
 
-    def test_add_database_only(self) -> None:
-        # yes only on the 3rd confirm (database); engine screen -> enter = SQLite
-        keys = ["n", "n", "y", "\r"] + ["n"] * 13
-        state = _drive(keys)
-        assert state.components == ["database"]
-        assert state.services == []
+def _ui(keys: list[str]) -> GuidedSelectionUI:
+    """A scripted UI that says no to every screen the script does not reach."""
+    return GuidedSelectionUI(keys=keys + _DECLINE_ALL)
 
-    def test_add_database_postgres_neon(self) -> None:
-        # database yes -> engine: right+enter = PostgreSQL -> host: right+enter
-        # = Neon. Encodes as database[neon] (engine normalizes to postgres).
-        keys = ["n", "n", "y", "right", "\r", "right", "\r"] + ["n"] * 13
-        state = _drive(keys)
-        assert state.components == ["database[neon]"]
-        assert state.postgres_provider == "neon"
 
-    def test_add_database_postgres_container(self) -> None:
-        # database yes -> engine: right+enter = PostgreSQL -> host: enter =
-        # local container (the default). Encodes as database[postgres].
-        keys = ["n", "n", "y", "right", "\r", "\r"] + ["n"] * 13
-        state = _drive(keys)
-        assert state.components == ["database[postgres]"]
-        assert state.postgres_provider == "container"
+class TestSelection:
+    @pytest.mark.parametrize(
+        ("keys", "components", "services", "accepted"),
+        [
+            pytest.param([], [], [], [], id="nothing"),
+            pytest.param(
+                _DATABASE, ["database"], [], ["Database ✓ sqlite"], id="database"
+            ),
+            pytest.param(
+                ["n", "n", "y", "right", "\r", "\r"],
+                ["database[postgres]"],
+                [],
+                ["Database ✓ postgres container"],
+                id="database-postgres",
+            ),
+            pytest.param(
+                ["n", "n", "y", "right", "\r", "right", "\r"],
+                ["database[neon]"],
+                [],
+                ["Database ✓ postgres neon"],
+                id="database-neon",
+            ),
+            # It brings redis, whose own screen is then not shown.
+            pytest.param(
+                ["y", "\r"],
+                ["redis", "worker"],
+                [],
+                ["Worker ✓ arq", "Cache/Broker/Pubsub ✓"],
+                id="worker",
+            ),
+            # What it keeps its jobs in is the stack's database: its host is
+            # asked here, and the database gets a crumb of its own.
+            pytest.param(
+                [*_SCHEDULER_POSTGRES, "\r"],
+                ["scheduler[postgres]", "database[postgres]"],
+                [],
+                ["Scheduler ✓ postgres", "Database ✓ postgres"],
+                id="scheduler-postgres",
+            ),
+            pytest.param(
+                [*_SCHEDULER_POSTGRES, "right", "\r"],
+                ["scheduler[postgres]", "database[neon]"],
+                [],
+                ["Scheduler ✓ postgres", "Database ✓ neon"],
+                id="scheduler-neon",
+            ),
+            # The last yes is to the database it needs.
+            pytest.param(
+                [*_NO_COMPONENTS, "y", "right", "\r", "y"],
+                [],
+                ["auth[rbac]"],
+                ["Database ✓", "Auth ✓ rbac"],
+                id="auth",
+            ),
+            pytest.param(
+                _NO_COMPONENTS
+                + [
+                    "y" if s in ("comms", "insights", "payment") else "n"
+                    for s in asked_services()
+                ],
+                [],
+                ["comms", "insights", "payment"],
+                ["Comms ✓", "Insights ✓", "Payment ✓"],
+                id="services-with-nothing-to-ask",
+            ),
+            # RAG yes, voice no, then where RAG embeds.
+            pytest.param(
+                [*_AI, "\r", *_NEXT, "y", "n", "\r"],
+                [],
+                ["ai[memory,pydantic-ai,public,rag]"],
+                ["AI ✓ pydantic-ai memory public rag out"],
+                id="ai-rag",
+            ),
+            pytest.param(
+                [*_AI, "right", "\r", *_NEXT, "n", "n"],
+                ["database[sqlite]"],
+                ["ai[sqlite,pydantic-ai,public]"],
+                ["Database ✓ sqlite", "AI ✓ pydantic-ai sqlite public"],
+                id="ai-sqlite",
+            ),
+            pytest.param(
+                [*_AI, "right", "right", "\r", *_NEXT, "n", "n", "right", "\r"],
+                ["database[neon]"],
+                ["ai[postgres,pydantic-ai,public]"],
+                ["Database ✓ neon", "AI ✓ pydantic-ai postgres public"],
+                id="ai-neon",
+            ),
+            # The stack has a database: AI keeps to it, and does not ask.
+            pytest.param(
+                _DATABASE + _NO_COMPONENTS[3:] + [*_TO_AI, "y", "\r", *_NEXT, "n", "n"],
+                ["database"],
+                ["ai[sqlite,pydantic-ai,public]"],
+                ["Database ✓ sqlite", "AI ✓ pydantic-ai public"],
+                id="ai-beside-a-database",
+            ),
+            pytest.param(
+                [*_SCHEDULER_POSTGRES, "\r"]
+                + _NO_COMPONENTS[3:]
+                + [*_TO_AI, "y", "\r", *_NEXT, "n", "n"],
+                ["scheduler[postgres]", "database[postgres]"],
+                ["ai[postgres,pydantic-ai,public]"],
+                [
+                    "Scheduler ✓ postgres",
+                    "Database ✓ postgres",
+                    "AI ✓ pydantic-ai public",
+                ],
+                id="ai-beside-a-scheduler-on-postgres",
+            ),
+            # Enter on a provider ticks it, beside the one ticked already.
+            pytest.param(
+                [*_AI, "\r", "down", "\r", "up", *_NEXT, "n", "n"],
+                [],
+                ["ai[memory,pydantic-ai,public,openai]"],
+                ["AI ✓ pydantic-ai memory public,openai"],
+                id="ai-two-providers",
+            ),
+            # None ticked is the free one.
+            pytest.param(
+                [*_AI, "\r", " ", *_NEXT, "n", "n"],
+                [],
+                ["ai[memory,pydantic-ai,public]"],
+                ["AI ✓ pydantic-ai memory"],
+                id="ai-no-provider",
+            ),
+            # "s" says no to the components, and still asks about services.
+            pytest.param(
+                ["s", "y", "right", "\r", "y"],
+                [],
+                ["auth[rbac]"],
+                ["Database ✓", "Auth ✓ rbac"],
+                id="skip-to-services",
+            ),
+            # esc asks the last screen again, and what its answer brought goes.
+            pytest.param(["esc"], [], [], [], id="back-at-the-first-screen"),
+            pytest.param(["y", "esc"], [], [], [], id="back-to-the-worker"),
+            pytest.param(
+                ["y", "\r", "esc", "esc", "n"], [], [], [], id="back-past-its-redis"
+            ),
+            # The screen comes back on PostgreSQL: twice left is In-memory.
+            pytest.param(
+                [*_SCHEDULER_POSTGRES, "esc", "left", "left", "\r"],
+                ["scheduler"],
+                [],
+                ["Scheduler ✓ memory"],
+                id="back-past-its-database",
+            ),
+        ],
+    )
+    def test_what_the_keys_select(
+        self,
+        keys: list[str],
+        components: list[str],
+        services: list[str],
+        accepted: list[str],
+    ) -> None:
+        ui = _ui(keys)
+        state = run_guided_selection(ui)
 
-    def test_worker_bundles_redis_via_engine_rules(self) -> None:
-        # Worker leads the order now; accepting it pulls redis in AND
-        # skips the redis screen entirely (no point asking for something
-        # already added). worker(y) backend(enter), then decline the
-        # remaining 5 asked components and all 7 services.
-        keys = ["y", "\r"] + ["n"] * 14
-        state = _drive(keys)
-        assert "redis" in state.components
-        assert "worker" in state.components
+        assert (state.components, state.services) == (components, services)
+        on_postgres = "scheduler[postgres]" in components
+        assert state.scheduler_backend == ("postgres" if on_postgres else "memory")
+        on_neon = "database[neon]" in components
+        assert state.postgres_provider == ("neon" if on_neon else "container")
+        # The trail has one crumb a part, whether asked about or brought.
+        assert [c for c in ui.breadcrumbs if not c.endswith(" ✗")] == accepted
+        assert len(ui.breadcrumbs) == len(_DECLINE_ALL)
 
-    def test_scheduler_persistence_sets_engine(self) -> None:
-        # decline worker, accept scheduler, then the single backend
-        # screen: chips are [In-memory, SQLite, PostgreSQL] — right twice
-        # lands on PostgreSQL, then the host screen: enter = local
-        # container. Database is auto-skipped; redis still asks.
-        keys = ["n", "y", "right", "right", "\r", "\r"] + ["n"] * 13
-        state = _drive(keys)
-        assert "scheduler[postgres]" in state.components
-        assert "database[postgres]" in state.components
-        assert state.scheduler_backend == "postgres"
-        assert state.postgres_provider == "container"
+    @pytest.mark.parametrize(
+        ("keys", "components"),
+        [(["f"], []), (["y", "\r", "f"], ["redis", "worker"])],
+    )
+    def test_finish_says_no_to_the_rest(
+        self, keys: list[str], components: list[str]
+    ) -> None:
+        ui = GuidedSelectionUI(keys=keys)
+        state = run_guided_selection(ui)
 
-    def test_scheduler_postgres_persistence_offers_neon(self) -> None:
-        # The scheduler is what pulls the database in, so IT must ask the
-        # container-vs-Neon question — right+enter on the host screen picks
-        # Neon and the auto-added database encodes it.
-        keys = ["n", "y", "right", "right", "\r", "right", "\r"] + ["n"] * 13
-        state = _drive(keys)
-        assert "scheduler[postgres]" in state.components
-        assert "database[neon]" in state.components
-        assert state.postgres_provider == "neon"
-
-    def test_auth_configures_level(self) -> None:
-        # decline all 8 components, accept auth, pick RBAC (right+enter), then
-        # confirm the "auth needs a database" prompt (y), decline the rest.
-        keys = _DECLINE_COMPONENTS + ["y", "right", "\r", "y"] + ["n"] * 7
-        state = _drive(keys)
-        assert "auth[rbac]" in state.services
-
-    def test_offers_all_registered_services(self) -> None:
-        # comms, insights, and payment were silently skipped by the old
-        # hand-written AUTH/AI/CONTENT trio; accepting their confirms must
-        # now land them in the selection.
-        wanted = {"payment", "comms", "insights"}
-        keys = _DECLINE_COMPONENTS + [
-            "y" if s in wanted else "n" for s in asked_services()
-        ]
-        state = _drive(keys)
-        assert state.services == [s for s in asked_services() if s in wanted]
-
-    def test_ai_rag_and_voice_toggles(self) -> None:
-        # Accept AI: framework chip (enter = pydantic-ai), storage chip
-        # (enter = memory), providers (up wraps to Continue, enter keeps
-        # the recommended default), rag yes, voice no, where RAG embeds
-        # (enter = the embeddings server); rest declined.
-        keys = (
-            _DECLINE_COMPONENTS
-            + _before("ai")
-            + ["y", "\r", "\r", "up", "\r", "y", "n", "\r"]
-        )
-        keys += ["n", "n", "n", "n"]
-        state = _drive(keys)
-        assert state.services == ["ai[memory,pydantic-ai,public,rag]"]
-
-    def test_ai_postgres_storage_offers_neon(self) -> None:
-        # AI is what pulls the database in here: storage chips right twice
-        # = PostgreSQL, then after the AI screens the host question fires —
-        # right+enter picks Neon for the auto-added database.
-        keys = (
-            _DECLINE_COMPONENTS
-            + _before("ai")
-            + ["y", "\r"]  # ai y -> framework
-            + ["right", "right", "\r"]  # storage: PostgreSQL
-            + ["up", "\r"]  # providers: Continue with the default
-            + ["n", "n"]  # rag, voice
-            + ["right", "\r"]  # PostgreSQL host: Neon
-            + ["n", "n", "n", "n"]  # comms, insights, blog, finance
-        )
-        state = _drive(keys)
-        assert state.services == ["ai[postgres,pydantic-ai,public]"]
-        assert "database[neon]" in state.components
-        assert state.postgres_provider == "neon"
-
-    def test_ai_storage_question_skipped_with_scheduler_postgres(self) -> None:
-        # One datastore, used everywhere: scheduler persistence picked
-        # postgres, so AI never asks about storage — conversations persist
-        # to the project database, full stop.
-        keys = (
-            ["n", "y", "right", "right", "\r", "\r"]  # worker n, scheduler ->
-            # postgres, host -> local container
-            + _DECLINE_COMPONENTS[3:]  # every component after the database
-            # (db auto-skipped)
-            + _before("ai")
-            + [
-                "y",
-                "\r",
-                "up",
-                "\r",
-                "n",
-                "n",
-            ]  # ai y -> framework, providers (Continue), rag n, voice n
-            # (NO storage screen)
-            + ["n", "n", "n", "n"]  # comms, insights, blog, finance
-        )
-        state = _drive(keys)
-        assert "ai[postgres,pydantic-ai,public]" in state.services
-        db_entries = [c for c in state.components if c.startswith("database")]
-        assert db_entries == ["database[postgres]"]
-
-    def test_ai_storage_question_skipped_with_plain_database(self) -> None:
-        # A plain database selection means the default engine (sqlite); AI
-        # persists to it without asking.
-        keys = (
-            [
-                "n",
-                "n",
-                "y",
-                "\r",
-            ]  # database accepted, engine=sqlite
-            + _DECLINE_COMPONENTS[3:]  # every component after the database
-            + _before("ai")
-            + ["y", "\r", "up", "\r", "n", "n"]  # ai: framework,
-            # providers (Continue), rag, voice — no storage screen
-            + ["n", "n", "n", "n"]
-        )
-        state = _drive(keys)
-        assert "ai[sqlite,pydantic-ai,public]" in state.services
-        assert "database" in state.components
-
-    def test_ai_provider_multi_select_adds_providers(self) -> None:
-        # LLM7.io is pre-checked (recommended); enter on a focused row
-        # TOGGLES it (OpenAI here), and only Continue advances.
-        keys = (
-            _DECLINE_COMPONENTS
-            + _before("ai")
-            + ["y", "\r", "\r"]  # ai y, framework, storage memory
-            + ["down", "\r", "up", "up", "\r"]  # toggle openai via enter,
-            # wrap up to Continue, accept
-            + ["n", "n"]  # rag, voice
-            + ["n", "n", "n", "n"]
-        )
-        state = _drive(keys)
-        assert state.services == ["ai[memory,pydantic-ai,public,openai]"]
-
-    def test_ai_provider_none_selected_falls_back_to_default(self) -> None:
-        # Unchecking everything still yields the free tier, like quick mode.
-        keys = (
-            _DECLINE_COMPONENTS
-            + _before("ai")
-            + ["y", "\r", "\r"]
-            + [" ", "up", "\r"]  # uncheck LLM7.io, Continue with none
-            + ["n", "n"]
-            + ["n", "n", "n", "n"]
-        )
-        state = _drive(keys)
-        assert state.services == ["ai[memory,pydantic-ai,public]"]
-
-    def test_finish_declines_everything_remaining(self) -> None:
-        # "f" on the first screen: every remaining question auto-answers
-        # its decline — one key ends the whole selection.
-        state = _drive(["f"])
-        assert state.components == []
-        assert state.services == []
-
-    def test_finish_keeps_earlier_choices(self) -> None:
-        # Accept worker first, then finish: worker (and its bundled redis)
-        # survive; everything after is declined.
-        keys = ["y", "\r", "f"]
-        state = _drive(keys)
-        assert state.components == ["redis", "worker"]
-        assert state.services == []
-
-    def test_finish_journals_skipped_screens_for_back_nav(self) -> None:
-        # The auto-declines are real journal entries: the trail shows every
-        # skipped screen as declined, so esc from review still rewinds.
-        ui = GuidedSelectionUI(keys=["f"])
-        run_guided_selection(ui)
-        assert len(ui.breadcrumbs) == _expected_screen_count()
-        assert all("✗" in crumb for crumb in ui.breadcrumbs)
-
-    def test_skip_to_services_goes_live_at_service_phase(self) -> None:
-        # "s" declines the remaining components but services are still
-        # asked for real — accepting auth here proves the screen was live.
-        keys = ["s", "y", "right", "\r", "y"] + ["n"] * 7
-        state = _drive(keys)
-        assert state.components == []
-        assert "auth[rbac]" in state.services
+        assert (state.components, state.services) == (components, [])
+        # Each skipped screen is in the trail, so esc can go back to it.
+        declined = [c for c in ui.breadcrumbs if c.endswith(" ✗")]
+        assert len(declined) == len(_DECLINE_ALL) - len(components)
 
     def test_quit_aborts(self) -> None:
-        import typer
-
         with pytest.raises(typer.Abort):
-            _drive(["q"])
+            run_guided_selection(_ui(["q"]))
 
-    def test_welcome_consumes_no_keys_in_scripted_mode(self) -> None:
-        """show_welcome must early-return when scripted, so engine key counts
-        in this file stay valid for callers that show the welcome first."""
-        ui = GuidedSelectionUI(keys=list(_DECLINE_ALL))
-        ui.show_welcome()  # must not consume a key
-        state = run_project_selection(ui)
-        assert state.components == []
+    def test_the_opening_pages_take_no_scripted_key(self) -> None:
+        ui = GuidedSelectionUI(keys=["f"])
+        ui.show_welcome()
+        ui.show_core_stack()
 
-    def test_core_stack_page_consumes_no_keys_in_scripted_mode(self) -> None:
-        """show_core_stack is informational chrome like the welcome page —
-        zero keys when scripted, so engine key counts stay valid."""
-        ui = GuidedSelectionUI(keys=list(_DECLINE_ALL))
-        ui.show_core_stack()  # must not consume a key
-        state = run_project_selection(ui)
-        assert state.components == []
-
-
-class TestBackNavigation:
-    """esc rewinds one screen via journal pop + full engine replay."""
-
-    def test_back_revises_previous_answer(self) -> None:
-        # Accept worker, then esc on the backend chips -> worker is
-        # re-asked (journal popped) and this time declined. With worker
-        # gone, redis IS asked, so the full 14 declines follow.
-        keys = ["y", "esc"] + ["n"] * 15
-        state = _drive(keys)
-        assert state.components == []
-
-    def test_back_at_first_question_is_safe(self) -> None:
-        # esc with an empty journal re-shows the welcome (a no-op when
-        # scripted) and re-asks the first question.
-        keys = ["esc"] + ["n"] * 15
-        state = _drive(keys)
-        assert state.components == []
-
-    def test_back_recomputes_dependent_components(self) -> None:
-        # Accept worker (which bundles redis), esc out of the backend chips,
-        # then decline worker -> the auto-added redis must vanish too,
-        # because the engine genuinely re-runs (and the redis screen comes
-        # back, hence 13 trailing declines).
-        keys = ["y", "esc", "n"] + ["n"] * 14
-        state = _drive(keys)
-        assert "worker" not in state.components
-        assert "redis" not in state.components
-        assert state.components == []
+        assert run_project_selection(ui).components == []
 
 
 class TestReviewScreen:
-    """The full flow: questions -> resolved plan -> REVIEW -> confirm/back."""
+    """Each script has the keys its screens read and no more: one screen too
+    many runs out of them."""
 
-    def test_review_enter_confirms_plan(self) -> None:
-        # database accepted (engine screen -> enter = SQLite), everything else
-        # declined, enter on REVIEW.
-        keys = _BLANK + ["n", "n", "y", "\r"] + _DECLINE_ALL[3:] + ["\r"]
-        ui = _ui(keys)
-        plan, _ = run_guided_init_flow("demo", "3.13", ui=ui)
-        assert "database" in plan.components
+    @pytest.mark.parametrize(
+        ("keys", "yes", "components"),
+        [
+            pytest.param(
+                [*_DATABASE, *_DECLINE_ALL[3:], "\r"], False, ["database"], id="enter"
+            ),
+            pytest.param(
+                [*_DATABASE, *_DECLINE_ALL[3:]], True, ["database"], id="yes-skips-it"
+            ),
+            pytest.param(
+                ["y", "\r", *_DECLINE_ALL[2:], "\r"],
+                False,
+                ["redis", "worker"],
+                id="with-what-a-part-brings",
+            ),
+            # The last service taken, then not.
+            pytest.param(
+                [*_DECLINE_ALL[:-1], "y", "esc", "n", "\r"],
+                False,
+                [],
+                id="esc-asks-the-last-again",
+            ),
+        ],
+    )
+    def test_the_plan_is_what_was_reviewed(
+        self, keys: list[str], yes: bool, components: list[str]
+    ) -> None:
+        ui = GuidedSelectionUI(keys=_BLANK + keys)
+        plan, _ = run_guided_init_flow("demo", "3.13", yes=yes, ui=ui)
+
+        assert (plan.components, plan.services) == (components, [])
         assert plan.template_gen is not None
-        assert plan.template_files  # previews resolved for the screen
+        assert ("app/core/db.py" in plan.template_files) == ("database" in components)
 
-    def test_review_back_revises_last_answer(self) -> None:
-        # Accept the LAST service, esc on REVIEW -> it is re-asked and
-        # declined -> second REVIEW confirmed. The plan must reflect the
-        # revision, not the original answer. Sliced from the end so the
-        # test keeps meaning "the last one" as services are added.
-        keys = _BLANK + _DECLINE_ALL[:-1] + ["y", "esc", "n", "\r"]
-        ui = _ui(keys)
-        plan, _ = run_guided_init_flow("demo", "3.13", ui=ui)
-        assert plan.services == []
-
-    def test_review_detail_panes_toggle_harmlessly(self) -> None:
-        keys = _BLANK + ["n", "n", "y"] + _DECLINE_ALL[3:] + ["f", "d", "f", "\r"]
-        ui = _ui(keys)
-        plan, _ = run_guided_init_flow("demo", "3.13", ui=ui)
-        assert "database" in plan.components
-
-    def test_yes_skips_review(self) -> None:
-        # With --yes the review is skipped entirely: no extra key consumed.
-        keys = _BLANK + ["n", "n", "y", "\r"] + ["n"] * 14
-        ui = _ui(keys)
-        plan, _ = run_guided_init_flow("demo", "3.13", yes=True, ui=ui)
-        assert "database" in plan.components
-
-    def test_plan_includes_dependency_auto_adds(self) -> None:
-        # Worker accepted -> the resolved plan carries the auto-added redis
-        # (same resolution quick mode runs; REVIEW shows it tagged "auto").
-        keys = _BLANK + ["y", "\r"] + _DECLINE_ALL[2:] + ["\r"]
-        ui = _ui(keys)
-        plan, _ = run_guided_init_flow("demo", "3.13", ui=ui)
-        bases = [c.split("[", 1)[0] for c in plan.components]
-        assert "worker" in bases
-        assert "redis" in bases
-
-
-class TestInExperienceBuild:
-    """Phase 2: the build runs inside the flow; DONE closes it out."""
-
-    def test_builder_runs_and_done_consumes_key(self) -> None:
-        # review enter -> builder called -> DONE screen consumes one key.
-        calls: list[str] = []
-
-        def builder(plan, reporter):
-            reporter.step("deps", "Installing dependencies", "uv sync")
-            reporter.done("deps")
-            calls.append(plan.project_name)
-            return "/tmp/demo"
-
-        keys = _BLANK + ["n", "n", "y", "\r"] + _DECLINE_ALL[3:] + ["\r", "\r"]
-        ui = _ui(keys)
-        plan, _ = run_guided_init_flow(
-            "demo",
-            "3.13",
-            ui=ui,
-            builder=builder,
-            replay_command=lambda p: "uvx aegis-stack init demo --no-interactive",
+    def test_f_and_d_open_and_close_the_lists(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ui = GuidedSelectionUI(keys=[*_BLANK, "f", "f", "d", "f", "f", "\r"])
+        panes: list[str | None] = []
+        monkeypatch.setattr(
+            ui, "_review_body", lambda plan, pane: panes.append(pane) or ""
         )
-        assert calls == ["demo"]
-        assert "database" in plan.components
+        run_guided_init_flow("demo", "3.13", ui=ui)
 
-    def test_builder_stdout_is_captured_not_leaked(self, capsys) -> None:
-        # Prints during the build would corrupt the alternate screen; they
-        # must be swallowed by the capture, not reach the terminal.
-        def builder(plan, reporter):
-            print("loud generation output")
-            return "/tmp/demo"
+        assert panes == [None, "files", "deps", "files", None]
 
-        keys = _BLANK + _DECLINE_ALL + ["\r", "\r"]
-        run_guided_init_flow("demo", "3.13", ui=_ui(keys), builder=builder)
-        assert "loud generation output" not in capsys.readouterr().out
 
-    def test_reporter_events_update_build_steps(self) -> None:
-        # The reporter mutates the UI's step list: running -> done, with
-        # labels/details preserved for the live screen.
-        def builder(plan, reporter):
+class TestBuild:
+    """The build runs inside the screen, and DONE closes it."""
+
+    def test_the_build_reports_and_prints_nothing(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        built: list[str] = []
+
+        def builder(plan: BuildPlan, reporter: BuildReporter) -> str:
+            print("loud generation output")  # would tear the screen
             reporter.step("render", "Rendering project files")
             reporter.done("render")
             reporter.step("deps", "Installing dependencies", "uv sync")
+            built.append(plan.project_name)
             return "/tmp/demo"
 
-        keys = _BLANK + _DECLINE_ALL + ["\r", "\r"]
-        ui = _ui(keys)
+        keys = iter([*_BLANK, "f", "\r", "\r"])  # finish, build, close DONE
+        ui = GuidedSelectionUI(keys=keys)
         run_guided_init_flow("demo", "3.13", ui=ui, builder=builder)
-        recorded = ui._build_steps
-        assert [(s["key"], s["state"]) for s in recorded] == [
-            ("render", "done"),
-            ("deps", "running"),
+
+        assert built == ["demo"]
+        assert list(keys) == []
+        assert "loud generation output" not in capsys.readouterr().out
+        assert ui._build_steps == [
+            {
+                "key": "render",
+                "label": "Rendering project files",
+                "detail": "",
+                "state": "done",
+            },
+            {
+                "key": "deps",
+                "label": "Installing dependencies",
+                "detail": "uv sync",
+                "state": "running",
+            },
         ]
-        assert recorded[1]["detail"] == "uv sync"
 
-    def test_done_screen_copy_key(self, monkeypatch) -> None:
-        # 'c' on the DONE card copies the FULL replay command (the display
-        # is ellipsized; the clipboard must not be).
-        import aegis.cli.guided as guided_mod
-
+    def test_c_copies_the_whole_replay_command(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         copied: list[str] = []
         monkeypatch.setattr(
-            guided_mod, "_copy_to_clipboard", lambda text: copied.append(text) or True
+            guided, "_copy_to_clipboard", lambda text: copied.append(text) or True
         )
-
-        long_replay = "uvx aegis-stack init demo --components " + "x" * 200
-        keys = _BLANK + _DECLINE_ALL + ["\r", "c", "\r"]  # review, copy, finish
-        ui = _ui(keys)
+        replay = "uvx aegis-stack init demo --components " + "x" * 200  # shown cut
         run_guided_init_flow(
             "demo",
             "3.13",
-            ui=ui,
+            ui=GuidedSelectionUI(keys=[*_BLANK, "f", "\r", "c", "\r"]),
             builder=lambda plan, reporter: "/tmp/demo",
-            replay_command=lambda p: long_replay,
+            replay_command=lambda plan: replay,
         )
-        assert copied == [long_replay]
 
-    def test_receipt_replay_is_one_logical_line(self) -> None:
-        # The persistent receipt must emit the command as ONE logical line:
-        # rich soft_wrap output contains no injected newlines even when the
-        # command exceeds the console width.
-        from rich.console import Console
-        from rich.text import Text
+        assert copied == [replay]
 
-        cmd = "uvx aegis-stack init demo --components " + ",".join(
-            ["database[postgres]"] * 12
-        )
-        console = Console(record=True, width=60, highlight=False)
-        console.print(Text(f"   {cmd}", style="#17CCBF"), soft_wrap=True)
-        out = console.export_text()
-        assert out.count("\n") == 1  # the single trailing newline
-        assert cmd in out
-
-    def test_builder_failure_carries_captured_log(self) -> None:
-        def builder(plan, reporter):
+    def test_a_failed_build_carries_what_it_printed(self) -> None:
+        def builder(plan: BuildPlan, reporter: BuildReporter) -> object:
             print("partial progress line")
             raise RuntimeError("uv sync exploded")
 
-        keys = _BLANK + _DECLINE_ALL + ["\r"]
-        with pytest.raises(GuidedBuildError) as excinfo:
-            run_guided_init_flow("demo", "3.13", ui=_ui(keys), builder=builder)
-        assert "partial progress line" in excinfo.value.log
-        assert isinstance(excinfo.value.__cause__, RuntimeError)
+        ui = GuidedSelectionUI(keys=[*_BLANK, "f", "\r"])
+        with pytest.raises(GuidedBuildError) as failed:
+            run_guided_init_flow("demo", "3.13", ui=ui, builder=builder)
 
+        assert failed.value.log == "partial progress line\n"
+        assert isinstance(failed.value.__cause__, RuntimeError)
 
-class TestBreadcrumbs:
-    """The trail mirrors the journal: every screen answered, back included."""
-
-    def test_crumbs_record_each_component_decision(self) -> None:
-        # Worker leads now; accepting it amends its crumb with the backend
-        # and pushes the auto-added redis crumb (capability-first name).
-        ui = GuidedSelectionUI(keys=["y", "\r"] + _DECLINE_ALL[2:])
-        run_guided_selection(ui)
-        assert ui.breadcrumbs[0] == "Worker ✓ arq"
-        assert "Cache/Broker/Pubsub ✓" in ui.breadcrumbs
-        assert "Scheduler ✗" in ui.breadcrumbs
-        # One crumb per screen: the skipped redis screen contributes none
-        # of its own, but the auto-add pushed one in its place.
-        assert len(ui.breadcrumbs) == _expected_screen_count()
-
-    def test_chip_selections_amend_the_owning_crumb(self) -> None:
-        # scheduler accepted, postgres backend (then host: enter = local
-        # container): the engine choice attaches to the Scheduler crumb
-        # instead of adding noise; the host screen leaves it alone.
-        keys = ["n", "y", "right", "right", "\r", "\r"] + ["n"] * 14
-        ui = _ui(keys)
-        run_guided_selection(ui)
-        assert "Scheduler ✓ postgres" in ui.breadcrumbs
-
-    def test_worker_auto_added_redis_pushes_its_crumb(self) -> None:
-        # Worker accepted: the engine bundles redis and pushes its crumb
-        # (the redis screen itself is skipped, so this is its only trace).
-        keys = ["y", "\r"] + ["n"] * 14
-        ui = _ui(keys)
-        run_guided_selection(ui)
-        assert "Cache/Broker/Pubsub ✓" in ui.breadcrumbs
-        assert "Cache/Broker/Pubsub ✗" not in ui.breadcrumbs
-
-    def test_back_from_worker_removes_redis_crumb(self) -> None:
-        # esc at the screen after the worker backend chip pops the chip
-        # answer; the auto-pushed redis crumb rides with it. esc again to
-        # back out of worker entirely, then decline it — redis is asked
-        # for real this time and declined.
-        keys = ["y", "\r", "esc", "esc", "n"] + ["n"] * 14
-        ui = _ui(keys)
-        run_guided_selection(ui)
-        assert "Cache/Broker/Pubsub ✗" in ui.breadcrumbs
-        assert "Cache/Broker/Pubsub ✓" not in ui.breadcrumbs
-        assert "Worker ✗" in ui.breadcrumbs
-
-    def test_auto_added_database_gets_its_own_crumb(self) -> None:
-        # Picking a persistent scheduler backend pulls in Database; the
-        # sidebar must show that, not hide it inside the Scheduler crumb.
-        keys = ["n", "y", "right", "right", "\r", "\r"] + ["n"] * 14
-        ui = _ui(keys)
-        run_guided_selection(ui)
-        assert "Database ✓ postgres" in ui.breadcrumbs
-
-    def test_auto_added_neon_database_crumb_shows_neon(self) -> None:
-        # Same path but picking Neon on the host screen: the auto-added
-        # Database crumb must say so.
-        keys = ["n", "y", "right", "right", "\r", "right", "\r"] + ["n"] * 14
-        ui = _ui(keys)
-        run_guided_selection(ui)
-        assert "Database ✓ neon" in ui.breadcrumbs
-
-    def test_back_from_scheduler_backend_removes_database_crumb(self) -> None:
-        # Choose postgres, esc back to the backend screen (which re-focuses
-        # postgres), move left twice to In-memory: the auto-pushed Database
-        # crumb must disappear with the answer.
-        # In-memory means no auto database, so the Database screen comes
-        # back on the replayed pass: 12 declines, not 11.
-        keys = ["n", "y", "right", "right", "\r", "esc"]
-        keys += ["left", "left", "\r"] + ["n"] * 14
-        ui = _ui(keys)
-        run_guided_selection(ui)
-        # The auto-pushed crumb is gone; what remains is the re-asked (and
-        # declined) Database screen's own crumb.
-        assert "Database ✓ postgres" not in ui.breadcrumbs
-        assert "Database ✗" in ui.breadcrumbs
-        assert "Scheduler ✓ memory" in ui.breadcrumbs
-
-    def test_ai_persistent_storage_pushes_database_crumb(self) -> None:
-        # AI alone choosing sqlite storage auto-adds Database — sidebar too.
-        keys = (
-            _DECLINE_COMPONENTS
-            + _before("ai")
-            + ["y", "\r", "right", "\r", "up", "\r", "n", "n"]
-            # ai -> framework, storage right (sqlite), providers Continue,
-            # rag n, voice n
-            + ["n", "n", "n", "n"]
-        )
-        ui = _ui(keys)
-        run_guided_selection(ui)
-        assert "Database ✓ sqlite" in ui.breadcrumbs
-
-    def test_sidebar_groups_components_and_services(self) -> None:
-        from rich.console import Console
-
-        keys = (
-            _DECLINE_COMPONENTS
-            + _before("ai")
-            + ["y", "\r", "right", "\r", "up", "\r", "n", "n"]
-            + ["n", "n", "n", "n"]
-        )
-        ui = _ui(keys)
-        run_guided_selection(ui)
-        # Tall enough for every component and service: the sidebar grows
-        # with the registry, and a short console clips its top.
-        ui._console = Console(width=100, height=80)
-        console = Console(width=100, height=80, record=True)
-        console.print(ui._sidebar())
-        out = console.export_text()
-        comp_at = out.index("COMPONENTS")
-        svc_at = out.index("SERVICES")
-        assert comp_at < svc_at
-        # The preselected core stack leads the components section.
-        assert comp_at < out.index("Backend") < out.index("Frontend") < svc_at
-        # The auto-added Database crumb files under COMPONENTS even though
-        # it was pushed during the AI service screens.
-        assert comp_at < out.index("Database") < svc_at
-        assert out.index("AI") > svc_at
-
-    def test_screen_shows_visible_docs_url(self) -> None:
-        # Plain URLs the terminal auto-linkifies — styled OSC 8 links
-        # proved unreliable, mirroring the post-init "Docs:" line instead.
-        import dataclasses
-
-        from rich.console import Console
-
-        from aegis.cli.guided import _Choice, _docs_url
-        from aegis.core.components import COMPONENTS
-
-        assert (
-            _docs_url(COMPONENTS["worker"])
-            == "https://docs.aegis-stack.io/components/worker/"
-        )
-        unlinked = dataclasses.replace(COMPONENTS["worker"], docs_path="")
-        assert _docs_url(unlinked) is None  # no page, no link
-
-        ui = GuidedSelectionUI(keys=[])
-        choices = [_Choice("yes", "Add"), _Choice("no", "Skip")]
-        console = Console(width=100, record=True)
-        console.print(ui._body("Add?", choices, 0, COMPONENTS["worker"], True))
-        assert "https://docs.aegis-stack.io/components/worker/" in (
-            console.export_text()
-        )
-        console = Console(width=100, record=True)
-        console.print(ui._body("Add?", choices, 0, unlinked, True))
-        assert "docs.aegis-stack.io" not in console.export_text()
-
-    def test_postgres_provider_screen_shows_neon_docs_url(self) -> None:
-        # The docs link rides on the Neon CHOICE, so it only shows while
-        # Neon is focused — the container choice has no Neon page to sell.
-        # The page must exist or every init ships a dead link.
-        from pathlib import Path
-
-        from rich.console import Console
-
-        from aegis.cli.guided import _NEON_DOCS_URL, _Choice
-
-        assert _NEON_DOCS_URL == "https://docs.aegis-stack.io/components/database/neon/"
-        docs_root = Path(__file__).resolve().parents[2] / "docs"
-        assert (docs_root / "components" / "database" / "neon.md").exists()
-
-        ui = GuidedSelectionUI(keys=[])
-        choices = [
-            _Choice("container", "Local container"),
-            _Choice("neon", "Neon", docs_url=_NEON_DOCS_URL),
-        ]
-        console = Console(width=100, record=True)
-        console.print(ui._body("PostgreSQL host", choices, 1, None, False))
-        assert _NEON_DOCS_URL in console.export_text()
-        # Focus on the container chip: no Neon link.
-        console = Console(width=100, record=True)
-        console.print(ui._body("PostgreSQL host", choices, 0, None, False))
-        assert "docs.aegis-stack.io" not in console.export_text()
-
-    def test_docs_url_never_wraps_and_stays_a_valid_url(self) -> None:
-        # The terminal's OWN URL detection is the only link mechanism that
-        # proved reliable, and it only works on visible, complete URLs. So
-        # the display is always a full valid URL: the page itself when it
-        # fits, else the deepest ANCESTOR page that does (mkdocs
-        # directory-URLs make every ancestor a real page). One line, no
-        # wrap, no ellipsis, scheme always present.
-        from rich.console import Console
-
-        from aegis.cli.guided import _NEON_DOCS_URL, _Choice, _fit_url
-
-        assert _fit_url(_NEON_DOCS_URL, 100) == _NEON_DOCS_URL
-        assert _fit_url(_NEON_DOCS_URL, 40) == (
-            "https://docs.aegis-stack.io/components/"
-        )
-        assert _fit_url(_NEON_DOCS_URL, 30) == "https://docs.aegis-stack.io/"
-
-        ui = GuidedSelectionUI(keys=[])
-        choices = [
-            _Choice("container", "Local container"),
-            _Choice("neon", "Neon", docs_url=_NEON_DOCS_URL),
-        ]
-        # Narrow console drives _content_width below the URL's length.
-        console = Console(width=40, record=True)
-        ui._console = console
-        console.print(ui._body("PostgreSQL host", choices, 1, None, False))
-        text = console.export_text(clear=False)
-        lines = [line.strip() for line in text.splitlines()]
-        assert "https://docs.aegis-stack.io/components/" in lines
-        assert "…" not in text
-
-        # Wide terminal: the full URL, verbatim.
-        console = Console(width=100, record=True)
-        ui._console = console
-        console.print(ui._body("PostgreSQL host", choices, 1, None, False))
-        assert _NEON_DOCS_URL in console.export_text()
-
-    def test_context_docs_line_handles_wide_labels(
-        self, monkeypatch: pytest.MonkeyPatch
+    def test_the_receipts_replay_command_is_one_line(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        # CJK locales render the "Docs:" label at two cells per character;
-        # measuring it with len() overflows the row and the column
-        # ellipsizes the URL. When the URL cannot fit beside the label it
-        # gets its own full-width line instead.
-        from rich.console import Console
+        monkeypatch.setenv("COLUMNS", "60")
+        stack = (["database[postgres]", "scheduler[postgres]"], ["ai[rag]"], "3.13")
+        _print_replay("demo", *stack)
 
-        import aegis.cli.guided as guided
-        from aegis.cli.guided import _Choice
-        from aegis.core.components import COMPONENTS
+        lines = capsys.readouterr().out.splitlines()
+        assert f"   {build_replay_command('demo', *stack)}" in lines
 
-        real_g = guided._g
 
-        def wide_g(key: str, default: str, **kwargs: object) -> str:
-            if key == "screen.docs":
-                return "ドキュメント:"
-            return real_g(key, default, **kwargs)
+# What a screen shows ------------------------------------------------------
 
-        monkeypatch.setattr(guided, "_g", wide_g)
-        ui = GuidedSelectionUI(keys=[])
-        choices = [_Choice("yes", "Add"), _Choice("no", "Skip")]
-        console = Console(width=40, record=True)
-        ui._console = console
-        console.print(ui._body("Add?", choices, 0, COMPONENTS["worker"], True))
-        text = console.export_text(clear=False)
-        assert "…" not in text
-        assert any(line.strip().startswith("https://") for line in text.splitlines())
+_WORKER = COMPONENTS["worker"]
+_ADD = [_Choice("yes", "Add"), _Choice("no", "Skip")]
+_HOSTS = [
+    _Choice("container", "Local container"),
+    _Choice("neon", "Neon", docs_url=_NEON_DOCS_URL),
+]
 
-    def test_docs_line_emits_no_osc8_hyperlink(self) -> None:
-        # OSC 8 links are actively harmful here: terminals that see one
-        # suppress their own URL detection for that region, and terminals
-        # that don't render OSC 8 then show NO link at all. Plain text is
-        # the only mechanism that worked across terminals — keep it that
-        # way.
-        import io
 
-        from rich.console import Console
+def _shown(
+    choices: list[_Choice],
+    cursor: int = 0,
+    context: PluginSpec | None = None,
+    note: str | None = None,
+    width: int = 100,
+) -> list[str]:
+    """The lines of one question's screen."""
+    console = Console(width=width, record=True, file=io.StringIO())
+    ui = GuidedSelectionUI(keys=[], console=console)
+    console.print(ui._body("Pick one", choices, cursor, context, False, note=note))
+    return [line.strip() for line in console.export_text().splitlines()]
 
-        from aegis.cli.guided import _NEON_DOCS_URL, _Choice
 
-        ui = GuidedSelectionUI(keys=[])
-        choices = [
-            _Choice("container", "Local container"),
-            _Choice("neon", "Neon", docs_url=_NEON_DOCS_URL),
-        ]
-        buf = io.StringIO()
-        console = Console(width=80, file=buf, force_terminal=True)
-        ui._console = console
-        console.print(ui._body("PostgreSQL host", choices, 1, None, False))
-        assert "\x1b]8;" not in buf.getvalue()
-        assert _NEON_DOCS_URL in buf.getvalue()
+@pytest.mark.parametrize(
+    ("choices", "cursor", "context", "width", "url"),
+    [
+        (_ADD, 0, _WORKER, 100, "https://docs.aegis-stack.io/components/worker/"),
+        (_ADD, 0, dataclasses.replace(_WORKER, docs_path=""), 100, None),
+        # Neon's page shows while Neon is the choice in focus.
+        (_HOSTS, 0, None, 100, None),
+        (
+            _HOSTS,
+            1,
+            None,
+            100,
+            "https://docs.aegis-stack.io/components/database/neon/",
+        ),
+        # Too narrow for it: the page above, whole. A terminal links only the
+        # address it can see.
+        (_HOSTS, 1, None, 40, "https://docs.aegis-stack.io/components/"),
+    ],
+)
+def test_a_screen_shows_its_docs_page(
+    choices: list[_Choice],
+    cursor: int,
+    context: PluginSpec | None,
+    width: int,
+    url: str | None,
+) -> None:
+    text = " ".join(_shown(choices, cursor, context, width=width))
 
-    def test_provider_screen_puts_docs_url_on_neon_choice(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from aegis.cli.guided import _NEON_DOCS_URL, _Choice
+    assert [w for w in text.split() if "://" in w] == ([url] if url else [])
+    assert "…" not in text
 
-        ui = GuidedSelectionUI(keys=[])
-        seen: list[_Choice] = []
 
-        def fake_select(prompt: str, choices: list[_Choice], **kwargs: object) -> int:
-            seen.extend(choices)
-            return 0
+@pytest.mark.parametrize(
+    ("width", "url"),
+    [
+        (100, _NEON_DOCS_URL),
+        (40, "https://docs.aegis-stack.io/components/"),
+        (30, "https://docs.aegis-stack.io/"),
+    ],
+)
+def test_an_address_is_cut_to_a_page_above_it(width: int, url: str) -> None:
+    assert _fit_url(_NEON_DOCS_URL, width) == url
 
-        monkeypatch.setattr(ui, "_select", fake_select)
-        ui.choose_postgres_provider("this project")
-        by_value = {c.value: c for c in seen}
-        assert by_value["neon"].docs_url == _NEON_DOCS_URL
-        assert not by_value["container"].docs_url
 
-    def test_body_renders_note_under_prompt(self) -> None:
-        from rich.console import Console
+def test_a_wide_label_gives_the_address_its_own_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """These letters take two cells each, so the label is wider than its length."""
+    real = guided._g
 
-        from aegis.cli.guided import _Choice
+    def wide(key: str, default: str, **kwargs: object) -> str:
+        label = "ドキュメント:"
+        return label if key == "screen.docs" else real(key, default, **kwargs)
 
-        ui = GuidedSelectionUI(keys=[])
-        choices = [_Choice("a", "A"), _Choice("b", "B")]
-        console = Console(width=100, record=True)
-        console.print(
-            ui._body("Pick one", choices, 0, None, False, note="Shared by everything")
-        )
-        assert "Shared by everything" in console.export_text()
+    monkeypatch.setattr(guided, "_g", wide)
+    lines = _shown(_ADD, context=_WORKER, width=40)
 
-    def test_engine_screens_carry_one_datastore_note(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Picking an engine for the scheduler (or AI storage, or the database
-        # itself) implicitly sets the ONE project datastore everything else
-        # reuses — every screen that makes that decision must say so.
-        ui = GuidedSelectionUI(keys=[])
-        notes: list[object] = []
+    assert "https://docs.aegis-stack.io/components/" in lines
+    assert "…" not in "".join(lines)
 
-        def fake_select(prompt: str, choices: list[object], **kwargs: object) -> int:
-            notes.append(kwargs.get("note"))
-            return 0
 
-        monkeypatch.setattr(ui, "_select", fake_select)
+def test_an_address_is_plain_text() -> None:
+    """A terminal that sees an OSC 8 link stops linking addresses itself, and
+    one that cannot draw it then shows no link at all."""
+    drawn = io.StringIO()
+    console = Console(width=80, file=drawn, force_terminal=True)
+    ui = GuidedSelectionUI(keys=[], console=console)
+    console.print(ui._body("PostgreSQL host", _HOSTS, 1, None, False))
 
-        notes.clear()
-        ui.choose_scheduler_backend()
-        assert notes[0] and "One datastore per project" in str(notes[0])
+    assert "\x1b]8;" not in drawn.getvalue()
+    assert _NEON_DOCS_URL in drawn.getvalue()
 
-        notes.clear()
-        ui.choose_database_engine("Database")  # idx 0 = SQLite, no host screen
-        assert notes[0] and "One datastore per project" in str(notes[0])
 
-        notes.clear()
-        ui.choose_postgres_provider("Scheduler")
-        assert notes[0] and "One database per project" in str(notes[0])
+def test_a_note_is_under_its_question() -> None:
+    lines = [line for line in _shown(_HOSTS, note="Shared by everything") if line]
 
-        # AI storage screen (framework screen first, storage second).
-        monkeypatch.setattr(ui, "_multi_select", lambda *a, **k: [])
-        notes.clear()
-        ui.configure_ai("ai")
-        assert any(n and "One datastore per project" in str(n) for n in notes)
+    assert lines[:2] == ["Pick one", "Shared by everything"]
 
-    def test_back_rewinds_the_trail(self) -> None:
-        # Worker accepted then revised to declined via esc on the backend
-        # chips: the trail must show the revised answer, not the original.
-        ui = GuidedSelectionUI(keys=["y", "esc"] + _DECLINE_ALL)
-        run_guided_selection(ui)
-        assert ui.breadcrumbs[0] == "Worker ✗"
-        assert all("✓" not in crumb for crumb in ui.breadcrumbs)
+
+def test_only_neon_has_a_page_among_the_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    ui = GuidedSelectionUI(keys=[])
+    offered: list[_Choice] = []
+    monkeypatch.setattr(
+        ui, "_select", lambda prompt, choices, **_: offered.extend(choices) or 0
+    )
+    ui.choose_postgres_provider("this project")
+
+    pages = {choice.value: choice.docs_url for choice in offered if choice.docs_url}
+    assert pages == {"neon": _NEON_DOCS_URL}
+    docs = Path(__file__).parents[2] / "docs"
+    assert (docs / "components/database/neon.md").is_file()
+
+
+@pytest.mark.parametrize(
+    ("asks", "note"),
+    [
+        (methodcaller("choose_scheduler_backend"), "One datastore per project"),
+        (
+            methodcaller("choose_database_engine", "Database"),
+            "One datastore per project",
+        ),
+        (
+            methodcaller("choose_postgres_provider", "Scheduler"),
+            "One database per project",
+        ),
+        (methodcaller("configure_ai", "ai"), "One datastore per project"),
+    ],
+)
+def test_choosing_a_database_says_it_is_for_the_whole_project(
+    asks: methodcaller, note: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ui = GuidedSelectionUI(keys=[])
+    notes: list[str | None] = []
+    monkeypatch.setattr(
+        ui, "_select", lambda *_, note=None, **__: notes.append(note) or 0
+    )
+    monkeypatch.setattr(ui, "_multi_select", lambda *_, **__: [])
+    asks(ui)
+
+    [said] = filter(None, notes)
+    assert said.startswith(note)
+
+
+def test_the_sidebar_groups_components_and_services() -> None:
+    # Tall enough for every part: a short one drops the oldest.
+    console = Console(width=100, height=80, record=True, file=io.StringIO())
+    keys = [*_AI, "right", "\r", *_NEXT, "n", "n"]
+    ui = GuidedSelectionUI(keys=keys + _DECLINE_ALL, console=console)
+    run_guided_selection(ui)
+    console.print(ui._sidebar())
+
+    lines = [line.strip() for line in console.export_text().splitlines()]
+    shown = [line for line in lines if line]
+    assert shown[:5] == ["COMPONENTS", "Backend", "✓", "Frontend", "✓"]
+    # The database AI brought is a component, though a service's screen did it.
+    services = shown.index("SERVICES")
+    assert shown.index("Database") < services < shown.index("AI")

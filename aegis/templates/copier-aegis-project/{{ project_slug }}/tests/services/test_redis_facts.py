@@ -121,7 +121,7 @@ class TestSortedSet:
         redis.zsets["errors:dev:all"] = {"a": (NOW - 90) * 1000}
         figures = dict(_facts(ERRORS, redis, "errors:dev:all").figures)
         assert figures["Last hour"] == "1" and figures["Last minute"] == "0"
-        assert figures["Newest"] == "1m 30s ago"
+        assert figures["Newest"] == figures["Oldest"] == "1m 30s ago"
 
     def test_a_key_of_another_type_is_left_out(self) -> None:
         """A family's pattern can match a key of another type (arq's queue
@@ -171,6 +171,23 @@ class TestStrings:
         assert facts.figures == [] and fetched == []
 
 
+class TestHashes:
+    @pytest.mark.parametrize(
+        ("keys", "figures"),
+        [
+            (["job:1"], {"Held now": "2 fields"}),
+            (["job:1", "job:2"], {}),  # a record each: their fields add to nothing
+        ],
+    )
+    def test_the_fields_of_one_are_counted(
+        self, keys: list[str], figures: dict[str, str]
+    ) -> None:
+        redis = FakeRedis()
+        redis.hashes = {key: {"a": "1", "b": "2"} for key in keys}
+        jobs = KeyFamily("job:*", "hash", "Jobs", "Each job", "Worker")
+        assert dict(_facts(jobs, redis, *keys).figures) == figures
+
+
 class TestPartial:
     def test_a_family_with_more_keys_than_are_read_says_so(self) -> None:
         redis = FakeRedis()
@@ -216,19 +233,53 @@ class TestDetail:
         assert found is not None
         assert found.rows == [] and found.facts == FamilyFacts()
 
+    @pytest.mark.parametrize(
+        ("seen", "key", "member"),
+        [("errors:b:all", "errors:b:all", "y"), (None, "errors:a:all", "x")],
+    )
     def test_the_newest_key_is_the_one_the_map_saw(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, seen: str | None, key: str, member: str
     ) -> None:
         """The keyspace map already knows which key was touched last: the
-        detail reads that one rather than scanning every key to find it."""
+        detail reads that one rather than scanning every key to find it, or
+        the first there is when the map saw none."""
         redis = FakeRedis()
         redis.zsets |= {"errors:a:all": {"x": NOW}, "errors:b:all": {"y": NOW}}
         monkeypatch.setattr(redis_keys, "families", lambda: [ERRORS])
         monkeypatch.setattr(redis_keys, "redis_client", lambda db=0: redis)
-        found = asyncio.run(redis_facts.detail(0, "errors:b:all"))
+        found = asyncio.run(redis_facts.detail(0, seen))
         assert found is not None
-        assert found.key == "errors:b:all"
-        assert [row.a for row in found.rows] == ["y"]
+        assert found.key == key
+        assert [row.a for row in found.rows] == [member]
+
+    @pytest.mark.parametrize(
+        ("kind", "held", "rows"),
+        [
+            ("strings", "7", [("k", "7")]),
+            ("lists", ["x", "y"], [("0", "x"), ("1", "y")]),
+            ("hashes", {"a": "1", "b": "2"}, [("a", "1"), ("b", "2")]),
+            ("sets", {"x"}, [("x", "")]),
+            ("strings", None, []),  # gone since it was seen
+        ],
+    )
+    def test_a_keys_entries_are_read_as_its_type_keeps_them(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        kind: str,
+        held: Any,
+        rows: list[tuple[str, str]],
+    ) -> None:
+        redis = FakeRedis()
+        if held is not None:
+            getattr(redis, kind)["k"] = held
+        family = KeyFamily("k", "any", "Any", "Anything", "X")
+        monkeypatch.setattr(redis_keys, "families", lambda: [family])
+        monkeypatch.setattr(redis_keys, "redis_client", lambda db=0: redis)
+
+        found = asyncio.run(redis_facts.detail(0, "k"))
+
+        assert found is not None and found.error is None
+        assert [(row.a, row.b) for row in found.rows] == rows
 
     def test_an_unknown_family_is_none(self) -> None:
         assert asyncio.run(redis_facts.detail(10_000)) is None

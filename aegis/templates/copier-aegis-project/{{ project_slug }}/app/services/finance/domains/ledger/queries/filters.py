@@ -24,7 +24,9 @@ from app.services.finance.models import (
     FinanceMerchant,
     FinanceTransaction,
     FinanceTransactionSplit,
+    FinanceTransfer,
 )
+from app.services.shared.queries import live_filters
 
 
 def live_account_ids():
@@ -36,7 +38,41 @@ def live_account_ids():
     query by owner, and re-applying it would be a redundant join. Check
     which one you have imported before assuming a result set is scoped.
     """
-    return select(FinanceAccount.id).where(FinanceAccount.deleted_at.is_(None))
+    return select(FinanceAccount.id).where(*live_filters(FinanceAccount, None))
+
+
+def payment_leg():
+    """SQL predicate: this row is the CASH side of a confirmed transfer
+    into a liability account - a credit-card or loan payment.
+
+    A payment is a transfer, but it is a payment FIRST: it drains the
+    checking account on a rhythm the cash forecast has to know about.
+    Excluding all transfer legs from detection meant the largest single
+    monthly outflow (the card autopay) could never form a stream -
+    nothing to confirm, nothing to project, and a runway optimistic by
+    the whole payment (confirmed live). Only the outflow leg qualifies;
+    the card-side inflow, and asset-to-asset moves, stay out.
+    """
+    return (
+        select(FinanceTransfer.id)
+        .join(
+            FinanceAccount,
+            FinanceAccount.id
+            == select(FinanceTransaction.account_id)
+            .where(
+                FinanceTransaction.id == FinanceTransfer.to_transaction_id,
+                *live_filters(FinanceTransaction, None, with_deleted=True),
+            )
+            .scalar_subquery(),
+        )
+        .where(
+            FinanceTransfer.from_transaction_id == FinanceTransaction.id,
+            FinanceTransfer.status == "confirmed",
+            FinanceAccount.classification == "liability",
+            *live_filters(FinanceAccount, None, with_deleted=True),
+        )
+        .exists()
+    )
 
 
 def uncategorized_catchall_ids():
@@ -71,13 +107,19 @@ def transaction_search_filter(query: str):
         # Subqueries rather than joins: these callers build a filter LIST
         # for an existing select, and a join would mean restructuring both.
         FinanceTransaction.merchant_id.in_(
-            select(FinanceMerchant.id).where(FinanceMerchant.name.ilike(like))
+            select(FinanceMerchant.id).where(
+                *live_filters(FinanceMerchant, None, with_deleted=True),
+                FinanceMerchant.name.ilike(like),
+            )
         ),
         FinanceTransaction.category_id.in_(
             select(FinanceCategory.id).where(FinanceCategory.name.ilike(like))
         ),
         FinanceTransaction.account_id.in_(
-            select(FinanceAccount.id).where(FinanceAccount.name.ilike(like))
+            select(FinanceAccount.id).where(
+                *live_filters(FinanceAccount, None, with_deleted=True),
+                FinanceAccount.name.ilike(like),
+            )
         ),
     ]
     cents = _query_cents(query)

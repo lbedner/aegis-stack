@@ -18,20 +18,6 @@ app = typer.Typer(help=lazy_t("rag.help"))
 console = theme.console()
 
 
-def format_duration(ms: float) -> str:
-    """Format milliseconds into human-readable duration."""
-    seconds = ms / 1000
-    if seconds < 60:
-        return f"{seconds:.1f}s"
-    minutes = int(seconds // 60)
-    remaining_seconds = seconds % 60
-    if minutes < 60:
-        return f"{minutes}m {remaining_seconds:.0f}s"
-    hours = int(minutes // 60)
-    remaining_minutes = minutes % 60
-    return f"{hours}h {remaining_minutes}m"
-
-
 def _get_model_cache_path() -> Path:
     """Get the path where embedding model would be cached."""
     if settings.RAG_MODEL_CACHE_DIR:

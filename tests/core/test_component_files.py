@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from aegis.core import component_files
 from aegis.core.component_files import (
     PROJECT_SLUG_PLACEHOLDER,
     _is_tooling_file,
     dependent_files,
     get_component_files,
+    get_copier_defaults,
     get_template_path,
     is_binary_asset,
 )
@@ -160,3 +164,19 @@ class TestFilesListedUnderTwoGatesNeedBoth:
         files = dependent_files("htmx", answers, expand=True)
 
         assert not [f for f in files if f.endswith("chat_voices.py")]
+
+
+def test_the_defaults_are_the_questions_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What an update fills a project's missing answers with: none of
+    copier's settings, nor a default worked out from another answer."""
+    config = {
+        "_exclude": {"default": "x"},
+        "_version": "1",
+        "include_redis": {"type": "bool", "default": False},
+        "ollama_mode": {"type": "str", "default": "none"},
+        "project_slug": {"type": "str", "default": "{{ project_name }}"},
+        "asked": {"type": "str"},
+    }
+    monkeypatch.setattr(component_files, "load_copier_config", lambda: config)
+
+    assert get_copier_defaults() == {"include_redis": False, "ollama_mode": "none"}

@@ -32,7 +32,7 @@ def _finished(status: str = "completed", **metrics: Any) -> LoadTestResult:
     [
         ("throughput_rating", {"overall_throughput": 10_000.0}, "excellent"),
         ("throughput_rating", {"overall_throughput": 50.0}, "excellent"),
-        ("throughput_rating", {"overall_throughput": 25.0}, "good"),
+        ("throughput_rating", {"overall_throughput": 20.0}, "good"),
         ("throughput_rating", {"overall_throughput": 10.0}, "fair"),
         ("throughput_rating", {"overall_throughput": 5.0}, "poor"),
         ("efficiency_rating", {"tasks_completed": 95}, "excellent"),
@@ -42,8 +42,9 @@ def _finished(status: str = "completed", **metrics: Any) -> LoadTestResult:
         ("efficiency_rating", {"tasks_sent": 0, "tasks_completed": 0}, "poor"),
         ("queue_pressure", {"total_duration_seconds": 0.0}, "low"),
         ("queue_pressure", {"total_duration_seconds": 30.0}, "low"),
+        ("queue_pressure", {"total_duration_seconds": 30.1}, "medium"),
         ("queue_pressure", {"total_duration_seconds": 60.0}, "medium"),
-        ("queue_pressure", {"total_duration_seconds": 80.0}, "high"),
+        ("queue_pressure", {"total_duration_seconds": 60.1}, "high"),
     ],
 )
 def test_a_run_is_rated_by_what_it_measured(
@@ -60,18 +61,25 @@ def test_a_run_is_rated_by_what_it_measured(
     ("measured", "says"),
     [
         ({}, []),
-        ({"overall_throughput": 5.0}, ["Low throughput", "worker concurrency"]),
+        ({"overall_throughput": 9.9}, ["Low throughput", "worker concurrency"]),
+        ({"overall_throughput": 10.0}, []),
+        ({"tasks_failed": 5, "tasks_completed": 95, "failure_rate_percent": 5.0}, []),
+        (
+            {"tasks_failed": 6, "tasks_completed": 94, "failure_rate_percent": 6.0},
+            ["High failure rate (6.0%)"],
+        ),
         (
             {"tasks_failed": 15, "tasks_completed": 85, "failure_rate_percent": 15.0},
             ["High failure rate (15.0%)", "worker logs"],
         ),
         # Few tasks for so long a run.
-        ({"total_duration_seconds": 90.0}, ["queue saturation", "smaller batches"]),
+        ({"total_duration_seconds": 60.1}, ["queue saturation", "smaller batches"]),
+        ({"total_duration_seconds": 60.0}, []),
         (
             {
                 "total_duration_seconds": 90.0,
-                "tasks_sent": 500,
-                "tasks_completed": 500,
+                "tasks_sent": 200,
+                "tasks_completed": 200,
             },
             [],
         ),
@@ -93,6 +101,17 @@ def test_advice_is_given_for_what_went_wrong(
     [
         (_finished(), True, []),
         (_finished("failed"), False, ["Test status: failed"]),
+        (_finished(tasks_sent=0, tasks_completed=0), True, []),
+        (
+            _finished(tasks_completed=50, tasks_failed=50, failure_rate_percent=50.0),
+            True,
+            [],
+        ),
+        (
+            _finished(tasks_completed=49, tasks_failed=51, failure_rate_percent=51.0),
+            True,
+            ["High failure rate: 51.0%"],
+        ),
         (
             _finished(tasks_completed=0, tasks_failed=100, failure_rate_percent=100.0),
             True,

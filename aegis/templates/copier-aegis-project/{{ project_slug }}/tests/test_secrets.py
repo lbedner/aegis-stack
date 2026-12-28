@@ -91,6 +91,22 @@ async def test_get_many_without_a_store_is_env_alone(env: pytest.MonkeyPatch) ->
 async def test_without_a_store_writes_refuse_and_say_why() -> None:
     with pytest.raises(secrets.SecretsReadOnlyError, match="OPENAI_API_KEY in .env"):
         await secrets.put("OPENAI_API_KEY", KEY, actor="ops")
+    assert (secrets.writable(), secrets.store_name()) == (False, None)
+
+
+@pytest.mark.parametrize(
+    ("source", "needed", "setting", "said"),
+    [
+        ("vault", True, False, "Vault"),
+        (None, True, False, "Missing"),
+        (None, False, False, "Not used"),
+        (None, True, True, "Default"),
+    ],
+)
+def test_a_value_says_where_it_comes_from_or_what_its_absence_means(
+    source: str | None, needed: bool, setting: bool, said: str
+) -> None:
+    assert secrets.state_label(source, needed, setting) == said
 
 
 async def test_a_name_set_in_env_refuses_writes(
@@ -141,6 +157,7 @@ async def test_status_reports_a_stored_secret_with_who_and_when(
     store: FakeStore,
 ) -> None:
     store.values["OPENAI_API_KEY"] = KEY
+    assert (secrets.writable(), secrets.store_name()) == (True, "database")
     row = await _row()
     assert (row.source, row.hint, row.set_by) == ("database", "abcd", "ops")
 
@@ -149,7 +166,8 @@ async def test_status_reports_a_stored_secret_with_who_and_when(
     ("value", "source", "is_set"),
     [
         (None, None, False),
-        ("abc123", "env", True),  # four characters of it are most of it
+        # Four characters of it are most of it.
+        ("k" * (secrets.HINT_MIN_LENGTH - 1), "env", True),
     ],
 )
 async def test_a_missing_or_a_short_secret_shows_no_hint(
@@ -158,6 +176,15 @@ async def test_a_missing_or_a_short_secret_shows_no_hint(
     env.setitem(settings.__dict__, "OPENAI_API_KEY", value)
     row = await _row()
     assert (row.source, row.is_set, row.hint) == (source, is_set, None)
+
+
+async def test_a_long_enough_secret_shows_its_last_four(
+    env: pytest.MonkeyPatch,
+) -> None:
+    value = "abcd".rjust(secrets.HINT_MIN_LENGTH, "k")
+    env.setitem(settings.__dict__, "OPENAI_API_KEY", value)
+
+    assert (await _row()).hint == "abcd"
 
 
 async def test_core_computes_the_hint_the_store_keeps(store: FakeStore) -> None:
@@ -352,7 +379,9 @@ async def test_probe_rejects_on_a_refusal_without_echoing_the_body(
 ) -> None:
     """Providers echo part of a bad key in their 401 body; never repeat it."""
     answering(env, 401, "Incorrect API key provided: sk-abc***wxyz")
-    with pytest.raises(secrets.SecretRejectedError, match=r"api\.example\.com") as raised:
+    with pytest.raises(
+        secrets.SecretRejectedError, match=r"api\.example\.com"
+    ) as raised:
         await secrets.probe("https://api.example.com/models")
     assert "wxyz" not in str(raised.value)
 

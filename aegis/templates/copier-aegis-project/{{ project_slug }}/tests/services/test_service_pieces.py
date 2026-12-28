@@ -3,6 +3,9 @@ standard names them (each standard file, its router, each domain), and
 the lines between them and out of it, read from what its modules import."""
 
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from app.services.system import service_parts, service_pieces
 from tests._files import write_tree
@@ -106,3 +109,32 @@ def test_a_component_sharing_the_services_name_is_still_outside_it() -> None:
     assert service_pieces._out("component:scheduler", "service:scheduler")
     assert not service_pieces._out("service:scheduler.cron", "service:scheduler")
     assert service_pieces._out("service:blog", "service:scheduler")
+
+
+@pytest.mark.parametrize(
+    ("subject", "titles"),
+    [
+        ("service:notes", ["Queries"]),
+        ("service:loose", []),  # its folder is not held to the standard
+        ("service:none", []),
+    ],
+)
+def test_a_part_is_opened_by_its_name(
+    monkeypatch: pytest.MonkeyPatch, subject: str, titles: list[str]
+) -> None:
+    def part(name: str, *, held: bool) -> SimpleNamespace:
+        module = SimpleNamespace(name=f"{name}.queries", path="queries.py")
+        folder = SimpleNamespace(
+            held=held,
+            modules=[module],
+            routers=[],
+            skips=[],
+            words=lambda m: ["queries"],
+        )
+        return SimpleNamespace(label=f"service:{name}", target=folder)
+
+    parts = [part("loose", held=False), part("notes", held=True)]
+    report = SimpleNamespace(instances=parts)
+    monkeypatch.setattr(service_parts, "report", lambda: report)
+
+    assert [p.title for p in service_pieces.held(subject)] == titles

@@ -12,6 +12,8 @@ costs a Stripe call. Registered only in projects with the payment service
 from datetime import UTC, datetime
 from typing import Any
 
+import stripe
+
 from app.core import secrets
 from app.core.config import settings
 from app.core.formatting import format_relative_time, page_number
@@ -284,7 +286,10 @@ async def _disputes(
 async def _checkout(service: PaymentService) -> dict[str, Any]:
     if not await secrets.get("STRIPE_SECRET_KEY"):
         return {"missing": "STRIPE_SECRET_KEY"}
-    entries = await get_catalog(service)
+    try:
+        entries = await get_catalog(service)
+    except stripe.StripeError as exc:
+        return {"refused": exc.user_message or str(exc)}
     return {
         "prices": [{"id": e.price_id, "name": price_label(e)} for e in entries],
         "success_url": settings.PAYMENT_SUCCESS_URL,

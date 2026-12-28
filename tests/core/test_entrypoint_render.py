@@ -10,169 +10,118 @@ from __future__ import annotations
 
 import os
 import subprocess
-from typing import Any
+from pathlib import Path
 
 import pytest
-from jinja2 import Environment, FileSystemLoader
 
-from aegis.core.component_files import get_copier_defaults, get_template_path
+from tests.core._compose import entrypoint_calls, render
 
-PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
-ENTRYPOINT = "scripts/entrypoint.sh.jinja"
-# The reloaders each backend can be run under: the app's own supervisor
-# (``app.entrypoints.reloading``) wraps a command, dramatiq watches a
-# directory itself.
+# The app's own supervisor over watchfiles. watchfiles' CLI restarts its
+# command only on a change: one killed (out of memory) left the CLI as the
+# container's main process with nothing under it.
 RELOADER = "python -m app.entrypoints.reloading /code/app"
-RELOADERS = (RELOADER, "--watch")
+SCHEDULER = "python -m app.entrypoints.scheduler"
+# Not arq's own CLI: it needs a running loop, a RuntimeError on Python 3.14,
+# and its watch flag re-runs the worker without importing anything again.
+# Both branches run one entrypoint, as a command only dev runs is a command
+# only dev has tested.
+ARQ = "python -m app.entrypoints.worker system"
+TASKIQ = "taskiq worker app.components.worker.queues.system:broker --workers"
+DRAMATIQ = (
+    "dramatiq app.components.worker.broker app.components.worker.queues.system"
+    " --queues system --processes 2 --threads"
+)
 
 
-def _render(context: dict[str, Any]) -> str:
-    env = Environment(
-        loader=FileSystemLoader(str(get_template_path())),
-        trim_blocks=False,
-        lstrip_blocks=False,
-        keep_trailing_newline=True,
-    )
-    return env.get_template(f"{PROJECT_SLUG_PLACEHOLDER}/{ENTRYPOINT}").render(context)
+DEV = {"APP_ENV": "dev"}
 
 
-def _ctx(**overrides: Any) -> dict[str, Any]:
-    return {**get_copier_defaults(), "include_worker": True, **overrides}
+def _runs(tmp_path: Path, role: list[str], env: dict[str, str], **ctx: object) -> str:
+    """The command the entrypoint ends in. The stand-in for a queue's
+    concurrency answers nothing, so that option has no value."""
+    last = entrypoint_calls(tmp_path, role, env, **ctx)[-1]
+    return " ".join(f"{last['cmd']} {last['args']}".split())
 
 
-def _worker_branch(rendered: str) -> str:
-    start = rendered.index('"$run_command" = "worker"')
-    end = rendered.index('elif [ "$run_command"', start + 1)
-    return rendered[start:end]
-
-
-@pytest.mark.parametrize("backend", ["arq", "dramatiq", "taskiq"])
-def test_the_worker_reloads_in_dev(backend: str) -> None:
-    branch = _worker_branch(_render(_ctx(worker_backend=backend)))
-
-    assert any(flag in branch for flag in RELOADERS), (
-        f"the {backend} worker has no reloader in dev:\n{branch}"
-    )
-    assert "WORKER_WATCH" in branch, f"the {backend} worker cannot be told to watch"
-
-
-@pytest.mark.parametrize("backend", ["arq", "dramatiq", "taskiq"])
 @pytest.mark.parametrize(
-    ("env", "watches"),
+    ("env", "reloads"),
     [
-        ({"APP_ENV": "dev"}, True),
+        (DEV, True),
         ({"WORKER_WATCH": "true"}, True),
         ({}, False),
         # The meetings worker: its jobs are calls an hour long, and a
         # reload on every edit would end them.
-        ({"APP_ENV": "dev", "WORKER_WATCH": "false"}, False),
+        (DEV | {"WORKER_WATCH": "false"}, False),
     ],
 )
-def test_a_worker_can_be_kept_from_reloading_in_dev(
-    backend: str, env: dict[str, str], watches: bool
+@pytest.mark.parametrize(
+    ("backend", "plain", "reloading"),
+    [
+        ("arq", ARQ, f"{RELOADER} {ARQ}"),
+        # One process in dev: the forkserver of several keeps old modules.
+        (
+            "taskiq",
+            f"{TASKIQ} 2 --max-async-tasks",
+            f"{RELOADER} {TASKIQ} 1 --max-async-tasks",
+        ),
+        ("dramatiq", DRAMATIQ, f"{DRAMATIQ} --watch /code/app"),
+    ],
+    ids=["arq", "taskiq", "dramatiq"],
+)
+def test_what_a_worker_runs(
+    tmp_path: Path,
+    backend: str,
+    plain: str,
+    reloading: str,
+    env: dict[str, str],
+    reloads: bool,
 ) -> None:
-    branch = _worker_branch(_render(_ctx(worker_backend=backend)))
-    start = branch.index("worker_watch() {")
-    function = branch[start : branch.index("\n    }\n", start) + 6]
-
-    result = subprocess.run(
-        ["sh", "-c", f"{function}\nworker_watch"],
-        env={"PATH": os.environ["PATH"], **env},
-        check=False,
-    )
-
-    assert (result.returncode == 0) == watches
-    assert branch.count("worker_watch") >= 2, f"the {backend} worker ignores it"
-
-
-def test_the_scheduler_reloads_in_dev() -> None:
-    rendered = _render(_ctx(include_scheduler=True))
-    start = rendered.index('"$run_command" = "scheduler"')
-    end = rendered.index('elif [ "$run_command"', start + 1)
-
-    assert RELOADER in rendered[start:end]
+    answers = {"include_worker": True, "worker_backend": backend}
+    ran = _runs(tmp_path, ["worker", "system"], env, **answers)
+    assert ran == (reloading if reloads else plain)
 
 
 @pytest.mark.parametrize(
-    "ctx",
+    ("env", "command"),
     [
-        {"include_scheduler": True},
-        {"worker_backend": "arq"},
-        {"worker_backend": "taskiq"},
+        (DEV, f"{RELOADER} {SCHEDULER}"),
+        ({"SCHEDULER_WATCH": "true"}, f"{RELOADER} {SCHEDULER}"),
+        ({}, SCHEDULER),
     ],
 )
-def test_a_killed_process_comes_back_in_dev(ctx: dict[str, Any]) -> None:
-    """watchfiles' CLI restarts its command only on a change: one killed
-    (out of memory) left the CLI as the container's main process with
-    nothing under it, never restarted. The app's supervisor starts a new
-    one."""
-    rendered = _render(_ctx(**ctx))
-
-    assert "watchfiles --filter" not in rendered
-    assert RELOADER in rendered
+def test_what_the_scheduler_runs(
+    tmp_path: Path, env: dict[str, str], command: str
+) -> None:
+    assert _runs(tmp_path, ["scheduler"], env, include_scheduler=True) == command
 
 
-class TestTheArqWorkerOwnsItsLoop:
-    """``python -m arq <settings>`` calls ``asyncio.get_event_loop()`` with
-    no running loop, which is a RuntimeError on Python 3.14. arq's own
-    ``--watch`` hid it by running the worker inside ``asyncio.run`` - so
-    the dev branch worked, the non-dev branch (the one a deployment takes)
-    was dead, and the "reload" re-ran the worker in the same process
-    without re-importing anything. Found in aegis-steward, which hit all
-    three."""
-
-    def _branch(self) -> str:
-        return _worker_branch(_render(_ctx(worker_backend="arq")))
-
-    def test_neither_branch_runs_arqs_cli(self) -> None:
-        branch = self._branch()
-        assert "python -m arq" not in branch, (
-            "arq's CLI cannot start its own event loop on Python 3.14"
-        )
-
-    def test_both_branches_run_the_same_entrypoint(self) -> None:
-        """A command only dev runs is a command only dev has tested."""
-        assert self._branch().count("app.entrypoints.worker") == 2
-
-    def test_dev_restarts_the_process_rather_than_reconnecting(self) -> None:
-        branch = self._branch()
-        assert "--watch" not in branch, (
-            "arq's watch flag re-runs the worker in the same process and "
-            "re-imports nothing"
-        )
-        assert RELOADER in branch
-
-
-class TestTheEntrypointKnowsItIsInAContainer:
-    """Every generated htmx project corrupted its developer's host venv.
-
-    The entrypoint decided it was in a container by ``$DOCKER_CONTAINER``,
-    which each compose service has to remember to set. The dev
-    ``build-static-watcher`` did not, and ``$USER`` is unset in Docker, so
-    it took the "local environment" branch, unset UV_PROJECT_ENVIRONMENT,
-    and ran uv against ``/code/.venv`` - the HOST's venv, through the bind
-    mount. A Linux interpreter was written into it; the host's next uv saw
-    an interpreter that does not exist, rebuilt the venv bare, and pytest,
-    ruff and ty were gone after every ``make serve`` (found in
-    aegis-steward: the watcher's python was ``/code/.venv/bin/python``).
-
-    The container runtime marks every container with a file. That is the
-    signal; the variable stays as an explicit override.
-    """
-
-    def _detection(self) -> str:
-        rendered = _render(_ctx())
-        start = rendered.index("# Configure UV environment")
-        return rendered[start : rendered.index("\nfi\n", start)]
-
-    def test_a_container_is_known_by_the_file_the_runtime_writes(self) -> None:
-        detection = self._detection()
-        assert "/.dockerenv" in detection, (
-            "docker marks every container with /.dockerenv"
-        )
-        assert "/run/.containerenv" in detection, (
-            "podman marks it with /run/.containerenv"
-        )
-
-    def test_the_variable_still_forces_it(self) -> None:
-        assert "DOCKER_CONTAINER" in self._detection()
+@pytest.mark.parametrize(
+    ("marker", "env", "in_container"),
+    [
+        (".dockerenv", {}, True),
+        ("run/.containerenv", {}, True),  # podman's
+        (None, {"DOCKER_CONTAINER": "true"}, True),
+        (None, {"USER": "root"}, True),
+        (None, {}, False),
+    ],
+)
+def test_a_container_is_known_by_the_file_its_runtime_writes(
+    tmp_path: Path, marker: str | None, env: dict[str, str], in_container: bool
+) -> None:
+    """The variable alone, which each compose service has to remember, had
+    the dev ``build-static-watcher`` run uv against ``/code/.venv``: the
+    HOST's venv, through the bind mount, rebuilt with a Linux interpreter.
+    ``$USER`` is unset in Docker."""
+    if marker:
+        (tmp_path / marker).parent.mkdir(exist_ok=True)
+        (tmp_path / marker).touch()
+    script = render("scripts/entrypoint.sh.jinja")
+    start = script.index("\nif ") + 1
+    condition = script[start : script.index("; then", start)]
+    condition = condition.replace("-f /", f"-f {tmp_path}/")
+    done = subprocess.run(
+        ["bash", "-c", f"{condition}; then exit 0; else exit 1; fi"],
+        env={"PATH": os.environ["PATH"], **env},
+        check=False,
+    )
+    assert done.returncode == (0 if in_container else 1)

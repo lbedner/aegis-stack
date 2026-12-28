@@ -10,8 +10,11 @@ tests run offline.
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from app.cli.payment import _CLI_FIXTURE_DESCRIPTION, _archive_fixtures
 from tests._cli import invoke
@@ -168,3 +171,35 @@ class TestTriggerCommand:
 
         assert result.exit_code == 0
         arch.assert_not_called()
+
+
+class TestE2eCommand:
+    @pytest.mark.parametrize(
+        ("key", "second"),
+        [("sk_live_real", "price_2"), ("", "price_2"), ("sk_test_fake", "price_1")],
+        ids=["live-key", "no-key", "one-price"],
+    )
+    def test_it_is_refused_before_stripe_is_asked(self, key: str, second: str) -> None:
+        """It subscribes, refunds and cancels: never with a live key."""
+        prices = ["--primary-price", "price_1", "--secondary-price", second]
+        with (
+            secret_settings("STRIPE_SECRET_KEY") as s,
+            patch("stripe.Subscription.create") as subscribe,
+        ):
+            s.STRIPE_SECRET_KEY = key
+            result = invoke(["payment", "e2e", "--user", "one@example.com", *prices])
+
+        assert result.exit_code == 1
+        subscribe.assert_not_called()
+
+    def test_a_project_with_no_accounts_is_told_it_needs_them(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "app.models.user", None)
+        prices = ["--primary-price", "price_1", "--secondary-price", "price_2"]
+        with secret_settings("STRIPE_SECRET_KEY") as s:
+            s.STRIPE_SECRET_KEY = "sk_test_fake"
+            result = invoke(["payment", "e2e", "--user", "one@example.com", *prices])
+
+        assert result.exit_code == 1
+        assert "auth service" in result.output

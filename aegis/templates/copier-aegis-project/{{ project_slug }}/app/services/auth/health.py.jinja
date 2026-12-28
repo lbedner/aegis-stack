@@ -43,12 +43,16 @@ def _count() -> _Counts:
 
 
 def _tally(session: Any) -> _Counts:
-    """The users (and orgs); none, with a warning, when counting fails:
-    the page shows none rather than failing the check."""
+    """The users the Users list has (and orgs); none, with a warning, when
+    counting fails: the page shows none rather than failing the check."""
     import sqlalchemy as sa
     from app.models.user import User
     from sqlalchemy import func
     from sqlmodel import select
+    from app.services.auth.domains.users.queries import people
+{%- if include_auth_org %}
+    from app.services.shared.queries import live_filters
+{%- endif %}
 
     counts = _Counts()
     try:
@@ -59,7 +63,9 @@ def _tally(session: Any) -> _Counts:
                 func.sum(
                     sa.case((User.is_verified == True, 1), else_=0)  # noqa: E712
                 ).label("verified"),
-            ).select_from(User)
+            )
+            .select_from(User)
+            .where(*people())
         ).one()
         counts.users = row.total
         counts.verified = row.verified or 0
@@ -67,7 +73,11 @@ def _tally(session: Any) -> _Counts:
         from app.models.org import Organization
 
         counts.orgs = (
-            session.execute(select(func.count()).select_from(Organization)).scalar()
+            session.execute(
+                select(func.count())
+                .select_from(Organization)
+                .where(*live_filters(Organization, None))
+            ).scalar()
             or 0
         )
 {%- endif %}
@@ -95,7 +105,7 @@ async def check_auth_service_health() -> ComponentStatus:
             jwt_errors.append("SECRET_KEY too short (minimum 32 characters for HS256)")
 
         # Verify JWT algorithm is supported
-        algorithm = getattr(settings, "ALGORITHM", "HS256")
+        algorithm = settings.JWT_ALGORITHM
         supported_algorithms = ["HS256", "HS384", "HS512", "RS256", "RS384", "RS512"]
         if algorithm not in supported_algorithms:
             jwt_errors.append(f"Unsupported JWT algorithm: {algorithm}")

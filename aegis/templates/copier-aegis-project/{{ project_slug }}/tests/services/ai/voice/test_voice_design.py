@@ -69,7 +69,8 @@ async def test_saving_puts_the_voice_and_its_delivery_on_the_profile(
 
 
 def test_a_design_is_heard_unsaved_as_it_would_be_said() -> None:
-    picked = design.Design(voice="Kore", delivery=styled("newsreader"), speed=1.0)
+    picked = design.Design(voice="Kore", delivery=styled("newsreader"))
+    assert picked.speed == 1.0  # as recorded, unless one is set
 
     heard = design.design_settings(picked, settings)
 
@@ -81,6 +82,35 @@ def test_a_design_from_a_form_says_what_is_wrong() -> None:
     picked, errors = design.parse_design({"voice": "nobody", "pace": "glacial"})
 
     assert picked is None and len(errors) == 2
+
+
+@pytest.mark.parametrize(
+    ("typed", "model", "extra"),
+    [
+        ({"model": "tts-1", "extra": " Smile. "}, "tts-1", "Smile."),
+        ({"model": "", "extra": " "}, None, None),
+        ({}, None, None),
+    ],
+)
+def test_a_form_left_blank_leaves_it_to_the_voice(
+    typed: dict[str, str], model: str | None, extra: str | None
+) -> None:
+    picked, errors = design.parse_design({"voice": "alloy"} | typed)
+
+    assert picked is not None and errors == []
+    assert (picked.model, picked.delivery.extra) == (model, extra)
+
+
+@pytest.mark.parametrize(
+    ("typed", "speed"),
+    [("", 1.0), ("0.25", 0.25), ("4", 4.0), ("fast", None), ("99", None)],
+)
+def test_a_speed_typed_is_kept_or_refused(typed: str, speed: float | None) -> None:
+    """None is a speed refused, said once; left blank it is as recorded."""
+    picked, errors = design.parse_design({"voice": "alloy", "speed": typed})
+
+    assert (picked and picked.speed) == speed
+    assert len(errors) == (speed is None)
 
 
 def test_a_style_just_picked_sets_the_dials_then_they_are_yours() -> None:

@@ -10,102 +10,53 @@ whether to show it.
 
 from __future__ import annotations
 
-from aegis.core.behavior_changes import (
-    BEHAVIOR_CHANGES,
-    BehaviorChange,
-    behavior_changes_for,
+from typing import Any
+
+import pytest
+from packaging.version import parse
+
+from aegis.core.behavior_changes import BEHAVIOR_CHANGES, behavior_changes_for
+
+AUTH = {"include_auth": True}
+PERSISTED = {"include_scheduler": True, "scheduler_backend": "postgres"}
+IN_MEMORY = PERSISTED | {"scheduler_backend": "memory"}
+# The auth service's login gate, and the scheduler's sweep of orphaned jobs.
+AUTH_GATE, SWEEP = "0.6.12", "0.7.0"
+
+
+@pytest.mark.parametrize(
+    ("since", "to", "answers", "told"),
+    [
+        ("0.6.11", "0.10.1", AUTH, [AUTH_GATE]),
+        # Already past it, or not there yet.
+        (AUTH_GATE, "0.11.1", AUTH, []),
+        ("0.6.10", "0.6.11", AUTH, []),
+        # The stack has nothing the change touches: a memory-backed
+        # scheduler keeps no jobs to lose.
+        ("0.6.11", "0.10.1", {"include_auth": False}, []),
+        ("0.6.13", "0.10.1", PERSISTED, [SWEEP]),
+        ("0.6.13", "0.10.1", IN_MEMORY, []),
+        # An rc sorts before its release: it has not crossed the gate yet.
+        ("0.6.12-rc1", "0.6.12", AUTH, [AUTH_GATE]),
+        # A dev-mode init's version cannot be placed on the line. A notice
+        # nobody needed beats a silent behavior flip.
+        ("HEAD", "0.10.1", AUTH, [AUTH_GATE]),
+    ],
 )
+def test_what_an_update_says(
+    since: str, to: str, answers: dict[str, Any], told: list[str]
+) -> None:
+    changes = behavior_changes_for(from_version=since, to_version=to, answers=answers)
+    assert [change.since for change in changes] == told
 
 
-def _auth_gate() -> BehaviorChange:
-    """The entry that motivated the ticket: sector-7g's public dashboard
-    came back auth-gated after 0.6 -> 0.10.1."""
-    return next(c for c in BEHAVIOR_CHANGES if "AUTH_ENABLED" in (c.restore or ""))
+def test_every_entry_has_a_version_a_message_and_a_condition() -> None:
+    for change in BEHAVIOR_CHANGES:
+        parse(change.since)  # raises if not a version
+        assert change.message.strip()
+        assert not change.when({}), f"{change.since}: fires for every stack"
 
 
-class TestFiltering:
-    def test_crossing_the_version_with_the_component_reports_it(self) -> None:
-        gate = _auth_gate()
-        hits = behavior_changes_for(
-            from_version="0.6.11",
-            to_version="0.10.1",
-            answers={"include_auth": True},
-        )
-        assert gate in hits
-
-    def test_project_already_past_the_version_is_silent(self) -> None:
-        """The ticket's validation gate: a project already past the gate's
-        introduction prints nothing."""
-        gate = _auth_gate()
-        hits = behavior_changes_for(
-            from_version=gate.since,
-            to_version="0.11.1",
-            answers={"include_auth": True},
-        )
-        assert gate not in hits
-
-    def test_project_without_the_component_is_silent(self) -> None:
-        """A change to auth's login gate means nothing to a stack that has
-        no auth; noise here trains operators to skip the block."""
-        gate = _auth_gate()
-        hits = behavior_changes_for(
-            from_version="0.6.11",
-            to_version="0.10.1",
-            answers={"include_auth": False},
-        )
-        assert gate not in hits
-
-    def test_prerelease_of_the_introducing_version_still_crosses(self) -> None:
-        """0.6.12-rc1 sorts BEFORE 0.6.12; a project on the rc has not
-        crossed the gate yet and must be told."""
-        gate = _auth_gate()
-        hits = behavior_changes_for(
-            from_version="0.6.12-rc1",
-            to_version="0.6.12",
-            answers={"include_auth": True},
-        )
-        assert gate in hits
-
-    def test_unparseable_from_version_reports_everything_applicable(self) -> None:
-        """A project whose stored version is a bare sha (dev-mode init) cannot
-        be placed on the line. Over-reporting is the safe failure: a notice
-        the operator did not need beats a silent behavior flip."""
-        gate = _auth_gate()
-        hits = behavior_changes_for(
-            from_version="HEAD", to_version="0.10.1", answers={"include_auth": True}
-        )
-        assert gate in hits
-
-
-class TestRegistryHygiene:
-    def test_every_entry_has_a_parseable_version_and_a_message(self) -> None:
-        from packaging.version import parse
-
-        for change in BEHAVIOR_CHANGES:
-            parse(change.since)  # raises if not a version
-            assert change.message.strip()
-            assert change.when, (
-                f"{change.since}: an entry with no condition fires for every stack"
-            )
-
-    def test_the_auth_gate_entry_exists_and_names_the_escape_hatch(self) -> None:
-        gate = _auth_gate()
-        assert gate.since == "0.6.12"
-        assert gate.restore is not None and "AUTH_ENABLED=false" in gate.restore
-
-
-def test_scheduler_sweep_entry_needs_persistence() -> None:
-    """The sweep only exists with a persistent jobstore; a memory-backed
-    scheduler has nothing to lose and must not be warned."""
-    base = {"include_scheduler": True, "scheduler_backend": "postgres"}
-    assert behavior_changes_for(
-        from_version="0.6.13", to_version="0.10.1", answers=base
-    )
-    memory = {**base, "scheduler_backend": "memory"}
-    assert not [
-        c
-        for c in behavior_changes_for(
-            from_version="0.6.13", to_version="0.10.1", answers=memory
-        )
-        if c.since == "0.7.0"
-    ]
+def test_the_auth_gate_names_its_way_out() -> None:
+    (gate,) = (c for c in BEHAVIOR_CHANGES if c.since == AUTH_GATE)
+    assert gate.restore is not None and "AUTH_ENABLED=false" in gate.restore

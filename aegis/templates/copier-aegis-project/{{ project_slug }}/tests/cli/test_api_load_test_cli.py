@@ -85,6 +85,18 @@ def routes(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return routes
 
 
+def _accounts(monkeypatch: pytest.MonkeyPatch, has: str) -> None:
+    """A stack that ``has`` a user and an admin to sign in as, or neither."""
+
+    async def bearer(role: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {role}"}
+
+    monkeypatch.setattr(f"{CLI}_auth.auth_installed", lambda: "user" in has)
+    monkeypatch.setattr(f"{CLI}_auth.admin_available", lambda: "admin" in has)
+    monkeypatch.setattr(f"{CLI}_auth.bearer_header", bearer)
+    monkeypatch.setattr(f"{CLI}_auth.email_for", str)
+
+
 def _printed(*args: str) -> str:
     """What ``api-load-test <args>`` printed, having succeeded."""
     result = invoke(["api-load-test", *args])
@@ -236,6 +248,56 @@ class TestRunCommand:
         else:
             assert "Authorization" not in config.headers
             assert config.auth_as is None
+
+    @pytest.mark.parametrize(
+        ("has", "asked", "role"),
+        [
+            # What the stack has to sign in as; what a run asks for; who it is.
+            ("user admin", [], "admin"),
+            ("user admin", ["--as-user"], "user"),
+            ("user admin", ["--as-admin"], "admin"),
+            ("user admin", ["--anon"], None),
+            ("user admin", ["--header", "authorization=Bearer mine"], None),
+            ("user", [], "user"),
+            ("", [], None),
+        ],
+    )
+    def test_who_a_run_signs_in_as(
+        self,
+        service: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        has: str,
+        asked: list[str],
+        role: str | None,
+    ) -> None:
+        _accounts(monkeypatch, has)
+
+        _run("/health", *asked)
+
+        config = _config(service)
+        assert config.auth_as == role
+        assert config.headers.get("Authorization") == (role and f"Bearer {role}")
+
+    @pytest.mark.parametrize(
+        ("has", "asked"),
+        [
+            ("user admin", ["--as-user", "--anon"]),
+            ("user", ["--as-admin"]),
+            ("", ["--as-admin"]),
+            ("", ["--as-user"]),
+        ],
+    )
+    def test_nobody_is_signed_in_as_who_there_is_not(
+        self,
+        service: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        has: str,
+        asked: list[str],
+    ) -> None:
+        _accounts(monkeypatch, has)
+
+        assert invoke(["api-load-test", "run", "/health", *asked]).exit_code == 2
+        service.run.assert_not_awaited()
 
     def test_run_json_output(self, service: MagicMock) -> None:
         payload = json.loads(_run("/health", "--json"))

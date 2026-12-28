@@ -39,29 +39,6 @@ _PROJECT_SHAPED = (
 )
 
 
-def _clear_cli_selections() -> None:
-    """Reset the option globals the in-process CLI keeps between invocations.
-
-    ``run_aegis_init`` does this before every init for a known reason: the
-    CliRunner runs in this process, so a bracket option another test chose
-    (``auth[org]``, ``ai[...]``) is still set when the next command runs. The
-    add path needs the same clean slate, or what it renders depends on which
-    tests ran before it - which is how this test failed in CI while passing
-    when its file was run alone.
-    """
-    from aegis.cli.interactive import (
-        clear_all_ai_selections,
-        clear_auth_level_selection,
-        clear_database_engine_selection,
-        clear_postgres_provider_selection,
-    )
-
-    clear_auth_level_selection()
-    clear_database_engine_selection()
-    clear_postgres_provider_selection()
-    clear_all_ai_selections()
-
-
 def _comparable(name: str, text: str) -> list[str]:
     """The file as code, not as text.
 
@@ -104,7 +81,6 @@ def added(tmp_path_factory: pytest.TempPathFactory) -> Path:
     assert result.success, f"init failed: {result.stderr}"
     project = out / "docs-app"
 
-    _clear_cli_selections()
     added = run_aegis_command(
         "add-service", "documents", "--project-path", str(project), "--yes"
     )
@@ -216,7 +192,6 @@ def test_a_worker_project_gets_the_task_registered(
     assert result.success, f"init failed: {result.stderr}"
     project = out / "wk-app"
 
-    _clear_cli_selections()
     added = run_aegis_command(
         "add-service", "documents", "--project-path", str(project), "--yes"
     )

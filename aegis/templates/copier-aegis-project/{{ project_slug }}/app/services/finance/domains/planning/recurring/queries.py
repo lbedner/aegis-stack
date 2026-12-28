@@ -10,7 +10,9 @@ unclaimed.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
+from app.services.finance.domains.ledger.queries.filters import payment_leg
 from app.services.finance.models import (
     FinanceAccount,
     FinanceCategory,
@@ -22,31 +24,21 @@ from sqlalchemy import func
 from sqlalchemy.orm import aliased
 from sqlmodel import or_, select
 from sqlmodel.ext.asyncio.session import AsyncSession
-from app.services.shared.queries import owner_filters
+from app.services.shared.queries import live, live_filters, live_row
 
 
-async def all_live_streams(db: AsyncSession) -> list[FinanceRecurringStream]:
-    return list(
-        (
-            await db.exec(
-                select(FinanceRecurringStream).where(
-                    FinanceRecurringStream.deleted_at.is_(None),
-                )
-            )
-        ).all()
-    )
+async def all_live_streams(
+    db: AsyncSession, *, owner_user_id: int | None = None
+) -> list[FinanceRecurringStream]:
+    return list((await db.exec(live(FinanceRecurringStream, owner_user_id))).all())
 
 
 async def active_streams(
     db: AsyncSession, *, owner_user_id: int | None = None
 ) -> list[FinanceRecurringStream]:
     """Live, non-cancelled streams, soonest-due first."""
-    query = select(FinanceRecurringStream).where(
-        FinanceRecurringStream.deleted_at.is_(None),
-        FinanceRecurringStream.status != "cancelled",
-    )
-    query = query.where(
-        *owner_filters(FinanceRecurringStream.owner_user_id, owner_user_id)
+    query = live(FinanceRecurringStream, owner_user_id).where(
+        FinanceRecurringStream.status != "cancelled"
     )
     query = query.order_by(FinanceRecurringStream.next_expected_date)
     return list((await db.exec(query)).all())
@@ -57,12 +49,7 @@ async def stream_by_id(
 ) -> FinanceRecurringStream | None:
     """The stream, unless it was deleted: gone from the listings, it is not
     there to edit or delete again."""
-    query = select(FinanceRecurringStream).where(FinanceRecurringStream.id == stream_id)
-    query = query.where(
-        FinanceRecurringStream.deleted_at.is_(None),
-        *owner_filters(FinanceRecurringStream.owner_user_id, owner_user_id),
-    )
-    return (await db.exec(query)).first()
+    return await live_row(db, FinanceRecurringStream, stream_id, owner_user_id)
 
 
 async def streams_by_ids(
@@ -71,10 +58,8 @@ async def streams_by_ids(
     """``stream_by_id`` for many ids in one query, keyed by id."""
     if not stream_ids:
         return {}
-    query = select(FinanceRecurringStream).where(
-        FinanceRecurringStream.id.in_(stream_ids),
-        FinanceRecurringStream.deleted_at.is_(None),
-        *owner_filters(FinanceRecurringStream.owner_user_id, owner_user_id),
+    query = live(FinanceRecurringStream, owner_user_id).where(
+        FinanceRecurringStream.id.in_(stream_ids)
     )
     return {row.id: row for row in (await db.exec(query)).all() if row.id is not None}
 
@@ -89,6 +74,7 @@ async def transfer_flagged_stream_ids(
         await db.exec(
             select(FinanceTransaction.recurring_stream_id)
             .where(
+                *live_filters(FinanceTransaction, None),
                 FinanceTransaction.recurring_stream_id.in_(list(stream_ids)),
                 FinanceTransaction.is_transfer.is_(True),
             )
@@ -109,15 +95,14 @@ async def settled_account_ids(db: AsyncSession, stream_ids: Sequence[int]) -> se
     if not stream_ids:
         return set()
     from_txn = select(FinanceTransaction.id).where(
-        FinanceTransaction.recurring_stream_id.in_(list(stream_ids))
+        *live_filters(FinanceTransaction, None),
+        FinanceTransaction.recurring_stream_id.in_(list(stream_ids)),
     )
+    # The account the transfer names, not its card-side row's: a pending one
+    # is deleted when it posts, and the card was paid all the same.
     rows = (
         await db.exec(
-            select(FinanceTransaction.account_id)
-            .join(
-                FinanceTransfer,
-                FinanceTransfer.to_transaction_id == FinanceTransaction.id,
-            )
+            select(FinanceTransfer.to_account_id)
             .where(
                 FinanceTransfer.status == "confirmed",
                 FinanceTransfer.from_transaction_id.in_(from_txn),
@@ -135,30 +120,31 @@ async def payment_flagged_stream_ids(
     into a liability account (card/loan payments)."""
     if not stream_ids:
         return set()
-    to_txn = select(FinanceTransaction.account_id).where(
-        FinanceTransaction.id == FinanceTransfer.to_transaction_id
-    )
     rows = (
         await db.exec(
             select(FinanceTransaction.recurring_stream_id)
             .where(
+                *live_filters(FinanceTransaction, None),
                 FinanceTransaction.recurring_stream_id.in_(list(stream_ids)),
-                select(FinanceTransfer.id)
-                .join(
-                    FinanceAccount,
-                    FinanceAccount.id == to_txn.scalar_subquery(),
-                )
-                .where(
-                    FinanceTransfer.from_transaction_id == FinanceTransaction.id,
-                    FinanceTransfer.status == "confirmed",
-                    FinanceAccount.classification == "liability",
-                )
-                .exists(),
+                payment_leg(),
             )
             .distinct()
         )
     ).all()
     return {int(row) for row in rows}
+
+
+def unclaimed() -> Any:
+    """The rows no LIVE stream claims. One held by a DELETED stream is among
+    them: a dismissed detector guess keeps claiming its pattern (that is how
+    a dismissal stays silent), but a human reconciling a confirmed bill
+    outranks a dead proposal - hiding those rows made the Fidelity payment
+    invisible to the match dialog twice (confirmed live)."""
+    claim = select(FinanceRecurringStream.id).where(
+        *live_filters(FinanceRecurringStream, None),
+        FinanceRecurringStream.id == FinanceTransaction.recurring_stream_id,
+    )
+    return or_(FinanceTransaction.recurring_stream_id.is_(None), ~claim.exists())
 
 
 async def stray_payee_rows(
@@ -169,27 +155,19 @@ async def stray_payee_rows(
     inflow: bool,
     owner_clause,
 ) -> list[FinanceTransaction]:
-    """The payee's live rows not claimed by any LIVE stream - the
-    backfill population when a transaction is attached to a bill."""
-    live_claim = select(FinanceRecurringStream.id).where(
-        FinanceRecurringStream.id == FinanceTransaction.recurring_stream_id,
-        FinanceRecurringStream.deleted_at.is_(None),
-    )
+    """The payee's ``unclaimed`` live rows - the backfill population when a
+    transaction is attached to a bill."""
     amount_clause = (
         FinanceTransaction.amount > 0 if inflow else FinanceTransaction.amount < 0
     )
     rows = (
         await db.exec(
-            select(FinanceTransaction).where(
+            live(FinanceTransaction, None).where(
                 FinanceTransaction.id != exclude_transaction_id,
                 FinanceTransaction.merchant_id == merchant_id,
-                FinanceTransaction.deleted_at.is_(None),
                 FinanceTransaction.dedup_status != "duplicate",
                 amount_clause,
-                or_(
-                    FinanceTransaction.recurring_stream_id.is_(None),
-                    ~live_claim.exists(),
-                ),
+                unclaimed(),
                 owner_clause,
             )
         )
@@ -200,12 +178,12 @@ async def stray_payee_rows(
 async def candidate_rows(
     db: AsyncSession, filters: list, *, limit: int
 ) -> list[FinanceTransaction]:
-    """Match-candidate fetch under caller-built predicate fragments,
-    newest first."""
+    """Match-candidate fetch of live rows under caller-built predicate
+    fragments, newest first."""
     return list(
         (
             await db.exec(
-                select(FinanceTransaction)
+                live(FinanceTransaction, None)
                 .where(*filters)
                 .order_by(FinanceTransaction.date_.desc())
                 .limit(limit)
@@ -228,8 +206,7 @@ async def stream_slot_clash(
     deleted_at predicate)."""
     return (
         await db.exec(
-            select(FinanceRecurringStream).where(
-                FinanceRecurringStream.owner_user_id == owner_user_id,
+            live(FinanceRecurringStream, owner_user_id, with_deleted=True).where(
                 FinanceRecurringStream.account_id == account_id,
                 FinanceRecurringStream.direction == direction,
                 FinanceRecurringStream.normalized_payee == normalized_payee,
@@ -256,8 +233,8 @@ async def stream_member_category_votes(
                 FinanceCategory.id == FinanceTransaction.category_id,
             )
             .where(
+                *live_filters(FinanceTransaction, None),
                 FinanceTransaction.recurring_stream_id.in_(stream_ids),
-                FinanceTransaction.deleted_at.is_(None),
             )
             .group_by(FinanceTransaction.recurring_stream_id, FinanceCategory.name)
         )
@@ -278,9 +255,9 @@ async def stream_member_category_id(db: AsyncSession, stream_id: int) -> int | N
         await db.exec(
             select(FinanceTransaction.category_id, func.count().label("hits"))
             .where(
+                *live_filters(FinanceTransaction, None),
                 FinanceTransaction.recurring_stream_id == stream_id,
                 FinanceTransaction.category_id.is_not(None),
-                FinanceTransaction.deleted_at.is_(None),
             )
             .group_by(FinanceTransaction.category_id)
             .order_by(func.count().desc())
@@ -302,35 +279,33 @@ async def stream_stored_category_names(
                 FinanceCategory,
                 FinanceCategory.id == FinanceRecurringStream.category_id,
             )
-            .where(FinanceRecurringStream.id.in_(stream_ids))
+            .where(
+                *live_filters(FinanceRecurringStream, None, with_deleted=True),
+                FinanceRecurringStream.id.in_(stream_ids),
+            )
         )
     ).all()
     return list(rows)
 
 
 async def stream_members(db: AsyncSession, stream_id: int) -> list[FinanceTransaction]:
-    return list(
-        (
-            await db.exec(
-                select(FinanceTransaction).where(
-                    FinanceTransaction.recurring_stream_id == stream_id
-                )
-            )
-        ).all()
+    query = live(FinanceTransaction, None, with_deleted=True).where(
+        FinanceTransaction.recurring_stream_id == stream_id
     )
+    return list((await db.exec(query)).all())
 
 
 async def members_of_streams(
     db: AsyncSession, stream_ids: Sequence[int]
 ) -> dict[int, list[FinanceTransaction]]:
-    """Every stream's member rows in ONE query - the batched form of
-    ``stream_members``, for the recompute that walks all of them."""
+    """Every stream's live member rows in ONE query, for the recompute
+    that walks all of them."""
     grouped: dict[int, list[FinanceTransaction]] = {sid: [] for sid in stream_ids}
     if not stream_ids:
         return grouped
     rows = (
         await db.exec(
-            select(FinanceTransaction).where(
+            live(FinanceTransaction, None).where(
                 FinanceTransaction.recurring_stream_id.in_(list(stream_ids))
             )
         )
@@ -368,6 +343,8 @@ async def card_payment_stream_ids(
             .join(to_leg, to_leg.id == FinanceTransfer.to_transaction_id)
             .join(FinanceAccount, FinanceAccount.id == to_leg.account_id)
             .where(
+                *live_filters(FinanceTransaction, None),
+                *live_filters(FinanceAccount, None, with_deleted=True),
                 FinanceTransaction.recurring_stream_id.in_(list(stream_ids)),
                 FinanceTransfer.status == "confirmed",
                 FinanceAccount.classification == "liability",

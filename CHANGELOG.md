@@ -62,6 +62,9 @@
   rule it was not checked against finds holds no change (an enforced one's
   still does), and `patterns check --update` takes it in, so an upgrade that
   adds a rule neither blocks nor flags old code on every change.
+- **`make missed-breaks` breaks Aegis's own code in small random ways and lists
+  the breaks no test notices.** `scripts/break_code.py` does the same to a
+  generated project. Same seed, same breaks, so two runs compare.
 
 ### Changed
 
@@ -94,6 +97,60 @@
   collapse and `removed[]` tombstoning, and demo clear, while preserving and
   repointing user-rejected pairings so replaced pending rows are not suggested
   again.
+- **Payment emails are sent.** Receipts, failed payments, trial reminders and
+  plan changes all failed quietly: their templates were looked for in a folder
+  that is not there.
+- **Cancelling a subscription cancels it at Stripe.** Only the project's own row
+  said so, and Stripe went on charging. Where Stripe refuses, the route answers
+  in its words, as the other payment routes do. A provider of your own needs a
+  `cancel_subscription`.
+- **Changing a plan no longer holds the database while Stripe answers.** On
+  SQLite every other write waited as long.
+- **An invoice paid on the second try counts as paid.** The failed first try was
+  kept, so its money was in no total and could not be refunded. It counts on
+  the day it was paid.
+- **Auth's health check reads `JWT_ALGORITHM`,** so an algorithm it does not
+  support is reported.
+- **`dns set` says "reused" for a record that was there already.**
+- **The status of a task nobody queued is a 404,** not a 500 (arq).
+- **Overseer says why a load test did not start when Redis is not there,**
+  rather than failing.
+- **A cancelled `ai record` exits as cancelled, not failed,** and `ai
+  transcribe`, `ai voice`, `load-test results` and `auth create-test-user` give
+  one error, not a second one below it.
+- **A queue of the project's own has its status in the user's language.**
+- **The first person to sign up is the admin with finance on too.** In a stack
+  with roles and finance, the placeholder that owns finance rows was counted as
+  the first user, so nobody was made admin.
+- **A joint bank account stays with each of its owners.** Where the bank gives
+  both the same id for it, the second one's sync moved the first one's account
+  to their own connection.
+- **What was deleted is left out of what still counted it.** A deleted bill
+  payment no longer marks its bill as a transfer or a card payment, holds a card
+  as settled in the forecast, or keeps the real payment out of its month. A
+  deleted user is not in an organization's member list or the auth card's
+  counts, is not the other owner or member who keeps an organization going,
+  cannot be handed an organization, and gets no more payment emails. A deleted
+  holding or trade is not in net worth, a deleted organization is not in the
+  list of memberships, a deleted document is not read in chat or Overseer, a
+  deleted research item is not in the total, and an agent's call for an admin
+  who was deleted or deactivated is no longer an admin's.
+- **A runner's token stops working when its owner is deleted or deactivated,**
+  as their agents' tokens did.
+- **A payment route answers when Stripe does not.** Stripe down, or asked too
+  often, is a 502 in its words, and the catalog says why it is refused; both
+  were a 500. Overseer's checkout page says why too.
+- **A number or a word in another alphabet said back to Illiana in a call is
+  heard.** Either counted as nothing said.
+- **An update to an annotated tag records the commit it names.** The project
+  kept the id of the tag itself, which is no commit.
+- **A command that stops says why once.** `add`, `remove`, `add-service`,
+  `remove-service` and `update` added a line such as "Component validation
+  failed: 1" below the reason, and `aegis add runner` listed the backend, which
+  every project has, as added.
+- **`aegis plugins info` shows how each option is chosen,** `[single]` or
+  `[flag]`, and `aegis --help` names every component: the brackets were read as
+  markup, and the list was old.
 - **An answer to a question page on the meeting tile leaves nothing behind**
   (#2443). Each one kept a conversation, its messages and its card for good,
   up to 60 an hour in a call; they now go once the card is pictured, or the
@@ -127,6 +184,18 @@
   and nobody changes the role of a member above them. A last owner's changes
   only by transferring the ownership. A pending invite is good only while its
   sender could still send it.
+- **Disconnecting a SnapTrade brokerage revokes it at SnapTrade.** The call it
+  made is in no version of SnapTrade's package a project can have, so it failed
+  once the brokerage was gone here, and SnapTrade kept the connection. One
+  disconnected before this is still to be removed in SnapTrade's dashboard.
+- **Another owner's bill no longer hides a budget suggestion of yours,** nor
+  does their spending in a shared category say whether yours is a habit.
+- **A bank descriptor that was given two payees stays unsettled** when the
+  second is given again: it was filed under that one from then on.
+- **An OFX or QFX statement with no transactions in it imports as empty,**
+  rather than failing; and finance projects type-check with ofxtools 1.5.
+- **`payment e2e` says it needs the auth service in a project without it,**
+  rather than ending in a traceback.
 - **A finance route takes only your own rows.** A budget line, a bill, a split,
   a payee's category, a merge, a tag, an investment preview and others took the
   id of someone else's category, account or payee and used it, or showed its
@@ -196,6 +265,18 @@
 - **The image of an `ai[voice]` project with no database builds.** Its
   Dockerfile fetched the models a live call hears with, through a module that
   project does not have.
+- **The terminal chat opens in a LangChain project.** It asked for the
+  Pydantic AI agent, which that project does not have.
+- **A caller who answers a live call in digits or another alphabet is
+  answered.** "42." and "Да." were taken for a sound of thinking.
+- **A scheduled job's next run, days and timezone read right.** A run ahead in
+  a timezone west of UTC read "Past due", a weekly job read "Daily", and the
+  time said UTC whatever `SCHEDULER_TIMEZONE` is.
+- **A duration never reads "60.0s" or "1m 60s".**
+- **Logs keeps the line after a warning's source line.** It was folded into
+  the warning.
+- **Code finds a name spelled in its own keyword**, such as the `f` of
+  `def f`.
 
 ## [0.23.1] - 2026-12-23
 

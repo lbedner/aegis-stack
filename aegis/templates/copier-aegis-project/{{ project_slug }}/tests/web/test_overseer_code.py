@@ -20,20 +20,20 @@ from tests.web.dom import none, one, select, text
 from tests.web.overseer import CACHE, page_html, reported_only, sign_in, status_with
 
 PAGE = "/overseer/code"
-SECRET = "SECRET_KEY=hunter2"
+HIDDEN = "SECRET_KEY=hunter2"
 # A project: its source, and what the tree never shows.
 FILES = {
     "app/main.py": "import os\n\n\ndef main():\n    return os.getcwd()\n",
     "app/core/config.py": "DEBUG = True\n",
     "docs/index.md": "# Docs\n",
     "Dockerfile": "FROM python\n",
-    ".env": SECRET,
-    ".git/config": SECRET,
-    "app/__pycache__/main.cpython-313.pyc": SECRET,
-    "node_modules/x/index.js": SECRET,
-    "data/app.db": SECRET,
-    "traefik/acme.json": SECRET,
-    "backups/prod/20261104/files/app/main.py": SECRET,
+    ".env": HIDDEN,
+    ".git/config": HIDDEN,
+    "app/__pycache__/main.cpython-313.pyc": HIDDEN,
+    "node_modules/x/index.js": HIDDEN,
+    "data/app.db": HIDDEN,
+    "traefik/acme.json": HIDDEN,
+    "backups/prod/20261104/files/app/main.py": HIDDEN,
 }
 
 
@@ -72,7 +72,7 @@ def test_the_tree_is_the_source_and_nothing_else(client: TestClient) -> None:
         "docs/index.md",
         "Dockerfile",
     ]
-    assert SECRET not in html
+    assert HIDDEN not in html
     # Each file after its type's icon, as a knowledge base's drawer shows it.
     icons = [
         i.get("data-file-type")
@@ -196,20 +196,20 @@ def test_a_click_in_the_tree_swaps_only_the_file(client: TestClient) -> None:
 def test_only_what_the_tree_shows_can_be_opened(
     client: TestClient, project: Path, path: str
 ) -> None:
-    (project.parent / "outside.py").write_text(SECRET)
+    (project.parent / "outside.py").write_text(HIDDEN)
     html = page_html(client, f"{PAGE}?file={path}")
     one(html, "#code-file [data-code-missing]")
-    assert SECRET not in html
+    assert HIDDEN not in html
 
 
 def test_a_link_out_of_the_project_is_not_followed(
     client: TestClient, project: Path
 ) -> None:
-    (project.parent / "outside.py").write_text(SECRET)
+    (project.parent / "outside.py").write_text(HIDDEN)
     (project / "app" / "escape.py").symlink_to(project.parent / "outside.py")
     html = page_html(client, f"{PAGE}?file=app/escape.py")
     assert "app/escape.py" not in _tree(html)
-    assert SECRET not in html
+    assert HIDDEN not in html
 
 
 def test_off_outside_dev_until_it_is_turned_on(

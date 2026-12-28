@@ -2,12 +2,15 @@
 a per-queue index of them that must not outlive the records."""
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from app.components.worker.task_history import (
     clear_queue_history,
     get_queue_stats,
+    get_task_record,
     list_tasks_by_queue,
     record_task_enqueued,
     record_task_started,
@@ -16,6 +19,8 @@ from app.components.worker.task_history.read import RECENT_TASKS
 from app.components.worker.task_history.shared import (
     _QUEUE_INDEX_PREFIX,
     _TASK_KEY_PREFIX,
+    _enrich_mapping,
+    resolve_arq_task_name,
 )
 from app.core.config import settings
 from tests._fake_redis import FakeRedis
@@ -104,3 +109,84 @@ async def test_clearing_a_queue_deletes_its_records_in_batches(
     assert await clear_queue_history(redis, "system") == 2500
     assert not redis.hashes and INDEX not in redis.zsets
     assert len(calls) <= 4
+
+
+@pytest.mark.parametrize(
+    ("asked", "listed", "total"),
+    [
+        ({}, [4, 3, 2, 1, 0], 5),
+        ({"offset": 1, "limit": 2}, [3, 2], 5),
+        ({"offset": 1, "limit": 2, "order": "asc"}, [1, 2], 5),
+        ({"status": "failed"}, [3, 1], 2),
+        ({"status": "failed", "limit": 1, "order": "asc"}, [1], 2),
+        ({"status": "failed", "offset": 1, "limit": 1}, [1], 2),
+    ],
+)
+async def test_a_queues_tasks_are_listed_a_page_at_a_time(
+    asked: dict[str, Any], listed: list[int], total: int
+) -> None:
+    redis = FakeRedis()
+    _completed_tasks(redis, 5)
+    for i in (1, 3):
+        redis.hashes[f"{_TASK_KEY_PREFIX}job-{i}"]["status"] = "failed"
+    for i in range(5):
+        redis.hashes[f"{_TASK_KEY_PREFIX}job-{i}"]["name"] = str(i)
+    redis.zsets[INDEX]["expired"] = 0.0  # its record is gone: so is its entry
+
+    tasks, found = await list_tasks_by_queue(redis, "system", **asked)
+
+    assert ([int(task["name"]) for task in tasks], found) == (listed, total)
+
+
+async def test_one_task_is_read_by_its_id() -> None:
+    redis = FakeRedis()
+    _completed_tasks(redis, 1)
+
+    assert await get_task_record(redis, "job-0") == {"status": "completed"}
+    assert await get_task_record(redis, "none") is None
+
+
+async def test_a_history_that_cannot_be_read_is_an_empty_one() -> None:
+    redis = FakeRedis()
+    redis.strings[INDEX] = "not an index"  # an error reply to all that is asked
+
+    assert await clear_queue_history(redis, "system") == 0
+    assert await list_tasks_by_queue(redis, "system") == ([], 0)
+    assert set((await get_queue_stats(redis, "system")).values()) == {0}
+
+
+async def test_an_arq_job_is_named_by_its_record_or_its_result() -> None:
+    """Its record goes once it has run."""
+    jobs = pytest.importorskip("arq.jobs")
+    waiting = jobs.serialize_job("sync_mail", (), {}, 1, 0)
+    ran = jobs.serialize_result("clean", (), {}, 1, 0, True, None, 0, 0, "", "q")
+    redis = FakeRedis()
+    redis.strings = {"arq:job:a": waiting, "arq:result:b": ran}
+
+    assert [await resolve_arq_task_name(redis, job) for job in "abc"] == [
+        "sync_mail",
+        "clean",
+        None,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "kept"),
+    [
+        ("sync", {"name": "sync", "description": "Reads the mail."}),
+        ("gone", {"name": "gone"}),  # a task this build no longer has
+        (None, {}),
+    ],
+)
+def test_a_record_says_its_task_and_what_it_does(
+    monkeypatch: pytest.MonkeyPatch, name: str | None, kept: dict[str, str]
+) -> None:
+    sync = SimpleNamespace(__doc__="\n    Reads the mail.\n\n    Every hour.")
+    monkeypatch.setattr(
+        "app.components.worker.tasks.get_task_by_name", {"sync": sync}.get
+    )
+    mapping: dict[str, str] = {}
+
+    _enrich_mapping(mapping, name)
+
+    assert mapping == kept

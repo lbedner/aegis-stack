@@ -32,12 +32,6 @@ ProjectFactory = Callable[..., Path]
 POSTGRES_TEST_PASSWORD = os.environ.get("POSTGRES_TEST_PASSWORD", "postgres")
 
 
-@pytest.fixture(scope="session")
-def cli_test_timeout() -> int:
-    """Default timeout for CLI commands."""
-    return 60  # seconds
-
-
 @pytest.fixture
 def temp_output_dir() -> Generator[Path, None, None]:
     """Create a temporary directory for test project generation.
@@ -80,8 +74,7 @@ NAMED_PROJECT_SPECS: dict[str, ProjectTemplateSpec] = {
     "base_with_database_postgres": ProjectTemplateSpec(
         components=("database[postgres]",)
     ),
-    # Neon = postgres provider; dev uses the same local container, prod is cloud.
-    "base_with_database_neon": ProjectTemplateSpec(components=("database[neon]",)),
+    # Neon is postgres: dev uses the same local container, prod is cloud.
     # Neon + auth (migration-needing, so alembic/ is generated) + ingress (the
     # .env.deploy.example production template is gated on ingress). Exercises the
     # full Neon production surface: direct migration URL and cloud deploy URLs.
@@ -96,13 +89,11 @@ NAMED_PROJECT_SPECS: dict[str, ProjectTemplateSpec] = {
     "base_with_worker_taskiq": ProjectTemplateSpec(components=("worker[taskiq]",)),
     "base_with_worker_dramatiq": ProjectTemplateSpec(components=("worker[dramatiq]",)),
     "base_with_redis": ProjectTemplateSpec(components=("redis",)),
-    "base_with_storage": ProjectTemplateSpec(components=("storage",)),
     "documents_worker": ProjectTemplateSpec(
         components=("worker", "database"), services=("documents",)
     ),
     "scheduler_and_database": ProjectTemplateSpec(components=("database", "scheduler")),
     "base_with_auth_service": ProjectTemplateSpec(services=("auth",)),
-    "base_with_ai_service": ProjectTemplateSpec(services=("ai",)),
     # Memory with a provider other than the default, for upgrades that must
     # keep what the request does not name.
     "ai_memory_openai": ProjectTemplateSpec(services=("ai[openai]",)),
@@ -117,18 +108,11 @@ NAMED_PROJECT_SPECS: dict[str, ProjectTemplateSpec] = {
     "ai_with_rag_voice": ProjectTemplateSpec(
         components=("database",), services=("ai[sqlite,rag,embed_in_process,voice]",)
     ),
-    "base_with_auth_and_ai_services": ProjectTemplateSpec(services=("auth", "ai")),
     # Full-stack matrix entries (mirror STACK_COMBINATIONS service rows so
     # ``make test-stacks-build`` doesn't pay a 30-40s regeneration cost
     # per slow test — per ``tests/CLAUDE.md``, every new stack MUST have
     # a cache entry or the matrix explodes past 10 minutes.
     "auth_basic": ProjectTemplateSpec(services=("auth",)),
-    "auth_org_with_database": ProjectTemplateSpec(
-        components=("database",), services=("auth[org]",)
-    ),
-    "ai_with_database": ProjectTemplateSpec(
-        components=("database",), services=("ai[sqlite]",)
-    ),
     "ai_langchain": ProjectTemplateSpec(
         components=("database", "htmx"),
         services=("ai[sqlite,langchain,openai,voice]",),
@@ -140,12 +124,6 @@ NAMED_PROJECT_SPECS: dict[str, ProjectTemplateSpec] = {
         components=("database", "scheduler"),
         services=("auth[org]", "insights[per_user]"),
     ),
-    "payment_with_database": ProjectTemplateSpec(
-        components=("database",), services=("payment",)
-    ),
-    "blog_with_database": ProjectTemplateSpec(
-        components=("database",), services=("blog",)
-    ),
     "finance_with_database": ProjectTemplateSpec(
         components=("database", "scheduler"), services=("finance",)
     ),
@@ -154,7 +132,6 @@ NAMED_PROJECT_SPECS: dict[str, ProjectTemplateSpec] = {
     "finance_auth": ProjectTemplateSpec(
         components=("database", "scheduler"), services=("auth", "finance")
     ),
-    "comms_only": ProjectTemplateSpec(services=("comms",)),
     # htmx web frontend. The Flet frontend is CORE and still present in both:
     # htmx is additive, so these stacks have two frontends.
     "base_htmx": ProjectTemplateSpec(components=("htmx",)),

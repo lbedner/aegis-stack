@@ -2,6 +2,8 @@
 {% if ai_backend != "memory" %}
 
 from datetime import UTC, datetime, timedelta
+import json
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -22,6 +24,7 @@ from app.services.ai.domains.chat.sentiment import (
     score_unscored_conversations,
     sentiment_stats,
 )
+from app.services.ai.domains.llm import providers
 from app.services.ai.jobs import analyze_sentiment_job
 from app.services.ai.models.sentiment import SentimentAnalysis
 
@@ -294,6 +297,79 @@ class TestFailureIsolation:
         assert result.first() is None
 
 
+class TestReadingTheReply:
+    """A model asked for JSON alone wraps it, or gets a field wrong."""
+
+    async def _scored(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, reply: str
+    ) -> SentimentAnalysis | None:
+        """The row ``reply`` is kept as (None where it would not do), scored
+        here, as with no worker to queue it on."""
+        monkeypatch.setattr(sentiment_module, "QUEUED", False)
+{%- if ai_framework == "pydantic-ai" %}
+        run = AsyncMock(return_value=SimpleNamespace(output=reply))
+        model = AsyncMock(return_value=SimpleNamespace(run=run))
+        monkeypatch.setattr(providers, "get_agent", model)
+{%- else %}
+        ainvoke = AsyncMock(return_value=SimpleNamespace(content=reply))
+        model = AsyncMock(return_value=SimpleNamespace(ainvoke=ainvoke))
+        monkeypatch.setattr(providers, "get_llm", model)
+{%- endif %}
+        await _add_conversation(session, "c1")
+        scored = await queue_unscored(session=session)
+        row = (await session.exec(select(SentimentAnalysis))).first()
+        assert scored == (row is not None)
+        return row
+
+    @pytest.mark.parametrize("around", ["%s", "```json\n%s\n```", "Here: %s. Done."])
+    async def test_a_verdict_is_read_from_what_is_around_it(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, around: str
+    ) -> None:
+        reply = around % json.dumps(_GOOD_VERDICT)
+
+        row = await self._scored(session, monkeypatch, reply)
+
+        assert row is not None
+        assert {name: getattr(row, name) for name in _GOOD_VERDICT} == _GOOD_VERDICT
+
+    @pytest.mark.parametrize(
+        ("said", "kept"),
+        [
+            ({"overall_score": 5}, {"overall_score": 1.0}),
+            ({"overall_score": "-3"}, {"overall_score": -1.0}),
+            ({"issues": "slow"}, {"issues": ["slow"]}),
+            ({"issues": None}, {"issues": []}),
+            ({"summary": ""}, {"summary": None}),
+        ],
+    )
+    async def test_a_field_out_of_shape_is_put_right(
+        self,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+        said: dict[str, Any],
+        kept: dict[str, Any],
+    ) -> None:
+        reply = json.dumps(_GOOD_VERDICT | said)
+
+        row = await self._scored(session, monkeypatch, reply)
+
+        assert {name: getattr(row, name) for name in kept} == kept
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            "It went well.",
+            "} backwards {",
+            '{"overall_sentiment": ',
+            json.dumps(_GOOD_VERDICT | {"assistant_performance": "splendid"}),
+        ],
+    )
+    async def test_a_reply_with_no_verdict_scores_nothing(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, reply: str
+    ) -> None:
+        assert await self._scored(session, monkeypatch, reply) is None
+
+
 class TestSentimentStats:
     async def test_empty_state_is_zero_filled(
         self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
@@ -301,7 +377,7 @@ class TestSentimentStats:
         monkeypatch.setattr(settings, "AI_SENTIMENT_ENABLED", False)
         stats = await sentiment_stats(session=session)
 
-        assert stats.total == 0
+        assert (stats.total, stats.average_score) == (0, 0)
         assert stats.distribution == {
             "positive": 0,
             "neutral": 0,

@@ -99,6 +99,13 @@ class TestGuests:
     def _guard() -> BudgetGuard:
         return BudgetGuard("chat:", 5.0, guest_session_usd=0.25, all_guests_usd=1.0)
 
+    async def test_the_first_guest_of_the_day_has_spent_nothing(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        status = await self._guard().check(async_db_session, "guest:new")
+
+        assert (status.allowed, status.spent_usd) == (True, 0.0)
+
     @pytest.mark.queryspy(allow_n_plus_one=True)  # two guests checked in turn
     async def test_a_guest_over_its_ceiling_is_refused_and_another_is_not(
         self, async_db_session: AsyncSession

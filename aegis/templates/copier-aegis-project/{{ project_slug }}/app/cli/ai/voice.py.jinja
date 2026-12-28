@@ -125,6 +125,8 @@ async def voice(
         except KeyboardInterrupt:
             typer.echo(f"\n{t('ai.cancelled')}", err=True)
             raise typer.Exit(1)
+        except typer.Exit:
+            raise
         except Exception as e:
             console.print(f"[{theme.ERROR}]{t('shared.error')}[/{theme.ERROR}] {e}")
             raise typer.Exit(1)

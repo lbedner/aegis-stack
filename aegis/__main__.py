@@ -47,6 +47,7 @@ from .commands.remove_service import remove_service_command
 from .commands.services import services_command
 from .commands.update import update_command
 from .commands.version import version_command
+from .constants import ComponentNames
 from .core.verbosity import set_verbose
 from .i18n import detect_locale, set_locale
 from .i18n.locales import AVAILABLE_LOCALES
@@ -92,8 +93,8 @@ app = typer.Typer(
     help=(
         "Aegis Stack - Production-ready Python foundation\n\n"
         "Quick start: uvx aegis-stack init my-project\n\n"
-        "Available components: redis, worker, scheduler, scheduler[sqlite], database\n"
-        "Backend selection: Use --backend flag or bracket syntax (sqlite only)"
+        f"Components: {', '.join(ComponentNames.INFRASTRUCTURE_ORDER)}\n"
+        "Options go in brackets: scheduler\\[sqlite]"
     ),
     epilog=(
         "Try it instantly: uvx aegis-stack init my-project\n"

@@ -279,6 +279,8 @@ async def show_results(
 
         _display_load_test_results(result, detailed)
 
+    except typer.Exit:
+        raise
     except Exception as e:
         rprint(f"[{theme.ERROR}]{t('loadtest.results_failed')}[/{theme.ERROR}] {e}")
         raise typer.Exit(1)

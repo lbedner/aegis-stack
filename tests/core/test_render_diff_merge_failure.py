@@ -29,8 +29,8 @@ import pytest
 
 from aegis.core import render_diff, template_cleanup
 from aegis.core.render_diff import FileAction, RenderDiffEngine
+from tests._files import write_tree
 from tests.core.conftest import make_render_diff_engine
-from tests.core.conftest import write_template_file as _write
 
 PROJECT_SLUG = "{{ project_slug }}"
 
@@ -38,18 +38,20 @@ PROJECT_SLUG = "{{ project_slug }}"
 @pytest.fixture
 def engine(tmp_path: Path) -> RenderDiffEngine:
     root = tmp_path / "template"
-    _write(
-        root / PROJECT_SLUG / "plain.py.jinja",
-        "def before() -> None:\n"
-        "    pass\n"
-        "\n"
-        "\n"
-        "def value() -> str:\n"
-        '    return "{{ label }}"\n'
-        "\n"
-        "\n"
-        "def after() -> None:\n"
-        "    pass\n",
+    write_tree(
+        root / PROJECT_SLUG,
+        {
+            "plain.py.jinja": "def before() -> None:\n"
+            "    pass\n"
+            "\n"
+            "\n"
+            "def value() -> str:\n"
+            '    return "{{ label }}"\n'
+            "\n"
+            "\n"
+            "def after() -> None:\n"
+            "    pass\n",
+        },
     )
     return make_render_diff_engine(root, tmp_path)
 

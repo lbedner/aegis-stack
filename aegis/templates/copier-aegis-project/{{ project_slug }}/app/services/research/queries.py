@@ -11,7 +11,7 @@ from app.services.research.models import (
     ResearchItem,
     ResearchWatch,
 )
-from app.services.shared.queries import within
+from app.services.shared.queries import live_filters, within
 
 
 async def item_counts(
@@ -22,7 +22,7 @@ async def item_counts(
     found = await db.exec(
         select(ResearchItem.source, ResearchItem.kind, func.count())
         .where(
-            col(ResearchItem.deleted_at).is_(None),
+            *live_filters(ResearchItem, None),
             *within(ResearchItem.fetched_at, since, None),
         )
         .group_by(ResearchItem.source, ResearchItem.kind)
@@ -39,7 +39,13 @@ async def research_counts(db: AsyncSession) -> ResearchCounts:
             )
         )
     ).one()
-    items = (await db.exec(select(func.count()).select_from(ResearchItem))).one()
+    items = (
+        await db.exec(
+            select(func.count())
+            .select_from(ResearchItem)
+            .where(*live_filters(ResearchItem, None))
+        )
+    ).one()
     return ResearchCounts(watches=watches, items=items, last_refresh=last)
 
 

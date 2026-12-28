@@ -802,6 +802,8 @@ def add_command(
             rebuild=project_deps.dependencies(target_path) != installed
         )
 
+    except typer.Exit:
+        raise
     except Exception as e:
         brand.error(f"\n{t('add.failed', error=e)}", err=True)
         raise typer.Exit(1)

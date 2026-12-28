@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from sqlalchemy import func
-from sqlmodel import or_, select
+from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.models import (
@@ -20,7 +20,14 @@ from app.services.finance.models import (
     FinanceRecurringStream,
     FinanceTransaction,
 )
-from app.services.shared.queries import is_visible_to, live, owner_filters
+from app.services.shared.queries import (
+    is_visible_to,
+    live,
+    live_filters,
+    live_row,
+    owner_clause,
+    visible_to,
+)
 
 
 async def merchant_by_id(
@@ -28,25 +35,18 @@ async def merchant_by_id(
 ) -> FinanceMerchant | None:
     """The payee, the owner's or a shared seed, unless it was deleted
     (merged into another)."""
-    merchant = await db.get(FinanceMerchant, merchant_id)
-    if merchant is None or merchant.deleted_at is not None:
-        return None
-    return merchant if is_visible_to(merchant, owner_user_id) else None
+    row = await live_row(db, FinanceMerchant, merchant_id, None)
+    return row if row is not None and is_visible_to(row, owner_user_id) else None
 
 
 async def merchants_for_owner(
     db: AsyncSession, *, owner_user_id: int | None = None
 ) -> list[FinanceMerchant]:
     """The owner's payees plus global (NULL-owner) seeds, name-sorted."""
-    query = select(FinanceMerchant).where(FinanceMerchant.deleted_at.is_(None))
-    if owner_user_id is not None:
-        query = query.where(
-            or_(
-                FinanceMerchant.owner_user_id == owner_user_id,
-                FinanceMerchant.owner_user_id.is_(None),
-            )
-        )
-    else:
+    query = live(FinanceMerchant, None).where(
+        *visible_to(FinanceMerchant.owner_user_id, owner_user_id)
+    )
+    if owner_user_id is None:
         query = query.where(FinanceMerchant.owner_user_id.is_(None))
     rows = (await db.exec(query.order_by(FinanceMerchant.name))).all()
     return list(rows)
@@ -55,17 +55,11 @@ async def merchants_for_owner(
 async def merchant_by_normalized(
     db: AsyncSession, *, normalized: str, owner_user_id: int | None = None
 ) -> FinanceMerchant | None:
-    return (
-        await db.exec(
-            select(FinanceMerchant).where(
-                FinanceMerchant.normalized_name == normalized,
-                FinanceMerchant.deleted_at.is_(None),
-                FinanceMerchant.owner_user_id == owner_user_id
-                if owner_user_id is not None
-                else FinanceMerchant.owner_user_id.is_(None),
-            )
-        )
-    ).first()
+    query = live(FinanceMerchant, None).where(
+        FinanceMerchant.normalized_name == normalized,
+        owner_clause(FinanceMerchant.owner_user_id, owner_user_id),
+    )
+    return (await db.exec(query)).first()
 
 
 async def icons_by_domains(
@@ -90,10 +84,10 @@ async def merchants_by_ids(
     wanted = [i for i in set(ids) if i is not None]
     if not wanted:
         return {}
-    rows = (
-        await db.exec(select(FinanceMerchant).where(FinanceMerchant.id.in_(wanted)))
-    ).all()
-    return {row.id: row for row in rows}
+    query = live(FinanceMerchant, None, with_deleted=True).where(
+        FinanceMerchant.id.in_(wanted)
+    )
+    return {row.id: row for row in (await db.exec(query)).all()}
 
 
 async def live_merchants_by_ids(
@@ -107,31 +101,19 @@ async def live_merchants_by_ids(
 async def live_transactions_by_merchants(
     db: AsyncSession, merchant_ids: Iterable[int]
 ) -> list[FinanceTransaction]:
-    return list(
-        (
-            await db.exec(
-                select(FinanceTransaction).where(
-                    FinanceTransaction.merchant_id.in_(merchant_ids),
-                    FinanceTransaction.deleted_at.is_(None),
-                )
-            )
-        ).all()
+    query = live(FinanceTransaction, None).where(
+        FinanceTransaction.merchant_id.in_(merchant_ids)
     )
+    return list((await db.exec(query)).all())
 
 
 async def live_streams_by_merchants(
     db: AsyncSession, merchant_ids: Iterable[int]
 ) -> list[FinanceRecurringStream]:
-    return list(
-        (
-            await db.exec(
-                select(FinanceRecurringStream).where(
-                    FinanceRecurringStream.merchant_id.in_(merchant_ids),
-                    FinanceRecurringStream.deleted_at.is_(None),
-                )
-            )
-        ).all()
+    query = live(FinanceRecurringStream, None).where(
+        FinanceRecurringStream.merchant_id.in_(merchant_ids)
     )
+    return list((await db.exec(query)).all())
 
 
 async def merchant_usage_rows(
@@ -150,12 +132,11 @@ async def merchant_usage_rows(
             func.max(FinanceTransaction.date_),
         )
         .where(
-            FinanceTransaction.deleted_at.is_(None),
+            *live_filters(FinanceTransaction, owner_user_id),
             FinanceTransaction.merchant_id.is_not(None),
         )
         .group_by(FinanceTransaction.merchant_id)
     )
-    query = query.where(*owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     if account_ids is not None:
         query = query.where(FinanceTransaction.account_id.in_(account_ids))
     return list((await db.exec(query)).all())
@@ -176,11 +157,9 @@ async def payeeless_transactions(
     """Every live transaction with no assigned payee - the shared corpus
     behind payee grouping, group assignment, and the "similar" offer
     (one full scan each caller used to run independently)."""
-    query = select(FinanceTransaction).where(
-        FinanceTransaction.deleted_at.is_(None),
-        FinanceTransaction.merchant_id.is_(None),
+    query = live(FinanceTransaction, owner_user_id).where(
+        FinanceTransaction.merchant_id.is_(None)
     )
-    query = query.where(*owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     return list((await db.exec(query)).all())
 
 
@@ -198,12 +177,8 @@ async def merchant_aliases_by_normalized(
     if not wanted:
         return {}
     query = select(FinanceMerchantAlias).where(
-        FinanceMerchantAlias.normalized_alias.in_(wanted)
-    )
-    query = (
-        query.where(FinanceMerchantAlias.owner_user_id == owner_user_id)
-        if owner_user_id is not None
-        else query.where(FinanceMerchantAlias.owner_user_id.is_(None))
+        FinanceMerchantAlias.normalized_alias.in_(wanted),
+        owner_clause(FinanceMerchantAlias.owner_user_id, owner_user_id),
     )
     return {row.normalized_alias: row for row in (await db.exec(query)).all()}
 
@@ -214,11 +189,9 @@ async def named_transactions(
     """Every live transaction that HAS a payee - the mirror of
     ``payeeless_transactions``, and the corpus the payee memory is
     rebuilt from."""
-    query = select(FinanceTransaction).where(
-        FinanceTransaction.deleted_at.is_(None),
-        FinanceTransaction.merchant_id.isnot(None),
+    query = live(FinanceTransaction, owner_user_id).where(
+        FinanceTransaction.merchant_id.isnot(None)
     )
-    query = query.where(*owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     return list((await db.exec(query)).all())
 
 
@@ -227,11 +200,8 @@ async def delete_merchant_aliases(
 ) -> None:
     """Clear this owner's payee memory, so a recompute answers to the
     transactions rather than to what it wrote last time."""
-    query = select(FinanceMerchantAlias)
-    query = (
-        query.where(FinanceMerchantAlias.owner_user_id == owner_user_id)
-        if owner_user_id is not None
-        else query.where(FinanceMerchantAlias.owner_user_id.is_(None))
+    query = select(FinanceMerchantAlias).where(
+        owner_clause(FinanceMerchantAlias.owner_user_id, owner_user_id)
     )
     for row in (await db.exec(query)).all():
         await db.delete(row)

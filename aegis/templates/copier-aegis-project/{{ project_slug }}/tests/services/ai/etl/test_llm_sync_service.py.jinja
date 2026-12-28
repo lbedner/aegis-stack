@@ -205,9 +205,13 @@ class TestCloudSync:
     async def test_a_dry_run_counts_and_writes_nothing(
         self, db_session: Session
     ) -> None:
-        result = await _sync(db_session, _listed(), dry_run=True)
+        """Each new model has a deployment of its own, though none has an id."""
+        listed = [_listed(), _listed("openai/gpt-4o-mini")]
 
-        assert (result.vendors_added, result.models_added) == (1, 1)
+        result = await _sync(db_session, *listed, dry_run=True)
+
+        assert (result.vendors_added, result.models_added) == (1, 2)
+        assert (result.deployments_synced, result.prices_synced) == (2, 2)
         db_session.commit()
         for table in (LLMOrg, LargeLanguageModel, LLMDeployment, LLMPrice, LLMModality):
             assert db_session.exec(select(table)).all() == []

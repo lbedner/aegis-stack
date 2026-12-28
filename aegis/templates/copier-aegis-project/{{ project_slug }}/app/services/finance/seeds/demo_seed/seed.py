@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.domains.detection import (
@@ -52,7 +51,7 @@ from app.services.finance.seeds.demo_seed.write import (
 )
 from app.services.finance.service import FinanceService
 from app.services.finance.utils import current_date
-from app.services.shared.queries import stored_owner
+from app.services.shared.queries import live, stored_owner
 
 
 async def seed_demo(
@@ -122,12 +121,7 @@ async def seed_demo(
     # a showcase with an empty forecast and no missed-bill insights would
     # demo a product nobody configured.
     demo_streams = (
-        await db.exec(
-            select(FinanceRecurringStream).where(
-                FinanceRecurringStream.owner_user_id == stored_owner(owner_user_id),
-                FinanceRecurringStream.deleted_at.is_(None),
-            )
-        )
+        await db.exec(live(FinanceRecurringStream, stored_owner(owner_user_id)))
     ).all()
     for stream in demo_streams:
         # Confirm what the household would: its income, its bills, its

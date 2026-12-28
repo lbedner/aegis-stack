@@ -18,14 +18,15 @@ from datetime import date
 from typing import Any, NamedTuple
 
 from app.services.finance.constants import add_months
+from app.services.finance.domains.ledger.queries.filters import live_account_ids
 from app.services.finance.domains.planning.budgets import queries
 from app.services.finance.domains.planning.budgets.lines import (
     get_or_create_budget,
     lines_in_force,
 )
-from app.services.finance.models import FinanceAccount, FinanceTransaction
+from app.services.finance.models import FinanceTransaction
 from app.services.finance.utils import current_date, current_period_month
-from sqlmodel import or_, select
+from sqlmodel import or_
 from sqlmodel.ext.asyncio.session import AsyncSession
 from app.services.shared.queries import owner_filters
 
@@ -112,7 +113,9 @@ async def uncovered_spend(
     # activity: toys bought since 2020 with one quiet year must not
     # read as a brand-new category. Uncategorized rows have no record
     # to look up and fall back to their first filtered appearance.
-    first_spend = await queries.category_first_spend(db, set(monthly))
+    first_spend = await queries.category_first_spend(
+        db, set(monthly), owner_user_id=owner_user_id
+    )
 
     rate_by_category: dict[int | None, int] = {}
     one_off_by_category: dict[int | None, int] = {}
@@ -178,7 +181,8 @@ async def uncovered_spend_filters(
 ) -> tuple[list[Any], tuple[date, date]]:
     """The uncovered-spend population, shared by the rate and its
     per-category breakdown so the popup's rows always sum to the
-    cell's figure. Returns (filters, (window_start, window_end)) -
+    cell's figure. Returns (filters, (window_start, window_end)), for a
+    query that asks for live transactions itself -
     ``lookback_months`` widens the date floor for the habit-evidence
     read without changing what counts as uncovered."""
     today = today or current_date()
@@ -195,13 +199,11 @@ async def uncovered_spend_filters(
         if line.category_id is not None
     }
 
-    live_accounts = select(FinanceAccount.id).where(FinanceAccount.deleted_at.is_(None))
     filters: list[Any] = [
-        FinanceTransaction.deleted_at.is_(None),
         FinanceTransaction.dedup_status != "duplicate",
         FinanceTransaction.excluded_from_reports.is_(False),
         FinanceTransaction.is_transfer.is_(False),
-        FinanceTransaction.account_id.in_(live_accounts),
+        FinanceTransaction.account_id.in_(live_account_ids()),
         FinanceTransaction.amount < 0,
         FinanceTransaction.date_ >= window_start,
         FinanceTransaction.date_ < window_end,

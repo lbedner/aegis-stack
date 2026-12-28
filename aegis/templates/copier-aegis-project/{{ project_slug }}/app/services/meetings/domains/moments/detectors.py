@@ -111,7 +111,7 @@ FEWEST_WORDS = 3
 SENTENCE = re.compile(r"[.!?]+")
 # Between one whole sentence and the next, its mark kept.
 SENTENCES = re.compile(r"(?<=[.!?])\s+")
-WORD = re.compile(r"[a-z']+", re.IGNORECASE)
+WORD = re.compile(r"[\w']+")
 # What a word is said as with a verb run on: how's, who're, what'd.
 RUN_ON = re.compile(r"'(?:s|re|d|ll)$")
 
@@ -204,7 +204,7 @@ def said_to_its_end(text: str) -> bool:
 
 
 # The word a name runs straight on into, nothing between.
-ABOUT = re.compile(r"\s+([a-z']+)", re.IGNORECASE)
+ABOUT = re.compile(rf"\s+({WORD.pattern})")
 
 
 # What Meet calls the bot's own captions, in its own page.

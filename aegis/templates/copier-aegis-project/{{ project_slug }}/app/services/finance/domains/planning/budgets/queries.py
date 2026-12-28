@@ -26,7 +26,7 @@ from app.services.finance.models import (
     FinanceTransaction,
     FinanceTransactionSplit,
 )
-from app.services.shared.queries import owner_filters
+from app.services.shared.queries import live, live_filters, owner_filters
 
 
 def month_bounds(period_month: int) -> tuple[date, date]:
@@ -40,11 +40,7 @@ async def monthly_budget(
     db: AsyncSession, *, owner_user_id: int | None = None
 ) -> FinanceBudget | None:
     """The owner's standing "Monthly" budget row, if it exists."""
-    query = select(FinanceBudget).where(
-        FinanceBudget.name == "Monthly",
-        FinanceBudget.deleted_at.is_(None),
-    )
-    query = query.where(*owner_filters(FinanceBudget.owner_user_id, owner_user_id))
+    query = live(FinanceBudget, owner_user_id).where(FinanceBudget.name == "Monthly")
     return (await db.exec(query.order_by(FinanceBudget.id))).first()
 
 
@@ -152,18 +148,23 @@ async def budget_line_by_id(
 
 
 async def categorized_outflow_history(
-    db: AsyncSession, *, owner_user_id: int | None = None
-) -> list[FinanceTransaction]:
-    """Live, non-transfer, categorized outflows across all time - the
-    lookback corpus budget suggestions average over."""
-    query = select(FinanceTransaction).where(
-        FinanceTransaction.deleted_at.is_(None),
-        FinanceTransaction.is_transfer.is_(False),
-        FinanceTransaction.amount < 0,
-        FinanceTransaction.category_id.is_not(None),
+    db: AsyncSession, *, owner_user_id: int | None = None, start: date, end: date
+) -> list[tuple[int, date, int]]:
+    """(category_id, date, amount) of the live, non-transfer, categorized
+    outflows from ``start`` to before ``end`` - the lookback corpus budget
+    suggestions average over."""
+    rows = await category_dated_amounts_where(
+        db,
+        [
+            *owner_filters(FinanceTransaction.owner_user_id, owner_user_id),
+            FinanceTransaction.is_transfer.is_(False),
+            FinanceTransaction.amount < 0,
+            FinanceTransaction.category_id.is_not(None),
+            FinanceTransaction.date_ >= start,
+            FinanceTransaction.date_ < end,
+        ],
     )
-    query = query.where(*owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
-    return list((await db.exec(query)).all())
+    return [(cid, day, amount) for cid, day, amount in rows if cid is not None]
 
 
 async def outflow_tuples(
@@ -183,7 +184,10 @@ async def outflow_tuples(
     Split-aware: a split parent is swapped for its lines, each carrying
     the parent's payee columns and stream - so category tallies see the
     lines while payee and stream tallies still add up to the parent."""
-    filters = spend_filters(owner_user_id, start, end, account_ids)
+    filters = [
+        *live_filters(FinanceTransaction, None),
+        *spend_filters(owner_user_id, start, end, account_ids),
+    ]
     rows = (
         await db.exec(
             select(
@@ -217,39 +221,22 @@ async def outflow_tuples(
 
 
 async def sum_amount_where(db: AsyncSession, filters: list) -> int:
-    """Signed sum of ``FinanceTransaction.amount`` under caller-built
-    predicate fragments (see ``spend_filters``)."""
+    """Signed sum of live rows' ``FinanceTransaction.amount`` under
+    caller-built predicate fragments (see ``spend_filters``)."""
     total = (
         await db.exec(
             select(func.coalesce(func.sum(FinanceTransaction.amount), 0)).where(
-                *filters
+                *live_filters(FinanceTransaction, None), *filters
             )
         )
     ).one()
     return int(total or 0)
 
 
-async def grouped_category_totals_where(db: AsyncSession, filters: list) -> list[tuple]:
-    """(category_id, count, summed amount) grouped by category under
-    caller-built predicate fragments."""
-    rows = (
-        await db.exec(
-            select(
-                FinanceTransaction.category_id,
-                func.count(),
-                func.sum(FinanceTransaction.amount),
-            )
-            .where(*filters)
-            .group_by(FinanceTransaction.category_id)
-        )
-    ).all()
-    return list(rows)
-
-
 async def category_dated_amounts_where(
     db: AsyncSession, filters: list
 ) -> list[tuple[int | None, date, int]]:
-    """(category_id, date, amount) rows under caller-built predicates.
+    """(category_id, date, amount) of live rows under caller-built predicates.
 
     Row-level rather than grouped: whether a category's spending recurs
     is a question about WHICH MONTHS it landed in, and grouping by month
@@ -261,36 +248,16 @@ async def category_dated_amounts_where(
                 FinanceTransaction.category_id,
                 FinanceTransaction.date_,
                 FinanceTransaction.amount,
-            ).where(*filters)
+            ).where(*live_filters(FinanceTransaction, None), *filters)
         )
     ).all()
     return [(row[0], row[1], int(row[2])) for row in rows]
 
 
-async def allocated_budget_lines(
-    db: AsyncSession, budget_id: int, period_month: int | None = None
-) -> list[FinanceBudgetCategory]:
-    """Lines with a positive allocation, for one period or all of them.
-
-    Allocations are per period, so a caller that means "the envelopes in
-    force now" has to say which month. Asking for all of them charged the
-    forecast once per period that ever had a budget - invisible while only
-    one period existed, and a duplicate of every line the moment a second
-    one did.
-    """
-    where = [
-        FinanceBudgetCategory.budget_id == budget_id,
-        FinanceBudgetCategory.allocated_amount > 0,
-    ]
-    if period_month is not None:
-        where.append(FinanceBudgetCategory.period_month == period_month)
-    return list((await db.exec(select(FinanceBudgetCategory).where(*where))).all())
-
-
 async def category_first_spend(
-    db: AsyncSession, category_ids: set[int | None]
+    db: AsyncSession, category_ids: set[int | None], *, owner_user_id: int | None
 ) -> dict[int, date]:
-    """The first-ever outflow date per category - the length of its
+    """The owner's first-ever outflow date per category - the length of its
     record. Deliberately unfiltered beyond "real spending": whether a
     given month's charge ended up covered by a bill or a budget later
     does not change when the category entered the user's life."""
@@ -304,8 +271,8 @@ async def category_first_spend(
                 func.min(FinanceTransaction.date_),
             )
             .where(
+                *live_filters(FinanceTransaction, owner_user_id),
                 FinanceTransaction.category_id.in_(ids),  # type: ignore[union-attr]
-                FinanceTransaction.deleted_at.is_(None),  # type: ignore[union-attr]
                 FinanceTransaction.amount < 0,
                 FinanceTransaction.is_transfer.is_(False),  # type: ignore[attr-defined]
             )

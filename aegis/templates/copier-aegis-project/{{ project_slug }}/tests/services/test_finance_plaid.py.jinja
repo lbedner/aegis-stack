@@ -13,6 +13,7 @@ import hashlib
 import json
 import time
 from typing import Any, ClassVar
+from unittest.mock import AsyncMock
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -22,8 +23,13 @@ import httpx
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.config import settings
 from app.services.finance.adapters.providers import connections
-from app.services.finance.adapters.providers.plaid import PlaidClient, PlaidError
+from app.services.finance.adapters.providers.plaid import (
+    PLAID_KEYS,
+    PlaidClient,
+    PlaidError,
+)
 from app.services.finance.domains.detection import detect_transfers
 from app.services.finance.domains.planning.recurring import (
     queries as recurring_queries,
@@ -42,6 +48,7 @@ from app.services.finance.models import (
 )
 from app.services.finance.service import FinanceService
 from tests._fake_dns import web_answers
+from tests._secret_settings import secret_settings
 from tests._services import Reruns
 from tests._session import in_turn, rows_of
 
@@ -508,6 +515,97 @@ class TestPlaidConnection:
         buy = next(t for t in trades if t.type == "buy")
         assert (buy.quantity_e8, buy.price) == (10 * 10**8, 15_000)
 
+    async def test_a_position_is_kept_as_far_as_plaid_describes_it(
+        self, svc: FinanceService, sync: Sync
+    ) -> None:
+        """One of no account or security known here is passed over."""
+        unknown = [
+            _HOLDINGS[0] | {key: value}
+            for key in ("account_id", "security_id")
+            for value in (None, "elsewhere")
+        ]
+        bare = {"institution_price": None, "iso_currency_code": None}
+        rows = [_HOLDINGS[0] | {"iso_currency_code": "CAD"}, _HOLDINGS[1] | bare]
+
+        result = await sync(FakePlaidClient(holdings=[*unknown, *rows]))
+
+        assert result.holdings == 2
+        held = await svc.list_current_holdings(owner_user_id=1)
+        assert {
+            security.ticker: (row.currency, row.price, security.close_price)
+            for row, security, _value in held
+        } == {
+            "AAPL": ("cad", 15_000, 15_000),
+            "NFLX180201C00355000": ("usd", None, None),
+        }
+
+    async def test_a_trade_is_kept_as_far_as_plaid_describes_it(
+        self, svc: FinanceService, sync: Sync
+    ) -> None:
+        """One of an account not known here is passed over."""
+        rows = [
+            _INVESTMENT_TXNS[0]
+            | {"investment_transaction_id": name, "name": name}
+            | facts
+            for name, facts in {
+                "full": {"fees": 4.95, "iso_currency_code": "CAD"},
+                "bare": dict.fromkeys(
+                    ("fees", "price", "amount", "security_id", "iso_currency_code")
+                ),
+                "elsewhere": {"account_id": "elsewhere"},
+                "nowhere": {"account_id": None},
+            }.items()
+        ]
+
+        result = await sync(FakePlaidClient(investment_txns=rows))
+
+        assert result.trades == 2
+        kept = {trade.name: trade for trade in await svc.list_trades(owner_user_id=1)}
+        assert kept.keys() == {"full", "bare"}
+        full, bare = kept["full"], kept["bare"]
+        assert (full.fees, full.price, full.currency) == (495, 15_000, "cad")
+        assert (bare.fees, bare.price, bare.currency) == (None, None, "usd")
+        assert (bare.amount, bare.security_id) == (0, None)
+        assert full.security_id is not None
+
+    @in_turn
+    async def test_what_a_trade_was_is_read_from_all_plaid_says(
+        self, svc: FinanceService, sync: Sync
+    ) -> None:
+        """The subtype where it says something, else the type and which way
+        the cash went (Plaid's amount is positive going out)."""
+        kinds = {
+            ("buy", "dividend reinvestment", 5.0): "reinvest",
+            ("fee", "dividend", -5.0): "dividend",
+            ("cash", "interest", -5.0): "interest",
+            ("fee", "tax withheld", 5.0): "tax",
+            ("transfer", "stock split", 0.0): "split",
+            ("cash", "contribution", -5.0): "deposit",
+            ("cash", "deposit", -5.0): "deposit",
+            ("cash", "withdrawal", 5.0): "withdrawal",
+            ("transfer", "buy to cover", 5.0): "buy",
+            ("transfer", "sell short", -5.0): "sell",
+            ("cash", "account fee", 5.0): "fee",
+            ("sell", None, -5.0): "sell",
+            ("transfer", "transfer", 5.0): "transfer_out",
+            ("transfer", "transfer", -5.0): "transfer_in",
+            ("cash", None, 5.0): "withdrawal",
+            ("cash", None, -5.0): "deposit",
+            ("something new", None, 5.0): "other",
+        }
+        rows = [
+            _INVESTMENT_TXNS[0]
+            | {"investment_transaction_id": f"inv_{n}", "type": type_}
+            | {"subtype": subtype, "amount": amount, "name": str(n)}
+            for n, (type_, subtype, amount) in enumerate(kinds)
+        ]
+
+        await sync(FakePlaidClient(investment_txns=rows))
+
+        trades = await svc.list_trades(owner_user_id=1)
+        read = {trade.name: trade.type for trade in trades}
+        assert [read[str(n)] for n in range(len(kinds))] == list(kinds.values())
+
     async def test_relinking_the_same_bank_merges_into_what_is_there(
         self, svc: FinanceService, async_db_session: AsyncSession, sync: Sync
     ) -> None:
@@ -541,6 +639,31 @@ class TestPlaidConnection:
         assert checking.connection_id == newest.id
         assert checking.provider_account_id == "acc_check_v2"
 
+    async def test_a_joint_account_is_each_owners_own(
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        conn: FinanceConnection,
+        sync: Sync,
+    ) -> None:
+        """The bank gives both of them one persistent id for it."""
+        joint = _ACCOUNTS[0] | {"persistent_account_id": "joint"}
+        await sync(FakePlaidClient([joint], []))
+        theirs = await connections.create_plaid_connection(
+            async_db_session, owner_user_id=2, access_token="tok", item_id="item-2"
+        )
+
+        await connections.sync_plaid_connection(
+            async_db_session,
+            theirs,
+            client=FakePlaidClient([joint | {"account_id": "acc_theirs"}], []),
+        )
+
+        for connection in (conn, theirs):
+            owner = connection.owner_user_id
+            [account], _ = await svc.list_accounts(owner_user_id=owner)
+            assert account.connection_id == connection.id
+
     async def test_complete_hosted_link_exchanges_and_syncs(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:
@@ -558,6 +681,114 @@ class TestPlaidConnection:
         (result,) = await complete("public-sandbox-abc")
         assert (result.accounts, result.added) == (4, 2)
         assert "Plaid Checking" in await _accounts(svc)
+
+
+_SESSION = {"hosted_link_url": "https://hosted.example/link", "link_token": "lt-1"}
+_RESULT = connections.SyncResult(connection_id=7, accounts=6, added=5, updated=4)
+_SUMMARY = {"connections": 1, "results": [_RESULT.model_dump()]}
+
+
+class TestPlaidRoutes:
+    PATH = "/api/v1/finance"
+
+    def test_a_bank_connected_is_listed_until_it_is_disconnected(
+        self, authenticated_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bank = FakePlaidClient()
+        for module in ("plaid", "connections.registry"):
+            at = f"app.services.finance.adapters.providers.{module}.PlaidClient"
+            monkeypatch.setattr(at, lambda: bank)
+        api, all_of = authenticated_client, f"{self.PATH}/connections"
+
+        made = api.post(f"{self.PATH}/plaid/exchange", json={"public_token": "p"})
+        listed = api.get(all_of).json()
+        one = f"{all_of}/{made.json()['connection_id']}"
+        ended = [api.delete(one), api.delete(one), api.post(f"{one}/relink")]
+
+        assert (made.json()["accounts"], made.json()["added"]) == (4, 2)
+        assert [row["id"] for row in listed["items"]] == [made.json()["connection_id"]]
+        assert listed["total"] == 1
+        assert [answer.status_code for answer in ended] == [204, 404, 404]
+        assert bank.called("remove_item") == ["access-p"]
+
+    @pytest.mark.parametrize(
+        ("path", "step", "answer"),
+        [
+            ("link-token", "create_link_token", "lt-1"),
+            ("hosted-link", "create_hosted_link", tuple(_SESSION.values())),
+        ],
+    )
+    def test_the_bank_is_linked_for_the_one_who_asked(
+        self,
+        path: str,
+        step: str,
+        answer: Any,
+        authenticated_client: TestClient,
+        acting_owner_user_id: int | None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        opened = AsyncMock(return_value=answer)
+        monkeypatch.setattr(PlaidClient, step, opened)
+
+        authenticated_client.post(f"{self.PATH}/plaid/{path}")
+
+        owner = acting_owner_user_id
+        assert opened.await_args.kwargs["user_id"] == (
+            "standalone" if owner is None else owner
+        )
+
+    @pytest.mark.parametrize(
+        ("path", "of", "step", "answer", "told"),
+        [
+            ("plaid/link-token", PlaidClient, "create_link_token", "lt-1", None),
+            ("plaid/hosted-link", PlaidClient, "create_hosted_link", None, _SESSION),
+            ("connections/7/relink", connections, "relink_connection", None, _SESSION),
+            (
+                "plaid/hosted-link/complete",
+                connections,
+                "complete_hosted_link",
+                [_RESULT],
+                _SUMMARY,
+            ),
+            (
+                "plaid/sync",
+                connections,
+                "sync_owner_connections",
+                [_RESULT],
+                _SUMMARY,
+            ),
+            (
+                "connections/sync",
+                connections,
+                "sync_owner_connections",
+                [_RESULT],
+                _SUMMARY,
+            ),
+        ],
+    )
+    def test_a_route_answers_with_what_was_done_or_the_refusal(
+        self,
+        path: str,
+        of: Any,
+        step: str,
+        answer: Any,
+        told: dict[str, Any] | None,
+        authenticated_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        refusal = PlaidError("DOWN", "try later")
+        done = answer or tuple(_SESSION.values())
+        monkeypatch.setattr(of, step, AsyncMock(side_effect=[done, refusal]))
+
+        good, refused = [
+            authenticated_client.post(
+                f"{self.PATH}/{path}", json={"link_token": "lt-1"}
+            )
+            for _ in range(2)
+        ]
+
+        assert good.json() == (told or {"link_token": "lt-1"})
+        assert (refused.status_code, refused.json()["detail"]) == (502, str(refusal))
 
 
 class TestDisconnect:
@@ -1449,6 +1680,10 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
+# Of a length that leaves the header two characters short of whole base64.
+_KID = "test-kid-01"
+
+
 def _jwt(
     private_key: ec.EllipticCurvePrivateKey,
     body: bytes,
@@ -1457,7 +1692,7 @@ def _jwt(
     age: int = 0,
 ) -> str:
     """What Plaid sends beside ``body``, ``age`` seconds ago."""
-    header = {"alg": alg, "kid": "test-kid-1", "typ": "JWT"}
+    header = {"alg": alg, "kid": _KID, "typ": "JWT"}
     claims = {
         "iat": int(time.time()) - age,
         "request_body_sha256": hashlib.sha256(body).hexdigest(),
@@ -1485,7 +1720,7 @@ class TestPlaidWebhookVerification:
             "kty": "EC",
             "crv": "P-256",
             "use": "sig",
-            "kid": "test-kid-1",
+            "kid": _KID,
             "x": _b64url(numbers.x.to_bytes(32, "big")),
             "y": _b64url(numbers.y.to_bytes(32, "big")),
         }
@@ -1528,6 +1763,22 @@ class TestPlaidWebhookVerification:
         with pytest.raises(PlaidError, match=why):
             await client.verify_webhook(b"{}", token)
 
+    @pytest.mark.parametrize("wrong", [{"kty": "RSA"}, {"crv": "P-384"}])
+    async def test_a_key_of_another_kind_is_not_used(
+        self,
+        wrong: dict[str, str],
+        client: PlaidClient,
+        key: ec.EllipticCurvePrivateKey,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        jwk = await client.get_webhook_verification_key(_KID)
+        monkeypatch.setattr(
+            client, "get_webhook_verification_key", AsyncMock(return_value=jwk | wrong)
+        )
+
+        with pytest.raises(PlaidError, match="not a P-256 EC key"):
+            await client.verify_webhook(b"{}", _jwt(key, b"{}"))
+
     async def test_webhook_route_rejects_missing_header(
         self, async_client_with_db: TestClient
     ) -> None:
@@ -1538,18 +1789,230 @@ class TestPlaidWebhookVerification:
         assert response.status_code == 401
         assert "Plaid-Verification" in response.json()["detail"]
 
+    async def test_one_that_is_plaids_is_acknowledged(
+        self, async_client_with_db: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        verified = AsyncMock(side_effect=[_UPDATES, PlaidError("bad", "signature")])
+        monkeypatch.setattr(PlaidClient, "verify_webhook", verified)
 
-async def test_a_body_that_is_not_json_is_a_plaid_error(
+        taken, refused = [
+            async_client_with_db.post(
+                "/api/v1/finance/webhook/plaid",
+                json=_UPDATES,
+                headers={"Plaid-Verification": "signed"},
+            )
+            for _ in range(2)
+        ]
+
+        assert (taken.status_code, taken.json()) == (200, {"status": "unknown_item"})
+        assert refused.status_code == 401
+
+
+_ACCESS = {"access_token": "tok"}
+_PAGE = {"added": [], "has_more": False}
+_LINK = {
+    "user": {"client_user_id": "1"},
+    "client_name": "Aegis Finance",
+    "country_codes": ["US"],
+    "language": "en",
+    "hosted_link": {},
+    "webhook": "https://a.example/wh",
+}
+
+
+# Something of what each of them reads.
+_ANSWERS = _SESSION | {
+    "institution": {"name": "First Platypus"},
+    "public_token": "p-1",
+}
+
+
+def _sessions(*results: Any) -> dict[str, Any]:
+    return {"link_sessions": [{"results": each} for each in results]}
+
+
+@pytest.mark.parametrize(
+    ("call", "told", "path", "answer", "read"),
+    [
+        (
+            "link_public_tokens",
+            {"link_token": "lt-1"},
+            "/link/token/get",
+            _sessions(
+                {"item_add_results": [{"public_token": "p-1"}, {}]},
+                {"item_add_results": None},
+                None,
+            ),
+            ["p-1"],
+        ),
+        (
+            "link_public_tokens",
+            {"link_token": "lt-1"},
+            "/link/token/get",
+            {"link_sessions": None},
+            [],
+        ),
+        (
+            "exchange_public_token",
+            {"public_token": "p-1"},
+            "/item/public_token/exchange",
+            _ACCESS | {"item_id": "item-1"},
+            ("tok", "item-1"),
+        ),
+        (
+            "get_accounts",
+            _ACCESS,
+            "/accounts/get",
+            {"accounts": _ACCOUNTS, "item": {"item_id": "item-1"}},
+            (_ACCOUNTS, {"item_id": "item-1"}),
+        ),
+        (
+            "get_webhook_verification_key",
+            {"key_id": _KID},
+            "/webhook_verification_key/get",
+            {"key": {"kty": "EC"}},
+            {"kty": "EC"},
+        ),
+        (
+            "get_liabilities",
+            _ACCESS,
+            "/liabilities/get",
+            {"liabilities": _LIABILITIES},
+            _LIABILITIES,
+        ),
+        ("get_liabilities", _ACCESS, "/liabilities/get", {"liabilities": None}, {}),
+        ("sync_transactions", _ACCESS, "/transactions/sync", _PAGE, _PAGE),
+        (
+            "sync_transactions",
+            _ACCESS | {"cursor": "cursor-1"},
+            "/transactions/sync",
+            _PAGE,
+            _PAGE,
+        ),
+        (
+            "get_holdings",
+            _ACCESS,
+            "/investments/holdings/get",
+            {"holdings": _HOLDINGS, "securities": _SECURITIES},
+            (_HOLDINGS, _SECURITIES),
+        ),
+        ("remove_item", _ACCESS, "/item/remove", {}, None),
+        (
+            "fire_sandbox_webhook",
+            _ACCESS | {"webhook_code": "SYNC_UPDATES_AVAILABLE"},
+            "/sandbox/item/fire_webhook",
+            {},
+            None,
+        ),
+    ],
+)
+async def test_plaid_is_told_what_was_given_and_its_answer_is_read(
+    call: str,
+    told: dict[str, str],
+    path: str,
+    answer: dict[str, Any],
+    read: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An HTML 502 from an upstream proxy, say, and not a raw
-    JSONDecodeError."""
-    bad_gateway = httpx.Response(502, text="<html>Bad Gateway</html>")
-    web_answers(monkeypatch, lambda _: bad_gateway)
+    asked = web_answers(monkeypatch, lambda _: httpx.Response(200, json=answer))
+    plaid = PlaidClient(client_id="id", secret="sec", environment="production")
+    assert plaid.environment == "production"
+
+    assert await getattr(plaid, call)(**told) == read
+
+    [request] = asked
+    assert (request.url.host, request.url.path) == ("production.plaid.com", path)
+    assert json.loads(request.content) == {"client_id": "id", "secret": "sec"} | told
+
+
+@pytest.mark.parametrize(
+    ("call", "given", "told", "read"),
+    [
+        (
+            "create_hosted_link",
+            {"user_id": 1},
+            _LINK | {"products": ["transactions"]},
+            tuple(_SESSION.values()),
+        ),
+        # A bank signed in to again is the one it was, with what it had.
+        (
+            "create_hosted_link",
+            {"user_id": 1, "products": ["auth"], "update_access_token": "tok"},
+            _LINK | _ACCESS,
+            tuple(_SESSION.values()),
+        ),
+        (
+            "get_institution_name",
+            {"institution_id": "ins_1"},
+            {"institution_id": "ins_1", "country_codes": ["US"]},
+            "First Platypus",
+        ),
+        (
+            "get_investment_transactions",
+            _ACCESS | {"start_date": "2026-06-01", "end_date": "2026-07-01"},
+            _ACCESS
+            | {"start_date": "2026-06-01", "end_date": "2026-07-01"}
+            | {"options": {"offset": 0, "count": 500}},
+            _ANSWERS,
+        ),
+        (
+            "sandbox_public_token",
+            {"institution_id": "ins_1"},
+            {
+                "institution_id": "ins_1",
+                "initial_products": ["transactions", "investments"],
+            },
+            "p-1",
+        ),
+    ],
+)
+async def test_plaid_is_told_what_it_needs_besides(
+    call: str,
+    given: dict[str, Any],
+    told: dict[str, Any],
+    read: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "PLAID_WEBHOOK_URL", _LINK["webhook"])
+    asked = web_answers(monkeypatch, lambda _: httpx.Response(200, json=_ANSWERS))
+    plaid = PlaidClient(client_id="id", secret="sec", environment="sandbox")
+
+    assert await getattr(plaid, call)(**given) == read
+    assert json.loads(asked[0].content) == {"client_id": "id", "secret": "sec"} | told
+
+
+@pytest.mark.parametrize("keys", [{"client_id": "id"}, {"secret": "sec"}])
+async def test_plaid_is_not_asked_with_half_the_keys(
+    keys: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = web_answers(monkeypatch, lambda _: httpx.Response(200, json={}))
+
+    with (
+        secret_settings(*PLAID_KEYS),
+        pytest.raises(PlaidError) as exc,
+    ):
+        await PlaidClient(environment="sandbox", **keys).remove_item("tok")
+
+    assert (exc.value.error_code, asked) == ("missing_credentials", [])
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [
+        # An HTML page from an upstream proxy, say, and not a JSONDecodeError.
+        (httpx.Response(502, text="<html>Bad Gateway</html>"), "invalid_response"),
+        (httpx.Response(400, json={"error_code": "INVALID_INPUT"}), "INVALID_INPUT"),
+        (httpx.Response(500, json={}), "unknown_error"),
+    ],
+)
+async def test_what_is_no_answer_is_a_plaid_error(
+    answer: httpx.Response, code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web_answers(monkeypatch, lambda _: answer)
     client = PlaidClient(client_id="id", secret="sec", environment="sandbox")
 
     with pytest.raises(PlaidError) as exc:
-        await client._post("/accounts/get", {"access_token": "tok"})
+        await client.get_accounts("tok")
 
-    assert exc.value.error_code == "invalid_response"
+    assert exc.value.error_code == code
 {%- endif %}

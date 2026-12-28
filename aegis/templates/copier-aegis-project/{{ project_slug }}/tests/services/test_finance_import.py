@@ -18,6 +18,7 @@ import pytest
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.components.backend.api.finance.declare import _preview_payload
 from app.services.finance.adapters.importers import (
     csv_profiles,
     imports,
@@ -663,14 +664,14 @@ class TestCsvPreview:
         assert plan.layout == "Chase Credit Card"
         assert plan.rows_total > 0
         assert plan.rows == []
+        shown = await _preview_payload(async_db_session, plan)
+        assert (shown.needs_account, shown.layout) == (True, plan.layout)
 
     async def test_a_targeted_preview_names_layout_and_account(
         self, async_db_session: AsyncSession, account: FinanceAccount
     ) -> None:
         """The review dialog shows "Chase Credit Card layout into Checking"
         so a statement aimed at the wrong account is caught by eye."""
-        from app.components.backend.api.finance.declare import _preview_payload
-
         plan = await _preview(
             async_db_session, account, _file("sample_chase_cc.csv"), "card.csv"
         )
@@ -684,12 +685,16 @@ class TestCsvPreview:
     async def test_accounts_the_file_names_are_not_made(
         self, async_db_session: AsyncSession
     ) -> None:
+        """They are shown as new, and a row still to come as skipped."""
         plan = await _preview(
-            async_db_session, None, _file("sample_quicken_all.csv"), "all.csv"
+            async_db_session, None, _file("sample_quicken_all_scheduled.csv"), "all.csv"
         )
 
-        assert plan.new_accounts  # the file names accounts we don't have
+        assert list(plan.new_accounts) == ["CHECKING"]
         assert all(row.account_id is None or row.account_id < 0 for row in plan.rows)
+        shown = await _preview_payload(async_db_session, plan)
+        assert shown.inserts_by_account == {"CHECKING (new)": 2}
+        assert (shown.rows_skipped, shown.rows_ignored) == (2, 0)
         assert await rows_of(async_db_session, FinanceAccount) == []
 
 
@@ -1030,6 +1035,8 @@ class TestWhatWasDeletedStaysDeleted:
         (ignored,) = [r for r in plan.rows if r.status == "skipped"]
         assert ignored.account_key == "X017 AUDI A6"
         assert "removed" in (ignored.reason or "")
+        shown = await _preview_payload(async_db_session, plan)
+        assert (shown.rows_skipped, shown.rows_ignored) == (0, 1)
 
         # ...and ingest executes the same verdict.
         result = await _ingest(async_db_session, self._rows("X017 AUDI A6"), None)

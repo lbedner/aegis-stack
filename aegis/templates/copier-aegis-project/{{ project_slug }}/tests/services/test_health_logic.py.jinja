@@ -4,8 +4,8 @@ from datetime import datetime
 {%- if include_database and database_engine == "sqlite" %}
 from pathlib import Path
 import sys
-from typing import Any
 {%- endif %}
+from typing import Any
 from unittest.mock import AsyncMock
 
 from pydantic import BaseModel
@@ -25,6 +25,7 @@ from app.services.system import (
 {%- if include_database and database_engine == "sqlite" %}
     health_db_sqlite,
 {%- endif %}
+    ui_database,
 )
 {%- if include_database and database_engine == "sqlite" %}
 from tests._session import opens
@@ -49,6 +50,55 @@ WARNING, UNHEALTHY = ComponentStatusType.WARNING, ComponentStatusType.UNHEALTHY
 )
 def test_a_size_moves_to_the_next_unit_at_1024(size: int, reads: str) -> None:
     assert format_bytes(size) == reads
+
+
+@pytest.mark.parametrize(
+    ("metadata", "headline", "settings"),
+    [
+        (
+            {"table_count": 2, "total_rows": 1200, "file_size_human": "4.0 KB"}
+            | {"largest_table": {"name": "note", "rows": 1100}, "wal_enabled": True}
+            | {"pragma_settings": {"cache_size": -2000, "foreign_keys": True}}
+            | {"comprehensive_pragma": {"synchronous": 1, "temp_store": 2, "auto_vacuum": 0}},
+            {"tables": "2", "rows": "1,200", "size": "4.0 KB", "connections": "1"}
+            | {"largest": "note (1,100 rows)"},
+            {"cache_size": "-2,000", "foreign_keys": "Enabled", "wal_enabled": "Enabled"}
+            | {"synchronous": "NORMAL", "temp_store": "MEMORY", "auto_vacuum": "NONE"},
+        ),
+        (
+            {"implementation": "postgresql", "database_size_human": "8.0 MB"}
+            | {"active_connections": 3, "pg_settings": {"max_connections": 100}},
+            {"tables": "0", "size": "8.0 MB", "connections": "3 / 100"}
+            | {"largest": "None (0 rows)"},
+            {"max_connections": "100", "active_connections": "3"},
+        ),
+    ],
+    ids=["sqlite", "postgres"],
+)
+def test_the_database_page_shows_what_its_check_read(
+    metadata: dict[str, Any], headline: dict[str, str], settings: dict[str, str]
+) -> None:
+    assert ui_database.overview(metadata).items() >= headline.items()
+    rows = ui_database.settings(metadata)
+    assert {row["setting"]: row["value"] for row in rows} == settings
+
+
+def test_a_url_is_shown_as_the_host_reaches_it_without_its_password() -> None:
+    shown = ui_database.display_url("postgresql://me:secret@db:5432/notes")
+
+    assert shown.startswith("postgresql://me:") and "secret" not in shown
+    assert shown.endswith("@localhost:5432/notes")
+
+
+def test_a_migration_is_a_row_saying_which_one_the_database_is_at() -> None:
+    kept = {"revision": "0123456789abcdef", "description": "Notes", "content": "a\n\nb"}
+    here = kept | {"is_current": True, "file_path": "notes.py"}
+
+    was, now = ui_database.migrations({"migrations": [kept, here]})
+
+    assert (was["revision"], now["revision"]) == ("0123456789ab", "0123456789ab (current)")
+    assert (was["current"], now["current"]) == (False, True)
+    assert (was["date"], now["file_path"], now["content"]) == ("Unknown", "notes.py", "a\nb")
 
 
 def test_only_healthy_is_healthy() -> None:
@@ -240,6 +290,53 @@ class TestDatabaseHealthCheck:
         }
         assert told["pragma_settings"]["journal_mode"] == "delete"
         assert told["wal_enabled"] is False
+
+    @pytest.mark.parametrize(
+        ("then", "shown"),
+        [
+            ("INSERT INTO note VALUES (3, 'c')", {"note": 3}),
+            ("CREATE TABLE tag (note_id INT REFERENCES note (id))", {"note": 2, "tag": 0}),
+        ],
+    )
+    async def test_a_later_check_shows_what_is_there_by_then(
+        self,
+        db_file: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        then: str,
+        shown: dict[str, int],
+    ) -> None:
+        """Its tables' columns are kept from one check to the next, until
+        the tables change; their rows never are."""
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+        async with AsyncSession(engine) as session:
+            monkeypatch.setattr("app.core.db.get_async_session", opens(session))
+            for sql in (
+                "CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+                "CREATE UNIQUE INDEX note_body ON note (body)",
+                "INSERT INTO note VALUES (1, 'a'), (2, 'b')",
+            ):
+                await session.execute(text(sql))
+            await health_db_sqlite.check_database_health()
+            await session.execute(text(then))
+            result = await health_db_sqlite.check_database_health()
+        await engine.dispose()
+
+        found = {row["name"]: row for row in ui_database.tables(result.metadata)}
+        assert {name: row["rows"] for name, row in found.items()} == shown
+        counts = [found["note"][k] for k in ("columns", "indexes", "foreign_keys")]
+        assert counts == [2, 1, 0]
+        assert found["note"]["sql"].splitlines() == [
+            "CREATE TABLE IF NOT EXISTS note (",
+            "    id INTEGER,",
+            "    body TEXT NOT NULL,",
+            "    PRIMARY KEY (id)",
+            ");",
+            "",
+            "-- Indexes",
+            "CREATE UNIQUE INDEX note_body ON note (body);",
+        ]
+        if "tag" in found:
+            assert found["tag"]["sql"].endswith("-- note_id REFERENCES note(id)")
 
     async def test_a_database_not_made_yet_says_where_it_will_be(
         self, db_file: Path

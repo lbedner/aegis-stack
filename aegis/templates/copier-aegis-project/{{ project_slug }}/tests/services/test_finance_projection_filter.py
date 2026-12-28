@@ -73,6 +73,25 @@ async def test_the_walk_covers_the_cash_you_are_viewing(svc: FinanceService) -> 
     assert await _projected(svc, [checking.id]) == {"Amex Autopay", "By hand"}
 
 
+async def test_the_walk_starts_from_the_cash_and_nothing_else(
+    svc: FinanceService,
+) -> None:
+    checking = await seed_account(svc, current_balance=100_000)
+    for name, kind, side, cents in (
+        ("Savings", "savings", "asset", 50_000),
+        ("Brokerage", "brokerage", "asset", 900_000),
+        ("Overdraft", "checking", "liability", 30_000),
+    ):
+        await seed_account(svc, name, kind, side, current_balance=cents)
+
+    starts = [
+        (await svc.project_balances(owner_user_id=1, account_ids=ids)).start_balance
+        for ids in (None, [checking.id])
+    ]
+
+    assert starts == [150_000, 100_000]
+
+
 class TestTheCardPaymentCoversWhatWasSpentOnIt:
     """A budget envelope and a card payment can be the same money.
 

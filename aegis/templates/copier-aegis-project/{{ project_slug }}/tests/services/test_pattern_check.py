@@ -55,13 +55,16 @@ def test_known_debt_on_a_function_stays_known_when_it_is_renamed(
     write_tree(tmp_path, {STORE: renamed})
     out, code = check([_finding(f"{STORE}:1")], _at(tmp_path), strict=True)
     assert code == 0 and STORE not in out
-    assert check([_finding(f"{STORE}:1")], _at(tmp_path), update=True)[0].endswith(
-        ": 1 known"
-    )
-    write_tree(
-        tmp_path, {STORE: renamed + "async def other(session=None):\n    pass\n"}
-    )
-    out, _ = check([_finding(f"{STORE}:1"), _finding(f"{STORE}:3")], _at(tmp_path))
+    both = [_finding(f"{STORE}:1"), _finding(f"{STORE}:3")]
+    other = {STORE: renamed + "async def other(session=None):\n    pass\n"}
+    write_tree(tmp_path, other)
+    out, _ = check(both, _at(tmp_path))
+    assert out.count(STORE) == 1  # the one debt stands for one function
+    write_tree(tmp_path, {STORE: renamed})
+    told = check([_finding(f"{STORE}:1")], _at(tmp_path), update=True)
+    assert told == (f"{BASELINE}: 1 known", 0)
+    write_tree(tmp_path, other)
+    out, _ = check(both, _at(tmp_path))
     assert f"{STORE}:3" in out and f"{STORE}:1" not in out
 
 
@@ -169,14 +172,23 @@ def test_a_gated_rule_blocks_a_new_place_while_its_debt_stands(
     fresh = _finding(f"{STORE}:1", f"{STORE}:2", severity="warn", gated=True)
     out, code = check([fresh], index, strict=True)
     assert code == 1
-    assert out.splitlines()[-1].startswith("Illiana: blocked. 1 new place breaks")
+    assert out.splitlines()[-1] == (
+        "Illiana: blocked. 1 new place breaks a rule that holds a change; "
+        f"0 advisory; 1 known in {BASELINE}"
+    )
 
 
-def test_illiana_says_her_verdict_last(tmp_path: Path) -> None:
+def test_each_place_is_told_then_illianas_verdict(tmp_path: Path) -> None:
     write_tree(tmp_path, {STORE: READ})
     warn = _finding(f"{STORE}:1", severity="warn")
-    out, _ = check([warn], _at(tmp_path))
-    assert out.splitlines()[-1].startswith("Illiana: clear.")
+    terse = warn.model_copy(update={"action": warn.title})  # said once
+    out, _ = check([warn, terse], _at(tmp_path))
+    told = f"{STORE}:1: parts.reads-in-queries (service:notes) Reads live in queries"
+    assert out.splitlines() == [
+        f"{told}: Move the read into queries.py.",
+        told,
+        f"Illiana: clear. 2 advisory; 0 known in {BASELINE}",
+    ]
 
 
 def test_under_github_actions_each_is_annotated_and_summarised(
@@ -194,11 +206,10 @@ def test_under_github_actions_each_is_annotated_and_summarised(
         f"{STORE}:1 parts.reads-in-queries: One place, batched. "
         "Move the read into queries.py."
     )
-    written = summary.read_text()
-    assert written.startswith("### Touches")
-    assert "### Illiana: blocked" in written
-    assert f"- **Blocks** `{STORE}:1`" in written
-    assert f"- Advisory `{STORE}:1`" in written
+    touches, verdict, blocks, advises = filter(None, summary.read_text().splitlines())
+    assert (touches, verdict) == ("### Touches", "### Illiana: blocked")
+    assert blocks.startswith(f"- **Blocks** `{STORE}:1` parts.reads-in-queries")
+    assert advises.startswith(f"- Advisory `{STORE}:1` parts.reads-in-queries")
 
 
 def test_the_new_places_are_written_for_a_reviewer_keyed_as_the_baseline_knows_them(
@@ -227,4 +238,6 @@ def test_the_new_places_are_written_for_a_reviewer_keyed_as_the_baseline_knows_t
         "blocking": True,
         "key": known[0],
     }
+    # As every project's baseline has it: said otherwise, all its debt is new.
+    assert known == [f"parts.reads-in-queries service:notes {STORE} 055539df4a0b"]
     assert advisory["blocking"] is False

@@ -2,6 +2,7 @@
 each one loaded alone in a fresh Python on top of the app's core, measured
 by one process of many in the background, kept per build."""
 
+import time
 from uuid import uuid4
 
 import pytest
@@ -125,6 +126,17 @@ async def test_measuring_on_its_own_closes_what_it_opened(
     await load_cost.measure_and_release()
     assert closed == [True]
     assert loads
+
+
+@pytest.mark.parametrize(("hours", "kept"), [(23, True), (25, False)])
+async def test_a_measurement_is_kept_a_day(
+    loads: list[str], monkeypatch: pytest.MonkeyPatch, hours: int, kept: bool
+) -> None:
+    monkeypatch.setattr(load_cost, "_start", lambda: None)
+    reading = LoadCosts(core=100, parts={})
+    taken = time.monotonic() - hours * 3600
+    monkeypatch.setattr(load_cost, "_held", (load_cost._key(), taken, reading))
+    assert await load_cost.costs() == (reading if kept else None)
 
 
 async def test_a_change_to_how_it_measures_measures_again(

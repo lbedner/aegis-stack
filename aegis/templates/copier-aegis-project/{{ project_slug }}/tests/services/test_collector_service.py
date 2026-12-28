@@ -7,6 +7,7 @@ The first helpers are what the tests of each collector share.
 from collections import defaultdict
 from datetime import datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -22,6 +23,7 @@ from app.services.insights.models import (
     InsightSource,
 )
 from app.services.insights.seed import DEFAULT_METRIC_TYPES, DEFAULT_SOURCES
+from tests._cli import invoke
 from tests._session import in_turn, rows_of
 
 from ._collector_fixtures import collector_kwargs, seed_project_for_collector
@@ -247,3 +249,29 @@ def test_a_sources_interval_follows_the_schedule() -> None:
         ).one()
         assert traffic.collection_interval_hours == 24
         assert traffic.enabled is False
+
+
+@pytest.mark.parametrize(
+    ("result", "said"),
+    [
+        ({"rows_written": 3, "rows_skipped": 2}, ["3", "2"]),
+        ({"rows_written": 3, "error": "put off"}, ["3", "put off"]),
+        ({"records_broken": ["Clones: 9", "Views: 8"]}, ["Clones: 9, Views: 8"]),
+        ({"skipped": True, "error": "no token"}, ["SKIPPED", "no token"]),
+        ({"success": False, "error": "HTTP 500"}, ["FAILED", "HTTP 500"]),
+    ],
+    ids=["done", "put-off", "record", "not-set-up", "failed"],
+)
+def test_collecting_from_a_shell_says_how_it_went(
+    monkeypatch: pytest.MonkeyPatch, result: dict[str, Any], said: list[str]
+) -> None:
+    told = CollectionResult(**{"source_key": "pypi", "success": True} | result)
+    ask = AsyncMock(return_value=told)
+    monkeypatch.setattr(CollectorService, "collect_source", ask)
+
+    output = invoke(["insights", "collect", "pypi", "--lookback-days", "30"]).output
+
+    assert [part for part in ["pypi", *said] if part not in output] == []
+    failed = {word for word in ("SKIPPED", "FAILED") if word in output}
+    assert failed == {"SKIPPED", "FAILED"} & set(said)
+    ask.assert_awaited_once_with("pypi", lookback_days=30)

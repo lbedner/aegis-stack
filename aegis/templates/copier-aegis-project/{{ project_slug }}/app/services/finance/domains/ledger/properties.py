@@ -167,23 +167,6 @@ def set_property_metadata(
     return {**(metadata or {}), **meta.model_dump(mode="json", by_alias=True)}
 
 
-def clear_property_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
-    """A new metadata dict with the property keys stripped."""
-    return {k: v for k, v in (metadata or {}).items() if k not in _PROPERTY_KEYS}
-
-
-def equity(*, value: int | None, loan_balance: int) -> int | None:
-    """Value minus what is secured against it, in cents.
-
-    ``loan_balance`` arrives as the liability's magnitude (positive cents).
-    Returns ``None`` when the property has no value to work from, rather
-    than reporting the negative of the mortgage as equity.
-    """
-    if value is None:
-        return None
-    return value - abs(loan_balance)
-
-
 async def set_property_details(
     db: AsyncSession,
     account_id: int,

@@ -28,8 +28,7 @@ from app.core.log import logger
 from app.core.tokens import use_due
 from app.core.tools import load_tools
 {%- if include_auth %}
-from app.models.user import User
-from app.services.shared.deps import get_owner_user_id, owner_is_admin
+from app.services.shared.deps import active_user, get_owner_user_id, owner_is_admin
 {%- endif %}
 
 from . import tokens
@@ -77,11 +76,13 @@ class McpTokens(TokenVerifier):
         async with get_async_session(read_only=True) as db:
             row = await tokens.resolve(db, token)
 {%- if include_auth %}
-            owner = await db.get(User, row.user_id) if row and row.user_id else None
+            owner = (
+                await active_user(db, row.user_id)
+                if row and row.user_id
+                else None
+            )
             admin = owner is not None and await owner_is_admin(db, row.user_id)
         if row is None or row.id is None or owner is None:
-            return None
-        if not owner.is_active or owner.deleted_at is not None:
             return None  # their agents lose the app when they do
         holder, acts_for = row.user_id, await get_owner_user_id(owner)
 {%- else %}

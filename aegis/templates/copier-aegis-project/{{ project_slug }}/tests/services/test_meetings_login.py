@@ -101,6 +101,9 @@ def test_only_a_google_session_counts_as_signed_in() -> None:
         ({"expires": 100}, False),
         ({"expires": 0}, False),
         ({"domain": ".example.com"}, False),
+        ({"domain": ".notgoogle.com"}, False),
+        ({"domain": "accounts.google.com"}, True),
+        ({"domain": "google.com"}, True),
     ],
 )
 def test_a_session_is_googles_and_not_over(said: dict[str, Any], still: bool) -> None:

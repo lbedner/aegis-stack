@@ -216,10 +216,9 @@ Then the generation gates:
   dropped directly into the written `.copier-answers.yml`. Adding a
   `when`-gated field to the `.jinja` list anyway is harmless but is not what
   makes it survive.
-- `copier` is pinned below 9.15 in `pyproject.toml` (9.15+ relocates
-  `.copier-answers.yml` out of the generated project directory, breaking
-  `aegis update`). A dependabot ignore rule blocks upgrade PRs past that
-  ceiling; do not bump the pin even if a bot proposes it.
+- Every `run_copy` names the answers file (`AnswerKeys.answers_path`). Given
+  no name, copier 9.15+ writes `.copier-answers.yml` beside the generated
+  project instead of in it, and `aegis update` loses track of the project.
 - `uv.lock` hides fresh-install dependency drift. Validate a template
   dependency change (new `pyproject.toml.jinja` gates, new packages) with
   `uvx` or a fresh `uv sync` inside a freshly generated project, not the

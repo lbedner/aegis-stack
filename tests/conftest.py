@@ -21,6 +21,19 @@ import sqlalchemy.dialects.sqlite  # noqa: E402, F401
 from aegis.cli.interactive import clear_all_selections
 
 
+@pytest.fixture(autouse=True, scope="session")
+def copier_cache() -> Iterator[None]:
+    """Copier keeps one clone of a template per machine, and two processes
+    writing to it at once fail on git's lock. Each worker keeps its own, and
+    none is left in the developer's."""
+    with (
+        tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cache,
+        pytest.MonkeyPatch.context() as patch,
+    ):
+        patch.setenv("COPIER_CACHE_DIR", cache)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def nothing_chosen() -> Iterator[None]:
     """What one test chose in the CLI's prompts does not reach the next."""

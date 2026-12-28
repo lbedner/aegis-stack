@@ -12,15 +12,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app.core.log import logger
 from app.services.rag import knowable
 from app.services.rag.collections import collection_info, issues
 from app.services.rag.config import get_rag_service
 from app.services.rag.knowable import Knowable
-from app.services.rag.service import (
-    IndexingError,
-    LoaderError,
-    SearchError,
-)
+from app.services.rag.service import LoaderError
 from app.services.rag.sources import idle
 from app.services.rag.uploads import check_name
 from app.services.rag.vectorstore import EmbedderChangedError
@@ -32,6 +29,13 @@ router = APIRouter(prefix="/rag", tags=["rag"])
 READ = [Depends(get_owner_user_id)]
 CHANGE = [Depends(get_admin_actor)]
 router.include_router(sources_router)
+
+
+def _failed(what: str) -> HTTPException:
+    """A 500 saying what failed. Why goes to the log alone: an error's own
+    words name the server's files, hosts and settings."""
+    logger.exception(what)
+    return HTTPException(status_code=500, detail=what)
 
 
 # Request/Response models
@@ -151,10 +155,8 @@ async def index_documents(request: IndexRequest) -> IndexResponse:
         raise HTTPException(status_code=400, detail=f"Failed to load documents: {e}")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from None
-    except IndexingError as e:
-        raise HTTPException(status_code=500, detail=f"Indexing failed: {e}")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Unexpected error: {e}")
+        raise _failed("Indexing failed") from e
 
 
 @router.post("/search", response_model=SearchResponse, dependencies=READ)
@@ -200,10 +202,8 @@ async def search_documents(request: SearchRequest) -> SearchResponse:
 
     except EmbedderChangedError as e:  # the caller's to fix: re-index it
         raise HTTPException(status_code=409, detail=str(e)) from None
-    except SearchError as e:
-        raise HTTPException(status_code=500, detail=f"Search failed: {e}")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Unexpected error: {e}")
+        raise _failed("Search failed") from e
 
 
 @router.get("/knowable", response_model=Knowable, dependencies=CHANGE)
@@ -226,7 +226,7 @@ async def list_collections() -> list[str]:
     try:
         return await get_rag_service().list_collections()
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to list collections: {e}")
+        raise _failed("Failed to list collections") from e
 
 
 @router.get(
@@ -258,9 +258,7 @@ async def get_collection_info(collection_name: str) -> CollectionInfoResponse:
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(
-            status_code=500, detail=f"Failed to get collection info: {e}"
-        )
+        raise _failed("Failed to get collection info") from e
 
 
 @router.get(
@@ -303,9 +301,7 @@ async def get_collection_files(collection_name: str) -> CollectionFilesResponse:
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(
-            status_code=500, detail=f"Failed to get collection files: {e}"
-        )
+        raise _failed("Failed to get collection files") from e
 
 
 @router.delete("/collections/{collection_name}", dependencies=CHANGE)
@@ -337,7 +333,7 @@ async def delete_collection(collection_name: str) -> dict[str, Any]:
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to delete collection: {e}")
+        raise _failed("Failed to delete collection") from e
 
 
 @router.get("/health", dependencies=READ)
@@ -367,9 +363,10 @@ async def rag_health() -> dict[str, Any]:
             "validation_errors": validation_errors,
         }
 
-    except Exception as e:
+    except Exception:
+        logger.exception("RAG health check failed")
         return {
             "service": "rag",
             "status": "error",
-            "error": str(e),
+            "error": "RAG health check failed",
         }

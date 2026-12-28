@@ -2,16 +2,15 @@ name: Copier Drift Canary
 
 # Why this exists:
 # `aegis` ships a loose `copier` spec, so a fresh `pip install aegis-stack`
-# resolves whatever copier is newest at install time. Copier 9.15 moved
-# `.copier-answers.yml` out of the generated project dir, which silently
-# breaks `aegis update` for every fresh install. pyproject.toml caps
-# `copier<9.15` to dodge it, but the normal test suite runs against the
-# pinned (good) copier and therefore CANNOT see a new breaking release.
+# resolves whatever copier is newest at install time, while the normal test
+# suite runs on the locked one and CANNOT see a new breaking release. One has
+# broken it: copier 9.15 moved `.copier-answers.yml` out of the generated
+# project dir, where `aegis update` never finds it, until every render named
+# the path (`AnswerKeys.answers_path`).
 #
-# This canary runs the placement guard against the LATEST copier (ignoring
-# the cap) on a schedule:
-#   - FAILS  -> the newest copier still misplaces the file; keep the cap.
-#   - PASSES -> upstream fixed it; safe to raise/remove the `copier<9.15` cap.
+# This canary runs the answers-file tests against the LATEST copier on a
+# schedule. If it fails, fresh installs are broken now: cap copier below that
+# release in pyproject.toml until aegis handles it.
 #
 # It is intentionally schedule/manual only so it never blocks PRs on an
 # upstream issue we don't control.
@@ -47,7 +46,10 @@ jobs:
         run: uv sync --all-extras
 
       - name: Report latest copier version
-        run: uv run --with "copier>=9.15" python -c "import copier; print('latest copier:', copier.__version__)"
+        run: uv run --upgrade-package copier python -c "import copier; print('latest copier:', copier.__version__)"
 
-      - name: Placement guard against the latest copier (ignores the <9.15 cap)
-        run: uv run --with "copier>=9.15" pytest tests/core/test_copier_answers_placement.py -v
+      - name: Init and update against the latest copier
+        run: >
+          uv run --upgrade-package copier pytest -v
+          tests/core/test_copier_answers_placement.py
+          tests/cli/test_update_command.py::test_copier_leaves_the_answers_to_us

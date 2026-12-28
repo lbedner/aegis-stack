@@ -44,12 +44,8 @@ dependencies = [
     # class-body evaluation on Python 3.11/3.12. CI runs on 3.11 — pin
     # below the regressed range until typer ships a fix.
     "typer==0.29.5",
-    # 9.15.x relocates .copier-answers.yml out of the generated project dir
-    # (with _subdirectory + {{ project_slug }} wrapper), which breaks
-    # `aegis update`. The ceiling MUST stay below 9.15 — `<9.16`/`<9.17`
-    # still resolve 9.15.x/9.16.0 and reintroduce the relocation. Do not let
-    # dependabot widen this until the placement is handled upstream.
-    "copier>=9.11.2,<9.15",
+    # Below 9.15.2, a template can run its tasks unasked (GHSA-9gmc-jqmh-3rvm).
+    "copier>=9.15.2,<10",
     "rich>=13.0.0",
     "packaging>=24.0",
     # Imported directly across the CLI (copier_manager, update, template_cleanup,
@@ -104,7 +100,6 @@ docs = [
     # 11.0.0 patches the b64 path traversal (GHSA-9xwg-3r6f-jcx2); every
     # 10.x is affected.
     "pymdown-extensions>=11.0.0",
-    "mkdocs-mermaid2-plugin>=1.1.0",
     "mkdocs-glightbox>=0.3.0",
 ]
 

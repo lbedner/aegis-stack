@@ -157,6 +157,15 @@ class AnswerKeys:
         """
         return f"include_{name.split('[', 1)[0]}"
 
+    @classmethod
+    def answers_path(cls, project_slug: str) -> str:
+        """The answers file for a render, inside the project.
+
+        Given a bare name, copier 9.15+ writes it where it was told to copy
+        to: beside the project, where ``aegis update`` never finds it.
+        """
+        return f"{project_slug}/{cls.ANSWERS_FILENAME}"
+
 
 class AuthLevels:
     """Auth level options for the auth service."""

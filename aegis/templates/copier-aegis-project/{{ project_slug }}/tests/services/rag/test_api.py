@@ -195,3 +195,42 @@ def test_a_search_the_index_refuses_is_a_conflict_saying_why(
     )
 
     assert (response.status_code, response.json()["detail"]) == (409, str(stale))
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("GET", "/health", None),
+        ("GET", "/collections", None),
+        ("GET", "/collections/docs", None),
+        ("GET", "/collections/docs/files", None),
+        ("DELETE", "/collections/docs", None),
+        ("POST", "/search", {"query": "tools", "collection_name": "docs"}),
+        ("POST", "/index", {"path": "/srv/docs", "collection_name": "docs"}),
+    ],
+)
+def test_what_broke_inside_is_logged_and_never_sent(
+    client: TestClient,
+    index: FakeIndex,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    path: str,
+    body: dict[str, str] | None,
+) -> None:
+    """An error's own words name the server's files, hosts and settings."""
+    from app.components.backend.api.rag import routes
+
+    logged: list[str] = []
+
+    def broken(*args: object) -> None:
+        raise RuntimeError("unable to open /srv/private/chroma.sqlite3")
+
+    monkeypatch.setattr(routes, "get_rag_service", broken)
+    monkeypatch.setattr(routes, "collection_info", broken)
+    monkeypatch.setattr(routes.logger, "exception", logged.append)
+
+    response = client.request(method, f"/api/v1/rag{path}", json=body)
+
+    assert "failed" in response.text.lower()
+    assert "/srv/private" not in response.text
+    assert len(logged) == 1

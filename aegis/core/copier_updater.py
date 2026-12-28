@@ -1,9 +1,6 @@
-"""
-Experimental Copier-based updater using git-aware template at repo root.
-
-This module provides an alternative to the manual updater by using Copier's
-native update mechanism with a copier.yml at the repository root.
-"""
+"""Where the template is and which version of it a project is on: refs,
+releases and changelogs, the backup an update can go back to, and the
+conflicts it left."""
 
 import functools
 import logging
@@ -13,37 +10,18 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from copier import run_update
 from packaging.version import parse
-from pydantic import BaseModel, Field
 
 from aegis.config.defaults import (
     GITHUB_REPO_URL,
     GITHUB_TEMPLATE_URL,
     version_to_git_tag,
 )
-from aegis.constants import AnswerKeys, ComponentNames, StorageBackends
-from aegis.core.component_files import AI_PERSISTENCE, TEMPLATE_PROJECT_TREE, group_on
+from aegis.core.component_files import TEMPLATE_PROJECT_TREE
 from aegis.core.copier_manager import load_copier_answers
-from aegis.core.migration_generator import get_services_needing_migrations
-from aegis.core.post_gen_tasks import cleanup_components, run_post_generation_tasks
-from aegis.core.template_cleanup import cleanup_nested_project_directory
 from aegis.i18n import t
 
 logger = logging.getLogger(__name__)
-
-
-class CopierUpdateResult(BaseModel):
-    """Result of a Copier update operation."""
-
-    success: bool = Field(description="Whether the operation succeeded")
-    method: str = Field(default="copier-native", description="Update method used")
-    error_message: str | None = Field(
-        default=None, description="Error message if operation failed"
-    )
-    files_modified: list[str] = Field(
-        default_factory=list, description="Files that were modified"
-    )
 
 
 def get_template_root(override_path: str | None = None) -> Path:
@@ -83,174 +61,6 @@ def get_template_root(override_path: str | None = None) -> Path:
     # Default: This file is at: aegis-stack/aegis/core/copier_updater.py
     # We want: aegis-stack/ (2 levels up)
     return Path(__file__).parents[2]
-
-
-def update_with_copier_native(
-    project_path: Path,
-    components_to_add: list[str],
-    scheduler_backend: str = StorageBackends.MEMORY,
-) -> CopierUpdateResult:
-    """
-    EXPERIMENTAL: Use Copier's native update with git root template.
-
-    This approach uses the copier.yml at aegis-stack repo root which
-    includes _subdirectory setting. This allows Copier to recognize the
-    template as git-tracked and use proper merge conflict handling.
-
-    Args:
-        project_path: Path to the existing project directory
-        components_to_add: List of component names to add
-        scheduler_backend: Backend to use for scheduler ("memory" or "sqlite")
-
-    Returns:
-        CopierUpdateResult with success status
-
-    Note:
-        This is experimental. Falls back to manual updater if it fails.
-    """
-    try:
-        # Get template root (aegis-stack/, not aegis/templates/...)
-        template_root = get_template_root()
-
-        # Build update data for Copier
-        update_data: dict[str, bool | str] = {}
-
-        for component in components_to_add:
-            include_key = AnswerKeys.include_key(component)
-            update_data[include_key] = True
-
-        # Add scheduler backend configuration if adding scheduler
-        if ComponentNames.SCHEDULER in components_to_add:
-            update_data[AnswerKeys.SCHEDULER_BACKEND] = scheduler_backend
-
-        # CRITICAL: Manually update .copier-answers.yml BEFORE running copier update
-        # The `data` parameter in run_update() doesn't actually update existing answers
-        # We must edit the file directly, then Copier detects the change and regenerates
-        answers = load_copier_answers(project_path)
-        answers.update(update_data)
-        # Point _src_path to the template root (copier 9.14+ reads src from answers)
-        answers["_src_path"] = f"git+file://{template_root}"
-
-        # Save updated answers
-        import yaml
-
-        answers_file = project_path / AnswerKeys.ANSWERS_FILENAME
-        with open(answers_file, "w") as f:
-            yaml.safe_dump(answers, f, default_flow_style=False, sort_keys=False)
-
-        # Commit the updated answers (Copier requires clean repo)
-        import subprocess
-
-        try:
-            subprocess.run(
-                ["git", "add", AnswerKeys.ANSWERS_FILENAME],
-                cwd=project_path,
-                check=True,
-                capture_output=True,
-            )
-            subprocess.run(
-                [
-                    "git",
-                    "commit",
-                    "-m",
-                    f"Enable components: {', '.join(components_to_add)}",
-                ],
-                cwd=project_path,
-                check=True,
-                capture_output=True,
-            )
-        except subprocess.CalledProcessError as e:
-            raise RuntimeError(f"Failed to commit .copier-answers.yml changes: {e}")
-
-        # Run Copier update
-        # Copier will detect the changed answers and regenerate files accordingly
-        # Copier will:
-        # 1. Use repo root as template (where .git exists)
-        # 2. _subdirectory setting in copier.yml points to actual template content
-        # 3. Detect template is git-tracked (finds .git at aegis-stack/)
-        # 4. Detect changed answers in .copier-answers.yml (we just committed them)
-        # 5. Use git diff to merge changes
-        # 6. Handle conflicts with .rej files or inline markers
-        # NOTE: _tasks removed from copier.yml - we run them ourselves below
-        # copier 9.14+ reads _src_path from .copier-answers.yml (set above)
-        run_update(
-            dst_path=str(project_path),
-            defaults=True,  # Use existing answers as defaults
-            overwrite=True,  # Allow overwriting files
-            conflict="rej",  # Create .rej files for conflicts
-            unsafe=False,  # No tasks in copier.yml anymore - we run them ourselves
-            vcs_ref="HEAD",  # Use latest template version
-        )
-
-        # Load answers for cleanup and post-generation tasks
-        answers = load_copier_answers(project_path)
-
-        # Clean up nested directory if Copier created one
-        # This happens when new files are added between template versions
-        # because the template uses {{ project_slug }}/ wrapper
-        project_slug = answers.get("project_slug", "")
-
-        if project_slug:
-            moved_files = cleanup_nested_project_directory(project_path, project_slug)
-            if moved_files:
-                # CRITICAL: Clean up files that shouldn't exist based on component selection
-                # This mirrors what happens during 'aegis init' - the template includes all
-                # files and cleanup_components removes those not selected in answers
-                cleanup_components(project_path, answers)
-
-        # CRITICAL: Copy service-specific files for newly-added services
-        # Copier can only re-render existing files - it cannot copy new directories
-        # that were excluded during initial generation
-
-        # Check for services in components_to_add (they start with 'include_')
-        # Service names with service-specific template directories. Derived
-        # from the service registry so a new service is picked up automatically
-        # (no second list to keep in sync).
-        from aegis.core.services import SERVICES
-
-        service_names = set(SERVICES)
-        newly_added_services = [
-            svc for svc in service_names if AnswerKeys.include_key(svc) in update_data
-        ]
-
-        if newly_added_services:
-            from aegis.core.post_gen_tasks import copy_service_files
-
-            # Template content is at: template_root/aegis/templates/copier-aegis-project/
-            template_path = (
-                template_root / "aegis" / "templates" / "copier-aegis-project"
-            )
-
-            for service_name in newly_added_services:
-                copy_service_files(project_path, service_name, template_path)
-
-        # Run post-generation tasks with explicit working directory control
-        # This ensures consistent behavior with initial generation
-        # The same function init uses decides which tables need a revision; a
-        # hand-kept OR chain here had already lost secrets, finance and the
-        # change queue.
-        include_migrations = bool(get_services_needing_migrations(answers))
-        include_ai = answers.get(AnswerKeys.AI, False)
-        # AI needs seeding when using persistence backend
-        ai_needs_seeding = include_ai and group_on(AI_PERSISTENCE, answers)
-
-        # Run shared post-generation tasks
-        run_post_generation_tasks(
-            project_path,
-            include_migrations=include_migrations,
-            seed_ai=ai_needs_seeding,
-        )
-
-        return CopierUpdateResult(
-            success=True,
-            method="copier-native",
-            files_modified=[],  # Copier doesn't provide this info easily
-        )
-
-    except Exception as e:
-        return CopierUpdateResult(
-            success=False, method="copier-native", error_message=str(e)
-        )
 
 
 # Version Management Functions

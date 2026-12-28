@@ -1,0 +1,236 @@
+"""The Overseer Tracker page: the sources with their last sync and its error,
+added, synced and removed; the milestones and how far along each is; and the
+items, a milestone's own among them. Everything goes through
+``TrackerService`` on the request's session.
+"""
+
+from datetime import timedelta
+from typing import Any
+
+from fastapi.testclient import TestClient
+import pytest
+
+pytest.importorskip("app.services.tracker", reason="no tracker in this stack")
+
+from app.components.web_frontend import overseer_tracker  # noqa: E402
+from app.core.config import settings  # noqa: E402
+from app.core.time import today  # noqa: E402
+from app.services.system.models import ComponentStatus  # noqa: E402
+from tests._tracker import REPO, FakeRepo, issue, milestone  # noqa: E402
+from tests.web.dom import (  # noqa: E402
+    asked,
+    facts,
+    figures,
+    none,
+    one,
+    select,
+    table_rows,
+    table_text,
+    text,
+    triggers,
+)
+from tests.web.overseer import overseer_with, page_html  # noqa: E402
+
+PAGE = "/overseer/services/tracker"
+SOURCES = "/partials/overseer/tracker/sources"
+
+overseer = overseer_with(
+    services=[ComponentStatus(name="tracker", message="Tracker ready")]
+)
+
+
+@pytest.fixture
+def repo(monkeypatch: pytest.MonkeyPatch) -> FakeRepo:
+    """``acme/app`` with a milestone under way, one done, and its work."""
+    fake = FakeRepo(monkeypatch)
+    late = (today() - timedelta(days=3)).isoformat()
+    fake.milestones = [
+        milestone(6, "Beta", state="closed", open_issues=0, closed_issues=4),
+        milestone(
+            7, "Launch", open_issues=1, closed_issues=3, due_on=f"{late}T08:00:00Z"
+        ),
+    ]
+    fake.issues = [
+        issue(1, "Login is broken", day=2, milestone={"number": 7}),
+        issue(2, "Dark mode", day=3, state="closed", labels=[{"name": "ui"}]),
+        issue(3, "Fix login", day=4, pull_request={"merged_at": None}),
+    ]
+    return fake
+
+
+def _get(client: TestClient, section: str = "", query: str = "") -> str:
+    return page_html(client, PAGE, section, query)
+
+
+def _add(client: TestClient) -> str:
+    """The page's sources once ``acme/app`` is among them."""
+    added = client.post(SOURCES, data={"location": REPO})
+    assert added.status_code == 200, added.text
+    return added.text
+
+
+def _verb(html: str, label: str) -> Any:
+    """The one source's ``label`` in its options menu."""
+    (row,) = table_rows(html, "#tracker-sources table")
+    return next(b for b in select(row["Actions"], "button") if text(b) == label)
+
+
+@pytest.fixture
+def synced(overseer: TestClient, repo: FakeRepo) -> TestClient:
+    sync = _verb(_add(overseer), "Sync now").get("hx-post")
+    assert overseer.post(sync).status_code == 200
+    return overseer
+
+
+def _titles(html: str) -> list[str]:
+    rows = table_rows(html, "#tracker-items table")
+    return [text(one(row["Title"], "a")) for row in rows]
+
+
+def _drawer_url(html: str) -> str:
+    return one(html, "[data-drawer-sync]").get("data-drawer-url")
+
+
+def test_a_source_is_added_and_synced(overseer: TestClient, repo: FakeRepo) -> None:
+    html = _add(overseer)
+    (before,) = table_text(html, "#tracker-sources table")
+    assert (before["Source"], before["Status"]) == (REPO, "Not synced yet")
+
+    sync = _verb(html, "Sync now")
+    # A selector htmx cannot read stops the click from sending anything.
+    one(html, sync.get("hx-indicator"))
+    said = overseer.post(sync.get("hx-post"))
+    (after,) = table_text(said.text, "#tracker-sources table")
+    assert (after["Status"], after["Last sync"]) == ("Up to date", "just now")
+    assert triggers(said)["toast"]["tone"] == "ok"
+    # The figures are drawn again with it.
+    shown = figures(said.text, "#tracker-figures")
+    assert (shown["Open items"], shown["Closed items"]) == ("1", "1")
+
+
+def test_what_is_no_repo_is_refused_in_words(
+    overseer: TestClient, repo: FakeRepo
+) -> None:
+    refused = overseer.post(SOURCES, data={"location": "nonsense"})
+    assert refused.status_code == 422
+    assert "owner/repo" in refused.json()["detail"]
+    none(_get(overseer), "#tracker-sources table")
+
+
+def test_a_failed_sync_is_said_and_stays_on_its_source(
+    overseer: TestClient, repo: FakeRepo
+) -> None:
+    sync = _verb(_add(overseer), "Sync now").get("hx-post")
+    repo.refuse = 401
+    toast = triggers(overseer.post(sync))["toast"]
+    assert toast["tone"] == "error" and "refused the token" in toast["text"]
+    (row,) = table_text(_get(overseer), "#tracker-sources table")
+    assert row["Status"].startswith("Failed") and "refused the token" in row["Status"]
+
+
+def test_a_source_is_removed_once_confirmed(synced: TestClient) -> None:
+    title, button = asked(synced, _verb(_get(synced), "Remove"))
+    assert REPO in title
+    assert synced.delete(button.get("hx-delete")).status_code == 204
+    none(_get(synced), "#tracker-sources table")
+    # Gone since, from another tab: said, and no longer drawn.
+    assert synced.delete(button.get("hx-delete")).status_code == 404
+    late = synced.post(button.get("hx-delete") + "/sync")
+    assert triggers(late)["toast"]["tone"] == "error"
+
+
+def test_a_source_the_settings_name_says_where_to_remove_it(
+    synced: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, button = asked(synced, _verb(_get(synced), "Remove"))
+    monkeypatch.setattr(settings, "TRACKER_GITHUB_REPOS", REPO)
+    refused = synced.delete(button.get("hx-delete"))
+    assert refused.status_code == 409
+    assert "TRACKER_GITHUB_REPOS" in refused.json()["detail"]
+
+
+def test_milestones_show_how_far_along_they_are(synced: TestClient) -> None:
+    launch, beta = table_text(_get(synced, "milestones"), "#tracker-milestones table")
+    # GitHub's counts, not the rows kept; what is open comes first.
+    assert (launch["Milestone"], launch["Progress"]) == ("Launch", "3 of 4")
+    assert "overdue" in launch["Due"]
+    assert (beta["Milestone"], beta["Progress"], beta["Due"]) == ("Beta", "4 of 4", "-")
+
+
+def test_milestones_are_filtered_in_the_browser(synced: TestClient) -> None:
+    html = _get(synced, "milestones", "state=closed")
+    rows = select(html, "#tracker-milestones tbody tr")
+    assert [row.get("data-facet-state") for row in rows] == ["open", "closed"]
+    (ticked,) = select(html, "form[data-facets] input[name=state][checked]")
+    assert ticked.get("value") == "closed"
+
+
+def test_a_milestone_opens_to_its_own_items(synced: TestClient) -> None:
+    (launch, _) = select(_get(synced, "milestones"), "#tracker-milestones tbody a")
+    html = synced.get(launch.get("href")).text
+    assert _titles(html) == ["Login is broken"]
+    assert "Launch" in text(one(html, "#tracker-milestone"))
+    # Its number means nothing without its source.
+    assert len(_titles(_get(synced, "items", "milestone=7"))) == 2
+
+
+@pytest.mark.parametrize(
+    ("query", "found"),
+    [
+        ("", ["Dark mode", "Login is broken"]),
+        ("state=open", ["Login is broken"]),
+        ("q=DARK", ["Dark mode"]),
+        ("pull_requests=1", ["Fix login", "Dark mode", "Login is broken"]),
+        ("state=nonsense&source=999&page=nonsense", ["Dark mode", "Login is broken"]),
+    ],
+)
+def test_items_are_narrowed_on_the_server(
+    synced: TestClient, query: str, found: list[str]
+) -> None:
+    assert _titles(_get(synced, "items", query)) == found
+
+
+def test_items_are_paged_with_their_filters(
+    synced: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(overseer_tracker, "PAGE_SIZE", 1)
+    first = _get(synced, "items", "q=o")
+    assert _titles(first) == ["Dark mode"]
+    none(first, "a[rel=prev]")
+    second = synced.get(one(first, "a[rel=next]").get("href")).text
+    assert _titles(second) == ["Login is broken"]
+    none(second, "a[rel=next]")
+    # Past what a database counts to is a page with nothing on it.
+    none(_get(synced, "items", f"page={10**20}"), "#tracker-items tbody a")
+
+
+def test_an_item_opens_as_the_text_a_stranger_wrote(
+    overseer: TestClient, repo: FakeRepo
+) -> None:
+    repo.issues = [
+        issue(9, "<b>Loud</b>", body="<script>alert(1)</script> ![](http://x/p.png)")
+    ]
+    overseer.post(_verb(_add(overseer), "Sync now").get("hx-post"))
+    html = _get(overseer, "items")
+    assert _titles(html) == ["<b>Loud</b>"]
+    # The open item is in the address, so a link to it opens it again.
+    opened = overseer.get(one(html, "#tracker-items tbody a").get("href")).text
+    assert _titles(opened) == ["<b>Loud</b>"]
+    drawer = overseer.get(_drawer_url(opened)).text
+    none(drawer, "script, img, b")
+    assert "<script>alert(1)</script>" in text(one(drawer, "#tracker-item-body"))
+    assert facts(drawer, "#tracker-item")["Author"] == "ada"
+    assert one(drawer, "a[target=_blank]").get("href").endswith("/issues/9")
+
+
+@pytest.mark.parametrize("gone", ["1/999", "999/1", f"{10**20}/1"])
+def test_an_item_that_is_gone_is_not_found(synced: TestClient, gone: str) -> None:
+    drawer = f"/partials/overseer/tracker/items/{gone}/drawer"
+    assert synced.get(drawer).status_code == 404
+
+
+@pytest.mark.parametrize("wanted", ["", "nonsense", "999-1", "1-"])
+def test_an_address_that_names_no_item_opens_none(
+    synced: TestClient, wanted: str
+) -> None:
+    assert not _drawer_url(_get(synced, "items", f"item={wanted}"))

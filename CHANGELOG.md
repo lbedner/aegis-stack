@@ -16,6 +16,12 @@
 - **A guide to contributing, coding agents included.** `CONTRIBUTING.md` says
   how to pick an issue, set up, test a template change and open the pull
   request. `SECURITY.md` says how to report a security hole privately.
+- **The tracker has a page in Overseer.** Services > Tracker shows each GitHub
+  repo with its last sync and, where that failed, why; adds, syncs and removes
+  one; shows how far along each milestone is and when it is due; and searches
+  the items, a milestone's own included. The API and the CLI gain the same:
+  `GET /api/v1/tracker/counts` and `tracker counts`, one item by its number
+  (`?number=`, `tracker item`), and an `offset` past the first items.
 - **A thing's routes are tested from its facts.** A test class says where it
   is, what it needs, what it may take and what it refuses, and inherits what it
   has routes for: `Creates`, `Reads`, `Lists`, `Updates`, `Deletes`, `Acts`

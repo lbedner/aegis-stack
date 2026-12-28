@@ -168,14 +168,15 @@ def hx_replace(url: str, target: str, oob: str | None = None) -> Markup:
     return Markup(" ".join(f'{k}="{escape(v)}"' for k, v in attrs.items()))
 
 
-def hx_swap(url: str, target: str, verb: str = "get") -> Markup:
+def hx_swap(url: str, target: str, verb: str = "get", extra: str = "") -> Markup:
     """The attributes for "this block answers with itself" (pattern 2 on
     a block): a verb on ``url`` whose response is the whole ``target``,
     swapped in place. Sign-ins, policies, the budget's suggestions - a
     block every verb re-renders. No pushed URL and no select: the
-    response IS the block."""
+    response IS the block. ``extra`` rides along (``data-write``)."""
     return Markup(
         f'hx-{verb}="{escape(url)}" hx-target="{escape(target)}" hx-swap="outerHTML"'
+        f"{' ' + extra if extra else ''}"
     )
 
 

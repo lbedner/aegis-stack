@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 import json
 
 from sqlalchemy import ColumnElement, String, cast, func, or_
+from sqlalchemy.orm import defer
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -69,10 +70,16 @@ async def items(
     text: str | None = None,
     pull_requests: bool = False,
     limit: int,
+    offset: int = 0,
+    bodies: bool = True,
 ) -> list[TrackerItem]:
-    """Items, the last changed first; ``milestone`` by its key, ``text`` in
-    a title or a body."""
+    """Items, the last changed first, past the first ``offset``;
+    ``milestone`` by its key, ``text`` in a title or a body. Without
+    ``bodies`` the long columns are left behind."""
     query = select(TrackerItem)
+    if not bodies:
+        long = col(TrackerItem.body), col(TrackerItem.extra)
+        query = query.options(*(defer(column) for column in long))
     if not pull_requests:
         query = query.where(col(TrackerItem.pull_request).is_(False))
     if source_id is not None:
@@ -95,7 +102,8 @@ async def items(
             )
         )
     order = col(TrackerItem.updated_at).desc(), col(TrackerItem.id).desc()
-    return list((await db.exec(query.order_by(*order).limit(limit))).all())
+    query = query.order_by(*order).limit(limit).offset(offset)
+    return list((await db.exec(query)).all())
 
 
 async def tracker_counts(

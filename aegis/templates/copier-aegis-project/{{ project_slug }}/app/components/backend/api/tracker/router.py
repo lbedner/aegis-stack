@@ -18,6 +18,7 @@ from app.services.tracker.service import (
     SourceRow,
     State,
     SyncFailedError,
+    TrackerCounts,
     TrackerItem,
     TrackerMilestone,
     TrackerService,
@@ -33,6 +34,12 @@ CHANGE = [Depends(get_admin_actor)]
 class SourceAdd(BaseModel):
     location: str
     provider: str = "github"
+
+
+@router.get("/counts", response_model=TrackerCounts, dependencies=READ)
+async def read_counts(svc: Tracker) -> TrackerCounts:
+    """What the tracker holds, pull requests left out."""
+    return await svc.counts()
 
 
 @router.get("/sources", response_model=list[SourceRow], dependencies=READ)
@@ -92,20 +99,25 @@ async def list_items(
     source_id: int | None = None,
     state: State | None = None,
     milestone: str | None = None,
+    number: int | None = None,
     label: str | None = None,
     assignee: str | None = None,
     text: str | None = None,
     pull_requests: bool = False,
     limit: int = Query(ITEMS, ge=1, le=MOST_ITEMS),
+    offset: int = Query(0, ge=0),
 ) -> list[TrackerItem]:
-    """Items, the last changed first; ``milestone`` is one's key."""
+    """Items, the last changed first; ``milestone`` is one's key, and
+    ``number`` an item's own."""
     return await svc.items(
         source_id=source_id,
         state=state,
         milestone=milestone,
+        number=number,
         label=label,
         assignee=assignee,
         text=text,
         pull_requests=pull_requests,
         limit=limit,
+        offset=offset,
     )

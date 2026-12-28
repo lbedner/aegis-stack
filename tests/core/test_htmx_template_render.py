@@ -261,8 +261,8 @@ def test_what_ships(folder: str, files: str) -> None:
             "facts figures fold fold_mark goto health_badge highlighted hint_panel "
             "hover_hint info_tooltip interactive_body interactive_head lazy "
             "menu_heading menu_item modal_scrim page_header pick_item pick_menu "
-            "popover_panel progress ranked_rows resource_bar section_tabs "
-            "segment_bar sidebar_icon sparkline stat_row stat_tile stats_strip "
+            "popover_panel progress progress_said ranked_rows resource_bar "
+            "section_tabs segment_bar sidebar_icon sparkline stat_row stat_tile stats_strip "
             "status_dot tab_bar tab_item tab_panel tabbed theme_toggle timeline",
         ),
         (

@@ -43,6 +43,14 @@ def test_a_repo_is_added_synced_and_read_back(
     (launch,) = client.get(f"{TRACKER}/milestones", params={"state": "open"}).json()
     (login,) = client.get(f"{TRACKER}/items", params={"milestone": "7"}).json()
     assert (launch["title"], login["title"]) == ("Launch", "Login is broken")
+    assert client.get(f"{TRACKER}/items", params={"offset": 1}).json() == []
+    # Past what a database counts to is past them all.
+    assert client.get(f"{TRACKER}/items", params={"offset": 10**20}).json() == []
+    for number, titles in ((1, ["Login is broken"]), (2, [])):
+        one = client.get(f"{TRACKER}/items", params={"number": number}).json()
+        assert [item["title"] for item in one] == titles
+    counts = client.get(f"{TRACKER}/counts").json()
+    assert (counts["sources"], counts["milestones"], counts["open_items"]) == (1, 1, 1)
     # How far the sync has read is its own business.
     (source,) = client.get(f"{TRACKER}/sources").json()
     assert "cursor" not in source
@@ -66,5 +74,5 @@ def test_what_cannot_be_done_says_why(
 def test_a_stranger_reads_nothing(client: TestClient) -> None:
     """The tracker holds what the operator's token can read, private repos
     included."""
-    for path in ("milestones", "items"):
+    for path in ("counts", "milestones", "items"):
         assert client.get(f"{TRACKER}/{path}").status_code == 401

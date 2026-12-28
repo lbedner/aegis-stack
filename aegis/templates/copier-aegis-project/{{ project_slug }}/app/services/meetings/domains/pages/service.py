@@ -7,7 +7,6 @@ is the meeting's, one per meeting, whoever made it."""
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.formatting import format_span, spoken_key
-from app.services.meetings.domains.actions.live import ASKED
 from app.services.meetings.domains.pages import boards, queries
 from app.services.meetings.domains.pages.queries import chosen_pages
 from app.services.meetings.models import (
@@ -59,14 +58,6 @@ class PagesService:
         """Every page ``choices`` show, whoever's: what names them."""
         ids = sorted({i for c in choices for i in c.page_ids})
         return await queries.pages_in(self.db, ids)
-
-    async def asked_in(self) -> int | None:
-        """The meeting of the line put to her now (``live.ASKED``): the one
-        she shows pages in when asked by voice; none outside a call."""
-        moment = ASKED.get()
-        if moment is None:
-            return None
-        return await queries.meeting_of_moment(self.db, moment)
 
     async def get(self, page_id: int) -> MeetingPage:
         """One of the owner's own pages: one with no owner is theirs to

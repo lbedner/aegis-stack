@@ -108,14 +108,17 @@ class Transcript:
         # written, never asked (``_call_off``).
         self.called_off: set[str] = set()
         self.seen: dict[str, str] = {}  # caption line -> its text, last look
+        self.shown: list[Caption] = []  # the blocks Meet showed, last look
+        # Piece -> its text, written in full: back to it, nothing is due.
+        self.written: dict[str, str] = {}
         self.text: dict[str, str] = {}  # caption line -> all of it heard so far
         # caption line -> when it was first captioned, from when the bot got in
         self.first_seen: dict[str, float] = {}
         self.pending: dict[str, Caption] = {}
         # When each speaker's caption last moved: who was talking when.
         self.spoke: list[tuple[float, str]] = []
-        # speaker -> their last block moved: Meet's, its line, and when
-        self.latest: dict[str, tuple[str, str, float]] = {}
+        # speaker -> their last block moved: Meet's, and when
+        self.latest: dict[str, tuple[str, float]] = {}
         self.drawn_as: dict[str, str] = {}  # Meet's block -> the line it redraws
         self.drawn_over: set[str] = set()  # blocks drawn again by another
         self.unsure: dict[str, Caption] = {}  # blocks too short yet to tell
@@ -125,6 +128,7 @@ class Transcript:
         now = asyncio.get_running_loop().time()
         if captions and not self.lines:  # how long Meet took to show any
             logger.info("First caption", meeting_id=self.meeting_id)
+        self._put_back(captions)
         # Those waited on are looked at again, shown now or not (what Meet
         # shows now over what it showed then).
         for shown in {**self.unsure, **{c.line: c for c in captions}}.values():
@@ -182,6 +186,39 @@ class Transcript:
             self._look(shown, now, patient=False)
         return self._due(set(), set())
 
+    def _put_back(self, captions: list[Caption]) -> None:
+        """Blocks Meet put in place of ones it showed at the last look (it
+        laid them out again): each new one that stands where one gone since
+        stood (``_places``), its speaker's, and opens with all it said, is
+        that block, however long ago it was said. Nobody spoke, so nothing
+        of it has moved; the same words said again stand below what is still
+        shown, a line of their own."""
+        # ponytail: one look back, words as they were. Widen it once a call
+        # is seen to redraw them slower, or reworded.
+        last, self.shown = self.shown, captions
+        still = {c.line for c in last} & {c.line for c in captions}
+        gone = _places(last, still)
+        for place, new in _places(captions, still):
+            fits = [
+                (at, old)
+                for at, old in gone
+                if at == place
+                and old.speaker == new.speaker
+                and old.line in self.seen
+                and old.text
+                and new.text.startswith(old.text)
+            ]
+            if not fits or new.line in self.seen:
+                continue
+            found = max(fits, key=lambda fit: len(fit[1].text))
+            gone.remove(found)
+            old = found[1]
+            self.drawn_as[new.line] = self.drawn_as.get(old.line, old.line)
+            self.seen[new.line] = self.seen[old.line]
+            block, moved = self.latest[old.speaker]
+            if block == old.line:
+                self.latest[old.speaker] = (new.line, moved)
+
     def _look(self, shown: Caption, now: float, patient: bool) -> None:
         """One block Meet shows, taken in: under its own line, or the one it
         draws again; one too short yet to tell waits (``patient``)."""
@@ -200,7 +237,7 @@ class Transcript:
         if its_own(c.speaker, self.bot):
             self.bot_spoke, self.bot_said = now, self.text[line]
         self.spoke.append((now, c.speaker))
-        self.latest[c.speaker] = (shown.line, line, now)
+        self.latest[c.speaker] = (shown.line, now)
         self._cut(c, now)
 
     def _too_soon(self, shown: Caption, now: float) -> bool:
@@ -210,7 +247,7 @@ class Transcript:
         return (
             shown.line not in self.seen
             and last is not None
-            and now - last[2] <= AGAIN_SECONDS
+            and now - last[1] <= AGAIN_SECONDS
             and len(_letters(shown.text)) < FEWEST_LETTERS
         )
 
@@ -221,7 +258,8 @@ class Transcript:
         last = self.latest.get(shown.speaker)
         if shown.line in self.seen or last is None:
             return None
-        block, line, moved = last
+        block, moved = last
+        line = self.drawn_as.get(block, block)
         if now - moved > AGAIN_SECONDS or not said_again(self.text[line], shown.text):
             return None
         self.drawn_as[shown.line] = line
@@ -305,6 +343,10 @@ class Transcript:
             line = caption.line if i == 0 else f"{caption.line}#{i}"
             if self.lines.get(line) != piece:
                 self.early.discard(line)
+                if self.written.get(line) == piece:  # drawn again, as it was
+                    self.lines[line] = piece
+                    self.pending.pop(line, None)
+                    continue
                 if line not in self.lines:
                     _, words = self._heard()
                     said = f"{self.bot_said} {words}"
@@ -327,6 +369,9 @@ class Transcript:
             self._call_off(stop)
         self.pending = {line: self.pending[line] for line in held}
         self.early = (self.early & held) | early
+        self.written |= {
+            c.line: "" if c.line in self.early else c.text for c in writing
+        }
         kept = self.early | self.called_off
         for c in writing:
             if c in stopping:  # nobody is answered now: only her name wakes her
@@ -402,3 +447,15 @@ class Transcript:
             # Read only for what she obeys: still being said, or called off.
             early=frozenset(c.line for c in writing) & (self.early | self.called_off),
         )
+
+
+def _places(captions: list[Caption], still: set[str]) -> list[tuple[int, Caption]]:
+    """The blocks not ``still`` shown, each with how many that are stand
+    above it."""
+    places, above = [], 0
+    for caption in captions:
+        if caption.line in still:
+            above += 1
+        else:
+            places.append((above, caption))
+    return places

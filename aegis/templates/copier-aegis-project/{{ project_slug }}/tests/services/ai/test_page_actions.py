@@ -3,13 +3,12 @@ against what the page declares, carried to the page by whatever runs the
 turn, and offered only on a page that declares something."""
 
 from collections.abc import Iterator
-from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from app.core.pages import page_stage
-from app.core.tools import Refused, result_data
+from app.core.tools import Refused, on_offer, result_data
 from app.services.ai.domains.chat.agent_loader import default_agent_config
 from app.services.ai.domains.chat.page_actions import (
     PAGE_ACTION,
@@ -82,7 +81,7 @@ def test_a_turn_on_a_declared_page_is_offered_the_tool_and_told_the_page(
 ) -> None:
     config = default_agent_config()
     offered = on_page(config)
-    assert offered.tool_names == (*config.tool_names, PAGE_ACTION)
+    assert on_offer(config.tool_names) == (*config.tool_names, PAGE_ACTION)
     assert offered.system_prompt.startswith(config.system_prompt)
     told = offered.system_prompt.removeprefix(config.system_prompt)
     assert "scroll or highlight" in told
@@ -93,5 +92,4 @@ def test_a_turn_on_a_declared_page_is_offered_the_tool_and_told_the_page(
 def test_off_a_page_there_is_no_tool_whatever_the_row_grants() -> None:
     config = default_agent_config()
     assert on_page(config) == config  # nothing to take away, no word of one
-    granted = replace(config, tool_names=(*config.tool_names, PAGE_ACTION))
-    assert on_page(granted).tool_names == config.tool_names
+    assert on_offer((*config.tool_names, PAGE_ACTION)) == config.tool_names

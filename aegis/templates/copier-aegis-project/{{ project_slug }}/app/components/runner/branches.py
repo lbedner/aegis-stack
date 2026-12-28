@@ -156,11 +156,13 @@ def _fetch(repo: Path) -> None:
         git(repo, "fetch", "--quiet", check=False)
 
 
-def _add(repo: Path, *how: str) -> None:
-    """A worktree of ``repo`` added as ``how`` says, any that were deleted
-    by hand forgotten first."""
-    git(repo, "worktree", "prune", check=False)
-    git(repo, "worktree", "add", "--quiet", *how)
+def _here(repo: Path) -> None:
+    """Refused where ``repo`` is not on this machine, or not in this
+    container: git would say it of whatever was asked next."""
+    if not repo.is_dir():
+        raise WorktreeRefusedError(
+            f"{repo} is not here (in the dev stack, make serve mounts it)"
+        )
 
 
 def _has(repo: Path, ref: str) -> bool:
@@ -172,6 +174,7 @@ def _has(repo: Path, ref: str) -> bool:
 def place(repo: Path, home: Path, branch: str) -> Path:
     """Where ``branch``'s worktree is kept under ``home``: refused unless it
     is a branch name, and a place under ``home``."""
+    _here(repo)
     if git(repo, "check-ref-format", "--branch", branch, check=False).returncode:
         raise WorktreeRefusedError(f"{branch!r} is no branch name")
     path = (home / branch).resolve()
@@ -195,9 +198,16 @@ def kept(repo: Path, ref: str, home: Path, branch: str) -> Path:
             )
         return path
     _fetch(repo)
+    if not path.exists():
+        # Deleted by hand, git still has it. Only this one is forgotten:
+        # ``prune`` would forget every one out of the container's sight.
+        git(repo, "worktree", "remove", "--force", str(path), check=False)
     there = _has(repo, f"refs/heads/{branch}") or _has(repo, _tracked(branch))
-    _add(
+    git(
         repo,
+        "worktree",
+        "add",
+        "--quiet",
         *(
             [str(path), branch]
             if there
@@ -210,10 +220,11 @@ def kept(repo: Path, ref: str, home: Path, branch: str) -> Path:
 @contextmanager
 def fresh(repo: Path, ref: str) -> Iterator[Path]:
     """A fresh worktree of ``repo`` at ``ref``, removed after."""
+    _here(repo)
     _fetch(repo)
     with tempfile.TemporaryDirectory(prefix="runner-run-") as parent:
         path = Path(parent) / "worktree"
-        _add(repo, "--detach", str(path), ref)
+        git(repo, "worktree", "add", "--quiet", "--detach", str(path), ref)
         try:
             yield path
         finally:

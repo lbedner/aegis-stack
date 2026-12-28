@@ -72,6 +72,10 @@ if TYPE_CHECKING:
         line_about,
         parts_named,
     )
+    from app.services.meetings.domains.actions.live import (  # noqa: F401
+        LEAVE_MEETING,
+        MEETING,
+    )
     from app.services.meetings.domains.actions.registry import (  # noqa: F401
         Action,
         register_action,

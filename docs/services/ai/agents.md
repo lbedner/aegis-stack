@@ -92,6 +92,8 @@ A tool hands back a typed model, never a `dict`: what an agent reads is that mod
 
 Chat shows each step's call under the answer, a script by its first comment (`run_code: The AI service's wiring`), and under a script the reads it dispatched, marked `└ ontology(...)`: those are the script's, not calls of the model's own, so the step count leaves them out. With `AI_CHAT_SHOW_CALLS=false` it shows the same `doing` phrase instead, live and in the stored answer, so a viewer reads what the agent is doing rather than its code. The run each line opens is unchanged. Code mode's rules ask every script to open with that comment.
 
+A tool that answers only some turns says which with `offered`, a function read as each turn's agent is built: `offered=lambda: MEETING.get() is not None` offers `leave_meeting` to whoever is answering in a meeting, granted or not, and to nobody else.
+
 Then grant it to an agent: `my-app agents grant <slug> --tool lookup_order`, the Tools checklist in the agent's Overseer drawer, or `tools` on `PATCH /api/v1/ai/agents/{slug}`. A seed definition naming it grants it once, when the tool first appears in the install; boot never puts back a grant taken off. A row naming a tool with no registered callable is skipped with a warning, never an error: a stale grant degrades that one tool, not the agent.
 
 ### What each part holds: `aggregate`

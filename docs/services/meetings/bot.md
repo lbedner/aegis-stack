@@ -11,7 +11,7 @@ requested -> joining -> waiting -> in_call -> left
 1. It opens the meeting in the browser container and asks to join. It waits up to five minutes to be let in.
 2. Once in, it turns on Meet's captions (its own view only) and posts in the chat that it is taking notes.
 3. It keeps the captions as the transcript: one line per turn, under the speaker's name.
-4. It leaves when the call ends, when it is removed, after two minutes alone, or when asked (`meetings leave`, or Leave on the page).
+4. It leaves when the call ends, when it is removed, after two minutes alone, or when asked: `meetings leave`, Leave on the page, or someone in the call telling it to ("Illiana, you can leave now"). Asked aloud, it says goodbye first (it waits up to 20 seconds to have said it).
 
 Then the notes are written ([Notes, People and Series](notes.md)).
 

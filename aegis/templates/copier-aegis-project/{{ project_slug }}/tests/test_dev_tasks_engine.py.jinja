@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from scripts import dev_tasks
+from scripts import dev_tasks{% if include_runner %}, runner_folders{% endif %}
 
 
 @pytest.fixture
@@ -47,12 +47,29 @@ def serve_kwargs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     # Never this machine's ~/.ssh or ssh-agent, unless a test asks for them.
     monkeypatch.setattr(dev_tasks, "_deploy_agent_ready", lambda env: None)
 {%- endif %}
+{%- if include_runner %}
+    # Nor the folders this project's own runner is set up with.
+    monkeypatch.setattr(runner_folders, "compose_args", list)
+{%- endif %}
 {%- if include_inference %}
     # Nor its Kokoro-FastAPI or Splash: serve starts them, and stops the
     # ones a running stack's pid files name (``test_dev_tasks_host_servers``).
     monkeypatch.setattr(dev_tasks, "_HOST_SERVERS", ())
 {%- endif %}
     return captured
+{%- if include_runner %}
+
+
+def test_the_runners_folders_are_added_to_the_stacks_own_files(
+    serve_kwargs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runner_folders, "compose_args", lambda: ["-f", "folders"])
+
+    dev_tasks.serve()
+
+    files = [*dev_tasks._COMPOSE_DEV, "-f", "folders"]
+    assert serve_kwargs["cmd"][: len(files)] == files
+{%- endif %}
 
 
 def test_engine_becomes_the_webserver_setting(

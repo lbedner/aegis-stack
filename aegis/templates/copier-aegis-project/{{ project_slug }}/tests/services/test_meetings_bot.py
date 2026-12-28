@@ -14,10 +14,11 @@ import pytest
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.components.runner.models import CLAIMED
+from app.components.runner.models import CLAIMED, DONE
 from app.core.config import settings
 from app.services.meetings.domains.accounts import service as accounts
-from app.services.meetings.domains.bot import card, voice
+from app.services.meetings.domains.actions.live import MEETING
+from app.services.meetings.domains.bot import card, transcript, voice
 from app.services.meetings.domains.bot import run as bot
 from app.services.meetings.domains.bot.meet import CallState
 from app.services.meetings.models import (
@@ -38,7 +39,9 @@ from tests._meetings import (
     a_run,
     asked_a_question,
     bot_on,
+    her_answer,
     hold_the_answers,
+    needs_her,
 )
 from tests._session import opens
 
@@ -232,6 +235,52 @@ async def test_asked_to_leave_in_the_call_it_leaves(
     assert call.left and after.status == MeetingStatus.LEFT
 
 
+@pytest.fixture
+async def answering(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A line put to her is asked as soon as it is heard, whoever said it
+    (Dana is not the meeting's owner), her answer held."""
+    hold_the_answers(monkeypatch)
+    monkeypatch.setattr(transcript, "SETTLE_SECONDS", 0.0)
+    await accounts.set_switch(
+        async_db_session, accounts.DEFAULT_AGENT, "answers_anyone", True
+    )
+
+
+@needs_her
+async def test_asked_aloud_to_leave_it_says_goodbye_and_leaves(
+    run: Callable[..., Any],
+    meeting: Callable[..., Any],
+    async_db_session: AsyncSession,
+    answering: None,
+) -> None:
+    """The row says leaving while her goodbye is still being made: it is
+    said before she goes, and what she does in the call knows which it is."""
+    row: Meeting = await meeting()
+    looks: list[int | None] = []
+
+    class Asked(FakeCall):
+        async def look(self) -> Any:
+            looks.append(MEETING.get())
+            if len(looks) == 2:  # her turn: the tool, then her goodbye
+                await MeetingsService(async_db_session, None).ask_to_leave(row.id)
+            if len(looks) == 4:
+                await her_answer(async_db_session, DONE, "Leaving now, bye.")
+            return await super().look()
+
+    call = Asked(
+        [CallState.IN_CALL],
+        captions=[[Caption("1", "Dana", f"{row.bot_name}, please leave the call.")]],
+    )
+
+    after: Meeting = await run(call, row)
+
+    assert "Leaving now, bye." in call.said
+    assert call.left and after.status == MeetingStatus.LEFT
+    assert set(looks) == {row.id}
+
+
 async def test_asked_to_leave_before_it_starts_it_never_joins(
     run: Callable[..., Any], meeting: Callable[..., Any], async_db_session: AsyncSession
 ) -> None:
@@ -393,6 +442,25 @@ async def test_a_leave_read_on_any_beat_is_kept_until_the_run_looks(
 
     assert await pulse.still_wanted() is False  # the heartbeat's beat
     assert await pulse.still_wanted() is False  # the run's look, between beats
+
+
+async def test_a_leave_she_was_asked_for_is_seen_as_soon_as_she_steps(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asked aloud to leave, she writes it on the row herself: read when her
+    step wakes the bot, not up to a beat later."""
+    monkeypatch.setattr(bot, "get_async_session", opens(async_db_session))
+    meeting_id, _ = await asked_a_question(
+        async_db_session, status=MeetingStatus.IN_CALL
+    )
+    pulse = bot._Pulse(meeting_id)
+    assert await pulse.still_wanted()
+
+    await MeetingsService(async_db_session, None).ask_to_leave(meeting_id)
+    assert await pulse.still_wanted()  # nothing woke it, no beat yet
+    pulse.soon()
+
+    assert not await pulse.still_wanted()
 
 
 async def _none(*_args: Any) -> list[Any]:
@@ -690,30 +758,19 @@ async def test_a_change_wakes_the_bot_from_its_wait_at_once() -> None:
     assert loop.time() - began < 1.0 and pulse.wanted
 
 
+@needs_her
 async def test_a_question_heard_is_on_its_card_at_the_next_look(
-    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, answering: None
 ) -> None:
     """The card reads the runs in flight on a beat, or sooner once she
     takes a step: a quick answer with no step came and went between beats
     and never showed. A question heard is read at the next look."""
-    from app.services.meetings.domains.actions import registry
-    from app.services.meetings.domains.bot import transcript
-    from app.services.meetings.models import Caption
-
-    if registry.action_named(registry.ANSWERS) is None:  # a stack without her
-        pytest.skip("nothing answers her here")
-    hold_the_answers(monkeypatch)
     asked = Caption("1", "Dana", "Hey Notes, who owns billing?")
     call = FakeCall([CallState.IN_CALL] * 4 + [CallState.ENDED], captions=[[], [asked]])
     bot_on(monkeypatch, async_db_session, call)
     monkeypatch.setattr(bot, "BEAT_SECONDS", 3600)  # one beat, as it joins
-    monkeypatch.setattr(transcript, "SETTLE_SECONDS", 0.0)
 
     meeting = await MeetingsService(async_db_session, None).request(MEET, "Notes")
-    # Dana is not its owner: anyone may wake it here.
-    await accounts.set_switch(
-        async_db_session, accounts.DEFAULT_AGENT, "answers_anyone", True
-    )
     await bot.run_meeting(meeting.id)  # type: ignore[arg-type]
 
     assert card.QUESTION_HEARD in [c["status"] for c in call.cards if "status" in c]

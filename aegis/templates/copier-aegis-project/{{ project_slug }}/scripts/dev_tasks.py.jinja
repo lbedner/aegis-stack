@@ -30,7 +30,8 @@ from typing import TYPE_CHECKING, NamedTuple
 from dotenv import dotenv_values
 {%- endif %}
 
-from scripts.resolve_ports import docs_port, resolve_ports
+{% if include_runner %}from scripts import runner_folders
+{% endif %}from scripts.resolve_ports import docs_port, resolve_ports
 {%- if include_inference %}
 
 if TYPE_CHECKING:
@@ -294,7 +295,8 @@ def serve(*, detach: bool = False) -> None:
     if _plaid_configured():
         profiles += ["--profile", "plaid"]
 {%- endif %}
-    cmd = [*_COMPOSE_DEV, *profiles, "up", "--remove-orphans"]
+    files = [*_COMPOSE_DEV{% if include_runner %}, *runner_folders.compose_args(){% endif %}]
+    cmd = [*files, *profiles, "up", "--remove-orphans"]
     if detach:
         cmd.append("-d")
     env["HOST_OS"], env["HOST_OS_URL"] = _host_os()

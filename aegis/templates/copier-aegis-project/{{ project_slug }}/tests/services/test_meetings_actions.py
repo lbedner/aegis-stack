@@ -719,17 +719,21 @@ async def test_only_a_line_put_to_her_by_name_is_answered_aloud(
     """In a call with her live voice, a question asked of an action in the
     app (a setting asking Ask Illiana of every question, say) is not said aloud
     in the call: only a line put to her by name is. Each run knows the
-    moment it answers (``ASKED``), so whoever hears its steps knows whose."""
-    from app.services.meetings.domains.actions.live import ASKED, LIVE
+    moment it answers (``ASKED``), so whoever hears its steps knows whose; and
+    only the line put to her is answered in the meeting (``MEETING``), able
+    to leave it."""
+    from app.services.meetings.domains.actions.live import ASKED, LIVE, MEETING
     from app.services.meetings.domains.moments import service as moments_service
     from tests._session import opens
 
     heard: list[Any] = []
     whose: list[int | None] = []
+    where: list[int | None] = []
 
     async def probe(prompt: str, owner_user_id: int | None) -> str:
         heard.append(LIVE.get())
         whose.append(ASKED.get())
+        where.append(MEETING.get())
         return "Done."
 
     monkeypatch.setitem(
@@ -748,6 +752,7 @@ async def test_only_a_line_put_to_her_by_name_is_answered_aloud(
     )
     asked, put_to_her = await moments_of(async_db_session, meeting_id)
     token = LIVE.set(FakeLive("Said live."))
+    in_it = MEETING.set(meeting_id)  # as in the bot's own process
     try:
         for moment in (asked, put_to_her):
             await runs.ask(
@@ -756,11 +761,13 @@ async def test_only_a_line_put_to_her_by_name_is_answered_aloud(
         for started in held:
             await started
     finally:
+        MEETING.reset(in_it)
         LIVE.reset(token)
 
     assert (asked.kind, put_to_her.kind) == ("question", "addressed")
     assert heard[0] is None and heard[1] is not None
     assert whose == [asked.id, put_to_her.id]
+    assert where == [None, meeting_id]
 
 
 # Two runs' worth of reads around one ask: a loop by construction.

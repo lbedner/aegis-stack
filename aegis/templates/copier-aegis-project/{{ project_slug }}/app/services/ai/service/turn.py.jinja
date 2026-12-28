@@ -13,6 +13,7 @@ from typing import Any
 {% if ai_backend != "memory" and ai_framework == "pydantic-ai" -%}
 from app.core.concurrency import background
 {% endif -%}
+from app.core.tools import on_offer
 from app.services.ai.domains.chat.agent_loader import CODE_MODE_OVERRIDE, AgentConfig
 from app.services.ai.domains.chat.page_actions import on_page
 {%- if ai_backend != "memory" and ai_framework == "pydantic-ai" %}
@@ -88,8 +89,11 @@ class TurnMixin(PromptMixin):
         her here, so each can do what the other can. The thread's latest
         ``seeded`` turns ride as the session's past turns (GPT-Live), out of
         the history text.{% endif %}"""
-        # On a page that declares its parts, she may point at them.
-        agent_config = on_page(agent_config)
+        # What only this turn can do (point at the page it is on, leave the
+        # meeting it is in), and nothing only another could.
+        agent_config = replace(
+            on_page(agent_config), tool_names=on_offer(agent_config.tool_names)
+        )
         # A played script's turn is built in the mode it was recorded in.
         if (code_mode := CODE_MODE_OVERRIDE.get()) is not None:
             agent_config = replace(agent_config, code_mode=code_mode)

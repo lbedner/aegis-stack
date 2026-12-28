@@ -15,7 +15,8 @@ from typing import Any
 import pytest
 
 from aegis.core import post_gen_tasks
-from aegis.core.copier_manager import load_copier_answers
+from aegis.core.manual_updater import ManualUpdater, UpdateResult
+from tests._git import git
 from tests.cli.conftest import ProjectFactory
 from tests.cli.test_utils import run_aegis_command
 
@@ -80,19 +81,43 @@ def test_migrations_refuse_while_the_stack_holds_it(
     assert all(cmd[0] == "docker" for cmd in calls), calls
 
 
-def test_add_service_refuses_before_writing_anything(
-    project_factory: ProjectFactory, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("stack", "command", "part", "refused"),
+    [
+        ("base_with_database", "add-service", "auth", True),
+        ("base_with_database", "add", "secrets", True),
+        ("base_with_database", "add", "scheduler[sqlite]", True),
+        # None of these has a table of its own.
+        ("base_with_database", "add", "redis", False),
+        ("base_with_database", "add", "scheduler", False),
+        ("base_with_auth_service", "remove-service", "auth", True),
+        ("scheduler_and_database", "remove", "scheduler", True),
+        ("base_with_redis", "remove", "redis", False),
+    ],
+)
+def test_a_command_that_migrates_is_refused_before_it_writes(
+    project_factory: ProjectFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    stack: str,
+    command: str,
+    part: str,
+    refused: bool,
 ) -> None:
-    project = project_factory("base_with_database")
-    monkeypatch.setattr(
-        "aegis.commands.add_service.stack_holds_sqlite", lambda _path: True
-    )
+    project = project_factory(stack)
+    monkeypatch.setattr("aegis.cli.validation.stack_holds_sqlite", lambda _path: True)
+    changed: list[str] = []
 
-    result = run_aegis_command(
-        "add-service", "auth", "--project-path", str(project), "--yes"
-    )
+    def change(_self: object, name: str, *_: object, **__: object) -> UpdateResult:
+        changed.append(name)
+        return UpdateResult(component=name, success=True)
 
-    assert result.returncode == 1
-    assert "make stop" in result.stdout + result.stderr
-    assert not load_copier_answers(project).get("include_auth")
-    assert not (project / "app/services/auth").exists()
+    for method in ("add_component", "remove_component"):
+        monkeypatch.setattr(ManualUpdater, method, change)
+
+    result = run_aegis_command(command, part, "--project-path", str(project), "--yes")
+
+    said = result.stdout + result.stderr
+    assert (result.returncode, "make stop" in said) == (int(refused), refused), said
+    assert bool(changed) is not refused
+    if refused:
+        assert git(project, "status", "--porcelain") == ""

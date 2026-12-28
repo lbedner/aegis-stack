@@ -8,11 +8,11 @@ from app.components.frontend.controls import (
     SecondaryText,
 )
 from app.components.frontend.theme import AegisTheme as Theme
+from app.core.model_picker import format_context_window
 
 from ..modal_sections import EmptyStatePlaceholder, SectionHeader
 from .formatting import (
     _extract_model_date,
-    _format_context,
     _format_price,
     _is_alias_model,
 )
@@ -148,7 +148,9 @@ class FeaturedModelsSection(ft.Container):
                                     tooltip=model_id,
                                 ),
                                 ft.Container(
-                                    SecondaryText(_format_context(context), size=12),
+                                    SecondaryText(
+                                        format_context_window(context), size=12
+                                    ),
                                     width=50,
                                     alignment=ft.alignment.center_right,
                                 ),

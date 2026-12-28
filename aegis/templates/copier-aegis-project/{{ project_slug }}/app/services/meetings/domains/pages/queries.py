@@ -44,6 +44,17 @@ async def pages_of(
     return list((await db.exec(query.order_by(col(MeetingPage.id)))).all())
 
 
+async def titles_beside(
+    db: AsyncSession, owner_user_id: int | None
+) -> list[tuple[int | None, str]]:
+    """The id and title of each page one of the owner's can be shown beside:
+    one with no owner is shown beside anyone's."""
+    query = select(MeetingPage.id, MeetingPage.title)
+    if owner_user_id is not None:
+        query = query.where(_seen_by(owner_user_id))
+    return list((await db.exec(query)).all())
+
+
 async def choices_of(
     db: AsyncSession, owner_user_id: int | None
 ) -> list[MeetingPageChoice]:

@@ -9,6 +9,7 @@ project.
 
 from collections.abc import Callable, Sequence
 import re
+from urllib.parse import quote
 
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
@@ -33,6 +34,31 @@ _PATH_PARAM_RE = re.compile(r"\{([^}]+)\}")
 def extract_path_params(path: str) -> list[str]:
     """Names of ``{...}`` placeholders in a FastAPI route template, in order."""
     return _PATH_PARAM_RE.findall(path)
+
+
+def fill_path(path: str, values: dict[str, str]) -> str:
+    """``path`` with each ``{name}`` (or ``{name:path}``) filled in from
+    ``values``, encoded so the route gets it as it was given.
+
+    Raises ``ValueError`` listing every placeholder with no value: sent on,
+    a literal ``{name}`` is a stream of 404s.
+    """
+    names = [declared.partition(":")[0] for declared in extract_path_params(path)]
+    if missing := [name for name in names if name not in values]:
+        raise ValueError(
+            f"path {path} has unsubstituted params: {', '.join(missing)}. "
+            f"Pass --path-param {missing[0]}=<value>"
+            + (f" (and {len(missing) - 1} more)" if len(missing) > 1 else "")
+        )
+    # Slashes are kept for a ``path`` parameter only; encoded or not, any
+    # other route refuses them.
+    return _PATH_PARAM_RE.sub(
+        lambda m: quote(
+            str(values[m[1].partition(":")[0]]),
+            safe="/" if m[1].endswith(":path") else "",
+        ),
+        path,
+    )
 
 
 def list_routes(

@@ -511,7 +511,6 @@ MESSAGES: dict[str, str] = {
     "migrate.apply_now": "是否立即執行遷移？",
     "migrate.applied_migration": "遷移已成功執行",
     "migrate.apply_later": "遷移已保存。可稍後運行 'make migrate' 執行",
-    "migrate.no_fixable_differences": "沒有可自動修復的差異。",
     # ── AI ───────────────────────────────────────────────────────────
     "ai.header_inline": "Illiana：",
     "ai.header": "Illiana：",

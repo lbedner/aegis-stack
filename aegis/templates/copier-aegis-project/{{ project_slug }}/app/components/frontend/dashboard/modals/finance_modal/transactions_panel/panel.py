@@ -168,7 +168,7 @@ class TransactionsPanel(
         page.overlay.append(self._file_picker)
         # Server-side name of the upload in flight (uuid-prefixed); None
         # when no import is running. Doubles as the re-entry guard.
-        self._pending_upload: str | None = None
+        self._pending_upload: tuple[str, int] | None = None
         # Which Import menu item opened the picker; read by _finish_import
         # to route to the investment lane instead of the register
         # preview/commit flow.

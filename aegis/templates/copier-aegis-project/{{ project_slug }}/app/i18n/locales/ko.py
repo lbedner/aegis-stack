@@ -511,7 +511,6 @@ MESSAGES: dict[str, str] = {
     "migrate.apply_now": "지금 마이그레이션을 적용하시겠습니까?",
     "migrate.applied_migration": "마이그레이션이 적용되었습니다.",
     "migrate.apply_later": "마이그레이션이 저장되었습니다. 'make migrate'로 나중에 적용하세요.",
-    "migrate.no_fixable_differences": "수정 가능한 차이를 찾을 수 없습니다.",
     # ── AI ───────────────────────────────────────────────────────────
     "ai.header_inline": "Illiana: ",
     "ai.header": "Illiana:",

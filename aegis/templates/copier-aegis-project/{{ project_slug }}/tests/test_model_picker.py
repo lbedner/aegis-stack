@@ -1,5 +1,7 @@
 """The model picker's pure display and grouping helpers."""
 
+import pytest
+
 from app.core.model_picker import (
     base_model,
     family_display_name,
@@ -123,36 +125,34 @@ class TestFamilyDisplayName:
         assert family_display_name(None) == "Other"
 
 
-class TestFormatContextWindow:
-    def test_compact_units(self) -> None:
-        from app.core.model_picker import format_context_window
+@pytest.mark.parametrize(
+    ("tokens", "said"),
+    [
+        (None, ""),
+        (0, ""),
+        (512, "512"),
+        (1_500, "1.5k"),
+        (8_192, "8k"),
+        (128_000, "128k"),
+        (200_000, "200k"),
+        # Ollama reports powers of two: 131072 is the 128k people say.
+        (1_536, "1.5k"),
+        (40_960, "40k"),
+        (131_072, "128k"),
+        (262_144, "256k"),
+        (1_000_000, "1M"),
+        (1_048_576, "1M"),
+        (1_500_000, "1.5M"),
+        (2_000_000, "2M"),
+        (2_097_152, "2M"),
+    ],
+)
+def test_a_context_window_is_the_figure_people_say(
+    tokens: int | None, said: str
+) -> None:
+    from app.core.model_picker import format_context_window
 
-        assert format_context_window(8_192) == "8k"
-        assert format_context_window(128_000) == "128k"
-        assert format_context_window(200_000) == "200k"
-        assert format_context_window(1_048_576) == "1M"
-        assert format_context_window(2_000_000) == "2M"
-
-    def test_a_local_window_reads_in_binary_k(self) -> None:
-        """Ollama reports powers of two: 131072 is the 128k people say, not
-        131k. The one formatter serves the picker and the Inference page."""
-        from app.core.model_picker import format_context_window
-
-        assert format_context_window(131_072) == "128k"
-        assert format_context_window(262_144) == "256k"
-        assert format_context_window(40_960) == "40k"
-        assert format_context_window(1_536) == "1.5k"
-
-    def test_a_small_window_stays_in_tokens(self) -> None:
-        from app.core.model_picker import format_context_window
-
-        assert format_context_window(512) == "512"
-
-    def test_unknown_is_blank(self) -> None:
-        from app.core.model_picker import format_context_window
-
-        assert format_context_window(0) == ""
-        assert format_context_window(None) == ""
+    assert format_context_window(tokens) == said
 
 
 class TestFormatPrice:

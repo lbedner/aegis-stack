@@ -11,6 +11,7 @@ import os
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.schema import DefaultClause
 from sqlalchemy.sql.elements import TextClause
 from sqlmodel import SQLModel
 
@@ -79,6 +80,12 @@ def _is_datetime(column: Any) -> bool:
     return column.type.__class__.__name__ in {"DateTime", "TIMESTAMP"}
 
 
+def set_server_default(column: Any, default: TextClause) -> None:
+    """A DefaultClause, as ``Column(server_default=...)`` would make: a bare
+    text() breaks the copy autogenerate takes of every column."""
+    DefaultClause(default)._set_parent_with_dispatch(column)
+
+
 def backfill_not_null(op: ops.AddColumnOp) -> None:
     """Give a NOT NULL column something for the rows already in the table.
 
@@ -112,11 +119,7 @@ def backfill_not_null(op: ops.AddColumnOp) -> None:
             "fill it with. Give the field a default, make it optional, or clear "
             "the table in the service's pre_data_sql."
         )
-    # A DefaultClause, as ``Column(server_default=...)`` would make: a bare
-    # text() here breaks the copy autogenerate takes of every column.
-    from sqlalchemy.schema import DefaultClause
-
-    DefaultClause(default)._set_parent_with_dispatch(column)
+    set_server_default(column, default)
 {% else %}
 # No database component: no columns to backfill.
 {% endif %}

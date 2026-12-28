@@ -24,6 +24,7 @@ import typer
 from typer.testing import CliRunner
 
 from aegis.commands.add import add_command
+from aegis.core.manual_updater import UpdateResult
 from aegis.core.plugins.spec import PluginKind, PluginSpec
 
 # Local Typer app so we can invoke ``add_command`` without the
@@ -88,19 +89,19 @@ class TestResolverIntegration:
         spec = _fake_plugin_with_dep()
         call_order: list[str] = []
 
-        def _add_component_side_effect(name: str, _data, **_kw) -> MagicMock:
+        def _add_component_side_effect(name: str, _data, **_kw) -> UpdateResult:
             call_order.append(f"add_component:{name}")
-            return MagicMock(success=True, error_message=None, held=None)
+            return UpdateResult(component="x", success=True)
 
-        def _add_service_side_effect(name: str, _data, **_kw) -> MagicMock:
+        def _add_service_side_effect(name: str, _data, **_kw) -> UpdateResult:
             call_order.append(f"add_service:{name}")
-            return MagicMock(success=True, error_message=None, held=None)
+            return UpdateResult(component="x", success=True)
 
         def _add_plugin_side_effect(
             spec, plugin_module_name, plugin_options=None, **_kw
-        ) -> MagicMock:
+        ) -> UpdateResult:
             call_order.append(f"add_plugin:{spec.name}")
-            return MagicMock(success=True, error_message=None, held=None)
+            return UpdateResult(component="x", success=True)
 
         mock_updater = MagicMock()
         mock_updater.add_component.side_effect = _add_component_side_effect
@@ -162,14 +163,16 @@ class TestResolverIntegration:
         )
         calls: list[tuple[str, dict | None]] = []
 
-        def _add_service_side_effect(name: str, data, **_kw) -> MagicMock:
+        def _add_service_side_effect(name: str, data, **_kw) -> UpdateResult:
             calls.append((name, data))
-            return MagicMock(success=True, error_message=None, held=None)
+            return UpdateResult(component="x", success=True)
 
         mock_updater = MagicMock()
         mock_updater.add_service.side_effect = _add_service_side_effect
-        mock_updater.add_component.return_value = MagicMock(success=True, held=None)
-        mock_updater.add_plugin.return_value = MagicMock(success=True, held=None)
+        mock_updater.add_component.return_value = UpdateResult(
+            component="x", success=True
+        )
+        mock_updater.add_plugin.return_value = UpdateResult(component="x", success=True)
 
         with (
             patch(
@@ -239,15 +242,13 @@ class TestResolverIntegration:
         spec = _fake_plugin_with_dep()  # needs_auth → auth → database
 
         mock_updater = MagicMock()
-        mock_updater.add_component.return_value = MagicMock(
-            success=True, error_message=None, held=None
+        mock_updater.add_component.return_value = UpdateResult(
+            component="x", success=True
         )
-        mock_updater.add_service.return_value = MagicMock(
-            success=True, error_message=None, held=None
+        mock_updater.add_service.return_value = UpdateResult(
+            component="x", success=True
         )
-        mock_updater.add_plugin.return_value = MagicMock(
-            success=True, error_message=None, held=None
-        )
+        mock_updater.add_plugin.return_value = UpdateResult(component="x", success=True)
 
         with (
             patch(
@@ -288,6 +289,55 @@ class TestResolverIntegration:
         # And the outer flow runs post-gen exactly once.
         assert mock_updater.run_post_generation_tasks.call_count == 1
 
+    def test_a_dependency_held_by_a_conflict_stops_before_the_target(
+        self, fake_project: Path
+    ) -> None:
+        """Its tables are not made yet: the plugin would start on none."""
+        held = UpdateResult(component="auth", success=True, held="settle it first")
+        mock_updater = MagicMock()
+        mock_updater.add_component.return_value = UpdateResult(
+            component="database", success=True
+        )
+        mock_updater.add_service.return_value = held
+
+        with (
+            patch(
+                "aegis.commands.add._resolve_plugin",
+                return_value=(_fake_plugin_with_dep(), "fake_module"),
+            ),
+            patch("aegis.commands.add.ManualUpdater", return_value=mock_updater),
+            patch("aegis.commands.add.validate_version_compatibility"),
+        ):
+            result = runner.invoke(
+                app, ["needs_auth", "--project-path", str(fake_project), "--yes"]
+            )
+
+        assert result.exit_code == 1
+        assert "settle it first" in result.output
+        mock_updater.add_plugin.assert_not_called()
+
+    def test_a_dependency_with_tables_needs_the_database_free(
+        self, fake_project: Path
+    ) -> None:
+        """The plugin has none of its own; auth, which it brings, does."""
+        mock_updater = MagicMock()
+        with (
+            patch(
+                "aegis.commands.add._resolve_plugin",
+                return_value=(_fake_plugin_with_dep(), "fake_module"),
+            ),
+            patch("aegis.commands.add.ManualUpdater", return_value=mock_updater),
+            patch("aegis.commands.add.validate_version_compatibility"),
+            patch("aegis.cli.validation.stack_holds_sqlite", return_value=True),
+        ):
+            result = runner.invoke(
+                app, ["needs_auth", "--project-path", str(fake_project), "--yes"]
+            )
+
+        assert result.exit_code == 1
+        assert "make stop" in result.output
+        mock_updater.add_service.assert_not_called()
+
     def test_declining_confirmation_installs_nothing(self, fake_project: Path) -> None:
         """A single confirmation gates the entire plan. If the user
         declines, neither the dependencies nor the target plugin should
@@ -300,12 +350,10 @@ class TestResolverIntegration:
         """
         spec = _fake_plugin_with_dep()
         mock_updater = MagicMock()
-        mock_updater.add_component.return_value = MagicMock(
-            success=True, error_message=None, held=None
+        mock_updater.add_component.return_value = UpdateResult(
+            component="x", success=True
         )
-        mock_updater.add_plugin.return_value = MagicMock(
-            success=True, error_message=None, held=None
-        )
+        mock_updater.add_plugin.return_value = UpdateResult(component="x", success=True)
 
         with (
             patch(

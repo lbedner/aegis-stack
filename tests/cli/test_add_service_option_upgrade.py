@@ -362,7 +362,7 @@ def test_evals_a_project_already_cannot_run_refuse_nothing_else(
 
 def test_evals_on_a_database_the_stack_holds_are_refused(tmp_path: Path) -> None:
     """The backend is the project's, which the brackets do not name."""
-    with patch("aegis.commands.add_service.stack_holds_sqlite", return_value=True):
+    with patch("aegis.cli.validation.stack_holds_sqlite", return_value=True):
         _said, added = _asked(tmp_path, _evals_project(), "ai[evals]")
 
     assert added == []

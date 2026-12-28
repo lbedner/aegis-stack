@@ -116,8 +116,8 @@ def test_neon(project_factory: "ProjectFactory") -> None:
     assert _settings(config)["DATABASE_URL_UNPOOLED"] == "None"
     names = {n.name for n in ast.walk(config) if isinstance(n, ast.FunctionDef)}
     assert "migration_database_url" in names
-    migrated = 'set_main_option("sqlalchemy.url", settings.migration_database_url)'
-    assert migrated in (project / "alembic/env.py").read_text()
+    env = (project / "alembic/env.py").read_text()
+    assert "database_url = settings.migration_database_url" in env
 
     deploy = _env(project / ".env.deploy.example")
     assert "-pooler." in deploy["DATABASE_URL"]

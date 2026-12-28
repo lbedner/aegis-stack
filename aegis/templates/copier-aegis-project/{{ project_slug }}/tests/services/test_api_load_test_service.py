@@ -38,6 +38,7 @@ class Target:
         self.app.get("/header")(self.header)
         self.app.post("/echo")(self.echo)
         self.app.get("/items/{item_id}/owner/{user_id}")(self.item)
+        self.app.get("/files/{name:path}")(self.file)
 
     async def health(self) -> None:
         self.seen.append("health")
@@ -65,6 +66,9 @@ class Target:
 
     async def item(self, item_id: str, user_id: str) -> None:
         self.seen.append((item_id, user_id))
+
+    async def file(self, name: str) -> None:
+        self.seen.append(name)
 
 
 @pytest.fixture
@@ -156,6 +160,12 @@ async def test_no_more_are_in_flight_than_there_are_clients(target: Target) -> N
             {"path_params": {"item_id": "42", "user_id": "u-9"}},
             ("42", "u-9"),
         ),
+        (
+            "/items/{item_id}/owner/{user_id}",
+            {"path_params": {"item_id": "a?b#c", "user_id": "{item_id}%"}},
+            ("a?b#c", "{item_id}%"),
+        ),
+        ("/files/{name:path}", {"path_params": {"name": "a/b?c"}}, "a/b?c"),
     ],
 )
 async def test_what_a_request_is_given_reaches_the_route(

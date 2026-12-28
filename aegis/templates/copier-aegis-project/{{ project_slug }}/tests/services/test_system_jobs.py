@@ -1,6 +1,11 @@
 """Tests for the in-process background job runner."""
 
 import asyncio
+import os
+from pathlib import Path
+import subprocess
+from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -202,6 +207,79 @@ class TestSubprocessRunsOffTheEventLoop:
         assert ok
         assert seen
         assert all(t is not threading.main_thread() for t in seen)
+
+
+@pytest.fixture
+def pg_backup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+    """The backup module of a Postgres stack, its backups in ``tmp_path``."""
+    from app.services.system import backup
+
+    if not hasattr(backup, "subprocess"):
+        pytest.skip("only a Postgres stack restores with a client")
+    monkeypatch.setattr(backup, "backup_dir", lambda: tmp_path)
+    return backup
+
+
+class TestPostgresRestore:
+    async def test_without_a_safety_backup_nothing_is_restored(
+        self, pg_backup: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Going on would replace the data with no way back to it."""
+        (tmp_path / "b.dump").write_text("dump")
+        ran: list[str] = []
+        said: list[str] = []
+
+        def full_disk(
+            cmd: list[str], **kwargs: Any
+        ) -> subprocess.CompletedProcess[str]:
+            ran.append(cmd[0])
+            if cmd[0] == "pg_dump":
+                Path(cmd[cmd.index("-f") + 1]).write_text("half")
+            return subprocess.CompletedProcess(cmd, 1, "", "No space left on device")
+
+        monkeypatch.setattr(pg_backup.subprocess, "run", full_disk)
+        monkeypatch.setattr(pg_backup.logger, "error", said.append)
+
+        assert not await pg_backup.restore_database_from_backup("b.dump")
+
+        assert ran == ["pg_dump"]
+        assert "No space left on device" in said[0]
+        assert [f.name for f in tmp_path.iterdir()] == ["b.dump"]
+
+    @pytest.mark.parametrize("name", ["b.dump", "b.sql"])
+    @pytest.mark.parametrize("whole", [True, False])
+    async def test_a_dump_goes_in_whole_or_not_at_all(
+        self,
+        pg_backup: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        name: str,
+        whole: bool,
+    ) -> None:
+        """``pg_restore`` here prints its file and fails on one cut short;
+        ``psql`` keeps what it was given."""
+        for client, does in {
+            "pg_restore": 'cat "$3"; grep -q complete "$3"',
+            "psql": 'echo "$*" > psql.args; cat > psql.in',
+        }.items():
+            (tmp_path / client).write_text(f"#!/bin/sh\n{does}\n")
+            (tmp_path / client).chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(pg_backup, "_dump_database", AsyncMock())
+        # psql stops on the timeout: a server older than the client has none.
+        rows = "COPY note FROM stdin;\n1\n"
+        end = "\\.\n-- PostgreSQL database dump complete\n" if whole else ""
+        (tmp_path / name).write_text(f"SET transaction_timeout = 0;\n{rows}{end}")
+
+        await pg_backup.restore_database_from_backup(name)
+
+        given = (tmp_path / "psql.in").read_text()
+        assert given.endswith(end if whole else "the dump was not read whole;\n")
+        assert (rows in given) is (whole or name == "b.dump")
+        assert "transaction_timeout" not in given
+        args = (tmp_path / "psql.args").read_text()
+        assert "ON_ERROR_STOP=1 --single-transaction -c DO $$" in args
 
 
 class _FakeStore:

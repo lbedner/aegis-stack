@@ -511,7 +511,6 @@ MESSAGES: dict[str, str] = {
     "migrate.apply_now": "¿Aplicar migración ahora?",
     "migrate.applied_migration": "Migración aplicada.",
     "migrate.apply_later": "Migración guardada. Ejecuta 'make migrate' para aplicar después.",
-    "migrate.no_fixable_differences": "Sin diferencias corregibles.",
     # ── AI ───────────────────────────────────────────────────────────
     "ai.header_inline": "Illiana: ",
     "ai.header": "Illiana:",

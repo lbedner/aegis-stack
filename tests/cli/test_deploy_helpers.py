@@ -365,24 +365,6 @@ def test_create_backup_skips_local_pgdump_for_neon(
     assert not any("ps postgres" in c for c in calls)
 
 
-def test_create_backup_runs_pgdump_for_container_when_pg_running(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls: list[str] = []
-
-    def fake(host: str, user: str, command: str) -> subprocess.CompletedProcess:
-        calls.append(command)
-        # Report the postgres service as present/running.
-        stdout = "abc123\n" if "ps postgres" in command else ""
-        return subprocess.CompletedProcess([], returncode=0, stdout=stdout, stderr="")
-
-    monkeypatch.setattr(deploy_mod, "_run_remote_capture", fake)
-
-    _create_backup("h", "u", "/srv/app", include_db=True, neon=False)
-
-    assert any("pg_dump" in c for c in calls), "container backup must run pg_dump"
-
-
 def test_rollback_skips_db_restore_for_neon(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

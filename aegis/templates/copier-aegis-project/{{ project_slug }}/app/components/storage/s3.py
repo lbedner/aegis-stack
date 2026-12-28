@@ -124,10 +124,10 @@ class S3Storage:
         return await asyncio.to_thread(self._get, validate_key(key))
 
     async def exists(self, key: str) -> bool:
-        return await asyncio.to_thread(self._exists, validate_key(key))
+        return await asyncio.to_thread(self._there, self.bucket, validate_key(key))
 
     async def delete(self, key: str) -> bool:
-        return await asyncio.to_thread(self._delete, validate_key(key))
+        return await asyncio.to_thread(self._remove, self.bucket, validate_key(key))
 
     async def presigned_url(
         self, key: str, *, expires_seconds: int = 600
@@ -212,8 +212,7 @@ class S3Storage:
         try:
             self._client.head_bucket(Bucket=self.bucket)
         except self._client.exceptions.ClientError as exc:
-            code = str(exc.response.get("Error", {}).get("Code", ""))
-            if code not in ("404", "NoSuchBucket", "NotFound"):
+            if not self._missing(exc):
                 raise
             self._client.create_bucket(Bucket=self.bucket, **self._create_args())
         self._bucket_ready = True
@@ -280,7 +279,7 @@ class S3Storage:
 
     def _missing(self, exc: Exception) -> bool:
         code = str(getattr(exc, "response", {}).get("Error", {}).get("Code", ""))
-        return code in ("404", "NoSuchKey", "NotFound")
+        return code in ("404", "NoSuchKey", "NoSuchBucket", "NotFound")
 
     def _fetch(self, bucket: str, key: str) -> tuple[bytes, str | None] | None:
         # ponytail: reads the whole object into memory; stream it if the
@@ -294,18 +293,16 @@ class S3Storage:
         return reply["Body"].read(), reply.get("ContentType")
 
     def _remove(self, bucket: str, key: str) -> bool:
-        try:
-            self._client.head_object(Bucket=bucket, Key=key)
-        except self._client.exceptions.ClientError as exc:
-            if self._missing(exc):
-                return False
-            raise
+        # S3 deletes are idempotent and silent; ask first so absence stays
+        # an answer, the same contract the filesystem backend keeps.
+        if not self._there(bucket, key):
+            return False
         self._client.delete_object(Bucket=bucket, Key=key)
         return True
 
     def _put(self, key: str, data: bytes, content_type: str | None) -> None:
         self._ensure_bucket()
-        if self._exists(key):
+        if self._there(self.bucket, key):
             # Same bytes, same key, same object: storing twice costs one.
             return
         self._write(self.bucket, key, data, content_type)
@@ -330,27 +327,14 @@ class S3Storage:
         )
 
     def _get(self, key: str) -> bytes | None:
+        found = self._fetch(self.bucket, key)
+        return found and found[0]
+
+    def _there(self, bucket: str, key: str) -> bool:
         try:
-            response = self._client.get_object(Bucket=self.bucket, Key=key)
-        except self._client.exceptions.NoSuchKey:
-            return None
+            self._client.head_object(Bucket=bucket, Key=key)
         except self._client.exceptions.ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") in ("NoSuchBucket", "404"):
-                return None
+            if self._missing(exc):
+                return False
             raise
-        return response["Body"].read()
-
-    def _exists(self, key: str) -> bool:
-        try:
-            self._client.head_object(Bucket=self.bucket, Key=key)
-        except self._client.exceptions.ClientError:
-            return False
-        return True
-
-    def _delete(self, key: str) -> bool:
-        # S3 deletes are idempotent and silent; ask first so absence stays
-        # an answer, the same contract the filesystem backend keeps.
-        if not self._exists(key):
-            return False
-        self._client.delete_object(Bucket=self.bucket, Key=key)
         return True

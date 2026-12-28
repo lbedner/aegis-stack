@@ -14,8 +14,8 @@ import pytest
 # Patch where the name is READ, not where it used to live: ``choose_driver``
 # resolves ``AB`` and ``shutil`` in ``bench_drivers``, so patching ``bench``
 # would set an attribute nothing looks at and the test would pass blind.
-from app.cli import bench_drivers
-from app.cli.bench_drivers import choose_driver, parse_ab, substitute_path_params
+from app.cli import bench, bench_drivers
+from app.cli.bench_drivers import choose_driver, parse_ab
 
 AB_REPORT = """Concurrency Level:      50
 Time taken for tests:   0.361 seconds
@@ -58,27 +58,26 @@ def test_unparseable_output_raises_rather_than_reporting_zero() -> None:
         parse_ab("ab: command not understood\n")
 
 
-class TestRouteTargeting:
-    def test_placeholders_are_filled(self) -> None:
-        filled = substitute_path_params(
-            "/api/v1/jobs/{job_id}/events", {"job_id": "abc-123"}
+async def test_the_route_asked_for_is_the_one_benchmarked() -> None:
+    """Left unfilled, a run reports fast uniform 404s that look fine."""
+
+    async def target(path: str, *path_params: str) -> str:
+        made = await bench._resolve_target(
+            method="get",
+            path=path,
+            path_param=list(path_params),
+            header=[],
+            payload=None,
+            payload_file=None,
+            as_admin=False,
+            as_user=False,
+            anon=True,
         )
+        return made.path
 
-        assert filled == "/api/v1/jobs/abc-123/events"
-
-    def test_every_placeholder_is_filled(self) -> None:
-        filled = substitute_path_params(
-            "/api/v1/items/{item_id}/owner/{user_id}",
-            {"item_id": "42", "user_id": "u-9"},
-        )
-
-        assert filled == "/api/v1/items/42/owner/u-9"
-
-    def test_a_missing_param_refuses_to_benchmark_a_404(self) -> None:
-        # Left alone, this hits a URL with a literal brace in it and
-        # reports fast uniform 404s that look like a fine result.
-        with pytest.raises(ValueError, match="job_id"):
-            substitute_path_params("/api/v1/jobs/{job_id}", {})
+    assert await target("/jobs/{job_id}/events", "job_id=a?b") == "/jobs/a%3Fb/events"
+    with pytest.raises(ValueError, match="job_id"):
+        await target("/jobs/{job_id}")
 
 
 class TestDriverChoice:

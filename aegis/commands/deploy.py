@@ -36,13 +36,17 @@ from ..core.overseer_url import overseer_path
 from ..core.template_cleanup import DEPLOY_ENV_FILE, deploy_env_file, env_value
 from ..i18n import lazy_t, t
 from .deploy_backup import (
+    DUMP_FILE,
     archive_storage,
     backup_config,
+    dump_is_whole,
+    dump_postgres,
     failure_of,
     is_sqlite,
     list_backups,
     prune_backups,
     restore_data,
+    restore_postgres,
     server_says,
     snapshot_sqlite,
 )
@@ -661,20 +665,7 @@ def _create_backup(
         typer.echo(t("deploy.backup_db_neon"))
     elif include_db and not sqlite:
         step(plan, "database")
-        # Check if postgres service exists and is running
-        pg_check = run(f"{compose_prefix} ps postgres --quiet")
-        if pg_check.returncode == 0 and pg_check.stdout.strip():
-            typer.echo(t("deploy.backup_db"))
-            db_cmd = (
-                f"{compose_prefix} exec -T postgres"
-                f" sh -c 'pg_dump -U $POSTGRES_USER $POSTGRES_DB'"
-                f" > {safe_backup}/db_backup.sql"
-            )
-            if run(db_cmd).returncode != 0:
-                brand.warn(t("deploy.backup_db_failed"))
-        elif "no such service" not in pg_check.stderr:
-            # A stack with postgres whose dump never ran.
-            brand.warn(t("deploy.backup_db_failed"))
+        dump_postgres(run, compose_prefix, backup_dir)
     step(plan, "documents")
     archive_storage(run, compose_prefix, backup_dir)
 
@@ -786,8 +777,9 @@ def _rollback_to_backup(
         dump = (
             found
             and not neon
-            and server_says(run, f"test -f {safe_backup}/db_backup.sql")
+            and server_says(run, f"test -f {safe_backup}/{DUMP_FILE}")
         )
+        partial_dump = dump and not dump_is_whole(run, backup_dir)
     except protocol.RefusedError as exc:
         brand.error(str(exc), err=True)
         return False
@@ -796,8 +788,16 @@ def _rollback_to_backup(
             t("deploy.rollback_not_found", timestamp=backup_timestamp), err=True
         )
         return False
+    if partial_dump:
+        brand.error(
+            t("deploy.rollback_dump_partial", timestamp=backup_timestamp), err=True
+        )
+        return False
 
     compose_prefix = _compose_prefix(deploy_path)
+    services = f"{compose_prefix} config --services | grep -qx postgres"
+    if not neon and not dump and run(services).returncode == 0:
+        brand.warn(t("deploy.rollback_no_dump", timestamp=backup_timestamp))
 
     typer.echo(t("deploy.rollback_stopping"))
     _run_remote(host, user, f"{compose_prefix} down --remove-orphans")
@@ -811,39 +811,25 @@ def _rollback_to_backup(
         f"[ ! -d {safe_backup}/files ] || rsync -a --delete --itemize-changes"
         f"{spared} {safe_backup}/files/ {safe_path}/"
     )
-    if restore_result.returncode != 0:
+    # The first step that fails is the last one tried, and the services start
+    # again all the same: a failed rollback does not take the site down.
+    restored = restore_result.returncode == 0
+    if restored:
+        _warn_deleted(_deleted_paths(restore_result.stdout or ""))
+    else:
         brand.error(
             t("deploy.rollback_restore_failed", error=restore_result.stderr), err=True
         )
-        return False
-    _warn_deleted(_deleted_paths(restore_result.stdout or ""))
-    if not restore_data(run, compose_prefix, deploy_path, backup_dir):
-        return False
 
     # Database restore. Neon manages recovery (branches / point-in-time
     # restore); there is no local dump to replay, so report that rather than
     # silently no-op (issue #765).
     if neon:
         typer.echo(t("deploy.rollback_db_neon"))
+    # Before the stored files: a database left as it was keeps the ones it names.
     if dump:
-        typer.echo(t("deploy.rollback_db"))
-        # Start only postgres first
-        _run_remote(host, user, f"{compose_prefix} up -d postgres")
-        typer.echo(t("deploy.rollback_pg_wait"))
-        for _ in range(30):  # 60 seconds max (30 * 2s)
-            ready = run(f"{compose_prefix} exec -T postgres pg_isready -U postgres -q")
-            if ready.returncode == 0:
-                break
-            time.sleep(2)
-        else:
-            brand.warn(t("deploy.rollback_pg_timeout"))
-        db_restore = run(
-            f"cat {safe_backup}/db_backup.sql |"
-            f" {compose_prefix} exec -T postgres"
-            f" sh -c 'psql -U $POSTGRES_USER $POSTGRES_DB'"
-        )
-        if db_restore.returncode != 0:
-            brand.warn(t("deploy.rollback_db_failed"))
+        restored = restored and restore_postgres(run, compose_prefix, backup_dir)
+    restored = restored and restore_data(run, compose_prefix, deploy_path, backup_dir)
 
     typer.echo(t("deploy.rollback_starting"))
     start_result = _run_remote(host, user, f"{compose_prefix} up -d --build")
@@ -851,7 +837,7 @@ def _rollback_to_backup(
         brand.error(t("deploy.rollback_start_failed"), err=True)
         return False
 
-    return True
+    return restored
 
 
 def _health_check_command(name: str | None, *, tls: bool) -> str:

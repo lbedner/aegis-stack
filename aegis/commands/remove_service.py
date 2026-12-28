@@ -12,11 +12,13 @@ from ..cli import brand
 from ..cli.validation import (
     parse_comma_separated_list,
     validate_copier_project,
+    validate_database_is_free,
 )
 from ..constants import AnswerKeys, Messages
 from ..core.component_utils import extract_base_service_name
 from ..core.copier_manager import load_copier_answers
 from ..core.manual_updater import ManualUpdater
+from ..core.migration_generator import MIGRATION_SPECS
 from ..core.service_resolver import ServiceResolver
 from ..core.services import SERVICES
 from ..core.version_compatibility import validate_version_compatibility
@@ -194,6 +196,9 @@ def remove_service_command(
         typer.echo(f"   • {t('remove_service.auth_delete_jwt')}")
         typer.echo(f"   {t('remove_service.auth_db_note')}")
         typer.echo()
+
+    if MIGRATION_SPECS.keys() & set(services_to_remove):
+        validate_database_is_free(target_path)
 
     # Confirm before proceeding
     typer.echo()

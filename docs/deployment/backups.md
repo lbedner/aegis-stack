@@ -24,7 +24,8 @@ A backup is a timestamped directory on the server, `backups/<timestamp>/`:
    SQLite's online backup API, run in the webserver container: a consistent
    copy while the app keeps writing (if the snapshot fails, the live file is
    copied with the rest instead). A PostgreSQL database is dumped to
-   `db_backup.sql`.
+   `db_backup.sql`; a dump that fails is said and leaves no file, so what is
+   there is whole.
 2. **The files**, into `files/` via server-side `rsync`: the code and the
    server's `.env`.
 3. **The object store** (the `storage-data` volume), archived to
@@ -42,8 +43,13 @@ aegis deploy-rollback --backup 2026-03-11_183045   # or a given one
 
 A rollback stops the services, restores the files (skipped for a backup
 without `files/`, such as one restored from off the server), the SQLite
-snapshot, the object store and the PostgreSQL dump, whichever the backup has,
-then rebuilds and starts the services. Overseer > Deployments offers the same:
+snapshot or the PostgreSQL dump, then the object store, whichever the backup has,
+then rebuilds and starts the services. A step that fails is the last one tried,
+and the services start again all the same. The dump is loaded into a new database
+that takes the live one's place once it is complete, so tables the failed deploy
+added are gone too. If it cannot be loaded, the live database stays as it was
+with its stored files, and the rollback says it failed. A dump that was cut
+short is refused before anything stops. Overseer > Deployments offers the same:
 **Back up**, the list under Backups, and **Roll back**.
 
 ## Off the server

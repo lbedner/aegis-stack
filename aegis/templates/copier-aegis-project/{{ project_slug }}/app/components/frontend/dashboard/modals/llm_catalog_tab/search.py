@@ -10,10 +10,10 @@ from app.components.frontend.controls import (
     SecondaryText,
 )
 from app.components.frontend.theme import AegisTheme as Theme
+from app.core.model_picker import format_context_window
 
 from ..modal_sections import SectionHeader
 from .formatting import (
-    _format_context,
     _format_price,
 )
 
@@ -249,7 +249,7 @@ class ModelSearchSection(ft.Container):
                         tooltip=model_id,
                     ),
                     SecondaryText(vendor, size=12),
-                    SecondaryText(_format_context(context), size=12),
+                    SecondaryText(format_context_window(context), size=12),
                     SecondaryText(_format_price(input_price), size=12),
                     SecondaryText(_format_price(output_price), size=12),
                     ft.IconButton(

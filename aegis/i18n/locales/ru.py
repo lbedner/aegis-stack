@@ -933,7 +933,9 @@ MESSAGES: dict[str, str] = {
     "deploy.rollback_pg_timeout": (
         "PostgreSQL не готов, попытка восстановления в любом случае"
     ),
-    "deploy.rollback_db_failed": "Внимание: восстановление БД не удалось",
+    "deploy.rollback_no_dump": "Backup {timestamp} holds no database dump: the database stays as it is",
+    "deploy.rollback_dump_partial": "The database dump in backup {timestamp} is incomplete, so nothing was rolled back. Pick another one: aegis deploy-backups",
+    "deploy.rollback_dump_failed": "Could not restore the database, which is as it was before the rollback: {error}",
     "deploy.rollback_starting": "Запуск сервисов...",
     "deploy.rollback_start_failed": "Не удалось запустить сервисы после отката",
     "deploy.rollback_complete": "Откат завершён!",

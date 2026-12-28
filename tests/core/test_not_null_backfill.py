@@ -32,6 +32,7 @@ def backfill() -> dict[str, Any]:
         "text": sa.text,
         "os": os,
         "ops": ops,
+        "DefaultClause": sa.DefaultClause,
         # No project models here, so a JSON field's factory is never found.
         "SQLModel": SimpleNamespace(_sa_registry=SimpleNamespace(mappers=[])),
     }

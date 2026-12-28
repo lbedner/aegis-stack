@@ -37,35 +37,67 @@ class _FakeClientError(Exception):
 
 
 class _StubClient:
-    """Just enough of the boto3 client to drive ``_ensure_bucket``."""
+    """Just enough of the boto3 client to ask what is there."""
 
     def __init__(self, head_error: str | None) -> None:
         self._head_error = head_error
         self.created: list[dict] = []
+        self.deleted: list[str] = []
         self.exceptions = type("E", (), {"ClientError": _FakeClientError})
 
     def head_bucket(self, **kwargs: str) -> None:
         if self._head_error:
             raise _FakeClientError(self._head_error)
 
+    head_object = head_bucket
+
     def create_bucket(self, **kwargs) -> None:
         self.created.append(kwargs)
 
+    def delete_object(self, **kwargs: str) -> None:
+        self.deleted.append(kwargs["Key"])
+
+
+def _answering(
+    head_error: str | None, *, endpoint: str | None = None, region: str = "us-east-1"
+) -> S3Storage:
+    """A store whose client answers every ``head`` with ``head_error``."""
+    store = S3Storage.__new__(S3Storage)
+    store.bucket, store.endpoint_url, store.region = "b", endpoint, region
+    store._client, store._bucket_ready = _StubClient(head_error), False
+    return store
+
+
+class TestARefusalIsNotAbsence:
+    """A delete told there is nothing there leaves bytes no row names."""
+
+    async def test_a_refused_request_raises(self) -> None:
+        store = _answering("403")
+        with pytest.raises(_FakeClientError):
+            await store.exists(content_key(b"x"))
+        with pytest.raises(_FakeClientError):
+            await store.delete(content_key(b"x"))
+
+    async def test_a_missing_object_is_an_answer(self) -> None:
+        store = _answering("404")
+        assert not await store.exists(content_key(b"x"))
+        assert not await store.delete(content_key(b"x"))
+        assert store._client.deleted == []
+
+    async def test_what_is_there_is_deleted(self) -> None:
+        store = _answering(None)
+        assert await store.delete(content_key(b"x"))
+        assert store._client.deleted == [content_key(b"x")]
+
 
 class TestEnsureBucket:
-    def _store(self, head_error: str | None, *, endpoint: str | None, region: str):
-        store = S3Storage.__new__(S3Storage)
-        store.bucket, store.endpoint_url, store.region = "b", endpoint, region
-        store._client, store._bucket_ready = _StubClient(head_error), False
-        return store
-
     def test_a_missing_bucket_is_created(self) -> None:
-        store = self._store("404", endpoint="http://seaweedfs:8333", region="us-east-1")
+        store = _answering("404", endpoint="http://seaweedfs:8333")
         store._ensure_bucket()
         assert store._client.created == [{"Bucket": "b"}]
 
     def test_aws_outside_us_east_1_names_the_region(self) -> None:
-        store = self._store("NoSuchBucket", endpoint=None, region="eu-west-1")
+        store = _answering("NoSuchBucket", region="eu-west-1")
         store._ensure_bucket()
         assert store._client.created == [
             {
@@ -75,7 +107,7 @@ class TestEnsureBucket:
         ]
 
     def test_any_other_error_is_not_a_reason_to_create(self) -> None:
-        store = self._store("AccessDenied", endpoint=None, region="us-east-1")
+        store = _answering("AccessDenied")
         with pytest.raises(_FakeClientError):
             store._ensure_bucket()
         assert store._client.created == []

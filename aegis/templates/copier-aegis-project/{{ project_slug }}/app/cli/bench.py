@@ -35,11 +35,11 @@ from app.cli.bench_drivers import (
     _measure_ab_docker,
     _measure_api_load_test,
     choose_driver,
-    substitute_path_params,
 )
 from app.core.constants import HOST_LOOPBACK
 from app.core.loops import ENGINE_LOOPS, resolve_loop
 from app.i18n import lazy_t, t
+from app.services.load_test.api.discovery import fill_path
 from scripts.resolve_ports import _find_free_port
 
 app = typer.Typer(name="bench", help=lazy_t("bench.help"))
@@ -137,7 +137,7 @@ async def _resolve_target(
     body = Path(payload_file).read_text() if payload_file else payload
     return Target(
         method=method.upper(),
-        path=substitute_path_params(path, parse_kv_flag(path_param, "--path-param")),
+        path=fill_path(path, parse_kv_flag(path_param, "--path-param")),
         headers=headers,
         payload=body,
     )

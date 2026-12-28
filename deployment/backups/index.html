@@ -7339,7 +7339,8 @@ restores the backup on its own if the check fails:</p>
    SQLite's online backup API, run in the webserver container: a consistent
    copy while the app keeps writing (if the snapshot fails, the live file is
    copied with the rest instead). A PostgreSQL database is dumped to
-   <code>db_backup.sql</code>.</li>
+   <code>db_backup.sql</code>; a dump that fails is said and leaves no file, so what is
+   there is whole.</li>
 <li><strong>The files</strong>, into <code>files/</code> via server-side <code>rsync</code>: the code and the
    server's <code>.env</code>.</li>
 <li><strong>The object store</strong> (the <code>storage-data</code> volume), archived to
@@ -7354,8 +7355,13 @@ never sync over or delete <code>backups/</code>.</p>
 </span></code></pre></div>
 <p>A rollback stops the services, restores the files (skipped for a backup
 without <code>files/</code>, such as one restored from off the server), the SQLite
-snapshot, the object store and the PostgreSQL dump, whichever the backup has,
-then rebuilds and starts the services. Overseer &gt; Deployments offers the same:
+snapshot or the PostgreSQL dump, then the object store, whichever the backup has,
+then rebuilds and starts the services. A step that fails is the last one tried,
+and the services start again all the same. The dump is loaded into a new database
+that takes the live one's place once it is complete, so tables the failed deploy
+added are gone too. If it cannot be loaded, the live database stays as it was
+with its stored files, and the rollback says it failed. A dump that was cut
+short is refused before anything stops. Overseer &gt; Deployments offers the same:
 <strong>Back up</strong>, the list under Backups, and <strong>Roll back</strong>.</p>
 <h2 id="off-the-server">Off the server</h2>
 <p>Backups on the server die with it. A project with the deploy component, a

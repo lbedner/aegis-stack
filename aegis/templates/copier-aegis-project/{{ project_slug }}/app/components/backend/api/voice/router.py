@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.components.backend.api.ai.speech import said
+from app.components.backend.api.voice.overview import PREVIEW
 from app.components.backend.api.voice.overview import router as overview_router
 from app.core.config import settings
 from app.services.ai.service import (
@@ -261,7 +262,7 @@ async def get_voice_settings() -> VoiceSettingsResponse:
 # =============================================================================
 
 
-@router.post("/preview")
+@router.post("/preview", **PREVIEW)
 async def generate_voice_preview(request: VoicePreviewRequest) -> Response:
     """
     Generate a voice preview audio clip (POST).
@@ -281,8 +282,8 @@ async def generate_voice_preview(request: VoicePreviewRequest) -> Response:
     return await _generate_preview(request.voice_id, request.text, None)
 
 
-@router.get("/preview/{voice_id}")
-@router.get("/preview")
+@router.get("/preview/{voice_id}", **PREVIEW)
+@router.get("/preview", **PREVIEW)
 async def get_voice_preview(
     voice_id: str,
     text: str | None = None,

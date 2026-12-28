@@ -3,6 +3,7 @@ stand-in (``checkout``); the reads are of rows in the test's session.
 """
 
 from collections.abc import Iterator
+from functools import partial
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -13,14 +14,21 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 import stripe
 
 from app.core.config import settings
+from app.services.payment.adapters.providers.stripe import StripeProvider
 from app.services.payment.deps import get_payment_service
 from app.services.payment.domains.catalog.cache import invalidate_catalog_cache
-from app.services.payment.models import PaymentProvider, PaymentTransaction
 from app.services.shared.deps import get_optional_owner_user_id
+from tests._crud import with_sign_in
+from tests._payment import Shop
+from tests._session import in_turn
 
 PAYMENT = "/api/v1/payment"
 BUY = {"price_id": "price_x", "mode": "payment"}
 WORDS, ASKED = "Not with this.", {"request-id": "req_1"}
+# Two the suite seeds (``KNOWN_OWNER_IDS``); what each bought has their id.
+BUYER, OTHER = 7, 8
+PLAN = {"new_price_id": "price_1"}
+CHANGES = [("cancel", {}), ("change-plan", PLAN)]
 
 
 @pytest.fixture
@@ -41,31 +49,158 @@ def checkout(service: AsyncMock) -> AsyncMock:
     return service.create_checkout
 
 
-@pytest.mark.parametrize("of", ["transactions", "subscriptions", "disputes"])
-def test_there_is_nothing_to_list_at_first(
-    async_client_with_db: TestClient, of: str
+@pytest.fixture
+async def bought(async_db_session: AsyncSession) -> None:
+    """A charge, a plan and a dispute of each of the two."""
+    shop = Shop(async_db_session)
+    for n in (BUYER, OTHER):
+        customer = await shop.customer(n, id=n)
+        # Refunded here, with Stripe not asked.
+        fake = f"pi_fake_{n}"
+        charge = await shop.charge(id=n, customer_id=n, provider_transaction_id=fake)
+        await shop.subscription(customer, id=n, provider_subscription_id=f"sub_{n}")
+        await shop.dispute(charge, id=n)
+    await async_db_session.commit()
+
+
+@pytest.fixture
+def provider(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """What Stripe is asked about a plan."""
+    asked = AsyncMock(return_value="active")
+    monkeypatch.setattr(StripeProvider, "cancel_subscription", asked)
+    monkeypatch.setattr(StripeProvider, "change_subscription_plan", asked)
+    return asked
+
+
+@pytest.fixture
+def buyer(async_client_with_db: TestClient, bought: None) -> TestClient:
+    from tests._bearer import bearer
+
+    async_client_with_db.headers.update(bearer(f"owner{BUYER}@example.com"))
+    return async_client_with_db
+
+
+@with_sign_in
+@pytest.mark.parametrize(
+    ("how", "at"),
+    [
+        ("GET", "transactions"),
+        ("GET", "transactions/1"),
+        ("POST", "refund/1"),
+        ("GET", "subscriptions"),
+        ("POST", "subscriptions/1/cancel"),
+        ("POST", "subscriptions/1/change-plan"),
+        ("GET", "disputes"),
+        ("GET", "disputes/1"),
+        ("GET", "status"),
+        ("GET", "revenue-timeseries"),
+    ],
+)
+def test_nobody_signed_out_is_answered(
+    client: TestClient, service: AsyncMock, how: str, at: str
 ) -> None:
-    listed = async_client_with_db.get(f"{PAYMENT}/{of}").json()
+    response = client.request(how, f"{PAYMENT}/{at}", json=PLAN)
+
+    assert response.status_code == 401
+    assert not service.mock_calls
+
+
+@with_sign_in
+@pytest.mark.parametrize("of", ["transactions", "subscriptions", "disputes"])
+def test_a_buyer_sees_only_their_own(buyer: TestClient, of: str) -> None:
+    listed = buyer.get(f"{PAYMENT}/{of}").json()
+
+    assert ([row["id"] for row in listed[of]], listed["total"]) == ([BUYER], 1)
+
+
+@with_sign_in
+@pytest.mark.parametrize(("whose", "status"), [(BUYER, 200), (OTHER, 404)])
+@pytest.mark.parametrize("of", ["transactions", "disputes"])
+def test_someone_elses_is_as_if_it_were_not_there(
+    buyer: TestClient, of: str, whose: int, status: int
+) -> None:
+    assert buyer.get(f"{PAYMENT}/{of}/{whose}").status_code == status
+
+
+@with_sign_in
+@pytest.mark.parametrize(("does", "body"), CHANGES)
+def test_a_buyer_changes_only_their_own_plan(
+    buyer: TestClient, provider: AsyncMock, does: str, body: dict[str, str]
+) -> None:
+    def ask(plan: int) -> int:
+        at = f"{PAYMENT}/subscriptions/{plan}/{does}"
+        return buyer.post(at, json=body).status_code
+
+    assert ask(OTHER) == 404
+    assert not provider.await_count
+    assert ask(BUYER) == 200
+    assert provider.await_args.args[0] == f"sub_{BUYER}"
+
+
+@with_sign_in
+def test_a_buyer_may_not_change_plan_unbilled(
+    buyer: TestClient, provider: AsyncMock
+) -> None:
+    """Or they take the dearer plan at once and pay nothing for it."""
+    asked = PLAN | {"proration_behavior": "none"}
+    at = f"{PAYMENT}/subscriptions/{BUYER}/change-plan"
+
+    assert buyer.post(at, json=asked).status_code == 403
+    assert not provider.await_count
+
+
+@with_sign_in
+@pytest.mark.parametrize(
+    ("how", "at"),
+    [("POST", f"refund/{BUYER}"), ("GET", "status"), ("GET", "revenue-timeseries")],
+)
+def test_a_refund_and_the_takings_are_the_operators(
+    buyer: TestClient, how: str, at: str
+) -> None:
+    """Not a buyer's, even of what they paid."""
+    assert buyer.request(how, f"{PAYMENT}/{at}", json={}).status_code == 403
+
+
+@pytest.mark.parametrize("of", ["transactions", "subscriptions", "disputes"])
+def test_the_operator_sees_everyones(
+    operator: TestClient, bought: None, of: str
+) -> None:
+    listed = operator.get(f"{PAYMENT}/{of}").json()
+
+    assert {row["id"] for row in listed[of]} == {BUYER, OTHER}
+
+
+def test_the_operator_changes_and_refunds_anyones(
+    operator: TestClient, bought: None, provider: AsyncMock
+) -> None:
+    asked = [(f"subscriptions/{OTHER}/{does}", body) for does, body in CHANGES]
+
+    for at, body in [*asked, (f"refund/{OTHER}", {})]:
+        assert operator.post(f"{PAYMENT}/{at}", json=body).status_code == 200
+
+
+@in_turn
+def test_what_is_refunded_is_not_refunded_again(
+    operator: TestClient, bought: None
+) -> None:
+    refund = partial(operator.post, f"{PAYMENT}/refund/{OTHER}", json={})
+
+    assert [refund().status_code for _ in range(2)] == [200, 409]
+
+
+@pytest.mark.parametrize("of", ["transactions", "subscriptions", "disputes"])
+def test_there_is_nothing_to_list_at_first(operator: TestClient, of: str) -> None:
+    listed = operator.get(f"{PAYMENT}/{of}").json()
 
     assert (listed[of], listed["total"]) == ([], 0)
 
 
 async def test_a_charge_is_listed_read_and_counted(
-    async_client_with_db: TestClient, async_db_session: AsyncSession
+    operator: TestClient, async_db_session: AsyncSession
 ) -> None:
-    async_db_session.add(PaymentProvider(id=1, key="stripe", display_name="Stripe"))
-    await async_db_session.flush()
-    charge = PaymentTransaction(
-        provider_id=1,
-        provider_transaction_id="pi_1",
-        type="charge",
-        status="succeeded",
-        amount=4999,
-        description="Test charge",
-    )
-    async_db_session.add(charge)
+    await Shop(async_db_session).charge(amount=4999, description="Test charge")
     await async_db_session.commit()
-    ask = async_client_with_db.get
+    ask = operator.get
 
     listed = ask(f"{PAYMENT}/transactions").json()
     status = ask(f"{PAYMENT}/status").json()
@@ -159,8 +294,8 @@ def test_a_checkout_is_for_what_can_be_bought_here(
     [
         (stripe.InvalidRequestError(WORDS, param="mode", headers=ASKED), 400),
         (stripe.CardError(WORDS, param="", code="declined", headers=ASKED), 400),
-        # An operator notices a bad key fast.
-        (stripe.AuthenticationError(WORDS, headers=ASKED), 401),
+        # The app's key, not the caller's sign-in: no 401.
+        (stripe.AuthenticationError(WORDS, headers=ASKED), 502),
         (stripe.RateLimitError(WORDS, headers=ASKED), 502),
         (stripe.APIConnectionError(WORDS, headers=ASKED), 502),
     ],
@@ -172,12 +307,12 @@ def test_a_checkout_is_for_what_can_be_bought_here(
         ("checkout", BUY),
         ("refund/1", {}),
         ("subscriptions/1/cancel", {}),
-        ("subscriptions/1/change-plan", {"new_price_id": "price_1"}),
+        ("subscriptions/1/change-plan", PLAN),
         ("catalog", None),
     ],
 )
 def test_what_stripe_refuses_is_told_in_its_words(
-    client: TestClient,
+    operator: TestClient,
     service: AsyncMock,
     error: stripe.StripeError,
     status: int,
@@ -196,6 +331,6 @@ def test_what_stripe_refuses_is_told_in_its_words(
         call.side_effect = error
 
     how = "GET" if body is None else "POST"
-    response = client.request(how, f"{PAYMENT}/{at}", json=body)
+    response = operator.request(how, f"{PAYMENT}/{at}", json=body)
 
     assert (response.status_code, response.json()["detail"]) == (status, WORDS)

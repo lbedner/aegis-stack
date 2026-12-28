@@ -4,7 +4,7 @@ from collections.abc import Iterable
 import secrets
 from datetime import datetime, timedelta
 
-from sqlmodel import delete, select, update
+from sqlmodel import {% if include_oauth %}SQLModel, {% endif %}delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 {% if include_oauth %}
@@ -90,9 +90,6 @@ class UserService(
             full_name=user_data.full_name,
             hashed_password=hashed_password,
             is_active=True,
-{%- if auth_level == "basic" %}
-            is_verified=True,
-{%- endif %}
 {%- if include_auth_rbac %}
             role="admin" if is_first_user else "user",
 {%- endif %}
@@ -229,7 +226,9 @@ class UserService(
            user, opportunistically refreshing display metadata.
         2. Identity is new but ``email`` matches an existing user → link the
            identity to that user. Bridges previously password-only accounts
-           into OAuth without forcing a separate sign-up.
+           into OAuth without forcing a separate sign-up. An account whose
+           address nobody had verified loses its password and tokens: whoever
+           signed up with it never proved it theirs.
         3. Neither exists → create a new user (no password,
            ``is_verified=True`` since the provider already confirmed the
            email) and link. Refused with ``RegistrationClosedError`` when
@@ -309,9 +308,9 @@ class UserService(
                     avatar_url=avatar_url,
                 )
             )
-            # Provider already verified the email; flip the local account if
-            # it hasn't been verified yet.
             if not user.is_verified:
+                user.hashed_password = ""
+                await self._end_tokens(user.id)
                 user.is_verified = True
                 self.db.add(user)
             await self.db.commit()
@@ -354,5 +353,20 @@ class UserService(
         await run_post_user_created(self.db, user)
         await self.db.commit()
         return user
+
+    async def _end_tokens(self, user_id: int | None) -> None:
+        """Revoke every token of theirs, uncommitted: their sessions, and what
+        a component keeps for them (an MCP client's, a runner's), found by
+        its table so auth need not know which are here."""
+        for table in SQLModel.metadata.tables.values():
+            if "revoked_at" not in table.c:
+                continue
+            for key in table.foreign_keys:
+                if key.target_fullname == "user.id":
+                    await self.db.exec(
+                        update(table)
+                        .where(key.parent == user_id, table.c.revoked_at.is_(None))
+                        .values(revoked_at=utcnow())
+                    )
 
 {% endif %}

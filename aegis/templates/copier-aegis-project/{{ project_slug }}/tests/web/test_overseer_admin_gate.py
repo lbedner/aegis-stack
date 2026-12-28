@@ -131,7 +131,8 @@ def test_login_stays_open(app: FastAPI) -> None:
 
 class TestWhoIsAdmin:
     def _user(self, **fields: object) -> User:
-        return User(id=2, email="ops@example.com", hashed_password="x", **fields)
+        known = {"email": "ops@example.com", "is_verified": True}
+        return User(id=2, hashed_password="x", **known | fields)
 
     def test_the_allowlist(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(settings, "AUTH_ENABLED", True)
@@ -140,6 +141,14 @@ class TestWhoIsAdmin:
         monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", [])
         if "role" not in User.model_fields:
             assert not is_admin(self._user())
+
+    def test_an_address_on_the_list_counts_once_it_is_verified(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Or whoever signs up with it first is the admin."""
+        monkeypatch.setattr(settings, "AUTH_ENABLED", True)
+        monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", ["ops@example.com"])
+        assert not is_admin(self._user(is_verified=False))
 
     def test_dev_mode_without_auth(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(settings, "AUTH_ENABLED", False)

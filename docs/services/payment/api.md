@@ -8,8 +8,20 @@ All endpoints are prefixed with `/api/v1/payment`.
 
 ## Authentication
 
-!!! warning "These endpoints are open"
-    None of them asks who is calling, with or without the auth service: anyone who can reach the API can list payments, refund one or cancel a subscription. Before you deploy, put a dependency on the router, such as `require_admin` from `app.services.auth.deps`, and leave `POST /webhook` open: Stripe authenticates itself there by signature.
+With the [auth service](../auth/index.md), send a session cookie or `Authorization: Bearer <token>`:
+
+| Endpoint | Signed out | Signed in | Admin |
+|----------|------------|-----------|-------|
+| List or read transactions, subscriptions, disputes | `401` | Their own | Everyone's |
+| Cancel a subscription, change its plan | `401` | Their own | Anyone's |
+| Refund, `GET /status`, `GET /revenue-timeseries` | `401` | `403` | Yes |
+| `POST /checkout`, `GET /catalog` | Yes | Yes | Yes |
+| `POST /webhook` | Stripe's signature | | |
+
+Someone else's row answers `404`, as one that does not exist does. Changing a plan with `"proration_behavior": "none"` (no charge until the next period) is an admin's too. An admin is [who can open the Overseer](../../components/web-frontend/index.md#who-can-open-the-overseer).
+
+!!! warning "Without the auth service, reads are open"
+    Nobody signs in, so anyone who can reach the API can list payments. A refund, a cancel and a plan change are made only on the local dev build, at `localhost`, and answer `403` anywhere else. Add auth (`aegis add-service auth`) before you deploy.
 
 ### Whose a purchase is
 
@@ -26,9 +38,12 @@ All endpoints are prefixed with `/api/v1/payment`.
 | `POST` | `/api/v1/payment/refund/{id}` | Refund a transaction |
 | `GET` | `/api/v1/payment/subscriptions` | List subscriptions |
 | `POST` | `/api/v1/payment/subscriptions/{id}/cancel` | Cancel subscription |
+| `POST` | `/api/v1/payment/subscriptions/{id}/change-plan` | Change its price in place |
 | `GET` | `/api/v1/payment/disputes` | List disputes and early fraud warnings |
 | `GET` | `/api/v1/payment/disputes/{id}` | Get single dispute |
 | `GET` | `/api/v1/payment/status` | Service status overview |
+| `GET` | `/api/v1/payment/catalog` | Products and prices on sale |
+| `GET` | `/api/v1/payment/revenue-timeseries` | Daily revenue |
 | `POST` | `/api/v1/payment/webhook` | Webhook ingress (no auth) |
 
 ## Checkout
@@ -80,7 +95,7 @@ POST /api/v1/payment/checkout
 |--------|-------|
 | `400` | Stripe rejected the request (invalid price, mode/price mismatch, etc.). `detail` contains Stripe's user-facing message. |
 | `400` | Card declined during checkout creation (rare at this step). |
-| `401` | `STRIPE_SECRET_KEY` is invalid or revoked. |
+| `502` | Stripe did not answer, or `STRIPE_SECRET_KEY` is invalid or revoked. |
 
 ## Transactions
 
@@ -156,7 +171,7 @@ POST /api/v1/payment/refund/{transaction_id}
 
 **Response (200)**: returns the new refund `TransactionResponse` (a separate record, `type: "refund"`) linked to the original charge.
 
-Returns `404` if the transaction ID doesn't exist.
+Returns `404` if the transaction ID doesn't exist, and `409` if it is already refunded in full.
 
 ## Subscriptions
 
@@ -265,7 +280,7 @@ Returns a single `DisputeResponse`. `404` if the id doesn't exist.
 GET /api/v1/payment/status
 ```
 
-Returns a compact summary of provider health and aggregate metrics. This powers the dashboard Payment card and the `my-app payment status` CLI command.
+Returns a compact summary of provider health and aggregate metrics. `my-app payment status` prints the same from the CLI.
 
 **Response (200)**
 

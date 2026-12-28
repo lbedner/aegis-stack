@@ -3,15 +3,7 @@
 
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, HTTPException
-{%- if include_auth %}
-from fastapi import Depends
-{%- if include_auth_rbac %}
-from app.services.auth.service import require_role
-{%- else %}
-from app.services.auth.deps import get_current_active_user
-{%- endif %}
-{%- endif %}
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.components.backend.api.models import (
     TaskListResponse,
@@ -25,28 +17,16 @@ from app.components.worker.pools import enqueue_task as enqueue, get_queue_pool
 from app.components.worker.tasks import get_task_by_name, list_available_tasks
 from app.core.config import get_default_queue
 from app.core.log import logger
+from app.services.shared.deps import get_admin_reader
 
-{%- if include_auth %}
-
-# Operator-only surface: enqueue, load-test, status/result lookups all
+# An admin's, with auth: enqueue, load-test and status/result lookups all
 # expose worker internals (task names, args, broker state) that can leak
-# user data or burn capacity if reachable by anonymous callers. RBAC
-# stacks gate on ``role=admin`` (DB column is source of truth); basic-
-# auth stacks have no role concept, so fall back to "any authed user."
-# Module level so tests can override it via ``app.dependency_overrides``.
-{%- if include_auth_rbac %}
-_require_admin = require_role("admin")
-{%- else %}
-_require_admin = get_current_active_user
-{%- endif %}
-{%- endif %}
+# user data or burn capacity.
 
 router = APIRouter(
     prefix="/tasks",
     tags=["worker"],
-{%- if include_auth %}
-    dependencies=[Depends(_require_admin)],
-{%- endif %}
+    dependencies=[Depends(get_admin_reader)],
 )
 
 

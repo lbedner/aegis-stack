@@ -129,6 +129,12 @@ async def is_authenticated(page: ft.Page) -> bool:
     return False
 
 
+def is_admin(page: ft.Page) -> bool:
+    """Whether whoever ``is_authenticated`` last found is an admin, as the
+    server says."""
+    return bool((get_session_state(page).current_user or {}).get("is_admin"))
+
+
 async def sign_out(page: ft.Page, *, forget_token: bool = True) -> None:
     """
     Sign the user out: revoke server-side, drop local cookies, clear

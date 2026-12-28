@@ -3,7 +3,10 @@
 Payment API endpoints.
 
 Provides checkout, transaction management, subscription management,
-and a webhook ingress endpoint for the payment provider.
+and a webhook ingress endpoint for the payment provider. With the auth
+service a buyer reads and changes their own; an admin, everyone's
+(``get_reader_scope``, ``get_writer_scope``), and gives refunds. A checkout,
+the catalog and the webhook ask nobody to sign in.
 """
 
 from collections.abc import Iterator
@@ -13,10 +16,14 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Request
 import stripe
 
+from app.components.backend.api.utils import value_errors_as
 from app.services.payment.deps import get_payment_service
 from app.core.config import settings
-from app.services.payment.service import get_catalog
-from app.services.payment.service import PaymentService
+from app.services.payment.service import (
+    AlreadyRefundedError,
+    PaymentService,
+    get_catalog,
+)
 from app.services.payment.schemas import (
     CatalogEntryResponse,
     CatalogResponse,
@@ -34,7 +41,13 @@ from app.services.payment.schemas import (
     TransactionListResponse,
     TransactionResponse,
 )
-from app.services.shared.deps import get_optional_owner_user_id
+from app.services.shared.deps import (
+    get_admin_actor,
+    get_admin_reader,
+    get_optional_owner_user_id,
+    get_reader_scope,
+    get_writer_scope,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,9 +61,7 @@ def _stripes_refusals() -> Iterator[None]:
         yield
     except (stripe.InvalidRequestError, stripe.CardError) as e:
         raise HTTPException(status_code=400, detail=e.user_message or str(e)) from e
-    except stripe.AuthenticationError as e:
-        raise HTTPException(status_code=401, detail=e.user_message or str(e)) from e
-    except stripe.StripeError as e:  # down, or too much asked of it
+    except stripe.StripeError as e:  # down, too much asked of it, a bad key
         raise HTTPException(status_code=502, detail=e.user_message or str(e)) from e
 
 
@@ -88,25 +99,18 @@ async def list_transactions(
     page_size: int = 20,
     status: str | None = None,
     service: PaymentService = Depends(get_payment_service),
+    owner: int | None = Depends(get_reader_scope),
 ) -> TransactionListResponse:
     """List transactions with pagination."""
     transactions, total = await service.get_transactions(
         page=page,
         page_size=page_size,
         status=status,
+        user_id=owner,
     )
     return TransactionListResponse(
         transactions=[
-            TransactionResponse(
-                id=t.id,  # type: ignore[arg-type]
-                provider_transaction_id=t.provider_transaction_id,
-                type=t.type,
-                status=t.status,
-                amount=t.amount,
-                currency=t.currency,
-                description=t.description,
-                created_at=t.created_at,
-            )
+            TransactionResponse.model_validate(t, from_attributes=True)
             for t in transactions
         ],
         total=total,
@@ -119,36 +123,33 @@ async def list_transactions(
 async def get_transaction(
     transaction_id: int,
     service: PaymentService = Depends(get_payment_service),
+    owner: int | None = Depends(get_reader_scope),
 ) -> TransactionResponse:
     """Get a single transaction by ID."""
     txn = await service.get_transaction_by_id(
         transaction_id,
+        user_id=owner,
     )
     if not txn:
         raise HTTPException(status_code=404, detail="Transaction not found")
-    return TransactionResponse(
-        id=txn.id,  # type: ignore[arg-type]
-        provider_transaction_id=txn.provider_transaction_id,
-        type=txn.type,
-        status=txn.status,
-        amount=txn.amount,
-        currency=txn.currency,
-        description=txn.description,
-        created_at=txn.created_at,
-    )
+    return TransactionResponse.model_validate(txn, from_attributes=True)
 
 
 # -- Refunds -----------------------------------------------------------------
 
 
-@router.post("/refund/{transaction_id}", response_model=TransactionResponse)
+@router.post(
+    "/refund/{transaction_id}",
+    response_model=TransactionResponse,
+    dependencies=[Depends(get_admin_actor)],
+)
 async def refund_transaction(
     transaction_id: int,
     request: RefundRequest,
     service: PaymentService = Depends(get_payment_service),
 ) -> TransactionResponse:
-    """Refund a transaction (full or partial)."""
-    with _stripes_refusals():
+    """Refund a transaction (full or partial): the operator's to give."""
+    with _stripes_refusals(), value_errors_as(409, AlreadyRefundedError):
         refund_txn = await service.refund_transaction(
             transaction_id=transaction_id,
             amount=request.amount,
@@ -156,16 +157,7 @@ async def refund_transaction(
         )
     if not refund_txn:
         raise HTTPException(status_code=404, detail="Transaction not found")
-    return TransactionResponse(
-        id=refund_txn.id,  # type: ignore[arg-type]
-        provider_transaction_id=refund_txn.provider_transaction_id,
-        type=refund_txn.type,
-        status=refund_txn.status,
-        amount=refund_txn.amount,
-        currency=refund_txn.currency,
-        description=refund_txn.description,
-        created_at=refund_txn.created_at,
-    )
+    return TransactionResponse.model_validate(refund_txn, from_attributes=True)
 
 
 # -- Subscriptions -----------------------------------------------------------
@@ -175,10 +167,12 @@ async def refund_transaction(
 async def list_subscriptions(
     status: str | None = None,
     service: PaymentService = Depends(get_payment_service),
+    owner: int | None = Depends(get_reader_scope),
 ) -> SubscriptionListResponse:
     """List subscriptions."""
     subs = await service.get_subscriptions(
         status=status,
+        user_id=owner,
     )
     return SubscriptionListResponse(
         subscriptions=[SubscriptionResponse.from_row(s) for s in subs],
@@ -190,10 +184,11 @@ async def list_subscriptions(
 async def cancel_subscription(
     subscription_id: int,
     service: PaymentService = Depends(get_payment_service),
+    owner: int | None = Depends(get_writer_scope),
 ) -> dict[str, str]:
     """Cancel a subscription at the end of the current billing period."""
     with _stripes_refusals():
-        sub = await service.cancel_subscription(subscription_id)
+        sub = await service.cancel_subscription(subscription_id, user_id=owner)
     if not sub:
         raise HTTPException(status_code=404, detail="Subscription not found")
     return {"status": "canceled", "cancel_at_period_end": "true"}
@@ -204,6 +199,7 @@ async def change_subscription_plan(
     subscription_id: int,
     request: ChangePlanRequest,
     service: PaymentService = Depends(get_payment_service),
+    owner: int | None = Depends(get_writer_scope),
 ) -> dict[str, str]:
     """Change the price on an existing subscription in place.
 
@@ -214,23 +210,19 @@ async def change_subscription_plan(
     is what would happen if the UI mistakenly called ``/checkout`` to
     start a fresh subscription against an already-subscribed customer).
 
-    Downstream apps typically add a user-scoped wrapper around this -
-    see ``PaymentService.change_subscription_plan``'s ``user_id``
-    argument - plus a 409 guard on ``/checkout`` to refuse fresh
-    checkouts when an active sub already exists.
+    Downstream apps typically add a 409 guard on ``/checkout`` to refuse
+    fresh checkouts when an active sub already exists.
     """
-    kwargs: dict[str, object] = {"new_price_id": request.new_price_id}
-    if request.proration_behavior is not None:
-        kwargs["proration_behavior"] = request.proration_behavior
+    # A buyer who may skip the charge has the dearer plan for nothing.
+    if owner is not None and request.proration_behavior == "none":
+        raise HTTPException(status_code=403, detail="Only an admin skips the charge.")
 
-    try:
-        with _stripes_refusals():
-            sub = await service.change_subscription_plan(subscription_id, **kwargs)
-    except ValueError as e:
-        # Service-layer guard (e.g. invalid proration_behavior). Schema
-        # validates the same set, but a direct service call from CLI /
-        # admin tooling without the schema would hit this branch.
-        raise HTTPException(status_code=400, detail=str(e)) from e
+    # Left out where unsaid: the service has the default.
+    billed = request.model_dump(include={"proration_behavior"}, exclude_none=True)
+    with _stripes_refusals(), value_errors_as(400):
+        sub = await service.change_subscription_plan(
+            subscription_id, request.new_price_id, user_id=owner, **billed
+        )
 
     if not sub:
         raise HTTPException(status_code=404, detail="Subscription not found")
@@ -248,6 +240,7 @@ async def change_subscription_plan(
 async def list_disputes(
     status: str | None = None,
     service: PaymentService = Depends(get_payment_service),
+    owner: int | None = Depends(get_reader_scope),
 ) -> DisputeListResponse:
     """List chargebacks and early fraud warnings.
 
@@ -256,22 +249,11 @@ async def list_disputes(
     """
     disputes = await service.get_disputes(
         status=status,
+        user_id=owner,
     )
     return DisputeListResponse(
         disputes=[
-            DisputeResponse(
-                id=d.id,  # type: ignore[arg-type]
-                transaction_id=d.transaction_id,
-                provider_dispute_id=d.provider_dispute_id,
-                status=d.status,
-                reason=d.reason,
-                amount=d.amount,
-                currency=d.currency,
-                evidence_due_by=d.evidence_due_by,
-                event_type=d.event_type,
-                created_at=d.created_at,
-                updated_at=d.updated_at,
-            )
+            DisputeResponse.model_validate(d, from_attributes=True)
             for d in disputes
         ],
         total=len(disputes),
@@ -282,32 +264,26 @@ async def list_disputes(
 async def get_dispute(
     dispute_id: int,
     service: PaymentService = Depends(get_payment_service),
+    owner: int | None = Depends(get_reader_scope),
 ) -> DisputeResponse:
     """Get a single dispute by id."""
     d = await service.get_dispute_by_id(
         dispute_id,
+        user_id=owner,
     )
     if not d:
         raise HTTPException(status_code=404, detail="Dispute not found")
-    return DisputeResponse(
-        id=d.id,  # type: ignore[arg-type]
-        transaction_id=d.transaction_id,
-        provider_dispute_id=d.provider_dispute_id,
-        status=d.status,
-        reason=d.reason,
-        amount=d.amount,
-        currency=d.currency,
-        evidence_due_by=d.evidence_due_by,
-        event_type=d.event_type,
-        created_at=d.created_at,
-        updated_at=d.updated_at,
-    )
+    return DisputeResponse.model_validate(d, from_attributes=True)
 
 
 # -- Status ------------------------------------------------------------------
 
 
-@router.get("/status", response_model=PaymentStatusResponse)
+@router.get(
+    "/status",
+    response_model=PaymentStatusResponse,
+    dependencies=[Depends(get_admin_reader)],
+)
 async def payment_status(
     service: PaymentService = Depends(get_payment_service),
 ) -> PaymentStatusResponse:
@@ -347,7 +323,11 @@ async def payment_catalog(
 # -- Analytics ---------------------------------------------------------------
 
 
-@router.get("/revenue-timeseries", response_model=RevenueTimeseriesResponse)
+@router.get(
+    "/revenue-timeseries",
+    response_model=RevenueTimeseriesResponse,
+    dependencies=[Depends(get_admin_reader)],
+)
 async def payment_revenue_timeseries(
     days: int = 30,
     service: PaymentService = Depends(get_payment_service),

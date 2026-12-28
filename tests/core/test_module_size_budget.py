@@ -57,15 +57,15 @@ BUDGET: dict[str, int] = {
     # 404 lines of Docker runtime reading; surfaced when the deploy component
     # gained deploy history (a third module). Debt recorded at size; the fix
     # is splitting the socket client from the readers.
-    "i18n/locales/en.py": 1356,  # agents grant/revoke
-    "i18n/locales/zh.py": 1333,  # agents grant/revoke
-    "i18n/locales/de.py": 1254,
-    "i18n/locales/es.py": 1254,
-    "i18n/locales/fr.py": 1254,
-    "i18n/locales/ja.py": 1254,
-    "i18n/locales/ru.py": 1254,
-    "i18n/locales/ko.py": 1253,
-    "i18n/locales/zh_hant.py": 1251,
+    "i18n/locales/en.py": 1359,  # agents grant/revoke
+    "i18n/locales/zh.py": 1336,  # agents grant/revoke
+    "i18n/locales/de.py": 1257,
+    "i18n/locales/es.py": 1257,
+    "i18n/locales/fr.py": 1257,
+    "i18n/locales/ja.py": 1257,
+    "i18n/locales/ru.py": 1257,
+    "i18n/locales/ko.py": 1256,
+    "i18n/locales/zh_hant.py": 1254,
     "components/frontend/controls/data_table/table.py": 750,
     # 809 not 796: BUILD_ID (3 lines), WEBSERVER_ENGINE (4) and
     # WEBSERVER_LOOP (6, its Literal wraps) had nowhere else to live,
@@ -95,7 +95,6 @@ BUDGET: dict[str, int] = {
     # kept. It was within two lines of the cap before; the split is its own job.
     "core/series.py": 501,
     "services/load_test_workloads.py": 456,
-    "components/backend/api/payment/router.py.jinja": 428,
     "services/finance/domains/investments/securities.py": 426,
 }
 

@@ -9,38 +9,16 @@ matching ``/health/``.
 
 from typing import Any
 
-from fastapi import APIRouter, Query
-{%- if include_auth %}
-from fastapi import Depends
-{%- if include_auth_rbac %}
-from app.services.auth.service import require_role
-{%- else %}
-from app.services.auth.deps import get_current_active_user
-{%- endif %}
-{%- endif %}
+from fastapi import APIRouter, Depends, Query
 
 from app.components.backend.middleware import traffic
 from app.core.config import settings
-
-{%- if include_auth %}
-
-# Operator-only - RBAC stacks gate on ``role=admin`` (DB column as source of
-# truth). Basic-auth stacks have no role concept, so fall back to "any authed
-# user." Stored at module level so tests can override via
-# ``app.dependency_overrides``.
-{%- if include_auth_rbac %}
-_require_admin = require_role("admin")
-{%- else %}
-_require_admin = get_current_active_user
-{%- endif %}
-{%- endif %}
+from app.services.shared.deps import get_admin_reader
 
 router = APIRouter(
     prefix="/traffic",
     tags=["traffic"],
-{%- if include_auth %}
-    dependencies=[Depends(_require_admin)],
-{%- endif %}
+    dependencies=[Depends(get_admin_reader)],
 )
 
 

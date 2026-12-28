@@ -11,6 +11,8 @@
 <p class="text-sm text-aegis-muted mb-6">The Overseer shows this deployment's routes, source and live data, so it opens to admins only, and this account is not one.</p>
 <p class="text-sm text-aegis-text">To make an account an admin, add its email to <code class="font-mono text-aegis-teal">ADMIN_USER_EMAILS</code> in <code class="font-mono">.env</code> and restart the server:</p>
 <pre class="mt-3 rounded border border-aegis-border bg-aegis-bg px-3 py-2 text-xs font-mono text-aegis-text overflow-x-auto">ADMIN_USER_EMAILS=["you@example.com"]</pre>
+<p class="text-sm text-aegis-text mt-6">An address on the list counts once it is verified. To vouch for it, run this in the server's shell:</p>
+<pre class="mt-3 rounded border border-aegis-border bg-aegis-bg px-3 py-2 text-xs font-mono text-aegis-text overflow-x-auto">{{ promote }}</pre>
 {% endblock %}
 
 {% block auth_footer %}

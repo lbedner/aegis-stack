@@ -29,30 +29,14 @@ from app.services.comms.service import (
     validate_email_config,
     validate_sms_config,
 )
-from fastapi import APIRouter, HTTPException
+from app.services.shared.deps import get_admin_reader
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-{%- if include_auth %}
-from fastapi import Depends
 
-from app.models.user import User
-{%- if include_auth_rbac %}
-from app.services.auth.service import require_role
-{%- else %}
-from app.services.auth.deps import get_current_active_user
-{%- endif %}
-
-# Operator-only: these endpoints proxy directly to the billed Resend /
-# Twilio / voice-provider accounts. Reachable anonymously they're an
-# instant spend-burn vector. RBAC stacks gate on ``role=admin``; basic-
-# auth stacks have no role concept, so fall back to "any authed user."
-# The router-level dep doesn't fit here because the public health /
-# status / version GETs share this router; per-handler instead.
-{%- if include_auth_rbac %}
-_require_admin = require_role("admin")
-{%- else %}
-_require_admin = get_current_active_user
-{%- endif %}
-{%- endif %}
+# An admin's, with auth: these endpoints proxy directly to the billed Resend /
+# Twilio / voice-provider accounts. Per route, because the public health /
+# status / version GETs share this router.
+ADMINS_ONLY = [Depends(get_admin_reader)]
 
 router = APIRouter(prefix="/comms", tags=["communications"])
 
@@ -91,12 +75,9 @@ class CallMakeResponse(BaseModel):
 # Email endpoints
 
 
-@router.post("/email/send", response_model=EmailSendResponse)
+@router.post("/email/send", response_model=EmailSendResponse, dependencies=ADMINS_ONLY)
 async def send_email_endpoint(
     request: SendEmailRequest,
-{%- if include_auth %}
-    _: User = Depends(_require_admin),
-{%- endif %}
 ) -> EmailSendResponse:
     """
     Send an email via Resend.
@@ -130,12 +111,9 @@ async def send_email_endpoint(
 # SMS endpoints
 
 
-@router.post("/sms/send", response_model=SMSSendResponse)
+@router.post("/sms/send", response_model=SMSSendResponse, dependencies=ADMINS_ONLY)
 async def send_sms_endpoint(
     request: SendSMSRequest,
-{%- if include_auth %}
-    _: User = Depends(_require_admin),
-{%- endif %}
 ) -> SMSSendResponse:
     """
     Send an SMS via Twilio.
@@ -170,12 +148,9 @@ async def send_sms_endpoint(
 # Voice call endpoints
 
 
-@router.post("/call/make", response_model=CallMakeResponse)
+@router.post("/call/make", response_model=CallMakeResponse, dependencies=ADMINS_ONLY)
 async def make_call_endpoint(
     request: MakeCallRequest,
-{%- if include_auth %}
-    _: User = Depends(_require_admin),
-{%- endif %}
 ) -> CallMakeResponse:
     """
     Make a voice call via Twilio.
@@ -328,11 +303,8 @@ def _resend_failed(exc: Exception) -> HTTPException:
     return HTTPException(status_code=502, detail=f"Resend: {exc}")
 
 
-@router.get("/domains", response_model=list[DomainResponse])
+@router.get("/domains", response_model=list[DomainResponse], dependencies=ADMINS_ONLY)
 async def list_domains(
-{%- if include_auth %}
-    _: User = Depends(_require_admin),
-{%- endif %}
 ) -> list[DomainResponse]:
     """The Resend account's domains and their verification status."""
     from app.services.ops.adapters.resend import ResendAdapter
@@ -344,12 +316,9 @@ async def list_domains(
     return [DomainResponse(name=d.domain, status=d.status, verified=d.verified) for d in found]
 
 
-@router.post("/domains", response_model=DomainAdded)
+@router.post("/domains", response_model=DomainAdded, dependencies=ADMINS_ONLY)
 async def add_domain(
     body: NewDomain,
-{%- if include_auth %}
-    _: User = Depends(_require_admin),
-{%- endif %}
 ) -> DomainAdded:
     """Add a sending domain (or find it) and return the DNS records it needs."""
     from app.services.ops.adapters.resend import ResendAdapter
@@ -367,12 +336,9 @@ async def add_domain(
     )
 
 
-@router.post("/domains/{domain}/check", response_model=DomainResponse)
+@router.post("/domains/{domain}/check", response_model=DomainResponse, dependencies=ADMINS_ONLY)
 async def check_domain(
     domain: str,
-{%- if include_auth %}
-    _: User = Depends(_require_admin),
-{%- endif %}
 ) -> DomainResponse:
     """Ask Resend to check the domain's DNS now and return its status."""
     from app.services.ops.adapters.resend import ResendAdapter

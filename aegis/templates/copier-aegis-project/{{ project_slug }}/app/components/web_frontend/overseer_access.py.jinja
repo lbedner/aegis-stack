@@ -44,7 +44,7 @@ from app.core.db import get_async_db
 {%- if include_auth %}
 from app.core.security import SESSION_COOKIE, verify_token
 from app.models.user import User
-from app.services.auth.deps import get_optional_user, is_admin
+from app.services.auth.deps import PROMOTE, get_optional_user, is_admin
 from app.services.auth.service import UserService, session_id_of
 from app.services.shared.deps import Actor, actor_of
 
@@ -118,7 +118,7 @@ async def overseer_gate(
 async def admin_only_page(request: Request, exc: Exception) -> Response:
     """The refusal page: who is signed in, and how an admin is made."""
     return templates.TemplateResponse(
-        request, "pages/overseer/forbidden.html", status_code=403
+        request, "pages/overseer/forbidden.html", {"promote": PROMOTE}, status_code=403
     )
 
 

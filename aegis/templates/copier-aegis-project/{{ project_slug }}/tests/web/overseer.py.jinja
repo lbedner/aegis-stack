@@ -151,7 +151,11 @@ def sign_in(
         monkeypatch.setattr(module, "last_system_status", lambda: status)
 {%- if include_auth %}
     user = User(
-        id=ADMIN_ID, email="ops@example.com", hashed_password="x", is_active=True
+        id=ADMIN_ID,
+        email="ops@example.com",
+        hashed_password="x",
+        is_active=True,
+        is_verified=True,
     )
     if "role" in User.model_fields:  # RBAC: the viewer administers users
         user.role = "admin" if admin else "user"

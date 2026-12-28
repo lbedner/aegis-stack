@@ -6,7 +6,7 @@ import json
 from collections.abc import AsyncGenerator
 
 import redis.asyncio as aioredis
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from starlette.responses import StreamingResponse
 
 from app.components.worker.events import (
@@ -17,6 +17,7 @@ from app.core import redis_streams
 from app.core.concurrency import until_closing
 from app.core.config import settings
 from app.core.log import logger
+from app.services.shared.deps import get_admin_reader
 
 router = APIRouter()
 
@@ -29,7 +30,7 @@ _XREAD_COUNT = 500
 
 
 
-@router.get("/worker/stream")
+@router.get("/worker/stream", dependencies=[Depends(get_admin_reader)])
 async def worker_event_stream(request: Request) -> StreamingResponse:
     """
     Stream real-time worker events via Server-Sent Events (SSE).

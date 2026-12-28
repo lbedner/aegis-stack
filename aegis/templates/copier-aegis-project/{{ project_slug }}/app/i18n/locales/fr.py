@@ -1137,7 +1137,10 @@ MESSAGES: dict[str, str] = {
     "auth.invalid_role": "Erreur : « {role} » n'est pas un rôle valide. Rôles valides : {valid}",
     "auth.user_promoted": "Mis à jour {email} : rôle {previous} -> {role}",
     "auth.promote_user_failed": "Erreur : impossible de promouvoir l'utilisateur : {error}",
+    "auth.promoted_unproved": "Whoever signed up with {email} keeps their password. If that was not you, delete the account and make your own with auth create-user.",
+    "auth.user_vouched": "Verified {email}.",
     "auth.help_promote_user": "Modifier le rôle d'un utilisateur (p. ex. le passer admin).",
+    "auth.help_vouch_for_user": "Verify an account's address, so ADMIN_USER_EMAILS counts for it.",
     "auth.opt_promote_email": "E-mail de l'utilisateur à mettre à jour",
     "auth.opt_promote_role": "Nouveau rôle à attribuer (user, moderator, admin)",
     # ── Finance ──────────────────────────────────────────────────────

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import func
 from sqlmodel import select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
+from sqlmodel.sql.expression import SelectOfScalar
 
 if TYPE_CHECKING:
     from app.services.payment.domains.notifications.emails import EmailDeliveryResult
@@ -36,7 +37,10 @@ from app.services.payment.adapters.providers.stripe import (
     StripeProvider,
     set_runtime_webhook_secret,
 )
-from app.services.payment.domains.charges.refunds import RefundsMixin
+from app.services.payment.domains.charges.refunds import (
+    AlreadyRefundedError,
+    RefundsMixin,
+)
 from app.services.payment.domains.reporting.revenue import ReportingMixin
 from app.services.payment.domains.base import (
     PaymentServiceBase,
@@ -58,6 +62,7 @@ def _get_provider() -> BasePaymentProvider:
 
 
 __all__ = [
+    "AlreadyRefundedError",
     "CatalogEntry",
     "PaymentService",
     "get_catalog",
@@ -289,7 +294,7 @@ class PaymentService(
             count_query = count_query.where(PaymentTransaction.status == status)
 
         if user_id is not None:
-            customer_ids = await self._customer_ids_for_user(user_id)
+            customer_ids = self._customer_ids_for_user(user_id)
             query = query.where(PaymentTransaction.customer_id.in_(customer_ids))  # type: ignore[attr-defined]
             count_query = count_query.where(
                 PaymentTransaction.customer_id.in_(customer_ids)  # type: ignore[attr-defined]
@@ -315,18 +320,11 @@ class PaymentService(
             .values(user_id=None, email=None, metadata_={})
         )
 
-    async def _customer_ids_for_user(self, user_id: int) -> list[int]:
-        """Return the list of PaymentCustomer.id rows for a given user_id.
-
-        A user might have multiple PaymentCustomer rows (one per provider).
-        Returns [-1] if the user has no customer rows so WHERE-IN queries
-        match nothing instead of everything.
-        """
-        result = await self.db.exec(
-            select(PaymentCustomer.id).where(PaymentCustomer.user_id == user_id)
-        )
-        ids = [cid for cid in result.all() if cid is not None]
-        return ids or [-1]
+    def _customer_ids_for_user(self, user_id: int) -> SelectOfScalar[int | None]:
+        """A user's ``PaymentCustomer`` ids (one per provider), as the
+        subquery a read of theirs is kept to; it matches nothing for a user
+        with none."""
+        return select(PaymentCustomer.id).where(PaymentCustomer.user_id == user_id)
 
     async def get_transaction_by_id(
         self, transaction_id: int, user_id: int | None = None
@@ -341,7 +339,7 @@ class PaymentService(
             PaymentTransaction.id == transaction_id
         )
         if user_id is not None:
-            customer_ids = await self._customer_ids_for_user(user_id)
+            customer_ids = self._customer_ids_for_user(user_id)
             query = query.where(PaymentTransaction.customer_id.in_(customer_ids))  # type: ignore[attr-defined]
         result = await self.db.exec(query)
         return result.first()

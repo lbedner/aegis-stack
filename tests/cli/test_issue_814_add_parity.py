@@ -29,6 +29,7 @@ from aegis.core.component_files import (
 from aegis.core.manual_updater import ManualUpdater
 from aegis.core.template_cleanup import ruff_executable, run_ruff_on_text
 from tests.cli.conftest import ProjectFactory
+from tests.cli.test_utils import is_for_admins
 
 # Regen shells out to ruff/git per file; serialize away from the fork-heavy
 # stacks tests like the sibling #715 suites.
@@ -102,10 +103,11 @@ class TestPromotedWiringFiles:
         """SECURITY: a fresh auth stack protects /metrics; the retrofit must
         too, not leave the pre-auth default-open render."""
         project = project_factory("base")
+        assert not is_for_admins(project, METRICS_FILE)
         updater = ManualUpdater(project)
         updater._regenerate_shared_files({**updater.answers, "include_auth": True})
 
-        assert "get_current_active_user" in (project / METRICS_FILE).read_text(), (
+        assert is_for_admins(project, METRICS_FILE), (
             "metrics endpoint left unprotected after auth add"
         )
 

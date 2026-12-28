@@ -48,7 +48,8 @@ Two responsibilities:
    their session cookie has expired (or been revoked), the very next
    `on_connect` round-trips `/auth/me`, sees a 401, and routes them to
    `/login`. The user does not get to see a stale view full of
-   placeholder text while the API silently fails behind it.
+   placeholder text while the API silently fails behind it. Someone who is
+   no longer an admin leaves the dashboard the same way.
 2. **Refresh-or-rebuild for the active view.** If a view is already on
    the page (which happens on browser refresh: Flet rebuilds the view
    tree and then fires `on_connect`), the handler calls

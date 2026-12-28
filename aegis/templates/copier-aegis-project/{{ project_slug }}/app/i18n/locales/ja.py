@@ -1137,7 +1137,10 @@ MESSAGES: dict[str, str] = {
     "auth.invalid_role": "エラー：「{role}」は有効なロールではありません。有効なロール：{valid}",
     "auth.user_promoted": "{email} を更新：ロール {previous} -> {role}",
     "auth.promote_user_failed": "エラー：ユーザーロールの変更に失敗しました：{error}",
+    "auth.promoted_unproved": "Whoever signed up with {email} keeps their password. If that was not you, delete the account and make your own with auth create-user.",
+    "auth.user_vouched": "Verified {email}.",
     "auth.help_promote_user": "ユーザーのロールを変更（例：管理者に昇格）。",
+    "auth.help_vouch_for_user": "Verify an account's address, so ADMIN_USER_EMAILS counts for it.",
     "auth.opt_promote_email": "更新対象ユーザーのメールアドレス",
     "auth.opt_promote_role": "割り当てる新しいロール（user、moderator、admin）",
     # ── Finance ──────────────────────────────────────────────────────

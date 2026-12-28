@@ -17,7 +17,11 @@ from app.components.web_frontend.rendering import dialog, go_to, toast_response
 from app.core.config import settings
 from app.services.payment.constants import PriceType, RefundReason
 from app.services.payment.deps import get_payment_service
-from app.services.payment.service import PaymentService, get_catalog
+from app.services.payment.service import (
+    AlreadyRefundedError,
+    PaymentService,
+    get_catalog,
+)
 
 router = APIRouter(prefix=overseer_payment.PARTIALS)
 
@@ -60,6 +64,8 @@ async def refund(
             amount=cents if 0 < cents < original else None,
             reason=reason,
         )
+    except AlreadyRefundedError as exc:
+        return toast_response(str(exc), "error")
     except stripe.StripeError as exc:
         return _provider_said(exc)
     if done is None:

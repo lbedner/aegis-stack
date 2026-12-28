@@ -64,12 +64,16 @@ async def bearer_header(role: str) -> dict[str, str]:
 
 
 async def ensure_load_test_user(email: str) -> None:
-    """Create the user if absent, and make it active and verified so it
-    clears ``get_current_active_user`` and ``require_admin``."""
+    """Create the user if absent, verified, so it clears ``require_admin``.
+
+    Raises ``ValueError`` for one that is there and is not active and
+    verified: whoever signed up with the address has not proved it theirs,
+    and a run is no reason to let them in."""
     import secrets
 
     from app.core.db import get_async_session
     from app.models.user import UserCreate
+    from app.services.auth.deps import PROMOTE
     from app.services.auth.service import UserService
 
     async with get_async_session() as session:
@@ -83,7 +87,9 @@ async def ensure_load_test_user(email: str) -> None:
                     password=secrets.token_urlsafe(16),
                 )
             )
-        user.is_active = True
-        user.is_verified = True
-        session.add(user)
-        await session.commit()
+            await user_service.update_user(user.id, is_verified=True)
+        elif not (user.is_active and user.is_verified):
+            raise ValueError(
+                f"Cannot sign in as {email}: the account is not active and "
+                f"verified. If it is yours: {PROMOTE}"
+            )

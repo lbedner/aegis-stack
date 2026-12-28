@@ -8842,7 +8842,7 @@ Org endpoints: <code>/api/v1/orgs/*</code></p>
 </span></code></pre></div>
 <hr />
 <h3 id="delete-authusersuser_id">DELETE /auth/users/{user_id}</h3>
-<p>Permanently delete a user. Requires <code>admin</code> role.</p>
+<p>Delete a user. Requires <code>admin</code> role. <code>POST /auth/users/{user_id}/restore</code> brings them back, unless they were deleted for good with <code>?hard=true</code>.</p>
 <p><strong>Auth:</strong> Bearer token, <code>admin</code></p>
 <p><strong>Path parameters:</strong></p>
 <table>
@@ -8886,6 +8886,10 @@ Org endpoints: <code>/api/v1/orgs/*</code></p>
 <tr>
 <td><code>404</code></td>
 <td>User not found</td>
+</tr>
+<tr>
+<td><code>409</code></td>
+<td>A service needs them there, and <code>detail</code> says why. With payment: a plan of theirs still renews</td>
 </tr>
 </tbody>
 </table>

@@ -7488,6 +7488,10 @@ disk, and picks up a plugin's the same way as its own.</p>
 <td><code>OVERSEER</code>, an <code>OverseerPage</code> (<code>app.core.overseer_pages</code>): a page of its own in Overseer, see <a href="../../services/">Services</a> (or the spec's <code>overseer_pages</code>)</td>
 </tr>
 <tr>
+<td><code>user_hooks.py</code></td>
+<td><code>keeps_user(db, user_id)</code>, why a user cannot be deleted yet, or <code>None</code>; <code>forget_user(db, user_id)</code>, which lets go of the plugin's rows before a permanent delete. Either or both</td>
+</tr>
+<tr>
 <td><code>tools.py</code></td>
 <td>tools an agent or an MCP client can be granted (<code>register_tool</code>) — declaring one in the spec's <code>agent_tools</code> is what grants it</td>
 </tr>

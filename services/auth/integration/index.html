@@ -7975,9 +7975,19 @@
 <td>Set <code>is_active=False</code>.</td>
 </tr>
 <tr>
+<td><code>why_kept</code></td>
+<td><code>(user_id: int) -&gt; str \| None</code></td>
+<td>Why a service needs the user there, so they cannot be deleted yet (a plan that still renews). <code>None</code> when they can be.</td>
+</tr>
+<tr>
 <td><code>delete_user</code></td>
 <td><code>(user_id: int) -&gt; bool</code></td>
-<td>Permanent delete. Cleans up memberships and invites first.</td>
+<td>Delete a user, keeping the row so <code>restore_user</code> can bring them back. Raises <code>UserKeptError</code> while <code>why_kept</code> has a reason.</td>
+</tr>
+<tr>
+<td><code>hard_delete_user</code></td>
+<td><code>(user_id: int) -&gt; bool</code></td>
+<td>Permanent delete. Cleans up memberships and invites first. Raises <code>UserKeptError</code> as <code>delete_user</code> does.</td>
 </tr>
 <tr>
 <td><code>list_users</code></td>

@@ -7697,6 +7697,11 @@ not what it is called:</p>
 <td>optional</td>
 </tr>
 <tr>
+<td><code>user_hooks.py</code></td>
+<td>what it says as a user is deleted: <code>keeps_user(db, user_id)</code> gives the reason they cannot be yet, or <code>None</code>; <code>forget_user(db, user_id)</code> lets go of its rows before a permanent delete. A service has either or both</td>
+<td>optional</td>
+</tr>
+<tr>
 <td><code>sources.py</code></td>
 <td>what it hands research: the sources a plugin registers</td>
 <td>optional</td>

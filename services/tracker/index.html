@@ -5859,6 +5859,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#in-overseer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        In Overseer
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#agents" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7259,6 +7270,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#in-overseer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        In Overseer
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#agents" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7316,11 +7338,11 @@
 </div>
 <h2 id="what-you-get">What You Get</h2>
 <ul>
-<li><strong>Sources</strong> - each place work is tracked, a GitHub repo. Add one over the API or with <code>tracker add</code>, or name them in <code>TRACKER_GITHUB_REPOS</code>.</li>
+<li><strong>Sources</strong> - each place work is tracked, a GitHub repo. Add one in Overseer, over the API or with <code>tracker add</code>, or name them in <code>TRACKER_GITHUB_REPOS</code>.</li>
 <li><strong>Milestones</strong> - title, state, due date, and GitHub's own open and closed counts. One deleted on GitHub is removed here.</li>
 <li><strong>Items</strong> - each issue with its body, state, labels, assignees, milestone and parent. Pull requests are kept too, marked in <code>extra</code>, and listed only when asked for.</li>
 <li><strong>Only what changed</strong> - the first sync takes everything; after it, each asks only for what changed since, and an unchanged repo costs a call or two. A very large repo is taken in over several syncs, each carrying on from the last, and a read that fails partway keeps what it read.</li>
-<li><strong>The last good copy</strong> - a sync that fails loses nothing already kept, and says why in the source's <code>error</code>, which <code>tracker sources</code>, the API and the service's health show.</li>
+<li><strong>The last good copy</strong> - a sync that fails loses nothing already kept, and says why in the source's <code>error</code>, which Overseer, <code>tracker sources</code>, the API and the service's health show.</li>
 </ul>
 <h2 id="reading-github">Reading GitHub</h2>
 <p>Either way is enough, and each source uses the first it has:</p>
@@ -7333,6 +7355,13 @@
 <p class="admonition-title">Private repos through a connected account</p>
 <p>Connecting asks for no more than sign-in does, which reads public repos. For private ones add <code>?private=1</code>: GitHub's only scope that reads them, <code>repo</code>, can also write to them. The tracker only reads. A fine-grained token is the narrower choice.</p>
 </div>
+<h2 id="in-overseer">In Overseer</h2>
+<p>With the <code>htmx</code> component, <strong>Services &gt; Tracker</strong> has three pages:</p>
+<ul>
+<li><strong>Overview</strong> - what the tracker holds, and each source with its last sync and, where that failed, why. Add a repo here, and sync or remove one from its options menu. A repo named in <code>TRACKER_GITHUB_REPOS</code> is removed there instead.</li>
+<li><strong>Milestones</strong> - how far along each is, by GitHub's own counts, and when it is due. Opening one lists its items.</li>
+<li><strong>Items</strong> - searched by title and text, and narrowed by state and source. Pull requests are left out until ticked. An item opens beside the list, with its body as it was typed, and has its own link.</li>
+</ul>
 <h2 id="agents">Agents</h2>
 <p>With the AI service on a database, the default agent reads the tracker with one tool,
 <code>tracker</code>, and is told when to by the <strong>Tracker</strong> context module, edited like
@@ -7351,6 +7380,11 @@ too. <code>aggregate("tracker.items")</code> counts items by source and mileston
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/v1/tracker/counts</code></td>
+<td>How many sources, milestones, and open and closed items it holds</td>
+</tr>
 <tr>
 <td><code>GET</code></td>
 <td><code>/api/v1/tracker/sources</code></td>
@@ -7379,11 +7413,11 @@ too. <code>aggregate("tracker.items")</code> counts items by source and mileston
 <tr>
 <td><code>GET</code></td>
 <td><code>/api/v1/tracker/items</code></td>
-<td>Items (<code>source_id</code>, <code>state</code>, <code>milestone</code>, <code>label</code>, <code>assignee</code>, <code>text</code>, <code>pull_requests</code>, <code>limit</code>), the last changed first</td>
+<td>Items (<code>source_id</code>, <code>state</code>, <code>milestone</code>, <code>number</code>, <code>label</code>, <code>assignee</code>, <code>text</code>, <code>pull_requests</code>, <code>limit</code>, <code>offset</code>), the last changed first</td>
 </tr>
 </tbody>
 </table>
-<p>The CLI has the same: <code>tracker sources</code>, <code>add</code>, <code>remove</code>, <code>sync</code>, <code>milestones</code> and <code>items</code>.</p>
+<p>The CLI has the same: <code>tracker sources</code>, <code>counts</code>, <code>add</code>, <code>remove</code>, <code>sync</code>, <code>milestones</code>, <code>items</code> and <code>item</code>, which prints one with its body.</p>
 
 
 

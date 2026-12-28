@@ -196,8 +196,9 @@ class BasePaymentProvider(ABC):
         ...
 
     @abstractmethod
-    async def cancel_subscription(self, provider_subscription_id: str) -> None:
-        """Stop charging for a subscription once its paid period ends."""
+    async def cancel_subscription(self, provider_subscription_id: str) -> str:
+        """Stop charging for a subscription once its paid period ends; the
+        status it is left in, which is over where it already was."""
         ...
 
     @abstractmethod

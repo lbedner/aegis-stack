@@ -1,7 +1,7 @@
 {# The DNS records a new sending domain needs (dialog body), and a Check
    once they are in place. #}
 {% from "components/macros/layout.html" import dialog_title, copy_button %}
-{% from "components/macros/form.html" import action %}
+{% from "components/macros/form.html" import action, cancel_button %}
 {{ dialog_title(domain, "Create these records at your registrar, then Check.") }}
 <table id="domain-records" class="w-full text-xs">
   <thead><tr class="text-left text-aegis-muted"><th class="py-1 pr-3">Type</th><th class="py-1 pr-3">Host</th><th class="py-1 pr-3">Value</th><th></th></tr></thead>
@@ -18,5 +18,5 @@
 </table>
 <div class="mt-4 flex items-center gap-3">
   {{ action("Check", 'hx-post="' ~ check_url ~ '" hx-swap="none" data-write', "primary") }}
-  <button type="button" @click="$el.closest('dialog').close()" class="text-xs text-aegis-muted hover:text-aegis-text">Close</button>
+  {{ cancel_button("Close") }}
 </div>

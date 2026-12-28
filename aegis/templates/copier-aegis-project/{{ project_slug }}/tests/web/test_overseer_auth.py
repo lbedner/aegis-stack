@@ -141,8 +141,13 @@ def _client(
         assert db is REQUEST_SESSION
         return {2: 1}
 
+    async def nobody_kept(db: Any, _user_id: int) -> str | None:
+        assert db is REQUEST_SESSION
+        return None
+
     on_session(app, REQUEST_SESSION)
     monkeypatch.setattr(overseer_auth, "load_users", users)
+    monkeypatch.setattr(overseer_auth, "load_why_kept", nobody_kept)
     monkeypatch.setattr(overseer_auth, "load_history", history)
     monkeypatch.setattr(overseer_auth, "load_people", people)
     monkeypatch.setattr(overseer_auth, "load_session", session)
@@ -410,6 +415,20 @@ class TestActions:
     def test_confirmation_names_its_target(self, signed_in: TestClient) -> None:
         response = signed_in.get("/partials/overseer/auth/confirm/delete/1")
         assert "ops@example.com" in text(one(response.text, "p"))
+
+    def test_a_user_a_service_keeps_has_no_delete_button(
+        self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def why(db: Any, user_id: int) -> str | None:
+            assert db is REQUEST_SESSION
+            return "On the Pro plan." if user_id == 1 else None
+
+        monkeypatch.setattr(overseer_auth, "load_why_kept", why)
+        response = signed_in.get("/partials/overseer/auth/confirm/delete/1")
+
+        assert "On the Pro plan." in text(one(response.text, "p"))
+        assert not select(response.text, "[hx-delete]")
+        assert self._confirm(signed_in, "delete/2").get("hx-delete")
 
     def test_session_sign_out_names_the_device(self, signed_in: TestClient) -> None:
         response = signed_in.get("/partials/overseer/auth/confirm/revoke/fam-1")

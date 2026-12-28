@@ -21,6 +21,7 @@ from sqlmodel import Field, Relationship, SQLModel
 
 
 from app.core.time import utcnow
+from app.services.payment.constants import SubscriptionStatus
 
 # ---------------------------------------------------------------------------
 # The customer references ``user.id`` only when the stack has auth; without it
@@ -195,6 +196,14 @@ class PaymentSubscription(SQLModel, table=True):
 
     # Relationships
     customer: PaymentCustomer = Relationship(back_populates="subscriptions")
+
+    @property
+    def renews(self) -> bool:
+        """Whether Stripe will charge for another period, a trial's first
+        and a failing card's next included."""
+        return self.status not in SubscriptionStatus.STOPPED and not (
+            self.cancel_at_period_end
+        )
 
 
 # ---------------------------------------------------------------------------

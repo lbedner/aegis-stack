@@ -34,6 +34,7 @@ from app.services.payment.schemas import (
     TransactionListResponse,
     TransactionResponse,
 )
+from app.services.shared.deps import get_optional_owner_user_id
 
 logger = logging.getLogger(__name__)
 
@@ -60,8 +61,10 @@ def _stripes_refusals() -> Iterator[None]:
 async def create_checkout(
     request: CheckoutRequest,
     service: PaymentService = Depends(get_payment_service),
+    buyer: int | None = Depends(get_optional_owner_user_id),
 ) -> CheckoutResponse:
-    """Create a checkout session with the payment provider."""
+    """Create a checkout session with the payment provider, for whoever is
+    signed in: what they buy is theirs here. A guest's is nobody's."""
     success_url = request.success_url or settings.PAYMENT_SUCCESS_URL
     cancel_url = request.cancel_url or settings.PAYMENT_CANCEL_URL
     with _stripes_refusals():
@@ -71,6 +74,7 @@ async def create_checkout(
             mode=request.mode,
             success_url=success_url,
             cancel_url=cancel_url,
+            user_id=buyer,
         )
     return CheckoutResponse(**result)
 

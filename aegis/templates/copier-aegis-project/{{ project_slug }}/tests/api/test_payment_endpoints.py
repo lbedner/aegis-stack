@@ -16,6 +16,7 @@ from app.core.config import settings
 from app.services.payment.deps import get_payment_service
 from app.services.payment.domains.catalog.cache import invalidate_catalog_cache
 from app.services.payment.models import PaymentProvider, PaymentTransaction
+from app.services.shared.deps import get_optional_owner_user_id
 
 PAYMENT = "/api/v1/payment"
 BUY = {"price_id": "price_x", "mode": "payment"}
@@ -115,6 +116,21 @@ def test_a_checkout_returns_where_it_says_or_where_settings_do(
         "success_url": settings.PAYMENT_SUCCESS_URL,
         "cancel_url": settings.PAYMENT_CANCEL_URL,
     } | said
+
+
+@pytest.mark.parametrize("buyer", [7, None])
+def test_a_checkout_is_for_whoever_is_signed_in(
+    app: FastAPI, client: TestClient, checkout: AsyncMock, buyer: int | None
+) -> None:
+    """Or their plan is nobody's here: they could not see it, stop it, or be
+    kept from deletion while it renews. A guest may still buy."""
+    app.dependency_overrides[get_optional_owner_user_id] = lambda: buyer
+    try:
+        assert client.post(f"{PAYMENT}/checkout", json=BUY).status_code == 200
+    finally:
+        app.dependency_overrides.pop(get_optional_owner_user_id)
+
+    assert checkout.call_args.kwargs["user_id"] == buyer
 
 
 @pytest.mark.parametrize(

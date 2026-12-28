@@ -351,6 +351,11 @@ async def _sessions_context(
     }
 
 
+async def load_why_kept(db: AsyncSession, user_id: int) -> str | None:
+    """Why a user cannot be deleted yet (``UserService.why_kept``)."""
+    return await UserService(db).why_kept(user_id)
+
+
 def _user_confirmation(action: str, user: UserResponse) -> dict[str, str]:
     base = f"/api/v1/auth/users/{user.id}"
     if action == "delete":
@@ -428,7 +433,11 @@ async def confirmation(
     session."""
     if action in ("activate", "deactivate", "delete"):
         user = next((u for u in await load_users(db) if str(u.id) == target), None)
-        return _user_confirmation(action, user) if user else None
+        if user is None:
+            return None
+        if action == "delete" and (kept := await load_why_kept(db, user.id)):
+            return {"title": f"{user.email} can't be deleted yet", "body": kept}
+        return _user_confirmation(action, user)
     if action == "revoke":
         session = await load_session(db, target)
         if session is None or not _may_sign_out(session, viewer, current):

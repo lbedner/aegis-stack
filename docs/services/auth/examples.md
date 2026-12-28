@@ -688,7 +688,8 @@ await audit.emit("myfeature.action_taken", actor_id=user.id, detail="extra conte
 | `auth.user_updated` | User profile updated |
 | `auth.user_activated` | User re-activated by admin |
 | `auth.user_deactivated` | User deactivated by admin |
-| `auth.user_deleted` | User permanently deleted |
+| `auth.user_deleted` | User deleted; can be restored |
+| `auth.user_hard_deleted` | User deleted for good |
 | `auth.org_created` | Organization created |
 | `auth.org_updated` | Organization updated |
 | `auth.org_deleted` | Organization deleted |

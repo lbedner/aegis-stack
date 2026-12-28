@@ -185,10 +185,11 @@ class _GitHub:
     def verdict(self) -> tuple[str, str]:
         return self.statuses[-1]
 
-    def __call__(self, path: str, *args: str) -> Any:
+    def __call__(self, path: str, *args: str, token: str | None = None) -> Any:
         if path.endswith("/statuses?per_page=100"):
             return [self.held]
         if "/statuses/" in path:
+            assert token == "illiana's", "posted by the bot any pull request can be"
             sent = dict(a.split("=", 1) for a in args if "=" in a)
             self.statuses.append((path.rsplit("/", 1)[1], sent["state"]))
         elif "/labels/" in path:
@@ -213,6 +214,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, github: _GitHub, **env: str) -> None:
         "ACTION": "synchronize",
         "ACTOR": "someone",
         "RUN_URL": "https://example.com",
+        "STATUS_TOKEN": "illiana's",
     } | env
     for name, value in given.items():
         monkeypatch.setenv(name, value)

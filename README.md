@@ -264,6 +264,10 @@ Aegis Stack is the orchestration layer. Services and components wire into best-i
 </tr>
 </table>
 
+## Contributing
+
+Pull requests are welcome, and so are the ones your coding agent writes. [CONTRIBUTING.md](https://github.com/lbedner/aegis-stack/blob/main/CONTRIBUTING.md) says how to pick an issue, set up, and what to run.
+
 ## For The Veterans
 
 <img src="docs/images/ron-swanson.webp" alt="Ron Swanson" width="480">

@@ -19,6 +19,9 @@ on:
     paths:
       - '.github/workflows/slow-suites.yml'
 
+permissions:
+  contents: read
+
 concurrency:
   group: slow-suites-${{ github.ref }}
   cancel-in-progress: true
@@ -46,12 +49,12 @@ jobs:
       # update` against this checkout as the template, and copier checks
       # out the target version tag inside it. A shallow clone has no tags,
       # so the update fails with "pathspec 'vX.Y.Z' did not match".
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"

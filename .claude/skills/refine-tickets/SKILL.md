@@ -1,13 +1,14 @@
 ---
 name: refine-tickets
-description: Use when refining the open tickets on this repository ("refine the backlog", "go through the tickets", "what can be worked on in parallel"). Covers closing what is done or unwanted, fixing stale tickets, and labelling each with the lanes (parts of the stack) its fix would change.
+description: Use when refining the open tickets on this repository ("refine the backlog", "go through the tickets", "what can be worked on in parallel"). Covers closing what is done or unwanted, fixing stale tickets, labelling each with the lanes (parts of the stack) its fix would change, and marking the ones an outside contributor or their agent can pick up.
 ---
 
 # Refine tickets
 
-Two passes over the open tickets: clean them up, then say which lane each is
-in, so tickets in different lanes can be built side by side in their own
-worktrees.
+Three passes over the open tickets: clean them up, say which lane each is in,
+so tickets in different lanes can be built side by side in their own worktrees,
+then mark the ones a stranger can take. `CONTRIBUTING.md` sends people to those
+labels, so an empty one is a dead end.
 
 ## When to use
 
@@ -43,17 +44,33 @@ proposal is approved.
      pieces) adds `lane:shared`.
    - Go one level deeper (`lane:meetings.bot`) only for a lane too crowded to
      work in parallel.
-4. Show one table: ticket, proposed change and its evidence, lanes. Wait for
-   approval.
-5. Apply what was approved with `gh issue close|edit|comment`. Create a missing
-   label first: `gh label create lane:<part> --force`.
-6. Report what can run side by side: one ticket per lane, none of them sharing
+4. Mark who can take each ticket that stays open. The labels add up, and most
+   tickets get none:
+   - `agent-ready`: the ticket alone is enough to build from. It says what is
+     wrong or wanted, has a list each line of which is checkable, names files
+     that exist on `main`, and leaves no decision open.
+   - `good first issue`: `agent-ready`, one small pull request, no knowledge of
+     the rest of the codebase needed, and nothing `CONTRIBUTING.md` lists under
+     "Things I always read myself".
+   - None of them on a tracker, a ticket that waits on another, one somebody
+     has claimed in a comment, or one that needs a private repo or stack.
+   - Take a label off when it no longer holds. A ticket one edit short of
+     `agent-ready` gets that edit proposed in step 2's terms.
+   - `agent` is not one of these: it is for tickets about agents.
+5. Show one table: ticket, proposed change and its evidence, lanes, who can
+   take it. Say how many open tickets each of the two labels would have.
+   Wait for approval.
+6. Apply what was approved with `gh issue close|edit|comment`. Create a missing
+   label first: `gh label create <label> --force`.
+7. Report what can run side by side: one ticket per lane, none of them sharing
    a lane, and `lane:shared` tickets on their own.
 
 ## Gates
 
 - Every open ticket is either proposed for a change or has at least one
   `lane:` label.
+- `good first issue` and `agent-ready` each have open tickets, or the report
+  says why one is empty.
 
 ## Pitfalls
 
@@ -62,4 +79,7 @@ proposal is approved.
 - A generated app knows only the parts it was built with, so for any other
   part use the manifest in `aegis/core/components.py` or
   `aegis/core/services.py` that lists the file.
-- Changing a ticket is visible to others, so nothing is applied before step 4.
+- A ticket labelled from its title sends a stranger to build something already
+  done or already decided against, so check it against `main` first.
+- Changing a ticket is visible to others, so nothing is applied before step 5
+  is approved.

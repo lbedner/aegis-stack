@@ -25,6 +25,10 @@ on:
     - cron: '0 7 * * *'
   workflow_dispatch: {}
 
+permissions:
+  contents: read
+  pull-requests: read  # the files a pull request changes
+
 concurrency:
   group: stack-matrix-${{ github.ref }}
   cancel-in-progress: true
@@ -74,7 +78,7 @@ jobs:
       # from a copy of it, the commit alone as their own checkout was (no
       # history, no tags). No credentials are kept, so none ride along in
       # the copy. Uncompressed: the tree is mostly compressed media.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         if: steps.paths.outputs.stack == 'true'
         with:
           persist-credentials: false
@@ -85,7 +89,7 @@ jobs:
 
       - name: Hand it over
         if: steps.paths.outputs.stack == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: repo
           path: ${{ runner.temp }}/repo.tar
@@ -151,7 +155,7 @@ jobs:
       # ``changes``' copy of the commit, from the run's artifacts, not GitHub.
       - &get-repo
         name: Get the commit
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: repo
       - &unpack-repo
@@ -159,7 +163,7 @@ jobs:
         run: tar -xf repo.tar && rm repo.tar
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
@@ -194,7 +198,7 @@ jobs:
       - *unpack-repo
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
@@ -233,7 +237,7 @@ jobs:
       - *unpack-repo
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
@@ -264,7 +268,7 @@ jobs:
       - *unpack-repo
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
@@ -319,12 +323,12 @@ jobs:
       pull-requests: write  # her comment, and her threads on the lines
       issues: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
@@ -375,7 +379,7 @@ jobs:
       - name: Illiana's token
         id: app
         if: steps.key.outputs.app == 'yes'
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
         with:
           app-id: ${{ secrets.ILLIANA_APP_ID }}
           private-key: ${{ secrets.ILLIANA_APP_PRIVATE_KEY }}
@@ -409,6 +413,22 @@ jobs:
       - name: Illiana's verdict
         run: exit "${{ steps.findings.outputs.code }}"
 
+  # The required check for all of the above: a stack that fails, or its audit,
+  # holds the merge. A pull request no stack depends on skips them, and passes.
+  # ``conformance`` is required by its own name. A new job goes in ``needs``
+  # (tests/core/test_ci_outside_prs.py).
+  stacks:
+    name: Stacks
+    if: always()
+    needs: [changes, validate, audit, validate-extras, matrix-complete]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed, or was not needed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")'
+
   # The ai_evals stack's datasets (evals/), scored on a real model: what
   # the scripted plays (``validate (ai_evals)``) cannot tell, whether the
   # model itself still reads before it answers. Advisory while the cases
@@ -425,7 +445,7 @@ jobs:
       - *unpack-repo
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"

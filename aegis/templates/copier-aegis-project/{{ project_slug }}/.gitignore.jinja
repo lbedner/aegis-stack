@@ -54,6 +54,9 @@ coverage.xml
 
 # Django stuff:
 *.log
+{%- if include_runner %}
+.runner-folders.yml
+{%- endif %}
 {%- if include_inference %}
 .kokoro.pid
 .splash.*

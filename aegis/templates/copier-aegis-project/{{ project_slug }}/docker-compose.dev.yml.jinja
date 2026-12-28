@@ -192,9 +192,11 @@ services:
 {%- if include_runner %}
 
   runner:{# runner run, answering what the app asks of a coding agent; on
-    this machine only, with the developer's agent login. It sees the
-    host's home at the same path (HOME too), so RUNNER_REPO, the agent's
-    user skills and the other repos on disk read as they do on the host.
+    this machine only, with the developer's agent login. make serve
+    mounts what it works in, at the host's paths (HOME too):
+    RUNNER_REPO, its worktrees, RUNNER_FOLDERS and the agent's own folder
+    (scripts/runner_folders.py). Never the whole home: Docker follows
+    every file change under a mount.
     Its keys (RUNNER_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, the command) live in
     .env.runner (and, with meetings, .env.meetings-runner, where a stack
     still has that file from before the runner was a component); .env
@@ -211,7 +213,8 @@ services:
         FROM app
         # No git hooks: a checkout's are installed for its host (pre-commit's
         # runs the host's .venv), and the agent runs the checks itself.
-        RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* && git config --system --add safe.directory '*' && git config --system core.hooksPath /dev/null
+        # Nor is a worktree forgotten for being out of sight here.
+        RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* && git config --system --add safe.directory '*' && git config --system core.hooksPath /dev/null && git config --system gc.worktreePruneExpire never
         RUN curl -fsSL https://claude.ai/install.sh | bash && ln -s /root/.local/bin/claude /usr/local/bin/claude
     init: true
     restart: unless-stopped
@@ -233,7 +236,6 @@ services:
       - RUNNER_URL=http://webserver:${PORT:-8000}
     volumes:
       - .:/code
-      - ${HOME}:${HOME}
     depends_on:
       - webserver
     profiles:

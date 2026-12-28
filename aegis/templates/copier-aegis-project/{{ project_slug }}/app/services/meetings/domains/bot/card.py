@@ -233,15 +233,15 @@ class Card:
 
     @contextmanager
     def watching(
-        self, answers: Callable[[], int | None], wake: Callable[[], None]
+        self, answers: Callable[[str], int | None], wake: Callable[[], None]
     ) -> Iterator[None]:
         """Her turns' steps (``steps.watching``) and the cards they draw
         (``steps.drawing``) on this card, under the question each is for
-        (``answers``: None, for none), ``wake`` told of each."""
+        (``answers``, given its tool: None, for none), ``wake`` told of each."""
 
         def told(keep: Callable[[str, int], None]) -> Callable[..., None]:
-            def tell(what: str, *_call: Any) -> None:
-                if (moment := answers()) is not None:
+            def tell(what: str, tool: str = "", *_given: Any) -> None:
+                if (moment := answers(tool)) is not None:
                     keep(what, moment)
                     wake()
 

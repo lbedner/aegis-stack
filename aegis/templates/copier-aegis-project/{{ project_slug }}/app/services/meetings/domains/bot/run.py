@@ -25,10 +25,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.components.runner.runs import watching as runs_watching
 from app.core.config import settings
 from app.core.db import get_async_session
+from app.core.hooks import bound
 from app.core.log import logger
 from app.core.tools import acting_as
 from app.services.meetings.domains.accounts.service import pick, sent_as
-from app.services.meetings.domains.actions.live import ASKED
+from app.services.meetings.domains.actions.live import ASKED, MEETING
 from app.services.meetings.domains.actions.queries import answered_in, going_in
 from app.services.meetings.domains.bot import card
 from app.services.meetings.domains.bot.answers import Answers
@@ -56,6 +57,7 @@ from app.services.meetings.models import (
     PagesShown,
     Took,
 )
+from app.services.meetings.queries import status_of
 from app.services.meetings.service import JOINS, MeetingsService, notes_writer
 
 POLL_SECONDS = 2.0
@@ -99,8 +101,8 @@ class _Pulse:
     is no longer one the run should be in (asked to leave, or failed by
     another process). Each beat also reads, for its card, its pages, the
     call's runs not yet done (``going``) and its last answers (``answered``);
-    those two, while any is going or once wanted (``soon``), between beats
-    too, every ``GOING_SECONDS``."""
+    all but its pages, while any is going or once wanted (``soon``), between
+    beats too, every ``GOING_SECONDS``."""
 
     def __init__(self, meeting_id: int) -> None:
         self.meeting_id = meeting_id
@@ -109,7 +111,7 @@ class _Pulse:
         self.answered: list[Going] = []  # its last answers, for the card's trail
         self.pages: PagesShown | None = None  # what its card shows between answers
         self.wanted = False
-        self.staying = True  # what the last beat read, whoever took it
+        self.staying = True  # what was last read, whoever read it
         self.woken = asyncio.Event()
 
     def soon(self) -> None:
@@ -131,22 +133,20 @@ class _Pulse:
 
     async def still_wanted(self) -> bool:
         now = asyncio.get_running_loop().time()
-        if now - self.last >= BEAT_SECONDS:
-            self.last = self.read = now
-            async with get_async_session() as session:
-                await self._read(session)
+        beat = now - self.last >= BEAT_SECONDS
+        going = self.going and now - self.read >= GOING_SECONDS
+        if not (beat or self.wanted or going):
+            return self.staying
+        self.last = now if beat else self.last
+        self.read, self.wanted = now, False
+        async with get_async_session() as session:
+            self.going = await going_in(session, self.meeting_id)
+            self.answered = await answered_in(session, self.meeting_id)
+            if beat:
                 self.pages = await pages_shown(session, self.meeting_id)
-                status = await heartbeat(session, self.meeting_id)
-                self.staying = status in STILL_WANTED
-        if self.wanted or (self.going and now - self.read >= GOING_SECONDS):
-            self.read, self.wanted = now, False
-            async with get_async_session() as session:
-                await self._read(session)
+            status = await (heartbeat if beat else status_of)(session, self.meeting_id)
+            self.staying = status in STILL_WANTED
         return self.staying
-
-    async def _read(self, session: AsyncSession) -> None:
-        self.going = await going_in(session, self.meeting_id)
-        self.answered = await answered_in(session, self.meeting_id)
 
 
 async def _move(
@@ -218,8 +218,7 @@ async def _stay(
                 await asyncio.sleep(POLL_SECONDS)
                 continue
             gone_since = None
-            # Captions still off: button or shortcut tried again on the
-            # beat, not on every look.
+            # Captions still off: tried again on the beat, not every look.
             if not shown.captions and loop.time() - captions_tried >= BEAT_SECONDS:
                 captions_tried = loop.time()
                 shown.captions = await call.turn_on_captions()
@@ -236,7 +235,7 @@ async def _stay(
                     await answering.answer(session)
             await answering.mic()
             hearing.settle(transcript.spoke, loop.time())
-            if not await pulse.still_wanted():
+            if not await pulse.still_wanted() and not answering.finishing():
                 return
             saying = answering.saying()
             shown.pages.watched = alone_since is None  # someone is there
@@ -266,8 +265,7 @@ async def _stay(
                 )
                 return
             # Quick while she answers too: a stop is heard at the next look.
-            busy = bool(saying) or bool(answering.waiting)
-            await pulse.nap(between(bool(transcript.held), busy))
+            await pulse.nap(between(bool(transcript.held), answering.busy()))
     finally:
         if rest := transcript.rest():
             async with get_async_session() as session:
@@ -388,14 +386,14 @@ async def _in_call(
     await call.watch_captions(moved)
     answering: Answers | None = None
 
-    def answers() -> int | None:
+    def answers(tool: str) -> int | None:
         """The question a step or card of her turns here (live, or answered
         in the app) is for, and, for one put to her, that she looks it up."""
         moment = ASKED.get()
-        return moment if answering is None else answering.looking_up(moment)
+        return moment if answering is None else answering.looking_up(moment, tool)
 
-    # What is started inside (her live call, her answers) carries them.
-    with shown.watching(answers, pulse.soon), runs_watching(pulse.soon):
+    watching = shown.watching(answers, pulse.soon)
+    with bound(MEETING, meeting_id), watching, runs_watching(pulse.soon):
         async with live(
             call, voice, engine, meeting.owner_user_id, ledger
         ) as her_voice:

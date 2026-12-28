@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
+import contextvars
 from typing import TYPE_CHECKING, Any
 
 from app.core.config import settings
@@ -194,6 +195,8 @@ async def live_voice(
         yield None
         return
     calls: list[asyncio.Task[str]] = []
+    # Every call's, not that of the question that opens one again.
+    opened_in = contextvars.copy_context()
 
     async def dial(realtime: Any = None) -> bool:
         """A call up into the conversation (built afresh, but for the
@@ -217,7 +220,8 @@ async def live_voice(
                 owner_user_id=owner_user_id,
                 alongside=spoken.carry,
                 on_turn=spoken.turned,
-            )
+            ),
+            context=opened_in.copy(),
         )
         calls.append(call)
         up = asyncio.create_task(spoken.ready.wait())

@@ -31,6 +31,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.components.runner.models import DONE
 from app.core.log import logger
 from app.services.meetings.domains.actions import runs
+from app.services.meetings.domains.actions.live import LEAVE_MEETING
 from app.services.meetings.domains.actions.queries import answered
 from app.services.meetings.domains.bot.meet import SPOKEN_TAIL
 from app.services.meetings.domains.bot.voice import sentences, spoken
@@ -49,6 +50,8 @@ NOT_FOUND = "Sorry, I couldn't find that."
 CARRY_ON = (
     "You were cut off. Carry on from where you were cut off, without starting over."
 )
+# How long an answer keeps her in a call she was asked to leave: her goodbye.
+GOODBYE_SECONDS = 20.0
 # A run on a line telling her to go on, said back to her: not a question.
 WENT_ON = "Taken as told to go on."
 
@@ -80,6 +83,7 @@ class Answers:
         self.said_last: tuple[int | None, list[str], list[float]] | None = None
         self.kept: list[tuple[int | None, str]] | None = None
         self.cut_short: set[int] = set()  # cut off live before it was back
+        self.leave_by: float | None = None  # asked to leave: gone by then
 
     async def heard(self, db: AsyncSession, made: list[tuple[int, str]]) -> None:
         """New moments (id, kind): a stop drops everything (``_stop``), a
@@ -195,14 +199,15 @@ class Answers:
         await self.call.hush()
         return queued
 
-    def looking_up(self, moment: int | None) -> int | None:
+    def looking_up(self, moment: int | None, tool: str = "") -> int | None:
         """A step of her turn (a tool call, ``steps.watching``) answering
         ``moment`` (its run's, ``actions.live.ASKED``): one of her live
         call's has none, and is a step of the oldest question waited on, the
-        one it answers. She is looking that one up; the moment it is for."""
+        one it answers. She is looking that one up, unless ``tool`` looks
+        nothing up (``LEAVE_MEETING``); the moment it is for."""
         if moment is None:
             moment = min(self.waiting, key=self.waiting.__getitem__, default=None)
-        if moment in self.waiting:
+        if moment in self.waiting and tool != LEAVE_MEETING:
             self.looked.add(moment)
         return moment
 
@@ -212,6 +217,19 @@ class Answers:
         now = asyncio.get_running_loop().time()
         self.ends = {m: end for m, end in self.ends.items() if end > now}
         return set(self.ends)
+
+    def finishing(self) -> bool:
+        """Asked to leave, whether she has still to say an answer (her
+        goodbye), or is saying it: for ``GOODBYE_SECONDS`` at most."""
+        now = asyncio.get_running_loop().time()
+        if self.leave_by is None:
+            self.leave_by = now + GOODBYE_SECONDS
+        playing = now < self.call.until + SPOKEN_TAIL
+        return now < self.leave_by and (self.busy() or playing)
+
+    def busy(self) -> bool:
+        """Whether she has an answer still to say, or is saying one."""
+        return bool(self.waiting or self.saying())
 
     def talk(self) -> tuple[float, str]:
         """When what she says has played, and what she last said: her own
@@ -224,7 +242,7 @@ class Answers:
         and opened as she spoke, her first words were lost."""
         if self.voice is None:
             return
-        if self.waiting or self.saying():
+        if self.busy():
             await self.call.unmute()
         elif asyncio.get_running_loop().time() >= self.call.until + SPOKEN_TAIL:
             await self.call.hush()

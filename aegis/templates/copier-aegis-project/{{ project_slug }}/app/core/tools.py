@@ -131,6 +131,9 @@ class RegisteredTool:
     doing: str | None = None
     # Its result names approval cards (``chat_transcript.card_component``).
     cards: bool = False
+    # Whether the turn being built is one it answers in (``on_offer``); None,
+    # for a tool offered wherever it is granted.
+    offered: Callable[[], bool] | None = None
 
     @functools.cached_property
     def served(self) -> ToolFunc:
@@ -303,9 +306,11 @@ def register_tool(
     replace: bool = False,
     doing: str | None = None,
     cards: bool = False,
+    offered: Callable[[], bool] | None = None,
 ) -> None:
     """Register a callable under a tool name. ``cards``: its result names
     approval cards, which every chat UI draws (``card_tool_names``).
+    ``offered``: the turns it is for, granted or not (``on_offer``).
 
     A tool that declares no ``effect`` is treated as ``writes``: default-deny,
     so a write that forgets to say so stays a visible native call and never
@@ -333,8 +338,21 @@ def register_tool(
         effect=effect,
         admin=admin,
         doing=doing,
-        # A rebind (a plugin, a test double) keeps drawing its cards.
+        # A rebind (a plugin, a test double) keeps drawing its cards, and the
+        # turns it is for.
         cards=cards or (existing is not None and existing.cards),
+        offered=offered or (existing.offered if existing is not None else None),
+    )
+
+
+def on_offer(granted: Iterable[str]) -> tuple[str, ...]:
+    """The tools of the turn being built: those ``granted`` it, and those
+    that answer only some turns (``register_tool(offered=)``: on a page, in
+    a meeting) on one of those, whatever is granted, and on no other."""
+    some = {t.name: t.offered() for t in _registry.values() if t.offered}
+    return (
+        *(name for name in granted if name not in some),
+        *(name for name, here in some.items() if here),
     )
 
 

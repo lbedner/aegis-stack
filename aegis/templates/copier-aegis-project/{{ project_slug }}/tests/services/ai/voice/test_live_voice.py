@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import AbstractAsyncContextManager
+from contextvars import ContextVar
 import time
 from typing import Any
 
@@ -238,6 +239,35 @@ async def test_a_call_the_provider_ends_is_opened_again_for_the_next_question(
         assert again.live.sent == ["Who owns billing?"]
         assert built["conversation"] is first
         assert voice.told == set()  # the new call has heard nothing yet
+
+
+async def test_a_call_opened_again_is_not_the_questions_that_opened_it(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What she does in the new call is the call's, as in the first: under
+    the question that opened it again, every later step was that one's."""
+    question: ContextVar[str | None] = ContextVar("question", default=None)
+    seen: list[str | None] = []
+    drive = module.drive
+
+    async def watched(*args: Any, **kwargs: Any) -> str:
+        seen.append(question.get())
+        return await drive(*args, **kwargs)
+
+    monkeypatch.setattr(module, "drive", watched)
+    dropped = FakeRealtime([], after_text=True)
+    again = FakeRealtime(ANSWER, after_text=True)
+    ended = asyncio.Event()
+
+    calls = [dropped, again]
+    async with _her(async_db_session, monkeypatch, calls, [], ended=ended) as voice:
+        assert voice is not None
+        await dropped.live.close()
+        await asyncio.wait_for(ended.wait(), 5)
+        question.set("who owns billing")
+        await voice.ask("Who owns billing?")
+
+    assert seen == [None, None]
 
 
 async def test_two_questions_after_a_drop_open_one_call(

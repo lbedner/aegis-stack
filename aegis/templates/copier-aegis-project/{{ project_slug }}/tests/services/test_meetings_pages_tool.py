@@ -1,16 +1,18 @@
-"""Her pages by voice (``meetings.tools.meeting_pages``): in a
-call she lists the pages, shows some of them by title on her tile, or
-stops them; the meeting is the one she is answering in. One tool, the
-action its argument."""
+"""What she does by voice in the call she is in (``meetings.tools``): lists
+the pages, shows some of them by title on her tile, or stops them
+(``meeting_pages``: one tool, the action its argument), and leaves
+(``leave_meeting``)."""
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.tools import Refused, acting_as, result_data
+from app.core.tools import Refused, acting_as, on_offer, result_data
 from app.services.meetings import tools
 from app.services.meetings.domains.actions.live import asking
+from app.services.meetings.domains.bot.row import transition
+from app.services.meetings.domains.moments.detectors import ADDRESSED
 from app.services.meetings.domains.pages.service import PagesService
-from app.services.meetings.models import PageIn
+from app.services.meetings.models import Meeting, MeetingStatus, PageIn
 from tests._meetings import asked_a_question
 from tests._session import opens
 
@@ -29,7 +31,7 @@ async def test_in_a_call_she_shows_pages_by_title_and_stops_them(
     await svc.add(PageIn(title="Goals", text="Ship pages"))
     meeting, moment = await asked_a_question(async_db_session, 1)
 
-    with acting_as(1, "assistant"), asking(moment):
+    with acting_as(1, "assistant"), asking(moment, ADDRESSED, meeting):
         listed = result_data(await tools.meeting_pages())
         shown = result_data(
             await tools.meeting_pages("show", ["goals", "top bugs"], seconds=30)
@@ -51,3 +53,32 @@ async def test_outside_a_call_there_is_no_meeting_to_show_them_in() -> None:
         refused = await tools.meeting_pages("show", ["Top bugs"])
 
     assert isinstance(refused, Refused)
+
+
+async def test_asked_to_leave_the_call_she_is_in_she_leaves_it(
+    async_db_session: AsyncSession,
+) -> None:
+    meeting, moment = await asked_a_question(
+        async_db_session, 1, status=MeetingStatus.IN_CALL
+    )
+    row = await async_db_session.get_one(Meeting, meeting)
+
+    with acting_as(1, "assistant"), asking(moment, ADDRESSED, meeting):
+        assert "leave_meeting" in on_offer(())
+        left = result_data(await tools.leave_meeting())
+        await async_db_session.refresh(row)
+        assert row.status == MeetingStatus.LEAVING
+        await transition(
+            async_db_session, meeting, MeetingStatus.LEFT, from_=(row.status,)
+        )
+        over = await tools.leave_meeting()
+
+    assert left["meeting_id"] == meeting
+    assert isinstance(over, Refused)
+
+
+async def test_outside_a_call_there_is_none_to_leave() -> None:
+    """Nor for a question nobody put to her, asked of her in the app."""
+    with acting_as(1, "assistant"), asking(1, "question", 1):
+        assert "leave_meeting" not in on_offer(("leave_meeting",))
+        assert isinstance(await tools.leave_meeting(), Refused)

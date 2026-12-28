@@ -9,6 +9,10 @@
 
 ### Added
 
+- **Asked to leave a meeting, she leaves it.** Someone in the call says
+  "Illiana, you can leave now", and she says goodbye and goes. She has the
+  tool (`leave_meeting`) only when answering someone in a call; any tool can
+  say which turns it is for (`register_tool(offered=)`).
 - **A thing's routes are tested from its facts.** A test class says where it
   is, what it needs, what it may take and what it refuses, and inherits what it
   has routes for: `Creates`, `Reads`, `Lists`, `Updates`, `Deletes`, `Acts`
@@ -82,6 +86,19 @@
 
 ### Fixed
 
+- **The dev stack's runner no longer mounts your whole home folder.** Docker
+  followed every file change in it, and on a Mac the system's file-event
+  service could take all the memory. It now sees its repository, that one's
+  worktrees, `~/.claude` and your git settings; name any other folder the
+  agent should read in `RUNNER_FOLDERS` (`.env.runner`).
+- **A run no longer makes git forget worktrees the runner cannot see.** It
+  pruned the repository's worktrees first; now only its own, deleted by hand,
+  is made again. A repository that is not there is said, not taken for a bad
+  branch name.
+- **A question in a meeting is put to her once, however often Meet draws its
+  caption again.** Captions laid out again more than three seconds after they
+  were said were taken as said again: a second line in the transcript, and
+  her answer asked again.
 - **An OFX or QFX statement with no transactions in it imports as empty,**
   rather than failing; and finance projects type-check with ofxtools 1.5.
 - **A bank account you deleted stays deleted when its bank syncs again**

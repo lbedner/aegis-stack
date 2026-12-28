@@ -2,9 +2,8 @@
 beside the app, answering what the app asks of a coding agent.
 
 Dev only, like deploy-agent: it acts with the developer's agent login and
-their repositories. It sees the host's home at the same path, so a repo
-path, the agent's user skills and other repos on disk read as they do on
-the host. Its keys come from its own optional env file, never ``.env``,
+their repositories, each at the path it has on the host
+(``scripts/runner_folders.py``). Its keys come from its own optional env file, never ``.env``,
 where the app refuses a key it does not know; nor does ``.env`` reach it,
 so the app's secrets stay out of the agent's environment.
 """
@@ -82,8 +81,9 @@ def test_a_stack_with_it_runs_one_in_dev(meetings: bool, keys: list[str]) -> Non
     assert runner["profiles"] == ["dev"]
     assert runner["command"] == ["runner"]
     assert runner["healthcheck"] == {"disable": True}  # it serves nothing
-    # The host's home, where the host has it.
-    assert "${HOME}:${HOME}" in runner["volumes"]
+    # What it works in is ``make serve``'s to mount. Never the whole home:
+    # Docker follows every file change under it, which ran a Mac out of memory.
+    assert runner["volumes"] == [".:/code"]
     assert "HOME=${HOME}" in runner["environment"]
     # Its keys, and never the app's .env.
     assert runner["env_file"] == [{"path": key, "required": False} for key in keys]

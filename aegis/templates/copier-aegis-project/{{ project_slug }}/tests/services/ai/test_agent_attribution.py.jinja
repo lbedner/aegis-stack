@@ -458,6 +458,27 @@ class TestAgentGrantsReachTheApiChatPath:
         assert turn.built["tools"] == []
         assert turn.built["capabilities"] == []
 
+    async def test_what_only_some_turns_can_do_is_offered_on_those_alone(
+        self, turn: Turn
+    ) -> None:
+        """A tool that answers only some turns (in a meeting, on a page) is
+        built in on those, granted or not, and on no other."""
+        from app.core.tools import register_tool, unregister_tool
+
+        here = False
+
+        async def only_here() -> None: ...
+
+        register_tool("only_here", only_here, effect="read", offered=lambda: here)
+        try:
+            await turn.service.chat("hello")
+            assert turn.built["tools"] == []
+            here = True
+            await turn.service.chat("hello")
+            assert [inspect.unwrap(t) for t in turn.built["tools"]] == [only_here]
+        finally:
+            unregister_tool("only_here")
+
 
 class TestAgentSlugSelection:
     """chat() and stream_chat() resolve the caller-requested agent row."""

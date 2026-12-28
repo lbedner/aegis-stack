@@ -19,7 +19,7 @@ from app.core.concurrency import background
 from app.core.db import get_async_session
 from app.core.log import logger
 from app.services.meetings.domains.actions import queries
-from app.services.meetings.domains.actions.live import aloud, asking
+from app.services.meetings.domains.actions.live import asking
 from app.services.meetings.domains.actions.prompt import excerpt
 from app.services.meetings.domains.actions.registry import Action, action_named
 from app.services.meetings.models import (
@@ -132,16 +132,17 @@ async def _run_in_the_app(run_id: int, action: Action) -> None:
             return
         run = await db.get_one(RunnerRun, run_id)
         moment = await db.get_one(MeetingMoment, moment_of(run))
-        prompt, kind, asked, owner = (
+        prompt, kind, asked, meeting, owner = (
             run.prompt,
             moment.kind,
             moment.id or 0,
+            moment.meeting_id,
             run.owner_user_id,
         )
     try:
         if action.run is None:
             raise ActionNotFoundError(f"{action.name} has nothing to run in the app")
-        with aloud(kind), asking(asked):
+        with asking(asked, kind, meeting):
             result, ok = await action.run(prompt, owner), True
     except Exception as exc:
         logger.exception("Action failed", action=action.name, run_id=run_id)

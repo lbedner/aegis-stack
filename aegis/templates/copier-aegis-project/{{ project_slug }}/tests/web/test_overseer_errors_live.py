@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from app.components.web_frontend import overseer_errors
-from app.services.system import ui_errors
+from app.services.system import ui_errors, ui_logs
 from app.services.system.errors.store import ErrorStore
 from tests._error_store import occurrence
 
@@ -19,7 +19,7 @@ def _viewing(store: ErrorStore, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(overseer_errors, "repository", lambda: store)
     monkeypatch.setattr(overseer_errors, "unavailable_reason", lambda: None)
-    monkeypatch.setattr(overseer_errors, "_sources", no_sources)
+    monkeypatch.setattr(ui_logs, "every_source", no_sources)
 
 
 async def test_two_viewers_rebuild_after_one_notification(

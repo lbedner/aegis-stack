@@ -10,11 +10,14 @@ import json
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
+from app.core.config import settings
 from app.services.ai.domains.spend import report
 from app.services.ai.domains.spend.schemas import CallSpend, KindModelSpend
 from tests._cli import invoke
+from tests._fake_dns import answering, web_answers
 
 MODELS = [
     KindModelSpend(
@@ -63,6 +66,136 @@ def test_the_models_and_calls_over_the_last_days(
     assert "$0.5700" in result.output  # the call and its answers
     _, start, end = ledger["live_calls"].await_args.args
     assert (end - start).days == 7
+
+
+OTHER = "http://other.test:9"
+STATS = {
+    "total_tokens": 1500,
+    "input_tokens": 1000,
+    "output_tokens": 500,
+    "total_cost": 0.015,
+    "total_requests": 10,
+    "success_rate": 95.0,
+    "models": [
+        {
+            "model_id": "gpt-x",
+            "model_title": "GPT X",
+            "vendor": "openai",
+            "vendor_color": "#000",
+            "requests": 10,
+            "tokens": 1500,
+            "cost": 0.015,
+            "percentage": 100.0,
+        }
+    ],
+    "recent_activity": [
+        {
+            "timestamp": "2026-09-01T12:30:00",
+            "model": "GPT X",
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "cost": 0.0015,
+            "success": False,
+            "action": "chat",
+        }
+    ],
+}
+SCORED = {
+    "enabled": True,
+    "total": 4,
+    "distribution": {"positive": 3, "negative": 1},
+    "average_score": 0.25,
+    "performance": {"good": 3, "poor": 1},
+    "recent_negatives": [
+        {"overall_sentiment": "negative", "summary": "Asked twice."},
+        {"overall_sentiment": "negative", "conversation_id": "c-9"},
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("given", "server", "asked"),
+    [
+        (["usage"], "http://app.test:8000", {"recent_limit": "10"}),
+        (
+            ["usage", "--url", OTHER, "--user-id", "u1", "--recent", "3"],
+            OTHER,
+            {"recent_limit": "3", "user_id": "u1"},
+        ),
+        (["sentiment"], "http://app.test:8000", {}),
+        (["sentiment", "--url", OTHER], OTHER, {}),
+    ],
+)
+def test_figures_are_asked_of_the_running_app_or_the_one_named(
+    monkeypatch: pytest.MonkeyPatch,
+    given: list[str],
+    server: str,
+    asked: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "API_BASE_URL", "http://app.test:8000")
+    requests = answering(monkeypatch, httpx.Response(200, json=STATS))
+
+    result = invoke(["ai", *given, "--json"])
+
+    assert result.exit_code == 0
+    assert json.loads(result.output)["total_tokens"] == 1500
+    [request] = requests
+    assert str(request.url).startswith(f"{server}/")
+    assert dict(request.url.params) == asked
+
+
+@pytest.mark.parametrize(
+    ("command", "stats", "said", "unsaid"),
+    [
+        (
+            "usage",
+            STATS,
+            ["Tokens: 1,500", "Cost: $0.0150", "95.0%", "1,000 (67%)", "500 (33%)"]
+            + ["GPT X openai 10 1,500 $0.0150 100.0%"]
+            + ["12:30:00 GPT X chat 150 $0.001500 FAIL"],
+            [],
+        ),
+        (
+            "sentiment",
+            SCORED,
+            [f"positive 3 {'█' * 22}", f"negative 1 {'█' * 7}", "0.25", "poor: 1"]
+            + ["Asked twice.", "c-9"],
+            ["AI_SENTIMENT_ENABLED"],
+        ),
+        (
+            "sentiment",
+            {"enabled": False, "total": 0},
+            ["AI_SENTIMENT_ENABLED=true", "No conversations scored yet."],
+            ["█"],
+        ),
+    ],
+    ids=["usage", "sentiment", "sentiment-off"],
+)
+def test_figures_are_shown(
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    stats: dict[str, Any],
+    said: list[str],
+    unsaid: list[str],
+) -> None:
+    answering(monkeypatch, httpx.Response(200, json=stats))
+
+    shown = " ".join(invoke(["ai", command]).output.split())
+
+    assert [words for words in said if words not in shown] == []
+    assert [words for words in unsaid if words in shown] == []
+
+
+def test_usage_with_no_app_running_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    web_answers(monkeypatch, refused)
+
+    result = invoke(["ai", "usage", "--url", "http://app.test:8000"])
+
+    assert result.exit_code == 1
+    assert "http://app.test:8000" in result.output
 
 
 def test_as_json(ledger: dict[str, AsyncMock]) -> None:

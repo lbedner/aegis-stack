@@ -269,7 +269,8 @@ async def attach_transaction_to_stream(
             inflow=stream.direction == "inflow",
             owner_clause=owner_clause(FinanceTransaction.owner_user_id, owner_user_id),
         )
-        for stray in claimable_strays(stream, strays, list(members.values())):
+        paid = [m for m in members.values() if m.deleted_at is None]
+        for stray in claimable_strays(stream, strays, paid):
             stray.recurring_stream_id = stream.id
             db.add(stray)
             members[stray.id] = stray

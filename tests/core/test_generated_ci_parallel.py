@@ -14,15 +14,15 @@ from typing import Any
 import yaml
 
 from aegis.core.component_files import get_template_path
+from tests.core._compose import render
 from tests.core.test_dev_deps_one_mechanism import (
     PROJECT_SLUG_PLACEHOLDER,
     _pyproject,
-    _render,
 )
 
 
 def _ci(**overrides: object) -> dict:
-    return yaml.safe_load(_render(".github/workflows/ci.yml.jinja", **overrides))
+    return yaml.safe_load(render(".github/workflows/ci.yml.jinja", **overrides))
 
 
 def test_a_worker_per_cpu_even_with_psutil_installed() -> None:
@@ -52,8 +52,8 @@ def test_the_baseline_rewrite_runs_under_xdist() -> None:
     writes the baseline from the whole run, so the rewrite no longer needs
     ``-n 0`` (#1254). Before 0.7 the controller ran no tests and wrote the
     file empty."""
-    makefile = _render("Makefile.jinja", include_database=True)
-    pyproject = _render("pyproject.toml.jinja", include_database=True)
+    makefile = render("Makefile.jinja", include_database=True)
+    pyproject = render("pyproject.toml.jinja", include_database=True)
     for source in (makefile, pyproject):
         line = next(
             ln for ln in source.splitlines() if "--queryspy-baseline-update" in ln

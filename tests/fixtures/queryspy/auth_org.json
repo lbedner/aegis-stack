@@ -1,18 +1,36 @@
 {
   "tool": "queryspy",
-  "version": "0.11.0",
+  "version": "0.11.3",
   "entries": [
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM \"user\" WHERE \"user\".email != :email_1",
+      "label": "SELECT ... FROM \"user\" WHERE \"user\".deleted_at IS NULL AND \"user\".email = :email_1",
+      "file": "app/services/auth/domains/users/accounts.py",
+      "function": "get_user_by_email"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM \"user\" WHERE \"user\".email != :email_1 AND \"user\".id != :id_1",
       "file": "app/services/auth/domains/users/queries.py",
       "function": "member_count"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM \"user\" WHERE \"user\".email = :email_1 AND \"user\".deleted_at IS NULL",
+      "label": "SELECT ... FROM \"user\" WHERE \"user\".id != :id_1 AND \"user\".deleted_at IS NULL ORDER BY \"user\".created_at DESC",
       "file": "app/services/auth/domains/users/accounts.py",
-      "function": "get_user_by_email"
+      "function": "list_users"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM \"user\" WHERE \"user\".id = :pk_1",
+      "file": "app/services/shared/queries.py",
+      "function": "live_row"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM email_verification_token WHERE email_verification_token.user_id = :user_id_1 AND email_verification_token.used = false",
+      "file": "app/services/auth/domains/users/verification.py",
+      "function": "_invalidate_prior_email_verification_tokens"
     },
     {
       "kind": "repeated_statement",
@@ -34,27 +52,93 @@
     },
     {
       "kind": "repeated_statement",
+      "label": "SELECT ... FROM note WHERE note.owner_user_id = :owner_user_id_1 AND note.deleted_at IS NULL",
+      "file": "tests/core/test_soft_deletes.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM note WHERE note_1.owner_user_id = :owner_user_id_1 AND note_1.deleted_at IS NULL",
+      "file": "tests/core/test_soft_deletes.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM org_invite",
+      "file": "tests/_session.py",
+      "function": "rows_of"
+    },
+    {
+      "kind": "repeated_statement",
       "label": "SELECT ... FROM org_invite WHERE org_invite.organization_id = :organization_id_1 AND org_invite.email = :email_1 AND org_invite.status = :status_1",
       "file": "app/services/auth/domains/orgs/invites.py",
       "function": "_get_pending_invite"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM organization_member WHERE organization_member.organization_id = :organization_id_1",
+      "label": "SELECT ... FROM org_invite WHERE org_invite.organization_id = :organization_id_1 AND org_invite.status = :status_1",
+      "file": "app/services/auth/domains/orgs/invites.py",
+      "function": "list_pending_invites"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM organization",
+      "file": "tests/_session.py",
+      "function": "rows_of"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM organization JOIN organization_member ON organization_member.organization_id = organization.id WHERE organization.deleted_at IS NULL AND organization_member.user_id = :user_id_1",
+      "file": "app/services/auth/domains/orgs/memberships.py",
+      "function": "list_user_orgs"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM organization WHERE organization.deleted_at IS NULL ORDER BY organization.created_at DESC",
+      "file": "app/services/auth/domains/orgs/organizations.py",
+      "function": "list_orgs"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM organization_member JOIN \"user\" ON organization_member.user_id = \"user\".id WHERE organization_member.organization_id = :organization_id_1 AND \"user\".deleted_at IS NULL",
       "file": "app/services/auth/domains/orgs/memberships.py",
       "function": "list_org_members"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM organization_member WHERE organization_member.organization_id = :organization_id_1 AND organization_member.user_id = :user_id_1",
+      "label": "SELECT ... FROM organization_member JOIN \"user\" ON organization_member.user_id = \"user\".id WHERE organization_member.organization_id = :organization_id_1 AND organization_member.user_id = :user_id_1 AND \"user\".deleted_at IS NULL",
       "file": "app/services/auth/domains/orgs/memberships.py",
       "function": "get_member"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM organization_member JOIN organization ON organization.id = organization_member.organization_id WHERE organization_member.user_id = :user_id_1 AND organization_member.role = :role_1 AND organization.deleted_at IS NULL AND NOT (EXISTS (SELECT organization_member_1.id FROM organization_member JOIN \"user\" ON organization_member_1.user_id = \"user\".id WHERE organization_member_1.organization_id = organization.id AND organization_member_1.user_id != :user_id_2 AND \"user\".deleted_at IS NULL))",
+      "file": "app/services/auth/domains/orgs/queries.py",
+      "function": "sole_owner_org_ids"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM organization_member WHERE organization_member.organization_id = :organization_id_1",
+      "file": "app/services/auth/domains/orgs/memberships.py",
+      "function": "bulk_add_members"
     },
     {
       "kind": "repeated_statement",
       "label": "SELECT ... FROM outside_system",
       "file": "app/components/database/outside.py",
       "function": "kept"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM refresh_token WHERE refresh_token.family_id = :family_id_1 AND refresh_token.revoked_at IS NULL AND refresh_token.expires_at > :expires_at_1 LIMIT :param_1",
+      "file": "app/services/auth/domains/sessions/tokens.py",
+      "function": "is_live_session"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM refresh_token WHERE refresh_token.token = :pk_1",
+      "file": "app/services/auth/domains/sessions/tokens.py",
+      "function": "row_of"
     }
   ]
 }

@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from app.core.cache import CACHE_ERRORS
 from app.core.formatting import format_relative_time
 
 from .overseer_live import fragment_events
@@ -108,5 +109,5 @@ async def start(form: dict[str, str]) -> tuple[str | None, str]:
         return None, "; ".join(e["msg"] for e in exc.errors())
     try:
         return await begin(config), ""
-    except ValueError as exc:
+    except (ValueError, *CACHE_ERRORS) as exc:  # refused, or Redis is not there
         return None, str(exc)

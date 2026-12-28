@@ -515,13 +515,11 @@ class TestInferenceStep:
         """Chosen at the inference step, the AI's Ollama question is not asked
         again: one answer to where Ollama runs."""
         from aegis.cli.interactive import (
-            clear_ollama_mode_selection,
             interactive_ai_service_config,
             set_ollama_mode_selection,
         )
         from aegis.i18n import t
 
-        clear_ollama_mode_selection()
         set_ollama_mode_selection("ai", "docker")
         asked: list[str] = []
 
@@ -531,7 +529,6 @@ class TestInferenceStep:
 
         with patch("typer.confirm", side_effect=answer):
             interactive_ai_service_config("ai")
-        clear_ollama_mode_selection()
         assert not any(t("interactive.ai_ollama_host_prompt") in p for p in asked)
 
 
@@ -539,7 +536,6 @@ def test_a_rerun_forgets_a_placement_it_no_longer_chose() -> None:
     """Guided setup rewinds by running the steps again: a Docker answer from
     a run that was backed out of must not leak into the next one."""
     from aegis.cli.interactive import (
-        clear_ollama_mode_selection,
         get_ollama_mode_selection,
         run_project_selection,
         set_ollama_mode_selection,
@@ -547,14 +543,11 @@ def test_a_rerun_forgets_a_placement_it_no_longer_chose() -> None:
     from aegis.core.services import SERVICES
 
     set_ollama_mode_selection("ai", "docker")  # left by the abandoned run
-    try:
-        from aegis.constants import ComponentNames
+    from aegis.constants import ComponentNames
 
-        declines = [False] * (len(ComponentNames.INFRASTRUCTURE_ORDER) + len(SERVICES))
-        run_project_selection(ScriptedUI(confirms=declines))
-        assert get_ollama_mode_selection("ai") == "none"
-    finally:
-        clear_ollama_mode_selection()
+    declines = [False] * (len(ComponentNames.INFRASTRUCTURE_ORDER) + len(SERVICES))
+    run_project_selection(ScriptedUI(confirms=declines))
+    assert get_ollama_mode_selection("ai") == "none"
 
 
 def test_each_question_names_the_part_then_says_what_it_is() -> None:

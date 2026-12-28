@@ -86,10 +86,16 @@ async def _interactive_chat_session(
         f"  [dim]>[/dim] {connecting_label}",
         end="",
     )
-    # Warm up the agent (lazy imports, model initialization)
+    # Warm up the model (lazy imports, model initialization)
+{%- if ai_framework == "pydantic-ai" %}
     from app.services.ai.service import get_agent
 
     _ = await get_agent(ai_config, settings)
+{%- else %}
+    from app.services.ai.service import model_for
+
+    _ = await model_for(ai_config, settings)
+{%- endif %}
     console.print(f" [{theme.ACCENT}]{t('ai.ok')}[/{theme.ACCENT}]")
 
     console.print(f"  [dim]>[/dim] [dim]{t('ai.model_label')}[/dim] {ai_config.model}")

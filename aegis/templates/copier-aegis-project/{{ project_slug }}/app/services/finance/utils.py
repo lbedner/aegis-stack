@@ -45,7 +45,9 @@ def display_cash_balance(accounts: list[Any], totals: dict[int, int]) -> int:
     return balance
 
 
-def monthly_income(streams: list[Any]) -> tuple[int, int]:
+def monthly_income(
+    streams: list[Any], today: date | None = None
+) -> tuple[int, int]:
     """(monthly-equivalent confirmed income, source count) - the one income
     figure the header, the goal allocation engine, and the verdict all
     share, so a percent-of-income goal and the Income cell can never
@@ -56,21 +58,11 @@ def monthly_income(streams: list[Any]) -> tuple[int, int]:
     naming detection at module scope closes a cycle through them."""
     from app.services.finance.domains.detection.insights.commitments import (
         MONTHLY_FACTOR,
-        is_commitment,
-        is_paused,
+        income_streams,
     )
 
-    rows = [
-        (s, MONTHLY_FACTOR.get(s.frequency, 0.0))
-        for s in streams
-        if s.direction == "inflow"
-        and not s.is_muted
-        and not is_paused(s)
-        and is_commitment(s)
-    ]
-    rows = [(s, f) for s, f in rows if f > 0]
-    total = int(sum(s.amount * f for s, f in rows))
-    return total, len(rows)
+    rows = income_streams(streams, today)
+    return int(sum(s.amount * MONTHLY_FACTOR[s.frequency] for s in rows)), len(rows)
 
 
 # Derived from the cadence table - see app/services/finance/constants.py.

@@ -84,3 +84,5 @@ async def test_a_carried_paycheck_is_money_in_and_says_which_day_it_was_owed(
     for point in carried.values():
         assert (point.amount, point.direction) == (500_000, "inflow")
     assert carried["BONUS"].due_date == date(2026, 8, 15)
+    # The two after it are owed on the day they land: nothing to say.
+    assert [p.due_date for p in result.points if p.date != TODAY] == [None, None]

@@ -1,156 +1,119 @@
 """The Dockerfile's plugin hooks: data files, not edits.
 
-A plugin's only packaging levers used to be ``pyproject_deps`` and
-``docker_services``. Anything a Python wheel cannot carry — ``ffmpeg``,
-``poppler-utils``, a tarball — had no way into the image, and looping
-plugins into ``Dockerfile.jinja`` would not work: the file is
-``warn-if-diverged``, so a project that ever added a build step keeps its
-Dockerfile and the plugin's packages never land.
-
-So the Dockerfile carries two fixed hook blocks and plugins contribute
-data: ``docker/apt-packages.txt`` (from every active plugin's
-``docker_packages``) and ``docker/build.d/<plugin>.sh`` (their
-``docker_steps``). These tests pin the data side and the blocks.
+The Dockerfile is ``warn-if-diverged``: a project that ever added a build
+step keeps its own, so what a plugin wrote into it would never land. It
+carries two fixed hook blocks instead, and plugins contribute data:
+``docker/apt-packages.txt`` (every active plugin's ``docker_packages``) and
+``docker/build.d/<plugin>.sh`` (their ``docker_steps``).
 """
 
 from __future__ import annotations
 
+import re
+import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from aegis.core.component_files import get_template_path
-from aegis.core.plugins.spec import PluginKind, PluginSpec
-from aegis.core.render_diff import build_template_env
-
-APT_PACKAGES = "{{ project_slug }}/docker/apt-packages.txt.jinja"
-DOCKERFILE = "{{ project_slug }}/Dockerfile.jinja"
+from tests._plugins import plugin
+from tests.core._compose import render
 
 
-def render(path: str, **context: Any) -> str:
-    env = build_template_env(get_template_path())
-    return env.get_template(path).render(project_slug="demo", **context)
+def _apt_packages(**packages: list[str]) -> str:
+    """The data file for a stack whose plugins ask for ``packages``."""
+    plugins = [{"name": n, "docker_packages": p} for n, p in packages.items()]
+    return render("docker/apt-packages.txt.jinja", _plugins=plugins)
 
 
-def package_lines(rendered: str) -> list[str]:
-    """The package lines: everything that is neither blank nor a comment."""
-    return [
-        line
-        for line in rendered.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
+def _run_layer(starts: str, tmp_path: Path) -> list[str]:
+    """What the Dockerfile's ``RUN`` that ``starts`` so prints, with
+    ``tmp_path`` for its root and an ``apt-get`` that prints its call."""
+    layer = re.search(
+        rf"^RUN ({starts}(?:.*\\\n)*.*)$", render("Dockerfile.jinja"), re.MULTILINE
+    )
+    assert layer is not None
+    apt = tmp_path / "apt-get"
+    apt.write_text('#!/bin/sh\necho "$@"\n')
+    apt.chmod(0o755)
+    done = subprocess.run(
+        ["sh", "-c", re.sub(r"(?<= )/(?=tmp|var)", f"{tmp_path}/", layer[1])],
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.splitlines()
+
+
+@pytest.mark.parametrize(
+    ("packages", "sections"),
+    [
+        ({"media": ["ffmpeg"]}, "\n\n# media\nffmpeg"),
+        # A package two plugins need is listed once, a plugin with none not
+        # at all.
+        (
+            {"media": ["ffmpeg", "libpq-dev"], "blog": [], "video": ["ffmpeg", "sox"]},
+            "\n\n# media\nffmpeg\nlibpq-dev\n\n# video\nsox",
+        ),
+    ],
+)
+def test_each_plugins_packages_are_listed_under_its_name(
+    packages: dict[str, list[str]], sections: str
+) -> None:
+    nothing = _apt_packages()
+    assert all(line.startswith("#") for line in nothing.splitlines())
+    assert _apt_packages(**packages) == f"{nothing}{sections}"
+
+
+@pytest.mark.parametrize("packages", [[], ["ffmpeg", "libpq-dev"]])
+def test_the_dockerfile_installs_the_packages_listed(
+    tmp_path: Path, packages: list[str]
+) -> None:
+    (tmp_path / "tmp").mkdir()
+    (tmp_path / "tmp/apt-packages.txt").write_text(_apt_packages(media=packages))
+
+    calls = _run_layer(r"apt-get update -y && \\\n +grep", tmp_path)
+
+    install = f"install -y --no-install-recommends {' '.join(packages)}"
+    assert calls == ["update -y", *([install] if packages else []), "clean"]
+
+
+def test_the_dockerfile_runs_the_build_steps_in_name_order(tmp_path: Path) -> None:
+    steps = tmp_path / "tmp/build.d"
+    steps.mkdir(parents=True)
+    # The placeholder is always there, so the COPY has a directory.
+    (steps / "README.md").write_text(render("docker/build.d/README.md.jinja"))
+    for name in ("video", "media"):
+        (steps / f"{name}.sh").write_text(f"echo {name}\n")
+
+    assert _run_layer("for step", tmp_path) == ["media", "video"]
+
+
+def test_the_hooks_sit_above_the_application_copy() -> None:
+    """A source change must not reinstall packages or rerun steps."""
+    lines = render("Dockerfile.jinja").splitlines()
+    assert [line for line in lines if line.startswith("COPY")] == [
+        "COPY docker/apt-packages.txt /tmp/apt-packages.txt",
+        "COPY docker/build.d/ /tmp/build.d/",
+        "COPY pyproject.toml uv.lock /code/",
+        "COPY . /code",
     ]
 
 
-def plugin(name: str, **fields: Any) -> dict[str, Any]:
-    """A serialized ``_plugins`` entry, as the composer writes it."""
-    entry = {"name": name, "docker_packages": [], "docker_steps": []}
-    entry.update(fields)
-    return entry
-
-
-class TestAptPackagesFile:
-    def test_a_stack_without_plugins_installs_nothing(self) -> None:
-        """The file always exists (the Dockerfile copies it) and is inert."""
-        rendered = render(APT_PACKAGES, _plugins=[])
-
-        assert package_lines(rendered) == []
-
-    def test_a_plugin_package_is_listed_under_its_name(self) -> None:
-        rendered = render(
-            APT_PACKAGES, _plugins=[plugin("media", docker_packages=["ffmpeg"])]
-        )
-
-        assert package_lines(rendered) == ["ffmpeg"]
-        assert "# media" in rendered
-
-    def test_two_plugins_sharing_a_package_get_one_line(self) -> None:
-        """apt rejects a repeated name in one install run only sometimes;
-        one line is the contract either way."""
-        rendered = render(
-            APT_PACKAGES,
-            _plugins=[
-                plugin("media", docker_packages=["ffmpeg", "libpq-dev"]),
-                plugin("video", docker_packages=["ffmpeg"]),
-            ],
-        )
-
-        assert package_lines(rendered) == ["ffmpeg", "libpq-dev"]
-
-    def test_a_plugin_without_packages_adds_no_section(self) -> None:
-        rendered = render(
-            APT_PACKAGES,
-            _plugins=[plugin("blog"), plugin("media", docker_packages=["ffmpeg"])],
-        )
-
-        assert "# blog" not in rendered
-
-    def test_removing_the_plugin_removes_its_lines(self) -> None:
-        rendered = render(APT_PACKAGES, _plugins=[])
-
-        assert "ffmpeg" not in rendered
-
-
-class TestDockerfileHooks:
-    def test_the_package_hook_reads_the_data_file(self) -> None:
-        rendered = render(DOCKERFILE)
-
-        assert "COPY docker/apt-packages.txt /tmp/apt-packages.txt" in rendered
-        # xargs, not a shell: the names are never interpolated.
-        assert "xargs -r apt-get install" in rendered
-
-    def test_the_build_step_hook_runs_the_scripts_in_order(self) -> None:
-        rendered = render(DOCKERFILE)
-
-        assert "COPY docker/build.d/ /tmp/build.d/" in rendered
-        assert "for step in $(ls /tmp/build.d/*.sh 2>/dev/null | sort)" in rendered
-
-    def test_the_hooks_sit_above_the_application_copy(self) -> None:
-        """A source change must not reinstall packages or rerun steps."""
-        rendered = render(DOCKERFILE)
-
-        assert rendered.index("docker/apt-packages.txt") < rendered.index(
-            "COPY . /code"
-        )
-        assert rendered.index("docker/build.d/") < rendered.index("COPY . /code")
-
-    def test_the_build_d_placeholder_ships(self) -> None:
-        """The COPY needs the directory in the build context, always."""
-        rendered = render("{{ project_slug }}/docker/build.d/README.md.jinja")
-
-        assert "docker/build.d/" in rendered
-
-
-class TestSpecValidation:
-    """A bad name fails where the plugin author wrote it, not in the build."""
-
-    def test_accepts_debian_package_names(self) -> None:
-        spec = PluginSpec(
-            name="media",
-            kind=PluginKind.SERVICE,
-            description="d",
-            docker_packages=["ffmpeg", "libpq-dev", "g++"],
-        )
-
-        assert spec.docker_packages == ["ffmpeg", "libpq-dev", "g++"]
-
-    @pytest.mark.parametrize(
-        "package", ["FFmpeg", "ffmpeg; rm -rf /", "-y", "ffmpeg && curl evil"]
-    )
-    def test_refuses_anything_apt_would_not_take(self, package: str) -> None:
-        with pytest.raises(ValueError, match="docker_packages"):
-            PluginSpec(
-                name="media",
-                kind=PluginKind.SERVICE,
-                description="d",
-                docker_packages=[package],
-            )
-
-    @pytest.mark.parametrize("step", ["../escape", "a b", "step.sh/../../x"])
-    def test_refuses_a_step_that_is_not_a_script_name(self, step: str) -> None:
-        with pytest.raises(ValueError, match="docker_steps"):
-            PluginSpec(
-                name="media",
-                kind=PluginKind.SERVICE,
-                description="d",
-                docker_steps=[step],
-            )
+@pytest.mark.parametrize(
+    ("field", "name"),
+    [
+        *(
+            ("docker_packages", name)
+            for name in ("FFmpeg", "ffmpeg; rm -rf /", "-y", "ffmpeg && curl evil")
+        ),
+        *(("docker_steps", name) for name in ("../escape", "a b", "step.sh/../../x")),
+    ],
+)
+def test_a_name_the_build_would_not_take_is_refused(field: str, name: str) -> None:
+    """Where the plugin's author wrote it, not in the build."""
+    good = {"docker_packages": ["libpq-dev", "g++"], "docker_steps": ["media"]}
+    fields: dict[str, Any] = {field: [*good[field], name]}
+    with pytest.raises(ValueError, match=f"{field} entry {re.escape(repr(name))}"):
+        plugin("media", **fields)

@@ -5,6 +5,7 @@ from typing import Annotated
 
 import typer
 from app.cli import theme
+from app.core.formatting import format_duration_ms
 from app.core.log import suppress_logs
 from app.i18n import lazy_t, t
 from app.services.rag.config import get_rag_config
@@ -19,7 +20,7 @@ from rich.progress import (
     TextColumn,
 )
 from rich.table import Table
-from app.cli.rag.shared import ensure_ready, app, console, format_duration, get_rag_service
+from app.cli.rag.shared import ensure_ready, app, console, get_rag_service
 
 
 @app.command("index", help=lazy_t("rag.help_index"))
@@ -89,7 +90,7 @@ async def index_documents(
 
         # Calculate total duration and stats
         total_ms = stats.load_ms + stats.chunk_ms + stats.duration_ms
-        total_str = format_duration(total_ms)
+        total_str = format_duration_ms(total_ms)
         chunks_per_sec = (
             stats.documents_added / (total_ms / 1000) if total_ms > 0 else 0
         )
@@ -111,9 +112,9 @@ async def index_documents(
                 f"[{theme.ACCENT}]{t('rag.index_success', chunks=f'{stats.documents_added:,}', files=f'{stats.source_files:,}')}[/]\n\n"
                 f"[dim]{t('rag.extensions_label')}[/dim] {ext_display}\n"
                 f"[dim]{t('rag.duration_label')}[/dim] {total_str}\n"
-                f"  [dim]{t('rag.loading_phase')}[/dim]  {format_duration(stats.load_ms)} ({pct(stats.load_ms)})\n"
-                f"  [dim]{t('rag.chunking_phase')}[/dim] {format_duration(stats.chunk_ms)} ({pct(stats.chunk_ms)})\n"
-                f"  [dim]{t('rag.indexing_phase')}[/dim] {format_duration(stats.duration_ms)} ({pct(stats.duration_ms)})\n"
+                f"  [dim]{t('rag.loading_phase')}[/dim]  {format_duration_ms(stats.load_ms)} ({pct(stats.load_ms)})\n"
+                f"  [dim]{t('rag.chunking_phase')}[/dim] {format_duration_ms(stats.chunk_ms)} ({pct(stats.chunk_ms)})\n"
+                f"  [dim]{t('rag.indexing_phase')}[/dim] {format_duration_ms(stats.duration_ms)} ({pct(stats.duration_ms)})\n"
                 f"[dim]{t('rag.throughput_label')}[/dim] {chunks_per_sec:.1f} {t('rag.chunks_per_sec')}\n"
                 f"[dim]{t('rag.collection_size_label')}[/dim] {stats.total_documents:,} {t('rag.chunks_unit')}",
                 title=f"{t('rag.collection_title')}: {collection}",

@@ -88,6 +88,13 @@ def test_a_core_client_says_what_it_fronts_unimported(project: Path) -> None:
     assert index.get("app.services.notes.store").declared.fronts is None
 
 
+@pytest.mark.parametrize("said", ["ComponentName.NO_SUCH_PART", "Other.CACHE", "12"])
+def test_what_names_no_part_fronts_none(tmp_path: Path, said: str) -> None:
+    write_tree(tmp_path, {"app/core/x.py": f"FRONTS = {said}\n"})
+
+    assert source_index.at(tmp_path).get("app.core.x").declared.fronts is None
+
+
 def test_a_package_says_what_it_is_part_of_and_its_concern(project: Path) -> None:
     """Read like ``FRONTS``: an owner's name, or a ``Category``'s value."""
     found = source_index.at(project).get("app.services.plugin")
@@ -157,3 +164,86 @@ def test_each_file_is_parsed_once_whoever_reads_it(
             "app/services/plugin/__init__.py",
         )
     )
+
+
+CLICKED = {
+    "app/core/store.py": "def put(note):\n    return note\n",
+    "app/services/use.py": (
+        "from app.core.store import put as keep\n"
+        "from app.core import store\n"
+        "import os\n"
+        "class Tidy:\n"
+        "    async def tidy(self, note):\n"
+        "        keep(note)\n"
+        "        store.put(os.fspath(note))\n"
+    ),
+}
+STORE, PUT = ("app.core.store", None), ("app.core.store", "put")
+
+
+@pytest.mark.parametrize(
+    ("line", "cols", "found"),
+    [
+        (1, (5, 18), ("app.core.store", STORE)),
+        (3, (7, 8), ("os", None)),  # not the project's
+        (3, (6, 9), None),
+        (4, (6, 9), ("Tidy", ("app.services.use", "Tidy"))),
+        (4, (5, 10), None),
+        (5, (14, 17), ("tidy", None)),  # a method: not a name of the module's
+        (6, (8, 11), ("keep", PUT)),
+        (6, (7, 12), None),
+        (7, (8, 12), ("store", STORE)),
+        (7, (14, 16), ("store.put", PUT)),
+        (7, (13, 17), None),
+        (7, (21, 26), ("os.fspath", None)),
+        (9, (0,), None),
+    ],
+)
+def test_a_click_lands_on_the_name_under_it(
+    tmp_path: Path,
+    line: int,
+    cols: tuple[int, ...],
+    found: tuple[str, source_index.Symbol | None] | None,
+) -> None:
+    """From a name's first character to its last, and what it means there:
+    through an import, or its module."""
+    write_tree(tmp_path, CLICKED)
+    index = source_index.at(tmp_path)
+
+    for col in cols:
+        assert source_index.symbol_at(index, "app/services/use.py", line, col) == (
+            found
+        ), col
+
+
+@pytest.mark.parametrize(
+    ("code", "col"),
+    [
+        ("def f(a): ...", 4),
+        ("async def d(): ...", 10),
+        ("class s: ...", 6),
+        ("from m import a", 5),
+    ],
+)
+def test_a_name_is_not_found_in_the_keyword_before_it(
+    tmp_path: Path, code: str, col: int
+) -> None:
+    write_tree(tmp_path, {"app/one.py": f"{code}\n"})
+    index = source_index.at(tmp_path)
+
+    found = source_index.symbol_at(index, "app/one.py", 1, col)
+    assert found is not None and found[0] == code[col]
+    assert source_index.symbol_at(index, "app/one.py", 1, col - 2) is None
+
+
+def test_a_names_places_each_show_their_line(tmp_path: Path) -> None:
+    write_tree(tmp_path, CLICKED)
+
+    found = source_index.references(source_index.at(tmp_path), PUT)
+
+    assert [(place.path, place.line, place.text) for place in found] == [
+        ("app/core/store.py", 1, "def put(note):"),
+        ("app/services/use.py", 1, "from app.core.store import put as keep"),
+        ("app/services/use.py", 6, "keep(note)"),
+        ("app/services/use.py", 7, "store.put(os.fspath(note))"),
+    ]

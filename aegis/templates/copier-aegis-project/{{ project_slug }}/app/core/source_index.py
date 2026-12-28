@@ -21,6 +21,7 @@ from enum import StrEnum
 from functools import cache, lru_cache
 import os
 from pathlib import Path
+import re
 from typing import TypeVar
 
 from app.core.constants import ComponentName, ServiceName
@@ -430,21 +431,20 @@ def _at(
     tree: ast.Module, lines: tuple[str, ...], path: str, line: int, col: int
 ) -> Hit | None:
     """What is at ``line``:``col`` (1-based line, 0-based column)."""
-    for node in ast.walk(tree):
-        defines = isinstance(
-            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
-        )
-        if defines and node.lineno == line:
-            start = lines[line - 1].find(node.name, node.col_offset)
-            if start <= col < start + len(node.name):
-                return Hit((node.name,))
-        if isinstance(node, ast.ImportFrom) and node.lineno == line and node.module:
-            start = lines[line - 1].find(node.module)
-            if start <= col < start + len(node.module):
-                return Hit(module=target_of(node, package_of(path)))
-    for node, chain in _spans(ast.walk(tree)):
-        if node.lineno != line:
+    here = [node for node in ast.walk(tree) if getattr(node, "lineno", 0) == line]
+    for node in here:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            word, hit = node.name, Hit((node.name,))
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            word, hit = node.module, Hit(module=target_of(node, package_of(path)))
+        else:
             continue
+        # The whole word, which its keyword may hold: the "f" of ``def f``.
+        named = re.compile(rf"\b{re.escape(word)}\b")
+        found = named.search(lines[line - 1], node.col_offset)
+        if found and found.start() <= col < found.end():
+            return hit
+    for node, chain in _spans(here):
         end = node.end_col_offset or 0
         if isinstance(node, ast.Attribute):
             if end - len(node.attr) <= col < end:

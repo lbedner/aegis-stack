@@ -54,6 +54,27 @@ async def test_an_emitted_event_is_kept_with_its_fields() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("kept", "actor", "target"),
+    [
+        ({}, None, None),
+        ({"actor_id": 7, "target_type": "org"}, "7", "org"),
+        (
+            {"actor_id": 7, "actor_email": "a@b.c", "target_type": "org"}
+            | {"target_id": "41"},
+            "a@b.c",
+            "org 41",
+        ),
+    ],
+)
+def test_who_did_it_and_to_what_is_said_as_best_it_is_known(
+    kept: dict[str, Any], actor: str | None, target: str | None
+) -> None:
+    event = AuditEvent(event_type="auth.org_deleted", **kept)
+
+    assert (event.actor, event.target) == (actor, target)
+
+
 async def test_a_credential_never_reaches_the_log() -> None:
     await audit.audit_emitter.emit(
         "secrets.set",

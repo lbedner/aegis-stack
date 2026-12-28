@@ -44,7 +44,7 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-_TEMPLATES_DIR = Path(__file__).parent / "email_templates"
+_TEMPLATES_DIR = Path(__file__).parents[2] / "email_templates"
 _env = Environment(
     loader=FileSystemLoader(_TEMPLATES_DIR),
     autoescape=select_autoescape(["html"]),

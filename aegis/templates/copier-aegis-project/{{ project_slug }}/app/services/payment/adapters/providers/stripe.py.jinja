@@ -245,6 +245,13 @@ class StripeProvider(BasePaymentProvider):
             proration_amount_cents=proration_amount,
         )
 
+    async def cancel_subscription(self, provider_subscription_id: str) -> None:
+        """Have Stripe end a subscription with its current period."""
+        await self._api_key()
+        await stripe.Subscription.modify_async(
+            provider_subscription_id, cancel_at_period_end=True
+        )
+
     async def create_customer(
         self, email: str, name: str | None = None
     ) -> CustomerResult:

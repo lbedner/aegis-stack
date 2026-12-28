@@ -139,6 +139,9 @@ class TestBudgetLine:
         assert line.category_id is None
         assert line.payee_key == "starbucks"
         assert line.payee_label == "Starbucks"
+        other = await _limit(svc, None, 1_000, payee_key="dunkin")
+        again = await _limit(svc, None, 7_000, **self.STARBUCKS)
+        assert (again.id, other.id != line.id) == (line.id, True)
 
         gone = [
             await svc.delete_budget_line(line.id, owner_user_id=1) for _ in range(2)
@@ -505,8 +508,35 @@ class TestTrimPlan:
                 {2: 30_000},
                 0,
             ),
+            # Spent past its limit, it has nothing to give, not less than that.
+            (
+                [
+                    _trim_line(1, "Overrun", 30_000, 45_000),
+                    _trim_line(2, "Fun", 40_000, 30_000),
+                ],
+                20_000,
+                {2: 30_000},
+                10_000,
+            ),
+            # A refund does not make room to cut below nothing.
+            ([_trim_line(1, "Returns", 10_000, -5_000)], 20_000, {1: 0}, 10_000),
+            ([_trim_line(1, "Spent", 10_000, 10_000)], 5_000, {}, 5_000),
+            # To the last cent, of the gap and of the room.
+            ([_trim_line(1, "A", 1, 0)], 1, {1: 0}, 0),
+            ([_trim_line(i, "A", 1, 0) for i in (1, 2)], 1, {1: 0}, 0),
             # A positive month needs no plan.
             ([_trim_line(1, "A", 10_000, 0)], 0, {}, 0),
+            # The odd cent is taken where the share was cut down the most:
+            # 2.0, 1.2 and 0.8 are 2, 1 and 1.
+            (
+                [
+                    _trim_line(i, f"L{i}", room, 0)
+                    for i, room in ((1, 5), (2, 3), (3, 2))
+                ],
+                4,
+                {1: 3, 2: 2, 3: 1},
+                0,
+            ),
             # Rounding never overshoots the floor.
             (
                 [_trim_line(i, f"L{i}", 10_000, 3_333) for i in (1, 2, 3)],
@@ -555,18 +585,27 @@ class TestGoalPauseTier:
 
     LINES = [_trim_line(1, "Groceries", 100_000, 40_000)]
     GOALS = [
+        GoalAsk(account_id=70, label="Funded", monthly_need=0),
         GoalAsk(account_id=71, label="Vacation", monthly_need=25_000),
         GoalAsk(account_id=72, label="Roof", monthly_need=50_000),
     ]
 
-    def test_a_small_gap_pauses_before_it_cuts(self) -> None:
-        plan = plan_budget_trims(self.LINES, deficit=40_000, goals=self.GOALS)
-        # Largest goal first: pausing Roof (+$500) over-covers the $400 gap
-        # on its own - no budget is touched.
+    @pytest.mark.parametrize("deficit", [40_000, 50_000])
+    def test_a_small_gap_pauses_before_it_cuts(self, deficit: int) -> None:
+        plan = plan_budget_trims(self.LINES, deficit=deficit, goals=self.GOALS)
+        # Largest goal first: pausing Roof (+$500) covers the gap on its
+        # own - no budget is touched.
         [pause] = plan.cuts
         assert (pause.kind, pause.label) == ("pause_goal", "Roof")
         assert pause.recovered == 50_000
         assert plan.residual == 0
+
+    def test_goals_a_cent_short_leave_a_cent_to_cut(self) -> None:
+        goals = [GoalAsk(account_id=i, label="G", monthly_need=1) for i in (70, 71)]
+
+        plan = plan_budget_trims(self.LINES, deficit=3, goals=goals)
+
+        assert [row.recovered or row.cut for row in plan.cuts] == [1, 1, 1]
 
     def test_a_large_gap_pauses_everything_then_cuts(self) -> None:
         plan = plan_budget_trims(self.LINES, deficit=100_000, goals=self.GOALS)
@@ -1014,6 +1053,25 @@ class TestOneOffsDoNotBecomeARate:
         stats = (await svc.budget_summary(owner_user_id=1, today=SEPTEMBER)).stats
 
         assert (stats.everything_else, stats.one_off_total) == (rate, one_off)
+
+    async def test_another_owners_record_does_not_judge_yours(
+        self, svc: FinanceService
+    ) -> None:
+        """Categories are shared: years of theirs would make a new habit of
+        yours look sparse."""
+        ours, theirs = await _account(svc), await _account(svc, owner_user_id=2)
+        shared = await _category(svc.db, "Home:Lawn & Garden")
+        shared.owner_user_id = None
+        for when, cents in STEADY:
+            await _txn(svc, ours.id, -cents, when, category_id=shared.id)
+        years_ago = date(2020, 1, 15)
+        await _txn(
+            svc, theirs.id, -9_000, years_ago, category_id=shared.id, owner_user_id=2
+        )
+
+        stats = (await svc.budget_summary(owner_user_id=1, today=SEPTEMBER)).stats
+
+        assert (stats.everything_else, stats.one_off_total) == (20_000, 0)
 
     async def test_the_breakdown_lists_one_offs_separately(
         self, svc: FinanceService

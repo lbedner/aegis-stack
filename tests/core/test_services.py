@@ -5,17 +5,13 @@ Tests the core service infrastructure including ServiceSpec, how
 services group by category, and service registry operations.
 """
 
-import pytest
-
 from aegis.core.option_spec import parse_options
 from aegis.core.plugins.spec import PartCategory
 from aegis.core.services import (
     SERVICE_GROUPS,
     SERVICES,
     ServiceSpec,
-    get_service,
     get_service_dependencies,
-    list_available_services,
     services_in,
     validate_service_dependencies,
 )
@@ -326,17 +322,6 @@ class TestServicesRegistry:
 class TestServiceRegistryFunctions:
     """Test service registry helper functions."""
 
-    def test_get_service_success(self):
-        """Test getting an existing service."""
-        service = get_service("auth")
-        assert service.name == "auth"
-        assert service.category is PartCategory.APP
-
-    def test_get_service_unknown(self):
-        """Test getting an unknown service raises ValueError."""
-        with pytest.raises(ValueError, match="Unknown service: nonexistent"):
-            get_service("nonexistent")
-
     def test_services_group_by_category(self):
         """The CLI lists and offers services by their category, the one
         concern each declares (``PluginSpec.category``): app services first,
@@ -346,13 +331,6 @@ class TestServiceRegistryFunctions:
         grouped = [name for c in SERVICE_GROUPS for name in services_in(c)]
         assert sorted(grouped) == sorted(SERVICES)  # each once, none left out
         assert "documents" in services_in(PartCategory.DATA)
-
-    def test_list_available_services(self):
-        """Test listing all available services."""
-        services = list_available_services()
-        assert isinstance(services, list)
-        assert "auth" in services
-        assert len(services) == len(SERVICES)
 
     def test_get_service_dependencies(self):
         """Test getting service dependencies."""

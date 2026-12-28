@@ -171,6 +171,8 @@ async def _create_test_user(
 
             theme.label(t("auth.ready_to_test"))
 
+    except typer.Exit:
+        raise
     except Exception as e:
         theme.bad(t("auth.create_user_failed", error=str(e)))
         raise typer.Exit(1)

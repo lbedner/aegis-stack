@@ -8,6 +8,7 @@ the bucketing, share math, dominance flag, and fail-open behavior.
 
 from __future__ import annotations
 
+from app.components.backend.middleware import traffic
 from app.components.backend.middleware.traffic import TrafficMonitor
 
 
@@ -134,3 +135,16 @@ async def test_each_source_names_its_network(monkeypatch):
         "34.31.203.120": "Google LLC (hosting)",
         "10.0.0.1": "",
     }
+
+
+async def test_past_the_cap_the_lightest_source_goes_but_still_counts(monkeypatch):
+    monkeypatch.setattr(traffic, "_MAX_SOURCES_PER_BUCKET", 2)
+    m = _monitor()
+    for ip in ("8.8.8.8", "8.8.8.8", "9.9.9.9", "9.9.9.9", "1.1.1.1"):
+        await m.record(ip)
+
+    snap = await m.snapshot(
+        window_hours=1, limit=10, dominance_share=0.5, dominance_floor=100
+    )
+    assert [s["ip"] for s in snap["sources"]] == ["8.8.8.8", "9.9.9.9"]
+    assert snap["total_requests"] == 5

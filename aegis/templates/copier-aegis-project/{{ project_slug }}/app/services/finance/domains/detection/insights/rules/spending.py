@@ -12,15 +12,15 @@ import statistics
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.time import shift_month
 from app.services.finance.domains.detection import queries
 from app.services.finance.domains.detection.insights.commitments import (
-    not_paused_clause,
+    not_quiet_clauses,
 )
 from app.services.finance.domains.detection.insights.formatting import (
     days_in_month,
     format_usd,
     month_key,
-    month_start_before,
     pace_day,
 )
 from app.services.finance.domains.detection.insights.rules.shared import (
@@ -56,10 +56,8 @@ async def _price_hikes(db: AsyncSession, store_owner: int, today: date) -> int:
         db,
         [
             FinanceRecurringStream.owner_user_id == store_owner,
-            FinanceRecurringStream.deleted_at.is_(None),
             FinanceRecurringStream.status == "mature",
-            FinanceRecurringStream.is_muted.is_(False),
-            not_paused_clause(today),
+            *not_quiet_clauses(today),
             FinanceRecurringStream.amount_is_variable.is_(False),
             FinanceRecurringStream.direction == "outflow",
         ],
@@ -99,7 +97,6 @@ async def _fees(
     """Bank/finance fees + interest charges dated inside the lookback window."""
     filters = [
         owner_clause(FinanceTransaction.owner_user_id, owner_user_id),
-        FinanceTransaction.deleted_at.is_(None),
         FinanceTransaction.dedup_status != "duplicate",
         FinanceTransaction.excluded_from_reports.is_(False),
         FinanceTransaction.amount < 0,
@@ -205,7 +202,6 @@ async def _large_transactions(
         db,
         [
             owner_clause(FinanceTransaction.owner_user_id, owner_user_id),
-            FinanceTransaction.deleted_at.is_(None),
             FinanceTransaction.dedup_status != "duplicate",
             FinanceTransaction.excluded_from_reports.is_(False),
             FinanceTransaction.is_transfer.is_(False),
@@ -288,11 +284,9 @@ async def _subscription_creep(
         db,
         [
             FinanceRecurringStream.owner_user_id == store_owner,
-            FinanceRecurringStream.deleted_at.is_(None),
             FinanceRecurringStream.direction == "outflow",
             FinanceRecurringStream.is_subscription.is_(True),
-            FinanceRecurringStream.is_muted.is_(False),
-            not_paused_clause(today),
+            *not_quiet_clauses(today),
         ],
     )
     if not sub_ids:
@@ -301,13 +295,11 @@ async def _subscription_creep(
         db,
         [
             owner_clause(FinanceTransaction.owner_user_id, owner_user_id),
-            FinanceTransaction.deleted_at.is_(None),
             FinanceTransaction.dedup_status != "duplicate",
             FinanceTransaction.excluded_from_reports.is_(False),
             FinanceTransaction.amount < 0,
             FinanceTransaction.recurring_stream_id.in_(sub_ids),
-            FinanceTransaction.date_
-            >= month_start_before(today, OVERSPEND_MIN_HISTORY),
+            FinanceTransaction.date_ >= shift_month(today, -OVERSPEND_MIN_HISTORY),
             FinanceTransaction.account_id.in_(live_account_ids(owner_user_id)),
         ],
     )
@@ -319,7 +311,7 @@ async def _subscription_creep(
     current_key = month_key(today)
     current = by_month.get(current_key, 0)
     prior = [
-        by_month.get(month_key(month_start_before(today, back)), 0)
+        by_month.get(month_key(shift_month(today, -back)), 0)
         for back in range(1, OVERSPEND_MIN_HISTORY + 1)
     ]
     if current <= 0 or min(prior) <= 0:

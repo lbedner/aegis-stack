@@ -66,49 +66,41 @@ def test_updating_a_meetings_stack_from_before_it_brings_it(tmp_path: Path) -> N
     assert "include_deploy" not in detected  # htmx requires it; never inferred
 
 
-def test_a_stack_with_it_runs_one_in_dev_only() -> None:
-    runner = _runner(include_runner=True)
+@pytest.mark.parametrize(
+    ("meetings", "keys"),
+    [
+        (False, [".env.runner"]),
+        # A meetings stack kept its runner's keys in its own file: that one
+        # goes first, so .env.runner wins once it exists.
+        (True, [".env.meetings-runner", ".env.runner"]),
+    ],
+)
+def test_a_stack_with_it_runs_one_in_dev(meetings: bool, keys: list[str]) -> None:
+    runner = _runner(include_runner=True, include_meetings=meetings)
 
     assert runner is not None
     assert runner["profiles"] == ["dev"]
     assert runner["command"] == ["runner"]
     assert runner["healthcheck"] == {"disable": True}  # it serves nothing
+    # The host's home, where the host has it.
+    assert "${HOME}:${HOME}" in runner["volumes"]
+    assert "HOME=${HOME}" in runner["environment"]
+    # Its keys, and never the app's .env.
+    assert runner["env_file"] == [{"path": key, "required": False} for key in keys]
+
+
+def test_a_stack_without_it_runs_none() -> None:
     assert _runner(include_runner=False) is None
 
 
-def test_it_sees_the_hosts_home_where_the_host_does() -> None:
-    runner = _runner(include_runner=True)
+def test_the_entrypoint_idles_without_a_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tests.core._compose.STUBS", ("sleep",))
+    (call,) = entrypoint_calls(tmp_path, ["runner"], {}, include_runner=True)
+    assert (call["cmd"], call["args"], call["exec"]) == ("sleep", "infinity", True)
 
-    assert runner is not None
-    assert "${HOME}:${HOME}" in runner["volumes"]
-    assert "HOME=${HOME}" in runner["environment"]
-
-
-def test_its_keys_come_from_its_own_env_file() -> None:
-    runner = _runner(include_runner=True)
-
-    assert runner is not None
-    assert runner["env_file"] == [{"path": ".env.runner", "required": False}]
-
-
-def test_with_meetings_it_still_reads_the_file_from_before_the_component() -> None:
-    """A meetings stack kept its runner's keys in .env.meetings-runner; the
-    older file goes first, so .env.runner wins once it exists."""
-    runner = _runner(include_runner=True, include_meetings=True)
-
-    assert runner is not None
-    assert runner["env_file"] == [
-        {"path": ".env.meetings-runner", "required": False},
-        {"path": ".env.runner", "required": False},
-    ]
-
-
-def test_the_entrypoint_runs_it_and_idles_without_a_token() -> None:
-    with_it = render("scripts/entrypoint.sh.jinja", include_runner=True)
     without = render("scripts/entrypoint.sh.jinja", include_runner=False)
-
-    assert '"runner" ]' in with_it
-    assert "RUNNER_TOKEN" in with_it
     assert '"runner" ]' not in without
 
 

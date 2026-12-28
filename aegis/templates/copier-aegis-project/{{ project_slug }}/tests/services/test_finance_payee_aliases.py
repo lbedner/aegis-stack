@@ -145,8 +145,13 @@ class TestNamingRecordsWhatItMeant:
 
         assert await _aliases(async_db_session) == {}
 
-    async def test_a_second_payee_for_one_key_keeps_the_newer_and_flags_it(
+    # Naming the second one again settles nothing: the key still means both.
+    @pytest.mark.parametrize(
+        "payees", [["Shell"], ["Shell", "Exxon"], ["Shell", "Shell"]]
+    )
+    async def test_another_payee_for_one_key_keeps_the_newest_and_flags_it(
         self,
+        payees: list[str],
         svc: FinanceService,
         async_db_session: AsyncSession,
         seen: FinanceTransaction,
@@ -156,12 +161,12 @@ class TestNamingRecordsWhatItMeant:
         is no longer trusted unattended, because being taught two payees
         is what a genuinely ambiguous descriptor looks like. Better to ask
         than to file every withdrawal under whoever was named last."""
-        shell = await svc.create_merchant("Shell", owner_user_id=1)
-
-        await svc.assign_merchant([seen.id], shell.id, owner_user_id=1)
+        for name in payees:
+            newest = await svc.create_merchant(name, owner_user_id=1)
+            await svc.assign_merchant([seen.id], newest.id, owner_user_id=1)
 
         stored = await _stored(async_db_session)
-        assert _by_key(stored) == {KEY: shell.id}
+        assert _by_key(stored) == {KEY: newest.id}
         assert _flagged(stored) == {KEY}
         assert await svc.resolve_merchant_aliases([SHOPRITE], owner_user_id=1) == {}
 

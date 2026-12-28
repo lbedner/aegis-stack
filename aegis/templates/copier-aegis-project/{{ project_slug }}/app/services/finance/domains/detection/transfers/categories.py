@@ -43,7 +43,6 @@ async def _flag_category_transfers(
     rows = await queries.transaction_rows_where(
         db,
         [
-            FinanceTransaction.deleted_at.is_(None),
             FinanceTransaction.dedup_status != "duplicate",
             FinanceTransaction.is_transfer.is_(False),
             FinanceTransaction.transfer_group_id.is_(None),

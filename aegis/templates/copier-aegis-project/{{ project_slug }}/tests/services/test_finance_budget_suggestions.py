@@ -71,12 +71,16 @@ async def _spend(
 
 
 async def _spent(
-    svc: FinanceService, name: str = GROCERIES, dollars: Iterable[int] = STEADY
+    svc: FinanceService,
+    name: str = GROCERIES,
+    dollars: Iterable[int] = STEADY,
+    *,
+    since: int = 2,
 ) -> tuple[FinanceAccount, FinanceCategory]:
     """An account, and a category with that much spent in it."""
     account = await _account(svc)
     category = await _category(svc.db, name)
-    await _spend(svc, account.id, category.id, dollars)
+    await _spend(svc, account.id, category.id, dollars, since=since)
     return account, category
 
 
@@ -123,8 +127,11 @@ class TestWhatIsSteadyEnough:
             # Median of the months, not the mean - and in cents.
             (STEADY, 139_000, 0),
             # One big month does not drag it up.
-            ((300, 300, 300, 300, 300, 1_200), 30_000, 1),
-            ((100,) * 6, 10_000, 0),
+            ((300, 300, 300, 300, 300, 500), 30_000, 1),
+            # Half of it either way is still in line.
+            ((100, 100, 100, 100, 50, 150), 10_000, 0),
+            # The fewest months, and the least, that make a line.
+            ((20,) * 4, 2_000, 0),
         ],
     )
     async def test_a_steady_category_is_suggested(
@@ -151,6 +158,8 @@ class TestWhatIsSteadyEnough:
             (20, 700, 50, 900, 30, 600),
             # Once.
             (0, 0, 0, 900),
+            # Steady, and too small to manage.
+            (19,) * 6,
         ],
     )
     async def test_an_erratic_one_is_not(
@@ -159,6 +168,22 @@ class TestWhatIsSteadyEnough:
         await _spent(svc, "Auto & Transport:Service", dollars)
 
         assert await _picks(svc) == {}
+
+    # Three of its four months are in the six before this one.
+    @pytest.mark.parametrize("since", [1, 5])
+    async def test_only_the_last_six_whole_months_count(
+        self, svc: FinanceService, since: int
+    ) -> None:
+        await _spent(svc, GROCERIES, (100,) * 4, since=since)
+
+        assert await _picks(svc) == {}
+
+    async def test_the_largest_is_first(self, svc: FinanceService) -> None:
+        account, _groceries = await _spent(svc)
+        rent = await _category(svc.db, RENT)
+        await _spend(svc, account.id, rent.id, FLAT_RENT)
+
+        assert list(await _picks(svc)) == [RENT, GROCERIES]
 
 
 @pytest.mark.parametrize(
@@ -217,8 +242,33 @@ class TestWhatIsAlreadyCovered:
 
         assert await _picks(svc) == {}
 
+    @pytest.mark.parametrize(
+        "quiet",
+        [{"is_muted": True}, {"paused_until": date.max}, {"owner_user_id": 2}],
+    )
+    async def test_a_bill_muted_paused_or_another_owners_covers_nothing(
+        self, svc: FinanceService, quiet: dict[str, Any]
+    ) -> None:
+        account, rent = await _spent(svc, RENT, FLAT_RENT)
+        due = date(2026, 9, 1)
+        bill = await _bill(svc, account.id, "Rent", 255_300, due, category_id=rent.id)
+        bill.sqlmodel_update(quiet)
+
+        assert list(await _picks(svc)) == [RENT]
+
+    # Entered by hand, or found and then confirmed: either is a bill.
+    @pytest.mark.parametrize(
+        "bill_is",
+        [
+            {"source": "user", "is_user_confirmed": False},
+            {"source": "derived", "is_user_confirmed": True},
+        ],
+    )
     async def test_a_bill_with_no_category_is_known_by_its_name(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        bill_is: dict[str, Any],
     ) -> None:
         """No stored category and no members to infer from: the stream's
         own name through the alias table still claims the category."""
@@ -230,7 +280,8 @@ class TestWhatIsAlreadyCovered:
                 normalized_alias="MORTGAGE",
             )
         )
-        await _bill(svc, account.id, "Mortgage", 100, date(2026, 9, 1))
+        bill = await _bill(svc, account.id, "Mortgage", 100, date(2026, 9, 1))
+        bill.sqlmodel_update(bill_is)
 
         assert await _picks(svc) == {}
 
@@ -318,6 +369,16 @@ class TestSuggestionDismissals:
         assert list(await _picks(svc)) == [GROCERIES]
         assert await svc.list_dismissed_suggestions(owner_user_id=1) == []
 
+    async def test_what_was_dismissed_is_listed_by_name(
+        self, svc: FinanceService
+    ) -> None:
+        ids = [(await _category(svc.db, name)).id for name in (RENT, GROCERIES)]
+        await svc.dismiss_budget_suggestions(owner_user_id=1, category_ids=ids)
+
+        dismissed = await svc.list_dismissed_suggestions(owner_user_id=1)
+
+        assert [d.category_name for d in dismissed] == [GROCERIES, RENT]
+
     async def test_dismissal_marker_is_not_a_budget_line(
         self, svc: FinanceService
     ) -> None:
@@ -366,6 +427,9 @@ class TestTheForecastStaysInSyncWithActuals:
             # start of the projection.
             (0, WINDOW_PAST_MONTH_END, [(date(2026, 8, 31), -80_000, False)]),
             (600, WINDOW_PAST_MONTH_END, [(date(2026, 8, 31), -20_000, False)]),
+            # A window that ends on the day reaches it.
+            (0, 29, [(date(2026, 8, 31), -80_000, False)]),
+            (0, 28, []),
             (800, WINDOW_PAST_MONTH_END, []),
             # You make it up once. The month after is a clean envelope.
             (
@@ -410,6 +474,22 @@ class TestTheForecastStaysInSyncWithActuals:
             if p.name.startswith(GROCERIES)
         ] == charged
         assert all(p.amount <= 0 for p in result.points)
+
+    async def test_a_payees_envelope_is_drawn_like_a_categorys(
+        self, svc: FinanceService
+    ) -> None:
+        account = await _account(svc)
+        for name in ("Starbucks", "Dunkin"):
+            await _txn(svc, account.id, -500, TODAY, name=name)
+        line = {"payee_key": "STARBUCKS", "payee_label": "Coffee"}
+        await seed_budget_line(svc, None, 2_000, PERIOD, **line)
+
+        result = await svc.project_balances(owner_user_id=1, days=60, today=TODAY)
+
+        assert [(p.name, p.date, p.amount) for p in result.points] == [
+            ("Coffee", date(2026, 8, 31), -1_500),
+            ("Coffee", date(2026, 9, 30), -2_000),
+        ]
 
     async def test_the_end_balance_does_not_move_when_a_transaction_lands(
         self, svc: FinanceService

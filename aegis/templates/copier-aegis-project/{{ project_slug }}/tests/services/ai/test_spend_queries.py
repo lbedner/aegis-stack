@@ -71,10 +71,12 @@ async def test_the_first_call_on_record(async_db_session: AsyncSession) -> None:
     assert await queries.first_call(async_db_session) == datetime(2026, 8, 30, 12)
 
 
-async def test_an_empty_ledger_has_no_first_call(
+async def test_an_empty_ledger_has_no_first_call_and_no_voice_spend(
     async_db_session: AsyncSession,
 ) -> None:
     assert await queries.first_call(async_db_session) is None
+    voice = await queries.voice_spend(async_db_session, START, END)
+    assert voice == {"Transcription": 0, "Speech": 0, "Live calls": 0}
 
 
 async def test_voice_spend_is_read_from_the_one_ledger(

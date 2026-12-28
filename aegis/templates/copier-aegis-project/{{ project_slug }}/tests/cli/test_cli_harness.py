@@ -4,7 +4,9 @@ that loop. Closed any later, the Redis client's pool is torn down by the
 garbage collector after the loop is gone ("RuntimeError: Event loop is
 closed" at exit)."""
 
+import ast
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -84,3 +86,35 @@ def test_a_plain_commands_exit_code_reaches_the_process() -> None:
     plain command exited 0 to a script."""
     assert cli_main.exit_code_of(1) == 1
     assert cli_main.exit_code_of(None) == 0
+
+
+def test_no_command_reports_its_own_exit_as_a_failure() -> None:
+    """``typer.Exit`` is an ``Exception``: a handler that does not tell them
+    apart adds a second error below the reason, and fails a command that was
+    only told to stop. Raised in the ``try``, or by a function of the same
+    file it calls."""
+    trees = {
+        path: ast.parse(path.read_text())
+        for path in sorted(Path("app/cli").rglob("*.py"))
+    }
+    stops = {
+        path: ["raise typer.Exit"]
+        + [
+            f" {node.name}("
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            and "raise typer.Exit" in ast.unparse(node)
+        ]
+        for path, tree in trees.items()
+    }
+    caught = [
+        f"{path}:{node.lineno}"
+        for path, tree in trees.items()
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Try)
+        and any(stop in f" {ast.unparse(each)}" for each in node.body for stop in stops[path])
+        and (takes := [ast.unparse(h.type) for h in node.handlers if h.type])
+        and "Exception" in takes
+        and "typer.Exit" not in takes
+    ]
+    assert caught == []

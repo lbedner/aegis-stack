@@ -210,6 +210,7 @@ class PorkbunAdapter:
                         record=spec,
                         provider_id=str(existing_record.get("id") or ""),
                         created_at=datetime.now(UTC),
+                        reused=True,
                     )
                 )
                 continue
@@ -224,21 +225,20 @@ class PorkbunAdapter:
             # status="SUCCESS", but the ``id`` field is a *dict* error
             # blob instead of the usual numeric id.
             raw_id = data.get("id")
-            if isinstance(raw_id, dict):
+            reused = isinstance(raw_id, dict)
+            if reused:
                 logger.info(
                     "porkbun.adapter: %s %s already exists on %s; reusing",
                     spec.type,
                     spec.host or "@",
                     domain,
                 )
-                provider_id = "(existing)"
-            else:
-                provider_id = str(raw_id or "")
             results.append(
                 CreatedRecord(
                     record=spec,
-                    provider_id=provider_id,
+                    provider_id="" if reused else str(raw_id or ""),
                     created_at=datetime.now(UTC),
+                    reused=reused,
                 )
             )
         return results

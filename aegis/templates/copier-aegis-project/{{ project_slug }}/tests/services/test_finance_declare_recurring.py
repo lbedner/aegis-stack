@@ -500,9 +500,9 @@ class TestAConfirmedBillIsNotReproposed:
             # Tokens that OVERLAP but nest neither way are two bills - the
             # Anthropic case this machinery exists for.
             ("ANTHROPIC SUBS", 21_625, "ANTHROPIC USAGE", -2_209, 1),
-            # Nested tokens alone are not identity: a premium tier at three
-            # times the price is a different subscription, not an era.
-            ("ACME GYM", 3_000, "ACME GYM PRO", -9_900, 1),
+            # Nested tokens alone are not identity: a premium tier at twice
+            # the price is a different subscription, not an era.
+            ("ACME GYM", 3_000, "ACME GYM PRO", -6_000, 1),
         ],
     )
     async def test_only_its_own_dead_era_is_suppressed(
@@ -600,24 +600,50 @@ class TestInterleavedAmountsSplit:
     charges must fall apart into their amount bands and detect as two."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("charges", "amounts"),
+        [
+            # The one charged more often keeps the payee's own key.
+            (
+                [(range(4, 8), 3, -299), (range(2, 8), 21, -1_299)],
+                [1_299, 299],
+            ),
+            # Three months of each are enough.
+            (
+                [(range(5, 8), 3, -299), (range(5, 8), 21, -1_299)],
+                [299, 1_299],
+            ),
+            # One that went up a little is the same one still.
+            (
+                [
+                    (range(4, 8), 3, -2_000),
+                    (range(2, 5), 21, -4_000),
+                    (range(5, 8), 21, -4_500),
+                ],
+                [4_250, 2_000],
+            ),
+        ],
+    )
     async def test_two_interleaved_subscriptions_become_two_streams(
-        self, svc: FinanceService, async_db_session: AsyncSession
+        self,
+        charges: list[tuple[range, int, int]],
+        amounts: list[int],
+        svc: FinanceService,
+        async_db_session: AsyncSession,
     ) -> None:
         account = await _account(svc)
-        await _monthly(
-            svc, account.id, "APPLE.COM/BILL", range(2, 8), day=3, cents=-299
-        )
-        await _monthly(
-            svc, account.id, "APPLE.COM/BILL", range(2, 8), day=21, cents=-1_299
-        )
+        for months, day, cents in charges:
+            await _monthly(
+                svc, account.id, "APPLE.COM/BILL", months, day=day, cents=cents
+            )
 
         await _detect(async_db_session)
 
         live = await _live_streams(async_db_session)
-        amounts = sorted(int(s.average_amount) for s in live)
-        assert len(live) == 2
-        assert amounts == [299, 1_299]
+        first, second = sorted(live, key=lambda s: s.normalized_payee)
+        assert [int(s.average_amount) for s in (first, second)] == amounts
         assert {s.frequency for s in live} == {"monthly"}
+        assert second.normalized_payee.startswith(f"{first.normalized_payee}#")
 
     @pytest.mark.asyncio
     async def test_a_live_band_survives_its_dead_sibling(

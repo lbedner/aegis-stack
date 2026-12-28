@@ -14,14 +14,30 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.storage import FilesystemStorage
+from app.core.time import utcnow
 from app.services.documents import DocumentService
-from app.services.documents.models import Document, DocumentSummary
+from app.services.documents.models import Document, DocumentPage, DocumentSummary
+from app.services.documents.queries import page_for
 from tests._session import in_turn
 
 
 @pytest.fixture
 def svc(async_db_session: AsyncSession, files: FilesystemStorage) -> DocumentService:
     return DocumentService(async_db_session)
+
+
+async def test_a_page_of_a_deleted_document_is_read_no_more(
+    svc: DocumentService, async_db_session: AsyncSession
+) -> None:
+    doc = await svc.ingest(b"letter", title="RFI")
+    async_db_session.add(DocumentPage(document_id=doc.id, page_number=1, status="read"))
+    await async_db_session.flush()
+    assert await page_for(async_db_session, doc.id, 1) is not None
+
+    doc.deleted_at = utcnow()
+    await async_db_session.flush()
+
+    assert await page_for(async_db_session, doc.id, 1) is None
 
 
 class TestIngest:

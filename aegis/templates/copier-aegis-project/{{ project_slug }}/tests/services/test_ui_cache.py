@@ -1,5 +1,9 @@
 """The cache view Overseer shows (htmx and Flet), ``ui_cache``."""
 
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
 import pytest
 
 from app.core.cache import CacheEntry, CacheStats
@@ -52,6 +56,7 @@ def test_groups_rank_by_room_with_the_hit_rate_of_what_is_read() -> None:
     assert first.name == "insights:project" and first.keys == 2
     assert first.share == 2000 / 2100
     assert first.hit_rate == 90.0
+    assert (first.ttl, second.ttl) == (150, 50)  # on average
     assert second.name == "llm:price" and second.hit_rate is None
 
 
@@ -65,3 +70,34 @@ def test_the_largest_keys_come_first_named_by_their_group() -> None:
 def test_a_sampled_cache_says_its_numbers_are_a_floor() -> None:
     view = ui_cache.summarize("redis", [CacheEntry("a:b", 1, 1)], True, {})
     assert view.figures[0]["value"] == "1+"
+
+
+def test_entries_of_no_size_share_nothing() -> None:
+    view = ui_cache.summarize("redis", [CacheEntry("a:b", 0, 1)], False, {})
+    assert [(g.keys, g.share) for g in view.groups] == [(1, 0)]
+
+
+@pytest.mark.parametrize(
+    ("answer", "hit_rate", "error"),
+    [
+        ({"return_value": ([], False)}, ["90.0%"], None),
+        ({"side_effect": OSError("gone")}, [], "gone"),
+    ],
+)
+async def test_the_cache_is_shown_or_why_it_cannot_be(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: dict[str, Any],
+    hit_rate: list[str],
+    error: str | None,
+) -> None:
+    kept = SimpleNamespace(
+        backend_name="redis",
+        entries=AsyncMock(**answer),
+        stats=lambda: {"a": CacheStats(hits=9, misses=1, sets=2)},
+    )
+    monkeypatch.setattr(ui_cache, "cache", kept)
+
+    view = await ui_cache.load()
+
+    assert (view.backend, view.error) == ("redis", error)
+    assert [f["value"] for f in view.figures if f["label"] == "Hit rate"] == hit_rate

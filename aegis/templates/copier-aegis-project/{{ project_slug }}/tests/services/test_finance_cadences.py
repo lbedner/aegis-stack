@@ -65,9 +65,9 @@ class TestEveryViewIsDerived:
 
     def test_the_validator_accepts_cadences_plus_once(self) -> None:
         from app.services.finance.constants import ONE_TIME_FREQUENCY
-        from app.services.finance.service import FinanceService
+        from app.services.finance.domains.planning import recurring
 
-        assert set(FinanceService._STREAM_FREQUENCIES) == (
+        assert set(recurring._STREAM_FREQUENCIES) == (
             set(CADENCE_KEYS) | {ONE_TIME_FREQUENCY}
         )
 

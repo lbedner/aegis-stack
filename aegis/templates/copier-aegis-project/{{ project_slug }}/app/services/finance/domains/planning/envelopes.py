@@ -33,7 +33,6 @@ _MARKER_KEY = "envelope"
 _CREDIT_KEY = "envelope_monthly_credit"
 _AUTO_KEY = "envelope_auto_credit"
 _CADENCE_KEY = "envelope_credit_cadence"
-_ENVELOPE_KEYS = (_MARKER_KEY, _CREDIT_KEY, _AUTO_KEY, _CADENCE_KEY)
 
 
 class EnvelopeMeta(BaseModel):
@@ -85,10 +84,6 @@ def set_envelope_metadata(
         _MARKER_KEY: True,
         **meta.model_dump(mode="json", by_alias=True),
     }
-
-
-def clear_envelope_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
-    return {k: v for k, v in (metadata or {}).items() if k not in _ENVELOPE_KEYS}
 
 
 def _validated(meta: EnvelopeMeta) -> EnvelopeMeta:

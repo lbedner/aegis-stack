@@ -108,23 +108,11 @@ BUDGET_QUERIES = {
     "dismissal_marker_lines",
     "budget_line_for_target",
     "budget_line_by_id",
-    "allocated_budget_lines",
     "categorized_outflow_history",
     "outflow_tuples",
     "sum_amount_where",
-    "grouped_category_totals_where",
 }
 
-# The auto-budget gates. service.py mirrors them onto the facade, so
-# they are API whether or not the underscore says so.
-BUDGET_GATES = {
-    "_BUDGET_LOOKBACK_MONTHS",
-    "_BUDGET_MIN_MONTHS",
-    "_BUDGET_UNUSUAL_BAND",
-    "_BUDGET_MAX_UNUSUAL_MONTHS",
-    "_BUDGET_MIN_AMOUNT",
-    "_BUDGET_BILLED_SHARE",
-}
 
 
 def test_the_forecast_reads_month_bounds_through_the_package_boundary() -> None:
@@ -143,14 +131,15 @@ def test_the_forecast_reads_month_bounds_through_the_package_boundary() -> None:
 INSIGHT_OWNERS = {
     "is_commitment": "commitments",
     "is_paused": "commitments",
-    "not_paused_clause": "commitments",
+    "is_quiet": "commitments",
+    "not_quiet_clauses": "commitments",
+    "income_streams": "commitments",
     "commitment_rollup": "commitments",
     "stream_staleness": "commitments",
     "format_usd": "formatting",
     "format_apr": "formatting",
     "card_apr_bps": "formatting",
     "month_key": "formatting",
-    "month_start_before": "formatting",
     "days_in_month": "formatting",
     "month_is_complete": "formatting",
     "pace_day": "formatting",
@@ -513,14 +502,6 @@ SERVICE_OWNERS = {
     "upsert_valuation": "accounts",
     "walk_envelope": "goals",
 }
-
-
-def test_the_facade_mirrors_the_domain_gates_it_always_did() -> None:
-    for gate in BUDGET_GATES:
-        assert gate in budgets.__all__
-        assert getattr(FinanceService, gate) == getattr(budgets, gate)
-    for gate in ("_STREAM_DIRECTIONS", "_STREAM_FREQUENCIES"):
-        assert getattr(FinanceService, gate) == getattr(recurring, gate)
 
 
 # The 35 finance tables, by the module that must declare them. Splitting

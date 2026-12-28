@@ -265,7 +265,7 @@ async def month_figures(
     from app.services.finance.domains.planning import budgets
 
     streams = await recurring.list_recurring(db, owner_user_id=owner_user_id)
-    income_total, _count = monthly_income(streams)
+    income_total, _count = monthly_income(streams, today)
     rollup = commitment_rollup(streams, today=today)
     # The per-account run rate, minus CARD payments only: an autopay and
     # the swipes it settles are the same money seen twice, and a fund

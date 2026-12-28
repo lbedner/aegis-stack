@@ -21,6 +21,7 @@ from app.components.frontend.controls.buttons import PulseButton
 from app.components.frontend.controls.snack_bar import ErrorSnackBar, SuccessSnackBar
 from app.components.frontend.controls.tabs import PulseTabs
 from app.components.frontend.theme import AegisTheme as Theme
+from app.core.config import settings
 from app.core.constants import ComponentName
 from app.services.system import ui_scheduler
 from app.services.system.models import ComponentStatus
@@ -159,7 +160,9 @@ def _build_job_row(task: dict, page: ft.Page) -> ExpandableRow:
 
     next_run_display, status_text, color_name = ui_scheduler.job_state(status, next_run)
     status_color = Theme.Colors.semantic(color_name)
-    schedule_display = format_schedule_human_readable(schedule)
+    schedule_display = format_schedule_human_readable(
+        schedule, settings.SCHEDULER_TIMEZONE
+    )
 
     cells = [
         ft.Row(

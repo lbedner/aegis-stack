@@ -11,13 +11,13 @@ Redis coverage would need a dedicated test module that opts out
 of that fixture.
 """
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 import time
 
 import pytest
 
-from app.core.cache import CacheService
-from tests._fake_redis import on_fake_redis
+from app.core.cache import CacheEntry, CacheService
+from tests._fake_redis import _Pipeline, on_fake_redis
 
 
 @pytest.fixture
@@ -85,6 +85,27 @@ class TestCacheService:
         assert await cache.values_with_prefix("") == {}
 
 
+class _KeptKeys:
+    """A Redis holding these keys: each one's size and seconds left, None
+    and -2 for one that lapsed since it was listed."""
+
+    def __init__(self, kept: dict[str, tuple[int | None, int]]) -> None:
+        self.kept = {key.encode(): said for key, said in kept.items()}
+
+    async def scan_iter(self, count: int) -> AsyncIterator[bytes]:
+        for key in self.kept:
+            yield key
+
+    async def memory_usage(self, key: bytes) -> int | None:
+        return self.kept[key][0]
+
+    async def ttl(self, key: bytes) -> int:
+        return self.kept[key][1]
+
+    def pipeline(self, transaction: bool = True) -> _Pipeline:
+        return _Pipeline(self)  # type: ignore[arg-type]
+
+
 class TestCacheInspection:
     """What the Overseer's Cache view reads: every entry's size and time
     left, and per-family hits and misses (this process only)."""
@@ -103,6 +124,23 @@ class TestCacheInspection:
             await cache.set(f"k:{i}", i)
         entries, truncated = await cache.entries(limit=3)
         assert len(entries) == 3 and truncated is True
+        entries, truncated = await cache.entries(limit=5)
+        assert len(entries) == 5 and truncated is False
+
+    @pytest.mark.parametrize(
+        ("limit", "listed", "more"),
+        [(4, ["a:1", "b:1", "b:2"], False), (2, ["a:1"], True), (0, [], True)],
+    )
+    async def test_redis_is_asked_each_keys_size_and_time_left(
+        self, cache: CacheService, limit: int, listed: list[str], more: bool
+    ) -> None:
+        kept = {"a:1": (120, 30), "gone": (None, -2), "b:1": (64, 0), "b:2": (9, 5)}
+        cache._redis, cache._store = _KeptKeys(kept), None
+
+        assert await cache.entries(limit) == (
+            [CacheEntry(key, *map(float, kept[key])) for key in listed],
+            more,
+        )
 
     async def test_hits_misses_and_sets_are_counted_per_family(
         self, cache: CacheService
@@ -110,8 +148,11 @@ class TestCacheInspection:
         await cache.set("insights:project:7", 1)
         await cache.get("insights:project:7")
         await cache.get("insights:project:8")
+        await cache.get("insights:project:9")
+        await cache.push("insights:project:list", 1, keep=2, ttl=60)
         stats = cache.stats()["insights:project"]
-        assert (stats.hits, stats.misses, stats.sets) == (1, 1, 1)
+        assert (stats.hits, stats.misses, stats.sets) == (1, 2, 2)
+        assert stats.hit_rate == 33.3
 
 
 class TestValuesWithPrefix:

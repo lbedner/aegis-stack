@@ -25,7 +25,6 @@ this replaced already had.
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +37,7 @@ from aegis.core.feature_detection import (
     detect_existing_features as _detect_existing_features,
 )
 from aegis.core.services import SERVICES
+from tests._git import git
 
 REPO = Path(__file__).parents[2]
 COPIER_YML = REPO / "copier.yml"
@@ -59,18 +59,12 @@ def _parse_questions(text: str) -> dict[str, dict[str, Any]]:
     }
 
 
-def _git(*args: str) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=REPO, capture_output=True, text=True, check=True
-    ).stdout
-
-
 def _anchor_tag() -> str:
     """The oldest release an update is expected to work from."""
     minors = sorted(
         {
             (int(m.group(1)), int(m.group(2)))
-            for line in _git("tag").splitlines()
+            for line in git(REPO, "tag").splitlines()
             if (m := MINOR_TAG.match(line.strip()))
         }
     )
@@ -81,7 +75,7 @@ def _anchor_tag() -> str:
 
 
 def _questions_added_since(tag: str) -> set[str]:
-    old = _parse_questions(_git("show", f"{tag}:copier.yml"))
+    old = _parse_questions(git(REPO, "show", f"{tag}:copier.yml"))
     return set(_parse_questions(COPIER_YML.read_text())) - set(old)
 
 
@@ -148,9 +142,9 @@ def test_the_at_risk_set_is_actually_computed() -> None:
     ``copier.yml``'s first commit, not the anchor: three minors adding no
     question is a good run, not a broken guard."""
     _anchor_tag()  # skips without the release history
-    first = _git("log", "--diff-filter=A", "--format=%H", "--", "copier.yml").split()[
-        -1
-    ]
+    first = git(
+        REPO, "log", "--diff-filter=A", "--format=%H", "--", "copier.yml"
+    ).split()[-1]
     assert _questions_added_since(first), (
         "no questions added since copier.yml began: the computation is broken"
     )

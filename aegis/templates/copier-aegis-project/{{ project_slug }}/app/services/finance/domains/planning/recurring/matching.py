@@ -19,7 +19,7 @@ from app.services.finance.models import (
     FinanceTransaction,
 )
 from app.services.finance.utils import current_date
-from app.services.shared.queries import owner_clause
+from app.services.shared.queries import live_filters, owner_clause
 from sqlalchemy import func
 from sqlmodel import or_, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -48,22 +48,9 @@ async def recurring_match_candidates(
         if stream.direction == "inflow"
         else FinanceTransaction.amount < 0
     )
-    # "Unclaimed" includes rows held by a DELETED stream: a dismissed
-    # detector guess keeps claiming its pattern (that is how a
-    # dismissal stays silent), but a human reconciling a confirmed
-    # bill outranks a dead proposal - hiding those rows made the
-    # Fidelity payment invisible here twice (confirmed live).
-    live_claim = select(FinanceRecurringStream.id).where(
-        FinanceRecurringStream.id == FinanceTransaction.recurring_stream_id,
-        FinanceRecurringStream.deleted_at.is_(None),
-    )
     filters = [
-        FinanceTransaction.deleted_at.is_(None),
         FinanceTransaction.dedup_status != "duplicate",
-        or_(
-            FinanceTransaction.recurring_stream_id.is_(None),
-            ~live_claim.exists(),
-        ),
+        queries.unclaimed(),
         amount_clause,
         owner_clause(FinanceTransaction.owner_user_id, owner_user_id),
     ]

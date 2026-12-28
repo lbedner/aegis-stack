@@ -14,6 +14,7 @@ from app.models.org import (
     OrganizationMember,
 )
 from app.services.auth.domains.users.accounts import UserService
+from app.services.shared.queries import live, live_filters
 
 
 class UnknownUserError(LookupError, ValueError):
@@ -59,10 +60,15 @@ class MembershipService:
     async def get_member(
         self, org_id: int, user_id: int
     ) -> OrganizationMember | None:
-        """Get a specific membership."""
-        statement = select(OrganizationMember).where(
-            OrganizationMember.organization_id == org_id,
-            OrganizationMember.user_id == user_id,
+        """Get a specific membership, of someone who has an account."""
+        statement = (
+            select(OrganizationMember)
+            .join(User, OrganizationMember.user_id == User.id)
+            .where(
+                OrganizationMember.organization_id == org_id,
+                OrganizationMember.user_id == user_id,
+                *live_filters(User, None),
+            )
         )
         result = await self.db.exec(statement)
         return result.first()
@@ -148,9 +154,14 @@ class MembershipService:
         return added
 
     async def list_org_members(self, org_id: int) -> list[OrganizationMember]:
-        """List all members of an organization."""
-        statement = select(OrganizationMember).where(
-            OrganizationMember.organization_id == org_id
+        """List all members of an organization who have an account."""
+        statement = (
+            select(OrganizationMember)
+            .join(User, OrganizationMember.user_id == User.id)
+            .where(
+                OrganizationMember.organization_id == org_id,
+                *live_filters(User, None),
+            )
         )
         result = await self.db.exec(statement)
         return list(result.all())
@@ -168,7 +179,10 @@ class MembershipService:
                 OrganizationMember.joined_at,
             )
             .join(User, OrganizationMember.user_id == User.id)
-            .where(OrganizationMember.organization_id == org_id)
+            .where(
+                OrganizationMember.organization_id == org_id,
+                *live_filters(User, None),
+            )
         )
         result = await self.db.exec(statement)
         return [
@@ -185,15 +199,12 @@ class MembershipService:
     async def list_user_orgs(self, user_id: int) -> list[Organization]:
         """List all organizations a user belongs to. Skips soft-deleted orgs."""
         statement = (
-            select(Organization)
+            live(Organization, None)
             .join(
                 OrganizationMember,
                 OrganizationMember.organization_id == Organization.id,
             )
-            .where(
-                OrganizationMember.user_id == user_id,
-                Organization.deleted_at.is_(None),
-            )
+            .where(OrganizationMember.user_id == user_id)
         )
         result = await self.db.exec(statement)
         return list(result.all())
@@ -202,12 +213,16 @@ class MembershipService:
         self,
     ) -> list[dict[str, int | str]]:
         """List all memberships with org names (single JOIN query)."""
-        statement = select(
-            OrganizationMember.user_id,
-            Organization.name.label("org_name"),
-            Organization.slug.label("org_slug"),
-            OrganizationMember.role,
-        ).join(Organization, OrganizationMember.organization_id == Organization.id)
+        statement = (
+            select(
+                OrganizationMember.user_id,
+                Organization.name.label("org_name"),
+                Organization.slug.label("org_slug"),
+                OrganizationMember.role,
+            )
+            .join(Organization, OrganizationMember.organization_id == Organization.id)
+            .where(*live_filters(Organization, None))
+        )
         result = await self.db.exec(statement)
         return [
             {

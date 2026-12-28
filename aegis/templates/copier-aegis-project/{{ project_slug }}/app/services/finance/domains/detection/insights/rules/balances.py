@@ -47,7 +47,6 @@ async def _liquid_cash(db: AsyncSession, owner_user_id: int | None) -> int:
         db,
         [
             owner_clause(FinanceAccount.owner_user_id, owner_user_id),
-            FinanceAccount.deleted_at.is_(None),
             FinanceAccount.classification == "asset",
             FinanceAccount.account_type.in_(CASH_ACCOUNT_TYPES),
             FinanceAccount.is_closed.is_(False),
@@ -99,7 +98,6 @@ async def _credit_cards(
         db,
         [
             owner_clause(FinanceAccount.owner_user_id, owner_user_id),
-            FinanceAccount.deleted_at.is_(None),
             FinanceAccount.classification == "liability",
             FinanceAccount.is_closed.is_(False),
             FinanceAccount.is_hidden.is_(False),

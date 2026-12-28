@@ -16,6 +16,7 @@ from unittest.mock import patch
 import pytest
 
 from aegis.core.manual_updater import ManualUpdater
+from tests._git import repo
 
 from .conftest import ProjectFactory
 from .test_utils import run_aegis_command
@@ -246,18 +247,12 @@ def _asked(tmp_path: Path, answers: str, services: str) -> tuple[str, list[dict]
     """``add-service services`` on a project of ``answers`` alone, its
     updater stood in for: what was said, and what each ``ai`` add was
     given."""
-    import subprocess
-
     import typer
     from typer.testing import CliRunner
 
     from aegis.commands.add_service import add_service_command
 
-    (tmp_path / ".copier-answers.yml").write_text(answers)
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
-    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
-    subprocess.run([*git, "commit", "-qm", "init"], cwd=tmp_path, check=True)
+    repo(tmp_path, {".copier-answers.yml": answers})
     app = typer.Typer()
     app.command(name="add-service")(add_service_command)
 

@@ -67,7 +67,10 @@ async def _find_plaid_account(
     # 1) Stable persistent id — real institutions provide it across re-links.
     if persistent:
         found = await queries.account_by_persistent_id(
-            db, provider=Provider.PLAID, persistent_account_id=persistent
+            db,
+            provider=Provider.PLAID,
+            persistent_account_id=persistent,
+            owner_user_id=connection.owner_user_id,
         )
         if found is not None:
             return found

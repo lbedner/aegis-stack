@@ -1,12 +1,24 @@
 {
   "tool": "queryspy",
-  "version": "0.11.0",
+  "version": "0.11.3",
   "entries": [
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM \"user\" WHERE \"user\".email = :email_1 AND \"user\".deleted_at IS NULL",
+      "label": "SELECT ... FROM \"user\" WHERE \"user\".deleted_at IS NULL AND \"user\".email = :email_1",
       "file": "app/services/auth/domains/users/accounts.py",
       "function": "get_user_by_email"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM \"user\" WHERE \"user\".id != :id_1 AND \"user\".deleted_at IS NULL ORDER BY \"user\".created_at DESC",
+      "file": "app/services/auth/domains/users/accounts.py",
+      "function": "list_users"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM email_verification_token WHERE email_verification_token.user_id = :user_id_1 AND email_verification_token.used = false",
+      "file": "app/services/auth/domains/users/verification.py",
+      "function": "_invalidate_prior_email_verification_tokens"
     },
     {
       "kind": "repeated_statement",
@@ -28,9 +40,33 @@
     },
     {
       "kind": "repeated_statement",
+      "label": "SELECT ... FROM note WHERE note.owner_user_id = :owner_user_id_1 AND note.deleted_at IS NULL",
+      "file": "tests/core/test_soft_deletes.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM note WHERE note_1.owner_user_id = :owner_user_id_1 AND note_1.deleted_at IS NULL",
+      "file": "tests/core/test_soft_deletes.py",
+      "function": "find"
+    },
+    {
+      "kind": "repeated_statement",
       "label": "SELECT ... FROM outside_system",
       "file": "app/components/database/outside.py",
       "function": "kept"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM refresh_token WHERE refresh_token.family_id = :family_id_1 AND refresh_token.revoked_at IS NULL AND refresh_token.expires_at > :expires_at_1 LIMIT :param_1",
+      "file": "app/services/auth/domains/sessions/tokens.py",
+      "function": "is_live_session"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM refresh_token WHERE refresh_token.token = :pk_1",
+      "file": "app/services/auth/domains/sessions/tokens.py",
+      "function": "row_of"
     }
   ]
 }

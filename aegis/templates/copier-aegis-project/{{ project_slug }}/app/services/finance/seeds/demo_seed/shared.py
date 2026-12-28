@@ -27,6 +27,7 @@ from app.services.finance.seeds.demo_plan import (  # noqa: F401
     _month_starts,
     build_demo_ledger,
 )
+from app.services.shared.queries import live, owner_clause
 
 # Bumping this re-marks future seeds without invalidating older ones.
 DEMO_MARKER_KEY = "demo_seed"
@@ -65,11 +66,9 @@ async def _demo_accounts(
     and Postgres, and an install's account list is small enough that one scan
     is cheaper than the portability problem.
     """
-    query = select(FinanceAccount)
-    if owner_user_id is None:
-        query = query.where(FinanceAccount.owner_user_id.is_(None))
-    else:
-        query = query.where(FinanceAccount.owner_user_id == owner_user_id)
+    query = live(FinanceAccount, None, with_deleted=True).where(
+        owner_clause(FinanceAccount.owner_user_id, owner_user_id)
+    )
     return [a for a in (await db.exec(query)).all() if _is_demo(a)]
 
 

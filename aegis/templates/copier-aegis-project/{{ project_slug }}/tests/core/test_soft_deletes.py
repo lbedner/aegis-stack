@@ -6,13 +6,14 @@ from collections.abc import Collection
 from typing import Any
 
 import pytest
+from queryspy import assert_max_queries
 from sqlalchemy.orm import aliased
 from sqlmodel import Field, SQLModel, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.soft_deletes import SoftDeletes
 from app.core.time import utcnow
-from app.services.shared.queries import live, live_filters
+from app.services.shared.queries import live, live_filters, live_row
 from app.services.system import query_patterns
 from tests._services import Finds
 from tests._session import Own, make_own_tables
@@ -70,6 +71,16 @@ async def test_no_owner_is_everyone_and_the_deleted_are_there_when_asked_for(
 
     assert [n.id for n in everyones] == [1, 2]
     assert [n.id for n in (await db.exec(with_deleted)).all()] == [1, 3]
+
+
+class TestLiveRow(TestLive):
+    """The one row, by its id; asked for again, without a query."""
+
+    async def find(self, db: AsyncSession, place: Any, row: Any) -> Collection[int]:
+        found = await live_row(db, Note, row.id, place)
+        with assert_max_queries(0):
+            assert await live_row(db, Note, row.id, place) is found
+        return [] if found is None else [found.id or 0]
 
 
 def test_a_table_that_is_nobodys_has_no_owner_to_ask_for() -> None:

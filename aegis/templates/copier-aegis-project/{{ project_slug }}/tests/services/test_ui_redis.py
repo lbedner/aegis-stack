@@ -13,8 +13,17 @@ def test_uptime_reads_in_days_hours_minutes() -> None:
     assert ui_redis.uptime(90061) == "1d 1h 1m"
 
 
+def test_a_hit_rate_is_coloured_by_how_good_it_is() -> None:
+    assert [ui_redis.hit_rate_color(rate) for rate in (90, 89.9, 70, 69.9)] == [
+        "green",
+        "yellow",
+        "yellow",
+        "red",
+    ]
+
+
 def test_slow_commands_are_coloured_by_duration() -> None:
-    assert [ui_redis.slowlog_color(ms) for ms in (5, 150, 1500)] == [
+    assert [ui_redis.slowlog_color(ms) for ms in (99.9, 100, 1000)] == [
         "green",
         "yellow",
         "red",

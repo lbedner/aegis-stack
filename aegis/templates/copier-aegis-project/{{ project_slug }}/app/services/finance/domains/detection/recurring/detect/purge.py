@@ -42,7 +42,6 @@ async def _purge_orphaned_proposals(db: AsyncSession, owner_user_id: int) -> int
     full purge here would wrongly delete every other healthy proposal the
     declare never looked at.
     """
-    linked = await queries.linked_stream_ids(db)
     stale = await queries.stream_rows_where(
         db,
         [
@@ -51,6 +50,10 @@ async def _purge_orphaned_proposals(db: AsyncSession, owner_user_id: int) -> int
             FinanceRecurringStream.is_user_confirmed.is_(False),
             FinanceRecurringStream.provider_stream_id.is_(None),
         ],
+        with_deleted=True,
+    )
+    linked = await queries.linked_stream_ids(
+        db, [row.id for row in stale if row.id is not None]
     )
     doomed = [row for row in stale if row.id not in linked]
     await _delete_insights_for(db, [row.id for row in doomed])
@@ -89,13 +92,16 @@ async def _purge_stale_proposals(
             FinanceRecurringStream.provider_stream_id.is_(None),
             FinanceRecurringStream.id.not_in(touched) if touched else True,  # noqa: E712
         ],
+        with_deleted=True,
     )
     if not stale:
         return 0
     stale_ids = [row.id for row in stale]
     await _delete_insights_for(db, stale_ids)
     members = await queries.transaction_rows_where(
-        db, [FinanceTransaction.recurring_stream_id.in_(stale_ids)]
+        db,
+        [FinanceTransaction.recurring_stream_id.in_(stale_ids)],
+        with_deleted=True,
     )
     for member in members:
         member.recurring_stream_id = None

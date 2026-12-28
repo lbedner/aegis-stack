@@ -6,7 +6,7 @@ This module handles dependency resolution, validation, and recommendations
 for component selection during project generation.
 """
 
-from .catalog import COMPONENTS
+from .catalog import COMPONENTS, CORE_COMPONENTS
 from .component_utils import extract_base_component_name
 from .messages import t
 
@@ -128,8 +128,9 @@ class DependencyResolver:
             selected_components: List of user-selected components
 
         Returns:
-            List of dependencies that would be automatically added
+            List of dependencies that would be automatically added; a core
+            component is in every project, so never one of them
         """
         resolved = DependencyResolver.resolve_dependencies(selected_components)
-        auto_added = set(resolved) - set(selected_components)
+        auto_added = set(resolved) - set(selected_components) - set(CORE_COMPONENTS)
         return sorted(auto_added)

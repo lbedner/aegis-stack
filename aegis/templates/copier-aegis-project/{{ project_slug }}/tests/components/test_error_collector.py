@@ -1,8 +1,10 @@
 """Collector input identities and bounded replay retain real repeats."""
 
 import asyncio
-from datetime import UTC, datetime
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -12,6 +14,7 @@ from app.components.backend.error_tracking.source import SourceReader
 from app.core.runtime import (
     ContainerEvent,
     Instance,
+    LogLine,
     RuntimeUnavailableError,
     parse_log_line,
 )
@@ -106,3 +109,44 @@ async def test_a_container_out_of_memory_is_recorded(
     ]
     (since,) = fake.ran_out_since
     assert since is not None and (at - since).total_seconds() >= 3600 - 5
+
+
+async def test_a_sources_last_error_is_kept_while_it_says_nothing_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error may be the last line for hours: it is not held back for the
+    next one. Its source is read from a second before where it was left."""
+    left = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
+    kept = asyncio.Event()
+
+    class Quiet(FakeRuntime):
+        since: datetime | None = None
+
+        async def follow(
+            self, instance: str, since: datetime | None = None
+        ) -> AsyncIterator[LogLine]:
+            self.since = since
+            stamp = f"{left:%Y-%m-%dT%H:%M:%S}.000000000Z"
+            yield parse_log_line(f"{stamp} ERROR: failed", "stderr")
+            await kept.wait()
+
+    async def insert(event: ErrorOccurrence, *, token: str) -> str:
+        kept.set()
+        return "inserted"
+
+    store = SimpleNamespace(
+        retention_seconds=3600,
+        key=str,
+        call=AsyncMock(return_value=left.isoformat().encode()),
+        insert=insert,
+        fenced=AsyncMock(return_value=True),
+    )
+    runtime = use_runtime(monkeypatch, Quiet())
+    source = Instance("id", "server", "webserver", "running")
+    collector = Collector(store)  # type: ignore[arg-type]
+
+    await asyncio.wait_for(collector._connection(source, "server"), timeout=5)
+
+    assert runtime.since == left - timedelta(seconds=1)
+    *_, cursor = store.fenced.await_args.args
+    assert datetime.fromisoformat(cursor) == left

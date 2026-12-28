@@ -65,8 +65,10 @@ class TestSaveFact:
             # figures the ledger cannot see.
             ([HOUSE], [HOUSE]),
             ([("nonsense", "likes jazz")], [("general", "likes jazz")]),
+            # A blank is in every fact, and stands in for none.
+            ([("food", " "), PEANUTS], [("food", ""), PEANUTS]),
         ],
-        ids=["first", "again", "other-category", "finance", "unknown-category"],
+        ids=["first", "again", "other-category", "finance", "unknown", "blank"],
     )
     async def test_a_fact_is_kept_once_in_its_category(
         self,
@@ -136,16 +138,28 @@ class TestFactMaintenance:
         ]
         assert await list_user_facts("ghost", session=session) == []
 
-    @pytest.mark.parametrize("named", [0, "worth $565"])
+    @pytest.mark.parametrize(
+        ("named", "change", "kept"),
+        [
+            (0, {"fact": "worth more "}, ("finance", "worth more")),
+            ("worth $565", {"fact": "worth more"}, ("finance", "worth more")),
+            (0, {"category": "food"}, ("food", HOUSE[1])),
+            (0, {"fact": " "}, HOUSE),  # a blank rewrites nothing
+        ],
+    )
     async def test_one_fact_is_rewritten_in_place(
-        self, session: AsyncSession, named: int | str
+        self,
+        session: AsyncSession,
+        named: int | str,
+        change: dict[str, str],
+        kept: tuple[str, str],
     ) -> None:
         """The assistant names a fact by its words: positions move."""
         await _knows(session)
 
-        await update_user_fact("u1", named, fact="worth more", session=session)
+        await update_user_fact("u1", named, **change, session=session)
 
-        assert await _facts(session, "u1") == [("finance", "worth more"), PEANUTS]
+        assert await _facts(session, "u1") == [kept, PEANUTS]
 
     @pytest.mark.parametrize("named", [1, "PEANUTS"])
     async def test_only_the_fact_named_is_deleted(
@@ -157,16 +171,35 @@ class TestFactMaintenance:
 
         assert await _facts(session, "u1") == [HOUSE]
 
-    @pytest.mark.parametrize(("named", "error"), [(" ", ValueError), (7, IndexError)])
+    @pytest.mark.parametrize(
+        ("named", "error"),
+        [
+            ("a cat", ValueError),
+            (" ", ValueError),  # it is in the one fact there is
+            (1, IndexError),
+            (-1, IndexError),
+        ],
+    )
     async def test_naming_no_fact_is_refused(
         self, session: AsyncSession, named: int | str, error: type[Exception]
     ) -> None:
-        await _knows(session)
+        await save_user_fact("u1", PEANUTS[1], PEANUTS[0], session=session)
 
         with pytest.raises(error):
             await delete_user_fact("u1", named, session=session)
 
-        assert await _facts(session, "u1") == [HOUSE, PEANUTS]
+        assert await _facts(session, "u1") == [PEANUTS]
+
+    async def test_a_quote_two_facts_share_picks_neither(
+        self, session: AsyncSession
+    ) -> None:
+        for fact in ("Ada is vegan", "Bo is vegan"):
+            await save_user_fact("u1", fact, session=session)
+
+        with pytest.raises(ValueError):
+            await delete_user_fact("u1", "vegan", session=session)
+
+        assert len(await _facts(session, "u1")) == 2
 
 
 class TestReplace:

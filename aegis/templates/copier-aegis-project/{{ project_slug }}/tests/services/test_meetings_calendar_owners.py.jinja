@@ -12,7 +12,7 @@ from app.services.meetings.domains.accounts.service import (
     DEFAULT_AGENT,
     set_default_owner,
 )
-from app.services.meetings.domains.calendar.owners import NoSuchOwnerError
+from app.services.meetings.domains.calendar.owners import NoSuchOwnerError, email_of
 from app.services.meetings.domains.calendar.service import read_calendars, send_due
 from app.services.meetings.domains.people.participants import (
     MeetingOwnedError,
@@ -33,6 +33,7 @@ from tests._meetings import (
     hold_the_bot,
     person_named,
 )
+from tests._session import in_turn
 
 API = "/api/v1/meetings/admin"
 
@@ -147,6 +148,18 @@ async def test_only_someone_with_an_account_here_is_given_it(
         await _given(async_db_session, meeting_id, 424242)
     with pytest.raises(NoSuchOwnerError):
         await set_default_owner(async_db_session, DEFAULT_AGENT, 424242)
+
+
+@in_turn
+async def test_a_users_calendar_is_by_their_email(
+    async_db_session: AsyncSession, user_factory
+) -> None:
+    """Nobody's is the install's: every meeting."""
+    leo = await user_factory(email="leo@example.com")
+
+    asked = [await email_of(async_db_session, i) for i in (leo.id, 424242, None)]
+
+    assert asked == ["leo@example.com", None, None]
 
 
 async def test_the_admin_api_gives_a_meeting_and_an_agents_default_owner(

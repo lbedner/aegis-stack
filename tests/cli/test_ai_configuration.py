@@ -9,10 +9,7 @@ from typing import Any
 from unittest.mock import patch
 
 from aegis.cli.interactive import (
-    clear_ai_backend_selection,
     clear_ai_provider_selection,
-    clear_database_engine_selection,
-    clear_ollama_mode_selection,
     get_ai_backend_selection,
     get_ai_provider_selection,
     interactive_project_selection,
@@ -27,10 +24,6 @@ AFTER_AI = [False] * (len(asked_services()) - asked_services().index("ai") - 1)
 
 class TestAIProviderSelection:
     """Test cases for AI provider selection in interactive mode."""
-
-    def setup_method(self) -> None:
-        """Clear provider selection before each test."""
-        clear_ai_provider_selection()
 
     @patch("typer.confirm")
     def test_ai_service_with_default_providers(self, mock_confirm: Any) -> None:
@@ -219,12 +212,6 @@ class TestAIProviderSelection:
 class TestAIBackendSelection:
     """Test cases for AI backend selection (memory vs sqlite) in interactive mode."""
 
-    def setup_method(self) -> None:
-        """Clear selections before each test."""
-        clear_ai_provider_selection()
-        clear_ai_backend_selection()
-        clear_database_engine_selection()
-
     @patch("typer.confirm")
     def test_ai_backend_selection_sqlite_auto_adds_database(
         self, mock_confirm: Any
@@ -233,57 +220,54 @@ class TestAIBackendSelection:
         # Pre-set database engine (avoids interactive questionary prompt)
         set_database_engine_selection("sqlite")
 
-        try:
-            # Mock user responses: no components, yes AI service, yes SQLite tracking with sync
-            mock_confirm.side_effect = [
-                False,  # worker
-                False,  # scheduler
-                False,  # database
-                False,  # redis
-                False,  # storage
-                False,  # ingress
-                False,  # observability
-                False,  # htmx
-                False,  # inference
-                False,  # secrets
-                False,  # deploy
-                False,  # mcp
-                False,  # browser
-                False,  # runner
-                *BEFORE_AI,
-                True,  # AI service
-                False,  # Use LangChain? No (use PydanticAI)
-                True,  # Enable usage tracking? Yes
-                True,  # Sync LLM catalog during project generation? Yes
-                False,  # public (LLM7.io)
-                False,  # openai
-                False,  # anthropic
-                True,  # google
-                True,  # groq
-                False,  # mistral
-                False,  # cohere
-                False,  # ollama
-                False,  # llamacpp
-                False,  # splash
-                True,  # Enable RAG? Yes (default)
-                True,  # Enable voice?
-                True,  # Where RAG embeds: the default
-                *AFTER_AI,
-            ]
+        # Mock user responses: no components, yes AI service, yes SQLite tracking with sync
+        mock_confirm.side_effect = [
+            False,  # worker
+            False,  # scheduler
+            False,  # database
+            False,  # redis
+            False,  # storage
+            False,  # ingress
+            False,  # observability
+            False,  # htmx
+            False,  # inference
+            False,  # secrets
+            False,  # deploy
+            False,  # mcp
+            False,  # browser
+            False,  # runner
+            *BEFORE_AI,
+            True,  # AI service
+            False,  # Use LangChain? No (use PydanticAI)
+            True,  # Enable usage tracking? Yes
+            True,  # Sync LLM catalog during project generation? Yes
+            False,  # public (LLM7.io)
+            False,  # openai
+            False,  # anthropic
+            True,  # google
+            True,  # groq
+            False,  # mistral
+            False,  # cohere
+            False,  # ollama
+            False,  # llamacpp
+            False,  # splash
+            True,  # Enable RAG? Yes (default)
+            True,  # Enable voice?
+            True,  # Where RAG embeds: the default
+            *AFTER_AI,
+        ]
 
-            components, scheduler_backend, services, _ = interactive_project_selection()
+        components, scheduler_backend, services, _ = interactive_project_selection()
 
-            # Verify AI service was selected
-            assert any(s.startswith("ai") for s in services)
+        # Verify AI service was selected
+        assert any(s.startswith("ai") for s in services)
 
-            # Verify database component was auto-added
-            assert any("database" in comp for comp in components)
+        # Verify database component was auto-added
+        assert any("database" in comp for comp in components)
 
-            # Verify backend selection is sqlite
-            backend = get_ai_backend_selection("ai")
-            assert backend == "sqlite"
-        finally:
-            clear_database_engine_selection()
+        # Verify backend selection is sqlite
+        backend = get_ai_backend_selection("ai")
+        assert backend == "sqlite"
 
     @patch("typer.confirm")
     def test_ai_backend_selection_sqlite_with_existing_database(
@@ -297,58 +281,55 @@ class TestAIBackendSelection:
         # Pre-set database engine (avoids interactive questionary prompt)
         set_database_engine_selection("sqlite")
 
-        try:
-            # Mock user responses: yes database, yes AI service, sync prompt
-            mock_confirm.side_effect = [
-                False,  # worker
-                False,  # scheduler
-                True,  # database (yes)
-                False,  # redis
-                False,  # storage
-                False,  # ingress
-                False,  # observability
-                False,  # htmx
-                False,  # inference
-                False,  # secrets
-                False,  # deploy
-                False,  # mcp
-                False,  # browser
-                False,  # runner
-                *BEFORE_AI,
-                True,  # AI service
-                False,  # Use LangChain? No (use PydanticAI)
-                # (no usage-tracking confirm: project database is reused)
-                True,  # Sync LLM catalog during project generation? Yes
-                False,  # public (LLM7.io)
-                False,  # openai
-                False,  # anthropic
-                True,  # google
-                True,  # groq
-                False,  # mistral
-                False,  # cohere
-                False,  # ollama
-                False,  # llamacpp
-                False,  # splash
-                True,  # Enable RAG? Yes (default)
-                True,  # Enable voice?
-                True,  # Where RAG embeds: the default
-                *AFTER_AI,
-            ]
+        # Mock user responses: yes database, yes AI service, sync prompt
+        mock_confirm.side_effect = [
+            False,  # worker
+            False,  # scheduler
+            True,  # database (yes)
+            False,  # redis
+            False,  # storage
+            False,  # ingress
+            False,  # observability
+            False,  # htmx
+            False,  # inference
+            False,  # secrets
+            False,  # deploy
+            False,  # mcp
+            False,  # browser
+            False,  # runner
+            *BEFORE_AI,
+            True,  # AI service
+            False,  # Use LangChain? No (use PydanticAI)
+            # (no usage-tracking confirm: project database is reused)
+            True,  # Sync LLM catalog during project generation? Yes
+            False,  # public (LLM7.io)
+            False,  # openai
+            False,  # anthropic
+            True,  # google
+            True,  # groq
+            False,  # mistral
+            False,  # cohere
+            False,  # ollama
+            False,  # llamacpp
+            False,  # splash
+            True,  # Enable RAG? Yes (default)
+            True,  # Enable voice?
+            True,  # Where RAG embeds: the default
+            *AFTER_AI,
+        ]
 
-            components, scheduler_backend, services, _ = interactive_project_selection()
+        components, scheduler_backend, services, _ = interactive_project_selection()
 
-            # Verify AI service was selected
-            assert any(s.startswith("ai") for s in services)
+        # Verify AI service was selected
+        assert any(s.startswith("ai") for s in services)
 
-            # Verify database appears only once (no duplicate)
-            database_count = sum(1 for comp in components if "database" in comp)
-            assert database_count == 1
+        # Verify database appears only once (no duplicate)
+        database_count = sum(1 for comp in components if "database" in comp)
+        assert database_count == 1
 
-            # Verify backend selection is sqlite
-            backend = get_ai_backend_selection("ai")
-            assert backend == "sqlite"
-        finally:
-            clear_database_engine_selection()
+        # Verify backend selection is sqlite
+        backend = get_ai_backend_selection("ai")
+        assert backend == "sqlite"
 
     @patch("typer.confirm")
     def test_ai_backend_selection_memory(self, mock_confirm: Any) -> None:
@@ -403,8 +384,6 @@ class TestAIBackendSelection:
 
     def test_ai_backend_selection_defaults(self) -> None:
         """Test that backend defaults to memory when not set."""
-        clear_ai_backend_selection()
-
         # Should return memory as default
         backend = get_ai_backend_selection("ai")
         assert backend == "memory"
@@ -419,8 +398,6 @@ class TestAIConfigurationIntegration:
 
     def test_provider_selection_storage(self) -> None:
         """Test that provider selection is stored and retrieved correctly."""
-        clear_ai_provider_selection()
-
         # Simulate provider selection
         from aegis.cli.interactive import _ai_provider_selection
 
@@ -432,8 +409,6 @@ class TestAIConfigurationIntegration:
 
     def test_provider_selection_defaults(self) -> None:
         """Test default provider selection when none specified."""
-        clear_ai_provider_selection()
-
         # Should return defaults when no selection made
         providers = get_ai_provider_selection("ai")
         assert providers == ["openai"]
@@ -468,7 +443,6 @@ class TestTemplateGeneratorIntegration:
         from aegis.core.template_generator import TemplateGenerator
 
         # Set up provider selection
-        clear_ai_provider_selection()
         _ai_provider_selection["ai"] = ["openai", "anthropic", "google"]
 
         # Create template generator with AI service
@@ -483,8 +457,6 @@ class TestTemplateGeneratorIntegration:
     def test_ai_providers_string_no_service(self) -> None:
         """Test provider string generation when AI service not selected."""
         from aegis.core.template_generator import TemplateGenerator
-
-        clear_ai_provider_selection()
 
         # Create template generator without AI service
         generator = TemplateGenerator(
@@ -501,7 +473,6 @@ class TestTemplateGeneratorIntegration:
         from aegis.core.template_generator import TemplateGenerator
 
         # Set up provider selection
-        clear_ai_provider_selection()
         _ai_provider_selection["ai"] = ["groq", "google", "mistral"]
 
         # Create template generator with AI service
@@ -524,8 +495,6 @@ class TestAIConfigurationEndToEnd:
     @patch("typer.confirm")
     def test_full_ai_configuration_flow(self, mock_confirm: Any) -> None:
         """Test complete flow from interactive selection to template generation."""
-        clear_ai_provider_selection()
-
         # Mock interactive selection with AI service and specific providers
         mock_confirm.side_effect = [
             False,  # redis
@@ -622,13 +591,6 @@ class TestAIConfigurationEndToEnd:
 class TestOllamaModeSelection:
     """Test cases for Ollama mode selection in interactive and non-interactive modes."""
 
-    def setup_method(self) -> None:
-        """Clear all AI selections before each test."""
-
-        clear_ai_provider_selection()
-        clear_ai_backend_selection()
-        clear_ollama_mode_selection()
-
     @patch("typer.confirm")
     def test_ai_service_with_ollama_host_mode(self, mock_confirm: Any) -> None:
         """Test Ollama mode selection when Ollama is chosen as provider."""
@@ -636,8 +598,6 @@ class TestOllamaModeSelection:
             get_ollama_mode_selection,
         )
         from aegis.constants import OllamaMode
-
-        clear_ollama_mode_selection()  # Reset state
 
         mock_confirm.side_effect = [
             False,  # redis
@@ -689,8 +649,6 @@ class TestOllamaModeSelection:
         )
         from aegis.constants import AIProviders, OllamaMode
 
-        clear_ollama_mode_selection()
-
         # Simulate bracket syntax: ai[sqlite,ollama]
         set_ai_service_config(
             service_name="ai",
@@ -709,8 +667,6 @@ class TestOllamaModeSelection:
             set_ai_service_config,
         )
         from aegis.constants import OllamaMode
-
-        clear_ollama_mode_selection()
 
         # Simulate bracket syntax without ollama: ai[sqlite]
         set_ai_service_config(

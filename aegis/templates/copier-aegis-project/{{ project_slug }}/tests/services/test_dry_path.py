@@ -4,6 +4,8 @@ see further, a stop at that line saying why."""
 
 import importlib.util
 from pathlib import Path
+import sys
+from types import ModuleType
 from typing import Any
 
 from fastapi import FastAPI
@@ -250,6 +252,20 @@ def test_a_loop_over_a_registry_fans_out_to_each_entry(
         == through["check_b"]
         == "app.services.blog.dry_checks.CHECKS"
     )
+
+
+def test_a_registry_is_read_as_the_running_app_filled_it(
+    index: source_index.Index, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checks = ModuleType("app.services.blog.dry_checks")
+    exec(FILES["app/services/blog/dry_checks.py"], checks.__dict__)
+    del checks.CHECKS["a"]
+    monkeypatch.setitem(sys.modules, checks.__name__, checks)
+
+    hops = walked(index, "ping").hops
+
+    called = {h.symbol.rpartition(".")[2] for h in hops if h.through}
+    assert called == {"check_b"}
 
 
 def test_a_step_only_a_registry_reaches_is_marked_fanned() -> None:

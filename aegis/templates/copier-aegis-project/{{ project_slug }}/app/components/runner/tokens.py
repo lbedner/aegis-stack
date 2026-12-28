@@ -12,6 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.time import utcnow
 from app.core.tokens import NOTED_EVERY, digest, mint, use_due
+from app.services.shared.deps import owner_is_there
 
 from . import queries
 from .models import RunnerToken
@@ -45,9 +46,9 @@ async def create(
 
 async def resolve(db: AsyncSession, value: str) -> RunnerToken | None:
     """The live token ``value`` is, noting its use (once ``NOTED_EVERY``);
-    None if it is unknown or revoked."""
+    None if it is unknown or revoked, or its owner is gone."""
     row = await queries.live_token(db, digest=digest(value))
-    if row is None:
+    if row is None or not await owner_is_there(db, row.owner_user_id):
         return None
     if use_due(row.last_used_at):
         row.last_used_at = utcnow()

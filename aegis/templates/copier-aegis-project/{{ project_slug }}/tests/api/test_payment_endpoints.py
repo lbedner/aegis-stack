@@ -14,23 +14,30 @@ import stripe
 
 from app.core.config import settings
 from app.services.payment.deps import get_payment_service
+from app.services.payment.domains.catalog.cache import invalidate_catalog_cache
 from app.services.payment.models import PaymentProvider, PaymentTransaction
 
 PAYMENT = "/api/v1/payment"
 BUY = {"price_id": "price_x", "mode": "payment"}
+WORDS, ASKED = "Not with this.", {"request-id": "req_1"}
 
 
 @pytest.fixture
-def checkout(app: FastAPI) -> Iterator[AsyncMock]:
-    """The service's ``create_checkout``, and what it was asked."""
+def service(app: FastAPI) -> Iterator[AsyncMock]:
     service = AsyncMock()
     service.create_checkout.return_value = {
         "session_id": "cs_test_stub",
         "checkout_url": "https://checkout.stripe.com/stub",
     }
     app.dependency_overrides[get_payment_service] = lambda: service
-    yield service.create_checkout
+    yield service
     app.dependency_overrides.pop(get_payment_service, None)
+
+
+@pytest.fixture
+def checkout(service: AsyncMock) -> AsyncMock:
+    """The service's ``create_checkout``, and what it was asked."""
+    return service.create_checkout
 
 
 @pytest.mark.parametrize("of", ["transactions", "subscriptions", "disputes"])
@@ -134,18 +141,45 @@ def test_a_checkout_is_for_what_can_be_bought_here(
 @pytest.mark.parametrize(
     ("error", "status"),
     [
-        (stripe.InvalidRequestError("A recurring price.", param="mode"), 400),
+        (stripe.InvalidRequestError(WORDS, param="mode", headers=ASKED), 400),
+        (stripe.CardError(WORDS, param="", code="declined", headers=ASKED), 400),
         # An operator notices a bad key fast.
-        (stripe.AuthenticationError("Invalid API key provided."), 401),
+        (stripe.AuthenticationError(WORDS, headers=ASKED), 401),
+        (stripe.RateLimitError(WORDS, headers=ASKED), 502),
+        (stripe.APIConnectionError(WORDS, headers=ASKED), 502),
     ],
-    ids=["bad-request", "bad-key"],
+    ids=["bad-request", "card", "bad-key", "too-many", "unreachable"],
+)
+@pytest.mark.parametrize(
+    ("at", "body"),
+    [
+        ("checkout", BUY),
+        ("refund/1", {}),
+        ("subscriptions/1/cancel", {}),
+        ("subscriptions/1/change-plan", {"new_price_id": "price_1"}),
+        ("catalog", None),
+    ],
 )
 def test_what_stripe_refuses_is_told_in_its_words(
-    client: TestClient, checkout: AsyncMock, error: stripe.StripeError, status: int
+    client: TestClient,
+    service: AsyncMock,
+    error: stripe.StripeError,
+    status: int,
+    at: str,
+    body: dict[str, str] | None,
 ) -> None:
-    checkout.side_effect = error
+    """Its words alone, not the id of what was asked of it."""
+    invalidate_catalog_cache()
+    for call in (
+        service.create_checkout,
+        service.refund_transaction,
+        service.cancel_subscription,
+        service.change_subscription_plan,
+        service.provider.list_catalog,
+    ):
+        call.side_effect = error
 
-    response = client.post(f"{PAYMENT}/checkout", json=BUY)
+    how = "GET" if body is None else "POST"
+    response = client.request(how, f"{PAYMENT}/{at}", json=body)
 
-    assert response.status_code == status
-    assert response.json()["detail"] == str(error)
+    assert (response.status_code, response.json()["detail"]) == (status, WORDS)

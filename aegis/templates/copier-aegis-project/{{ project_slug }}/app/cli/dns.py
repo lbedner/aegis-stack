@@ -147,7 +147,7 @@ async def dns_set(
         results = await adapter.create_dns_records(apex, [spec])
         result = results[0]
         said = f"{spec.type} {spec.host or '@'} → {spec.value}"
-        if result.provider_id in ("", "(existing)"):
+        if result.reused:
             console.print(
                 f"[{theme.WARNING}]reused[/{theme.WARNING}] {said} (already on {apex})"
             )

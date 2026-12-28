@@ -8,6 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from tests._files import write_tree
+from tests._git import git
+from tests._git import repo as committed
+
 SCRIPT = Path(__file__).parents[2] / "scripts/weak_tests.py"
 KNOWN = """
 def test_health(client):
@@ -17,11 +21,6 @@ ADDED = """
 def test_adds(run):
     assert "redis" in run("add") or "added" in run("add")
 """
-
-
-def _git(root: Path, *args: str) -> None:
-    who = ["-c", "user.name=a", "-c", "user.email=a@b.c"]
-    subprocess.run(["git", *who, *args], cwd=root, check=True, capture_output=True)
 
 
 def _said(root: Path, *args: str, **env: str) -> list[str]:
@@ -45,14 +44,9 @@ def _places(said: list[str]) -> list[str]:
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     """A weak test on the base, and another added since."""
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    (tests / "test_core.py").write_text(KNOWN)
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "add", ".")
-    _git(tmp_path, "commit", "-qm", "base")
-    (tests / "test_core.py").write_text(f"import os\n{KNOWN}\n{ADDED}")
-    (tests / "test_new.py").write_text(ADDED)
+    committed(tmp_path, {"tests/test_core.py": KNOWN})
+    since = f"import os\n{KNOWN}\n{ADDED}"
+    write_tree(tmp_path, {"tests/test_core.py": since, "tests/test_new.py": ADDED})
     return tmp_path
 
 
@@ -69,7 +63,7 @@ def test_every_weak_test_is_listed_and_counted(repo: Path) -> None:
 
 def test_a_change_hears_only_of_its_own(repo: Path) -> None:
     """The known one moved down a line, and is still known."""
-    _git(repo, "add", ".")
+    git(repo, "add", ".")
 
     said = _said(repo, "--since", "HEAD")
 
@@ -82,8 +76,8 @@ def test_the_test_added_is_the_one_named(repo: Path) -> None:
     alike = "def test_{0}():\n    assert tag('{0}') == '{0}!'\n\n\n"
     table = repo / "tests/test_tag.py"
     table.write_text("".join(map(alike.format, "abc")))
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-qm", "a table")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "a table")
     table.write_text("".join(map(alike.format, "dabc")))
 
     said = _said(repo, "--since", "HEAD")
@@ -92,7 +86,7 @@ def test_the_test_added_is_the_one_named(repo: Path) -> None:
 
 
 def test_on_a_pull_request_it_is_a_warning_on_the_line(repo: Path) -> None:
-    _git(repo, "add", ".")
+    git(repo, "add", ".")
 
     said = _said(repo, "--since", "HEAD", GITHUB_ACTIONS="true")
 

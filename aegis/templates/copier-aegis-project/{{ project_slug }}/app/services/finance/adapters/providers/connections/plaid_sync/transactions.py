@@ -202,31 +202,31 @@ async def _remove_transactions(
     must survive re-syncs so a replayed page can't resurrect the row. Scoped to
     the account the removed[] entry names when Plaid provides it.
     """
+    named = {account_by_plaid_id.get(item.get("account_id") or "") for item in removed}
+    rows: defaultdict[str | None, list[FinanceTransaction]] = defaultdict(list)
+    for row in await queries.provider_rows_by_external_id(
+        db,
+        {item["transaction_id"] for item in removed},
+        source=Provider.PLAID,
+        account_ids=None if None in named else {i for i in named if i is not None},
+    ):
+        rows[row.external_id].append(row)
     count = 0
     now = utcnow()
     removed_ids: list[int] = []
     for item in removed:
-        conditions = [
-            FinanceTransaction.source == Provider.PLAID,
-            FinanceTransaction.external_id == item["transaction_id"],
-            FinanceTransaction.deleted_at.is_(None),
-        ]
-        plaid_account_id = item.get("account_id")
-        account_id = (
-            account_by_plaid_id.get(plaid_account_id) if plaid_account_id else None
-        )
-        if account_id is not None:
-            conditions.append(FinanceTransaction.account_id == account_id)
-        txn = await queries.transaction_first_where(db, conditions)
-        if txn is not None:
-            txn.is_removed = True
-            txn.removed_at = now
-            txn.status = "removed"
-            txn.deleted_at = now
-            db.add(txn)
-            if txn.id is not None:
-                removed_ids.append(txn.id)
-            count += 1
+        account_id = account_by_plaid_id.get(item.get("account_id") or "")
+        for txn in rows[item["transaction_id"]]:
+            if account_id in (None, txn.account_id) and txn.deleted_at is None:
+                txn.is_removed = True
+                txn.removed_at = now
+                txn.status = "removed"
+                txn.deleted_at = now
+                db.add(txn)
+                if txn.id is not None:
+                    removed_ids.append(txn.id)
+                count += 1
+                break
     if removed_ids:
         await release_transfers(db, transaction_ids=removed_ids)
     return count

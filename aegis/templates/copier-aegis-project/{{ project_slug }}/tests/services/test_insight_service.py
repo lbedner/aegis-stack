@@ -2,7 +2,8 @@
 Tests for InsightService query layer and record detection.
 """
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
+from typing import Any
 
 import pytest
 from sqlmodel import select
@@ -10,9 +11,10 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.insights import aggregates
 from app.services.insights.constants import MetricKeys, Periods, SourceKeys
-from app.services.insights.models import InsightEvent, InsightMetric
+from app.services.insights.models import EventOrigin, InsightEvent, InsightMetric
 from app.services.insights.service import InsightService
 from app.services.insights.utils import today as midnight
+from tests._session import in_turn
 
 from ._collector_fixtures import seed_project_for_collector
 from .test_collector_service import seed_source
@@ -109,6 +111,48 @@ async def test_an_event_added_is_among_the_events(
 
     assert told(await service.get_events()) == told(added)
     assert added[0].metadata_ == {"version": "0.6.8"}
+    assert added[0].origin == EventOrigin.USER
+
+
+@pytest.mark.parametrize(
+    ("source", "key", "ask"),
+    [
+        (SourceKeys.GITHUB_STARS, MetricKeys.NEW_STAR, InsightService.get_stars),
+        (SourceKeys.GITHUB_TRAFFIC, MetricKeys.REFERRERS, InsightService.get_referrers),
+        (SourceKeys.REDDIT, MetricKeys.POST_STATS, InsightService.get_reddit_posts),
+    ],
+)
+async def test_the_newest_come_first_and_none_before_the_app_is_seeded(
+    async_db_session: AsyncSession, source: str, key: str, ask: Any
+) -> None:
+    service = InsightService(async_db_session)
+    before = await ask(service)
+    types = await seed_source(async_db_session, source)
+    days = {datetime(2026, 3, day): float(day) for day in (1, 3, 2)}
+    await _seed_metrics(async_db_session, types[key], days, Periods.EVENT)
+
+    assert before == []
+    assert [row.value for row in await ask(service)] == [3, 2, 1]
+
+
+@in_turn
+async def test_a_range_has_both_its_days_whole(
+    async_db_session: AsyncSession, clones: int
+) -> None:
+    days = [date(2026, 3, day) for day in (1, 2, 3, 4)]
+    late = {datetime.combine(day, time(23, 59)): float(day.day) for day in days}
+    await _seed_metrics(async_db_session, clones, late)
+    service = InsightService(async_db_session, **await _project_id(async_db_session))
+    for day in days:
+        await service.add_event("feature", str(day.day), event_date=day)
+
+    metrics = await service.get_metrics(from_date=days[1], to_date=days[2])
+    events = await service.get_events(from_date=days[1], to_date=days[2])
+
+    assert sorted(row.value for row in metrics) == [2, 3]
+    assert [event.description for event in events] == ["3", "2"]
+    assert len(await service.get_metrics(metric_keys=[MetricKeys.CLONES])) == 4
+    assert await service.get_metrics(source_key=SourceKeys.PYPI) == []
 
 
 async def test_metric_types_are_a_sources_own(async_db_session: AsyncSession) -> None:

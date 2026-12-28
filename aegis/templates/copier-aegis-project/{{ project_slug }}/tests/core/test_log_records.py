@@ -1,11 +1,28 @@
 """Shared assembly keeps source boundaries and honest completeness."""
 
-from app.core.log_records import LogAssembler
+from contextlib import nullcontext
+from dataclasses import replace
+
+import pytest
+
+from app.core.log_records import LogAssembler, split_lead
 from app.core.runtime import LogLine, parse_log_line
 
 
 def line(text: str, stream: str = "stdout") -> LogLine:
     return parse_log_line("2026-10-07T12:00:00.123456789Z " + text, stream)
+
+
+@pytest.mark.parametrize(
+    ("max_bytes", "idle_seconds", "taken"),
+    [(1, 0, True), (None, 0.5, True), (0, 0.5, False), (128, -0.1, False)],
+)
+def test_a_limit_nothing_fits_in_is_refused(
+    max_bytes: int | None, idle_seconds: float, taken: bool
+) -> None:
+    refusal = nullcontext() if taken else pytest.raises(ValueError)
+    with refusal:
+        LogAssembler(max_bytes, idle_seconds)
 
 
 def test_streams_do_not_steal_each_others_trace() -> None:
@@ -26,11 +43,11 @@ def test_streams_do_not_steal_each_others_trace() -> None:
 
 def test_idle_flush_and_eof_mark_unfinished_trace() -> None:
     assembly = LogAssembler()
-    assembly.feed("one", line("Traceback (most recent call last):"), now=0)
-    assert assembly.flush(now=0.1) == []
-    (record,) = assembly.flush(now=1)
+    assembly.feed("one", line("Traceback (most recent call last):"), now=9)
+    assert assembly.flush(now=9.4) == []
+    (record,) = assembly.flush(now=9.5)
     assert record.incomplete
-    assembly.feed("two", line("Traceback (most recent call last):"), now=2)
+    assembly.feed("two", line("Traceback (most recent call last):"), now=9)
     assert assembly.flush("two")[0].incomplete
 
 
@@ -103,13 +120,37 @@ def test_a_line_that_carries_a_traceback_is_an_error() -> None:
     assert record.line.level == "error"
 
 
-def test_a_traceback_on_its_own_is_an_error() -> None:
-    assembly = LogAssembler()
+@pytest.mark.parametrize("max_bytes", [65536, None])
+def test_a_traceback_on_its_own_is_an_error(max_bytes: int | None) -> None:
+    assembly = LogAssembler(max_bytes)
     assembly.feed("one", line("Traceback (most recent call last):"), now=0)
     assembly.feed("one", line("ValueError: bad"), now=0)
     (record,) = assembly.flush()
 
     assert record.line.level == "error"
+
+
+def test_a_structured_lines_trace_is_an_exceptions_without_its_header() -> None:
+    assembly = LogAssembler()
+    told = replace(line("payment failed"), trace="ValueError: bad")
+    assembly.feed("one", told, now=0)
+    (record,) = assembly.flush()
+
+    assert (record.line.level, record.incomplete) == ("error", False)
+
+
+@pytest.mark.parametrize(
+    ("lead", "message"),
+    [
+        ("2026-10-07 12:00:00,123 UTC [app.jobs] [7] ", "swept"),
+        ("[12:00:00] ", "swept"),
+        ("INFO:     ", "swept"),
+        ("", "swept: 3 rows"),
+        ("", "[12:00:00] "),  # nothing after it: it is the message
+    ],
+)
+def test_a_console_lines_lead_is_told_from_its_message(lead: str, message: str) -> None:
+    assert split_lead(lead + message) == (lead, message)
 
 
 def test_an_error_lines_trace_stays_with_it_and_keeps_its_level() -> None:
@@ -132,3 +173,14 @@ def test_indented_lines_folded_in_are_not_a_traceback() -> None:
 
     assert record.trace is not None and not record.recognized
     assert record.line.level is None
+
+
+def test_a_line_after_indented_ones_is_its_own() -> None:
+    """Only a traceback waits for the line that names its error."""
+    assembly = LogAssembler()
+    assembly.feed("one", line("/code/app/x.py:12: DeprecationWarning: old"), now=0)
+    assembly.feed("one", line("  warnings.warn('old')"), now=0)
+    (record,) = assembly.feed("one", line("Started: worker"), now=0)
+
+    assert record.trace == "  warnings.warn('old')"
+    assert assembly.flush()[0].line.text == "Started: worker"

@@ -186,7 +186,7 @@ def _looped(node: ast.AST) -> frozenset[tuple[str, int]]:
 
 # The calls that read the table they are given; ``LIVE``, the ones that leave
 # out its deleted rows and other owners' (``app/services/shared/queries.py``).
-LIVE = frozenset({"live", "live_filters"})
+LIVE = frozenset({"live", "live_filters", "live_row"})
 READS = LIVE | {
     "select",
     "select_from",
@@ -222,7 +222,7 @@ def _given(node: ast.AST, calls: list[ast.Call]) -> frozenset[tuple[str, str]]:
                 name = "outerjoin"
         for n in (n for g in given for n in ast.walk(g) if isinstance(n, ast.Name)):
             named = n.id if name == "outerjoin" else aliases.get(n.id, n.id)
-            if name and named[:1].isupper():
+            if name and named.lstrip("_")[:1].isupper():
                 found.add((name, named))
     return frozenset(found)
 
@@ -251,6 +251,7 @@ def _function(
             made.append(n)
         elif isinstance(n, ast.Await):
             awaited.update(id(call) for call in _awaited(n.value))
+    decorating = {id(n) for d in node.decorator_list for n in ast.walk(d)}
     calls = {name for call in made if (name := called(call.func))}
     unawaited = {
         name
@@ -267,7 +268,8 @@ def _function(
         frozenset(unawaited),
         _written(lines, node.returns),
         _looped(node),
-        _given(node, made),
+        # What a decorator is given is no read: ``response_model=Note``.
+        _given(node, [c for c in made if id(c) not in decorating]),
         frozenset(
             name
             for decorator in node.decorator_list

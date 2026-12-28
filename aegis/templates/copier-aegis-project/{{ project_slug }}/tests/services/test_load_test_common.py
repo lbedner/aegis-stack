@@ -183,17 +183,13 @@ def test_advice_is_given_past_each_services_thresholds(
 
 
 class Redis(FakeRedis):
-    """With what else the store asks: ``set``'s expiry and ``ZREM``."""
+    """With what else the store asks: ``set``'s expiry."""
 
     closed = False
 
     async def set(self, key: str, value: str, nx: bool = False, **how: Any) -> Any:
         self.ttl[key] = how["ex"]
         return await super().set(key, value, nx)
-
-    async def zrem(self, key: str, *members: str) -> None:
-        for member in members:
-            self.zsets[key].pop(member, None)
 
     async def aclose(self) -> None:
         self.closed = True

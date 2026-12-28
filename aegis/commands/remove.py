@@ -323,6 +323,8 @@ def remove_command(
                 brand.error(f"{error}", err=True)
             raise typer.Exit(1)
 
+    except typer.Exit:
+        raise
     except Exception as e:
         brand.error(t("remove.validation_failed", error=e), err=True)
         raise typer.Exit(1)
@@ -447,6 +449,8 @@ def remove_command(
         Messages.print_next_steps()
         say_unused(unused)
 
+    except typer.Exit:
+        raise
     except Exception as e:
         brand.error(f"\n{t('remove.failed', error=e)}", err=True)
         raise typer.Exit(1)

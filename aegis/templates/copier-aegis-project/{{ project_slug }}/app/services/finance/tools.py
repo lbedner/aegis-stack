@@ -21,6 +21,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from app.core.db import get_async_session
+from app.core.time import shift_month
 from app.core.tools import current_owner_user_id, register_tool
 from app.services.finance.constants import UNCATEGORIZED_CATEGORY_NAMES
 from app.services.finance.schemas.answers import (
@@ -72,12 +73,6 @@ _TRANSACTIONS_ROW_CAP = 5000
 _UPCOMING_WINDOW_DAYS = 35
 
 
-def _months_back_start(today: date, span: int) -> date:
-    """First day of the month ``span - 1`` calendar months before today."""
-    total_months = today.year * 12 + today.month - 1 - (span - 1)
-    return date(total_months // 12, total_months % 12 + 1, 1)
-
-
 async def ledger(months: int = 12, detail: str = "monthly") -> Cashflow | Transactions:
     """Cash flow from the transaction ledger.
 
@@ -116,7 +111,7 @@ async def ledger(months: int = 12, detail: str = "monthly") -> Cashflow | Transa
         raise ValueError('detail must be "monthly" or "transactions"')
 
     span = max(1, min(int(months), 24))
-    from_date = _months_back_start(current_date(), span)
+    from_date = shift_month(current_date(), 1 - span)
     async with get_async_session() as session:
         rows, total = await ledger_queries.transactions_window_with_payees(
             session,

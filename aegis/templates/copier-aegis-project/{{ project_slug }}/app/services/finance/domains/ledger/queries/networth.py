@@ -23,15 +23,14 @@ from app.services.finance.models import (
     FinanceTransaction,
     FinanceValuation,
 )
-from app.services.shared.queries import owner_filters
+from app.services.shared.queries import live, live_filters, owner_clause
 
 
 async def live_accounts_for_owner(
     db: AsyncSession, *, owner_user_id: int | None = None
 ) -> list[FinanceAccount]:
-    query = select(FinanceAccount).where(FinanceAccount.deleted_at.is_(None))
-    query = query.where(*owner_filters(FinanceAccount.owner_user_id, owner_user_id))
-    return list((await db.exec(query.order_by(FinanceAccount.id))).all())
+    query = live(FinanceAccount, owner_user_id).order_by(FinanceAccount.id)
+    return list((await db.exec(query)).all())
 
 
 async def valuations_for_accounts(
@@ -65,8 +64,8 @@ async def daily_register_deltas(
                 func.sum(FinanceTransaction.amount),
             )
             .where(
+                *live_filters(FinanceTransaction, None),
                 FinanceTransaction.account_id.in_(account_ids),
-                FinanceTransaction.deleted_at.is_(None),
                 FinanceTransaction.dedup_status != "duplicate",
             )
             .group_by(FinanceTransaction.account_id, FinanceTransaction.date_)
@@ -88,7 +87,10 @@ async def holding_quantities(
                 FinanceHolding.security_id,
                 FinanceHolding.account_id,
                 FinanceHolding.quantity_e8,
-            ).where(FinanceHolding.account_id.in_(account_ids))
+            ).where(
+                *live_filters(FinanceHolding, None),
+                FinanceHolding.account_id.in_(account_ids),
+            )
         )
     ).all()
     return list(rows)
@@ -112,6 +114,7 @@ async def priced_trade_rows(
                 FinanceTrade.price_scale,
             )
             .where(
+                *live_filters(FinanceTrade, None),
                 FinanceTrade.account_id.in_(account_ids),
                 FinanceTrade.security_id.is_not(None),
             )
@@ -139,14 +142,6 @@ async def balance_snapshots_between(
     )
 
 
-def _owner_scoped_net_worth(query, owner_user_id: int | None):
-    # owner_user_id is nullable; ``== None`` never matches in SQL, so branch
-    # to keep standalone (no-auth) mode working.
-    if owner_user_id is None:
-        return query.where(FinanceNetWorthSnapshot.owner_user_id.is_(None))
-    return query.where(FinanceNetWorthSnapshot.owner_user_id == owner_user_id)
-
-
 async def net_worth_snapshots_between(
     db: AsyncSession,
     *,
@@ -159,8 +154,9 @@ async def net_worth_snapshots_between(
         FinanceNetWorthSnapshot.currency == currency,
         FinanceNetWorthSnapshot.as_of_date >= start,
         FinanceNetWorthSnapshot.as_of_date <= end,
+        owner_clause(FinanceNetWorthSnapshot.owner_user_id, owner_user_id),
     )
-    return list((await db.exec(_owner_scoped_net_worth(query, owner_user_id))).all())
+    return list((await db.exec(query)).all())
 
 
 async def net_worth_series_since(
@@ -173,8 +169,8 @@ async def net_worth_series_since(
     query = select(FinanceNetWorthSnapshot).where(
         FinanceNetWorthSnapshot.as_of_date >= since,
         FinanceNetWorthSnapshot.currency == currency,
+        owner_clause(FinanceNetWorthSnapshot.owner_user_id, owner_user_id),
     )
-    query = _owner_scoped_net_worth(query, owner_user_id)
     query = query.order_by(FinanceNetWorthSnapshot.as_of_date)
     return list((await db.exec(query)).all())
 
@@ -201,12 +197,10 @@ async def balance_class_series(
                 FinanceAccount.id == FinanceBalanceSnapshot.account_id,
             )
             .where(
+                *live_filters(FinanceAccount, None),
+                owner_clause(FinanceAccount.owner_user_id, owner_user_id),
                 FinanceBalanceSnapshot.account_id.in_(account_ids),
                 FinanceBalanceSnapshot.balance_date >= since,
-                FinanceAccount.deleted_at.is_(None),
-                FinanceAccount.owner_user_id.is_(None)
-                if owner_user_id is None
-                else FinanceAccount.owner_user_id == owner_user_id,
             )
             .group_by(
                 FinanceBalanceSnapshot.balance_date,
@@ -261,9 +255,8 @@ async def account_rollup(
             func.count(),
         )
         .select_from(FinanceAccount)
-        .where(FinanceAccount.deleted_at.is_(None))
+        .where(*live_filters(FinanceAccount, owner_user_id))
     )
-    query = query.where(*owner_filters(FinanceAccount.owner_user_id, owner_user_id))
     assets, liabilities, count = (await db.exec(query)).one()
     return int(assets or 0), int(liabilities or 0), int(count or 0)
 
@@ -281,8 +274,7 @@ async def connection_rollup(
             ),
         )
         .select_from(FinanceConnection)
-        .where(FinanceConnection.deleted_at.is_(None))
+        .where(*live_filters(FinanceConnection, owner_user_id))
     )
-    query = query.where(*owner_filters(FinanceConnection.owner_user_id, owner_user_id))
     connections, needs_action = (await db.exec(query)).one()
     return int(connections or 0), int(needs_action or 0)

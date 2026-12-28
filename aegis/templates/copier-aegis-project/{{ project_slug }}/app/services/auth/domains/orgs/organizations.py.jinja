@@ -3,11 +3,12 @@
 
 from datetime import datetime
 
-from sqlmodel import delete, select
+from sqlmodel import delete
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.time import utcnow
 from app.models.org import OrgCreate, Organization, OrganizationMember, OrgInvite
+from app.services.shared.queries import live, live_row
 
 
 class RestoreConflictError(Exception):
@@ -33,19 +34,11 @@ class OrgService:
 
     async def get_org_by_id(self, org_id: int) -> Organization | None:
         """Get an organization by ID. Skips soft-deleted orgs."""
-        statement = select(Organization).where(
-            Organization.id == org_id,
-            Organization.deleted_at.is_(None),
-        )
-        result = await self.db.exec(statement)
-        return result.first()
+        return await live_row(self.db, Organization, org_id, None)
 
     async def get_org_by_slug(self, slug: str) -> Organization | None:
         """Get an organization by slug. Skips soft-deleted orgs."""
-        statement = select(Organization).where(
-            Organization.slug == slug,
-            Organization.deleted_at.is_(None),
-        )
+        statement = live(Organization, None).where(Organization.slug == slug)
         result = await self.db.exec(statement)
         return result.first()
 
@@ -92,9 +85,7 @@ class OrgService:
         Skips the ``deleted_at`` filter so already-soft-deleted orgs can
         also be purged.
         """
-        statement = select(Organization).where(Organization.id == org_id)
-        result = await self.db.exec(statement)
-        org = result.first()
+        org = await live_row(self.db, Organization, org_id, None, with_deleted=True)
         if not org:
             return False
         await self.db.exec(
@@ -111,11 +102,7 @@ class OrgService:
 
     async def list_orgs(self) -> list[Organization]:
         """List all organizations. Skips soft-deleted orgs."""
-        statement = (
-            select(Organization)
-            .where(Organization.deleted_at.is_(None))
-            .order_by(Organization.created_at.desc())
-        )
+        statement = live(Organization, None).order_by(Organization.created_at.desc())
         result = await self.db.exec(statement)
         return list(result.all())
 
@@ -129,15 +116,12 @@ class OrgService:
         unique index ``ix_organization_slug`` would reject the commit
         otherwise).
         """
-        statement = select(Organization).where(Organization.id == org_id)
-        result = await self.db.exec(statement)
-        org = result.first()
+        org = await live_row(self.db, Organization, org_id, None, with_deleted=True)
         if not org or org.deleted_at is None:
             return None
 
-        conflict_stmt = select(Organization).where(
+        conflict_stmt = live(Organization, None).where(
             Organization.slug == org.slug,
-            Organization.deleted_at.is_(None),
             Organization.id != org.id,
         )
         conflict = (await self.db.exec(conflict_stmt)).first()

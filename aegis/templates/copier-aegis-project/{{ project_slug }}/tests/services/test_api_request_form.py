@@ -34,6 +34,7 @@ def _app() -> FastAPI:
 
     @app.post("/items")
     async def create_item(item: NewItem) -> NewItem:
+        await asyncio.sleep(0.01)
         return item
 
     return app
@@ -124,6 +125,6 @@ def test_execute_sends_it_once_and_shows_what_came_back() -> None:
     )
 
     assert answer.status == 200
-    assert '"name": "pen"' in answer.body and answer.ms >= 0
+    assert '"name": "pen"' in answer.body and answer.ms >= 10  # what it slept
     assert answer.curl.startswith("curl -X POST") and "/items" in answer.curl
     assert "Authorization: Bearer" in answer.curl and '"name": "pen"' in answer.curl

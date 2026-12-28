@@ -6,6 +6,7 @@ back per test.
 """
 
 from datetime import date, timedelta
+from operator import itemgetter
 from typing import Any
 
 import pytest
@@ -93,6 +94,28 @@ async def test_ledger_monthly_detail_reports_cashflow(svc: FinanceService) -> No
     assert month["income_cents"] == 250_00
     assert month["spend_cents"] == 100_00
     assert month["net_cents"] == 150_00
+
+
+@pytest.mark.parametrize(
+    ("months", "found"),
+    [(1, ["this"]), (2, ["last", "this"]), (0, ["this"])],
+)
+async def test_the_ledgers_months_are_whole_and_count_this_one(
+    months: int, found: list[str], svc: FinanceService
+) -> None:
+    account = await seed_account(svc)
+    this = current_date().replace(day=1)
+    last = (this - timedelta(days=1)).replace(day=1)
+    for name, day in {
+        "this": this,
+        "last": last,
+        "before": last - timedelta(days=1),
+    }.items():
+        await seed_txn(svc, account.id, -4_50, day, name=name)
+
+    told = result_data(await tools.ledger(months=months, detail="transactions"))
+
+    assert sorted(line["payee"] for line in told["transactions"]) == found
 
 
 async def test_ledger_rejects_unknown_detail() -> None:
@@ -282,12 +305,14 @@ async def test_accounts_carries_upcoming_scheduled_flows(svc: FinanceService) ->
     signed like the briefing (inflows positive) - a transfer plan can
     check every touched account's near-term debits without guessing."""
     checking = await seed_account(svc)
-    soon = current_date() + timedelta(days=9)
+    today, soon = current_date(), current_date() + timedelta(days=9)
     for name, direction, cents, day in (
         ("Eleanor Care", "outflow", 2_200_00, soon),
-        ("NYS Deposit", "inflow", 1_004_93, current_date() + timedelta(days=60)),
+        ("Payroll", "inflow", 3_000_00, today),
+        ("NYS Deposit", "inflow", 1_004_93, today + timedelta(days=60)),
+        ("No day known", "outflow", 10_00, soon),
     ):
-        await seed_stream(
+        stream = await seed_stream(
             svc,
             name=name,
             direction=direction,
@@ -295,9 +320,14 @@ async def test_accounts_carries_upcoming_scheduled_flows(svc: FinanceService) ->
             next_expected_date=day,
             account_id=checking.id,
         )
+    stream.next_expected_date = None
+    await svc.db.flush()
 
-    assert (await _accounts())["Checking"]["upcoming"] == [
-        {"name": "Eleanor Care", "date": soon.isoformat(), "amount_cents": -2_200_00}
+    upcoming = (await _accounts())["Checking"]["upcoming"]
+
+    assert sorted(upcoming, key=itemgetter("date")) == [
+        {"name": "Payroll", "date": today.isoformat(), "amount_cents": 3_000_00},
+        {"name": "Eleanor Care", "date": soon.isoformat(), "amount_cents": -2_200_00},
     ]
 
 
@@ -342,6 +372,9 @@ async def test_accounts_carries_liability_card_terms(
         # A scale-8 (crypto-style) price reaches cents without float drift:
         # 123.456789 cents, rounded half up.
         ({date(2026, 3, 1): 123_456_789}, 8, 123, "2026-03-01"),
+        ({date(2026, 3, 1): 12_345}, 3, 1_235, "2026-03-01"),
+        # Whole dollars.
+        ({date(2026, 3, 1): 210}, 0, 210_00, "2026-03-01"),
     ],
 )
 async def test_quote_returns_latest_stored_price_in_cents(

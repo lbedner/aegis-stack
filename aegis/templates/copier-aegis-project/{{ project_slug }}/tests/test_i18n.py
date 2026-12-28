@@ -4,7 +4,7 @@ import pytest
 
 from app.i18n.locales.en import MESSAGES as EN_MESSAGES
 from app.i18n.locales.zh import MESSAGES as ZH_MESSAGES
-from app.i18n.registry import set_locale, translate
+from app.i18n.registry import get_locale, set_locale, translate
 
 
 def test_locale_completeness() -> None:
@@ -32,6 +32,7 @@ def test_translate_unknown_key_returns_raw_key() -> None:
 def test_translate_falls_back_to_english(monkeypatch: pytest.MonkeyPatch) -> None:
     """A key its locale lacks reads as the English value."""
     set_locale("zh")
+    assert get_locale() == "zh"
     assert translate("shared.error") == ZH_MESSAGES["shared.error"]
     monkeypatch.delitem(ZH_MESSAGES, "shared.error")
     assert translate("shared.error") == EN_MESSAGES["shared.error"]

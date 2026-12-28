@@ -17,7 +17,7 @@ from app.services.documents.models import (
     DocumentSummary,
     DocumentTag,
 )
-from app.services.shared.queries import live_filters, owner_filters, within
+from app.services.shared.queries import live, live_filters, live_row, within
 
 
 async def document_by_content(
@@ -25,21 +25,14 @@ async def document_by_content(
 ) -> Document | None:
     """The live document holding these bytes, if there is one."""
     digest = key.rsplit("/", 1)[-1]
-    query = select(Document).where(
-        Document.content_hash == digest, Document.deleted_at.is_(None)
-    )
-    query = query.where(*owner_filters(Document.owner_user_id, owner_user_id))
+    query = live(Document, owner_user_id).where(Document.content_hash == digest)
     return (await db.exec(query)).first()
 
 
 async def document_by_id(
     db: AsyncSession, document_id: int, *, owner_user_id: int | None = None
 ) -> Document | None:
-    query = select(Document).where(
-        Document.id == document_id, Document.deleted_at.is_(None)
-    )
-    query = query.where(*owner_filters(Document.owner_user_id, owner_user_id))
-    return (await db.exec(query)).first()
+    return await live_row(db, Document, document_id, owner_user_id)
 
 
 async def documents_page(
@@ -59,33 +52,27 @@ async def documents_page(
     document another live document supersedes is reachable through
     that one, not beside it.
     """
-    query = select(Document).where(Document.deleted_at.is_(None))
-    count_query = (
-        select(func.count()).select_from(Document).where(Document.deleted_at.is_(None))
-    )
-    if owner_user_id is not None:
-        query = query.where(Document.owner_user_id == owner_user_id)
-        count_query = count_query.where(Document.owner_user_id == owner_user_id)
+    filters = live_filters(Document, owner_user_id)
     if kind is not None:
-        query = query.where(Document.kind == kind)
-        count_query = count_query.where(Document.kind == kind)
+        filters.append(Document.kind == kind)
     if tag is not None:
         tagged = select(DocumentTag.document_id).where(DocumentTag.label == tag)
-        query = query.where(Document.id.in_(tagged))
-        count_query = count_query.where(Document.id.in_(tagged))
+        filters.append(Document.id.in_(tagged))
     if channel is not None:
-        query = query.where(Document.channel == channel)
-        count_query = count_query.where(Document.channel == channel)
+        filters.append(Document.channel == channel)
     if not include_superseded:
         replaced = select(Document.supersedes_id).where(
-            Document.supersedes_id.is_not(None), Document.deleted_at.is_(None)
+            Document.supersedes_id.is_not(None), *live_filters(Document, None)
         )
-        query = query.where(Document.id.not_in(replaced))
-        count_query = count_query.where(Document.id.not_in(replaced))
-    total = (await db.exec(count_query)).one()
+        filters.append(Document.id.not_in(replaced))
+    total = (
+        await db.exec(select(func.count()).select_from(Document).where(*filters))
+    ).one()
     rows = (
         await db.exec(
-            query.order_by(Document.created_at.desc(), Document.id.desc())
+            select(Document)
+            .where(*filters)
+            .order_by(Document.created_at.desc(), Document.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
@@ -97,9 +84,7 @@ async def store_summary(
     db: AsyncSession, *, owner_user_id: int | None = None
 ) -> DocumentSummary:
     """The ``DocumentSummary``: one grouped read and one count."""
-    live = Document.deleted_at.is_(None)
-    if owner_user_id is not None:
-        live = live & (Document.owner_user_id == owner_user_id)
+    filters = live_filters(Document, owner_user_id)
     by_kind = (
         await db.exec(
             select(
@@ -107,7 +92,7 @@ async def store_summary(
                 func.count(),
                 func.coalesce(func.sum(Document.byte_size), 0),
             )
-            .where(live)
+            .where(*filters)
             .group_by(Document.kind)
         )
     ).all()
@@ -116,7 +101,7 @@ async def store_summary(
         await db.exec(
             select(func.count())
             .select_from(Document)
-            .where(live, Document.received_at >= month_start)
+            .where(*filters, Document.received_at >= month_start)
         )
     ).one()
     return DocumentSummary(
@@ -181,7 +166,10 @@ async def titles(db: AsyncSession, document_ids: set[int]) -> dict[int, str]:
         return {}
     rows = (
         await db.exec(
-            select(Document.id, Document.title).where(Document.id.in_(document_ids))  # type: ignore[union-attr]
+            select(Document.id, Document.title).where(
+                Document.id.in_(document_ids),  # type: ignore[union-attr]
+                *live_filters(Document, None, with_deleted=True),
+            )
         )
     ).all()
     return {doc_id: title for doc_id, title in rows if doc_id is not None}
@@ -202,12 +190,15 @@ async def pages_for(
     db: AsyncSession, document_id: int, *, owner_user_id: int | None = None
 ) -> list[DocumentPage]:
     """Every extracted page of a document, in page order; none when it is
-    not ``owner_user_id``'s."""
-    query = select(DocumentPage).where(DocumentPage.document_id == document_id)
-    if owner_user_id is not None:
-        query = query.join(Document).where(
-            *owner_filters(Document.owner_user_id, owner_user_id)
+    not ``owner_user_id``'s, or they deleted it."""
+    query = (
+        select(DocumentPage)
+        .join(Document)
+        .where(
+            DocumentPage.document_id == document_id,
+            *live_filters(Document, owner_user_id),
         )
+    )
     rows = (await db.exec(query.order_by(DocumentPage.page_number))).all()
     return list(rows)
 
@@ -215,11 +206,13 @@ async def pages_for(
 async def page_for(
     db: AsyncSession, document_id: int, page_number: int
 ) -> DocumentPage | None:
-    return (
-        await db.exec(
-            select(DocumentPage).where(
-                DocumentPage.document_id == document_id,
-                DocumentPage.page_number == page_number,
-            )
+    query = (
+        select(DocumentPage)
+        .join(Document)
+        .where(
+            DocumentPage.document_id == document_id,
+            DocumentPage.page_number == page_number,
+            *live_filters(Document, None),
         )
-    ).first()
+    )
+    return (await db.exec(query)).first()

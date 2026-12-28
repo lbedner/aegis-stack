@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
-from sqlmodel.sql.expression import SelectOfScalar
 
 from app.services.finance.models import (
     FinanceAccount,
@@ -19,7 +18,7 @@ from app.services.finance.models import (
     FinanceTransaction,
     FinanceTransactionTag,
 )
-from app.services.shared.queries import live_filters
+from app.services.shared.queries import live, live_filters, live_row, owner_clause
 
 
 async def account_id_by_provider_key(
@@ -32,22 +31,15 @@ async def account_id_by_provider_key(
     return (await db.exec(query)).first()
 
 
-def _owner_scoped_account(
-    query: SelectOfScalar[int], owner_user_id: int | None
-) -> SelectOfScalar[int]:
-    if owner_user_id is not None:
-        return query.where(FinanceAccount.owner_user_id == owner_user_id)
-    return query.where(FinanceAccount.owner_user_id.is_(None))
-
-
 async def live_account_id_by_name(
     db: AsyncSession, *, name: str, owner_user_id: int | None
 ) -> int | None:
     query = select(FinanceAccount.id).where(
         FinanceAccount.name == name,
-        FinanceAccount.deleted_at.is_(None),
+        owner_clause(FinanceAccount.owner_user_id, owner_user_id),
+        *live_filters(FinanceAccount, None),
     )
-    return (await db.exec(_owner_scoped_account(query, owner_user_id))).first()
+    return (await db.exec(query)).first()
 
 
 async def removed_account_exists(
@@ -58,13 +50,14 @@ async def removed_account_exists(
     query = select(FinanceAccount.id).where(
         FinanceAccount.name == name,
         FinanceAccount.deleted_at.is_not(None),
+        owner_clause(FinanceAccount.owner_user_id, owner_user_id),
+        *live_filters(FinanceAccount, None, with_deleted=True),
     )
-    row = (await db.exec(_owner_scoped_account(query, owner_user_id))).first()
-    return row is not None
+    return (await db.exec(query)).first() is not None
 
 
 async def account_ref(db: AsyncSession, account_id: int) -> FinanceAccount | None:
-    return await db.get(FinanceAccount, account_id)
+    return await live_row(db, FinanceAccount, account_id, None, with_deleted=True)
 
 
 async def live_transactions_for_accounts(
@@ -73,16 +66,10 @@ async def live_transactions_for_accounts(
     """Every live row on the touched accounts - the dedup-lane preload."""
     if not account_ids:
         return []
-    return list(
-        (
-            await db.exec(
-                select(FinanceTransaction).where(
-                    FinanceTransaction.account_id.in_(account_ids),
-                    FinanceTransaction.deleted_at.is_(None),
-                )
-            )
-        ).all()
+    query = live(FinanceTransaction, None).where(
+        FinanceTransaction.account_id.in_(account_ids)
     )
+    return list((await db.exec(query)).all())
 
 
 async def deleted_transactions_for_accounts(
@@ -92,16 +79,11 @@ async def deleted_transactions_for_accounts(
     resurrection on re-import."""
     if not account_ids:
         return []
-    return list(
-        (
-            await db.exec(
-                select(FinanceTransaction).where(
-                    FinanceTransaction.account_id.in_(account_ids),
-                    FinanceTransaction.deleted_at.is_not(None),
-                )
-            )
-        ).all()
+    query = live(FinanceTransaction, None, with_deleted=True).where(
+        FinanceTransaction.account_id.in_(account_ids),
+        FinanceTransaction.deleted_at.is_not(None),
     )
+    return list((await db.exec(query)).all())
 
 
 async def tag_links_for_transaction(
@@ -133,16 +115,10 @@ async def prior_batch(
 
 
 async def csv_profiles(db: AsyncSession) -> list[FinanceImportProfile]:
-    return list(
-        (
-            await db.exec(
-                select(FinanceImportProfile).where(
-                    FinanceImportProfile.source_format == "csv",
-                    FinanceImportProfile.deleted_at.is_(None),
-                )
-            )
-        ).all()
+    query = live(FinanceImportProfile, None).where(
+        FinanceImportProfile.source_format == "csv"
     )
+    return list((await db.exec(query)).all())
 
 
 async def import_batch_by_id(

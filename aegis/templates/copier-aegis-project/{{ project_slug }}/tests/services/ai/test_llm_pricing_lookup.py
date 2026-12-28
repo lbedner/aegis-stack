@@ -9,6 +9,7 @@ budget - a sum over that ledger - unable to trip.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -33,6 +34,27 @@ class TestItFindsThePrice:
         )
 
         assert price.effective_date.tzinfo is None
+
+    async def test_a_price_that_changed_is_the_latest_one(
+        self, session: AsyncSession, catalog: LargeLanguageModel
+    ) -> None:
+        raised = await priced(session, catalog, 9e-07, 9e-07)
+        raised.effective_date += timedelta(days=1)
+        await session.commit()
+
+        found = await queries.latest_price_for(session, catalog.id or 0)
+
+        assert found is not None and found.input_cost_per_token == 9e-07
+
+    async def test_a_model_of_that_very_name_comes_before_one_routed_to_it(
+        self, session: AsyncSession
+    ) -> None:
+        await priced(session, await listed(session, "azure/gpt-x", "azure"), 1.0, 1.0)
+        await priced(session, await listed(session, "gpt-x"), 2.0, 2.0)
+
+        found = await queries.latest_price_for_model(session, "gpt-x")
+
+        assert found is not None and found.input_cost_per_token == 2.0
 
     @pytest.mark.parametrize(
         ("name", "price"),

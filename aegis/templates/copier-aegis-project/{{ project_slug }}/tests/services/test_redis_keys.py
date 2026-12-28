@@ -1,6 +1,7 @@
 """The Redis keyspace map: which part of the app owns each key, and how the
 map draws them."""
 
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self
@@ -9,7 +10,7 @@ import pytest
 
 import app
 from app.services.system import redis_keys
-from app.services.system.models import KeyProbe
+from app.services.system.models import KeyActivity, KeyProbe
 from app.services.system.redis_keys import KeyFamily
 from tests._fake_redis import FakeRedis as SharedRedis
 
@@ -45,6 +46,10 @@ class TestWaffle:
         cells = redis_keys.waffle([90, 10], cells=10)
         assert cells.count(0) == 9 and cells.count(1) == 1
 
+    def test_the_cells_left_over_go_to_the_largest_remainders(self) -> None:
+        cells = redis_keys.waffle([5, 3, 3], cells=10)  # 4.5, 2.7 and 2.7
+        assert [cells.count(i) for i in range(3)] == [4, 3, 3]
+
     def test_every_family_with_keys_keeps_a_cell(self) -> None:
         cells = redis_keys.waffle([1000, 0, 1], cells=10)
         assert len(cells) == 10
@@ -67,6 +72,9 @@ class TestSummary:
         assert summary.active is True
         assert summary.latest == "a"  # the most recently touched
 
+    def test_a_key_gone_before_it_was_read_only_counts(self) -> None:
+        assert redis_keys.summarize(["a"], {}) == KeyActivity(count=1)
+
     def test_a_quiet_family_is_not_active(self) -> None:
         probes = {"a": KeyProbe(idle=3600, bytes=10)}
         assert redis_keys.summarize(["a"], probes).active is False
@@ -77,6 +85,10 @@ class TestShown:
         assert redis_keys.shown(b"10.0.0.1") == "10.0.0.1"
         assert redis_keys.shown(b"\x80\x04\x95") == "binary, 3 bytes"
         assert redis_keys.shown(5.0) == "5"
+
+    def test_a_long_value_is_cut_and_says_so(self) -> None:
+        assert redis_keys.shown("abcde", limit=5) == "abcde"
+        assert redis_keys.shown("abcdef", limit=5) == "abcd…"
 
 
 class TestEstimate:
@@ -91,6 +103,38 @@ class TestEstimate:
         self, found: int, scanned: int, size: int, count: int
     ) -> None:
         assert redis_keys.estimate(found, scanned=scanned, size=size) == count
+
+
+async def test_the_map_is_each_familys_keys_and_the_strays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over every database of Redis; a family no setting places is in the
+    first."""
+    elsewhere = KeyFamily("tmp:*", "string", "Tmp", "Scratch", "X", db="NOT_SET")
+    dbs = {
+        0: Database({"traffic:total:1": 9, "tmp:1": 3, "stray": 9}),
+        1: Database({"traffic:total:2": 9}),  # its owner's are in the other
+    }
+    monkeypatch.setattr(redis_keys, "families", lambda: (*FAMILIES, elsewhere))
+    monkeypatch.setattr(
+        redis_keys, "settings", SimpleNamespace(REDIS_DB=0, CACHE_REDIS_DB=1)
+    )
+    monkeypatch.setattr(redis_keys, "redis_client", dbs.__getitem__)
+
+    found = await redis_keys.read_keyspace(cells=5)
+
+    counted = [(row.family.name, row.count, row.memory) for row in found.families]
+    assert counted == [
+        ("Traffic sources", 0, 0),
+        ("Traffic other", 1, 100),
+        ("Tmp", 1, 100),
+    ]
+    assert found.unclaimed.model_dump() == {
+        "count": 2,
+        "samples": ["stray", "traffic:total:2"],
+    }
+    assert found.cells == [1, 2, "unclaimed", "unclaimed", None]
+    assert (found.total, found.estimated) == (4, False)
 
 
 class TestProbe:
@@ -138,6 +182,20 @@ class FakeRedis:
         ]
 
 
+class Database(FakeRedis):
+    """One that says what it holds, too."""
+
+    async def dbsize(self) -> int:
+        return len(self.idle)
+
+    async def scan_iter(self, match: str | None, count: int) -> AsyncIterator[bytes]:
+        for key in self.idle:
+            yield key.encode()
+
+    async def aclose(self) -> None:
+        return None
+
+
 def test_the_shared_cache_claims_its_database_after_traffic() -> None:
     """The cache's entries have no family of their own (their names are
     whatever services choose), so the cache claims the rest of its
@@ -168,6 +226,23 @@ class TestFamilyOf:
         found = redis_keys.family_of("traffic:sources:2026-10-15T18")
         assert found is not None and found.name == "Traffic sources"
         assert redis_keys.family_of(None) is None
+
+    @pytest.mark.parametrize(
+        ("db", "name"), [(0, "Jobs"), (1, "Cache"), (None, "Jobs")]
+    )
+    def test_a_key_is_its_own_databases(
+        self, monkeypatch: pytest.MonkeyPatch, db: int | None, name: str
+    ) -> None:
+        """Which database is unknown once the key is gone: then no family
+        that claims all of one has it."""
+        cache = KeyFamily("*", "string", "Cache", "All", "X", db="CACHE_REDIS_DB")
+        jobs = KeyFamily("jobs:*", "string", "Jobs", "Jobs", "X")
+        monkeypatch.setattr(redis_keys, "families", lambda: (cache, jobs))
+        monkeypatch.setattr(
+            redis_keys, "settings", SimpleNamespace(REDIS_DB=0, CACHE_REDIS_DB=1)
+        )
+        found = redis_keys.family_of("jobs:1", db)
+        assert found is not None and found.name == name
 
     def test_the_live_charts_history_is_its_own(self) -> None:
         """Not the shared cache's catch-all: the charts' points, their

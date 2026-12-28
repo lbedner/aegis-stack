@@ -4,14 +4,20 @@ call a test makes of it replaced by an answer: nothing reaches the network.
 
 from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
+import hmac
 from itertools import count
+import json
+import time
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
+import stripe
 
+from app.core.config import settings
 from app.core.time import utcnow
+from app.services.payment.adapters.providers import stripe as stripe_adapter
 from app.services.payment.adapters.providers.base import (
     CheckoutResult,
     CustomerResult,
@@ -19,6 +25,7 @@ from app.services.payment.adapters.providers.base import (
     RefundResult,
     WebhookEvent,
 )
+from app.services.payment.adapters.providers.stripe import StripeProvider
 from app.services.payment.constants import (
     DisputeStatus,
     SubscriptionStatus,
@@ -33,6 +40,7 @@ from app.services.payment.models import (
     PaymentTransaction,
 )
 from app.services.payment.service import PaymentService
+from tests._secret_settings import secret_settings
 from tests._services import Finds, Reruns
 from tests._session import in_turn, rows_of
 
@@ -54,6 +62,14 @@ class Shop:
         if self.provider_id is None:
             self.provider_id = (await self.service.get_or_create_provider()).id
         return self.provider_id
+
+    async def user(self, **said: Any) -> int:
+        """Someone with an account, where a project has them; their id."""
+        try:
+            from app.models.user import User
+        except ImportError:
+            return 1
+        return (await self._add(User(hashed_password="-", **said))).id
 
     async def customer(self, user_id: int, **said: Any) -> PaymentCustomer:
         facts = {
@@ -244,6 +260,26 @@ async def test_the_summary_of_an_empty_shop(shop: Shop) -> None:
     assert summary.recent_disputes == []
 
 
+async def test_the_summary_names_who_each_subscription_is_for(shop: Shop) -> None:
+    ours = await shop.customer(1, email="one@example.com", metadata_={"name": "One"})
+    for customer in (ours, await shop.customer(2)):
+        await shop.subscription(customer)
+    await shop.subscription(ours, status=SubscriptionStatus.PAST_DUE)
+    await shop.charge(amount=700)
+    await shop.charge(amount=20, status=TransactionStatus.FAILED)
+    await shop.charge(amount=3, type=TransactionType.REFUND)
+    owed = await shop.service.get_subscriptions(status=SubscriptionStatus.PAST_DUE)
+
+    summary = await shop.service.get_status_summary()
+
+    assert {
+        s["customer_id"]: (s["customer_name"], s["customer_email"])
+        for s in summary.recent_subscriptions
+    } == {ours.id: ("One", "one@example.com"), (ours.id or 0) + 1: (None, None)}
+    assert (summary.active_subscriptions, len(owed)) == (2, 1)
+    assert (summary.total_transactions, summary.total_revenue_cents) == (3, 700)
+
+
 # --- Checkout ----------------------------------------------------------------
 
 
@@ -307,8 +343,12 @@ def _refunds(shop: Shop, amount: int) -> AsyncMock:
 
 @pytest.mark.parametrize(
     ("asked", "amount", "left"),
-    [(None, 5000, "refunded"), (2000, 2000, "partially_refunded")],
-    ids=["full", "partial"],
+    [
+        (None, 5000, "refunded"),
+        (5000, 5000, "refunded"),
+        (2000, 2000, "partially_refunded"),
+    ],
+    ids=["full", "all-of-it", "partial"],
 )
 async def test_a_refund_is_a_row_of_its_own_and_marks_the_charge(
     shop: Shop, asked: int | None, amount: int, left: str
@@ -362,19 +402,231 @@ async def test_two_partial_refunds_of_a_seeded_charge_are_two_rows(shop: Shop) -
 
     ids = {refund.provider_transaction_id for refund in made if refund}
     assert len(ids) == 2
+    assert [refund.amount for refund in made if refund] == [1000, 1000]
     assert all(i.startswith("re_fake_alice_sub_refund_") for i in ids)
     assert charge.status == TransactionStatus.PARTIALLY_REFUNDED
 
 
 async def test_a_subscription_is_canceled_by_its_customer_only(shop: Shop) -> None:
     await shop.customer(1)
-    sub = await shop.subscription(await shop.customer(2))
+    ours = await shop.customer(2)
+    sub = await shop.subscription(ours, provider_subscription_id="sub_ours")
+    asked = shop.service.provider.cancel_subscription = AsyncMock()
     cancel = shop.service.cancel_subscription
 
     assert await cancel(sub.id, user_id=1) is None
+    asked.assert_not_awaited()
+    # Not said to be canceled where Stripe goes on charging for it.
+    asked.side_effect = stripe.StripeError("down")
+    with pytest.raises(stripe.StripeError):
+        await cancel(sub.id, user_id=2)
     assert sub.cancel_at_period_end is False
+    # Asked with no transaction open: Stripe can take its time.
+    held: list[bool] = []
+    asked.side_effect = lambda _: held.append(shop.service.db.in_transaction())
     assert await cancel(sub.id, user_id=2) is sub
+    assert held == [False]
+    asked.assert_awaited_with("sub_ours")
     assert sub.cancel_at_period_end is True
+
+
+async def test_stripe_is_asked_to_stop_at_the_periods_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    modify = AsyncMock()
+    monkeypatch.setattr(stripe.Subscription, "modify_async", modify)
+
+    await StripeProvider().cancel_subscription("sub_1")
+
+    modify.assert_awaited_once_with("sub_1", cancel_at_period_end=True)
+
+
+@in_turn
+async def test_a_plan_is_changed_by_its_customer_only(shop: Shop) -> None:
+    await shop.customer(1)
+    ours = await shop.customer(2)
+    await shop.subscription(ours, status=SubscriptionStatus.CANCELED)
+    sub = await shop.subscription(ours, provider_subscription_id="sub_ours")
+    asked = shop.service.provider.change_subscription_plan = AsyncMock()
+    change = shop.service.change_subscription_plan
+
+    with pytest.raises(ValueError, match="proration"):
+        await change(sub.id, "price_new", user_id=2, proration_behavior="half")
+    assert await change(sub.id, "price_new", user_id=1) is None
+    asked.assert_not_awaited()
+    held: list[bool] = []
+    asked.side_effect = lambda *_, **__: held.append(shop.service.db.in_transaction())
+    assert await change(sub.id, "price_new", user_id=2) is sub
+    assert held == [False]
+    asked.assert_awaited_once_with(
+        "sub_ours", "price_new", proration_behavior="create_prorations"
+    )
+
+
+@pytest.mark.parametrize(
+    ("billed", "invoice", "answer", "owed"),
+    [
+        # On the next invoice, which is not there to read yet.
+        ("create_prorations", "in_1", {"amount_paid": 700}, 0),
+        ("always_invoice", "in_1", {"amount_paid": 700}, 700),
+        ("always_invoice", {"id": "in_1"}, {"amount_paid": 700}, 700),
+        ("always_invoice", None, {"amount_paid": 700}, 0),
+        # The plan is changed all the same.
+        ("always_invoice", "in_1", stripe.StripeError("down"), 0),
+    ],
+    ids=["later", "now", "now-in-full", "no-invoice", "unread"],
+)
+async def test_a_plan_is_changed_in_place_and_says_what_it_billed(
+    monkeypatch: pytest.MonkeyPatch, billed: str, invoice: Any, answer: Any, owed: int
+) -> None:
+    held = {"id": "sub_1", "items": {"object": "list", "data": [{"id": "si_1"}]}}
+    changed = {"id": "sub_1", "status": "active", "latest_invoice": invoice}
+    modify = AsyncMock(return_value=stripe.Subscription.construct_from(changed, "k"))
+    read = AsyncMock(return_value=stripe.Subscription.construct_from(held, "k"))
+    paid = AsyncMock(side_effect=[answer])
+    if isinstance(answer, dict):
+        paid = AsyncMock(return_value=stripe.Invoice.construct_from(answer, "k"))
+    monkeypatch.setattr(stripe.Subscription, "retrieve_async", read)
+    monkeypatch.setattr(stripe.Subscription, "modify_async", modify)
+    monkeypatch.setattr(stripe.Invoice, "retrieve_async", paid)
+
+    result = await StripeProvider().change_subscription_plan(
+        "sub_1", "price_new", proration_behavior=billed
+    )
+
+    modify.assert_awaited_once_with(
+        "sub_1",
+        items=[{"id": "si_1", "price": "price_new"}],
+        proration_behavior=billed,
+    )
+    assert (result.status, result.new_price_id) == ("active", "price_new")
+    assert result.proration_amount_cents == owed
+
+
+# --- What Stripe is asked, and how it answers ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("said", "sent"),
+    [
+        ({}, {}),
+        (
+            {"customer_id": "cus_1", "metadata": {"of": "me"}},
+            {"customer": "cus_1", "metadata": {"of": "me"}},
+        ),
+        ({"trial_period_days": 14}, {"subscription_data": {"trial_period_days": 14}}),
+        ({"trial_period_days": 0}, {}),
+        # Stripe refuses a trial of a thing bought once.
+        ({"trial_period_days": 14, "mode": "payment"}, {"mode": "payment"}),
+    ],
+    ids=["plain", "a-customers", "trial", "no-trial", "bought-once"],
+)
+async def test_a_checkout_asks_stripe_for_what_was_picked(
+    monkeypatch: pytest.MonkeyPatch, said: dict[str, Any], sent: dict[str, Any]
+) -> None:
+    answer = {"id": "cs_1", "url": "https://checkout.stripe.com/cs_1"}
+    create = AsyncMock(return_value=stripe.checkout.Session.construct_from(answer, "k"))
+    monkeypatch.setattr(stripe.checkout.Session, "create_async", create)
+    pages = {"success_url": "https://s", "cancel_url": "https://c"}
+
+    made = await StripeProvider().create_checkout(
+        **{"price_id": "price_x", "quantity": 2, "mode": "subscription"} | pages | said
+    )
+
+    assert (made.session_id, made.checkout_url) == (answer["id"], answer["url"])
+    items = [{"price": "price_x", "quantity": 2}]
+    asked = {"line_items": items, "mode": "subscription"} | pages | sent
+    create.assert_awaited_once_with(**asked)
+
+
+@pytest.mark.parametrize(
+    ("amount", "reason", "sent"),
+    [
+        (None, None, {}),
+        (0, "duplicate", {"amount": 0, "reason": "duplicate"}),
+        # A reason of ours, which Stripe would refuse the refund for.
+        (1000, "other", {"amount": 1000}),
+    ],
+)
+async def test_a_refund_asks_stripe_for_the_amount_and_a_reason_it_takes(
+    monkeypatch: pytest.MonkeyPatch,
+    amount: int | None,
+    reason: str | None,
+    sent: dict[str, Any],
+) -> None:
+    answer = {"id": "re_1", "status": "succeeded", "amount": 1000, "currency": "eur"}
+    create = AsyncMock(return_value=stripe.Refund.construct_from(answer, "k"))
+    monkeypatch.setattr(stripe.Refund, "create_async", create)
+
+    made = await StripeProvider().refund("pi_1", amount, reason)
+
+    create.assert_awaited_once_with(payment_intent="pi_1", **sent)
+    assert (made.provider_refund_id, made.status) == ("re_1", "succeeded")
+    assert (made.amount, made.currency) == (1000, "eur")
+
+
+@pytest.mark.parametrize(
+    ("key", "answer", "healthy", "test_mode", "says"),
+    [
+        ("sk_test_1", {}, True, True, "test mode"),
+        ("sk_live_1", {}, True, False, "live mode"),
+        ("", {}, False, None, "not configured"),
+        ("sk_1", stripe.AuthenticationError("no"), False, None, "Invalid API key"),
+        ("sk_1", stripe.APIConnectionError("down"), False, None, "down"),
+    ],
+    ids=["test", "live", "no-key", "bad-key", "down"],
+)
+async def test_health_is_what_stripe_answers_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    answer: Any,
+    healthy: bool,
+    test_mode: bool | None,
+    says: str,
+) -> None:
+    asked = AsyncMock(side_effect=[answer])
+    monkeypatch.setattr(stripe.Balance, "retrieve_async", asked)
+    with secret_settings("STRIPE_SECRET_KEY") as said:
+        said.STRIPE_SECRET_KEY = key
+        health = await StripeProvider().health_check()
+
+    assert health.healthy is healthy and says in health.message
+    assert not healthy or health.is_test_mode is test_mode
+    assert asked.await_count == (1 if key else 0)
+
+
+@pytest.mark.parametrize(
+    ("signed_with", "forwarded", "taken"),
+    [
+        ("whsec_kept", None, True),
+        ("whsec_other", None, False),
+        # What ``stripe listen`` signs with wins while it runs.
+        ("whsec_listen", "whsec_listen", True),
+        ("whsec_kept", "whsec_listen", False),
+    ],
+)
+async def test_an_event_is_taken_only_as_stripe_signed_it(
+    monkeypatch: pytest.MonkeyPatch,
+    signed_with: str,
+    forwarded: str | None,
+    taken: bool,
+) -> None:
+    monkeypatch.setattr(stripe_adapter, "_RUNTIME_WEBHOOK_SECRET", forwarded)
+    event = {"object": "event", "type": "invoice.paid", "data": {"object": {"id": "i"}}}
+    payload, now = json.dumps(event), int(time.time())
+    signed = hmac.new(signed_with.encode(), f"{now}.{payload}".encode(), "sha256")
+    with secret_settings("STRIPE_WEBHOOK_SECRET") as said:
+        said.STRIPE_WEBHOOK_SECRET = "whsec_kept"
+        hearing = StripeProvider().verify_webhook(
+            payload.encode(), f"t={now},v1={signed.hexdigest()}"
+        )
+        if not taken:
+            with pytest.raises(stripe.SignatureVerificationError):
+                await hearing
+            return
+        heard = await hearing
+
+    assert (heard.event_type, heard.data) == ("invoice.paid", {"id": "i"})
 
 
 # --- What Stripe reports -----------------------------------------------------
@@ -382,6 +634,15 @@ async def test_a_subscription_is_canceled_by_its_customer_only(shop: Shop) -> No
 PERIOD = {
     "current_period_start": int(datetime(2026, 5, 1, tzinfo=UTC).timestamp()),
     "current_period_end": int(datetime(2026, 6, 1, tzinfo=UTC).timestamp()),
+}
+HALF = {"current_period_end": PERIOD["current_period_end"]}
+PRICE = {"id": "price_1", "nickname": "Team", "unit_amount": 2000}
+INVOICE = {
+    "id": "in_1",
+    "customer": "cus_1",
+    "currency": "eur",
+    "subscription": "sub_1",
+    "payment_intent": "pi_9",
 }
 CHECKOUT = {"id": "cs_1", "payment_intent": "pi_wh", "amount_total": 7500}
 WARNING = {"id": "issfr_1", "charge": "ch_1", "fraud_type": "fraudulent"}
@@ -433,10 +694,15 @@ class TestStripeSendsItAgain(Reruns):
 async def test_a_checkout_that_completes_is_a_transaction(
     shop: Shop, said: dict[str, Any], kept: tuple[str, str]
 ) -> None:
-    result = await shop.hears("checkout.session.completed", **CHECKOUT | said)
+    ours = await shop.customer(1)
+    await shop.charge(customer_id=(await shop.customer(2)).id)
+    of = {"customer": "cus_1"}
+
+    result = await shop.hears("checkout.session.completed", **CHECKOUT | of | said)
 
     assert result["event_type"] == "checkout.session.completed"
-    [made] = await shop.rows(PaymentTransaction)
+    [made] = [t for t in await shop.rows(PaymentTransaction) if t.amount == 7500]
+    assert made.customer_id == ours.id
     assert (made.provider_transaction_id, made.type) == kept
     assert (made.status, made.amount) == ("succeeded", 7500)
 
@@ -458,6 +724,124 @@ async def test_a_refund_made_at_stripe_marks_the_charge(
     )
 
     assert charge.status == left
+
+
+@in_turn
+@pytest.mark.parametrize(
+    ("event", "said", "kept"),
+    [
+        ("invoice.paid", {"amount_paid": 1905}, ("succeeded", 1905, 1)),
+        ("invoice.payment_failed", {"amount_due": 1905}, ("failed", 1905, 1)),
+        # Kept as money though nobody here is known to have paid it.
+        (
+            "invoice.paid",
+            {"amount_paid": 1905, "customer": "cus_9"},
+            ("succeeded", 1905, None),
+        ),
+    ],
+    ids=["paid", "failed", "unknown-customer"],
+)
+async def test_an_invoice_is_one_charge_of_its_customer(
+    shop: Shop, event: str, said: dict[str, Any], kept: tuple[str, int, int | None]
+) -> None:
+    for user_id in (2, 1):
+        await shop.charge(customer_id=(await shop.customer(user_id)).id)
+
+    for _ in range(2):  # Stripe says it twice
+        await shop.hears(event, **INVOICE | said)
+
+    [made] = [t for t in await shop.rows(PaymentTransaction) if t.currency == "eur"]
+    users = {c.id: c.user_id for c in await shop.rows(PaymentCustomer)}
+    assert (made.provider_transaction_id, made.type) == ("in_1", "charge")
+    assert (made.status, made.amount, users.get(made.customer_id)) == kept
+    assert made.metadata_["subscription_id"] == "sub_1"
+
+
+@pytest.mark.parametrize(
+    ("said", "answer"),
+    [
+        ({"payment_intent": "pi_9"}, None),
+        # Not in the event any more: read from the charge.
+        ({"payment_intent": None}, "pi_9"),
+    ],
+    ids=["in-the-event", "asked"],
+)
+async def test_a_paid_invoice_can_be_refunded_here_and_at_stripe(
+    shop: Shop,
+    monkeypatch: pytest.MonkeyPatch,
+    said: dict[str, Any],
+    answer: str | None,
+) -> None:
+    """Stripe refunds the payment, never the invoice."""
+    charges = {
+        "object": "list",
+        "data": [{"object": "charge", "payment_intent": answer}],
+    }
+    asked = AsyncMock(return_value=stripe.ListObject.construct_from(charges, "k"))
+    monkeypatch.setattr(stripe.Charge, "list_async", asked)
+    await shop.charge()
+    await shop.hears("invoice.paid", **INVOICE | {"amount_paid": 5000} | said)
+    [paid] = [t for t in await shop.rows(PaymentTransaction) if t.currency == "eur"]
+    refund = _refunds(shop, 1000)
+
+    await shop.service.refund_transaction(paid.id, amount=1000)
+    here = paid.status
+    whole = {"amount": 5000, "amount_refunded": 5000}
+    await shop.hears("charge.refunded", id="ch_9", payment_intent="pi_9", **whole)
+
+    assert refund.await_args.kwargs["provider_transaction_id"] == "pi_9"
+    assert (here, paid.status) == ("partially_refunded", "refunded")
+
+
+@pytest.mark.parametrize(
+    ("said", "kept"),
+    [
+        ({"items": {"data": [PERIOD | {"price": PRICE}]}}, "Team"),
+        # As older versions of Stripe's API say it; a price with no name.
+        (PERIOD | {"items": {"data": [{"price": {"id": "price_1"}}]}}, "price_1"),
+        ({"items": {"data": [{"price": PRICE}]}}, None),  # of no period
+        ({"items": {"data": [HALF | {"price": PRICE}]}}, None),
+        ({"customer": "cus_9", "items": {"data": [PERIOD]}}, None),
+    ],
+    ids=["item-period", "older", "no-period", "no-start", "unknown-customer"],
+)
+async def test_a_new_subscription_is_kept_for_its_customer(
+    shop: Shop, said: dict[str, Any], kept: str | None
+) -> None:
+    await shop.customer(2)
+    ours = await shop.customer(1)
+    new = {"id": "sub_1", "customer": "cus_1", "status": "trialing"}
+
+    await shop.hears("customer.subscription.created", **new | said)
+
+    assert [
+        (s.customer_id, s.plan_name, s.status, s.current_period_start)
+        for s in await shop.rows(PaymentSubscription)
+        if s.current_period_end == datetime(2026, 6, 1)
+    ] == ([(ours.id, kept, "trialing", datetime(2026, 5, 1))] if kept else [])
+
+
+@pytest.mark.parametrize(
+    ("items", "plan", "ends"),
+    [
+        ({"data": [PERIOD | {"price": PRICE}]}, "Team", datetime(2026, 6, 1)),
+        ({"data": []}, "Pro", datetime(2026, 1, 1)),
+    ],
+    ids=["another-plan", "says-nothing-of-it"],
+)
+async def test_a_plan_changed_at_stripe_is_the_one_kept(
+    shop: Shop, items: dict[str, Any], plan: str, ends: datetime
+) -> None:
+    sub = await shop.subscription(
+        await shop.customer(1),
+        provider_subscription_id="s",
+        current_period_end=datetime(2026, 1, 1),
+    )
+
+    await shop.hears("customer.subscription.updated", id="s", items=items)
+
+    assert (sub.plan_name, sub.current_period_end) == (plan, ends)
+    assert sub.status == SubscriptionStatus.ACTIVE
 
 
 async def test_an_event_nobody_handles_is_acknowledged(shop: Shop) -> None:
@@ -501,6 +885,7 @@ async def test_a_subscriptions_row_is_read_once_to_change_it(shop: Shop) -> None
 
 
 async def test_a_subscription_goes_where_stripe_says(shop: Shop) -> None:
+    theirs = await shop.subscription(await shop.customer(2))
     sub = await shop.subscription(await shop.customer(1), provider_subscription_id="s")
 
     await shop.hears("customer.subscription.updated", id="s", status="past_due")
@@ -509,6 +894,7 @@ async def test_a_subscription_goes_where_stripe_says(shop: Shop) -> None:
 
     assert late == SubscriptionStatus.PAST_DUE
     assert sub.status == SubscriptionStatus.CANCELED
+    assert theirs.status == SubscriptionStatus.ACTIVE
 
 
 async def test_a_fraud_warning_is_a_dispute_on_its_charge(shop: Shop) -> None:
@@ -562,6 +948,154 @@ async def test_a_dispute_is_one_row_from_opened_to_closed(
 
 
 # --- Money over time ---------------------------------------------------------
+
+
+# --- What the customer is sent ------------------------------------------------
+
+PERIOD = {
+    "current_period_start": int(datetime(2026, 5, 1, tzinfo=UTC).timestamp()),
+    "current_period_end": int(datetime(2026, 6, 1, tzinfo=UTC).timestamp()),
+}
+AT = int(datetime(2026, 5, 2, tzinfo=UTC).timestamp())
+BILL = INVOICE | {"created": AT}
+PAY = "https://pay.stripe.com/in_1"
+PRICED = {"data": [{"price": {"nickname": "Team", "unit_amount": 2000}, **PERIOD}]}
+
+
+@pytest.fixture
+def mailed(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """What is asked of the mail service, in a project that has one."""
+    comms = pytest.importorskip("app.services.comms.service")
+    monkeypatch.setattr(comms, "send_email_simple", AsyncMock())
+    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "https://app.test/")
+    return comms.send_email_simple
+
+
+@pytest.mark.parametrize(
+    ("event", "said", "subject", "tells"),
+    [
+        (
+            "invoice.payment_failed",
+            BILL | {"amount_due": 1905, "hosted_invoice_url": PAY},
+            "Action required: we couldn't charge your card",
+            ("$19.05 EUR", "May 02, 2026", PAY),
+        ),
+        (
+            "invoice.paid",
+            BILL | {"amount_paid": 1905, "number": "A-1", "hosted_invoice_url": PAY},
+            "Receipt: $19.05 EUR for Pro",
+            ("A-1", "May 02, 2026", PAY),
+        ),
+        # Stripe gave no page of its own.
+        (
+            "invoice.paid",
+            BILL | {"amount_paid": 1905},
+            "Receipt: $19.05 EUR for Pro",
+            ("in_1", "https://app.test/settings/billing"),
+        ),
+        (
+            "customer.subscription.updated",
+            {"items": PRICED},
+            "You're now on Team",
+            ("$20.00 USD", "Jun 01, 2026"),
+        ),
+        (
+            "customer.subscription.trial_will_end",
+            {"items": PRICED, "trial_end": AT},
+            "Your Pro trial ends soon",
+            ("$20.00 USD", "May 02, 2026"),
+        ),
+        (
+            "customer.subscription.deleted",
+            {},
+            "Your Pro subscription was canceled",
+            ("Pro",),
+        ),
+    ],
+)
+async def test_the_customer_is_told_what_happened(
+    shop: Shop,
+    mailed: AsyncMock,
+    event: str,
+    said: dict[str, Any],
+    subject: str,
+    tells: tuple[str, ...],
+) -> None:
+    ours = await shop.customer(
+        await shop.user(email="one@example.com"),
+        provider_customer_id="cus_1",
+        email="one@example.com",
+    )
+    await shop.subscription(ours, provider_subscription_id="sub_1")
+    of = {"id": "sub_1", "customer": "cus_1", "subscription": "sub_1"}
+
+    await shop.hears(event, **of | said)
+
+    sent = mailed.await_args.kwargs
+    assert (sent["to"], sent["subject"]) == ("one@example.com", subject)
+    assert [part for part in tells if part not in sent["html"]] == []
+
+
+@pytest.mark.parametrize(
+    ("email", "answer", "kept"),
+    [
+        ("one@example.com", None, "sent_at"),
+        ("one@example.com", RuntimeError("down"), "error"),
+        (None, None, "skipped"),
+    ],
+)
+async def test_how_the_email_went_is_kept_and_never_fails_the_event(
+    shop: Shop, mailed: AsyncMock, email: str | None, answer: Any, kept: str
+) -> None:
+    """An event that fails is sent again by Stripe, for days."""
+    mailed.side_effect = answer
+    if email:
+        user_id = await shop.user(email=email)
+        await shop.customer(user_id, provider_customer_id="cus_1", email=email)
+
+    await shop.hears("invoice.paid", **BILL, amount_paid=1905)
+
+    [charge] = await shop.rows(PaymentTransaction)
+    told = charge.metadata_["email"]
+    assert [k for k in ("sent_at", "error", "skipped") if told[k]] == [kept]
+    assert mailed.await_count == (1 if email else 0)
+
+
+@pytest.mark.parametrize(
+    ("own", "deleted", "to"),
+    [
+        (None, False, ["buyer@example.com"]),
+        ("bills@example.com", False, ["bills@example.com"]),
+        (None, True, []),
+        ("bills@example.com", True, []),
+    ],
+)
+async def test_mail_goes_to_a_customer_while_they_have_an_account(
+    shop: Shop, mailed: AsyncMock, own: str | None, deleted: bool, to: list[str]
+) -> None:
+    """At their own address, else their user's: one who deleted their account
+    is written to no more, at either."""
+    pytest.importorskip("app.models.user")
+    gone = utcnow() if deleted else None
+    user_id = await shop.user(email="buyer@example.com", deleted_at=gone)
+    await shop.customer(user_id, provider_customer_id="cus_1", email=own)
+
+    await shop.hears("invoice.paid", **BILL, amount_paid=1905)
+
+    assert [call.kwargs["to"] for call in mailed.await_args_list] == to
+
+
+async def test_an_invoice_paid_on_the_second_try_is_money(shop: Shop) -> None:
+    """Of the day it was paid, not of the one it failed on."""
+    await shop.hears("invoice.payment_failed", **BILL, amount_due=1905)
+    [failed] = await shop.rows(PaymentTransaction)
+    failed.created_at = failed.updated_at = utcnow() - timedelta(days=6)
+    await shop.hears("invoice.paid", **BILL, amount_paid=1905)
+
+    [paid] = await shop.rows(PaymentTransaction)
+    assert paid.status == TransactionStatus.SUCCEEDED
+    today = utcnow() - timedelta(hours=1)
+    assert paid.created_at > today and paid.updated_at > today
 
 
 async def test_revenue_has_a_point_a_day_of_what_was_charged(shop: Shop) -> None:

@@ -1,16 +1,12 @@
 """Removing a user: soft, hard, and putting one back."""
 
-{% if include_auth_rbac %}
-from sqlalchemy import func
-{% endif %}
-from sqlmodel import delete, select, update
+from sqlmodel import delete, update
 {% if include_oauth %}
 from app.core import github
 {% endif %}
 from app.core.time import utcnow
 {% if include_auth_org %}
 from app.models.org import (
-    ORG_ROLE_OWNER,
     Organization,
     OrganizationMember,
     OrgInvite,
@@ -21,10 +17,15 @@ from app.models.user import EmailVerificationToken, PasswordResetToken, User, Us
 {% if include_oauth %}
 from app.models.user import OAuthProvider, UserOAuthIdentity
 {% endif %}
+{%- if include_auth_org %}
+from app.services.auth.domains.orgs.queries import sole_owner_org_ids
+{%- endif %}
 from app.services.auth.domains.users.base import (
     RestoreConflictError,
     UserServiceBase,
 )
+from app.services.shared.queries import live, live_row
+
 
 class DeletionMixin(UserServiceBase):
     async def delete_user(self, user_id: int) -> bool:
@@ -103,7 +104,8 @@ class DeletionMixin(UserServiceBase):
     async def orphaned_sole_owner_org_ids(
         self, user_id: int, *, include_deleted: bool = False
     ) -> list[int]:
-        """Org ids where ``user_id`` is the sole member and the owner.
+        """Org ids where ``user_id`` is the owner and the sole member with an
+        account.
 
         Deleting the user would orphan these — the owner membership tombstones
         and no one can remove the org through the owner-only delete path (issue
@@ -116,30 +118,9 @@ class DeletionMixin(UserServiceBase):
         hard delete also purges an org that an earlier soft delete already
         tombstoned.
         """
-        owner_query = (
-            select(OrganizationMember.organization_id)
-            .join(
-                Organization,
-                Organization.id == OrganizationMember.organization_id,
-            )
-            .where(
-                OrganizationMember.user_id == user_id,
-                OrganizationMember.role == ORG_ROLE_OWNER,
-            )
+        return await sole_owner_org_ids(
+            self.db, user_id, with_deleted=include_deleted
         )
-        if not include_deleted:
-            owner_query = owner_query.where(Organization.deleted_at.is_(None))
-        owned_org_ids = (await self.db.exec(owner_query)).all()
-        if not owned_org_ids:
-            return []
-        member_counts = (
-            await self.db.exec(
-                select(OrganizationMember.organization_id, func.count())
-                .where(OrganizationMember.organization_id.in_(owned_org_ids))
-                .group_by(OrganizationMember.organization_id)
-            )
-        ).all()
-        return [org_id for org_id, member_count in member_counts if member_count == 1]
 {% endif %}
 
     async def hard_delete_user(self, user_id: int) -> bool:
@@ -167,9 +148,7 @@ class DeletionMixin(UserServiceBase):
           delete must not leave an orphan behind either, issue #709)
 {%- endif %}
         """
-        statement = select(User).where(User.id == user_id)
-        result = await self.db.exec(statement)
-        user = result.first()
+        user = await live_row(self.db, User, user_id, None, with_deleted=True)
         if not user:
             return False
 {%- if include_auth_org %}
@@ -247,17 +226,14 @@ class DeletionMixin(UserServiceBase):
         has claimed the email since the soft delete (partial unique
         index ``ix_user_email`` would reject the commit otherwise).
         """
-        statement = select(User).where(User.id == user_id)
-        result = await self.db.exec(statement)
-        user = result.first()
+        user = await live_row(self.db, User, user_id, None, with_deleted=True)
         if not user or user.deleted_at is None:
             return None
 
         # Conflict check: did re-registration with the same email
         # happen while this user was soft-deleted?
-        conflict_stmt = select(User).where(
+        conflict_stmt = live(User, None).where(
             User.email == user.email,
-            User.deleted_at.is_(None),
             User.id != user.id,
         )
         conflict = (await self.db.exec(conflict_stmt)).first()

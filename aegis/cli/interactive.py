@@ -1027,8 +1027,8 @@ def set_ai_service_config(
             _ollama_mode_selection[service_name] = OllamaMode.HOST
 
 
-def clear_all_ai_selections() -> None:
-    """Clear all AI selections (useful for testing)."""
+def clear_all_selections() -> None:
+    """Clear every selection, as a new process has them (useful for testing)."""
     clear_ai_provider_selection()
     clear_ai_framework_selection()
     clear_ai_backend_selection()

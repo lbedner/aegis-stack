@@ -2,16 +2,20 @@
 """Asking the worker for a task over HTTP (``POST /api/v1/tasks/enqueue``)."""
 {%- if worker_backend == "arq" %}
 
+import pickle
 from types import SimpleNamespace
+{%- else %}
+{% endif %}
 from typing import Any
 from unittest.mock import AsyncMock
-{%- else %}
-
-from typing import Any
-{%- endif %}
 
 from fastapi.testclient import TestClient
 import pytest
+
+from app.services.load_test import LoadTestConfiguration, LoadTestService
+{%- if worker_backend == "arq" %}
+from tests._fake_redis import FakeRedis
+{%- endif %}
 
 URL = "/api/v1/tasks/enqueue"
 
@@ -65,6 +69,42 @@ def test_a_task_is_queued_with_what_it_is_called_with(
         _defer_by=asked.get("delay_seconds"),
         **kwargs,
     )
+
+
+@pytest.mark.parametrize(
+    ("kept", "status", "result"),
+    [
+        ({"arq:job:job-1": b""}, "queued", 400),
+        ({"arq:result:job-1": pickle.dumps({"done": 3})}, "complete", {"done": 3}),
+        (
+            {"arq:job:job-1": b"", "arq:result:job-1": pickle.dumps({"error": "boom"})},
+            "failed",
+            {"error": "boom"},
+        ),
+    ],
+)
+def test_a_task_says_how_far_it_got_and_what_came_of_it(
+    caller: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    kept: dict[str, Any],
+    status: str,
+    result: Any,
+) -> None:
+    pool = FakeRedis()
+    pool.strings = kept
+    monkeypatch.setattr(
+        "app.components.backend.api.worker.get_queue_pool",
+        AsyncMock(return_value=(pool, "arq:queue:system")),
+    )
+
+    told = caller.get("/api/v1/tasks/status/job-1").json()
+    came = caller.get("/api/v1/tasks/result/job-1")
+
+    assert (told["status"], told["result_available"]) == (status, came.is_success)
+    assert (told["error"] or "") == (result["error"] if status == "failed" else "")
+    assert (came.json()["result"] if came.is_success else came.status_code) == result
+    for asked in ("status", "result"):
+        assert caller.get(f"/api/v1/tasks/{asked}/job-2").status_code == 404
 {% endif %}
 
 @pytest.mark.parametrize(
@@ -88,4 +128,59 @@ def test_a_task_or_a_queue_there_is_not_is_refused(
 
 def test_a_task_is_asked_for_by_name(caller: TestClient) -> None:
     assert caller.post(URL, json={"queue_type": "system"}).status_code == 422
+
+
+class TestLoadTests:
+    """The worker's load tests, started and read back (``/tasks/load-test``)."""
+
+    RUN = "/api/v1/tasks/load-test"
+    ASKED = {
+        "num_tasks": 3,
+        "task_type": "io_simulation",
+        "batch_size": 2,
+        "delay_ms": 1,
+        "target_queue": "load_test",
+    }
+
+    @pytest.fixture
+    def begun(self, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+        begun = AsyncMock(return_value="wlt_1")
+        monkeypatch.setattr(LoadTestService, "begin_load_test", begun)
+        return begun
+
+    def test_one_is_begun_as_asked(self, caller: TestClient, begun: AsyncMock) -> None:
+        answer = caller.post(self.RUN, json=self.ASKED)
+
+        assert answer.json()["task_id"] == "wlt_1"
+        begun.assert_awaited_once_with(LoadTestConfiguration(**self.ASKED))
+
+    @pytest.mark.parametrize(
+        ("wrong", "code"),
+        [
+            ({"num_tasks": 0}, 422),
+            ({"batch_size": 0}, 422),
+            ({"batch_size": 101}, 422),
+            ({"delay_ms": -1}, 422),
+            ({"delay_ms": 5001}, 422),
+            ({"target_queue": "none"}, 422),
+            ({}, 400),  # more than this server sends, say: its service's word
+        ],
+    )
+    def test_one_that_cannot_be_is_refused(
+        self, caller: TestClient, begun: AsyncMock, wrong: dict[str, Any], code: int
+    ) -> None:
+        begun.side_effect = ValueError("At most 10,000 tasks")
+
+        assert caller.post(self.RUN, json=self.ASKED | wrong).status_code == code
+        assert begun.await_count == (code == 400)
+
+    def test_its_result_is_there_once_it_has_finished(
+        self, caller: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        read = AsyncMock(side_effect=[None, {"status": "completed"}])
+        monkeypatch.setattr(LoadTestService, "get_load_test_result", read)
+
+        running, done = [caller.get(f"{self.RUN}-result/wlt_1") for _ in range(2)]
+
+        assert (running.status_code, done.json()) == (404, {"status": "completed"})
 {% endif %}

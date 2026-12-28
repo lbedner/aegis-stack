@@ -1,9 +1,10 @@
 """The lines the app tells a voice model (``lines``): rows by name, seeded
 once, the rows the text from then on."""
 
-from sqlmodel import col, update
+from sqlmodel import col, delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core import seed
 from app.core.config import settings
 from app.services.ai.domains.voice import lines, profiles, spoken
 from app.services.ai.domains.voice.delivery import Delivery, compose
@@ -19,6 +20,19 @@ async def test_a_new_table_starts_with_the_seeds(
     await profiles.active_settings(async_db_session, settings)
 
     assert {key: line(key) for key in lines.SEEDED} == lines.SEEDED
+
+
+async def test_seeding_again_puts_back_only_what_is_missing(
+    async_db_session: AsyncSession,
+) -> None:
+    db, key = async_db_session, col(VoiceLine.key)
+    await db.exec(update(VoiceLine).where(key == "greeting").values(text="Mine."))
+    await db.exec(delete(VoiceLine).where(key == "reader"))
+
+    await (await db.connection()).run_sync(seed.SEEDED[VoiceLine.__tablename__])
+
+    kept = dict((await db.exec(select(VoiceLine.key, VoiceLine.text))).all())
+    assert kept == lines.SEEDED | {"greeting": "Mine."}
 
 
 async def test_a_line_as_edited_is_what_is_said(

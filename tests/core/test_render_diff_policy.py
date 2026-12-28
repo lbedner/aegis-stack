@@ -17,8 +17,8 @@ from aegis.core.render_diff import (
     RenderDiffEngine,
     _read_policy_and_body,
 )
+from tests._files import write_tree
 from tests.core.conftest import make_render_diff_engine
-from tests.core.conftest import write_template_file as _write
 
 PROJECT_SLUG = "{{ project_slug }}"
 
@@ -28,21 +28,14 @@ def template_root(tmp_path: Path) -> Path:
     root = tmp_path / "template"
     slug_dir = root / PROJECT_SLUG
 
-    _write(
-        slug_dir / "readme.md.jinja",
-        "{#- aegis: user-owned -#}\n# {{ project_name }}\n",
-    )
-    _write(
-        slug_dir / "dockerfile.jinja",
-        "{#- aegis: warn-if-diverged -#}\nFROM python:{{ python_version }}\n",
-    )
-    _write(
-        slug_dir / "derived.py.jinja",
-        '{#- aegis: no-backup -#}\nVALUE = "{{ label }}"\n',
-    )
-    _write(
-        slug_dir / "plain.py.jinja",
-        'VALUE = "{{ label }}"\n',
+    write_tree(
+        slug_dir,
+        {
+            "readme.md.jinja": "{#- aegis: user-owned -#}\n# {{ project_name }}\n",
+            "dockerfile.jinja": "{#- aegis: warn-if-diverged -#}\nFROM python:{{ python_version }}\n",
+            "derived.py.jinja": '{#- aegis: no-backup -#}\nVALUE = "{{ label }}"\n',
+            "plain.py.jinja": 'VALUE = "{{ label }}"\n',
+        },
     )
 
     return root
@@ -59,9 +52,11 @@ def engine_with_typo(tmp_path: Path) -> RenderDiffEngine:
     typo in one template doesn't blow up ``plan()`` for every other test
     sharing the main fixture tree."""
     typo_root = tmp_path / "typo_template"
-    _write(
-        typo_root / PROJECT_SLUG / "typo.py.jinja",
-        "{#- aegis: nonexistent-policy -#}\nVALUE = 1\n",
+    write_tree(
+        typo_root / PROJECT_SLUG,
+        {
+            "typo.py.jinja": "{#- aegis: nonexistent-policy -#}\nVALUE = 1\n",
+        },
     )
     return make_render_diff_engine(typo_root, tmp_path)
 

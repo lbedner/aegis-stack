@@ -78,16 +78,30 @@ class TestRouteRules:
         assert _findings(app)["tagged"] == ["GET /api/v1/quiet"]
 
     @pytest.mark.parametrize(
+        ("route", "missed"),
+        [({}, True), ({"response_model": dict[str, int]}, False)],
+    )
+    def test_a_step_a_route_skips_is_missed(
+        self, route: dict[str, object], missed: bool
+    ) -> None:
+        report = patterns.report(ROUTE, _app_with("/api/v1/x", **route).routes)
+
+        [instance] = report.instances
+        assert ("Response model" in instance.missed) is missed
+
+    @pytest.mark.parametrize(
         "route",
         [
             {"status_code": 204},
             {"response_class": StreamingResponse},
+            {"response_model": dict[str, int]},
         ],
     )
     def test_no_content_and_streams_need_no_response_model(
         self, route: dict[str, object]
     ) -> None:
         assert _findings(_app_with("/api/v1/x", **route))["typed"] == []
+        assert _findings(_app_with("/api/v1/x"))["typed"] == ["GET /api/v1/x"]
 
 
 class TestCreates:

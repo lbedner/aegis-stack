@@ -415,7 +415,9 @@ def resolve_ref_to_commit(ref: str, repo_path: Path) -> str | None:
     """
     try:
         result = subprocess.run(
-            ["git", "rev-parse", ref],
+            # A commit, also where ``ref`` is an annotated tag, which has an id
+            # of its own.
+            ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
             cwd=repo_path,
             capture_output=True,
             text=True,
@@ -470,7 +472,8 @@ def resolve_ref_to_commit_remote(ref: str, repo_url: str) -> str | None:
 
     try:
         result = subprocess.run(
-            ["git", "ls-remote", repo_url, ref],
+            # git lists an annotated tag's commit only where it is asked for.
+            ["git", "ls-remote", repo_url, ref, f"{ref}^{{}}"],
             capture_output=True,
             text=True,
             check=True,

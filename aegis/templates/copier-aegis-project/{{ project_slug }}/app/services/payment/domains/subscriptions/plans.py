@@ -2,6 +2,7 @@
 
 from sqlmodel import select
 
+from app.core.db import release_lock
 from app.core.time import utcnow
 from app.services.payment.domains.base import PaymentServiceBase
 from app.services.payment.models import (
@@ -75,6 +76,7 @@ class SubscriptionsMixin(PaymentServiceBase):
         if not sub:
             return None
 
+        await release_lock(self.db)
         await self.provider.change_subscription_plan(
             sub.provider_subscription_id,
             new_price_id,
@@ -103,6 +105,8 @@ class SubscriptionsMixin(PaymentServiceBase):
         if not sub:
             return None
 
+        await release_lock(self.db)
+        await self.provider.cancel_subscription(sub.provider_subscription_id)
         sub.cancel_at_period_end = True
         sub.updated_at = utcnow()
         self.db.add(sub)

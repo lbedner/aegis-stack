@@ -7,6 +7,7 @@ with the reason, never as an empty string.
 """
 
 import asyncio
+from typing import Any
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -16,6 +17,8 @@ from app.services.documents import DocumentService
 from app.services.documents.domains.extraction import ocr
 from app.services.documents.domains.extraction.pages import (
     PAGE_CONCURRENCY,
+    DocumentContentMissingError,
+    DocumentNotFoundError,
     ExtractionResult,
     VisionReader,
     extract_document,
@@ -39,7 +42,7 @@ async def _pdf(svc: DocumentService, texts: list[str]) -> Document:
 
 
 async def _extract(
-    svc: DocumentService, doc: Document, vision: VisionReader | None, **said: bool
+    svc: DocumentService, doc: Document, vision: VisionReader | None, **said: Any
 ) -> ExtractionResult:
     assert doc.id is not None
     return await extract_document(
@@ -92,11 +95,14 @@ class TestScans:
     async def test_blank_text_layers_go_to_vision(self, svc: DocumentService) -> None:
         doc = await _pdf(svc, ["", ""])
         vision = FakeVision()
+        landed: list[tuple[int, int]] = []
 
-        result = await _extract(svc, doc, vision)
+        result = await _extract(
+            svc, doc, vision, progress=lambda done, of: landed.append((done, of))
+        )
 
         assert (result.read, result.unread) == (2, 0)
-        assert vision.calls == 2
+        assert (vision.calls, landed) == (2, [(1, 2), (2, 2)])
         pages = await pages_for(svc.db, doc.id)
         assert all(p.method == "vision" and p.model == "fake-vision" for p in pages)
         # Both transcriptions landed, one per page. Which page got which
@@ -171,6 +177,9 @@ class TestOtherMedia:
         assert (result.read, result.unread) == (1, 0)
         (page,) = await pages_for(svc.db, doc.id)
         assert page.method == "vision" and page.image_key == doc.storage_key
+        assert doc.page_count == 1
+        again = await _extract(svc, doc, vision)
+        assert (again.read, again.skipped, vision.calls) == (0, 1, 1)
 
     async def test_an_unsupported_type_is_one_unread_page(
         self, svc: DocumentService
@@ -184,6 +193,35 @@ class TestOtherMedia:
         assert (result.read, result.unread) == (0, 1)
         (page,) = await pages_for(svc.db, doc.id)
         assert "unsupported" in (page.detail or "").lower()
+        assert (await _extract(svc, doc, None)).skipped == 1
+
+    async def test_a_page_of_no_words_is_unread_and_says_who_looked(
+        self, svc: DocumentService
+    ) -> None:
+        doc = await _pdf(svc, [""])
+
+        async def blank(image: bytes, media_type: str) -> tuple[str, str]:
+            return " \n", "fake-vision"
+
+        result = await _extract(svc, doc, blank)
+
+        assert (result.read, result.unread) == (0, 1)
+        (page,) = await pages_for(svc.db, doc.id)
+        assert (page.status, page.text) == ("unread", None)
+        assert "fake-vision" in (page.detail or "")
+
+    async def test_only_what_is_theirs_and_still_kept_is_read(
+        self, svc: DocumentService, files: FilesystemStorage
+    ) -> None:
+        doc = await _pdf(svc, ["A page with a text layer"])
+        assert doc.id is not None
+
+        with pytest.raises(DocumentNotFoundError):
+            await extract_document(svc.db, doc.id, owner_user_id=2, vision=None)
+        await files.delete(doc.storage_key)
+        with pytest.raises(DocumentContentMissingError):
+            await _extract(svc, doc, None)
+        assert await pages_for(svc.db, doc.id) == []
 
 
 class TestEachPageLandsOnItsOwn:

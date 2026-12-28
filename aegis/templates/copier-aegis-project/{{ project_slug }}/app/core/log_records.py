@@ -89,7 +89,7 @@ class LogRecord:
             (not text.strip() and self.trace)
             or (text and text[0].isspace())
             or trace_start(text)
-            or (self.trace and self.incomplete and TERMINAL.match(text))
+            or (self.recognized and self.incomplete and TERMINAL.match(text))
         )
 
 

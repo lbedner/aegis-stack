@@ -7,10 +7,8 @@ from datetime import date
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.finance.domains.detection.insights.commitments import (
-    MONTHLY_FACTOR,
     commitment_rollup,
-    is_commitment,
-    is_paused,
+    income_streams,
     monthly_share,
     monthly_share_of,
     shown_cadence,
@@ -61,12 +59,7 @@ async def budget_stat_details(
             value=monthly_share_of(s.amount, s.frequency),
             frequency=shown_cadence(s.frequency),
         )
-        for s in streams
-        if s.direction == "inflow"
-        and not s.is_muted
-        and not is_paused(s, today)
-        and is_commitment(s)
-        and MONTHLY_FACTOR.get(s.frequency, 0.0) > 0
+        for s in income_streams(streams, today)
     ]
     income_rows.sort(key=lambda r: -r.value)
 

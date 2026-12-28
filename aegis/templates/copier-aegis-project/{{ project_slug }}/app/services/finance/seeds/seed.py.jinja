@@ -12,6 +12,7 @@ import logging
 from sqlmodel import Session, select
 
 from app.services.finance.models import FinanceCurrency, FinanceImportProfile
+from app.services.shared.queries import live
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +162,7 @@ def seed_finance_tables(session: Session) -> None:
 
     for profile in CSV_IMPORT_PROFILES:
         existing = session.exec(
-            select(FinanceImportProfile).where(
+            live(FinanceImportProfile, None, with_deleted=True).where(
                 FinanceImportProfile.owner_user_id.is_(None),
                 FinanceImportProfile.name == profile["name"],
             )

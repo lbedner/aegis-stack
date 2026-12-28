@@ -1,8 +1,9 @@
 """What an app's middleware is, and which of it is there for security."""
 
 from types import SimpleNamespace
+from typing import Any
 
-from fastapi import FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 import pytest
@@ -11,6 +12,7 @@ from app.services.backend.middleware_inspector import (
     FastAPIMiddlewareInspector,
     get_fastapi_middleware_metadata,
 )
+from app.services.backend.route_inspector import get_fastapi_route_metadata
 
 
 def test_the_apps_own_cors_is_found(app: FastAPI) -> None:
@@ -110,3 +112,69 @@ def test_one_that_cannot_be_read_is_left_out() -> None:
     metadata = get_fastapi_middleware_metadata(app)
 
     assert [layer.type for layer in metadata.middleware_stack] == ["CORSMiddleware"]
+
+
+# --- Its routes ---------------------------------------------------------------
+
+
+async def _reader() -> None: ...
+
+
+async def _guard() -> None: ...
+
+
+@pytest.fixture
+def served() -> FastAPI:
+    router = APIRouter(prefix="/api/v1/notes", tags=["notes"])
+
+    @router.get("/{note_id}/pages/{page}", dependencies=[Depends(_guard)])
+    async def page(note_id: int, page: int, who: None = Depends(_reader)) -> int:
+        """One page."""
+        return page
+
+    @router.api_route("", methods=["PUT", "POST"], deprecated=True, summary="Write")
+    async def write() -> None: ...
+
+    app = FastAPI(docs_url=None, redoc_url=None)
+    app.include_router(router)
+    for path in ("/health/live", "/"):
+        app.add_api_route(path, _reader, methods=["GET", "HEAD"])
+    return app
+
+
+def test_the_routes_are_read_and_counted(served: FastAPI) -> None:
+    read = get_fastapi_route_metadata(served)
+
+    page, write, _, _ = read.routes
+    assert (page.path, page.name) == ("/api/v1/notes/{note_id}/pages/{page}", "page")
+    assert (page.path_params, page.dependencies) == (
+        ["note_id", "page"],
+        ["_guard", "_reader"],
+    )
+    assert (page.description, page.deprecated) == ("One page.", False)
+    assert (write.methods, write.summary) == (["POST", "PUT"], "Write")
+    assert (read.total_routes, read.total_endpoints) == (4, 7)
+    # Every GET answers HEAD: it is not one of its own.
+    assert read.method_counts == {"GET": 3, "POST": 1, "PUT": 1}
+    assert read.route_groups == {"notes": 2, "health": 1, "root": 1}
+    assert read.tag_groups == {"notes": 2, "untagged": 2}
+    assert (read.deprecated_count, read.has_health, read.has_docs) == (1, True, False)
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc"])
+def test_a_docs_page_of_the_apps_own_is_seen(path: str) -> None:
+    app = FastAPI(docs_url=None, redoc_url=None)
+    app.add_api_route(path, _reader)
+
+    read = get_fastapi_route_metadata(app)
+
+    assert (read.has_docs, read.has_health) == (True, False)
+
+
+def test_routes_that_cannot_be_read_say_so() -> None:
+    app: Any = SimpleNamespace(routes=None)
+
+    read = get_fastapi_route_metadata(app)
+
+    assert (read.fallback, read.routes, read.total_routes) == (True, [], 0)
+    assert "NoneType" in str(read.error)

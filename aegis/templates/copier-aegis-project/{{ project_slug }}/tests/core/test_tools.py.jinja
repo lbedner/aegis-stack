@@ -11,13 +11,14 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from typing import Annotated, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 import pytest
 
 import app
 from app.core.chat_transcript import card_component
-from app.core.figures import FIGURES
+from app.core.figures import FIGURES, absent, misfit, shape_of
 from app.core.tools import (
     card_tool_names,
     get_tool,
@@ -321,6 +322,45 @@ def test_a_card_tools_model_still_names_its_card() -> None:
     marker = card_component("proposer", proposed)
 
     assert isinstance(marker, dict) and marker["pending_change_id"] == 7
+
+
+class _Leaf(BaseModel):
+    kind: Literal["bar", "pie"]
+
+
+class _Branch(BaseModel):
+    leaves: list[_Leaf]
+
+
+class _Tree(BaseModel):
+    title: Annotated[str, Field(max_length=9)] | None
+    top: _Branch
+    height: int | None = absent()
+    seen: dict[str, float]
+
+
+def test_a_schema_reads_as_the_object_that_fits_it() -> None:
+    """Two schemas down, one is only named: a tool's shape stays readable."""
+    assert shape_of(_Tree) == (
+        "{title: str|null, top: {leaves: [_Leaf, ...]}, height: int|null, "
+        "seen: {str: float}}"
+    )
+    assert shape_of(_Branch) == "{leaves: [{kind: bar|pie}, ...]}"
+    tree = _Tree(title="Oak", top=_Branch(leaves=[]), seen={})
+    assert "height" not in tree.model_dump()
+
+
+def test_a_value_that_does_not_fit_is_told_every_fault_and_the_shape() -> None:
+    with pytest.raises(ValidationError) as sent:
+        _Branch.model_validate({"leaves": [{"kind": "bar"}, {"kind": 1}, {}]})
+
+    told = misfit(sent.value, _Branch)
+
+    assert "leaves.1.kind " in told and "leaves.2.kind " in told
+    assert told.endswith(f". It takes {shape_of(_Branch)}.")
+    with pytest.raises(ValidationError) as sent:
+        _Branch.model_validate("a branch")
+    assert misfit(sent.value, _Branch).startswith("payload ")
 
 
 class _Spend(BaseModel):

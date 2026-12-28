@@ -103,6 +103,24 @@ def live(
     return select(model).where(*filters)
 
 
+async def live_row(
+    db: AsyncSession,
+    model: type[Row],
+    row_id: int,
+    owner_user_id: int | None,
+    *,
+    with_deleted: bool = False,
+) -> Row | None:
+    """The one row of ``live`` with this id. By ``get``, so one the session
+    already holds is not asked for again."""
+    row: Any = await db.get(model, row_id)
+    if row is None:
+        return None
+    if not with_deleted and getattr(row, "deleted_at", None) is not None:
+        return None
+    return row if owner_user_id is None or row.owner_user_id == owner_user_id else None
+
+
 # Rows per statement: far under the ~32k bind parameters Postgres and
 # SQLite allow, at fifteen parameters a row.
 BATCH = 1_000

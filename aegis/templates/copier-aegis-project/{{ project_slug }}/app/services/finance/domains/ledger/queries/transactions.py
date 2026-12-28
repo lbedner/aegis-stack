@@ -27,7 +27,7 @@ from app.services.finance.utils import current_date
 from sqlalchemy import func
 from sqlmodel import or_, select
 from sqlmodel.ext.asyncio.session import AsyncSession
-from app.services.shared.queries import owner_filters
+from app.services.shared.queries import live, live_filters, live_row
 
 
 async def dedup_match(
@@ -41,9 +41,8 @@ async def dedup_match(
     """The two-lane dedup match, or None. LANE 1 keys on
     ``(account_id, source, external_id)``; LANE 2 on
     ``(account_id, import_hash)``. Soft-deleted rows release the key."""
-    query = select(FinanceTransaction).where(
-        FinanceTransaction.account_id == account_id,
-        FinanceTransaction.deleted_at.is_(None),
+    query = live(FinanceTransaction, None).where(
+        FinanceTransaction.account_id == account_id
     )
     if external_id is not None:
         query = query.where(
@@ -60,12 +59,7 @@ async def dedup_match(
 async def transaction_by_id(
     db: AsyncSession, transaction_id: int, *, owner_user_id: int | None = None
 ) -> FinanceTransaction | None:
-    query = select(FinanceTransaction).where(
-        FinanceTransaction.id == transaction_id,
-        FinanceTransaction.deleted_at.is_(None),
-    )
-    query = query.where(*owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
-    return (await db.exec(query)).first()
+    return await live_row(db, FinanceTransaction, transaction_id, owner_user_id)
 
 
 async def transactions_by_ids(
@@ -73,21 +67,19 @@ async def transactions_by_ids(
 ) -> dict[int, FinanceTransaction]:
     if not ids:
         return {}
-    rows = (
-        await db.exec(select(FinanceTransaction).where(FinanceTransaction.id.in_(ids)))
-    ).all()
-    return {t.id: t for t in rows}
+    query = live(FinanceTransaction, None, with_deleted=True).where(
+        FinanceTransaction.id.in_(ids)
+    )
+    return {t.id: t for t in (await db.exec(query)).all()}
 
 
 async def live_transactions_by_ids(
     db: AsyncSession, ids: list[int], *, owner_user_id: int | None = None
 ) -> list[FinanceTransaction]:
     """Not-deleted rows among ``ids``, owner-scoped when given."""
-    query = select(FinanceTransaction).where(
-        FinanceTransaction.id.in_(ids),
-        FinanceTransaction.deleted_at.is_(None),
+    query = live(FinanceTransaction, owner_user_id).where(
+        FinanceTransaction.id.in_(ids)
     )
-    query = query.where(*owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     return list((await db.exec(query)).all())
 
 
@@ -110,13 +102,12 @@ async def transactions_page(
 ) -> tuple[list[FinanceTransaction], int]:
     """The register page + total count (two statements)."""
     filters = [
-        FinanceTransaction.deleted_at.is_(None),
+        *live_filters(FinanceTransaction, owner_user_id),
         FinanceTransaction.dedup_status != "duplicate",
         FinanceTransaction.account_id.in_(live_account_ids()),
     ]
     if not include_transfers:
         filters.append(FinanceTransaction.is_transfer.is_(False))
-    filters.extend(owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     if account_id is not None:
         filters.append(FinanceTransaction.account_id == account_id)
     if account_ids is not None:
@@ -174,12 +165,11 @@ async def transactions_window_with_payees(
     invisible to consumers reading the raw descriptor columns.
     """
     filters = [
-        FinanceTransaction.deleted_at.is_(None),
+        *live_filters(FinanceTransaction, owner_user_id),
         FinanceTransaction.dedup_status != "duplicate",
         FinanceTransaction.account_id.in_(live_account_ids()),
         FinanceTransaction.is_transfer.is_(False),
     ]
-    filters.extend(owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     if from_date is not None:
         filters.append(FinanceTransaction.date_ >= from_date)
     count_query = select(func.count()).select_from(FinanceTransaction).where(*filters)
@@ -214,7 +204,7 @@ async def uncategorized_page(
         return [], 0
     catchall = uncategorized_catchall_ids()
     filters = [
-        FinanceTransaction.deleted_at.is_(None),
+        *live_filters(FinanceTransaction, owner_user_id),
         FinanceTransaction.dedup_status != "duplicate",
         FinanceTransaction.excluded_from_reports.is_(False),
         FinanceTransaction.account_id.in_(live_account_ids()),
@@ -226,7 +216,6 @@ async def uncategorized_page(
             FinanceTransaction.category_id.in_(catchall),
         ),
     ]
-    filters.extend(owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     if query:
         filters.append(transaction_search_filter(query))
     if account_ids is not None:
@@ -262,7 +251,7 @@ async def top_payees_over_window(
     excluded."""
     payee = func.coalesce(FinanceTransaction.merchant_name, FinanceTransaction.name)
     filters = [
-        FinanceTransaction.deleted_at.is_(None),
+        *live_filters(FinanceTransaction, owner_user_id),
         FinanceTransaction.dedup_status != "duplicate",
         FinanceTransaction.excluded_from_reports.is_(False),
         FinanceTransaction.is_transfer.is_(False),
@@ -271,7 +260,6 @@ async def top_payees_over_window(
         FinanceTransaction.date_ >= current_date() - timedelta(days=days),
         payee.is_not(None),
     ]
-    filters.extend(owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     rows = (
         await db.exec(
             select(
@@ -299,7 +287,7 @@ async def dated_amounts_in_window(
     """(date, amount) pairs for cashflow bucketing: live accounts,
     non-duplicate, report-included, transfers excluded."""
     filters = [
-        FinanceTransaction.deleted_at.is_(None),
+        *live_filters(FinanceTransaction, owner_user_id),
         FinanceTransaction.dedup_status != "duplicate",
         FinanceTransaction.excluded_from_reports.is_(False),
         FinanceTransaction.is_transfer.is_(False),
@@ -309,7 +297,6 @@ async def dated_amounts_in_window(
     ]
     if account_ids is not None:
         filters.append(FinanceTransaction.account_id.in_(account_ids))
-    filters.extend(owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     rows = (
         await db.exec(
             select(FinanceTransaction.date_, FinanceTransaction.amount).where(*filters)
@@ -321,15 +308,10 @@ async def dated_amounts_in_window(
 async def tag_by_normalized_name(
     db: AsyncSession, *, store_owner: int, normalized: str
 ) -> FinanceTag | None:
-    return (
-        await db.exec(
-            select(FinanceTag).where(
-                FinanceTag.owner_user_id == store_owner,
-                FinanceTag.normalized_name == normalized,
-                FinanceTag.deleted_at.is_(None),
-            )
-        )
-    ).first()
+    query = live(FinanceTag, store_owner).where(
+        FinanceTag.normalized_name == normalized
+    )
+    return (await db.exec(query)).first()
 
 
 async def tags_with_counts(
@@ -344,10 +326,7 @@ async def tags_with_counts(
                 FinanceTransactionTag.tag_id == FinanceTag.id,
                 isouter=True,
             )
-            .where(
-                FinanceTag.owner_user_id == store_owner,
-                FinanceTag.deleted_at.is_(None),
-            )
+            .where(*live_filters(FinanceTag, store_owner))
             .group_by(FinanceTag.id)
             .order_by(FinanceTag.name)
         )
@@ -398,8 +377,8 @@ async def tags_by_transaction(
             select(FinanceTransactionTag.transaction_id, FinanceTag)
             .join(FinanceTag, FinanceTag.id == FinanceTransactionTag.tag_id)
             .where(
+                *live_filters(FinanceTag, None),
                 FinanceTransactionTag.transaction_id.in_(list(by_txn)),
-                FinanceTag.deleted_at.is_(None),
             )
             .order_by(FinanceTag.name)
         )
@@ -436,7 +415,7 @@ async def outflow_by_account_in_window(
     leaving.
     """
     filters = [
-        FinanceTransaction.deleted_at.is_(None),
+        *live_filters(FinanceTransaction, owner_user_id),
         FinanceTransaction.dedup_status != "duplicate",
         FinanceTransaction.excluded_from_reports.is_(False),
         FinanceTransaction.account_id.in_(live_account_ids()),
@@ -455,7 +434,6 @@ async def outflow_by_account_in_window(
         )
     else:
         filters.append(FinanceTransaction.is_transfer.is_(False))
-    filters.extend(owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     if exclude_stream_ids:
         filters.append(
             or_(

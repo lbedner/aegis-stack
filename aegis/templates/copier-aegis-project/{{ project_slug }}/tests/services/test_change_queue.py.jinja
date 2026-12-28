@@ -797,6 +797,45 @@ async def test_pending_draws_only_when_asked(
     assert ids(asked["draw"]) == [[withdrawn["pending_change_id"]]]
 
 
+@in_turn
+async def test_a_batch_is_one_card_its_own_agent_can_take_back(
+    chat_tools: Any, acting_owner_user_id: int | None
+) -> None:
+    def helper(slug: str = "helper") -> AbstractContextManager[None]:
+        return memory_user("1", owner_user_id=acting_owner_user_id, agent_slug=slug)
+
+    notes = [{"text": "a"}, {"text": "b"}]
+    with helper():
+        filed = result_data(await chat_tools.propose_many(NOTE, notes))
+        ids = [item["pending_change_id"] for item in filed["items"]]
+        await chat_tools.withdraw(ids[0])
+        [waiting] = result_data(await chat_tools.pending())["pending"]
+    with helper("another"):
+        refused = result_data(await chat_tools.withdraw_batch(filed["batch_id"]))
+        unseen = result_data(await chat_tools.pending())["pending"]
+    with helper():
+        taken = result_data(await chat_tools.withdraw_batch(filed["batch_id"], "late"))
+        [decided] = result_data(await chat_tools.pending())["decided"]
+
+    assert (filed["count"], len(filed["items"]), filed["title"]) == (
+        2,
+        2,
+        "Write a note",
+    )
+    assert (sorted(waiting["pending_change_ids"]), waiting["rows"]) == (ids, 2)
+    assert waiting["status"] == "mixed"
+    assert waiting["summary"].startswith("2 rows, e.g. Note: ")
+    assert "error" in refused and unseen == []
+    assert (taken["batch_id"], taken["withdrawn"]) == (filed["batch_id"], 1)
+    assert (decided["status"], decided["rows"]) == ("withdrawn", 2)
+
+
+async def test_a_correction_names_the_cards_it_is_of(chat_tools: Any) -> None:
+    answer = result_data(await chat_tools.revise({"text": "x"}, about=" "))
+
+    assert "name the cards" in answer["error"]
+
+
 # Lists ``pending`` for two users on purpose, so its read repeats by
 # construction rather than by a loop.
 @pytest.mark.queryspy(allow_n_plus_one=True)

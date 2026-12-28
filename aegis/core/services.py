@@ -2128,13 +2128,6 @@ SERVICES: dict[str, ServiceSpec] = {
 SERVICE_ANSWER_KEYS: tuple[str, ...] = tuple(f"include_{name}" for name in SERVICES)
 
 
-def get_service(name: str) -> ServiceSpec:
-    """Get service specification by name."""
-    if name not in SERVICES:
-        raise ValueError(f"Unknown service: {name}")
-    return SERVICES[name]
-
-
 # The order the CLI lists and offers services in, by category: the app's
 # first, so auth (whose setup asks about the database) comes first; every
 # category a part can declare, so a plugin's own is never left out.
@@ -2156,11 +2149,6 @@ def services_in(category: PartCategory) -> dict[str, ServiceSpec]:
 def group_header_key(category: PartCategory) -> str:
     """The translation key of the header services of ``category`` list under."""
     return f"services.category_{category.value}"
-
-
-def list_available_services() -> list[str]:
-    """Get list of all available service names."""
-    return list(SERVICES.keys())
 
 
 def get_service_dependencies(service_name: str) -> list[str]:

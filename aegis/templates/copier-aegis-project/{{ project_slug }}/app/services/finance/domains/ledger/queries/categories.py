@@ -27,8 +27,9 @@ from sqlmodel import or_, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from app.services.shared.queries import (
     is_visible_to,
+    live,
+    live_filters,
     owner_clause,
-    owner_filters,
     visible_to,
     within,
 )
@@ -173,11 +174,10 @@ async def category_usage_rows(
     Split-aware: a split parent contributes its LINES to their categories
     (second query, merged in Python) and nothing to its own."""
     filters = [
-        FinanceTransaction.deleted_at.is_(None),
+        *live_filters(FinanceTransaction, owner_user_id),
         FinanceTransaction.dedup_status != "duplicate",
         FinanceTransaction.excluded_from_reports.is_(False),
     ]
-    filters.extend(owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     if days is not None:
         filters.append(
             FinanceTransaction.date_ >= current_date() - timedelta(days=days)
@@ -247,17 +247,16 @@ async def category_usage_rows(
 
 
 def _category_outflow_filters(
-    owner_user_id: int | None,
     start: date | None,
     end: date | None,
     account_ids: list[int] | None,
 ) -> list[object]:
     """Report-included outflows on live accounts - the shared predicate
-    behind every category-spend rollup. Callers add their own "which
-    category column is non-NULL" clause: the parent's for unsplit rows,
-    the line's when reading through ``finance_transaction_split``."""
+    behind every category-spend rollup. Callers add whose rows, live, and
+    their own "which category column is non-NULL" clause: the parent's for
+    unsplit rows, the line's when reading through
+    ``finance_transaction_split``."""
     filters: list[object] = [
-        FinanceTransaction.deleted_at.is_(None),
         FinanceTransaction.dedup_status != "duplicate",
         FinanceTransaction.excluded_from_reports.is_(False),
         FinanceTransaction.account_id.in_(live_account_ids()),
@@ -266,7 +265,6 @@ def _category_outflow_filters(
     ]
     if account_ids is not None:
         filters.append(FinanceTransaction.account_id.in_(account_ids))
-    filters.extend(owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
     return filters
 
 
@@ -282,7 +280,10 @@ async def category_spend_totals(
     the first day, when ``start`` is None), two
     grouped queries (unsplit parents + split lines). Callers roll up /
     sign-flip as their surface needs."""
-    filters = _category_outflow_filters(owner_user_id, start, end, account_ids)
+    filters = [
+        *live_filters(FinanceTransaction, owner_user_id),
+        *_category_outflow_filters(start, end, account_ids),
+    ]
     rows = (
         await db.exec(
             select(FinanceCategory.name, func.sum(FinanceTransaction.amount))
@@ -328,7 +329,7 @@ async def spending_rows(
     exactly or as a "name:" prefix (parent rollup drill-down). A split
     parent surfaces when one of its LINES matches - the row shown is
     still the parent, badge and lines rendered by the register."""
-    filters = _category_outflow_filters(owner_user_id, start, None, account_ids)
+    filters = _category_outflow_filters(start, None, account_ids)
     if categories:
         matching_ids = select(FinanceCategory.id).where(
             or_(
@@ -349,7 +350,7 @@ async def spending_rows(
     filters.append(split_aware_category_clause(own_category, line_category))
     rows = (
         await db.exec(
-            select(FinanceTransaction)
+            live(FinanceTransaction, owner_user_id)
             .where(*filters)
             .order_by(FinanceTransaction.date_.desc())
         )
@@ -362,11 +363,9 @@ async def categorized_history(
 ) -> list[FinanceTransaction]:
     """Every live categorized row (catch-all buckets excluded) - the
     precedent corpus for payee-based suggestions, one query."""
-    filters = [
-        FinanceTransaction.deleted_at.is_(None),
+    query = live(FinanceTransaction, owner_user_id).where(
         FinanceTransaction.dedup_status != "duplicate",
         FinanceTransaction.category_id.is_not(None),
         FinanceTransaction.category_id.not_in(uncategorized_catchall_ids()),
-    ]
-    filters.extend(owner_filters(FinanceTransaction.owner_user_id, owner_user_id))
-    return list((await db.exec(select(FinanceTransaction).where(*filters))).all())
+    )
+    return list((await db.exec(query)).all())

@@ -12,6 +12,7 @@ from datetime import date
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.finance.domains.ledger.queries.filters import live_account_ids
 from app.services.finance.models import (
     FinanceAccount,
     FinanceHolding,
@@ -19,7 +20,7 @@ from app.services.finance.models import (
     FinanceSecurityPrice,
     FinanceTrade,
 )
-from app.services.shared.queries import owner_filters
+from app.services.shared.queries import live, live_filters
 
 
 async def security_by_ticker(db: AsyncSession, ticker: str) -> FinanceSecurity | None:
@@ -104,30 +105,25 @@ async def latest_price_for_security(
 async def holding_by_key(
     db: AsyncSession, *, account_id: int, security_id: int, as_of_date: date
 ) -> FinanceHolding | None:
-    return (
-        await db.exec(
-            select(FinanceHolding).where(
-                FinanceHolding.account_id == account_id,
-                FinanceHolding.security_id == security_id,
-                FinanceHolding.as_of_date == as_of_date,
-            )
-        )
-    ).first()
+    """The position under this key, deleted or not: a deleted one still
+    holds the unique key, so a write brings it back."""
+    query = live(FinanceHolding, None, with_deleted=True).where(
+        FinanceHolding.account_id == account_id,
+        FinanceHolding.security_id == security_id,
+        FinanceHolding.as_of_date == as_of_date,
+    )
+    return (await db.exec(query)).first()
 
 
 async def trade_by_external_id(
     db: AsyncSession, *, account_id: int, source: str, external_id: str
 ) -> FinanceTrade | None:
-    return (
-        await db.exec(
-            select(FinanceTrade).where(
-                FinanceTrade.account_id == account_id,
-                FinanceTrade.source == source,
-                FinanceTrade.external_id == external_id,
-                FinanceTrade.deleted_at.is_(None),
-            )
-        )
-    ).first()
+    query = live(FinanceTrade, None).where(
+        FinanceTrade.account_id == account_id,
+        FinanceTrade.source == source,
+        FinanceTrade.external_id == external_id,
+    )
+    return (await db.exec(query)).first()
 
 
 async def trades_feed(
@@ -139,12 +135,8 @@ async def trades_feed(
     limit: int = 100,
 ) -> list[FinanceTrade]:
     """Recent live trades on live accounts, newest first."""
-    query = select(FinanceTrade).where(
-        FinanceTrade.owner_user_id == trade_owner,
-        FinanceTrade.deleted_at.is_(None),
-        FinanceTrade.account_id.in_(
-            select(FinanceAccount.id).where(FinanceAccount.deleted_at.is_(None))
-        ),
+    query = live(FinanceTrade, trade_owner).where(
+        FinanceTrade.account_id.in_(live_account_ids()),
     )
     if account_id is not None:
         query = query.where(FinanceTrade.account_id == account_id)
@@ -164,23 +156,12 @@ async def live_holdings_joined(
 ) -> list[FinanceHolding]:
     """Live holdings on live accounts, date-ascending (so the last write
     per (account, security) is the current snapshot)."""
-    filters = [
-        FinanceHolding.deleted_at.is_(None),
-        FinanceAccount.deleted_at.is_(None),
-    ]
-    filters.extend(owner_filters(FinanceHolding.owner_user_id, owner_user_id))
-    if account_id is not None:
-        filters.append(FinanceHolding.account_id == account_id)
-    return list(
-        (
-            await db.exec(
-                select(FinanceHolding)
-                .join(
-                    FinanceAccount,
-                    FinanceAccount.id == FinanceHolding.account_id,
-                )
-                .where(*filters)
-                .order_by(FinanceHolding.as_of_date)
-            )
-        ).all()
+    query = (
+        live(FinanceHolding, owner_user_id)
+        .join(FinanceAccount, FinanceAccount.id == FinanceHolding.account_id)
+        .where(*live_filters(FinanceAccount, None))
+        .order_by(FinanceHolding.as_of_date)
     )
+    if account_id is not None:
+        query = query.where(FinanceHolding.account_id == account_id)
+    return list((await db.exec(query)).all())

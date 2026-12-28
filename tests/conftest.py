@@ -2,6 +2,7 @@ import hashlib
 import os
 import re
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,16 @@ import pytest
 # Importing it now means the lazy import always resolves from cache (no
 # filesystem I/O), so it can never fail mid-run.
 import sqlalchemy.dialects.sqlite  # noqa: E402, F401
+
+from aegis.cli.interactive import clear_all_selections
+
+
+@pytest.fixture(autouse=True)
+def nothing_chosen() -> Iterator[None]:
+    """What one test chose in the CLI's prompts does not reach the next."""
+    clear_all_selections()
+    yield
+    clear_all_selections()
 
 
 def pytest_configure(config: Any) -> None:
@@ -43,12 +54,6 @@ def pytest_configure(config: Any) -> None:
 
 def pytest_addoption(parser: Any) -> None:
     """Add custom pytest options."""
-    parser.addoption(
-        "--runslow",
-        action="store_true",
-        default=False,
-        help="run slow tests (CLI integration tests with project generation)",
-    )
     parser.addoption(
         "--shard",
         default=None,
@@ -89,11 +94,3 @@ def pytest_collection_modifyitems(config: Any, items: list[Any]) -> None:
         (keep if int(digest, 16) % n == k - 1 else drop).append(item)
     items[:] = keep
     config.hook.pytest_deselected(items=drop)
-
-
-@pytest.fixture
-def skip_slow_tests(request: Any) -> None:
-    """Skip tests marked as slow unless --runslow is passed."""
-    if request.config.getoption("--runslow"):
-        return
-    pytest.skip("need --runslow option to run")

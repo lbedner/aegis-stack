@@ -11,6 +11,8 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from app.core import db
+from app.core.config import settings
 from app.core.security import create_access_token, verify_password
 from app.core.time import utcnow
 from app.models.refresh_token import RefreshToken
@@ -22,8 +24,11 @@ from app.models.user import (
 )
 from app.services.auth.domains.sessions.tokens import RefreshService
 from app.services.auth.domains.users.accounts import RestoreConflictError, UserService
+from app.services.auth.health import check_auth_service_health
 from app.services.auth.service import get_current_user_from_token
+from app.services.shared.deps import owner_is_admin
 from fastapi import HTTPException
+from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
 from tests._session import in_turn, rows_of
@@ -189,6 +194,42 @@ class TestAccounts:
         assert person.id in listed
         assert 0 not in listed
 {% endif %}
+{%- if include_auth_rbac %}
+
+    async def test_the_first_person_to_sign_up_is_the_admin(
+        self, async_db_session: AsyncSession, user_factory: MakeUser
+    ) -> None:
+        """Beside the finance owner placeholder, who is nobody. Not the first
+        since everyone left: what they made is still there."""
+        await async_db_session.exec(delete(User).where(User.id != 0))
+
+        first = await user_factory()
+        second = await user_factory()
+        roles = [first.role, second.role]
+        for user in (first, second):
+            await UserService(async_db_session).delete_user(user.id)
+
+        assert [*roles, (await user_factory()).role] == ["admin", "user", "user"]
+
+    @pytest.mark.parametrize("ends", ["deactivate_user", "delete_user"])
+    async def test_an_admin_who_is_gone_is_none_to_what_acts_for_them(
+        self,
+        async_db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+        users: UserService,
+        user_factory: MakeUser,
+        ends: str,
+    ) -> None:
+        monkeypatch.setattr(settings, "AUTH_ENABLED", True)
+        user = await user_factory()
+        user.role = "admin"
+        await async_db_session.flush()
+        assert await owner_is_admin(async_db_session, user.id) is True
+
+        await getattr(users, ends)(user.id)
+
+        assert await owner_is_admin(async_db_session, user.id) is False
+{% endif %}
 
 class TestPasswords:
     @pytest.mark.parametrize("devices", [0, 2])
@@ -331,3 +372,48 @@ def test_the_session_is_read_on_a_socket_as_on_a_page() -> None:
         "/ws", headers={"Authorization": "Bearer bearer"}
     ) as ws:
         assert ws.receive_text() == "bearer"
+
+
+@pytest.mark.parametrize(
+    ("said", "wrong", "status"),
+    [
+        ({}, None, "healthy"),
+        ({"SECRET_KEY": "k" * 31}, "too short", "warning"),
+        ({"SECRET_KEY": ""}, "SECRET_KEY not configured", "warning"),
+        ({"ACCESS_TOKEN_EXPIRE_MINUTES": 0}, "ACCESS_TOKEN_EXPIRE", "warning"),
+        ({"JWT_ALGORITHM": "none"}, "Unsupported JWT algorithm: none", "warning"),
+    ],
+)
+async def test_health_says_what_is_wrong_with_the_keys(
+    monkeypatch: pytest.MonkeyPatch,
+    said: dict[str, Any],
+    wrong: str | None,
+    status: str,
+) -> None:
+    fine = {"SECRET_KEY": "k" * 32, "ACCESS_TOKEN_EXPIRE_MINUTES": 90}
+    for name, value in (fine | {"APP_ENV": "prod"} | said).items():
+        monkeypatch.setattr(settings, name, value)
+
+    health = await check_auth_service_health()
+
+    issues = health.metadata.get("configuration_issues", [])
+    assert health.status == status
+    assert [wrong in issue for issue in issues] == ([True] if wrong else [])
+    assert health.metadata["security_level"] == ("basic" if wrong else "standard")
+    lasts = health.metadata["token_expiry_display"]
+    assert lasts == ("30 min" if "ACCESS_TOKEN_EXPIRE_MINUTES" in said else "1 hour")
+
+
+async def test_with_no_database_nobody_can_sign_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def down() -> None:
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(db, "db_session", down)
+
+    health = await check_auth_service_health()
+
+    assert health.status == "unhealthy"
+    assert "no database" in health.message
+    assert health.metadata["dependencies"]["database"] == "unavailable"

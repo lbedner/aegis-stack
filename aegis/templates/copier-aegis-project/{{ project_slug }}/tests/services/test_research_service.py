@@ -134,18 +134,16 @@ async def test_the_items_aggregate_counts_live_finds_by_source_and_kind(
 async def test_the_health_checks_counts_are_a_model(
     svc: ResearchService, site: FakeSite
 ) -> None:
-    """Every owner's watches and items, and the last run, typed."""
+    """Every owner's watches and live items, and the last run, typed."""
     from app.services.research.models import ResearchCounts
     from app.services.research.queries import research_counts
 
-    watch = await _watch(svc, "t")
-    site.results["t"] = [story("1", "Launch")]
-    await svc.refresh_watch(watch)
+    await _a_reply_vanishes(svc, site)
 
     counts = await research_counts(svc.db)
 
     assert isinstance(counts, ResearchCounts)
-    assert (counts.watches, counts.items) == (1, 1)
+    assert (counts.watches, counts.items) == (1, 2)
     assert counts.last_refresh is not None
 
 

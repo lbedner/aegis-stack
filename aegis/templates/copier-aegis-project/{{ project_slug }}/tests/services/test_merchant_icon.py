@@ -8,7 +8,9 @@ fill and returns nothing).
 """
 
 import asyncio
+from collections.abc import Coroutine
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -16,7 +18,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.db import get_async_session
 from app.core.time import utcnow
 from app.services.finance.domains.ledger import merchant_icon
-from app.services.finance.domains.ledger.merchant_icon import merchant_icon_domain
+from app.services.finance.domains.ledger.merchant_icon import (
+    _schedule_fill,
+    fund_family_domain,
+    merchant_icon_domain,
+)
 from app.services.finance.models import FinanceIcon
 
 
@@ -26,6 +32,7 @@ from app.services.finance.models import FinanceIcon
         ("Netflix", "netflix.com"),
         ("AT&T", "att.com"),
         ("State Farm", "statefarm.com"),
+        ("HP", "hp.com"),
         ("", None),
         (None, None),
         ("$", None),
@@ -38,6 +45,23 @@ def test_a_domain_is_guessed_from_what_could_be_a_brand(
     name: str | None, domain: str | None
 ) -> None:
     assert merchant_icon_domain(name) == domain
+
+
+@pytest.mark.parametrize(
+    ("name", "domain"),
+    [
+        ("Vanguard Total Intl Stk Idx I", "vanguard.com"),
+        ("T. Rowe Price Blue Chip Growth", "troweprice.com"),
+        # Issued by State Street, whose site its first word is not.
+        ("SPDR S&P 500 ETF Trust", "ssga.com"),
+        ("AB Large Cap Growth", "ab.com"),
+        ("A Fund", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_a_funds_domain_is_its_issuers(name: str | None, domain: str | None) -> None:
+    assert fund_family_domain(name) == domain
 
 
 class TestIconStore:
@@ -90,6 +114,23 @@ class TestIconStore:
 
         assert icons == served
         assert scheduled == fills
+
+    async def test_one_being_fetched_is_not_fetched_twice(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        started: list[str] = []
+
+        def start(fill: Coroutine[Any, Any, None]) -> None:
+            started.extend(merchant_icon._IN_FLIGHT)
+            fill.close()
+
+        monkeypatch.setattr(merchant_icon, "background", start)
+        monkeypatch.setattr(merchant_icon, "_schedule_fill", _schedule_fill)
+
+        for _page in range(2):
+            await merchant_icon.icons_for_names(async_db_session, ["Blockbuster"])
+
+        assert started == ["blockbuster.com"]
 
     async def test_fill_persists_results_and_serves_next_request(
         self, monkeypatch: pytest.MonkeyPatch, scheduled: list[list[str]]

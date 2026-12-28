@@ -155,6 +155,7 @@ async def _dismissed_twin(
                 FinanceRecurringStream.deleted_at.is_not(None),
             ),
         ],
+        with_deleted=True,
     )
     for row in rows:
         if row.frequency != frequency:

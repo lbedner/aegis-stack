@@ -7,16 +7,20 @@ is covered by the service-layer tests.
 """
 
 from collections.abc import Callable
+from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+from app.services.finance.utils import current_date
 from tests._cli import invoke
 from tests._session import opens
 
 FINANCE = "app.services.finance"
+SERVICE = f"{FINANCE}.service.FinanceService"
 SEED = f"{FINANCE}.seeds.demo_seed"
 {%- if finance_plaid or finance_snaptrade %}
 CONNECTIONS = f"{FINANCE}.adapters.providers.connections"
@@ -52,6 +56,148 @@ def _finance(*args: str, code: int = 0, input: str | None = None) -> str:
     result = invoke(["finance", *args], input=input)
     assert result.exit_code == code, result.output
     return result.output
+
+
+def test_the_status_is_in_dollars(stub: Stub) -> None:
+    summary = SimpleNamespace(
+        net_worth_amount=123_456,
+        total_assets_amount=200_000,
+        total_liabilities_amount=None,
+        account_count=3,
+        connection_count=1,
+    )
+    stub(f"{SERVICE}.get_status_summary", summary)
+
+    said = _finance("status").split()
+
+    assert [word for word in said if "$" in word] == ["$1,234.56", "$2,000.00", "$0.00"]
+
+
+def test_the_accounts_are_listed_with_what_is_in_them(stub: Stub) -> None:
+    account = SimpleNamespace(
+        id=7,
+        name="Rainy day",
+        account_type="savings",
+        classification="asset",
+        current_balance=50_099,
+    )
+    listed = stub(f"{SERVICE}.list_accounts", ([account], 1))
+
+    said = _finance("accounts", "list", "-u", "1")
+
+    assert all(told in said for told in ("7", "Rainy day", "savings", "$500.99"))
+    assert listed.await_args.kwargs == {"owner_user_id": 1}
+
+
+def test_an_account_is_made_as_asked(stub: Stub, session: AsyncMock) -> None:
+    made = stub(f"{SERVICE}.create_manual_account", SimpleNamespace(id=7))
+
+    said = _finance("accounts", "create", "-n", "Visa", "-t", "card", "-c", "liability")
+
+    assert "#7" in said
+    assert made.await_args.kwargs == {
+        "owner_user_id": None,
+        "name": "Visa",
+        "account_type": "card",
+        "classification": "liability",
+        "currency": "usd",
+    }
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("days", "back"), [(35, 34), (1, 0), (0, 0)])
+def test_a_window_of_days_ends_today_for_every_owner(
+    stub: Stub, session: AsyncMock, days: int, back: int
+) -> None:
+    session.exec.return_value = SimpleNamespace(all=lambda: [1, 2])
+    rebuild = stub(f"{FINANCE}.service.recompute_snapshots", 10)
+
+    said = _finance("recompute-snapshots", "--days", str(days))
+
+    assert "20 net-worth day(s) across 2 owner(s)" in said
+    assert [call.kwargs for call in rebuild.await_args_list] == [
+        {"owner_user_id": owner, "start_date": current_date() - timedelta(days=back)}
+        for owner in (1, 2)
+    ]
+    session.commit.assert_awaited_once()
+
+
+class TestImport:
+    LANE = f"{FINANCE}.adapters.importers.imports.import_file"
+
+    @pytest.fixture
+    def file(self, tmp_path: Path) -> Path:
+        file = tmp_path / "bank.csv"
+        file.write_bytes(b"rows")
+        return file
+
+    def test_a_file_reaches_its_account(
+        self, stub: Stub, session: AsyncMock, file: Path
+    ) -> None:
+        counts = {"rows_total": 91, "rows_inserted": 82, "rows_updated": 73}
+        counts |= {"rows_duplicate": 64, "rows_skipped": 55, "rows_error": 46}
+        lane = stub(self.LANE, SimpleNamespace(batch_id=37, **counts))
+
+        said = _finance("import", str(file), "-a", "7", "-u", "1")
+
+        assert all(str(count) in said for count in (37, *counts.values()))
+        assert lane.await_args.kwargs == {
+            "owner_user_id": 1,
+            "file_name": "bank.csv",
+            "file_bytes": b"rows",
+            "account_id": 7,
+        }
+        session.commit.assert_awaited_once()
+
+    def test_one_it_cannot_take_says_why_and_fails(
+        self, stub: Stub, session: AsyncMock, file: Path
+    ) -> None:
+        stub(self.LANE, ValueError("needs an account"))
+
+        assert "needs an account" in _finance("import", str(file), code=1)
+        session.commit.assert_not_awaited()
+
+
+class TestImportInvestments:
+    LANE = f"{FINANCE}.service.import_investment_activities"
+    LEDGER = (
+        Path(__file__).parent.parent / "services/finance/fixtures/optum_hsa_sample.tsv"
+    )
+
+    def _import(self, *args: str, path: Path = LEDGER, code: int = 0) -> str:
+        return _finance("import-investments", str(path), "-a", "7", *args, code=code)
+
+    def test_a_ledger_lands_under_the_tickers_given(
+        self, stub: Stub, session: AsyncMock
+    ) -> None:
+        lane = stub(
+            self.LANE,
+            SimpleNamespace(
+                trades_inserted=91,
+                trades_updated=82,
+                securities_created=73,
+                securities_matched=64,
+            ),
+        )
+
+        said = self._import("--ticker", "Total Market = VTI")
+
+        assert all(count in said for count in ("91", "82", "73", "64"))
+        assert lane.await_args.kwargs["account_id"] == 7
+        assert lane.await_args.kwargs["activities"]
+        assert lane.await_args.kwargs["security_tickers"] == {"Total Market": "VTI"}
+        session.commit.assert_awaited_once()
+
+    def test_what_it_cannot_take_says_why_and_fails(
+        self, stub: Stub, session: AsyncMock, tmp_path: Path
+    ) -> None:
+        stub(self.LANE, ValueError("not a brokerage"))
+        (junk := tmp_path / "junk.tsv").write_text("no ledger")
+
+        assert "not a brokerage" in self._import(code=1)
+        assert "Parse failed" in self._import(path=junk, code=1)
+        assert "Unknown profile" in self._import("-p", "acme", code=1)
+        session.commit.assert_not_awaited()
 
 
 def _seed_result(**overrides: Any) -> SimpleNamespace:
@@ -181,12 +327,21 @@ class TestFireWebhook:
         assert fire.await_args.kwargs["owner_user_id"] == 1
         assert fire.await_args.kwargs["webhook_code"] == "SYNC_UPDATES_AVAILABLE"
 
-    def test_provider_error_maps_to_exit_1(self, stub: Stub) -> None:
+    @pytest.mark.parametrize(
+        ("command", "step"),
+        [
+            ("fire-webhook", "fire_sandbox_webhook"),
+            ("sync", "sync_owner_connections"),
+        ],
+    )
+    def test_provider_error_maps_to_exit_1(
+        self, stub: Stub, command: str, step: str
+    ) -> None:
         from app.services.finance.adapters.providers.plaid import PlaidError
 
         error = PlaidError("sandbox_only", "not in sandbox")
-        stub(f"{CONNECTIONS}.fire_sandbox_webhook", error)
-        assert "sandbox_only" in _finance("fire-webhook", code=1)
+        stub(f"{CONNECTIONS}.{step}", error)
+        assert "sandbox_only" in _finance(command, code=1)
 {%- endif %}
 {%- if finance_snaptrade %}
 

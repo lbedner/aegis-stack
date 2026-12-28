@@ -3,6 +3,7 @@ service or component it belongs to, from where it is and, for a route or
 a test, what it imports."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -26,6 +27,9 @@ FILES = {
     ),
     "app/components/backend/api/secrets/router.py": "",
     "app/components/backend/api/health.py": "",
+    "app/components/backend/api/auth.py": "",
+    "app/models/member.py": 'PART_OF = "auth"\n',
+    "app/models/mixins.py": "",
     "app/components/scheduler/main.py": "",
     "app/components/web_frontend/overseer_auth.py": "",
     "app/components/web_frontend/overseer_redis.py": "",
@@ -33,6 +37,7 @@ FILES = {
     "app/core/cache.py": "from app.core.constants import ComponentName\n"
     "FRONTS = ComponentName.CACHE\n",
     "app/core/log.py": "",
+    "app/core/queue.py": 'FRONTS = "not_in_this_stack"\n',
     "app/cli/ai/chat.py": "",
     "tests/services/test_auth_only.py": "from app.services.auth import service\n",
     "tests/services/test_auth_and_ai.py": (
@@ -78,8 +83,12 @@ def index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> source_index.Index
         ("app/components/backend/api/orgs/__init__.py", Owner("service", "auth")),
         ("app/components/backend/api/secrets/router.py", Owner("component", "secrets")),
         ("app/components/backend/api/health.py", Owner("component", "backend")),
+        ("app/components/backend/api/auth.py", Owner("service", "auth")),
+        ("app/models/member.py", Owner("service", "auth")),
+        ("app/models/mixins.py", None),
         ("app/core/cache.py", Owner("component", "cache")),
         ("app/core/log.py", None),
+        ("app/core/queue.py", None),
         ("app/services/scheduler/jobs.py", Owner("service", "scheduler")),
         ("app/components/scheduler/main.py", Owner("component", "scheduler")),
         ("app/services/random_helper/helper.py", None),
@@ -89,6 +98,8 @@ def index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> source_index.Index
         ("app/services/ops/audit.py", Owner("component", "deploy", "ops")),
         # A part with no health check, known from its spec (``parts``).
         ("app/components/deploy/docker.py", Owner("component", "deploy")),
+        # A folder named for what the CLI calls the part.
+        ("app/components/redis/main.py", Owner("component", "cache")),
         # A component's own folder: inference's.
         ("app/components/inference/client.py", Owner("component", "inference")),
         # The app's own assembly: the server's.
@@ -120,12 +131,16 @@ def test_the_owner_of(
 
 
 @pytest.mark.parametrize(
-    "written",
-    ["<<<<<<< HEAD\n_plugins: []\n=======\n", "- a list\n"],
-    ids=["conflicted", "not-a-mapping"],
+    ("written", "read"),
+    [
+        ("_plugins: []\nai: true\n", {"_plugins": [], "ai": True}),
+        ("<<<<<<< HEAD\n_plugins: []\n=======\n", {}),
+        ("- a list\n", {}),
+    ],
+    ids=["whole", "conflicted", "not-a-mapping"],
 )
 def test_a_broken_answers_file_reads_as_empty(
-    written: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    written: str, read: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every log line asks who owns its file, so a file a merge left broken
     cannot be what stops the app starting."""
@@ -133,7 +148,7 @@ def test_a_broken_answers_file_reads_as_empty(
     monkeypatch.setattr(source_index, "ROOT", tmp_path)
     ownership.answers.cache_clear()
     try:
-        assert ownership.answers() == {}
+        assert ownership.answers() == read
         assert ownership.plugin_services() == []
     finally:
         ownership.answers.cache_clear()

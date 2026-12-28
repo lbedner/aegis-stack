@@ -3,6 +3,7 @@ them: YAML with Compose's ``!override`` tag (the dev overlay's ports in
 place of the base file's), which a plain YAML loader refuses. And its
 entrypoint, rendered and run with stand-ins for the programs it starts."""
 
+import functools
 import json
 import subprocess
 from pathlib import Path
@@ -21,12 +22,19 @@ class _Loader(yaml.SafeLoader):
 _Loader.add_constructor("!override", _Loader.construct_sequence)
 
 
+@functools.cache
+def _environment() -> Environment:
+    return Environment(loader=FileSystemLoader(str(get_template_path())))
+
+
+_defaults = functools.cache(get_copier_defaults)
+
+
 def render(name: str, **overrides: Any) -> str:
     """The project file ``name`` (``docker-compose.dev.yml.jinja``) rendered
     with the copier defaults and ``overrides``."""
-    env = Environment(loader=FileSystemLoader(str(get_template_path())))
-    context = {**get_copier_defaults(), "project_slug": "demo", **overrides}
-    return env.get_template(f"{{{{ project_slug }}}}/{name}").render(context)
+    context = {**_defaults(), "project_slug": "demo", **overrides}
+    return _environment().get_template(f"{{{{ project_slug }}}}/{name}").render(context)
 
 
 def load(text: str) -> Any:

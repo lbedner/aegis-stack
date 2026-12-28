@@ -2,11 +2,20 @@
 {% if include_auth_org %}
 
 from sqlalchemy import ColumnElement
+from sqlalchemy.orm import aliased
 from sqlmodel import and_, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.time import utcnow
-from app.models.org import ORG_ROLE_RANK, OrganizationMember, OrgInvite
+from app.models.org import (
+    ORG_ROLE_OWNER,
+    ORG_ROLE_RANK,
+    Organization,
+    OrganizationMember,
+    OrgInvite,
+)
+from app.models.user import User
+from app.services.shared.queries import live_filters
 
 
 async def open_invites(
@@ -34,6 +43,34 @@ async def open_invites(
         if (invite.expires_at is None or invite.expires_at >= now)
         and ORG_ROLE_RANK[invite.role] <= ORG_ROLE_RANK[sender]
     ]
+
+
+async def sole_owner_org_ids(
+    db: AsyncSession, user_id: int, *, with_deleted: bool = False
+) -> list[int]:
+    """The orgs ``user_id`` owns with no one else in them who has an
+    account."""
+    other = aliased(OrganizationMember)
+    others = (
+        select(other.id)
+        .join(User, other.user_id == User.id)
+        .where(
+            other.organization_id == Organization.id,
+            other.user_id != user_id,
+            *live_filters(User, None),
+        )
+    )
+    statement = (
+        select(OrganizationMember.organization_id)
+        .join(Organization, Organization.id == OrganizationMember.organization_id)
+        .where(
+            OrganizationMember.user_id == user_id,
+            OrganizationMember.role == ORG_ROLE_OWNER,
+            *live_filters(Organization, None, with_deleted=with_deleted),
+            ~others.exists(),
+        )
+    )
+    return list((await db.exec(statement)).all())
 {% else %}
 # Organization reads not included (auth_level != org)
 {% endif %}

@@ -11,12 +11,6 @@ from pathlib import Path
 from aegis.core.render_diff import RenderDiffEngine, build_template_env
 
 
-def write_template_file(path: Path, content: str) -> None:
-    """Write ``content`` to ``path``, creating parent directories."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content)
-
-
 def make_render_diff_engine(template_root: Path, tmp_path: Path) -> RenderDiffEngine:
     """An engine over ``template_root`` with a fresh project dir under
     ``tmp_path``, using the production env semantics (build_template_env)."""

@@ -220,7 +220,7 @@ class TestJobs:
         cells = [[text(td) for td in row.cssselect("td")[1:]] for row in rows]
         assert cells[0][0] == "Daily Database Backup"
         assert cells[0][1].startswith("in ")
-        assert cells[0][2] == "Daily at 2:00 AM UTC"
+        assert cells[0][2] == "Daily at 02:00 UTC"
         assert cells[0][3] == "Active"
         assert cells[1][1] == "Past due"
 

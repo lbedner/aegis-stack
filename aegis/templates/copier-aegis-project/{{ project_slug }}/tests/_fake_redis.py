@@ -73,8 +73,16 @@ class FakeRedis:
     async def hget(self, key: str, field: str) -> str | None:
         return self.hashes.get(key, {}).get(field)
 
+    async def hlen(self, key: str) -> int:
+        return len(self._of("hash", key))
+
     async def hgetall(self, key: str) -> dict[str, str]:
         return dict(self.hashes.get(key, {}))
+
+    async def hscan(
+        self, key: str, cursor: int = 0, count: int | None = None
+    ) -> tuple[int, dict[str, str]]:
+        return 0, dict(self._of("hash", key))
 
     async def rpush(self, key: str, *values: str) -> None:
         self.lists.setdefault(key, []).extend(values)
@@ -119,6 +127,10 @@ class FakeRedis:
         members = sorted(self._of("zset", key).items(), key=lambda m: m[1])
         picked = members[start:] if end == -1 else members[start : end + 1]
         return picked if withscores else [m for m, _ in picked]
+
+    async def zrem(self, key: str, *members: str) -> None:
+        for member in members:
+            self._of("zset", key).pop(member, None)
 
     async def zcard(self, key: str) -> int:
         return len(self._of("zset", key))
@@ -209,6 +221,11 @@ class FakeRedis:
 
     async def smembers(self, key: str) -> list[str]:
         return sorted(self.sets.get(key, ()))
+
+    async def sscan(
+        self, key: str, cursor: int = 0, count: int | None = None
+    ) -> tuple[int, list[str]]:
+        return 0, list(self._of("set", key))
 
     async def srem(self, key: str, *members: str) -> None:
         self.sets.get(key, set()).difference_update(members)

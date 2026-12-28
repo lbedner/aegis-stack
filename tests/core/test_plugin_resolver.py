@@ -18,11 +18,7 @@ from aegis.core.plugins.resolver import (
     resolve_dependencies,
 )
 from aegis.core.plugins.spec import PluginKind, PluginSpec
-
-
-def _spec(name: str, kind: PluginKind = PluginKind.SERVICE, **kwargs) -> PluginSpec:
-    return PluginSpec(name=name, kind=kind, description="", **kwargs)
-
+from tests._plugins import plugin
 
 AI: dict[str, object] = {"include_ai": True, "ai_providers": "anthropic"}
 
@@ -34,17 +30,17 @@ def _inference(engine: str, on: bool | str = True) -> dict[str, object]:
 
 class TestNoDeps:
     def test_target_with_no_deps_yields_empty_plan(self) -> None:
-        target = _spec("standalone")
+        target = plugin("standalone")
         result = resolve_dependencies(target, answers={}, registry={})
         assert result.is_empty
 
 
 class TestComponentDeps:
     def test_missing_component_queued(self) -> None:
-        target = _spec("scraper", required_components=["database"])
+        target = plugin("scraper", required_components=["database"])
         registry = {
             "scraper": target,
-            "database": _spec("database", kind=PluginKind.COMPONENT),
+            "database": plugin("database", kind=PluginKind.COMPONENT),
         }
         # Project doesn't have database installed.
         result = resolve_dependencies(target, answers={}, registry=registry)
@@ -52,10 +48,10 @@ class TestComponentDeps:
         assert result.to_install[0].kind == PluginKind.COMPONENT
 
     def test_already_installed_component_skipped(self) -> None:
-        target = _spec("scraper", required_components=["database"])
+        target = plugin("scraper", required_components=["database"])
         registry = {
             "scraper": target,
-            "database": _spec("database", kind=PluginKind.COMPONENT),
+            "database": plugin("database", kind=PluginKind.COMPONENT),
         }
         result = resolve_dependencies(
             target, answers={"include_database": True}, registry=registry
@@ -66,7 +62,7 @@ class TestComponentDeps:
         """``backend`` / ``frontend`` are CORE_COMPONENTS — always
         present in any aegis project. Listing them as required is
         harmless and the resolver shouldn't queue them."""
-        target = _spec("scraper", required_components=["backend"])
+        target = plugin("scraper", required_components=["backend"])
         registry = {"scraper": target}
         result = resolve_dependencies(target, answers={}, registry=registry)
         assert result.is_empty
@@ -74,10 +70,10 @@ class TestComponentDeps:
 
 class TestServiceDeps:
     def test_missing_service_queued(self) -> None:
-        target = _spec("stripe", required_services=["auth"])
+        target = plugin("stripe", required_services=["auth"])
         registry = {
             "stripe": target,
-            "auth": _spec("auth"),
+            "auth": plugin("auth"),
         }
         result = resolve_dependencies(target, answers={}, registry=registry)
         assert [d.name for d in result.to_install] == ["auth"]
@@ -105,7 +101,7 @@ class TestBracketVariants:
         return {
             target.name: target,
             "auth": cls._auth(),
-            "database": _spec("database", kind=PluginKind.COMPONENT),
+            "database": plugin("database", kind=PluginKind.COMPONENT),
         }
 
     @pytest.mark.parametrize(
@@ -120,7 +116,7 @@ class TestBracketVariants:
         embedding model brings the embeddings server and embeds through
         it, on a project that already has the AI service too, so the plan
         shows it before it is agreed."""
-        target = _spec("notes", required_services=[requires])
+        target = plugin("notes", required_services=[requires])
         result = resolve_dependencies(target, answers=dict(has))
         by_name = {d.name: d for d in result.to_install}
         assert by_name["inference"].variant == "inference[no_chat,embeddings]"
@@ -135,7 +131,7 @@ class TestBracketVariants:
         """Its brackets would bring another engine; the project's stays,
         and RAG embeds where that leaves it (here, in the app). An old
         answers file's ``"yes"`` reads as on."""
-        target = _spec("notes", required_services=["ai[anthropic,rag]"])
+        target = plugin("notes", required_services=["ai[anthropic,rag]"])
         result = resolve_dependencies(target, answers=_inference("llamacpp", on))
         by_name = {d.name: d for d in result.to_install}
         assert "inference" not in by_name
@@ -146,7 +142,7 @@ class TestBracketVariants:
         self, on: bool | str
     ) -> None:
         """Ollama embeds: nothing is brought and nothing refused."""
-        target = _spec("notes", required_services=["ai[rag,embed_server]"])
+        target = plugin("notes", required_services=["ai[rag,embed_server]"])
         result = resolve_dependencies(target, answers=AI | _inference("ollama", on))
         assert [d.name for d in result.to_install] == ["ai"]
 
@@ -174,7 +170,7 @@ class TestBracketVariants:
         stays as it is: RAG through a server it has none to embed with,
         or a local provider beside another engine, is refused while
         planning, not after the plan is agreed."""
-        target = _spec(
+        target = plugin(
             "notes", required_components=components, required_services=[requires]
         )
         with pytest.raises(VariantConflictError):
@@ -185,7 +181,7 @@ class TestBracketVariants:
     ) -> None:
         """Judged against the plan, not the project alone: the same
         plugin gives the project's inference the server RAG needs."""
-        target = _spec(
+        target = plugin(
             "notes",
             required_components=["inference[embeddings]"],
             required_services=["ai[rag,embed_server]"],
@@ -194,7 +190,7 @@ class TestBracketVariants:
         assert [d.name for d in result.to_install] == ["inference", "ai"]
 
     def test_missing_service_is_queued_with_its_variant(self) -> None:
-        target = _spec("stripe", required_services=["auth[org]"])
+        target = plugin("stripe", required_services=["auth[org]"])
         registry = self._registry(target)
         result = resolve_dependencies(
             target, answers={"include_database": True}, registry=registry
@@ -208,7 +204,7 @@ class TestBracketVariants:
         """Answers hold ``auth_level: basic`` from an earlier install or a
         copier default while ``include_auth`` is false. The service is
         absent, so the request is applied, never compared."""
-        target = _spec("stripe", required_services=["auth[org]"])
+        target = plugin("stripe", required_services=["auth[org]"])
         registry = self._registry(target)
         result = resolve_dependencies(
             target,
@@ -223,7 +219,7 @@ class TestBracketVariants:
         assert dep.answers_delta == {"auth_level": "org"}
 
     def test_lower_level_installed_is_queued_as_upgrade(self) -> None:
-        target = _spec("stripe", required_services=["auth[org]"])
+        target = plugin("stripe", required_services=["auth[org]"])
         registry = self._registry(target)
         result = resolve_dependencies(
             target,
@@ -239,7 +235,7 @@ class TestBracketVariants:
         assert dep.answers_delta == {"auth_level": "org"}
 
     def test_same_level_installed_is_satisfied(self) -> None:
-        target = _spec("stripe", required_services=["auth[org]"])
+        target = plugin("stripe", required_services=["auth[org]"])
         registry = self._registry(target)
         result = resolve_dependencies(
             target,
@@ -254,7 +250,7 @@ class TestBracketVariants:
 
     def test_base_name_dep_on_installed_service_is_satisfied(self) -> None:
         """No brackets means any level will do."""
-        target = _spec("stripe", required_services=["auth"])
+        target = plugin("stripe", required_services=["auth"])
         registry = self._registry(target)
         result = resolve_dependencies(
             target,
@@ -271,10 +267,10 @@ class TestBracketVariants:
         """A component with no declared options still collapses to
         presence: ``database[sqlite]`` against ``include_database: true``
         must not re-queue."""
-        target = _spec("stripe", required_components=["database[sqlite]"])
+        target = plugin("stripe", required_components=["database[sqlite]"])
         registry = {
             "stripe": target,
-            "database": _spec("database", kind=PluginKind.COMPONENT),
+            "database": plugin("database", kind=PluginKind.COMPONENT),
         }
         result = resolve_dependencies(
             target, answers={"include_database": True}, registry=registry
@@ -287,9 +283,9 @@ class TestTransitive:
         """``stripe → auth → database`` should install ``database``
         first, then ``auth``, then leave the caller to install ``stripe``.
         Topological order means deps before dependents."""
-        database = _spec("database", kind=PluginKind.COMPONENT)
-        auth = _spec("auth", required_components=["database"])
-        stripe = _spec("stripe", required_services=["auth"])
+        database = plugin("database", kind=PluginKind.COMPONENT)
+        auth = plugin("auth", required_components=["database"])
+        stripe = plugin("stripe", required_services=["auth"])
 
         registry = {"database": database, "auth": auth, "stripe": stripe}
         result = resolve_dependencies(stripe, answers={}, registry=registry)
@@ -300,23 +296,23 @@ class TestPluginDeps:
     def test_unresolved_plugin_dep(self) -> None:
         """Plugin dep that isn't pip-installed (not in registry) lands
         in ``unresolved_plugins`` rather than ``to_install``."""
-        target = _spec("dashboard", required_plugins=["base"])
+        target = plugin("dashboard", required_plugins=["base"])
         registry = {"dashboard": target}  # base not registered
         result = resolve_dependencies(target, answers={}, registry=registry)
         assert result.unresolved_plugins == ["base"]
         assert not result.to_install
 
     def test_resolved_plugin_dep_queued(self) -> None:
-        base = _spec("base")
-        target = _spec("dashboard", required_plugins=["base"])
+        base = plugin("base")
+        target = plugin("dashboard", required_plugins=["base"])
         registry = {"dashboard": target, "base": base}
         # Plugin not yet in project's _plugins.
         result = resolve_dependencies(target, answers={}, registry=registry)
         assert [d.name for d in result.to_install] == ["base"]
 
     def test_already_installed_plugin_skipped(self) -> None:
-        base = _spec("base")
-        target = _spec("dashboard", required_plugins=["base"])
+        base = plugin("base")
+        target = plugin("dashboard", required_plugins=["base"])
         registry = {"dashboard": target, "base": base}
         answers = {"_plugins": [{"name": "base"}]}
         result = resolve_dependencies(target, answers=answers, registry=registry)
@@ -327,8 +323,8 @@ class TestPluginDeps:
         in the registry — the version constraint is currently
         informational only, not enforced (#777 handles aegis-version
         constraints, not plugin-to-plugin)."""
-        base = _spec("base")
-        target = _spec("dashboard", required_plugins=["base>=1.0"])
+        base = plugin("base")
+        target = plugin("dashboard", required_plugins=["base>=1.0"])
         registry = {"dashboard": target, "base": base}
         result = resolve_dependencies(target, answers={}, registry=registry)
         assert [d.name for d in result.to_install] == ["base"]
@@ -336,17 +332,17 @@ class TestPluginDeps:
 
 class TestCycles:
     def test_direct_cycle_detected(self) -> None:
-        a = _spec("a", required_plugins=["b"])
-        b = _spec("b", required_plugins=["a"])
+        a = plugin("a", required_plugins=["b"])
+        b = plugin("b", required_plugins=["a"])
         registry = {"a": a, "b": b}
         with pytest.raises(CircularDependencyError) as exc:
             resolve_dependencies(a, answers={}, registry=registry)
         assert "a" in exc.value.cycle and "b" in exc.value.cycle
 
     def test_indirect_cycle_detected(self) -> None:
-        a = _spec("a", required_plugins=["b"])
-        b = _spec("b", required_plugins=["c"])
-        c = _spec("c", required_plugins=["a"])
+        a = plugin("a", required_plugins=["b"])
+        b = plugin("b", required_plugins=["c"])
+        c = plugin("c", required_plugins=["a"])
         registry = {"a": a, "b": b, "c": c}
         with pytest.raises(CircularDependencyError):
             resolve_dependencies(a, answers={}, registry=registry)
@@ -357,10 +353,10 @@ class TestFormatPlan:
         assert format_plan(ResolutionResult(), "scraper") == ""
 
     def test_grouped_by_kind(self) -> None:
-        target = _spec("stripe", required_services=["auth"])
+        target = plugin("stripe", required_services=["auth"])
         registry = {
             "stripe": target,
-            "auth": _spec("auth"),
+            "auth": plugin("auth"),
         }
         plan = resolve_dependencies(target, answers={}, registry=registry)
         rendered = format_plan(plan, "stripe")
@@ -378,9 +374,9 @@ class TestFormatPlan:
         # have rendered ``Components`` before ``Services`` — but a
         # different dep tree could flip that. The explicit ordering in
         # ``format_plan`` guarantees it.
-        database = _spec("database", kind=PluginKind.COMPONENT)
-        auth = _spec("auth", required_components=["database"])
-        stripe = _spec("stripe", required_services=["auth"])
+        database = plugin("database", kind=PluginKind.COMPONENT)
+        auth = plugin("auth", required_components=["database"])
+        stripe = plugin("stripe", required_services=["auth"])
         registry = {"database": database, "auth": auth, "stripe": stripe}
 
         plan = resolve_dependencies(stripe, answers={}, registry=registry)
@@ -395,7 +391,7 @@ class TestUnknownDependency:
         """A typo in ``required_services`` points at a name not in the
         registry. In-tree services are always populated, so the only
         way to hit this is a bad spec — fail loud."""
-        target = _spec("stripe", required_services=["does_not_exist"])
+        target = plugin("stripe", required_services=["does_not_exist"])
         registry = {"stripe": target}
         with pytest.raises(UnknownDependencyError) as exc:
             resolve_dependencies(target, answers={}, registry=registry)
@@ -403,7 +399,7 @@ class TestUnknownDependency:
         assert "service" in str(exc.value)
 
     def test_unknown_required_component_raises(self) -> None:
-        target = _spec("stripe", required_components=["does_not_exist"])
+        target = plugin("stripe", required_components=["does_not_exist"])
         registry = {"stripe": target}
         with pytest.raises(UnknownDependencyError) as exc:
             resolve_dependencies(target, answers={}, registry=registry)
@@ -413,7 +409,7 @@ class TestUnknownDependency:
     def test_unknown_required_plugin_records_unresolved(self) -> None:
         """Plugin-kind misses still go to ``unresolved_plugins`` — the
         user can recover by ``pip install``-ing the missing package."""
-        target = _spec("dashboard", required_plugins=["not_pip_installed"])
+        target = plugin("dashboard", required_plugins=["not_pip_installed"])
         registry = {"dashboard": target}
         result = resolve_dependencies(target, answers={}, registry=registry)
         assert result.unresolved_plugins == ["not_pip_installed"]
@@ -434,7 +430,7 @@ class TestAutoRequiresOnThePluginPath:
     def _plugin_with_storage_option(self) -> PluginSpec:
         from aegis.core.option_spec import OptionMode, OptionSpec
 
-        return _spec(
+        return plugin(
             "scraper",
             kind=PluginKind.SERVICE,
             options=[
@@ -452,7 +448,7 @@ class TestAutoRequiresOnThePluginPath:
         result = resolve_dependencies(
             self._plugin_with_storage_option(),
             answers={},
-            registry={"storage": _spec("storage", kind=PluginKind.COMPONENT)},
+            registry={"storage": plugin("storage", kind=PluginKind.COMPONENT)},
             parsed_options={"bodies": "objects"},
         )
 
@@ -462,7 +458,7 @@ class TestAutoRequiresOnThePluginPath:
         result = resolve_dependencies(
             self._plugin_with_storage_option(),
             answers={},
-            registry={"storage": _spec("storage", kind=PluginKind.COMPONENT)},
+            registry={"storage": plugin("storage", kind=PluginKind.COMPONENT)},
             parsed_options={"bodies": "column"},
         )
 
@@ -472,7 +468,7 @@ class TestAutoRequiresOnThePluginPath:
         result = resolve_dependencies(
             self._plugin_with_storage_option(),
             answers={"include_storage": True},
-            registry={"storage": _spec("storage", kind=PluginKind.COMPONENT)},
+            registry={"storage": plugin("storage", kind=PluginKind.COMPONENT)},
             parsed_options={"bodies": "objects"},
         )
 
@@ -483,7 +479,7 @@ class TestAutoRequiresOnThePluginPath:
         the rule ``_normalise_bracket_variants`` already encodes."""
         from aegis.core.option_spec import OptionMode, OptionSpec
 
-        target = _spec(
+        target = plugin(
             "records",
             options=[
                 OptionSpec(
@@ -501,7 +497,7 @@ class TestAutoRequiresOnThePluginPath:
         result = resolve_dependencies(
             target,
             answers={},
-            registry={"database": _spec("database", kind=PluginKind.COMPONENT)},
+            registry={"database": plugin("database", kind=PluginKind.COMPONENT)},
             parsed_options={"backend": "postgres"},
         )
 

@@ -11,14 +11,14 @@ are resolved.
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
+from aegis.core.copier_manager import load_copier_answers
 from aegis.core.manual_updater import ManualUpdater, UpdateResult
+from tests._git import git
 from tests.cli.conftest import ProjectFactory
 from tests.cli.test_utils import run_aegis_command
 
@@ -26,15 +26,8 @@ SHARED = Path("app/core/config.py")  # imported by migration generation
 MARKERS = "<<<<<<< your project\nmine = 1\n=======\ntheirs = 1\n>>>>>>> new template\n"
 
 
-def _git(project: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=project, capture_output=True, text=True, check=True
-    ).stdout
-
-
 def _auth_enabled(project: Path) -> bool:
-    answers = yaml.safe_load((project / ".copier-answers.yml").read_text())
-    return answers.get("include_auth") is True
+    return load_copier_answers(project).get("include_auth") is True
 
 
 def _auth_revisions(project: Path) -> list[Path]:
@@ -86,7 +79,7 @@ class TestAConflictedAdd:
         assert _auth_revisions(conflicted) == []
 
     def test_keeps_its_backup_point(self, conflicted: Path) -> None:
-        assert "aegis-backup" in _git(conflicted, "tag", "--list")
+        assert "aegis-backup" in git(conflicted, "tag", "--list")
 
 
 @pytest.mark.slow
@@ -106,7 +99,7 @@ class TestFinish:
         )
         assert result.returncode == 0, result.stderr
         assert len(_auth_revisions(conflicted)) == 1
-        assert "aegis-backup" not in _git(conflicted, "tag", "--list")
+        assert "aegis-backup" not in git(conflicted, "tag", "--list")
 
     def test_has_nothing_to_finish_twice(self, conflicted: Path) -> None:
         _resolve(conflicted)
@@ -125,7 +118,7 @@ class TestFinish:
             "add-service", "--finish", "--project-path", str(conflicted)
         )
         assert failed.returncode == 1
-        assert "aegis-backup" in _git(conflicted, "tag", "--list")
+        assert "aegis-backup" in git(conflicted, "tag", "--list")
 
         monkeypatch.undo()
         again = run_aegis_command(
@@ -219,7 +212,7 @@ def test_a_plugin_with_tables_writes_none_past_a_marker(
     from aegis.core import migration_generator
     from aegis.core.manual_updater import PENDING_ADD
 
-    _git(tmp_path, "init", "-q")
+    git(tmp_path, "init", "-q")
     (tmp_path / SHARED).parent.mkdir(parents=True)
     (tmp_path / SHARED).write_text(MARKERS)
     written: list[object] = []
@@ -246,7 +239,7 @@ def test_a_plugin_with_tables_writes_none_past_a_marker(
 
 def _marked(tmp_path: Path) -> ManualUpdater:
     """An updater on a repo whose shared file holds a conflict."""
-    _git(tmp_path, "init", "-q")
+    git(tmp_path, "init", "-q")
     (tmp_path / SHARED).parent.mkdir(parents=True)
     (tmp_path / SHARED).write_text(MARKERS)
     updater = ManualUpdater.__new__(ManualUpdater)

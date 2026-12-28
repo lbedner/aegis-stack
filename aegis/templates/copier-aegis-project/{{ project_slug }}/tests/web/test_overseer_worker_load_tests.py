@@ -104,11 +104,12 @@ def test_a_form_that_does_not_parse_is_refused(
     assert started == []
 
 
+@pytest.mark.parametrize("why", [ValueError, ConnectionError])  # it says no; no Redis
 def test_the_services_refusal_is_the_toast(
-    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch, why: type[Exception]
 ) -> None:
     async def refuse(config: Any) -> str:
-        raise ValueError("At most 10,000 tasks from here")
+        raise why("At most 10,000 tasks from here")
 
     monkeypatch.setattr(load_tests, "begin", refuse)
     response = signed_in.post(f"{load_tests.PARTIALS}/load-tests", data=FORM)

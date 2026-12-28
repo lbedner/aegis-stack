@@ -16,14 +16,17 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.backend.api.finance import imports as import_routes
+from app.core.time import utcnow
 from app.services import change_queue
 from app.services.finance.domains.ledger import networth
 from app.services.finance.models import (
     FinanceAccount,
+    FinanceIcon,
     FinanceImportProfile,
     FinanceLiabilityDetail,
     FinanceRecurringStream,
     FinanceTransaction,
+    FinanceTransfer,
 )
 from app.services.finance.seeds.seed import CSV_IMPORT_PROFILES, DEFAULT_CURRENCIES
 from app.services.finance.service import FinanceService
@@ -483,6 +486,100 @@ class TestDetectedBills:
 
         shows(bills, total=2, monthly_cost=185_000)
 
+    async def test_a_card_payment_is_listed_and_not_counted_again(
+        self, caller: TestClient, ledger: Ledger
+    ) -> None:
+        """The card's own charges already were. Money moved to savings is no
+        bill at all."""
+        cash = await ledger.account()
+        await ledger.bill("Rent", 185_000)
+        for name, kind, side in (
+            ("Visa", "credit_card", "liability"),
+            ("Savings", "savings", "asset"),
+        ):
+            to = await ledger.account(name, account_type=kind, classification=side)
+            bill = await ledger.bill(name, 50_000)
+            paid = await ledger.txn(cash, -50_000, name, is_transfer=True)
+            landed = await ledger.txn(to, 50_000, name, is_transfer=True)
+            paid.recurring_stream_id = bill.id
+            ledger.db.add(
+                FinanceTransfer(
+                    from_transaction_id=paid.id,
+                    to_transaction_id=landed.id,
+                    match_method="rule",
+                    status="confirmed",
+                )
+            )
+        await ledger.db.flush()
+
+        bills = ok(caller.get(ABill.path))
+
+        listed = {bill["name"]: bill["is_payment"] for bill in bills["items"]}
+        assert listed == {"Rent": False, "Visa": True}
+        assert bills["monthly_cost"] == 185_000
+
+    async def test_a_bill_wears_its_payees_icon_or_the_one_of_its_name(
+        self, caller: TestClient, ledger: Ledger
+    ) -> None:
+        named = {"name": "Google", "website_url": "https://abc.example"}
+        payee = ok(caller.post(TestPayees.path, json=named), 201)
+        ledger.db.add_all(
+            FinanceIcon(domain=domain, icon_b64=domain, fetched_at=utcnow())
+            for domain in ("abc.example", "netflix.com")
+        )
+        bill = await ledger.bill("YOUTUBEPREMI", 1_399)
+        bill.merchant_id = payee["id"]
+        await ledger.bill("Netflix", 1_549)
+
+        bills = ok(caller.get(ABill.path))["items"]
+
+        assert {bill["name"]: bill["icon_b64"] for bill in bills} == {
+            "YOUTUBEPREMI": "abc.example",
+            "Netflix": "netflix.com",
+        }
+
+    async def test_one_long_past_due_is_stale_and_not_overdue(
+        self, caller: TestClient, ledger: Ledger
+    ) -> None:
+        due = {"fresh": -5, "overdue": 20, "stale": 60}
+        for name, days in due.items():
+            await ledger.bill(name, 100, current_date() - timedelta(days=days))
+
+        bills = ok(caller.get(ABill.path))["items"]
+
+        assert {bill["name"]: bill["staleness"] for bill in bills} == {
+            name: name for name in due
+        }
+
+    async def test_a_rescan_finds_what_repeats(
+        self, caller: TestClient, ledger: Ledger
+    ) -> None:
+        account = await ledger.account()
+        for back in (65, 35, 5):
+            day = current_date() - timedelta(days=back)
+            await ledger.txn(account, -2_000, "Water Co", on=day)
+
+        found = ok(caller.post(f"{ABill.path}/rescan"))
+
+        shows(found, detected=1, pruned=0)
+        [bill] = ok(caller.get(ABill.path))["items"]
+        shows(bill, name="Water Co", frequency="monthly")
+
+    async def test_several_are_filed_at_once(
+        self, caller: TestClient, ledger: Ledger
+    ) -> None:
+        bills = [await ledger.bill(name, 100) for name in ("Rent", "Water")]
+        home = await ledger.category("Home")
+        at = f"{ABill.path}/categorize"
+        sent = {"stream_ids": [bill.id for bill in bills], "category_id": home.id}
+
+        done = ok(caller.post(at, json=sent))
+        nothing = caller.post(at, json=sent | {"stream_ids": []})
+
+        assert (done, nothing.status_code) == ({"updated": 2}, 422)
+        listed = ok(caller.get(ABill.path))["items"]
+        assert [bill["category_name"] for bill in listed] == ["Home", "Home"]
+
     async def test_the_balance_walks_through_commitments_and_not_rhythms(
         self, caller: TestClient, ledger: Ledger
     ) -> None:
@@ -518,16 +615,72 @@ class TestDetectedBills:
             "Patreon", 900, date(2026, 8, 1), account_id=account.id
         )
         payment = await ledger.txn(
-            account, -11_790, "INTEREST CHARGED TO PUR", on=date(2026, 8, 7)
+            account,
+            -11_790,
+            "INTEREST CHARGED TO PUR",
+            on=date(2026, 8, 7),
+            category=await ledger.category("Fees"),
         )
+        bank = ok(caller.post(TestPayees.path, json={"name": "Citibank"}), 201)
+        citi.merchant_id = payment.merchant_id = bank["id"]
+        await ledger.db.flush()
 
         asked = f"{citi.id},{barren.id},999999"
         queue = ok(caller.get(f"{ABill.path}/review-queue", params={"ids": asked}))
 
-        assert [
-            (entry["stream_id"], [c["id"] for c in entry["candidates"]])
-            for entry in queue["items"]
-        ] == [(citi.id, [payment.id])]
+        [entry] = queue["items"]
+        [found] = entry["candidates"]
+        assert entry["stream_id"] == citi.id
+        shows(found, id=payment.id, category="Fees", merchant="Citibank")
+        alone = ok(caller.get(f"{ABill.path}/{citi.id}/match-candidates"))
+        assert alone == {"items": [found], "total": 1}
+
+    async def test_a_payment_matched_by_hand_moves_its_bill_on(
+        self, caller: TestClient, ledger: Ledger
+    ) -> None:
+        account = await ledger.account()
+        citi = await ledger.bill("Citi", 9_977, date(2026, 8, 6), account_id=account.id)
+        paid = await ledger.txn(account, -9_977, "CARD PMT", on=date(2026, 8, 6))
+        sent = {"transaction_id": paid.id}
+
+        moved = ok(caller.post(f"{ABill.path}/{citi.id}/attach", json=sent))
+        unknown = caller.post(f"{ABill.path}/999999/attach", json=sent)
+
+        shows(moved, id=citi.id, next_expected_date="2026-09-06")
+        assert unknown.status_code == 404
+
+
+class TestDeclaredBills:
+    DECLARE = f"{FINANCE}/transactions/declare-recurring"
+
+    async def test_it_does_what_its_preview_showed(
+        self, caller: TestClient, ledger: Ledger
+    ) -> None:
+        """The two ticked bring in the third of the same payee."""
+        account = await ledger.account("Chase Checking")
+        paid = [
+            await ledger.txn(account, -2_000, "Water Co", on=date(2026, month, 5))
+            for month in (6, 7, 8)
+        ]
+        asked = {"transaction_ids": [row.id for row in paid[:2]]}
+
+        shown = ok(caller.post(f"{self.DECLARE}/preview", json=asked))
+        made = ok(caller.post(self.DECLARE, json=asked))
+
+        [bill] = shown["items"]
+        shows(bill, name="Water Co", account_name="Chase Checking", selected_count=2)
+        shows(bill, first_date="2026-06-05", last_date="2026-08-05")
+        shows(bill, next_expected_date="2026-09-04", frequency="monthly")
+        assert [(row["id"], row["name"]) for row in bill["members"]] == [
+            (row.id, "Water Co") for row in paid
+        ]
+        assert shown["total_transactions"] == 3
+        assert made == {"streams": 1, "transactions": 3, "reconciled": 0}
+
+    def test_of_nothing_is_refused(self, caller: TestClient) -> None:
+        answer = caller.post(self.DECLARE, json={"transaction_ids": []})
+
+        assert answer.status_code == 422
 
 
 class TestPayees(Creates, Updates):
@@ -624,6 +777,29 @@ class TestTransactions:
             ids[2]: [],
         }
         assert (found["total"], [row["id"] for row in found["items"]]) == (1, ids[:1])
+
+    @pytest.mark.parametrize(
+        ("asked", "total", "days"),
+        [
+            ({"page_size": 2}, 3, [3, 2]),
+            ({"page_size": 2, "page": 2}, 3, [1]),
+            # The days named count too.
+            ({"from": "2026-08-02"}, 2, [3, 2]),
+            ({"to": "2026-08-02"}, 2, [2, 1]),
+        ],
+    )
+    def test_the_newest_of_a_window_come_a_page_at_a_time(
+        self,
+        caller: TestClient,
+        ids: list[int],
+        asked: Body,
+        total: int,
+        days: list[int],
+    ) -> None:
+        shown = ok(caller.get(f"{FINANCE}/transactions", params=asked))
+
+        assert shown["total"] == total
+        assert [row["id"] for row in shown["items"]] == [ids[day - 1] for day in days]
 
     def test_a_tag_taken_off_one_row_stays_on_the_rest(
         self, caller: TestClient, ids: list[int]
@@ -749,6 +925,10 @@ class TestReports:
             ("Employer", 500_000),
         ):
             await ledger.txn(account, amount, name)
+        # The first of the thirty days, and the day before it.
+        for ago in (30, 31):
+            day = current_date() - timedelta(days=ago)
+            await ledger.txn(account, -2_500, "Corner Store", on=day)
         # Money moved, and the most of it.
         await ledger.txn(account, -900_000, "Card Payment", is_transfer=True)
 
@@ -756,7 +936,7 @@ class TestReports:
 
         assert [
             (p["payee"], p["amount"], p["transaction_count"]) for p in top["items"]
-        ] == [("Landlord", 200_000, 2), ("Corner Store", 5_000, 1)]
+        ] == [("Landlord", 200_000, 2), ("Corner Store", 7_500, 2)]
 
     async def test_a_month_is_what_came_in_and_what_was_spent(
         self, caller: TestClient, ledger: Ledger
@@ -766,6 +946,7 @@ class TestReports:
         await ledger.txn(account, 500_000)
         await ledger.txn(account, -120_000)
         await ledger.txn(account, -99_999, is_transfer=True)
+        await ledger.txn(account, -4_000, on=date(2026, 4, 1))
 
         months = ok(caller.get(f"{FINANCE}/cashflow", params={"months": 6}))
 
@@ -774,12 +955,29 @@ class TestReports:
             f"2026-0{n}" for n in range(4, 10)
         ]
         assert months["total"] == 6
+        assert months["items"][0]["expense"] == 4_000
         assert months["items"][-1] == {
             "month": "2026-09",
             "income": 500_000,
             "expense": 120_000,
             "net": 380_000,
         }
+
+    @pytest.mark.parametrize(
+        ("months", "oldest"),
+        [
+            (9, ["2026-01", "2026-02"]),
+            (10, ["2025-12", "2026-01"]),
+            (22, ["2024-12", "2025-01"]),
+        ],
+    )
+    def test_the_months_go_back_over_a_new_year(
+        self, caller: TestClient, months: int, oldest: list[str]
+    ) -> None:
+        asked = ok(caller.get(f"{FINANCE}/cashflow", params={"months": months}))
+
+        shown = [m["month"] for m in asked["items"]]
+        assert (len(shown), shown[:2], shown[-1]) == (months, oldest, "2026-09")
 
     async def test_a_category_shows_its_use_and_shows_unused(
         self, caller: TestClient, ledger: Ledger
@@ -854,9 +1052,10 @@ class TestReports:
         self, caller: TestClient, ledger: Ledger
     ) -> None:
         account = await ledger.account(current_balance=500_000)
+        await ledger.txn(account, -4_000, "Deli", on=date(2026, 9, 1))
         await ledger.txn(account, -12_345, "Groceries Run")
 
-        overview = ok(caller.get(f"{FINANCE}/overview"))
+        overview = ok(caller.get(f"{FINANCE}/overview", params={"preview_limit": 1}))
 
         assert overview.keys() == {
             "accounts",
@@ -873,7 +1072,8 @@ class TestReports:
             "Groceries Run"
         ]
         # The whole backlog's count, not the preview's.
-        assert overview["uncategorized"]["total"] == 1
+        assert len(overview["uncategorized"]["items"]) == 1
+        assert overview["uncategorized"]["total"] == 2
         assert overview["cashflow"]["items"], "a quiet month still shows"
 
 
@@ -1282,6 +1482,32 @@ class TestImports:
         )["items"]
         days = [row["date"] for row in rows]
         assert (len(rows), days) == (8, sorted(days, reverse=True))
+
+    @pytest.mark.parametrize("by_hand", [True, False])
+    async def test_a_preview_says_what_an_edit_would_change(
+        self, by_hand: bool, caller: TestClient, ledger: Ledger, account_id: int
+    ) -> None:
+        """A category set by hand stays, and is counted."""
+        ok(upload(caller, QIF, account_id=account_id))
+        rows = await rows_of(ledger.db, FinanceTransaction)
+        [coffee] = [row for row in rows if row.name == "Blue Bottle Coffee"]
+        if by_hand:
+            coffee.category_source = "user"
+            await ledger.db.flush()
+        data = (FIXTURES / QIF).read_bytes().replace(b"Coffee", b"Cafe")
+        data = data.replace(b"Mmorning\nLDining", b"Mmorning\nLCoffee Shops")
+
+        shown = ok(
+            upload(caller, QIF, "import/preview", data=data, account_id=account_id)
+        )
+
+        [edit] = shown["edits"]
+        shows(edit, transaction_id=coffee.id, category_kept=by_hand)
+        shows(shown, rows_updated=1, category_kept_count=int(by_hand))
+        moved = "category: 'Dining' -> 'Coffee Shops (new)'"
+        assert any("Blue Bottle Cafe" in change for change in edit["changes"])
+        assert (moved in edit["changes"]) is not by_hand
+        assert "tags updated" not in edit["changes"]
 
     @in_turn
     def test_the_same_file_again_adds_nothing(

@@ -11,15 +11,14 @@ import subprocess
 import time
 from pathlib import Path
 
-import pytest
 from typer.testing import CliRunner
 
 from aegis.__main__ import app
+from aegis.cli.interactive import clear_all_selections
 
 # Test Configuration Constants
 CLI_TIMEOUT_QUICK = 10  # For fast help commands
 CLI_TIMEOUT_STANDARD = 60  # For normal commands
-CLI_TIMEOUT_LONG = 180  # For complex operations
 
 QUALITY_CHECK_TIMEOUTS = {
     "dependency_install": 180,
@@ -190,6 +189,10 @@ def run_aegis_command(
     Returns:
         CLITestResult with command results
     """
+    # The CLI runs in this process, so what a bracket chose (``auth[org]``)
+    # outlives the command, where a real one starts clean: a plain ``auth``
+    # stack made after an ``auth[org]`` one came out at org level.
+    clear_all_selections()
     start_time = time.time()
     result = CLI_RUNNER.invoke(
         app,
@@ -365,26 +368,6 @@ def run_aegis_init(
     Returns:
         CLITestResult with command results and project path
     """
-    # This runs the CLI in-process (CliRunner), so the module-global option
-    # selections that bracket-syntax callbacks set (auth[org] -> auth level,
-    # database[postgres] -> engine, ai[...] -> AI config) survive from one
-    # invocation to the next. A real CLI process starts clean every time;
-    # without this reset, a plain "auth" stack generated after an "auth[org]"
-    # stack silently renders at org level (observed: the stack matrix
-    # generated htmx_auth as auth_level=org because auth_org ran earlier in
-    # the same session).
-    from aegis.cli.interactive import (
-        clear_all_ai_selections,
-        clear_auth_level_selection,
-        clear_database_engine_selection,
-        clear_postgres_provider_selection,
-    )
-
-    clear_auth_level_selection()
-    clear_database_engine_selection()
-    clear_postgres_provider_selection()
-    clear_all_ai_selections()
-
     args = [project_name]
 
     if components:
@@ -499,12 +482,6 @@ def format_file_like_regen(file_path: Path, project_path: Path) -> None:
         file_path.write_text(formatted)
 
 
-def assert_file_exists(project_path: Path, relative_path: str) -> None:
-    """Assert that a file exists in the generated project."""
-    file_path = project_path / relative_path
-    assert file_path.exists(), f"Expected file not found: {relative_path}"
-
-
 def assert_file_contains(project_path: Path, relative_path: str, content: str) -> None:
     """Assert that a file contains specific content."""
     file_path = project_path / relative_path
@@ -590,47 +567,6 @@ def run_cli_help_command(*args: str, timeout: int | None = None) -> CLITestResul
         timeout=timeout,
         step_name=f"aegis {' '.join(args)}",
     )
-
-
-def run_aegis_init_expect_failure(
-    project_name: str,
-    components: list[str],
-    output_dir: Path,
-) -> CLITestResult:
-    """Run aegis init command expecting it to fail."""
-    result = run_aegis_init(project_name, components, output_dir)
-
-    # For error testing, we expect failures
-    assert not result.success, (
-        f"Expected command to fail but it succeeded\n"
-        f"Project: {project_name}\n"
-        f"Components: {components}\n"
-        f"STDOUT: {result.stdout}\n"
-        f"STDERR: {result.stderr}"
-    )
-
-    return result
-
-
-def check_error_indicators(
-    output: str, expected_indicators: list[str], description: str
-) -> None:
-    """Check that error output contains expected indicators."""
-    output_lower = output.lower()
-    missing_indicators = []
-
-    for indicator in expected_indicators:
-        if indicator.lower() not in output_lower:
-            missing_indicators.append(indicator)
-
-    if len(missing_indicators) == len(expected_indicators):
-        # More flexible matching - at least one indicator should be present
-        pytest.fail(
-            f"Error message missing expected indicators for {description}\n"
-            f"Expected any of: {expected_indicators}\n"
-            f"Got output: {output}\n"
-            f"Missing all indicators: {missing_indicators}"
-        )
 
 
 def strip_ansi_codes(text: str) -> str:

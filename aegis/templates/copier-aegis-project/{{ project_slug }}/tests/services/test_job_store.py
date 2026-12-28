@@ -56,7 +56,7 @@ class TestRedisJobStore:
 
     def test_records_expire_rather_than_pile_up(self, store) -> None:
         asyncio.run(store.create("j1", "x", "start"))
-        assert store._redis.ttl["jobs:j1"] > 0
+        assert store._redis.ttl["jobs:j1"] >= 3600  # a long job outlives it not
 
 
 class TestRunnerFallsBackToTheStore:

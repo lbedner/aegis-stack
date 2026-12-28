@@ -23,6 +23,7 @@ from app.core.constants import QueueName
 import app.core.db
 from app.core.discovery import present
 from app.core.storage import FilesystemStorage, content_key
+from app.core.time import utcnow
 from app.services.ai.domains.chat import pastes
 from app.services.ai.domains.chat.attachments import (
     PASTE_THRESHOLD,
@@ -422,6 +423,15 @@ class TestAnAttachedPdf:
             assert "Due June 1" not in await pastes.pasted(paste["id"])
         with memory_user("d3", owner_user_id=5):
             assert "Due June 1" in await pastes.pasted(paste["id"])
+
+        # Nor one its owner has deleted.
+        from app.services.documents.models import Document
+
+        document = await db.get(Document, paste["document_id"])
+        document.deleted_at = utcnow()
+        await db.flush()
+        for asking in (5, None):  # and with nobody signed in, as without auth
+            assert await pastes.document_text(db, paste["document_id"], asking) is None
 
     async def test_a_scan_with_nothing_to_read_says_so(self) -> None:
         _, meta = await _turn("and this?", [self._pdf([""])], "d2")

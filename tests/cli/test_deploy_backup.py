@@ -260,6 +260,21 @@ def test_a_postgres_backup_without_its_dump_says_so(
     assert (t("deploy.backup_db_failed") in capsys.readouterr().out) is warned
 
 
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_dump_that_failed_is_told_from_one_that_worked(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, code: int
+) -> None:
+    def remote(host: str, user: str, command: str) -> subprocess.CompletedProcess:
+        dumps = "pg_dump" in command
+        return subprocess.CompletedProcess([], code if dumps else 0, "up", "")
+
+    monkeypatch.setattr(deploy_mod, "_run_remote_capture", remote)
+    monkeypatch.setattr(deploy_mod, "_run_remote", remote)
+
+    assert _create_backup("h", "u", "/srv/app", include_db=True, sqlite=False)
+    assert (t("deploy.backup_db_failed") in capsys.readouterr().out) is bool(code)
+
+
 def test_a_sqlite_backup_looks_for_no_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

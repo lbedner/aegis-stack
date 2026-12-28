@@ -14,24 +14,15 @@ from typing import Any
 import pytest
 
 from aegis.core.manual_updater import ManualUpdater
+from tests._git import repo
 
 UGLY = "x = {  'a':1 }\n"
 
 
-def _git(project: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=project, check=True, capture_output=True)
-
-
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "config", "user.email", "t@example.com")
-    _git(tmp_path, "config", "user.name", "t")
-    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'p'\n")
-    (tmp_path / "theirs.py").write_text(UGLY)
-    _git(tmp_path, "add", ".")
-    _git(tmp_path, "commit", "-qm", "start")
-    return tmp_path
+    files = {"pyproject.toml": "[project]\nname = 'p'\n", "theirs.py": UGLY}
+    return repo(tmp_path, files)
 
 
 def _updater(project: Path) -> ManualUpdater:

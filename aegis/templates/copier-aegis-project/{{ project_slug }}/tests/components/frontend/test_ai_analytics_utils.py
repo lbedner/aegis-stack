@@ -179,7 +179,7 @@ class TestWhatTheLedgerCouldNotShow:
     # The last: a local model answering slowly, the case the column is for.
     @pytest.mark.parametrize(
         ("ms", "shown"),
-        [(None, "-"), (840, "840 ms"), (2400, "2.4 s"), (31500, "31.5 s")],
+        [(None, "-"), (840, "840ms"), (31500, "31.5s"), (60_000, "1m 0s")],
     )
     def test_a_duration_reads_in_the_unit_that_suits_it(
         self, ms: float | None, shown: str

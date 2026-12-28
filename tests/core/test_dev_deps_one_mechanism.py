@@ -10,23 +10,13 @@ from __future__ import annotations
 
 import tomllib
 
-from jinja2 import Environment, FileSystemLoader
-
-from aegis.core.component_files import get_copier_defaults, get_template_path
+from tests.core._compose import render
 
 PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
 
 
-def _render(path: str, **overrides: object) -> str:
-    env = Environment(loader=FileSystemLoader(str(get_template_path())))
-    # ``project_slug`` has no default: without it ``[project.scripts]``
-    # renders an empty key and the result is not parseable TOML.
-    context = {**get_copier_defaults(), "project_slug": "demo", **overrides}
-    return env.get_template(f"{PROJECT_SLUG_PLACEHOLDER}/{path}").render(context)
-
-
 def _pyproject(**overrides: object) -> dict:
-    return tomllib.loads(_render("pyproject.toml.jinja", **overrides))
+    return tomllib.loads(render("pyproject.toml.jinja", **overrides))
 
 
 def test_the_test_runner_is_in_the_group_uv_installs_by_default() -> None:
@@ -52,7 +42,7 @@ def test_the_commands_the_project_ships_do_not_rely_on_extras() -> None:
         ".github/workflows/ci.yml.jinja",
         "pyproject.toml.jinja",
     ):
-        assert "--all-extras" not in _render(path), path
+        assert "--all-extras" not in render(path), path
 
 
 def test_the_image_installs_dependencies_in_a_layer_only_the_lock_reaches() -> None:
@@ -60,7 +50,7 @@ def test_the_image_installs_dependencies_in_a_layer_only_the_lock_reaches() -> N
     README.md, and the step deleted its uv cache. The lock alone reaches
     that layer, the cache is a build mount, and the project installs after
     the code is copied."""
-    dockerfile = _render("Dockerfile.jinja")
+    dockerfile = render("Dockerfile.jinja")
 
     deps, project = dockerfile.split("COPY . /code", 1)
     assert "COPY pyproject.toml uv.lock /code/\n" in deps

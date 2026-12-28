@@ -40,7 +40,8 @@ async def _write_payee_aliases(
     cannot drift on what a conflict means. A key is flagged either
     because the caller already knows the history holds two payees, or
     because the row on disk points somewhere else, which is that same
-    conflict arriving one naming at a time.
+    conflict arriving one naming at a time. Flagged, it stays so: only a
+    rebuild, which starts from no rows, takes that back.
     """
     if not wanted:
         return 0
@@ -51,7 +52,8 @@ async def _write_payee_aliases(
     for key, (merchant_id, sample, ambiguous) in wanted.items():
         alias = existing.get(key)
         ambiguous = ambiguous or (
-            alias is not None and alias.merchant_id != merchant_id
+            alias is not None
+            and (alias.is_ambiguous or alias.merchant_id != merchant_id)
         )
         flagged += int(ambiguous)
         if alias is None:

@@ -6,62 +6,78 @@ business logic, no writes.
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
 from app.services.finance.models import (
     FinanceAccount,
     FinanceConnection,
     FinanceTransaction,
 )
-from sqlmodel import select
-from sqlmodel.ext.asyncio.session import AsyncSession
-from app.services.shared.queries import live, owner_filters
+from app.services.shared.queries import live, live_filters, live_row, owner_clause
 
 
 async def connection_by_provider_item(
     db: AsyncSession, *, provider: str, provider_item_id: str, live_only: bool = False
 ) -> FinanceConnection | None:
-    query = select(FinanceConnection).where(
+    query = live(FinanceConnection, None, with_deleted=not live_only).where(
         FinanceConnection.provider == provider,
         FinanceConnection.provider_item_id == provider_item_id,
     )
-    if live_only:
-        query = query.where(FinanceConnection.deleted_at.is_(None))
     return (await db.exec(query)).first()
 
 
 async def account_by_persistent_id(
-    db: AsyncSession, *, provider: str, persistent_account_id: str
+    db: AsyncSession,
+    *,
+    provider: str,
+    persistent_account_id: str,
+    owner_user_id: int | None,
 ) -> FinanceAccount | None:
-    return (
-        await db.exec(
-            select(FinanceAccount).where(
-                FinanceAccount.provider == provider,
-                FinanceAccount.persistent_account_id == persistent_account_id,
-            )
-        )
-    ).first()
+    """``owner_user_id``'s own: a joint account has one id for each of its
+    owners."""
+    query = live(FinanceAccount, None, with_deleted=True).where(
+        owner_clause(FinanceAccount.owner_user_id, owner_user_id),
+        FinanceAccount.provider == provider,
+        FinanceAccount.persistent_account_id == persistent_account_id,
+    )
+    return (await db.exec(query)).first()
 
 
 async def account_by_provider_account_id(
     db: AsyncSession, *, provider: str, provider_account_id: str
 ) -> FinanceAccount | None:
-    return (
-        await db.exec(
-            select(FinanceAccount).where(
-                FinanceAccount.provider == provider,
-                FinanceAccount.provider_account_id == provider_account_id,
-            )
-        )
-    ).first()
+    query = live(FinanceAccount, None, with_deleted=True).where(
+        FinanceAccount.provider == provider,
+        FinanceAccount.provider_account_id == provider_account_id,
+    )
+    return (await db.exec(query)).first()
 
 
 async def account_first_where(db: AsyncSession, filters: list) -> FinanceAccount | None:
-    return (await db.exec(select(FinanceAccount).where(*filters))).first()
+    return (await db.exec(live(FinanceAccount, None).where(*filters))).first()
 
 
-async def transaction_first_where(
-    db: AsyncSession, filters: list
-) -> FinanceTransaction | None:
-    return (await db.exec(select(FinanceTransaction).where(*filters))).first()
+async def provider_rows_by_external_id(
+    db: AsyncSession,
+    external_ids: Collection[str],
+    *,
+    source: str,
+    account_ids: Collection[int] | None,
+) -> list[FinanceTransaction]:
+    """The live rows a provider knows by these ids, on ``account_ids`` (what
+    the index on external ids starts with); None for any account."""
+    if not external_ids:
+        return []
+    query = live(FinanceTransaction, None).where(
+        FinanceTransaction.source == source,
+        FinanceTransaction.external_id.in_(external_ids),
+    )
+    if account_ids is not None:
+        query = query.where(FinanceTransaction.account_id.in_(account_ids))
+    return list((await db.exec(query)).all())
 
 
 async def provider_rows_for_accounts(
@@ -71,17 +87,11 @@ async def provider_rows_for_accounts(
     dedup-lane preload."""
     if not account_ids:
         return []
-    return list(
-        (
-            await db.exec(
-                select(FinanceTransaction).where(
-                    FinanceTransaction.account_id.in_(account_ids),
-                    FinanceTransaction.source == source,
-                    FinanceTransaction.deleted_at.is_(None),
-                )
-            )
-        ).all()
+    query = live(FinanceTransaction, None).where(
+        FinanceTransaction.account_id.in_(account_ids),
+        FinanceTransaction.source == source,
     )
+    return list((await db.exec(query)).all())
 
 
 async def connected_owner_ids(
@@ -93,7 +103,7 @@ async def connected_owner_ids(
             select(FinanceConnection.owner_user_id)
             .where(
                 FinanceConnection.provider.in_(providers),
-                FinanceConnection.deleted_at.is_(None),
+                *live_filters(FinanceConnection, None),
             )
             .distinct()
         )
@@ -107,22 +117,16 @@ async def connections_for_owner(
     provider: str | None = None,
     owner_user_id: int | None = None,
 ) -> list[FinanceConnection]:
-    query = select(FinanceConnection).where(FinanceConnection.deleted_at.is_(None))
+    query = live(FinanceConnection, owner_user_id)
     if provider is not None:
         query = query.where(FinanceConnection.provider == provider)
-    query = query.where(*owner_filters(FinanceConnection.owner_user_id, owner_user_id))
     return list((await db.exec(query)).all())
 
 
 async def connection_by_id_live(
     db: AsyncSession, connection_id: int, *, owner_user_id: int | None = None
 ) -> FinanceConnection | None:
-    query = select(FinanceConnection).where(
-        FinanceConnection.id == connection_id,
-        FinanceConnection.deleted_at.is_(None),
-    )
-    query = query.where(*owner_filters(FinanceConnection.owner_user_id, owner_user_id))
-    return (await db.exec(query)).first()
+    return await live_row(db, FinanceConnection, connection_id, owner_user_id)
 
 
 async def accounts_removed_with(
@@ -142,13 +146,7 @@ async def accounts_removed_with(
 async def live_accounts_for_connection(
     db: AsyncSession, connection_id: int
 ) -> list[FinanceAccount]:
-    return list(
-        (
-            await db.exec(
-                select(FinanceAccount).where(
-                    FinanceAccount.connection_id == connection_id,
-                    FinanceAccount.deleted_at.is_(None),
-                )
-            )
-        ).all()
+    query = live(FinanceAccount, None).where(
+        FinanceAccount.connection_id == connection_id
     )
+    return list((await db.exec(query)).all())

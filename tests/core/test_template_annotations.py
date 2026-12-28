@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._files import write_tree
+
 SCRIPT = Path(__file__).parents[2] / "scripts/template_annotations.py"
 STORE = "app/services/notes/store.py"
 
@@ -21,17 +23,12 @@ def _mapped(project: Path, template: Path, annotations: str) -> str:
     return run.stdout
 
 
-def _write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
-
-
 def test_a_line_lands_where_its_template_has_the_same_text(tmp_path: Path) -> None:
     project, template = tmp_path / "app", tmp_path / "template"
-    _write(project / STORE, "x = 1\nread()\n")
-    _write(template / f"{STORE}.jinja", "x = 1\n{% if a %}\nb()\n{% endif %}\nread()\n")
-    _write(template / "app/plain.py", "y = 2\n")
-    _write(project / "app/plain.py", "y = 2\n")
+    plain = {"app/plain.py": "y = 2\n"}
+    store = "x = 1\n{% if a %}\nb()\n{% endif %}\nread()\n"
+    write_tree(project, plain | {STORE: "x = 1\nread()\n"})
+    write_tree(template, plain | {f"{STORE}.jinja": store})
     out = _mapped(
         project,
         template,
@@ -57,8 +54,10 @@ def test_the_found_places_land_on_their_template_lines_or_on_none(
     import json
 
     project, template = tmp_path / "app", tmp_path / "template"
-    _write(project / STORE, "x = 1\nread()\nwrite(1)\n")
-    _write(template / f"{STORE}.jinja", "x = 1\n{% if a %}\nread()\nwrite({{ n }})\n")
+    write_tree(project, {STORE: "x = 1\nread()\nwrite(1)\n"})
+    write_tree(
+        template, {f"{STORE}.jinja": "x = 1\n{% if a %}\nread()\nwrite({{ n }})\n"}
+    )
     found = tmp_path / "found.json"
     places = [
         {"path": STORE, "line": 2, "key": "k1"},

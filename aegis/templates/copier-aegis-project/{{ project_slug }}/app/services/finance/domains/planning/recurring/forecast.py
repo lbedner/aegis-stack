@@ -18,7 +18,7 @@ from app.services.finance.constants import (
 )
 from app.services.finance.domains.detection.insights.commitments import (
     is_commitment,
-    is_paused,
+    is_quiet,
 )
 from app.services.finance.domains.ledger import accounts
 from app.services.finance.domains.ledger import queries as ledger_queries
@@ -121,8 +121,7 @@ async def project_balances(
     charges: list[tuple[date, FinanceRecurringStream, int, date]] = []
     for stream in streams:
         if (
-            stream.is_muted
-            or is_paused(stream, today)
+            is_quiet(stream, today)
             or (stream.id in transfer_ids and stream.id not in payment_ids)
         ):
             continue

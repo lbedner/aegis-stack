@@ -33,6 +33,7 @@ from app.services.finance.domains.detection.recurring.detect import (
 )
 from app.services.finance.domains.detection.recurring.resolve import _sibling_streams
 from app.services.finance.domains.ledger import categories as ledger_categories
+from app.services.finance.domains.ledger import merchants as ledger_merchants
 from app.services.finance.models import FinanceTransaction
 from app.services.finance.utils import current_date
 from app.services.shared.queries import owner_clause, stored_owner
@@ -120,7 +121,6 @@ async def plan_recurring(
         db,
         [
             FinanceTransaction.id.in_(list(ids)),
-            FinanceTransaction.deleted_at.is_(None),
             owner_clause(FinanceTransaction.owner_user_id, owner_user_id),
         ],
     )
@@ -157,7 +157,7 @@ async def plan_recurring(
 
     merchant_ids = {t.merchant_id for g in groups.values() for t in g}
     merchant_ids.discard(None)
-    merchant_names = await queries.merchant_names_by_ids(db, merchant_ids)
+    merchant_names = await ledger_merchants.merchant_names(db, merchant_ids)
 
     # Names of every stream the members currently sit in, for "folds in".
     current_ids = {

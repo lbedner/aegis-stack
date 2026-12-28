@@ -1,183 +1,99 @@
-"""
-Tests for ``aegis.core.plugin_compat``.
+"""What stands in a plugin's way: something installed that needs it when it is
+removed, and the aegis versions it says it runs on."""
 
-Round 8 (#771) introduced :func:`reverse_dependents` to support the
-reverse-dependency check that ``aegis remove`` runs before letting the
-user delete a service or plugin that something else still relies on.
+from typing import Any
 
-Round 11 (#777) added :func:`check_aegis_version_compat` for the
-``aegis_version`` constraint plugins declare.
-"""
-
-from __future__ import annotations
+import pytest
 
 from aegis.core.plugins.compat import (
     check_aegis_version_compat,
     reverse_dependents,
 )
-from aegis.core.plugins.spec import PluginKind, PluginSpec
+from aegis.core.plugins.spec import PluginSpec
+from tests._plugins import plugin
+
+INSIGHTS = plugin("insights", required_services=["auth"])
+BOTH_PLUGINS = {"_plugins": [{"name": "scraper"}, {"name": "dashboard"}]}
 
 
-def _spec(name: str, **kwargs) -> PluginSpec:
-    return PluginSpec(
-        name=name,
-        kind=PluginKind.SERVICE,
-        description="",
-        **kwargs,
-    )
+@pytest.mark.parametrize(
+    ("removed", "other", "answers", "dependents"),
+    [
+        ("auth", plugin("ai"), {"include_auth": True, "include_ai": True}, []),
+        (
+            "auth",
+            INSIGHTS,
+            {"include_auth": True, "include_insights": True},
+            ["insights"],
+        ),
+        # Not in the project, so nothing of it breaks.
+        ("auth", INSIGHTS, {"include_auth": True, "include_insights": False}, []),
+        (
+            "scraper",
+            plugin("dashboard", required_plugins=["scraper"]),
+            BOTH_PLUGINS,
+            ["dashboard"],
+        ),
+        (
+            "scraper",
+            plugin("dashboard", required_plugins=["scraper>=1.0"]),
+            BOTH_PLUGINS,
+            ["dashboard"],
+        ),
+        (
+            "database",
+            plugin("auth", required_components=["database"]),
+            {"include_auth": True, "include_database": True},
+            ["auth"],
+        ),
+        # Naming itself is no reason to keep it.
+        (
+            "auth",
+            plugin("auth", required_services=["auth"]),
+            {"include_auth": True},
+            [],
+        ),
+    ],
+)
+def test_what_still_needs_the_one_removed(
+    removed: str, other: PluginSpec, answers: dict[str, Any], dependents: list[str]
+) -> None:
+    assert reverse_dependents(removed, [plugin(removed), other], answers) == dependents
 
 
-class TestReverseDependents:
-    def test_no_dependents_returns_empty(self) -> None:
-        candidates = [
-            _spec("auth"),
-            _spec("ai"),
-        ]
-        answers = {"include_auth": True, "include_ai": True}
-        assert reverse_dependents("auth", candidates, answers) == []
-
-    def test_required_service_dependency_detected(self) -> None:
-        """``insights.required_services = ["auth"]`` means insights
-        depends on auth — removing auth should flag insights."""
-        candidates = [
-            _spec("auth"),
-            _spec("insights", required_services=["auth"]),
-        ]
-        answers = {"include_auth": True, "include_insights": True}
-
-        deps = reverse_dependents("auth", candidates, answers)
-        assert deps == ["insights"]
-
-    def test_required_plugin_dependency_detected(self) -> None:
-        """A plugin's ``required_plugins`` entry blocks removal of a
-        plugin it depends on."""
-        candidates = [
-            _spec("scraper"),
-            _spec("dashboard", required_plugins=["scraper"]),
-        ]
-        # Plugins recorded in ``_plugins`` answer key.
-        answers = {
-            "_plugins": [{"name": "scraper"}, {"name": "dashboard"}],
-        }
-
-        deps = reverse_dependents("scraper", candidates, answers)
-        assert deps == ["dashboard"]
-
-    def test_required_component_dependency_detected(self) -> None:
-        candidates = [
-            _spec("auth", required_components=["database"]),
-        ]
-        answers = {"include_auth": True, "include_database": True}
-
-        deps = reverse_dependents("database", candidates, answers)
-        assert deps == ["auth"]
-
-    def test_uninstalled_dependent_ignored(self) -> None:
-        """A spec that *would* depend on the target but isn't installed
-        in the project doesn't count — removing the target is safe."""
-        candidates = [
-            _spec("auth"),
-            _spec("insights", required_services=["auth"]),
-        ]
-        # insights is not installed.
-        answers = {"include_auth": True, "include_insights": False}
-
-        assert reverse_dependents("auth", candidates, answers) == []
-
-    def test_self_excluded(self) -> None:
-        """A spec doesn't count itself as a reverse-dependent (defensive
-        — this would only happen with a malformed self-referential spec,
-        but the helper should still handle it)."""
-        candidates = [_spec("auth", required_services=["auth"])]
-        answers = {"include_auth": True}
-
-        assert reverse_dependents("auth", candidates, answers) == []
-
-    def test_constraint_versions_stripped(self) -> None:
-        """``required_plugins=["scraper>=1.0"]`` matches target
-        ``"scraper"`` — version constraints don't break the lookup."""
-        candidates = [
-            _spec("scraper"),
-            _spec("dashboard", required_plugins=["scraper>=1.0"]),
-        ]
-        answers = {"_plugins": [{"name": "scraper"}, {"name": "dashboard"}]}
-
-        deps = reverse_dependents("scraper", candidates, answers)
-        assert deps == ["dashboard"]
+@pytest.mark.parametrize(
+    ("wanted", "running"),
+    [
+        ("", "0.6.11"),
+        (">=0.6,<0.8", "0.7.0"),
+        (">=0.6,<0.8", "0.7.2"),
+        # It names a pre-release, so it takes one, as pip does.
+        (">=0.7.0rc1", "0.7.0rc2"),
+    ],
+)
+def test_an_aegis_the_plugin_runs_on(wanted: str, running: str) -> None:
+    spec = plugin("scraper", aegis_version=wanted)
+    assert check_aegis_version_compat(spec, running) == (True, "")
 
 
-class TestCheckAegisVersionCompat:
-    def test_empty_constraint_is_compatible(self) -> None:
-        """Plugins predating #777 declare no constraint — install
-        unconditionally, no warnings."""
-        spec = _spec("legacy")  # aegis_version="" by default
-        compatible, msg = check_aegis_version_compat(
-            spec, current_aegis_version="0.6.11"
-        )
-        assert compatible
-        assert msg == ""
+@pytest.mark.parametrize(
+    ("wanted", "running"),
+    [
+        (">=0.7", "0.6.11"),
+        ("<0.7", "0.7.2"),
+        # A pre-release is not in a range of stable ones, as pip has it.
+        (">=0.6,<0.8", "0.7.0rc1"),
+    ],
+)
+def test_an_aegis_the_plugin_does_not_run_on(wanted: str, running: str) -> None:
+    spec = plugin("scraper", aegis_version=wanted)
+    compatible, why = check_aegis_version_compat(spec, running)
+    assert not compatible
+    assert all(said in why for said in ("'scraper'", wanted, running))
 
-    def test_satisfied_constraint_is_compatible(self) -> None:
-        spec = _spec("scraper", aegis_version=">=0.6,<0.8")
-        compatible, msg = check_aegis_version_compat(
-            spec, current_aegis_version="0.7.2"
-        )
-        assert compatible
-        assert msg == ""
 
-    def test_outside_lower_bound_rejected(self) -> None:
-        spec = _spec("scraper", aegis_version=">=0.7")
-        compatible, msg = check_aegis_version_compat(
-            spec, current_aegis_version="0.6.11"
-        )
-        assert not compatible
-        assert "scraper" in msg
-        assert ">=0.7" in msg
-        assert "0.6.11" in msg
-
-    def test_outside_upper_bound_rejected(self) -> None:
-        spec = _spec("scraper", aegis_version="<0.7")
-        compatible, msg = check_aegis_version_compat(
-            spec, current_aegis_version="0.7.2"
-        )
-        assert not compatible
-        assert "<0.7" in msg
-
-    def test_invalid_specifier_string_rejected(self) -> None:
-        spec = _spec("scraper", aegis_version="not a real spec")
-        compatible, msg = check_aegis_version_compat(
-            spec, current_aegis_version="0.6.11"
-        )
-        assert not compatible
-        assert "invalid aegis_version" in msg
-
-    def test_pre_release_excluded_by_default(self) -> None:
-        """``packaging.SpecifierSet`` rejects pre-releases by default,
-        matching pip behaviour. The wrapper inherits that — a CLI on
-        ``0.7.0rc1`` is treated as outside ``>=0.6,<0.8`` even though
-        the stable ``0.7.0`` would satisfy. Plugin authors who want to
-        accept pre-releases would have to widen their constraint
-        explicitly; we don't second-guess pip here."""
-        spec = _spec("scraper", aegis_version=">=0.6,<0.8")
-        compatible, msg = check_aegis_version_compat(
-            spec, current_aegis_version="0.7.0rc1"
-        )
-        assert not compatible
-        assert "0.7.0rc1" in msg
-
-    def test_pre_release_accepted_when_the_constraint_names_one(self) -> None:
-        """A constraint that itself names a pre-release accepts them, as
-        pip does: the author asked for it."""
-        spec = _spec("scraper", aegis_version=">=0.7.0rc1")
-        compatible, _ = check_aegis_version_compat(
-            spec, current_aegis_version="0.7.0rc2"
-        )
-        assert compatible
-
-    def test_stable_in_range_accepted(self) -> None:
-        spec = _spec("scraper", aegis_version=">=0.6,<0.8")
-        compatible, msg = check_aegis_version_compat(
-            spec, current_aegis_version="0.7.0"
-        )
-        assert compatible
-        assert msg == ""
+def test_a_version_range_that_cannot_be_read() -> None:
+    spec = plugin("scraper", aegis_version="not a real spec")
+    compatible, why = check_aegis_version_compat(spec, "0.6.11")
+    assert not compatible
+    assert "invalid aegis_version specifier 'not a real spec'" in why

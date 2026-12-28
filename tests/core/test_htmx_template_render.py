@@ -1,1251 +1,617 @@
-"""Render-time guards for the htmx web frontend gating (HF-03).
+"""The htmx web frontend, in a project that has it and in one that does not.
 
-Flet is CORE and always present: every test here also asserts the Flet
-wiring is untouched, because the one thing this gate must never do is
-gate Flet. With ``include_htmx`` off the rendered output carries no htmx
-trace at all; with it on, the htmx side (deps, the ``/`` mount, the
-``/static`` mount, health wiring, config) appears alongside Flet.
-
-The template tree itself lands in HF-04; HF-03 ships the gate plus a stub
-route so the mount is real.
+Flet is core: the pages are served beside it, and the one thing their gate
+must never do is gate Flet. How the pages behave is tested in the generated
+project (``tests/web``, ``tests/components/test_web_frontend.py``), where the
+code can be imported.
 """
 
-from __future__ import annotations
-
 import ast
+import json
 import re
 import shutil
+import subprocess
+import tomllib
 from pathlib import Path
-from typing import Any
 
 import pytest
-from jinja2 import Environment, FileSystemLoader
 
-from aegis.core.component_files import get_copier_defaults, get_template_path
+from aegis.core.component_files import (
+    get_component_cleanup_paths,
+    get_template_path,
+)
+from aegis.core.components import COMPONENTS
+from aegis.core.post_gen_tasks import cleanup_components
+from aegis.core.services import SERVICES
+from tests.core._compose import load, render
 
-PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
-
-# The property is "Flet owns /dashboard", not what the local is called.
-FLET_MOUNT = "app.mount(DASHBOARD_PATH, DashboardScriptsMiddleware(flet_app))"
-
-
-def _env() -> Environment:
-    # keep_trailing_newline mirrors Copier's own default (copier/_template.py),
-    # so a render here matches what a generated project actually receives.
-    return Environment(
-        loader=FileSystemLoader(str(get_template_path())),
-        trim_blocks=False,
-        lstrip_blocks=False,
-        keep_trailing_newline=True,
-    )
-
-
-def _render(path: str, context: dict[str, Any]) -> str:
-    return _env().get_template(f"{PROJECT_SLUG_PLACEHOLDER}/{path}").render(context)
+PROJECT = get_template_path() / "{{ project_slug }}"
+WEB = "app/components/web_frontend"
+TREE = PROJECT / WEB
+AUTH_PAGES = TREE / "templates/pages/auth"
+PAGES = f"{WEB}/routes/pages.py.jinja"
+MAIN = "app/integrations/main.py.jinja"
+STARTUP = "app/components/backend/startup"
+DEV_COMPOSE = "docker-compose.dev.yml.jinja"
 
 
-def _ctx(**overrides: Any) -> dict[str, Any]:
-    return {**get_copier_defaults(), "include_htmx": False, **overrides}
+def _source(path: str) -> str:
+    return (TREE / path).read_text()
 
 
-def _blank_lines_between(rendered: str, first: str, second: str) -> int:
-    """Blank lines separating the first line containing ``first`` from the
-    next line containing ``second``.
-
-    Anchored on the gate's actual property - adjacency - rather than on the
-    full import statements. Matching those verbatim made this test fail the
-    moment the imports grew a ``# noqa`` comment, which says nothing about
-    whitespace control and everything about the anchor being too literal.
-    """
-    lines = rendered.split("\n")
-    start = next(i for i, line in enumerate(lines) if first in line)
-    end = next(
-        i for i, line in enumerate(lines[start + 1 :], start + 1) if second in line
-    )
-    return sum(1 for line in lines[start + 1 : end] if not line.strip())
+def _missing(texts: list[str], text: str | list[str]) -> list[str]:
+    return [each for each in texts if each not in text]
 
 
-class TestHtmxOffLeavesNoTrace:
-    """The default project must render exactly as it did pre-HF-03."""
-
-    def test_main_has_no_htmx_mount(self) -> None:
-        rendered = _render("app/integrations/main.py.jinja", _ctx())
-        assert "web_frontend" not in rendered
-        assert "htmx" not in rendered.lower()
-
-    def test_main_keeps_flet_wiring(self) -> None:
-        rendered = _render("app/integrations/main.py.jinja", _ctx())
-        assert FLET_MOUNT in rendered
-        assert "await flet_fastapi.app_manager.start()" in rendered
-        assert "create_frontend_app()" in rendered
-
-    def test_pyproject_has_no_htmx_deps(self) -> None:
-        rendered = _render("pyproject.toml.jinja", _ctx())
-        assert "jinja2" not in rendered.lower()
-
-    def test_pyproject_keeps_flet_unconditional(self) -> None:
-        # Version-agnostic on purpose: a flet bump is not an htmx regression.
-        rendered = _render("pyproject.toml.jinja", _ctx())
-        assert '"flet[all]' in rendered
-
-    def test_config_has_no_htmx_settings(self) -> None:
-        rendered = _render("app/core/config.py.jinja", _ctx())
-        assert "WEB_TEMPLATES_DIR" not in rendered
-        assert "WEB_STATIC_DIR" not in rendered
-
-    def test_config_keeps_flet_assets_dir(self) -> None:
-        rendered = _render("app/core/config.py.jinja", _ctx())
-        assert "FLET_ASSETS_DIR:" in rendered
-
-    def test_health_has_no_web_frontend_entry(self) -> None:
-        """Neither the registry nor the checks it registers may mention it."""
-        for template in (
-            "app/components/backend/startup/component_health.py.jinja",
-            "app/components/backend/startup/health_components.py.jinja",
-        ):
-            assert "web_frontend" not in _render(template, _ctx()), template
-
-    def test_health_keeps_flet_frontend_check(self) -> None:
-        rendered = _render(
-            "app/components/backend/startup/health_components.py.jinja", _ctx()
-        )
-        assert "frontend_component_health" in rendered
-
-    def test_ui_label_is_flet_only(self) -> None:
-        rendered = _render("app/services/system/ui.py.jinja", _ctx())
-        assert 'ComponentName.FRONTEND: "Flet",' in rendered
-        assert "htmx" not in rendered.lower()
-
-    def test_import_gate_is_whitespace_controlled(self) -> None:
-        """A ``{% if %}`` without the ``-`` leaves a blank line behind when
-        the gate is off, so the default project would diff against every
-        already-generated one. The import gate is the check: with htmx off
-        the two imports it sits between must stay adjacent.
-        """
-        rendered = _render("app/integrations/main.py.jinja", _ctx())
-        assert (
-            _blank_lines_between(
-                rendered, "import create_frontend_app", "from app.core.config import"
-            )
-            == 0
-        )
-
-
-class TestHtmxOnAddsWebFrontend:
-    """``include_htmx`` adds the htmx side without disturbing Flet."""
-
-    def test_main_mounts_htmx_router_at_root(self) -> None:
-        rendered = _render("app/integrations/main.py.jinja", _ctx(include_htmx=True))
-        assert "web_frontend" in rendered
-        assert "include_router" in rendered
-
-    def test_import_gate_is_whitespace_controlled(self) -> None:
-        """Mirror of the htmx-off case: the gated import block slots between
-        its neighbours without opening a blank line on either side."""
-        rendered = _render("app/integrations/main.py.jinja", _ctx(include_htmx=True))
-        assert (
-            _blank_lines_between(
-                rendered,
-                "import create_frontend_app",
-                "from app.components.web_frontend",
-            )
-            == 0
-        )
-        assert (
-            _blank_lines_between(
-                rendered,
-                "from app.components.web_frontend",
-                "from app.core.config import",
-            )
-            == 0
-        )
-
-    def test_main_mounts_static(self) -> None:
-        rendered = _render("app/integrations/main.py.jinja", _ctx(include_htmx=True))
-        assert '"/static"' in rendered
-
-    def test_main_keeps_flet_dashboard_mount(self) -> None:
-        """The exact Pulse layout: htmx at /, Overseer still at /dashboard."""
-        rendered = _render("app/integrations/main.py.jinja", _ctx(include_htmx=True))
-        assert FLET_MOUNT in rendered
-        assert "await flet_fastapi.app_manager.start()" in rendered
-
-    def test_pyproject_adds_jinja2(self) -> None:
-        rendered = _render("pyproject.toml.jinja", _ctx(include_htmx=True))
-        assert "jinja2" in rendered.lower()
-
-    def test_pyproject_adds_multipart(self) -> None:
-        rendered = _render("pyproject.toml.jinja", _ctx(include_htmx=True))
-        assert "python-multipart" in rendered
-
-    def test_pyproject_multipart_not_duplicated_when_auth_also_on(self) -> None:
-        """auth already pulls python-multipart; htmx must extend that gate,
-        not emit a second pin (a duplicate dep breaks uv resolution)."""
-        rendered = _render(
-            "pyproject.toml.jinja", _ctx(include_htmx=True, include_auth=True)
-        )
-        assert rendered.count("python-multipart==") == 1
-
-    def test_config_adds_htmx_dirs_and_keeps_flet(self) -> None:
-        rendered = _render("app/core/config.py.jinja", _ctx(include_htmx=True))
-        assert "WEB_TEMPLATES_DIR" in rendered
-        assert "WEB_STATIC_DIR" in rendered
-        assert "FLET_ASSETS_DIR:" in rendered
-
-    def test_health_registers_web_frontend(self) -> None:
-        rendered = _render(
-            "app/components/backend/startup/component_health.py.jinja",
-            _ctx(include_htmx=True),
-        )
-        assert "register_health_check(ComponentName.WEB_FRONTEND" in rendered
-
-    def test_health_web_frontend_checks_templates_and_manifest(self) -> None:
-        rendered = _render(
-            "app/components/backend/startup/health_components.py.jinja",
-            _ctx(include_htmx=True),
-        )
-        assert "manifest.json" in rendered
-        assert "WEB_TEMPLATES_DIR" in rendered
-
-    def test_ui_label_mentions_both_frontends(self) -> None:
-        rendered = _render("app/services/system/ui.py.jinja", _ctx(include_htmx=True))
-        assert "htmx" in rendered.lower()
-        # Flet is still named — the label describes both, not htmx alone.
-        assert "Flet" in rendered
+@pytest.mark.parametrize(
+    ("path", "always", "added", "traces"),
+    [
+        (
+            MAIN,
+            [
+                # Flet owns /dashboard.
+                "app.mount(DASHBOARD_PATH, DashboardScriptsMiddleware(flet_app))",
+                "await flet_fastapi.app_manager.start()",
+                "create_frontend_app()",
+            ],
+            ["app.include_router(create_web_frontend_app())", '"/static"'],
+            ["web_frontend", "htmx"],
+        ),
+        (
+            "pyproject.toml.jinja",
+            ['"flet[all]', '"python-multipart=='],
+            # The last three: the page tests' DOM, and the asset watcher.
+            ['"jinja2>=', '"lxml>=', '"cssselect>=', '"watchdog=='],
+            ["jinja2", "lxml", "cssselect"],
+        ),
+        (
+            "app/core/config.py.jinja",
+            ["FLET_ASSETS_DIR:"],
+            ["WEB_TEMPLATES_DIR", "WEB_STATIC_DIR"],
+            [],
+        ),
+        (
+            f"{STARTUP}/component_health.py.jinja",
+            [],
+            [
+                "register_health_check(ComponentName.WEB_FRONTEND, "
+                "web_frontend_component_health)"
+            ],
+            ["web_frontend"],
+        ),
+        (
+            f"{STARTUP}/health_components.py.jinja",
+            ["async def frontend_component_health("],
+            ['"manifest.json"', "settings.WEB_TEMPLATES_DIR"],
+            ["web_frontend"],
+        ),
+        (
+            "Makefile.jinja",
+            [],
+            ["\nbuild-static:", "\nlint-frontend:", "\nformat-frontend:"],
+            ["biome", "djlint"],
+        ),
+        (
+            ".gitignore.jinja",
+            [],
+            ["\nnode_modules/\n", f"\n{WEB}/static/dist/"],
+            ["node_modules"],
+        ),
+        (
+            "scripts/entrypoint.sh.jinja",
+            [],
+            ['"$run_command" = "build-watch"', f"{WEB}.build_watch".replace("/", ".")],
+            ["build-watch"],
+        ),
+        (
+            "Dockerfile.jinja",
+            [],
+            ["FROM node:22-alpine AS css-build\n"],
+            ["css-build", "node", "web_frontend"],
+        ),
+        (
+            DEV_COMPOSE,
+            [],
+            ["\n  tailwind:\n", "\n  build-static-watcher:\n"],
+            ["tailwind", "build-static-watcher", "chokidar"],
+        ),
+    ],
+)
+def test_a_file_says_so_only_with_htmx(
+    path: str, always: list[str], added: list[str], traces: list[str]
+) -> None:
+    off, on = render(path), render(path, include_htmx=True)
+    assert _missing(always, off) == []
+    assert _missing([*always, *added], on) == []
+    assert _missing(added, off) == added
+    assert _missing(traces, off.lower()) == traces
+    if path.endswith(".py.jinja"):
+        ast.parse(off)
+        ast.parse(on)
 
 
-GATED_PYTHON_TEMPLATES = [
-    "app/integrations/main.py.jinja",
-    "app/core/config.py.jinja",
-    "app/components/backend/startup/component_health.py.jinja",
-    "app/components/backend/startup/health_components.py.jinja",
-    "app/services/system/ui.py.jinja",
-]
+def test_the_frontend_is_labelled_by_what_the_project_has() -> None:
+    path = "app/services/system/ui.py.jinja"
+    off, on = render(path), render(path, include_htmx=True)
+    assert 'ComponentName.FRONTEND: "Flet",' in off
+    assert "htmx" not in off.lower()
+    assert 'ComponentName.FRONTEND: "Flet + htmx",' in on
+    ast.parse(off)
+    ast.parse(on)
 
 
-@pytest.mark.parametrize("path", GATED_PYTHON_TEMPLATES)
-@pytest.mark.parametrize("include_htmx", [False, True])
-def test_gated_templates_render_valid_python(path: str, include_htmx: bool) -> None:
-    """Both sides of every htmx gate must parse.
+@pytest.mark.parametrize("htmx", [False, True])
+def test_the_gated_import_leaves_no_blank_line(htmx: bool) -> None:
+    """One would show as a change in every project generated before."""
+    main = render(MAIN, include_htmx=htmx)
+    after = main.split("import create_frontend_app", 1)[1]
+    between = after.split("from app.core.config import", 1)[0]
+    assert "\n\n" not in between
+    assert ("from app.components.web_frontend" in between) is htmx
 
-    A misplaced ``{%- if %}`` yields output that still contains the right
-    strings but no longer compiles; only parsing catches that.
-    """
-    ast.parse(_render(path, _ctx(include_htmx=include_htmx)))
+
+@pytest.mark.parametrize(
+    ("package", "parts"),
+    [
+        ("python-multipart", ["htmx"]),
+        ("python-multipart", ["htmx", "auth"]),
+        ("watchdog", ["worker"]),
+        ("watchdog", ["htmx", "worker"]),
+    ],
+)
+def test_a_package_two_parts_need_is_pinned_once(
+    package: str, parts: list[str]
+) -> None:
+    """uv does not resolve a project that names it twice."""
+    chosen = {f"include_{part}": True for part in parts}
+    assert render("pyproject.toml.jinja", **chosen).count(f'"{package}==') == 1
 
 
-def test_web_frontend_modules_are_valid_python() -> None:
-    """The tree ships as plain .py (copied verbatim, not Copier-rendered),
-    so nothing else parses it before a generated project imports it."""
-    root = _web_frontend_tree()
-    for source in sorted(root.rglob("*.py")):
+def test_the_projects_own_tests_of_it_come_with_it() -> None:
+    path = "tests/components/test_web_frontend.py.jinja"
+    assert render(path).strip() == ""
+    ast.parse(render(path, include_htmx=True))
+
+
+def test_the_pages_are_valid_python() -> None:
+    """Shipped as they are, so nothing else reads them before a project does."""
+    for source in TREE.rglob("*.py"):
         ast.parse(source.read_text(), filename=str(source))
 
 
-class TestWebFrontendCleanup:
-    """With htmx off the tree is deleted; the Flet frontend is never touched.
+@pytest.mark.parametrize("htmx", [False, True])
+def test_only_a_project_without_it_loses_its_files(tmp_path: Path, htmx: bool) -> None:
+    for folder in (WEB, "app/components/frontend"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "main.py").write_text(folder)
 
-    Deletion rides the spec's ``FileManifest`` through post-gen's Pattern A
-    loop, so there is no htmx-specific branch in ``cleanup_components``.
-    """
+    cleanup_components(tmp_path, {"include_htmx": htmx})
 
-    def test_spec_manifest_owns_the_web_frontend_tree(self) -> None:
-        from aegis.core.components import COMPONENTS
-
-        assert "app/components/web_frontend" in COMPONENTS["htmx"].files.primary
-
-    def test_spec_manifest_never_claims_the_flet_tree(self) -> None:
-        from aegis.core.components import COMPONENTS
-
-        for path in COMPONENTS["htmx"].files.primary:
-            assert not path.startswith("app/components/frontend")
-
-    def test_cleanup_deletes_web_frontend_when_off(self, tmp_path: Any) -> None:
-        from aegis.core.post_gen_tasks import cleanup_components
-
-        web = tmp_path / "app" / "components" / "web_frontend"
-        web.mkdir(parents=True)
-        (web / "router.py").write_text("stub")
-        flet = tmp_path / "app" / "components" / "frontend"
-        flet.mkdir(parents=True)
-        (flet / "main.py").write_text("flet")
-
-        cleanup_components(tmp_path, {"include_htmx": False})
-
-        assert not web.exists()
-        assert (flet / "main.py").read_text() == "flet"
-
-    def test_cleanup_keeps_web_frontend_when_on(self, tmp_path: Any) -> None:
-        from aegis.core.post_gen_tasks import cleanup_components
-
-        web = tmp_path / "app" / "components" / "web_frontend"
-        web.mkdir(parents=True)
-        (web / "router.py").write_text("stub")
-
-        cleanup_components(tmp_path, {"include_htmx": True})
-
-        assert (web / "router.py").read_text() == "stub"
+    assert (tmp_path / WEB).exists() is htmx
+    left = {file.read_text() for file in tmp_path.rglob("main.py")}
+    assert left == {"app/components/frontend", *([WEB] if htmx else [])}
 
 
-def _web_frontend_tree() -> Path:
-    return (
-        get_template_path() / PROJECT_SLUG_PLACEHOLDER / "app/components/web_frontend"
-    )
+def test_what_it_owns() -> None:
+    """None of these is gated in itself: the list is what keeps them out of
+    a project without it."""
+    owned = COMPONENTS["htmx"].files.primary
+    assert {WEB, "tests/web", "package.json", "tailwind.config.js"} <= set(owned)
+    assert [p for p in owned if p.startswith("app/components/frontend")] == []
+
+
+@pytest.mark.parametrize(
+    ("folder", "files"),
+    [
+        (
+            WEB,
+            "__init__.py main.py assets.py filters.py rendering.py build.py "
+            "build_watch.py",
+        ),
+        # The package of fragments is there before there is one to put in it.
+        (f"{WEB}/routes", "__init__.py landing.py pages.py.jinja partials/__init__.py"),
+        (
+            f"{WEB}/static",
+            "css/app.css js/app.js js/charts.js js/auth.js favicon.png",
+        ),
+        (
+            f"{WEB}/templates",
+            "base.html layouts/page.html layouts/fragment.html pages/landing.html",
+        ),
+        (
+            f"{WEB}/templates/components/landing",
+            "navbar.html hero.html features.html footer.html",
+        ),
+        (
+            f"{WEB}/templates/pages/auth",
+            "_layout.html login.html register.html forgot_password.html "
+            "reset_password.html verify_email.html verify_pending.html",
+        ),
+        (
+            "tests/web",
+            "__init__.py conftest.py dom.py test_helpers.py test_render.py "
+            "test_feedback.py test_filters.py test_htmx_config.py "
+            "test_fragment_layout.py",
+        ),
+    ],
+)
+def test_what_ships(folder: str, files: str) -> None:
+    assert [f for f in files.split() if not (PROJECT / folder / f).is_file()] == []
+
+
+@pytest.mark.parametrize(
+    ("file", "macros"),
+    [
+        # Inputs, buttons and the controls that post as form fields.
+        (
+            "form.html",
+            "action button_classes cancel_button check_option checkbox checklist "
+            "control date_input field file_button filter_input form_footer "
+            "form_section hidden_fields honeypot human_check money_input "
+            "no_autofill number_input or_divider password_input primary_button "
+            "range_chips range_form search_input select select_field slider "
+            "submit_button text_input textarea wizard wizard_step",
+        ),
+        # What holds content, not what collects it.
+        (
+            "layout.html",
+            "appearance_head avatar badge card chart chart_data chart_dot "
+            "chart_panel chat_scripts chip code_block command confirm copy_button "
+            "copy_icon dialog dialog_back dialog_title drawer drawer_sync dropdown "
+            "facts figures fold fold_mark goto health_badge highlighted hint_panel "
+            "hover_hint info_tooltip interactive_body interactive_head lazy "
+            "menu_heading menu_item modal_scrim page_header pick_item pick_menu "
+            "popover_panel progress ranked_rows resource_bar section_tabs "
+            "segment_bar sidebar_icon sparkline stat_row stat_tile stats_strip "
+            "status_dot tab_bar tab_item tab_panel tabbed theme_toggle timeline",
+        ),
+        (
+            "table.html",
+            "_cell _code _sorts _sub _tone data_table dense_cell dense_head "
+            "dense_heading pager sort_arrows table_row",
+        ),
+        # Telling the user what happened, in the page or out of band.
+        (
+            "feedback.html",
+            "empty_state error_banner loading_note oob page_progress toast_region",
+        ),
+    ],
+)
+def test_a_macro_is_in_the_file_of_its_concern(file: str, macros: str) -> None:
+    source = _source(f"templates/components/macros/{file}")
+    assert sorted(re.findall(r"{%-?\s*macro\s+(\w+)\(", source)) == macros.split()
+    assert not (TREE / "templates/components/macros.html").exists()
 
 
 def _layout_macro(name: str) -> str:
-    """One macro of the kit every layout shares (components/macros/layout.html)."""
-    macros = (
-        _web_frontend_tree() / "templates/components/macros/layout.html"
-    ).read_text()
-    start = macros.index(f"{{% macro {name}(")
-    return macros[start : macros.index("{% endmacro %}", start)]
-
-
-class TestWebFrontendScaffolding:
-    """The shape the web_frontend tree ships in.
-
-    Runtime behaviour (static() resolution, cache headers, the index route)
-    is covered inside the generated project by
-    ``tests/components/test_web_frontend.py``, where the code is importable.
-    These pin what ships, and that the port stayed generic.
-    """
-
-    def test_ships_scaffolding_modules(self) -> None:
-        root = _web_frontend_tree()
-        for rel in (
-            "__init__.py",
-            "main.py",
-            "assets.py",
-            "filters.py",
-            "rendering.py",
-            "routes/__init__.py",
-            # Gated: the auth handlers only exist when the auth service does.
-            "routes/pages.py.jinja",
-            # Empty package on purpose: it establishes the htmx-fragment
-            # convention before there are fragments to put in it.
-            "routes/partials/__init__.py",
-        ):
-            assert (root / rel).is_file(), rel
-
-    def test_ships_template_and_static_asset(self) -> None:
-        root = _web_frontend_tree()
-        for rel in (
-            "templates/base.html",
-            "templates/layouts/page.html",
-            "templates/layouts/fragment.html",
-            "templates/pages/landing.html",
-            "templates/components/macros/form.html",
-            "templates/components/macros/layout.html",
-            "templates/components/macros/table.html",
-            "templates/components/macros/feedback.html",
-            "static/js/charts.js",
-            "templates/components/landing/navbar.html",
-            "templates/components/landing/hero.html",
-            "templates/components/landing/features.html",
-            "templates/components/landing/footer.html",
-            "static/css/app.css",
-            "static/js/app.js",
-            "static/favicon.png",
-        ):
-            assert (root / rel).is_file(), rel
-
-    def test_macro_kit_is_split_by_concern(self) -> None:
-        """One file per concern under components/macros/, one macro per
-        control. The old single macros.html is gone."""
-        import re
-
-        root = _web_frontend_tree() / "templates/components"
-        assert not (root / "macros.html").exists()
-        expected = {
-            # Inputs, buttons and the controls that post as form fields.
-            "form.html": {
-                "action",
-                "button_classes",
-                "control",
-                "cancel_button",
-                "checkbox",
-                "file_button",
-                "check_option",
-                "checklist",
-                "date_input",
-                "field",
-                "form_footer",
-                "form_section",
-                "hidden_fields",
-                "honeypot",
-                "human_check",
-                "money_input",
-                "no_autofill",
-                "number_input",
-                "or_divider",
-                "password_input",
-                "primary_button",
-                "range_chips",
-                "range_form",
-                "search_input",
-                "filter_input",
-                "select",
-                "select_field",
-                "slider",
-                "submit_button",
-                "text_input",
-                "textarea",
-                "wizard",
-                "wizard_step",
-            },
-            # Structure and chrome: what holds content, not what collects it.
-            "layout.html": {
-                "badge",
-                "card",
-                "avatar",
-                "chart",
-                "chart_data",
-                "chart_dot",
-                "chart_panel",
-                "chip",
-                "fold",
-                "fold_mark",
-                "interactive_head",
-                "interactive_body",
-                "chat_scripts",
-                "code_block",
-                "highlighted",
-                "command",
-                "goto",
-                "confirm",
-                "copy_button",
-                "copy_icon",
-                "sparkline",
-                "dialog",
-                "drawer",
-                "drawer_sync",
-                "dialog_title",
-                "dialog_back",
-                "dropdown",
-                "facts",
-                "figures",
-                "health_badge",
-                "hint_panel",
-                "hover_hint",
-                "info_tooltip",
-                "lazy",
-                "menu_heading",
-                "menu_item",
-                "pick_item",
-                "pick_menu",
-                "modal_scrim",
-                "page_header",
-                "popover_panel",
-                "progress",
-                "ranked_rows",
-                "segment_bar",
-                "resource_bar",
-                "section_tabs",
-                "sidebar_icon",
-                "stat_row",
-                "timeline",
-                "stat_tile",
-                "stats_strip",
-                "status_dot",
-                "tab_bar",
-                "tab_item",
-                "tabbed",
-                "tab_panel",
-                "theme_toggle",
-                "appearance_head",
-            },
-            "table.html": {
-                "_cell",
-                "_code",
-                "_sorts",
-                "_sub",
-                "_tone",
-                "data_table",
-                "dense_cell",
-                "dense_head",
-                "dense_heading",
-                "pager",
-                "sort_arrows",
-                "table_row",
-            },
-            # Telling the user what happened, including the out-of-band
-            # wrapper the row-action responses use to say it.
-            "feedback.html": {
-                "empty_state",
-                "error_banner",
-                "loading_note",
-                "oob",
-                "page_progress",
-                "toast_region",
-            },
-        }
-        for name, macros in expected.items():
-            source = (root / "macros" / name).read_text()
-            assert set(re.findall(r"{%-?\s*macro\s+(\w+)\(", source)) == macros, name
-
-    def test_base_layout_declares_the_block_structure(self) -> None:
-        source = (_web_frontend_tree() / "templates/base.html").read_text()
-        for block in (
-            "title",
-            "favicon",
-            "head_extra",
-            "navbar",
-            "page_body",
-            "content",
-            "footer",
-            "scripts",
-        ):
-            assert f"{{% block {block} %}}" in source, block
-
-    def test_main_is_valid_python(self) -> None:
-        ast.parse((_web_frontend_tree() / "main.py").read_text())
-
-    def test_base_layout_resolves_assets_through_static_global(self) -> None:
-        """Assets go through static() so they pick up fingerprinted URLs once
-        an asset build exists, rather than being hardcoded."""
-        html = (_web_frontend_tree() / "templates/base.html").read_text()
-        assert "static('favicon.png')" in html
-        # The rest come through the macros every layout shares.
-        shared = {
-            "appearance_head(default_theme)": ("js/theme.js", "dist/app.css"),
-            "interactive_head()": ("css/app.css",),
-            "interactive_body()": ("js/app.js",),
-        }
-        for call, assets in shared.items():
-            assert call in html, call
-            kit = _layout_macro(call.split("(")[0])
-            for asset in assets:
-                assert f"static('{asset}')" in kit, asset
-
-    def test_landing_extends_the_base_layout(self) -> None:
-        html = (_web_frontend_tree() / "templates/pages/landing.html").read_text()
-        assert '{% extends "base.html" %}' in html
-
-    def test_landing_is_composed_from_includes(self) -> None:
-        html = (_web_frontend_tree() / "templates/pages/landing.html").read_text()
-        for part in ("navbar", "hero", "features", "footer"):
-            assert f'{{% include "components/landing/{part}.html" %}}' in html, part
-
-    def test_landing_copy_comes_from_copier_answers(self) -> None:
-        """No hardcoded product copy: the name and description are the
-        project's own, so a fresh project reads as itself."""
-        root = _web_frontend_tree() / "templates"
-        hero = (root / "components/landing/hero.html").read_text()
-        assert "{{ project_name }}" in hero
-        assert "{{ project_description }}" in hero
-
-    def test_port_is_de_pulsed(self) -> None:
-        """The scaffolding is generic: Pulse's product-specific globals,
-        filters and routes must not have come across with it.
-        """
-        source = (_web_frontend_tree() / "main.py").read_text().lower()
-        for banned in (
-            "plausible",
-            "docs_url",
-            "markdown",
-            "nh3",
-            "onboarding",
-            "genesis",
-            "stack_meta",
-            "country_flag",
-            "chip_label",
-            # localdt needs a user model; it lands behind the auth gate.
-            "localdt",
-        ):
-            assert banned not in source, banned
-
-
-class TestNodePipeline:
-    """The Tailwind/DaisyUI/Biome pipeline (HF-07).
-
-    Tailwind is precompiled, never CDN-JIT, so these pin the pieces that
-    make an ahead-of-time build possible and correct.
-    """
-
-    def _root(self) -> Path:
-        return get_template_path() / PROJECT_SLUG_PLACEHOLDER
-
-    def test_package_json_pins_the_proven_versions(self) -> None:
-        """Tailwind must stay on 3.x: the DaisyUI 4 pairing is what is
-        proven, and Tailwind 4 changes the config format entirely."""
-        import json
-
-        rendered = _render("package.json.jinja", _ctx(include_htmx=True))
-        pkg = json.loads(rendered)
-        assert pkg["devDependencies"]["tailwindcss"].startswith("3.")
-        assert pkg["devDependencies"]["daisyui"].startswith("4.")
-        assert pkg["private"] is True
-        # devDeps only: this is a build tool, not a JS app.
-        assert "dependencies" not in pkg
-
-    def test_package_json_names_this_project(self) -> None:
-        import json
-
-        rendered = _render(
-            "package.json.jinja", _ctx(include_htmx=True, project_slug="demo")
-        )
-        assert json.loads(rendered)["name"] == "demo-css"
-
-    def test_build_script_writes_minified_css_where_static_looks(self) -> None:
-        """The build output path must match what static()/base.html expect,
-        or the page silently loads nothing."""
-        import json
-
-        pkg = json.loads(_render("package.json.jinja", _ctx(include_htmx=True)))
-        build = pkg["scripts"]["build"]
-        assert "app/components/web_frontend/static/input.css" in build
-        assert "app/components/web_frontend/static/dist/app.css" in build
-        assert "--minify" in build
-        assert "--watch" in pkg["scripts"]["watch"]
-
-    def test_tailwind_content_globs_cover_the_shipped_markup(self) -> None:
-        """A class Tailwind cannot see is a class it does not emit."""
-        source = (self._root() / "tailwind.config.js").read_text()
-        assert "./app/components/web_frontend/templates/**/*.html" in source
-        assert "./app/components/web_frontend/static/js/**/*.js" in source
-
-    def _tailwind_config(self) -> dict:
-        """tailwind.config.js evaluated in node, with its DaisyUI plugin
-        stubbed: the themes are generated at load, so read what it builds."""
-        import json
-        import shutil
-        import subprocess
-
-        node = shutil.which("node")
-        if node is None:
-            pytest.skip("node not installed")
-        assert node is not None
-        script = (
-            "const Module = require('module'); const load = Module._load;"
-            "Module._load = (r, ...a) => r === 'daisyui' ? {} : load(r, ...a);"
-            f"const c = require({json.dumps(str(self._root() / 'tailwind.config.js'))});"
-            "console.log(JSON.stringify({colors: c.theme.extend.colors.aegis,"
-            " themes: c.daisyui.themes}));"
-        )
-        out = subprocess.run(
-            [node, "-e", script], capture_output=True, text=True, check=True
-        ).stdout
-        return json.loads(out)
-
-    def test_tailwind_theme_carries_the_brand_palette(self) -> None:
-        """Colors are tokens: every aegis-* name reads a DaisyUI variable, so
-        a theme is config, not a class rewrite."""
-        colors = self._tailwind_config()["colors"]
-        for name in ("bg", "card", "border", "text", "muted", "teal", "amber", "error"):
-            assert colors[name].startswith("oklch(var(--"), name
-
-    def test_theme_blocks_define_the_same_tokens(self) -> None:
-        """Every generated theme (brand x mode) defines the same tokens."""
-        themes: dict[str, dict] = {}
-        for entry in self._tailwind_config()["themes"]:
-            themes.update(entry)
-        assert {"aegis-dark", "aegis-light"} <= set(themes)
-        keys = {name: set(theme) for name, theme in themes.items()}
-        first = next(iter(keys.values()))
-        assert all(k == first for k in keys.values()), keys
-        assert {"--aegis-scale", "--aegis-label-case"} <= first
-
-    def test_no_color_literals_outside_the_tokens(self) -> None:
-        """The single rebrand point stays single: no hex and no theme-blind
-        class (text-white, bg-black, red-500) anywhere in templates or JS."""
-        import re
-
-        root = _web_frontend_tree()
-        blind = re.compile(
-            r"\b(?:[\w-]+:)?(?:text|bg|border|ring|divide)-(?:white|black|gray-\d+|red-\d+)\b"
-        )
-        hexes = re.compile(r"#[0-9A-Fa-f]{6}\b")
-        for path in sorted(root.glob("templates/**/*.html")) + sorted(
-            root.glob("static/js/*.js")
-        ):
-            text = path.read_text()
-            assert not blind.search(text), (path.name, blind.search(text))
-            assert not hexes.search(text), (path.name, hexes.search(text))
-
-    def test_theme_script_precedes_the_stylesheet(self) -> None:
-        """Applies the stored theme before first paint; no dark flash for a
-        light-theme user. Sync on purpose."""
-        head = _layout_macro("appearance_head")
-        assert head.index("js/theme.js") < head.index("dist/app.css")
-        html = (_web_frontend_tree() / "templates/base.html").read_text()
-        assert "theme_toggle()" in html
-
-    def test_base_layout_requests_the_daisyui_theme(self) -> None:
-        """The default theme base.html asks for is one tailwind generates."""
-        import re
-
-        html = (_web_frontend_tree() / "templates/base.html").read_text()
-        match = re.search(r'<html[^>]*data-theme="([^"]+)"', html)
-        assert match, "base.html names no default theme"
-        assert match.group(1) == "{{ default_theme.name }}-dark"
-
-    def test_input_css_pulls_in_tailwind_layers(self) -> None:
-        source = (_web_frontend_tree() / "static/input.css").read_text()
-        for layer in (
-            "@tailwind base;",
-            "@tailwind components;",
-            "@tailwind utilities;",
-        ):
-            assert layer in source, layer
-        assert "@layer components" in source
-
-    def test_daisyui_form_controls_focus_without_a_second_border(self) -> None:
-        """DaisyUI 4 focuses ``.input``/``.select``/``.textarea`` with a 2px
-        outline offset outside the border, which reads as a second border.
-        One rule turns it off for all of them, the way the house controls
-        already focus (the border turns teal)."""
-        source = re.sub(
-            r"/\*.*?\*/",
-            "",
-            (_web_frontend_tree() / "static/input.css").read_text(),
-            flags=re.S,
-        )
-        selectors = {
-            sel.strip()
-            for match in re.finditer(r"([^{}]+)\{([^{}]*)\}", source)
-            if "outline-none" in match.group(2)
-            for sel in match.group(1).split(",")
-        }
-        for control in (".input", ".select", ".textarea"):
-            assert f"{control}:focus" in selectors, control
-
-    def test_every_file_picker_is_a_button(self) -> None:
-        """A file picker looks like every other button: the ``file_button``
-        macro, never DaisyUI's grey ``file-input``."""
-        styled = [
-            path.name
-            for path in (_web_frontend_tree() / "templates").rglob("*.html")
-            if "file-input" in path.read_text()
-        ]
-        assert not styled, styled
-
-    def test_biome_never_runs_unscoped(self) -> None:
-        """Biome with no path walks the whole project and rewrites every .js
-        it finds — including the docs scripts, which are not ours. post-gen
-        runs `make fix`, so an unscoped invocation reformats a user's files
-        the moment their project is generated.
-        """
-        import json
-        import re
-
-        makefile = _render("Makefile.jinja", _ctx(include_htmx=True))
-        for line in makefile.splitlines():
-            if "biome" not in line:
-                continue
-            assert "$(WEB_JS_DIR)" in line, f"unscoped biome: {line.strip()}"
-
-        pkg = json.loads(_render("package.json.jinja", _ctx(include_htmx=True)))
-        for name, script in pkg["scripts"].items():
-            if "biome" not in script:
-                continue
-            assert re.search(r"web_frontend/static/js", script), (
-                f"unscoped biome in npm script {name!r}: {script}"
-            )
-
-    @pytest.mark.skipif(shutil.which("npx") is None, reason="npx not installed")
-    def test_static_js_passes_the_projects_biome(self) -> None:
-        """A generated project's `make check` lints this JS with the Biome
-        its Makefile pins; an error there fails every htmx stack's check."""
-        import subprocess
-
-        makefile = _render("Makefile.jinja", _ctx(include_htmx=True))
-        match = re.search(r"@biomejs/biome@[\w.]+", makefile)
-        assert match, "Makefile no longer pins Biome"
-        js_dir = self._root() / "app/components/web_frontend/static/js"
-        result = subprocess.run(
-            ["npx", "--yes", match.group(), "lint", str(js_dir)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-3000:]
-
-    @pytest.mark.skipif(shutil.which("uvx") is None, reason="uvx not installed")
-    def test_templates_pass_the_projects_djlint(self) -> None:
-        """`make check` also runs djlint, at the version and with the
-        settings the project pins, over every htmx template."""
-        import subprocess
-        import tomllib
-
-        makefile = _render("Makefile.jinja", _ctx(include_htmx=True))
-        match = re.search(r"djlint@[\w.]+", makefile)
-        assert match, "Makefile no longer pins djlint"
-        pyproject = _render("pyproject.toml.jinja", _ctx(include_htmx=True))
-        section = pyproject.split("[tool.djlint]", 1)[1].split("\n[", 1)[0]
-        config = tomllib.loads(section)
-        templates = self._root() / "app/components/web_frontend/templates"
-        result = subprocess.run(
-            [
-                "uvx",
-                match.group(),
-                f"--profile={config['profile']}",
-                f"--ignore={config['ignore']}",
-                str(templates),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode == 0, result.stdout[-3000:]
-
-    def test_makefile_frontend_targets_are_htmx_only(self) -> None:
-        on = _render("Makefile.jinja", _ctx(include_htmx=True))
-        for target in ("build-static:", "lint-frontend:", "format-frontend:"):
-            assert target in on, target
-
-        off = _render("Makefile.jinja", _ctx())
-        for target in ("build-static:", "lint-frontend:", "format-frontend:"):
-            assert target not in off, target
-        assert "biome" not in off.lower()
-        assert "djlint" not in off.lower()
-
-    def test_gitignore_excludes_node_output_only_for_htmx(self) -> None:
-        on = _render(".gitignore.jinja", _ctx(include_htmx=True))
-        assert "node_modules/" in on
-        assert "app/components/web_frontend/static/dist/" in on
-
-        off = _render(".gitignore.jinja", _ctx())
-        assert "node_modules/" not in off
-
-    def test_build_static_fingerprints_after_compiling(self) -> None:
-        """Compile then fingerprint: hashing before Tailwind writes would
-        fingerprint the previous CSS."""
-        rendered = _render("Makefile.jinja", _ctx(include_htmx=True))
-        target = rendered.split("build-static:", 1)[1].split("\n\n", 1)[0]
-        assert "npm run build" in target
-        assert "python -m app.components.web_frontend.build" in target
-        assert target.index("npm run build") < target.index(
-            "python -m app.components.web_frontend.build"
-        )
-
-    def test_fingerprinting_modules_ship(self) -> None:
-        root = _web_frontend_tree()
-        assert (root / "build.py").is_file()
-        assert (root / "build_watch.py").is_file()
-
-    def test_watchdog_is_available_to_htmx_projects(self) -> None:
-        """The watcher imports watchdog; without the dep the dev service
-        dies on import."""
-        assert "watchdog" in _render("pyproject.toml.jinja", _ctx(include_htmx=True))
-        # And it still ships for worker-only projects, which had it first.
-        assert "watchdog" in _render("pyproject.toml.jinja", _ctx(include_worker=True))
-
-    def test_entrypoint_dispatches_build_watch_only_for_htmx(self) -> None:
-        on = _render("scripts/entrypoint.sh.jinja", _ctx(include_htmx=True))
-        assert '"$run_command" = "build-watch"' in on
-        assert "build_watch" in on
-
-        off = _render("scripts/entrypoint.sh.jinja", _ctx())
-        assert "build-watch" not in off
-
-    def test_pipeline_files_are_owned_by_the_manifest(self) -> None:
-        """package.json and tailwind.config.js carry no Jinja gate of their
-        own, so post-gen cleanup is the only thing keeping them out of
-        non-htmx projects."""
-        from aegis.core.components import COMPONENTS
-
-        primary = COMPONENTS["htmx"].files.primary
-        assert "package.json" in primary
-        assert "tailwind.config.js" in primary
-
-
-class TestDockerAndComposeWiring:
-    """The Docker CSS story (HF-09).
-
-    CSS is baked at image build so no Node reaches the runtime layer; two
-    dev-only services give hot rebuild instead.
-    """
-
-    def test_css_build_stage_compiles_ahead_of_time(self) -> None:
-        rendered = _render("Dockerfile.jinja", _ctx(include_htmx=True))
-        assert "FROM node:22-alpine AS css-build" in rendered
-        assert "npx tailwindcss" in rendered
-        assert "--minify" in rendered
-
-    def test_a_project_site_mounts_last_and_the_landing_steps_aside(self) -> None:
-        """A project's routes/site.py owns the root without standing in
-        front of any framework route: mounted after them all, the landing
-        (its own router) mounted only where there is no site."""
-        main = (_web_frontend_tree() / "main.py").read_text()
-        landing = main.index("find_spec(SITE) is None")
-        assert landing < main.index("include_router(pages_router")
-        assert main.index("include_router(pages_router") < main.index(
-            "find_spec(SITE) is not None"
-        )
-        assert (_web_frontend_tree() / "routes/landing.py").is_file()
-        pages = _render(
-            "app/components/web_frontend/routes/pages.py.jinja", _ctx(include_htmx=True)
-        )
-        assert '@router.get("/"' not in pages, "the landing is its own router"
-
-    def test_css_build_sees_everything_the_config_reads(self) -> None:
-        """The config reads the theme files at build; a path it reads that
-        the stage does not copy fails the image build. The dev watcher
-        lists the same paths, so a theme file edit rebuilds."""
-        rendered = _render("Dockerfile.jinja", _ctx(include_htmx=True))
-        stage = rendered.split("FROM python:", 1)[0]
-        watcher = (_web_frontend_tree() / "tailwind_watch.sh").read_text()
-        for folder in ("themes", "templates", "static/js"):
-            assert f"app/components/web_frontend/{folder}" in stage, folder
-            assert f"$WEB/{folder}" in watcher, folder
-
-    def test_runtime_layer_has_no_node(self) -> None:
-        """The whole point of a separate stage: the shipped image runs
-        Python only."""
-        rendered = _render("Dockerfile.jinja", _ctx(include_htmx=True))
-        runtime = rendered.split("FROM python:", 1)[1]
-        assert "npm " not in runtime
-        assert "npx " not in runtime
-        assert "node:" not in runtime
-
-    def test_runtime_overlays_css_then_fingerprints_it(self) -> None:
-        """Order matters: fingerprinting before the overlay would hash the
-        absent (or stale) stylesheet."""
-        rendered = _render("Dockerfile.jinja", _ctx(include_htmx=True))
-        overlay = rendered.index("COPY --from=css-build")
-        fingerprint = rendered.index("RUN python -m app.components.web_frontend.build")
-        assert overlay < fingerprint
-
-    def test_css_build_scans_the_sources_tailwind_needs(self) -> None:
-        """Tailwind only emits classes it can see; a source missing from
-        the stage silently drops styles from the image."""
-        rendered = _render("Dockerfile.jinja", _ctx(include_htmx=True))
-        stage = rendered.split("FROM python:", 1)[0]
-        for needed in (
-            "package.json",
-            "tailwind.config.js",
-            "app/components/web_frontend/static/input.css",
-            "app/components/web_frontend/templates",
-            "app/components/web_frontend/static/js",
-        ):
-            assert needed in stage, needed
-
-    def test_dockerfile_untouched_without_htmx(self) -> None:
-        rendered = _render("Dockerfile.jinja", _ctx())
-        assert "css-build" not in rendered
-        assert "node" not in rendered.lower()
-        assert "web_frontend" not in rendered
-        # Still a single-stage Python image.
-        assert rendered.count("FROM ") == 1
-
-    def test_dev_compose_runs_both_watchers(self) -> None:
-        rendered = _render("docker-compose.dev.yml.jinja", _ctx(include_htmx=True))
-        assert "tailwind:" in rendered
-        assert "build-static-watcher:" in rendered
-        # The chain that makes hot reload work: tailwind rewrites app.css
-        # (under its supervisor), the watcher re-fingerprints it.
-        assert "tailwind_watch.sh" in rendered
-        assert "build-watch" in rendered
-
-    def test_dev_tailwind_service_polls_for_docker_fs_events(self) -> None:
-        """Docker bind mounts don't deliver inotify events on macOS or
-        Windows; without polling the watcher never fires."""
-        rendered = _render("docker-compose.dev.yml.jinja", _ctx(include_htmx=True))
-        assert 'CHOKIDAR_USEPOLLING: "true"' in rendered
-        assert 'CHOKIDAR_INTERVAL: "1000"' in rendered
-
-    def test_dev_tailwind_node_modules_stay_off_the_host(self) -> None:
-        """npm install runs in the Linux container; on the bind mount its
-        binaries would land on a macOS or Windows host and break biome."""
-        on = _render("docker-compose.dev.yml.jinja", _ctx(include_htmx=True))
-        assert "tailwind-node-modules:/code/node_modules" in on
-        assert "\nvolumes:\n" in on
-        assert "  tailwind-node-modules:" in on
-        assert "tailwind-node-modules" not in _render(
-            "docker-compose.dev.yml.jinja", _ctx()
-        )
-
-    def test_dev_watchers_are_dev_profile_only(self) -> None:
-        rendered = _render("docker-compose.dev.yml.jinja", _ctx(include_htmx=True))
-        watcher_block = rendered.split("build-static-watcher:", 1)[1]
-        assert "profiles:" in watcher_block
-
-    def test_prod_compose_has_no_watchers(self) -> None:
-        """CSS is baked into the image at build time; a prod watcher would
-        be rebuilding assets on a production host."""
-        rendered = _render("docker-compose.prod.yml.jinja", _ctx(include_htmx=True))
-        assert "tailwind" not in rendered
-        assert "build-static-watcher" not in rendered
-
-    def test_compose_output_unchanged_without_htmx(self) -> None:
-        dev = _render("docker-compose.dev.yml.jinja", _ctx())
-        assert "tailwind" not in dev
-        assert "build-static-watcher" not in dev
-        assert "CHOKIDAR" not in dev
-
-    def test_htmx_adds_no_host_ports(self) -> None:
-        """The htmx frontend rides the existing webserver process and port;
-        a new host port would collide with resolve-ports.sh."""
-        off = _render("docker-compose.dev.yml.jinja", _ctx())
-        on = _render("docker-compose.dev.yml.jinja", _ctx(include_htmx=True))
-        assert on.count("ports:") == off.count("ports:")
-
-    def test_added_compose_services_carry_no_inline_comments(self) -> None:
-        """Component selection varies per project, so a comment written for
-        one stack misleads in another."""
-        rendered = _render("docker-compose.dev.yml.jinja", _ctx(include_htmx=True))
-        added = rendered.split("  tailwind:", 1)[1]
-        for line in added.splitlines():
-            assert not line.strip().startswith("#"), line
-
-
-class TestAuthPages:
-    """Auth pages (HF-10) — present only when htmx AND auth are both on."""
-
-    def test_auth_pages_ship(self) -> None:
-        root = _web_frontend_tree() / "templates/pages/auth"
-        for rel in (
-            "_layout.html",
-            "login.html",
-            "register.html",
-            "forgot_password.html",
-            "reset_password.html",
-            "verify_email.html",
-            "verify_pending.html",
-        ):
-            assert (root / rel).is_file(), rel
-
-    def test_auth_handlers_are_gated_on_the_auth_service(self) -> None:
-        off = _render("app/components/web_frontend/routes/pages.py.jinja", _ctx())
-        assert "/login" not in off
-        assert "api_login" not in off
-        assert "app.services.auth" not in off
-        assert "overseer_auth" not in off
-        # ...but the landing page still works without auth.
-        landing = (_web_frontend_tree() / "routes/landing.py").read_text()
-        assert 'name="pages/landing.html"' in landing
-
-    def test_auth_handlers_appear_with_auth(self) -> None:
-        on = _render(
-            "app/components/web_frontend/routes/pages.py.jinja",
-            _ctx(include_auth=True),
-        )
-        for route in ("/login", "/register", "/logout"):
-            assert f'"{route}"' in on, route
-
-    def test_verify_pending_comes_with_email_verification(self) -> None:
-        """Basic auth has no verification step, so no page waiting on one."""
-        basic = _render(
-            "app/components/web_frontend/routes/pages.py.jinja",
-            _ctx(include_auth=True, auth_level="basic"),
-        )
-        rbac = _render(
-            "app/components/web_frontend/routes/pages.py.jinja",
-            _ctx(include_auth=True, auth_level="rbac", include_auth_rbac=True),
-        )
-        assert '"/verify-pending"' not in basic
-        assert '"/verify-pending"' in rbac
-
-    def test_pages_render_valid_python_both_ways(self) -> None:
-        for auth in (False, True):
-            ast.parse(
-                _render(
-                    "app/components/web_frontend/routes/pages.py.jinja",
-                    _ctx(include_auth=auth),
-                )
-            )
-
-    def test_login_delegates_rather_than_reimplementing_auth(self) -> None:
-        """The API's login owns lockout, audit and token minting. A second
-        copy here would silently drift out of step with it."""
-        on = _render(
-            "app/components/web_frontend/routes/pages.py.jinja",
-            _ctx(include_auth=True),
-        )
-        assert "api_login" in on
-        assert "api_register" in on
-        # The giveaways of a reimplementation.
-        assert "verify_password" not in on
-        assert "create_access_token" not in on
-        assert "record_failed_login" not in on
-
-    def test_page_login_is_rate_limited_like_the_api(self) -> None:
-        """Delegation passes _rate_limit=None, so the page route must declare
-        the limiter itself or this path is an unthrottled way in."""
-        on = _render(
-            "app/components/web_frontend/routes/pages.py.jinja",
-            _ctx(include_auth=True),
-        )
-        assert "Depends(login_rate_limit)" in on
-        assert "Depends(register_rate_limit)" in on
-
-    def test_next_is_not_an_open_redirect(self) -> None:
-        on = _render(
-            "app/components/web_frontend/routes/pages.py.jinja",
-            _ctx(include_auth=True),
-        )
-        # The one local-path rule; its cases live in test_formatting.
-        assert "from app.core.formatting import site_path" in on
-        assert 'site_path(next, "/overseer")' in on
-
-    def test_no_default_deny_middleware(self) -> None:
-        """Page protection is opt-in via _current_user_or_redirect, matching
-        the API's contract. Two mechanisms would be one too many."""
-        on = _render(
-            "app/components/web_frontend/routes/pages.py.jinja",
-            _ctx(include_auth=True),
-        )
-        assert "_current_user_or_redirect" in on
-        assert "Middleware" not in on
-
-    def _form_tag(self, page: str) -> str:
-        """The page's <form ...> tag. Anchoring on the element rather than
-        the file keeps prose about forms (comments explaining what NOT to
-        do) from failing the test."""
-        import re
-
-        source = (_web_frontend_tree() / f"templates/pages/auth/{page}").read_text()
-        match = re.search(r"<form[^>]*>", source)
-        assert match, f"{page} has no form"
-        return match.group(0)
-
-    def test_login_uses_a_native_form_post(self) -> None:
-        """A fetch()-based submit silently kills the browser's save-password
-        prompt; the native POST + redirect is what triggers it."""
-        tag = self._form_tag("login.html")
-        assert 'action="/login"' in tag
-        assert 'method="post"' in tag
-        assert "@submit.prevent" not in tag
-        login = (_web_frontend_tree() / "templates/pages/auth/login.html").read_text()
-        assert 'autocomplete="current-password"' in login
-
-    def test_register_marks_the_password_as_new(self) -> None:
-        page = (_web_frontend_tree() / "templates/pages/auth/register.html").read_text()
-        assert 'action="/register" method="post"' in page
-        assert 'autocomplete="new-password"' in page
-
-    def test_auth_js_refresh_is_single_flight(self) -> None:
-        """Parallel 401s must share one refresh: the server rotates refresh
-        tokens with reuse detection, so a second concurrent call would replay
-        a just-rotated token and revoke the family."""
-        source = (_web_frontend_tree() / "static/js/auth.js").read_text()
-        assert "_refreshInFlight" in source
-        assert source.count("fetch('/api/v1/auth/refresh'") == 1
-
-    def test_auth_js_is_loaded_only_when_auth_is_enabled(self) -> None:
-        base = (_web_frontend_tree() / "templates/base.html").read_text()
-        assert "{% if auth_enabled %}" in base
-        assert "js/auth.js" in base
-
-    def test_auth_layout_hides_token_urls_from_crawlers(self) -> None:
-        layout = (
-            _web_frontend_tree() / "templates/pages/auth/_layout.html"
-        ).read_text()
-        assert 'content="noindex, nofollow"' in layout
-
-    def test_auth_files_are_owned_by_the_auth_service(self) -> None:
-        """htmx-without-auth must ship no auth pages or JS; the auth spec is
-        what removes them.
-
-        Since issue #814 these live in the ``include_htmx`` extras group (so
-        the add path only copies them into projects that actually ship the
-        htmx frontend), but ownership is unchanged: the cleanup footprint
-        (primary + extras) still covers them, so removing auth removes them.
-        """
-        from aegis.core.component_files import get_component_cleanup_paths
-        from aegis.core.services import SERVICES
-
-        htmx_extras = SERVICES["auth"].files.extras["include_htmx"]
-        assert "app/components/web_frontend/templates/pages/auth" in htmx_extras
-        assert "app/components/web_frontend/static/js/auth.js" in htmx_extras
-
-        cleanup = get_component_cleanup_paths("auth")
-        assert "app/components/web_frontend/templates/pages/auth" in cleanup
-        assert "app/components/web_frontend/static/js/auth.js" in cleanup
-
-    def test_auth_pages_carry_no_inline_scripts(self) -> None:
-        """Page behaviour lives in auth.js as Alpine.data components, so
-        the pages need no script re-execution and a CSP stays possible."""
-        root = _web_frontend_tree() / "templates/pages/auth"
-        for page in root.glob("*.html"):
-            assert "<script" not in page.read_text(), page.name
-        auth_js = (_web_frontend_tree() / "static/js/auth.js").read_text()
-        for component in (
-            "loginForm",
-            "registerForm",
-            "forgotForm",
-            "resetForm",
-            "verifyEmail",
-            "verifyPending",
-        ):
-            assert f"Alpine.data('{component}'" in auth_js, component
-
-    def test_auth_pages_carry_no_pulse_copy(self) -> None:
-        root = _web_frontend_tree() / "templates/pages/auth"
-        for page in root.glob("*.html"):
-            text = page.read_text().lower()
-            assert "pulse" not in text, page.name
-            assert "four sources" not in text, page.name
-
-
-class TestGeneratedWebTestKit:
-    """``tests/web/``: the hx client, DOM helpers, and the kit's own tests."""
-
-    FILES = (
-        "__init__.py",
-        "conftest.py",
-        "dom.py",
-        "test_helpers.py",
-        "test_render.py",
-        "test_feedback.py",
-        "test_filters.py",
-        "test_htmx_config.py",
-        "test_fragment_layout.py",
+    """One macro of the kit every layout shares."""
+    kit = _source("templates/components/macros/layout.html")
+    return kit.split(f"{{% macro {name}(", 1)[1].split("{% endmacro %}", 1)[0]
+
+
+def test_the_base_layout() -> None:
+    base = _source("templates/base.html")
+    assert set(re.findall(r"{% block (\w+) %}", base)) == {
+        "title",
+        "favicon",
+        "head_extra",
+        "body_class",
+        "navbar",
+        "page_body",
+        "content",
+        "footer",
+        "scripts",
+    }
+    assert "theme_toggle()" in base
+    # A theme Tailwind generates (below).
+    assert '<html lang="en" data-theme="{{ default_theme.name }}-dark">' in base
+    assert "{% if auth_enabled %}<script src=\"{{ static('js/auth.js') }}\">" in base
+
+    # Through static(): the fingerprinted URL, once there is a build.
+    assert "static('favicon.png')" in base
+    for call, assets in {
+        # In this order, and at once: the reader's theme is set before the
+        # first paint, with no flash of the other.
+        "appearance_head(default_theme)": ["js/theme.js", "dist/app.css"],
+        "interactive_head()": ["css/app.css"],
+        "interactive_body()": ["js/app.js"],
+    }.items():
+        assert call in base
+        macro = _layout_macro(call.split("(")[0])
+        at = [macro.index(f"static('{asset}')") for asset in assets]
+        assert at == sorted(at)
+
+
+def test_the_landing_page_reads_as_the_project() -> None:
+    landing = _source("templates/pages/landing.html")
+    assert '{% extends "base.html" %}' in landing
+    parts = re.findall(r'{% include "components/landing/(\w+).html" %}', landing)
+    assert parts == ["navbar", "hero", "features", "footer"]
+    hero = _source("templates/components/landing/hero.html")
+    assert _missing(["{{ project_name }}", "{{ project_description }}"], hero) == []
+
+
+def test_a_project_site_mounts_last_and_the_landing_steps_aside() -> None:
+    """A project's ``routes/site.py`` owns the root, in front of no route of
+    the framework's; the landing is mounted only where there is no site."""
+    main = _source("main.py")
+    order = [
+        main.index("find_spec(SITE) is None"),
+        main.index("include_router(pages_router"),
+        main.index("find_spec(SITE) is not None"),
+    ]
+    assert order == sorted(order)
+    # A router of its own, so it can step aside.
+    assert 'name="pages/landing.html"' in _source("routes/landing.py")
+    assert '@router.get("/"' not in render(PAGES, include_htmx=True)
+
+
+def test_nothing_of_the_app_it_was_ported_from_came_along() -> None:
+    # The last needs a user, so it is behind the auth gate.
+    names = "docs_url markdown nh3 stack_meta country_flag chip_label localdt"
+    words = ["plausible", "onboarding", "genesis", *names.split()]
+    assert _missing(words, _source("main.py").lower()) == words
+    for page in AUTH_PAGES.glob("*.html"):
+        text = page.read_text().lower()
+        assert _missing(["pulse", "four sources"], text) == ["pulse", "four sources"]
+
+
+def test_package_json_builds_the_css_and_no_more() -> None:
+    package = json.loads(render("package.json.jinja", include_htmx=True))
+    assert package["name"] == "demo-css"
+    assert package["private"] is True
+    assert "dependencies" not in package  # a build tool, not a JS app
+    # DaisyUI 4 goes with Tailwind 3; Tailwind 4 has another config format.
+    assert package["devDependencies"]["tailwindcss"].startswith("3.")
+    assert package["devDependencies"]["daisyui"].startswith("4.")
+    # From and to where the pages look for it.
+    files = f"-i ./{WEB}/static/input.css -o ./{WEB}/static/dist/app.css"
+    assert package["scripts"]["build"] == f"tailwindcss {files} --minify"
+    assert package["scripts"]["watch"] == f"tailwindcss {files} --watch"
+
+
+def test_biome_is_pointed_at_the_pages_js() -> None:
+    """With no path it rewrites every .js of the project, and generation runs
+    ``make fix``."""
+    package = json.loads(render("package.json.jinja", include_htmx=True))
+    scripts = [s for s in package["scripts"].values() if "biome" in s]
+    assert scripts
+    assert [s for s in scripts if f"{WEB}/static/js" not in s] == []
+    makefile = render("Makefile.jinja", include_htmx=True).splitlines()
+    lines = [line for line in makefile if "biome" in line]
+    assert lines
+    assert [line for line in lines if "$(WEB_JS_DIR)" not in line] == []
+
+
+def _lint(pin: str, *command: str) -> None:
+    """Run the linter ``make check`` runs, at the version the project pins."""
+    found = re.search(pin, render("Makefile.jinja", include_htmx=True))
+    assert found, f"the Makefile does not pin {pin}"
+    run = [each.replace("PINNED", found.group()) for each in command]
+    done = subprocess.run(run, capture_output=True, text=True)
+    assert done.returncode == 0, (done.stdout + done.stderr)[-3000:]
+
+
+@pytest.mark.skipif(shutil.which("npx") is None, reason="npx not installed")
+def test_the_js_passes_the_projects_biome() -> None:
+    js = str(TREE / "static/js")
+    _lint(r"@biomejs/biome@[\w.]+", "npx", "--yes", "PINNED", "lint", js)
+
+
+@pytest.mark.skipif(shutil.which("uvx") is None, reason="uvx not installed")
+def test_the_templates_pass_the_projects_djlint() -> None:
+    pyproject = tomllib.loads(render("pyproject.toml.jinja", include_htmx=True))
+    config = pyproject["tool"]["djlint"]
+    rules = [f"--profile={config['profile']}", f"--ignore={config['ignore']}"]
+    _lint(r"djlint@[\w.]+", "uvx", "PINNED", *rules, str(TREE / "templates"))
+
+
+def test_tailwind_reads_every_file_with_a_class_in_it() -> None:
+    """A class it cannot see is one it does not emit."""
+    config = (PROJECT / "tailwind.config.js").read_text()
+    globs = [f"./{WEB}/templates/**/*.html", f"./{WEB}/static/js/**/*.js"]
+    assert _missing(globs, config) == []
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_theme_is_a_set_of_tokens() -> None:
+    """The config makes the themes as it loads, so node reads it, its DaisyUI
+    plugin stubbed."""
+    script = (
+        "const Module = require('module'); const load = Module._load;"
+        "Module._load = (r, ...a) => r === 'daisyui' ? {} : load(r, ...a);"
+        f"const c = require({json.dumps(str(PROJECT / 'tailwind.config.js'))});"
+        "console.log(JSON.stringify([c.theme.extend.colors.aegis, c.daisyui.themes]));"
     )
-
-    def test_kit_ships(self) -> None:
-        root = get_template_path() / PROJECT_SLUG_PLACEHOLDER / "tests" / "web"
-        for rel in self.FILES:
-            assert (root / rel).is_file(), rel
-
-    def test_kit_is_owned_by_the_htmx_manifest(self) -> None:
-        """Plain .py files: only cleanup keeps them out of non-htmx stacks."""
-        from aegis.core.components import COMPONENTS
-
-        assert "tests/web" in COMPONENTS["htmx"].files.primary
-
-    def test_kit_deps_ride_the_dev_extra_only_with_htmx(self) -> None:
-        on = _render("pyproject.toml.jinja", _ctx(include_htmx=True))
-        off = _render("pyproject.toml.jinja", _ctx())
-        for dep in ("lxml", "cssselect"):
-            assert dep in on, dep
-            assert dep not in off, dep
+    done = subprocess.run(
+        ["node", "-e", script], capture_output=True, text=True, check=True
+    )
+    colors, listed = json.loads(done.stdout)
+    # Every color is a variable of the theme's: a theme is config, not new classes.
+    for name in ("bg", "card", "border", "text", "muted", "teal", "amber", "error"):
+        assert colors[name].startswith("oklch(var(--"), name
+    # Every theme, each in light and dark, sets the same ones.
+    themes = {name: set(theme) for entry in listed for name, theme in entry.items()}
+    assert {"aegis-dark", "aegis-light"} <= set(themes)
+    tokens = themes["aegis-dark"]
+    assert {"--aegis-scale", "--aegis-label-case"} <= tokens
+    assert [name for name, theme in themes.items() if theme != tokens] == []
 
 
-class TestGeneratedWebFrontendTests:
-    """The generated project ships its own tests for this code, gated."""
+def test_no_color_is_written_outside_the_tokens() -> None:
+    """No hex, and no class that is one color in every theme."""
+    literal = re.compile(
+        r"\b(?:[\w-]+:)?(?:text|bg|border|ring|divide)-"
+        r"(?:white|black|gray-\d+|red-\d+)\b|#[0-9A-Fa-f]{6}\b"
+    )
+    files = [*TREE.glob("templates/**/*.html"), *TREE.glob("static/js/*.js")]
+    found = {file.name: literal.findall(file.read_text()) for file in files}
+    assert {name: colors for name, colors in found.items() if colors} == {}
 
-    PATH = "tests/components/test_web_frontend.py.jinja"
 
-    def test_renders_empty_when_htmx_off(self) -> None:
-        assert _render(self.PATH, _ctx()).strip() == ""
+def test_the_stylesheet_tailwind_starts_from() -> None:
+    source = _source("static/input.css")
+    layers = [f"@tailwind {name};" for name in ("base", "components", "utilities")]
+    assert _missing([*layers, "@layer components"], source) == []
+    # DaisyUI 4 outlines a control in focus outside its border, which reads as
+    # a second border. The house's own turn teal instead.
+    rules = re.findall(
+        r"([^{}]+)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    )
+    plain = ",".join(names for names, rule in rules if "outline-none" in rule)
+    controls = [".input:focus", ".select:focus", ".textarea:focus"]
+    assert _missing(controls, [name.strip() for name in plain.split(",")]) == []
 
-    def test_renders_valid_python_when_htmx_on(self) -> None:
-        ast.parse(_render(self.PATH, _ctx(include_htmx=True)))
+
+def test_every_file_picker_is_a_button() -> None:
+    """The ``file_button`` macro, not DaisyUI's grey ``file-input``."""
+    pages = (TREE / "templates").rglob("*.html")
+    assert [page.name for page in pages if "file-input" in page.read_text()] == []
+
+
+def test_build_static_fingerprints_what_it_compiled() -> None:
+    """The other way round, it would hash the stylesheet before."""
+    makefile = render("Makefile.jinja", include_htmx=True)
+    target = makefile.split("\nbuild-static:", 1)[1].split("\n\n", 1)[0]
+    fingerprint = target.index("python -m app.components.web_frontend.build")
+    assert target.index("npm run build") < fingerprint
+
+
+def test_the_image_compiles_its_css_in_a_stage_of_its_own() -> None:
+    """So no Node reaches the image that ships."""
+    assert render("Dockerfile.jinja").count("FROM ") == 1
+    stage, runtime = render("Dockerfile.jinja", include_htmx=True).split(
+        "FROM python:", 1
+    )
+    assert _missing(["RUN npx tailwindcss", "--minify"], stage) == []
+    # All the config reads: a theme or a page it does not see fails the build,
+    # or drops styles from it.
+    read = ["themes", "templates", "static/js", "static/input.css"]
+    copied = ["package.json", "tailwind.config.js", *(f"{WEB}/{f}" for f in read)]
+    assert _missing([f"COPY {path} " for path in copied], stage) == []
+    # The dev watcher rebuilds on the same folders.
+    watched = [f"$WEB/{folder}" for folder in read[:3]]
+    assert _missing(watched, _source("tailwind_watch.sh")) == []
+
+    assert _missing(["npm ", "npx ", "node:"], runtime) == ["npm ", "npx ", "node:"]
+    fingerprint = runtime.index("RUN python -m app.components.web_frontend.build")
+    assert runtime.index("COPY --from=css-build") < fingerprint
+
+
+def test_dev_rebuilds_the_css_and_its_fingerprints() -> None:
+    """Tailwind rewrites app.css, and the watcher fingerprints it again."""
+    text = render(DEV_COMPOSE, include_htmx=True)
+    on, off = load(text), load(render(DEV_COMPOSE))
+    tailwind = on["services"].pop("tailwind")
+    watcher = on["services"].pop("build-static-watcher")
+    assert on["services"] == off["services"]
+
+    assert "tailwind_watch.sh" in tailwind["command"][-1]
+    assert watcher["command"] == ["build-watch"]
+    for service in (tailwind, watcher):
+        assert service["profiles"] == ["dev"]
+        # The webserver serves the pages: another port could be taken.
+        assert "ports" not in service
+    # A bind mount on macOS or Windows sends no file events.
+    assert tailwind["environment"]["CHOKIDAR_USEPOLLING"] == "true"
+    assert tailwind["environment"]["CHOKIDAR_INTERVAL"] == "1000"
+    # Off the host, which cannot run the container's Linux binaries.
+    assert "tailwind-node-modules:/code/node_modules" in tailwind["volumes"]
+    assert on["volumes"] == {"tailwind-node-modules": None}
+
+    # A comment written for one stack misleads in another.
+    assert not re.search(r"^\s*#", text.split("  tailwind:", 1)[1], re.M)
+
+
+def test_prod_rebuilds_nothing() -> None:
+    prod = render("docker-compose.prod.yml.jinja", include_htmx=True)
+    watchers = ["tailwind", "build-static-watcher"]
+    assert _missing(watchers, prod) == watchers
+
+
+def test_the_auth_pages_come_with_auth() -> None:
+    off = render(PAGES)
+    traces = ["/login", "api_login", "app.services.auth", "overseer_auth"]
+    assert _missing(traces, off) == traces
+    ast.parse(off)
+
+    on = render(PAGES, include_auth=True)
+    ast.parse(on)
+    has = [
+        *('"/login"', '"/register"', '"/logout"'),
+        # The API's own sign-in, which locks out, audits and mints the tokens.
+        *("await api_login(", "await api_register("),
+        # Called as a function it is not limited, so the page is.
+        *("Depends(login_rate_limit)", "Depends(register_rate_limit)"),
+        # Only a path of this site is gone back to (its cases: test_formatting).
+        "from app.core.formatting import site_path",
+        'site_path(next, "/overseer")',
+        # A page asks for a signed-in user itself, as an API route does.
+        "def _current_user_or_redirect(",
+    ]
+    assert _missing(has, on) == []
+    second_copies = ["verify_password", "create_access_token", "record_failed_login"]
+    lacks = [*second_copies, "Middleware"]
+    assert _missing(lacks, on) == lacks
+
+
+def test_a_page_waits_for_the_email_only_where_it_is_verified() -> None:
+    basic = render(PAGES, include_auth=True, auth_level="basic")
+    rbac = render(PAGES, include_auth=True, auth_level="rbac", include_auth_rbac=True)
+    assert '"/verify-pending"' not in basic
+    assert '"/verify-pending"' in rbac
+
+
+@pytest.mark.parametrize(
+    ("page", "autocomplete"),
+    [("login", "current-password"), ("register", "new-password")],
+)
+def test_a_password_is_posted_by_the_form_itself(page: str, autocomplete: str) -> None:
+    """The browser offers to save it on a real post, not on a fetch()."""
+    source = _source(f"templates/pages/auth/{page}.html")
+    forms = re.findall(r"<form[^>]*>", source)
+    [form] = [form for form in forms if f'action="/{page}"' in form]
+    assert 'method="post"' in form
+    assert "@submit.prevent" not in form
+    assert f'autocomplete="{autocomplete}"' in source
+
+
+def test_auth_js() -> None:
+    source = _source("static/js/auth.js")
+    # Requests refused together share one refresh: a second would replay the
+    # token the first replaced, which signs the person out everywhere.
+    assert "_refreshInFlight" in source
+    assert source.count("fetch('/api/v1/auth/refresh'") == 1
+    # What the pages do is here, so they need no script of their own and a
+    # content security policy stays possible.
+    pages = "loginForm registerForm forgotForm resetForm verifyEmail verifyPending"
+    assert _missing([f"Alpine.data('{p}'" for p in pages.split()], source) == []
+    inline = [p.name for p in AUTH_PAGES.glob("*.html") if "<script" in p.read_text()]
+    assert inline == []
+
+
+def test_a_crawler_keeps_no_url_with_a_token() -> None:
+    layout = _source("templates/pages/auth/_layout.html")
+    assert 'content="noindex, nofollow"' in layout
+
+
+def test_the_auth_pages_are_auths_to_add_and_to_remove() -> None:
+    """Added only beside the htmx frontend, and always removed."""
+    pages = {f"{WEB}/templates/pages/auth", f"{WEB}/static/js/auth.js"}
+    assert pages <= set(SERVICES["auth"].files.extras["include_htmx"])
+    assert pages <= set(get_component_cleanup_paths("auth"))
 
 
 def test_the_chat_surface_ships_with_ai_not_with_the_overseer() -> None:
-    """An app mounts the chat surface on its own pages, with or without auth
-    (``ChatSurface``), and so does Overseer, which never requires auth.
-    Listed under auth, an app without auth lost its whole chat on ``aegis
-    update``."""
-    from aegis.core.services import SERVICES
-
-    surface = {
-        "app/components/web_frontend/chat_surface.py",
-        "app/components/web_frontend/chat_models.py",
-        "app/components/web_frontend/routes/partials/chat_surface.py",
-        "app/components/web_frontend/routes/partials/chat_cards.py",
-        "app/components/web_frontend/routes/partials/chat_pastes.py",
-        "app/components/web_frontend/static/js/chat.js",
-        "app/components/web_frontend/static/js/voice.js",
-        "app/components/web_frontend/templates/components/macros/chat.html",
-        "app/components/web_frontend/templates/partials/chat",
-    }
-    auth = set(SERVICES["auth"].files.extras["include_htmx"])
-    ai = set(SERVICES["ai"].files.extras["include_htmx"])
-    assert surface & auth == set()
-    assert surface <= ai
-    assert "app/components/web_frontend/overseer_ai_chat.py" not in auth
-    assert "app/components/web_frontend/overseer_ai_chat.py" in ai
+    """An app mounts the chat on its own pages, with or without auth, and so
+    does Overseer. Listed under auth, an app without auth lost its whole chat
+    on ``aegis update``."""
+    names = (
+        "chat_surface.py chat_models.py overseer_ai_chat.py "
+        "routes/partials/chat_surface.py routes/partials/chat_cards.py "
+        "routes/partials/chat_pastes.py static/js/chat.js static/js/voice.js "
+        "templates/components/macros/chat.html templates/partials/chat"
+    )
+    surface = {f"{WEB}/{name}" for name in names.split()}
+    assert surface.isdisjoint(SERVICES["auth"].files.extras["include_htmx"])
+    assert surface <= set(SERVICES["ai"].files.extras["include_htmx"])

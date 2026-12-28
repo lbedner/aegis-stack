@@ -34,7 +34,7 @@ from app.services.research.models import (
     ResearchWatch,
 )
 from app.services.research.queries import watches_on
-from app.services.shared.queries import chunks, upsert
+from app.services.shared.queries import chunks, live_filters, upsert
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +201,7 @@ async def _save(
                     select(ResearchItem.external_id, ResearchItem.id).where(
                         ResearchItem.source == source,
                         col(ResearchItem.external_id).in_(chunk),
+                        *live_filters(ResearchItem, None, with_deleted=True),
                     )
                 )
             ).all()

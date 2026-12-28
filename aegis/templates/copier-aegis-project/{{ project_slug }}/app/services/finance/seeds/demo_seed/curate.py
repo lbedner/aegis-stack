@@ -30,6 +30,7 @@ from app.services.finance.seeds.demo_plan import (  # noqa: F401
     build_demo_ledger,
 )
 from app.services.finance.service import FinanceService
+from app.services.shared.queries import live
 
 
 async def _name_payees(
@@ -50,16 +51,12 @@ async def _name_payees(
         "Interest Charge",
         "Overdraft Fee",
     }
-    rows = (
-        await db.exec(
-            select(FinanceTransaction).where(
-                FinanceTransaction.account_id.in_(account_ids),
-                FinanceTransaction.deleted_at.is_(None),
-                FinanceTransaction.is_transfer.is_(False),
-                FinanceTransaction.merchant_id.is_(None),
-            )
-        )
-    ).all()
+    query = live(FinanceTransaction, None).where(
+        FinanceTransaction.account_id.in_(account_ids),
+        FinanceTransaction.is_transfer.is_(False),
+        FinanceTransaction.merchant_id.is_(None),
+    )
+    rows = (await db.exec(query)).all()
     by_name: dict[str, list[int]] = {}
     for txn in rows:
         if txn.name and txn.name not in bare and txn.id is not None:
@@ -91,14 +88,10 @@ async def _file_proposals(
     unusably, and a split for the mixed Target run. Filed as
     ``demo_seed`` so a clear can find them.
     """
-    rows = (
-        await db.exec(
-            select(FinanceTransaction).where(
-                FinanceTransaction.account_id.in_(account_ids),
-                FinanceTransaction.deleted_at.is_(None),
-            )
-        )
-    ).all()
+    query = live(FinanceTransaction, None).where(
+        FinanceTransaction.account_id.in_(account_ids)
+    )
+    rows = (await db.exec(query)).all()
     merchandise = await service.get_or_create_pfc_category("GENERAL_MERCHANDISE")
     food = await service.get_or_create_pfc_category("FOOD_AND_DRINK")
     filed = 0
@@ -172,7 +165,7 @@ async def _count_derived(db: AsyncSession, account_ids: list[int]) -> tuple[int,
     ).all()
     streams = (
         await db.exec(
-            select(FinanceRecurringStream).where(
+            live(FinanceRecurringStream, None, with_deleted=True).where(
                 FinanceRecurringStream.account_id.in_(account_ids)
             )
         )

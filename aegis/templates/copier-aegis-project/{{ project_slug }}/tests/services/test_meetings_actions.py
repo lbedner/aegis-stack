@@ -4,7 +4,7 @@ in the app, or on a runner on another machine. Asking one makes a run,
 claimed once by what runs it and finished with what it came back with."""
 
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -281,7 +281,9 @@ async def test_a_run_waits_on_a_runner_only_while_one_is_listening(
     (run,) = alone.runs
     assert not run.going and "No runner" in run.state
     assert not answering([alone])
-    assert {a.name: a.busy for a in alone.actions}["agent"]
+    busy = {a.name: a.busy for a in alone.actions}
+    assert [name for name, is_busy in busy.items() if is_busy] == ["agent"]
+    assert len(busy) > 1
 
     await a_runner_looked_in(async_db_session)
 
@@ -807,6 +809,75 @@ def test_a_line_is_asked_about_with_the_lines_either_side_of_it() -> None:
     assert line == ("Sam", 15, "line 15")
     assert [n for _, n, _ in after] == [16, 17, 18]
     assert around(said, 99) is None  # not a line of this meeting
+    assert [n for _, n, _ in (around(said, 2, 3) or ([],))[0]] == [1]
+
+
+@pytest.mark.parametrize(
+    ("covers", "before", "text"),
+    [
+        ([25], range(5, 25), "line 25"),
+        ([3], [1, 2], "line 3"),
+        # What was said between them comes with them.
+        ([3, 5], [1, 2], "Sam: line 3\nSam: line 4\nSam: line 5"),
+        ([3, 22], [1, 2], "\n".join(f"Sam: line {n}" for n in range(3, 23))),
+        # Too far apart: only what is theirs.
+        ([3, 23], [1, 2], "Sam: line 3\nSam: line 23"),
+    ],
+)
+def test_an_action_is_given_the_card_and_what_led_to_it(
+    covers: list[int], before: Sequence[int], text: str
+) -> None:
+    from app.services.meetings.domains.actions.prompt import excerpt_from
+    from app.services.meetings.models import MeetingMoment
+
+    said = [("Sam", n, f"line {n}") for n in range(1, 30)]
+    moments = [
+        MeetingMoment(meeting_id=1, line_id=n, kind=kind, text=f"line {n}")
+        for n, kind in zip(covers, ("question", "cut_in"), strict=False)
+    ]
+
+    given = excerpt_from(said, moments, "link")
+
+    assert given.kind == "question"
+    assert given.before == [("Sam", f"line {n}") for n in before]
+    assert (given.text, given.speaker) == (text, "Sam" if len(covers) == 1 else "")
+
+
+async def test_a_part_is_offered_once_a_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.ontology.model import Kind, PartNode
+    from app.core.parts import Category
+    from app.services.meetings.domains.actions import about
+    from app.services.meetings.domains.actions.heard import Heard, heard
+    from app.services.meetings.models import TranscriptRow
+
+    kinds = {"scheduler": Category.COMPUTE, "cache": Category.DATA}
+    parts = [
+        PartNode(kind=Kind.COMPONENT, name=name, category=category)
+        for name, category in kinds.items()
+    ]
+
+    async def heard_here() -> Heard:
+        return heard(parts)
+
+    monkeypatch.setattr(about, "heard_here", heard_here)
+    talk = [
+        ("Sam", "The scheduler is late."),
+        ("Sam", "Is the scheduler on Redis?"),
+        ("Sam", "Anyway."),
+        ("Dana", "The scheduler is fine."),
+    ]
+    lines = [
+        TranscriptRow(id=n, speaker=who, at=n, text=text)
+        for n, (who, text) in enumerate(talk)
+    ]
+
+    named = await about.parts_named(lines)
+
+    assert {n: [part for part, _ in found] for n, found in named.items()} == {
+        0: ["component:scheduler"],
+        1: ["component:cache"],
+        3: ["component:scheduler"],
+    }
 
 
 @needs_her

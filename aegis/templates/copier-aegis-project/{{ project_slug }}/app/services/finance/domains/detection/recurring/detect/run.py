@@ -39,6 +39,7 @@ from app.services.finance.domains.detection.recurring.resolve import (
     _is_the_bill_again,
     _resolve_payee_key,
 )
+from app.services.finance.domains.ledger import merchants as ledger_merchants
 from app.services.finance.models import (
     FinanceAccount,
     FinanceRecurringStream,
@@ -63,7 +64,6 @@ async def detect_recurring(
     accounts = await queries.account_rows_where(
         db,
         [
-            FinanceAccount.deleted_at.is_(None),
             owner_clause(FinanceAccount.owner_user_id, owner_user_id),
         ],
     )
@@ -106,6 +106,7 @@ async def detect_recurring(
                 FinanceRecurringStream.source == "user",
             ),
         ],
+        with_deleted=True,
     ):
         confirmed_by_slot.setdefault((bill.account_id, bill.direction), []).append(bill)
     groups: dict[tuple[int, str, str], list[FinanceTransaction]] = {}
@@ -124,7 +125,7 @@ async def detect_recurring(
     # Display names for merchant-keyed groups, in one query - a stream
     # named "merchant:12" would be nonsense in Bills & Income.
     merchant_ids = {t.merchant_id for t in txns if t.merchant_id is not None}
-    merchant_names = await queries.merchant_names_by_ids(db, merchant_ids)
+    merchant_names = await ledger_merchants.merchant_names(db, merchant_ids)
 
     # Only discovered groups do any work. A curated stream - anything in
     # Bills or Income - and every transaction inside it were removed above

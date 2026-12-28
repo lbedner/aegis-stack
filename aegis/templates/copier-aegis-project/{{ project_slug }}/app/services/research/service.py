@@ -37,7 +37,7 @@ from app.services.research.models import (
     ResearchWatch,
 )
 from app.services.shared import facade
-from app.services.shared.queries import owner_filters
+from app.services.shared.queries import live, live_filters, owner_filters
 
 if TYPE_CHECKING:
     from app.services.research.models import ResearchDay, ResearchHit  # noqa: F401
@@ -141,7 +141,9 @@ class ResearchService:
             delete(ResearchItemSnapshot)
             .where(
                 col(ResearchItemSnapshot.item_id).in_(
-                    select(ResearchItem.id).where(*orphaned)
+                    select(ResearchItem.id).where(
+                        *orphaned, *live_filters(ResearchItem, None, with_deleted=True)
+                    )
                 )
             )
             .execution_options(synchronize_session=False)
@@ -178,7 +180,9 @@ class ResearchService:
     ) -> list[ResearchItem]:
         """What the owner may read, newest first. ``current_only`` keeps what
         the last refresh still found; otherwise past finds count too."""
-        query = select(ResearchItem).where(self._visible(watch_id, current_only))
+        query = live(ResearchItem, None, with_deleted=True).where(
+            self._visible(watch_id, current_only)
+        )
         if text:
             pattern = f"%{text}%"
             query = query.where(
@@ -208,7 +212,7 @@ class ResearchService:
         return list(
             (
                 await self.db.exec(
-                    select(ResearchItem)
+                    live(ResearchItem, None, with_deleted=True)
                     .where(
                         or_(ResearchItem.id == root, ResearchItem.root_id == root),
                         self._visible(),
@@ -232,7 +236,11 @@ class ResearchService:
                         ResearchItem,
                         col(ResearchItem.id) == ResearchItemSnapshot.item_id,
                     )
-                    .where(ResearchItemSnapshot.item_id == item_id, self._visible())
+                    .where(
+                        ResearchItemSnapshot.item_id == item_id,
+                        self._visible(),
+                        *live_filters(ResearchItem, None, with_deleted=True),
+                    )
                     .order_by(col(ResearchItemSnapshot.as_of))
                 )
             ).all()
@@ -265,7 +273,7 @@ class ResearchService:
             if threads_only:
                 matches = matches.join(
                     ResearchItem, col(ResearchItem.id) == ResearchMatch.item_id
-                )
+                ).where(*live_filters(ResearchItem, None, with_deleted=True))
             if watch_id is not None:
                 matches = matches.where(ResearchMatch.watch_id == watch_id)
             if current_only:

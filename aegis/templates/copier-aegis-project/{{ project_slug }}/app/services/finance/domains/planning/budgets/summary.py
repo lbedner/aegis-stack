@@ -268,7 +268,7 @@ async def budget_summary(
     # lines are the flexible ones only; a category a bill covers is
     # already excluded from budgets by the suggestion guards.
 
-    income_total, income_count = monthly_income(streams)
+    income_total, income_count = monthly_income(streams, today)
     # Goals ask their monthly need of the month, the same
     # commitment-gate discipline bills ride:
     # paused/reached goals ask nothing, by the pure-math contract.

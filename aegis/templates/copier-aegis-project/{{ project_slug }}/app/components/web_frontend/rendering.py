@@ -265,7 +265,7 @@ def chips(
     param: str,
     choices: Iterable[tuple[str | None, str]],
     chosen: str | None,
-    **kept: str | None,
+    **kept: str | list[str] | None,
 ) -> list[dict[str, Any]]:
     """A filter's chips, for ``pages/overseer/_chips.html``: one per
     ``(key, label)`` choice, each a link to ``path`` with ``param`` set to

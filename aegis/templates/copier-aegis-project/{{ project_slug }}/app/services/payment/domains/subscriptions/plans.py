@@ -106,7 +106,9 @@ class SubscriptionsMixin(PaymentServiceBase):
             return None
 
         await release_lock(self.db)
-        await self.provider.cancel_subscription(sub.provider_subscription_id)
+        sub.status = await self.provider.cancel_subscription(
+            sub.provider_subscription_id
+        )
         sub.cancel_at_period_end = True
         sub.updated_at = utcnow()
         self.db.add(sub)

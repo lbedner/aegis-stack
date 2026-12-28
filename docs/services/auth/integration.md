@@ -74,7 +74,9 @@ class UserService:
 | `update_user` | `(user_id: int, **updates) -> User \| None` | Set arbitrary model fields. Sets `updated_at`. |
 | `activate_user` | `(user_id: int) -> User \| None` | Set `is_active=True`. |
 | `deactivate_user` | `(user_id: int) -> User \| None` | Set `is_active=False`. |
-| `delete_user` | `(user_id: int) -> bool` | Permanent delete. Cleans up memberships and invites first. |
+| `why_kept` | `(user_id: int) -> str \| None` | Why a service needs the user there, so they cannot be deleted yet (a plan that still renews). `None` when they can be. |
+| `delete_user` | `(user_id: int) -> bool` | Delete a user, keeping the row so `restore_user` can bring them back. Raises `UserKeptError` while `why_kept` has a reason. |
+| `hard_delete_user` | `(user_id: int) -> bool` | Permanent delete. Cleans up memberships and invites first. Raises `UserKeptError` as `delete_user` does. |
 | `list_users` | `() -> list[User]` | All users, newest first. |
 | `find_existing_emails_with_prefix` | `(prefix: str, domain: str) -> list[str]` | Find emails matching `prefix*@domain`. Used by CLI to auto-increment test users. |
 | `create_password_reset_token` | `(email: str) -> str \| None` | Create a `PasswordResetToken` record, return the token string. Returns `None` if user not found, callers should not reveal this. |

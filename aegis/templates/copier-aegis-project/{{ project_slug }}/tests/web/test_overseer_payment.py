@@ -25,8 +25,10 @@ from app.services.payment.constants import (  # noqa: E402
 from app.services.payment.demo_seed import seed_fake_data  # noqa: E402
 from app.services.payment.deps import get_payment_service  # noqa: E402
 from app.services.payment.health import invalidate_payment_health_cache  # noqa: E402
+from app.services.payment.models import PaymentSubscription  # noqa: E402
 from app.services.payment.service import PaymentService  # noqa: E402
 from app.services.system.models import ComponentStatus  # noqa: E402
+from tests._session import rows_of  # noqa: E402
 from tests.web.dom import figures, location, one, select, text, triggers  # noqa: E402
 from tests.web.overseer import page_html, sign_in, status_with  # noqa: E402
 
@@ -225,6 +227,25 @@ async def test_subscriptions_show_who_is_billed(
     rows = select(html, "#payment-subscriptions tbody tr")
     assert rows and all(text(select(r, "td")[0]) != "-" for r in rows)
     assert _statuses(html, "#payment-subscriptions", 2) == {"Active"}
+
+
+async def test_whatever_renews_can_be_cancelled(
+    pay: TestClient, async_db_session: AsyncSession
+) -> None:
+    """A trial or a failing card too: their user is kept until it is."""
+    await _seed(async_db_session)
+    subs = await rows_of(async_db_session, PaymentSubscription)
+    renewing = {s.id for s in subs if s.renews}
+    assert {s.status for s in subs if s.renews} >= {
+        SubscriptionStatus.TRIALING,
+        SubscriptionStatus.PAST_DUE,
+    }
+
+    html = _get(pay, "subscriptions")
+    offered = [b.get("hx-get") for b in select(html, "#payment-subscriptions [hx-get]")]
+    assert sorted(offered) == sorted(
+        f"{PARTIALS}/subscriptions/{sub_id}/confirm-cancel" for sub_id in renewing
+    )
 
 
 def test_cancelling_a_subscription_goes_to_the_service(

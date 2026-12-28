@@ -22,6 +22,7 @@ _SUBSCRIPTION_STATUS_COLORS: dict[str, str] = {
     "canceled": Theme.Colors.ERROR,
     "unpaid": Theme.Colors.ERROR,
     "incomplete": Theme.Colors.WARNING,
+    "incomplete_expired": Theme.Colors.ERROR,
 }
 
 

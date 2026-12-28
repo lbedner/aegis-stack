@@ -14,7 +14,7 @@ import stripe
 from app.core import secrets
 from app.core.secrets import Secret, probe
 
-from app.services.payment.constants import PriceType
+from app.services.payment.constants import PriceType, SubscriptionStatus
 from app.services.payment.adapters.providers.base import (
     BasePaymentProvider,
     CatalogEntry,
@@ -245,12 +245,20 @@ class StripeProvider(BasePaymentProvider):
             proration_amount_cents=proration_amount,
         )
 
-    async def cancel_subscription(self, provider_subscription_id: str) -> None:
+    async def cancel_subscription(self, provider_subscription_id: str) -> str:
         """Have Stripe end a subscription with its current period."""
         await self._api_key()
-        await stripe.Subscription.modify_async(
-            provider_subscription_id, cancel_at_period_end=True
-        )
+        try:
+            sub = await stripe.Subscription.modify_async(
+                provider_subscription_id, cancel_at_period_end=True
+            )
+        except stripe.InvalidRequestError:
+            # One that is over cannot be changed, and we may have missed the
+            # event that said so.
+            sub = await stripe.Subscription.retrieve_async(provider_subscription_id)
+            if sub.status not in SubscriptionStatus.STOPPED:
+                raise
+        return sub.status
 
     async def create_customer(
         self, email: str, name: str | None = None

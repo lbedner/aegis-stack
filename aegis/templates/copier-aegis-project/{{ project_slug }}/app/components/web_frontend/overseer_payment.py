@@ -16,7 +16,7 @@ import stripe
 
 from app.core import secrets
 from app.core.config import settings
-from app.core.formatting import format_relative_time, page_number
+from app.core.formatting import format_date, format_relative_time, page_number
 from app.services.payment.constants import (
     DisputeStatus,
     RefundReason,
@@ -222,20 +222,18 @@ def _subscription_row(
     s: PaymentSubscription, customers: dict[int, Any]
 ) -> dict[str, Any]:
     customer = customers.get(s.customer_id)
-    cancellable = s.status == SubscriptionStatus.ACTIVE and not s.cancel_at_period_end
     return {
         "customer": ((customer.metadata_ or {}).get("name") or customer.email)
         if customer
         else None,
         "plan": s.plan_name,
         "status": status(s.status),
-        "ends": ("Ends " if s.cancel_at_period_end else "Renews ")
-        + s.current_period_end.strftime("%b %d, %Y")
-        if s.status != SubscriptionStatus.CANCELED
+        "ends": ("Renews " if s.renews else "Ends ") + format_date(s.current_period_end)
+        if s.status not in SubscriptionStatus.STOPPED
         else None,
         "updated": format_relative_time(s.updated_at),
         "cancel_url": f"{PARTIALS}/subscriptions/{s.id}/confirm-cancel"
-        if cancellable
+        if s.renews
         else None,
     }
 

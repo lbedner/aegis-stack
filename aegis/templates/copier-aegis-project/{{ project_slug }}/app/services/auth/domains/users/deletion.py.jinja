@@ -1,9 +1,12 @@
 """Removing a user: soft, hard, and putting one back."""
 
 from sqlmodel import delete, update
+
+import app.services as services
 {% if include_oauth %}
 from app.core import github
 {% endif %}
+from app.core.discovery import declared_by
 from app.core.time import utcnow
 {% if include_auth_org %}
 from app.models.org import (
@@ -22,12 +25,30 @@ from app.services.auth.domains.orgs.queries import sole_owner_org_ids
 {%- endif %}
 from app.services.auth.domains.users.base import (
     RestoreConflictError,
+    UserKeptError,
     UserServiceBase,
 )
 from app.services.shared.queries import live, live_row
 
 
 class DeletionMixin(UserServiceBase):
+    async def why_kept(self, user_id: int) -> str | None:
+        """Why this user cannot be deleted yet, or None when they can.
+
+        Each service answers for itself with ``keeps_user(db, user_id)`` in
+        its ``user_hooks.py``, found on disk.
+        """
+        for _, keeps_user in declared_by(
+            services, "user_hooks", "keeps_user", required=False
+        ):
+            if why := await keeps_user(self.db, user_id):
+                return why
+        return None
+
+    async def _refuse_if_kept(self, user_id: int) -> None:
+        if why := await self.why_kept(user_id):
+            raise UserKeptError(why)
+
     async def delete_user(self, user_id: int) -> bool:
         """Soft-delete a user by setting ``deleted_at``.
 
@@ -51,11 +72,14 @@ class DeletionMixin(UserServiceBase):
           orgs are untouched. See issue #709.
 {%- endif %}
 
-        Use ``hard_delete_user`` for permanent removal.
+        Raises ``UserKeptError``, with nothing changed, while a service needs
+        them there (``why_kept``). Use ``hard_delete_user`` for permanent
+        removal.
         """
         user = await self.get_user_by_id(user_id)
         if not user:
             return False
+        await self._refuse_if_kept(user_id)
 
         now = utcnow()
         user.deleted_at = now
@@ -130,7 +154,9 @@ class DeletionMixin(UserServiceBase):
         also be purged. Tests pass without this cleanup because
         ``SQLModel.metadata.create_all`` doesn't enforce FK constraints
         the way Postgres does — production would raise an integrity
-        error otherwise.
+        error otherwise. A service with rows of its own that name the user
+        lets go of them in ``forget_user(db, user_id)``, in its
+        ``user_hooks.py``. Raises ``UserKeptError`` as ``delete_user`` does.
 
         Cleaned tables (all FK ``user.id`` without ``ON DELETE CASCADE``):
 
@@ -151,6 +177,11 @@ class DeletionMixin(UserServiceBase):
         user = await live_row(self.db, User, user_id, None, with_deleted=True)
         if not user:
             return False
+        await self._refuse_if_kept(user_id)
+        for _, forget_user in declared_by(
+            services, "user_hooks", "forget_user", required=False
+        ):
+            await forget_user(self.db, user_id)
 {%- if include_auth_org %}
 
         # Capture solo-owned orgs before their membership rows are deleted

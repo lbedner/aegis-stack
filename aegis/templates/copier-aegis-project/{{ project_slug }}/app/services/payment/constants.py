@@ -103,6 +103,10 @@ class SubscriptionStatus:
     INCOMPLETE = "incomplete"
     TRIALING = "trialing"
     UNPAID = "unpaid"
+    INCOMPLETE_EXPIRED = "incomplete_expired"
+
+    # Over, or never paid for: Stripe charges nothing more by itself.
+    STOPPED = {CANCELED, INCOMPLETE, INCOMPLETE_EXPIRED}
 
 
 class WebhookEventType:

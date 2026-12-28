@@ -16,6 +16,11 @@ class RegistrationClosedError(Exception):
     """
 
 
+class UserKeptError(ValueError):
+    """Raised by a delete when a service needs the user still there
+    (``why_kept``); it says why. The endpoint answers 409."""
+
+
 class RestoreConflictError(Exception):
     """Raised by ``restore_user`` when the soft-deleted user's email is
     already held by another live user. The partial unique index

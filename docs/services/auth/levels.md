@@ -432,7 +432,7 @@ curl -X POST http://localhost:8000/api/v1/auth/accept-invite \
 Deleting resources cascades cleanly:
 
 - **Deleting an organization** removes all its members and pending invites
-- **Deleting a user** removes all their memberships and pending invites
+- **Deleting a user for good** (`?hard=true`) removes all their memberships and pending invites
 
 ### Org Role Hierarchy
 

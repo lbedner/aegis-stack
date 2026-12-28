@@ -569,6 +569,21 @@ class TestUsers(Accounts, Creates, {% if include_auth_rbac %}Reads, Updates, {% 
         self.send(caller, self.path, self.needs)
         again = self.send(caller, self.path, self.needs)
         assert again.status_code == status.HTTP_400_BAD_REQUEST
+
+    @pytest.mark.parametrize("hard", ["", "?hard=true"])
+    def test_a_user_a_service_keeps_is_not_deleted(
+        self, caller: TestClient, monkeypatch: pytest.MonkeyPatch, hard: str
+    ) -> None:
+        made = self.send(caller, self.path, self.needs).json()
+
+        async def why(_users: UserService, _user_id: int) -> str:
+            return "On the Pro plan."
+
+        monkeypatch.setattr(UserService, "why_kept", why)
+        response = caller.delete(f"{USERS}/{made['id']}{hard}")
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert response.json()["detail"] == "On the Pro plan."
 {%- if include_auth_rbac %}
 
     def test_non_admin_is_forbidden(

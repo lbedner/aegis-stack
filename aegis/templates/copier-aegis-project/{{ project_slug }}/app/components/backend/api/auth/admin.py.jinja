@@ -20,9 +20,10 @@ from app.models.user import (
     UserCreate,
     UserResponse,
 )
+from app.components.backend.api.utils import value_errors_as
 from app.services.auth.service import get_current_user_from_token
 from app.services.auth.deps import get_current_active_user, get_session_token
-from app.services.auth.service import RestoreConflictError, UserService
+from app.services.auth.service import RestoreConflictError, UserKeptError, UserService
 {%- if include_auth_rbac %}
 from app.services.auth.service import FixedRoleError
 {%- endif %}
@@ -247,6 +248,8 @@ async def delete_user(
     Default is a soft delete — the row stays with ``deleted_at`` set so it
     can be restored via ``POST /users/{user_id}/restore``. Pass ``?hard=true``
     for permanent removal (also drops org memberships and invites).
+
+    Returns 409, saying why, while a service needs the user there.
     """
 {%- if include_auth_org %}
     # Orgs the delete will cascade (issue #709), captured before the delete so
@@ -256,10 +259,11 @@ async def delete_user(
         user_id, include_deleted=hard
     )
 {%- endif %}
-    if hard:
-        success = await user_service.hard_delete_user(user_id)
-    else:
-        success = await user_service.delete_user(user_id)
+    with value_errors_as(status.HTTP_409_CONFLICT, UserKeptError):
+        if hard:
+            success = await user_service.hard_delete_user(user_id)
+        else:
+            success = await user_service.delete_user(user_id)
     if not success:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -416,11 +420,14 @@ async def delete_user(
 
     Default is a soft delete (``deleted_at`` set, row preserved). Pass
     ``?hard=true`` for permanent removal.
+
+    Returns 409, saying why, while a service needs the user there.
     """
-    if hard:
-        success = await user_service.hard_delete_user(user_id)
-    else:
-        success = await user_service.delete_user(user_id)
+    with value_errors_as(status.HTTP_409_CONFLICT, UserKeptError):
+        if hard:
+            success = await user_service.hard_delete_user(user_id)
+        else:
+            success = await user_service.delete_user(user_id)
     if not success:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

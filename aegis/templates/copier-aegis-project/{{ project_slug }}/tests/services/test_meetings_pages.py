@@ -415,7 +415,7 @@ async def test_answering_a_page_is_no_question_put_to_her() -> None:
     )
     turns = _turns(lambda: shown, ask)
     tile = card.Card(call, captions=True, name="Notes", pages=turns)
-    with tile.watching(lambda: 7, lambda: None):
+    with tile.watching(lambda _tool: 7, lambda: None):
         await tile.update([], set(), [])
         assert turns.asking is not None
         await turns.asking[1]

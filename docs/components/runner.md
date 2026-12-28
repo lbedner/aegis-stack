@@ -171,7 +171,13 @@ RUNNER_WORKTREES=/Users/you/code/worktrees/my-service
 RUNNER_GITHUB_TOKEN=github_pat_...  # to push a run's branch and open its PR
 ```
 
-The service sees your home directory at the same path, so a repository path reads as it does on your machine. `.env` never reaches it, so the agent does not hold the app's secrets.
+The service sees only the folders it works in, each at the path it has on your machine: `RUNNER_REPO`, its worktrees, `~/.claude` (your skills, and the sessions you pick up) and your git settings, read-only. `make serve` mounts them, so run it again after changing one, and start the stack with it: `docker compose up` alone mounts none of them. MCP servers you added for yourself (`~/.claude.json`) are not there; a repository's own `.mcp.json` is. For the agent to read another repository, name its folder:
+
+```bash
+RUNNER_FOLDERS=/Users/you/code/other-service,/Users/you/code/docs
+```
+
+It never mounts your whole home: Docker follows every file change under what it mounts, which on a Mac can grow until the machine is out of memory. `.env` never reaches it, so the agent does not hold the app's secrets.
 
 ## Asking a run from your own service
 

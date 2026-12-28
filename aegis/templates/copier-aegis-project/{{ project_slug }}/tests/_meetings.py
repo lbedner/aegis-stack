@@ -168,6 +168,14 @@ def hold_the_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(action_runs, "background", lambda work: work.close())
 
 
+async def her_answer(db: AsyncSession, status: str, result: str) -> None:
+    """Her answer to the one question put to her, done or failed."""
+    (run,) = (await db.exec(select(RunnerRun))).all()
+    run.status, run.result = status, result
+    db.add(run)
+    await db.commit()
+
+
 class FakeCall(Steps):
     """A call whose states are scripted: one per look, the last repeating.
     ``during`` runs a hook at a named moment, as another process would."""

@@ -9,7 +9,6 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.services.meetings.domains.pages.boards import bugs_board
 from app.services.meetings.models import (
     Meeting,
-    MeetingMoment,
     MeetingPage,
     MeetingPageChoice,
     PagesShown,
@@ -79,12 +78,6 @@ async def choice_of(
             owner_clause(CHOICE_OWNER, owner_user_id), CHOICE_MEETING.is_(None)
         )
     return (await db.exec(query)).first()
-
-
-async def meeting_of_moment(db: AsyncSession, moment_id: int) -> int | None:
-    """The meeting ``moment_id`` was said in, if it is there."""
-    moment = await db.get(MeetingMoment, moment_id)
-    return None if moment is None else moment.meeting_id
 
 
 async def shown(db: AsyncSession, meeting_id: int) -> PagesShown | None:

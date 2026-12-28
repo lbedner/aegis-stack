@@ -29,6 +29,7 @@ from tests._meetings import (
     FakeLive,
     a_meeting,
     asked_a_question,
+    her_answer,
     hold_the_answers,
 )
 
@@ -55,14 +56,6 @@ def voiced(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _unused(prompt: str, owner_user_id: int | None) -> str:
     raise AssertionError("her answer is held here, never run")
-
-
-async def _over(db: AsyncSession, status: str, result: str) -> None:
-    """Her answer to the one question put to her, done or failed."""
-    (run,) = (await db.exec(select(RunnerRun))).all()
-    run.status, run.result = status, result
-    db.add(run)
-    await db.commit()
 
 
 async def _took(db: AsyncSession, transcript: Any, captions: list[Any]) -> list[Any]:
@@ -93,7 +86,7 @@ async def test_a_quick_answer_is_said_without_looking_it_up_first(
     answering = answers.Answers(call, voice="hers")
 
     await answering.heard(async_db_session, [(moment_id, "addressed")])
-    await _over(async_db_session, "done", "Sam owns billing.")
+    await her_answer(async_db_session, "done", "Sam owns billing.")
     await answering.answer(async_db_session)
     await answering.answer(async_db_session)  # said once
     await answering.said()
@@ -130,6 +123,8 @@ async def test_once_she_looks_it_up_she_says_so_once(
     answering = answers.Answers(call, voice="hers")
 
     await answering.heard(async_db_session, [(moment_id, "addressed")])
+    answering.looking_up(moment_id, "leave_meeting")  # looks nothing up
+    assert not answering.looked
     answering.looking_up(moment_id)
     await answering.answer(async_db_session)
     answering.looking_up(moment_id)
@@ -137,7 +132,7 @@ async def test_once_she_looks_it_up_she_says_so_once(
     await answering.said()
     assert call.spoken == [answers.LOOKING.encode()] and call.said == []
 
-    await _over(async_db_session, "done", "Sam owns billing.")
+    await her_answer(async_db_session, "done", "Sam owns billing.")
     await answering.answer(async_db_session)
     await answering.said()
 
@@ -156,7 +151,7 @@ async def test_an_answer_is_posted_at_once_and_spoken_a_sentence_at_a_time(
     answering = answers.Answers(call, voice="hers")
 
     await answering.heard(async_db_session, [(moment_id, "addressed")])
-    await _over(async_db_session, "done", "Sam owns billing. Dana owns search.")
+    await her_answer(async_db_session, "done", "Sam owns billing. Dana owns search.")
     await answering.answer(async_db_session)
     assert call.said == ["Sam owns billing. Dana owns search."] and call.spoken == []
 
@@ -195,7 +190,7 @@ async def test_she_is_saying_her_answer_until_it_has_played(
     her_voice = FakeLive(spoken=("Sam owns billing.",)) if live else None
     answering = answers.Answers(call, voice="hers", live=her_voice)
     await answering.heard(async_db_session, [(moment_id, "addressed")])
-    await _over(async_db_session, "done", "Sam owns billing.")
+    await her_answer(async_db_session, "done", "Sam owns billing.")
     call.until = asyncio.get_running_loop().time() + 0.2  # what plays
     await answering.answer(async_db_session)
     await answering.said()
@@ -222,7 +217,7 @@ async def test_her_mic_is_open_from_the_question_until_her_answer_has_played(
     await answering.heard(async_db_session, [(moment_id, "addressed")])
     await answering.mic()
     assert call.mic_open
-    await _over(async_db_session, "done", "Sam owns billing. Dana owns search.")
+    await her_answer(async_db_session, "done", "Sam owns billing. Dana owns search.")
     await answering.answer(async_db_session)
     await answering.said()
     call.until = asyncio.get_running_loop().time() + 60
@@ -246,7 +241,7 @@ async def test_her_markdown_is_said_as_plain_sentences(
     answering = answers.Answers(call, voice="hers")
 
     await answering.heard(async_db_session, [(moment_id, "addressed")])
-    await _over(
+    await her_answer(
         async_db_session, "done", "- **Sam** owns billing.\n- Dana owns search."
     )
     await answering.answer(async_db_session)
@@ -267,7 +262,7 @@ async def test_a_failed_answer_is_said_as_not_found_and_no_voice_types_it(
     await answering.heard(
         async_db_session, [(moment_id, "addressed"), (moment_id + 99, "question")]
     )
-    await _over(async_db_session, "failed", "x")
+    await her_answer(async_db_session, "failed", "x")
     await answering.answer(async_db_session)
 
     assert call.said == [answers.NOT_FOUND] and call.spoken == []
@@ -667,6 +662,101 @@ async def test_a_caption_meet_draws_again_is_the_same_line(
     assert moment.text.endswith("a request gets in.")
 
 
+async def test_captions_meet_draws_again_whole_are_the_lines_they_were(
+    async_db_session: AsyncSession, voiced: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scrolling or laying out again, Meet puts new blocks in place of the
+    ones it showed, long after they were said: each is the line it was,
+    asked once, and nobody has spoken again."""
+
+    transcript = await _hearing(async_db_session, monkeypatch)
+    monkeypatch.setattr(captions, "AGAIN_SECONDS", -1.0)  # said a while ago
+    shown = [
+        ("Sam", "The invoices went out late."),
+        ("Dana", "Notes, who owns billing?"),
+        ("Sam", "The invoices went out late."),  # said twice: two lines
+    ]
+
+    made = []
+    for look in range(8):
+        drawn = [Caption(f"{look}-{n}", *line) for n, line in enumerate(shown)]
+        made += await _took(async_db_session, transcript, drawn)
+    said_on = Caption("9-1", "Dana", "Notes, who owns billing? It was Sam.")
+    made += await _took(async_db_session, transcript, [drawn[0], said_on, drawn[2]])
+
+    assert [kind for _, kind in made] == ["addressed"]
+    assert len(transcript.rows) == 3
+    assert len(transcript.spoke) == 4  # three lines said, one said on
+    (moment,) = await moments_of(async_db_session, transcript.meeting_id)
+    assert moment.text.endswith("It was Sam.")
+
+
+async def test_a_caption_drawn_again_is_the_longest_line_it_could_be(
+    async_db_session: AsyncSession, voiced: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Her name said alone, then a question: drawn again, the question is
+    the question, not the name said on."""
+    transcript = await _hearing(async_db_session, monkeypatch)
+    monkeypatch.setattr(captions, "AGAIN_SECONDS", -1.0)
+    name, question = "Notes.", "Notes. Who owns billing?"
+    await _took(
+        async_db_session,
+        transcript,
+        [Caption("1", "Dana", name), Caption("2", "Dana", question)],
+    )
+
+    assert transcript.take([Caption("3", "Dana", question)]) == []
+
+
+async def test_a_block_drawn_again_twice_over_is_still_heard(
+    async_db_session: AsyncSession, voiced: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Begun again in a second block, then both put in one: what is said on
+    in that one is heard."""
+    transcript = await _hearing(async_db_session, monkeypatch)
+    first = Caption("a", "Dana", "Notes, who owns")
+    await _took(async_db_session, transcript, [first])
+    second = Caption("b", "Dana", "Notes, who owns bill")
+    await _took(async_db_session, transcript, [first, second])
+
+    whole = "Notes, who owns billing? And payroll?"
+    (due,) = transcript.take([Caption("c", "Dana", whole)])
+
+    assert due.text == whole
+
+
+async def test_the_same_words_said_again_below_what_is_shown_are_a_new_line(
+    async_db_session: AsyncSession, voiced: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Her first stop scrolls off as the second is said: it is a stop."""
+    transcript = await _hearing(async_db_session, monkeypatch)
+    monkeypatch.setattr(captions, "AGAIN_SECONDS", -1.0)
+    stop, talk = "Notes, stop.", Caption("2", "Sam", "Right, so.")
+    await _took(async_db_session, transcript, [Caption("1", "Dana", stop), talk])
+
+    (due,) = transcript.take([talk, Caption("3", "Dana", stop)])
+
+    assert (due.line, due.text) == ("3", stop)
+
+
+async def test_a_question_drawn_again_word_by_word_is_not_put_to_her_again(
+    async_db_session: AsyncSession, voiced: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Drawn again from its first words, a question ends as it was already
+    written: there is nothing new to write, or to hear."""
+
+    transcript = await _hearing(async_db_session, monkeypatch)
+    said = "Notes, who owns billing?"
+    await _took(async_db_session, transcript, [Caption("1", "Dana", said)])
+
+    for block in ("1", "2"):  # in its own block, then in a new one
+        for text in ("Notes, who", said):
+            due = transcript.take([Caption(block, "Dana", text)])
+            assert due == []
+
+    assert transcript.hearing() == []
+
+
 @pytest.mark.parametrize(
     ("before", "shown", "again"),
     [
@@ -737,7 +827,7 @@ async def test_an_answer_she_said_live_is_posted_not_said_again(
     await answering.heard(async_db_session, [(moment_id, "addressed")])
     answering.looking_up(None)  # a step of her live call's
     await answering.answer(async_db_session)  # looking, but she is talking already
-    await _over(async_db_session, "done", "Sam owns billing.")
+    await her_answer(async_db_session, "done", "Sam owns billing.")
     await answering.answer(async_db_session)
     await answering.said()
 
@@ -812,6 +902,26 @@ async def test_without_a_voice_there_is_no_live_voice(
         assert live is None and voice.LIVE.get() is None
 
 
+async def test_asked_to_leave_she_finishes_what_she_is_saying_but_no_longer(
+    async_db_session: AsyncSession, voiced: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Her goodbye is an answer: owed, then playing. The bot waits for it,
+    never past ``GOODBYE_SECONDS``."""
+    _, moment_id = await asked_a_question(async_db_session, lines=HER)
+
+    async def waits() -> list[bool]:
+        answering = answers.Answers(FakeCall([CallState.IN_CALL]), voice="hers")
+        quiet = answering.finishing()  # nothing to say: nothing to wait for
+        await answering.heard(async_db_session, [(moment_id, "addressed")])
+        owed = answering.finishing()
+        answering.close()
+        return [quiet, owed]
+
+    assert await waits() == [False, True]
+    monkeypatch.setattr(answers, "GOODBYE_SECONDS", 0.0)
+    assert await waits() == [False, False]
+
+
 async def test_told_to_stop_she_drops_everything_and_listens_again(
     async_db_session: AsyncSession, voiced: None
 ) -> None:
@@ -863,7 +973,7 @@ async def _saying(
     _, moment_id = await asked_a_question(db, lines=HER)
     answering = answers.Answers(call, voice="hers", live=live)
     await answering.heard(db, [(moment_id, "addressed")])
-    await _over(db, "done", answer)
+    await her_answer(db, "done", answer)
     if live is not None:
         call.until = asyncio.get_running_loop().time() + 60
     await answering.answer(db)
@@ -961,7 +1071,7 @@ async def test_cut_in_on_live_while_her_answer_is_still_made(
     call.until = asyncio.get_running_loop().time() + 60  # her voice playing
 
     await answering.heard(async_db_session, [(moment_id + 1, "cut_in")])
-    await _over(async_db_session, "done", "")  # cut off: nothing came back
+    await her_answer(async_db_session, "done", "")  # cut off: nothing came back
     await answering.answer(async_db_session)
     await answering.heard(async_db_session, [(moment_id + 2, "go_on")])
     await answering.said()

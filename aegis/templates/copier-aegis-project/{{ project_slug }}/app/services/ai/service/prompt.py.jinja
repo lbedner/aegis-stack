@@ -204,7 +204,8 @@ class PromptMixin(ContextsMixin):
             system_prompt += f"\n\n{agent_modules_context}"
 
         # A caller's manners (``AgentConfig.led_by``), then the length: last,
-        # so a call or another length reuses the head a typed turn cached.
+        # so a call or another length reuses the head a typed turn cached
+        # (one with tools of its own, a meeting's, starts another).
         manners = agent_config.manners if agent_config else None
         length = agent_config.answer_section if agent_config else ""
         system_prompt = "\n\n".join(filter(None, (system_prompt, manners, length)))

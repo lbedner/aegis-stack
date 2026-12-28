@@ -137,6 +137,12 @@ async def beat(db: AsyncSession, meeting_id: int, at: datetime) -> str | None:
     return result.scalar_one_or_none()
 
 
+async def status_of(db: AsyncSession, meeting_id: int) -> str | None:
+    """The meeting's status now, stamping nothing (``beat``)."""
+    query = select(Meeting.status).where(col(Meeting.id) == meeting_id)
+    return (await db.exec(query)).one_or_none()
+
+
 async def fail_stale(
     db: AsyncSession, statuses: Iterable[MeetingStatus], seen_before: datetime
 ) -> int:

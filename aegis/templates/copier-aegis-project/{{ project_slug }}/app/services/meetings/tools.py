@@ -1,8 +1,9 @@
 """Meetings' tools (``app.core.tools.load_tools``): one read of the
 meetings for Overseer's chat or any agent granted it, answering by what it
 is asked: the series and the latest meetings, one series, one meeting in
-full, or a search of what was said. Read-only. And the pages her tile
-shows in the call she is in (``meeting_pages``), changed when asked."""
+full, or a search of what was said. Read-only. And, in the call she is in
+(``live.MEETING``), the pages her tile shows (``meeting_pages``) and
+leaving it (``leave_meeting``), when asked."""
 
 from typing import Literal
 
@@ -14,6 +15,9 @@ from app.core.figures import FIGURES, absent
 from app.core.formatting import format_clock
 from app.core.tools import Refused, current_owner_user_id, register_tool
 from app.services.meetings.service import (
+    IN_PROGRESS,
+    LEAVE_MEETING,
+    MEETING,
     PAGE_SECONDS,
     Meeting,
     MeetingNotFoundError,
@@ -298,7 +302,7 @@ async def meeting_pages(
     asked to: say what you did in a few words."""
     async with get_async_session() as session:
         svc = PagesService(session, current_owner_user_id.get())
-        meeting, every = await svc.asked_in(), await svc.pages()
+        meeting, every = MEETING.get(), await svc.pages()
         if meeting is None:
             if action != "list":
                 return Refused(error=NOT_IN_A_CALL)
@@ -323,6 +327,32 @@ async def meeting_pages(
     )
 
 
+class Leaving(BaseModel):
+    """The meeting you were asked to leave: out of it once you have said
+    goodbye."""
+
+    model_config = FIGURES
+
+    meeting_id: int
+
+
+async def leave_meeting() -> Leaving | Refused:
+    """Leave the meeting you are in, when someone in it asks you to. You go
+    once you have said what you say next: a goodbye, in a few words."""
+    meeting = MEETING.get()
+    if meeting is None:
+        return Refused(error="There is no meeting to leave: you are not in one")
+    async with get_async_session() as session:
+        svc = MeetingsService(session, current_owner_user_id.get())
+        try:
+            if (await svc.get(meeting)).status not in IN_PROGRESS:
+                return Refused(error="That meeting is over: you have left it")
+            await svc.ask_to_leave(meeting)
+        except MeetingNotFoundError as exc:
+            return Refused(error=str(exc))
+    return Leaving(meeting_id=meeting)
+
+
 register_tool(
     "meetings",
     meetings,
@@ -334,4 +364,11 @@ register_tool(
     meeting_pages,
     effect="writes",
     doing="Changing the pages on her tile",
+)
+register_tool(
+    LEAVE_MEETING,
+    leave_meeting,
+    effect="writes",
+    doing="Leaving the meeting",
+    offered=lambda: MEETING.get() is not None,
 )

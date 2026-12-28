@@ -1,9 +1,9 @@
 """The agent's hand on the page the chat is on (``app.core.pages``).
 
-A turn on a declared page is offered ``page_action`` and told the page's
-parts (``on_page``, where every turn's agent is built); the tool checks
-an action against the page and sends it there. Off a declared page there
-is no tool and no word of one, whatever an agent's row grants.
+A turn on a declared page is offered ``page_action`` (``on_offer``) and told
+the page's parts (``on_page``, where every turn's agent is built); the tool
+checks an action against the page and sends it there. Off a declared page
+there is no tool and no word of one, whatever an agent's row grants.
 """
 
 from dataclasses import replace
@@ -84,20 +84,13 @@ def page_brief(page: Page) -> str:
 
 
 def on_page(config: AgentConfig) -> AgentConfig:
-    """``config`` for a turn on the page it is on (``page_stage``): offered
-    the page tool and told the page. Off one, the tool is taken away, so
-    a row that grants it holds nothing that answers only a page."""
-    others = tuple(name for name in config.tool_names if name != PAGE_ACTION)
+    """``config`` for a turn on the page it is on (``page_stage``), told the
+    page; off one, as it is."""
     staged = staged_page()
     if staged is None:
-        return config if others == config.tool_names else replace(
-            config, tool_names=others
-        )
-    return replace(
-        config,
-        tool_names=(*others, PAGE_ACTION),
-        system_prompt=f"{config.system_prompt}\n\n{page_brief(staged[0])}",
-    )
+        return config
+    told = f"{config.system_prompt}\n\n{page_brief(staged[0])}"
+    return replace(config, system_prompt=told)
 
 
 register_tool(
@@ -108,4 +101,5 @@ register_tool(
     effect="read",
     replace=True,
     doing="Pointing it out",
+    offered=lambda: staged_page() is not None,
 )

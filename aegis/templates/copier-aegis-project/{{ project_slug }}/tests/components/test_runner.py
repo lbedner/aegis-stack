@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -568,6 +569,46 @@ async def test_a_worktree_git_will_not_make_says_why(
     (done,) = await _posted(_runner(repo, WORK, worktrees=tmp_path / "kept"), run)
 
     assert not done.ok and "already" in done.result and "worktree" in done.result
+
+
+@pytest.mark.parametrize("branch", [None, "issue-9"])
+async def test_a_worktree_the_runner_cannot_see_is_left_registered(
+    branch: str | None, repo: Path, tmp_path: Path
+) -> None:
+    """Someone's own, out of its container's sight, looks deleted to git
+    there: forgetting it would take its index and what it is on."""
+    mine, away = tmp_path / "mine", tmp_path / "away"
+    _git(repo, "worktree", "add", "-q", "--detach", str(mine))
+    mine.rename(away)
+
+    await _posted(_runner(repo, WORK, worktrees=tmp_path / "kept"), _run(branch=branch))
+
+    away.rename(mine)
+    assert _git(mine, "status", "--short") == ""
+
+
+async def test_a_kept_worktree_deleted_by_hand_is_made_again(
+    repo: Path, tmp_path: Path
+) -> None:
+    runner = _runner(repo, WORK, worktrees=tmp_path / "kept")
+    await _posted(runner, _run(branch="issue-9"))
+    shutil.rmtree(tmp_path / "kept" / "issue-9")
+
+    (done,) = await _posted(runner, _run(branch="issue-9"))
+
+    assert done.ok and (tmp_path / "kept" / "issue-9" / "NOTES.md").exists()
+
+
+@pytest.mark.parametrize("branch", [None, "issue-9"])
+async def test_a_repository_that_is_not_there_is_said(
+    branch: str | None, tmp_path: Path
+) -> None:
+    """Not mounted in its container, say: never that the branch is wrong."""
+    gone = tmp_path / "gone"
+
+    (done,) = await _posted(_runner(gone, WORK), _run(branch=branch))
+
+    assert not done.ok and f"{gone} is not here" in done.result
 
 
 async def test_a_folder_that_is_no_worktree_is_not_taken_for_one(

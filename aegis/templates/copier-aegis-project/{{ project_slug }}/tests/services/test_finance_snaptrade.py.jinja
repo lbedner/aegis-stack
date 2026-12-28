@@ -417,6 +417,46 @@ class TestSnapTradeConnect:
         assert await _listed(async_db_session) == []
         assert await svc.list_accounts(owner_user_id=1) == ([], 0)
 
+    async def test_a_deleted_account_stays_deleted_when_its_brokerage_syncs_again(
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        connection: FinanceConnection,
+    ) -> None:
+        roth = await _roth(svc)
+        await svc.soft_delete_account(roth.id, owner_user_id=1)
+        roth.current_balance = 1
+        connection.sync_cursor = None  # the activities are pulled again too
+        client = FakeSnapTradeClient()
+
+        result = await connections.sync_snaptrade_connection(
+            async_db_session, connection, client=client
+        )
+
+        accounts, _ = await svc.list_accounts(owner_user_id=1)
+        assert [a.name for a in accounts] == ["401(K) SAVINGS PLAN"]
+        assert (result.accounts, result.holdings, result.trades) == (1, 0, 0)
+        assert roth.current_balance == 1
+        assert client.activity_pulls == ["acct-401k"]
+
+    async def test_a_disconnected_brokerage_linked_again_brings_its_accounts_back(
+        self,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        client: FakeSnapTradeClient,
+        connection: FinanceConnection,
+    ) -> None:
+        before, _ = await svc.list_accounts(owner_user_id=1)
+        await connections.disconnect_connection(
+            async_db_session, connection.id, owner_user_id=1, snaptrade_client=client
+        )
+        await _start(async_db_session, client)
+
+        await _complete(async_db_session, client)
+
+        after, _ = await svc.list_accounts(owner_user_id=1)
+        assert {a.id for a in after} == {a.id for a in before}
+
     async def test_an_undecryptable_secret_leaves_nothing_to_revoke(
         self,
         async_db_session: AsyncSession,

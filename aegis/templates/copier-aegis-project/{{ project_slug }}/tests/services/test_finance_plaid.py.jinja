@@ -629,6 +629,94 @@ class TestDisconnect:
         assert await _listed(async_db_session) == []
 
 
+class TestADeletedAccount:
+    """The bank goes on listing an account its user deleted here. A sync leaves
+    it out; linking the bank again after a disconnect asks for its accounts
+    anew."""
+
+    async def test_it_stays_deleted_when_its_bank_syncs_again(
+        self, svc: FinanceService, async_db_session: AsyncSession, sync: Sync
+    ) -> None:
+        await sync(FakePlaidClient(added=[]))
+        accounts = await _accounts(svc)
+        deleted = [accounts[n] for n in ("Plaid Checking", "Plaid IRA")]
+        for account in deleted:
+            await svc.soft_delete_account(account.id, owner_user_id=1)
+        richer = [
+            {**row, "balances": {**row["balances"], "current": 999.0}}
+            for row in _ACCOUNTS
+        ]
+
+        result = await sync(
+            FakePlaidClient(
+                richer,
+                always=True,
+                holdings=_HOLDINGS,
+                investment_txns=_INVESTMENT_TXNS,
+            )
+        )
+
+        left = await _accounts(svc)
+        assert set(left) == {"Plaid Saving", "Plaid Credit Card"}
+        assert {a.current_balance for a in left.values()} == {99_900}
+        assert (result.accounts, result.added, result.holdings) == (2, 0, 0)
+        assert [a.current_balance for a in deleted] == [11_000, 32_076]
+        for model in (FinanceTransaction, FinanceHolding, FinanceTrade):
+            assert await rows_of(async_db_session, model) == []
+
+    @pytest.mark.parametrize("item", ["item-1", "item-b"], ids=["same", "new"])
+    async def test_a_disconnected_bank_linked_again_brings_its_accounts_back(
+        self,
+        item: str,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        conn: FinanceConnection,
+        sync: Sync,
+    ) -> None:
+        await sync(FakePlaidClient())
+        before = {name: a.id for name, a in (await _accounts(svc)).items()}
+        await connections.disconnect_connection(
+            async_db_session, conn.id, owner_user_id=1, client=FakePlaidClient()
+        )
+        again = await _connect(async_db_session, item)
+
+        for _ in range(2):
+            await connections.sync_plaid_connection(
+                async_db_session, again, client=FakePlaidClient()
+            )
+
+            after = {name: a.id for name, a in (await _accounts(svc)).items()}
+            assert after == before
+
+    @pytest.mark.parametrize(
+        ("item", "back"), [("item-1", False), ("item-b", True)], ids=["same", "new"]
+    )
+    async def test_one_deleted_before_the_disconnect_comes_back_only_with_a_new_link(
+        self,
+        item: str,
+        back: bool,
+        svc: FinanceService,
+        async_db_session: AsyncSession,
+        conn: FinanceConnection,
+        sync: Sync,
+    ) -> None:
+        await sync(FakePlaidClient())
+        checking = (await _accounts(svc))["Plaid Checking"]
+        await svc.soft_delete_account(checking.id, owner_user_id=1)
+        await connections.disconnect_connection(
+            async_db_session, conn.id, owner_user_id=1, client=FakePlaidClient()
+        )
+        again = await _connect(async_db_session, item)
+
+        await connections.sync_plaid_connection(
+            async_db_session, again, client=FakePlaidClient()
+        )
+
+        after = await _accounts(svc)
+        assert len(after) == len(_ACCOUNTS) - (not back)
+        assert (checking.id in {a.id for a in after.values()}) is back
+
+
 async def _listed(db: AsyncSession) -> list[FinanceConnection]:
     return list(await connections.list_plaid_connections(db, owner_user_id=1))
 

@@ -52,11 +52,15 @@ async def create_plaid_connection(
     environment: str = "sandbox",
 ) -> FinanceConnection:
     """Persist an exchanged Plaid access token as a connection (idempotent on
-    the provider item id)."""
+    the provider item id). An Item that was disconnected is picked up where it
+    was left, with the accounts the disconnect took."""
     existing = await queries.connection_by_provider_item(
         db, provider=Provider.PLAID, provider_item_id=item_id
     )
     if existing is not None:
+        for account in await queries.accounts_removed_with(db, existing):
+            account.deleted_at = None
+            db.add(account)
         existing.access_token_encrypted = encrypt_secret(
             access_token, context=_ACCESS_TOKEN_CONTEXT
         )

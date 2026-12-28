@@ -13,7 +13,7 @@ from app.services.finance.models import (
 )
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
-from app.services.shared.queries import owner_filters
+from app.services.shared.queries import live, owner_filters
 
 
 async def connection_by_provider_item(
@@ -123,6 +123,20 @@ async def connection_by_id_live(
     )
     query = query.where(*owner_filters(FinanceConnection.owner_user_id, owner_user_id))
     return (await db.exec(query)).first()
+
+
+async def accounts_removed_with(
+    db: AsyncSession, connection: FinanceConnection
+) -> list[FinanceAccount]:
+    """The accounts the disconnect took: it stamps them and the connection
+    with one time, so one deleted earlier by hand is not among them."""
+    if connection.deleted_at is None:
+        return []
+    query = live(FinanceAccount, connection.owner_user_id, with_deleted=True).where(
+        FinanceAccount.connection_id == connection.id,
+        FinanceAccount.deleted_at == connection.deleted_at,
+    )
+    return list((await db.exec(query)).all())
 
 
 async def live_accounts_for_connection(

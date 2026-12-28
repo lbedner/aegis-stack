@@ -95,6 +95,24 @@ async def _recompute_net_worth(
     await networth.recompute_snapshots(db, owner_user_id=owner_user_id)
 
 
+async def deleted_by_user(
+    db: AsyncSession, account: FinanceAccount, still_linked: dict[int | None, bool]
+) -> bool:
+    """Whether the user deleted this account, rather than a disconnect
+    taking it along with its bank. Its connection tells: only a disconnect
+    removes that. A sync leaves such an account alone - the bank goes on
+    listing it, and that is no reason to bring it back.
+
+    ``still_linked`` is what the sync knows of each connection so far, so a
+    bank linked again asks after its old one once, not once per account."""
+    if account.deleted_at is None or account.connection_id is None:
+        return False
+    if account.connection_id not in still_linked:
+        found = await queries.connection_by_id_live(db, account.connection_id)
+        still_linked[account.connection_id] = found is not None
+    return still_linked[account.connection_id]
+
+
 async def relinked_account(
     db: AsyncSession,
     connection: FinanceConnection,

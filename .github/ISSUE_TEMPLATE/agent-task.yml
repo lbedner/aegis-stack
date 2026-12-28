@@ -1,7 +1,7 @@
 name: Agent task
 description: A task written to be executed by a coding agent via the execute-issue skill.
 title: "[Agent task] "
-labels: ["agent"]
+labels: ["agent-ready"]
 body:
   - type: markdown
     attributes:

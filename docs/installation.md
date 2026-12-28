@@ -140,6 +140,8 @@ Choose the method that works best for your workflow:
 
     **Best for:** Contributing, customizing, latest features
 
+    Sending a pull request? Start with [CONTRIBUTING.md](https://github.com/lbedner/aegis-stack/blob/main/CONTRIBUTING.md).
+
 ## CLI Language Support
 
 The Aegis Stack CLI is fully localized in 9 languages. Set your language with a flag or an environment variable:

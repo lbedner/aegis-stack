@@ -79,6 +79,8 @@
 
 ### Fixed
 
+- **An OFX or QFX statement with no transactions in it imports as empty,**
+  rather than failing; and finance projects type-check with ofxtools 1.5.
 - **An answer to a question page on the meeting tile leaves nothing behind**
   (#2443). Each one kept a conversation, its messages and its card for good,
   up to 60 an hour in a call; they now go once the card is pictured, or the

@@ -9,7 +9,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func
-from sqlmodel import select
+from sqlmodel import select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 if TYPE_CHECKING:
@@ -43,6 +43,7 @@ from app.services.payment.domains.base import (
 )
 from app.services.payment.domains.subscriptions.plans import SubscriptionsMixin
 from app.services.shared import facade
+from app.core.db import release_lock
 from app.services.shared.queries import live_row
 from app.services.payment.domains.webhooks.billing import BillingWebhookMixin
 from app.services.payment.domains.webhooks.invoices import InvoiceWebhookMixin
@@ -127,8 +128,7 @@ class PaymentService(
 
         When ``user_id`` is None (anonymous checkout), no customer is created
         up front; Stripe creates one at checkout time from the email the user
-        enters on the hosted page. The webhook handler will then backfill a
-        ``PaymentCustomer`` row with ``user_id=None``.
+        enters on the hosted page. It is not kept here.
 
         ``trial_period_days`` (subscription mode only): start the
         subscription in a trial state for N days. The customer enters
@@ -140,6 +140,7 @@ class PaymentService(
         Passing ``None`` (default) charges immediately.
         """
         provider_customer_id = await self._ensure_customer_for_user(user_id, user_email)
+        await release_lock(self.db)
         checkout = await self.provider.create_checkout(
             price_id=price_id,
             quantity=quantity,
@@ -207,12 +208,19 @@ class PaymentService(
         once that user deleted their account."""
 {%- if include_auth %}
         if customer.user_id:
-            from app.models.user import User
-
-            user = await live_row(self.db, User, customer.user_id, None)
-            return None if user is None else customer.email or user.email
+            theirs = await self._user_email(customer.user_id)
+            return theirs and (customer.email or theirs)
 {%- endif %}
         return customer.email or None
+{%- if include_auth %}
+
+    async def _user_email(self, user_id: int) -> str | None:
+        """The user's own address; none once they are deleted."""
+        from app.models.user import User
+
+        user = await live_row(self.db, User, user_id, None)
+        return user.email if user else None
+{%- endif %}
 
     async def _ensure_customer_for_user(
         self, user_id: int | None, user_email: str | None
@@ -233,14 +241,18 @@ class PaymentService(
         if customer:
             return customer.provider_customer_id
 
-        # No existing customer — create one on the provider side. Provider
-        # needs an email, so skip the pre-create if caller didn't supply one
-        # (Stripe will still make a customer at checkout time from the email
-        # the user types on the hosted page).
+        # No existing customer — create one on the provider side, at the
+        # user's own email where the caller gave none. With neither, Stripe
+        # makes one at checkout time from the email typed on the hosted page.
+{%- if include_auth %}
+        if not user_email:
+            user_email = await self._user_email(user_id)
+{%- endif %}
         if not user_email:
             return None
 
         provider_row = await self.get_or_create_provider()
+        await release_lock(self.db)
         created = await self.provider.create_customer(email=user_email)
         new_customer = PaymentCustomer(
             user_id=user_id,
@@ -294,6 +306,14 @@ class PaymentService(
         transactions = list(result.all())
 
         return transactions, total
+
+    async def forget_user(self, user_id: int) -> None:
+        """Keep what they paid, with no user and no address on it."""
+        await self.db.exec(
+            update(PaymentCustomer)
+            .where(PaymentCustomer.user_id == user_id)
+            .values(user_id=None, email=None, metadata_={})
+        )
 
     async def _customer_ids_for_user(self, user_id: int) -> list[int]:
         """Return the list of PaymentCustomer.id rows for a given user_id.

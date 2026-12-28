@@ -13,6 +13,7 @@ from app.services.auth.domains.users.accounts import (
     FixedRoleError,
     RegistrationClosedError,
     RestoreConflictError,
+    UserKeptError,
     UserService,
 )
 from app.services.auth.domains.users.hooks import register_post_user_created
@@ -47,6 +48,7 @@ __all__ = [
     "RefreshService",
     "RegistrationClosedError",
     "RestoreConflictError",
+    "UserKeptError",
     "UserService",
     "access_token",
     "register_post_user_created",

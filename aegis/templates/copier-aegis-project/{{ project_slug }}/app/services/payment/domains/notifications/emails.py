@@ -41,6 +41,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.config import settings
+from app.core.formatting import format_date
 
 logger = logging.getLogger(__name__)
 
@@ -136,14 +137,6 @@ class EmailDeliveryResult(BaseModel):
 # ----------------------------------------------------------------------
 # Internals
 # ----------------------------------------------------------------------
-
-
-def _human_date(value: datetime | None) -> str:
-    """Format a ``datetime`` for receipt fields. Empty string for None
-    so templates can safely render even when Stripe didn't send a date."""
-    if value is None:
-        return ""
-    return value.strftime("%b %d, %Y")
 
 
 def _money(amount_cents: int | None, currency: str | None) -> str:
@@ -271,8 +264,8 @@ async def send_subscription_started(
         kind="subscription_started",
         ctx={
             "plan_name": plan_name,
-            "period_start_human": _human_date(period_start),
-            "period_end_human": _human_date(period_end),
+            "period_start_human": format_date(period_start),
+            "period_end_human": format_date(period_end),
             "amount_formatted": _money(amount_cents, currency),
             "billing_settings_url": _billing_settings_url(),
             "cta_url": f"{settings.PUBLIC_BASE_URL.rstrip('/')}/app",
@@ -297,8 +290,8 @@ async def send_subscription_updated(
         kind="subscription_updated",
         ctx={
             "plan_name": plan_name,
-            "period_start_human": _human_date(period_start),
-            "period_end_human": _human_date(period_end),
+            "period_start_human": format_date(period_start),
+            "period_end_human": format_date(period_end),
             "amount_formatted": _money(amount_cents, currency),
             "billing_settings_url": _billing_settings_url(),
             "cta_url": _billing_settings_url(),
@@ -323,7 +316,7 @@ async def send_subscription_canceled(
         kind="subscription_canceled",
         ctx={
             "plan_name": plan_name,
-            "period_end_human": _human_date(period_end),
+            "period_end_human": format_date(period_end),
             "billing_settings_url": _billing_settings_url(),
             "cta_url": _billing_settings_url(),
         },
@@ -355,9 +348,9 @@ async def send_invoice_paid(
             "invoice_number": invoice_number or "—",
             "amount_formatted": _money(amount_cents, currency),
             "currency_code": (currency or "usd").upper(),
-            "charged_at_human": _human_date(charged_at),
-            "period_start_human": _human_date(period_start),
-            "period_end_human": _human_date(period_end),
+            "charged_at_human": format_date(charged_at),
+            "period_start_human": format_date(period_start),
+            "period_end_human": format_date(period_end),
             "billing_settings_url": _billing_settings_url(),
             # Stripe's hosted invoice page is the PDF download surface;
             # fall back to in-app billing if Stripe didn't include one.
@@ -385,7 +378,7 @@ async def send_payment_failed(
         ctx={
             "plan_name": plan_name,
             "amount_formatted": _money(amount_cents, currency),
-            "charged_at_human": _human_date(attempted_at),
+            "charged_at_human": format_date(attempted_at),
             "billing_settings_url": _billing_settings_url(),
             "cta_url": update_payment_url or _billing_settings_url(),
         },
@@ -411,8 +404,8 @@ async def send_refund_processed(
         kind="refund_processed",
         ctx={
             "amount_formatted": _money(amount_cents, currency),
-            "refunded_at_human": _human_date(refunded_at),
-            "original_charge_date_human": _human_date(original_charge_at),
+            "refunded_at_human": format_date(refunded_at),
+            "original_charge_date_human": format_date(original_charge_at),
             "invoice_number": invoice_number or "—",
             "billing_settings_url": _billing_settings_url(),
             "cta_url": _billing_settings_url(),
@@ -443,7 +436,7 @@ async def send_trial_ending_soon(
         kind="trial_ending_soon",
         ctx={
             "plan_name": plan_name,
-            "trial_end_human": _human_date(trial_end),
+            "trial_end_human": format_date(trial_end),
             "amount_formatted": _money(amount_cents, currency),
             "billing_settings_url": _billing_settings_url(),
             "cta_url": _billing_settings_url(),

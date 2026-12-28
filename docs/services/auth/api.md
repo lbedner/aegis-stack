@@ -490,7 +490,7 @@ curl -X PATCH http://localhost:8000/api/v1/auth/users/42/activate \
 
 ### DELETE /auth/users/{user_id}
 
-Permanently delete a user. Requires `admin` role.
+Delete a user. Requires `admin` role. `POST /auth/users/{user_id}/restore` brings them back, unless they were deleted for good with `?hard=true`.
 
 **Auth:** Bearer token, `admin`
 
@@ -510,6 +510,7 @@ Permanently delete a user. Requires `admin` role.
 | `401` | Not authenticated |
 | `403` | Not admin |
 | `404` | User not found |
+| `409` | A service needs them there, and `detail` says why. With payment: a plan of theirs still renews |
 
 ```bash
 curl -X DELETE http://localhost:8000/api/v1/auth/users/42 \

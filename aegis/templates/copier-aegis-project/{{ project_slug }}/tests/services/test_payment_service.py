@@ -17,6 +17,7 @@ import stripe
 
 from app.core.config import settings
 from app.core.time import utcnow
+from app.services.payment import user_hooks
 from app.services.payment.adapters.providers import stripe as stripe_adapter
 from app.services.payment.adapters.providers.base import (
     CheckoutResult,
@@ -287,8 +288,9 @@ async def test_the_summary_names_who_each_subscription_is_for(shop: Shop) -> Non
     ("user_id", "email", "sent", "made"),
     [
         (None, None, None, 0),
-        # Stripe makes one from what is typed at checkout.
-        (2, None, None, 0),
+        # Nobody we have an address for: Stripe makes one from what is typed
+        # at checkout.
+        (123_456, None, None, 0),
         (2, "new@example.com", "cus_new", 1),
         # A customer already: reused.
         (42, "old@example.com", "cus_42", 0),
@@ -411,7 +413,8 @@ async def test_a_subscription_is_canceled_by_its_customer_only(shop: Shop) -> No
     await shop.customer(1)
     ours = await shop.customer(2)
     sub = await shop.subscription(ours, provider_subscription_id="sub_ours")
-    asked = shop.service.provider.cancel_subscription = AsyncMock()
+    active = SubscriptionStatus.ACTIVE
+    asked = shop.service.provider.cancel_subscription = AsyncMock(return_value=active)
     cancel = shop.service.cancel_subscription
 
     assert await cancel(sub.id, user_id=1) is None
@@ -423,22 +426,154 @@ async def test_a_subscription_is_canceled_by_its_customer_only(shop: Shop) -> No
     assert sub.cancel_at_period_end is False
     # Asked with no transaction open: Stripe can take its time.
     held: list[bool] = []
-    asked.side_effect = lambda _: held.append(shop.service.db.in_transaction())
+    asked.side_effect = lambda _: (
+        held.append(shop.service.db.in_transaction()) or active
+    )
     assert await cancel(sub.id, user_id=2) is sub
     assert held == [False]
     asked.assert_awaited_with("sub_ours")
     assert sub.cancel_at_period_end is True
 
 
+@pytest.mark.parametrize(
+    ("said", "renews"),
+    [
+        ({}, True),
+        ({"status": SubscriptionStatus.TRIALING}, True),
+        ({"status": SubscriptionStatus.PAST_DUE}, True),
+        ({"cancel_at_period_end": True}, False),
+        ({"status": SubscriptionStatus.CANCELED}, False),
+        # Never paid for: it goes away by itself, and nothing is charged.
+        ({"status": SubscriptionStatus.INCOMPLETE}, False),
+        ({"status": SubscriptionStatus.INCOMPLETE_EXPIRED}, False),
+    ],
+)
+async def test_a_user_is_kept_while_a_plan_of_theirs_renews(
+    shop: Shop, said: dict[str, Any], renews: bool
+) -> None:
+    """Deleted, they could not sign in to stop it, and Stripe charges on."""
+    ours, others = [await shop.customer(user_id) for user_id in (1, 2)]
+    await shop.subscription(
+        ours, plan_name="Pro", current_period_end=datetime(2027, 1, 14), **said
+    )
+    await shop.subscription(others, plan_name="Theirs")
+
+    why = await user_hooks.keeps_user(shop.db, 1)
+
+    assert (why is not None) is renews
+    if why is not None:
+        assert "Pro" in why and "Jan 14, 2027" in why and "Theirs" not in why
+
+
+async def test_a_checkout_keeps_its_customer_whatever_stripe_says_next(
+    shop: Shop,
+) -> None:
+    """Saved before Stripe is asked for the page, with no transaction open
+    over either wait: a refusal leaves one customer, not one per try."""
+    held: list[bool] = []
+
+    def asked(answer: CustomerResult | Exception) -> AsyncMock:
+        async def say(**_: Any) -> CustomerResult:
+            held.append(shop.service.db.in_transaction())
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        return AsyncMock(side_effect=say)
+
+    provider = shop.service.provider
+    made = CustomerResult(provider_customer_id="cus_new", email="a@example.com")
+    provider.create_customer = asked(made)
+    provider.create_checkout = asked(stripe.APIConnectionError("Down."))
+
+    with pytest.raises(stripe.APIConnectionError):
+        await shop.service.create_checkout(
+            "price_x", 1, "payment", "/s", "/c", user_id=2, user_email="a@example.com"
+        )
+    await shop.service.db.rollback()
+
+    assert held == [False, False]
+    [customer] = await shop.rows(PaymentCustomer)
+    assert customer.provider_customer_id == "cus_new"
+
+
+async def test_a_user_known_by_id_alone_is_a_customer_at_their_email(
+    shop: Shop,
+) -> None:
+    pytest.importorskip("app.services.auth.service")
+    user_id = await shop.user(email="buys@example.com")
+    made = CustomerResult(provider_customer_id="cus_new", email="buys@example.com")
+    ask = shop.service.provider.create_customer = AsyncMock(return_value=made)
+
+    assert await shop.service._ensure_customer_for_user(user_id, None) == "cus_new"
+
+    ask.assert_awaited_once_with(email="buys@example.com")
+    [customer] = await shop.rows(PaymentCustomer)
+    assert (customer.user_id, customer.email) == (user_id, "buys@example.com")
+
+
+@pytest.mark.parametrize("delete", ["delete_user", "hard_delete_user"])
+async def test_deleting_a_user_waits_for_their_plan_to_be_canceled(
+    shop: Shop, delete: str
+) -> None:
+    """Either delete; one for good keeps what they paid, with no name on it."""
+    auth = pytest.importorskip("app.services.auth.service")
+    user_id = await shop.user(email="sub@example.com")
+    customer = await shop.customer(user_id, email="sub@example.com")
+    charge = await shop.charge(customer_id=customer.id)
+    sub = await shop.subscription(customer)
+    users = auth.UserService(shop.db)
+
+    with pytest.raises(auth.UserKeptError, match="Pro"):
+        await getattr(users, delete)(user_id)
+    assert await users.get_user_by_id(user_id) is not None
+
+    sub.cancel_at_period_end = True
+    assert await getattr(users, delete)(user_id) is True
+    assert await users.get_user_by_id(user_id) is None
+    await shop.db.refresh(customer)
+    gone = delete == "hard_delete_user"
+    assert (customer.user_id, customer.email) == (
+        (None, None) if gone else (user_id, "sub@example.com")
+    )
+    assert [row.id for row in await shop.rows(PaymentTransaction)] == [charge.id]
+
+
+def _at_stripe(status: str) -> stripe.Subscription:
+    return stripe.Subscription.construct_from({"id": "sub_1", "status": status}, "k")
+
+
 async def test_stripe_is_asked_to_stop_at_the_periods_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    modify = AsyncMock()
+    modify = AsyncMock(return_value=_at_stripe("active"))
     monkeypatch.setattr(stripe.Subscription, "modify_async", modify)
 
-    await StripeProvider().cancel_subscription("sub_1")
+    assert await StripeProvider().cancel_subscription("sub_1") == "active"
 
     modify.assert_awaited_once_with("sub_1", cancel_at_period_end=True)
+
+
+@pytest.mark.parametrize("stands", ["canceled", "active"])
+async def test_a_plan_over_at_stripe_is_over_here_once_canceled(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, stands: str
+) -> None:
+    """Stripe refuses to stop one that has ended. Where we missed its saying
+    so, our row would renew for ever, and its user could not be deleted."""
+    sub = await shop.subscription(await shop.customer(1))
+    for call, answer in {
+        "modify_async": AsyncMock(side_effect=stripe.InvalidRequestError("No.", "id")),
+        "retrieve_async": AsyncMock(return_value=_at_stripe(stands)),
+    }.items():
+        monkeypatch.setattr(stripe.Subscription, call, answer)
+
+    if stands == "active":  # refused for some other reason
+        with pytest.raises(stripe.InvalidRequestError):
+            await shop.service.cancel_subscription(sub.id)
+        assert sub.renews
+    else:
+        await shop.service.cancel_subscription(sub.id)
+        assert sub.status == SubscriptionStatus.CANCELED and not sub.renews
 
 
 @in_turn
@@ -978,13 +1113,13 @@ def mailed(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
             "invoice.payment_failed",
             BILL | {"amount_due": 1905, "hosted_invoice_url": PAY},
             "Action required: we couldn't charge your card",
-            ("$19.05 EUR", "May 02, 2026", PAY),
+            ("$19.05 EUR", "May 2, 2026", PAY),
         ),
         (
             "invoice.paid",
             BILL | {"amount_paid": 1905, "number": "A-1", "hosted_invoice_url": PAY},
             "Receipt: $19.05 EUR for Pro",
-            ("A-1", "May 02, 2026", PAY),
+            ("A-1", "May 2, 2026", PAY),
         ),
         # Stripe gave no page of its own.
         (
@@ -997,13 +1132,13 @@ def mailed(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
             "customer.subscription.updated",
             {"items": PRICED},
             "You're now on Team",
-            ("$20.00 USD", "Jun 01, 2026"),
+            ("$20.00 USD", "Jun 1, 2026"),
         ),
         (
             "customer.subscription.trial_will_end",
             {"items": PRICED, "trial_end": AT},
             "Your Pro trial ends soon",
-            ("$20.00 USD", "May 02, 2026"),
+            ("$20.00 USD", "May 2, 2026"),
         ),
         (
             "customer.subscription.deleted",

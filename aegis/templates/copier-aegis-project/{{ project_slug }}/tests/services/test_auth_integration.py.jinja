@@ -23,7 +23,12 @@ from app.models.user import (
     UserCreate,
 )
 from app.services.auth.domains.sessions.tokens import RefreshService
-from app.services.auth.domains.users.accounts import RestoreConflictError, UserService
+from app.services.auth.domains.users import deletion
+from app.services.auth.domains.users.accounts import (
+    RestoreConflictError,
+    UserKeptError,
+    UserService,
+)
 from app.services.auth.health import check_auth_service_health
 from app.services.auth.service import get_current_user_from_token
 from app.services.shared.deps import owner_is_admin
@@ -169,6 +174,38 @@ class TestAccounts:
 
         assert not any([await rows_of(async_db_session, model) for model in theirs])
         assert user.id not in [row.id for row in await rows_of(async_db_session, User)]
+
+    @pytest.mark.parametrize("delete", ["delete_user", "hard_delete_user"])
+    async def test_a_service_can_keep_a_user(
+        self,
+        users: UserService,
+        user_factory: MakeUser,
+        monkeypatch: pytest.MonkeyPatch,
+        delete: str,
+    ) -> None:
+        """Its ``user_hooks`` module says why; nothing of theirs is touched."""
+        user = await user_factory()
+        forgotten: list[int] = []
+
+        async def keeps(_db: AsyncSession, user_id: int) -> str | None:
+            return "They hold the keys." if user_id == user.id else None
+
+        async def forgets(_db: AsyncSession, user_id: int) -> None:
+            forgotten.append(user_id)
+
+        hooks = {"keeps_user": keeps, "forget_user": forgets}
+
+        def declared(_package: Any, module: str, attr: str, required: bool) -> Any:
+            assert (module, required) == ("user_hooks", False)
+            return [("vault", hooks[attr])]
+
+        monkeypatch.setattr(deletion, "declared_by", declared)
+
+        with pytest.raises(UserKeptError, match="They hold the keys"):
+            await getattr(users, delete)(user.id)
+
+        assert await users.get_user_by_id(user.id) is not None
+        assert forgotten == []
 
     @in_turn
     async def test_a_resent_verification_email_ends_the_one_before(

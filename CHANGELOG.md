@@ -112,6 +112,20 @@
 - **Auth's health check reads `JWT_ALGORITHM`,** so an algorithm it does not
   support is reported.
 - **`dns set` says "reused" for a record that was there already.**
+- **A user with a plan that still renews cannot be deleted until it is
+  canceled.** The account went and Stripe kept charging. The API answers 409
+  and Overseer's delete dialog says which plan and when it renews. Overseer now
+  offers a cancel on trials, past-due and unpaid plans too, not only active
+  ones. A service of your own can keep a user the same way, with `keeps_user`
+  in its `user_hooks.py`.
+- **What a signed-in user buys is theirs.** `POST /payment/checkout` did not
+  say who was buying, so their plan was never stored, and nobody could see or
+  cancel it here. Plans bought before this are still not linked.
+- **A plan that already ended at Stripe can be canceled here.** Where the event
+  saying so was missed, the cancel was refused and the plan showed as renewing
+  for ever.
+- **A user who has paid can be deleted for good.** The database refused while
+  they had a payment customer. What they paid stays, no longer linked to them.
 - **The status of a task nobody queued is a 404,** not a 500 (arq).
 - **Overseer says why a load test did not start when Redis is not there,**
   rather than failing.

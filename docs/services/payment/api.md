@@ -8,20 +8,13 @@ All endpoints are prefixed with `/api/v1/payment`.
 
 ## Authentication
 
-If the auth service is enabled in your project, all endpoints except `POST /webhook` require an authenticated user (via `get_current_active_user` dependency). The webhook endpoint is always unauthenticated; Stripe authenticates itself via signature verification.
+!!! warning "These endpoints are open"
+    None of them asks who is calling, with or without the auth service: anyone who can reach the API can list payments, refund one or cancel a subscription. Before you deploy, put a dependency on the router, such as `require_admin` from `app.services.auth.deps`, and leave `POST /webhook` open: Stripe authenticates itself there by signature.
 
-### Per-user scoping (auth-only)
+### Whose a purchase is
 
-When auth is included, the authenticated user's ID is forwarded to every query and mutation, giving row-level isolation:
-
-- `GET /transactions`, `GET /subscriptions`, `GET /disputes` return only rows tied to the current user's `PaymentCustomer`.
-- `GET /transactions/{id}`, `GET /disputes/{id}` return `404` for rows owned by another user (indistinguishable from a missing row on purpose).
-- `POST /refund/{id}` and `POST /subscriptions/{id}/cancel` return `404` for rows owned by another user, users can't refund or cancel each other's payments.
-- `POST /checkout` upserts a `PaymentCustomer` for the authenticated user on first use, then reuses the `provider_customer_id` on every subsequent checkout so Stripe sees one customer per app user.
-
-### Anonymous flow (no auth)
-
-When auth is **not** included, all endpoints are open (no dependency) and no per-user scoping is applied. Useful for public payment flows: donations, guest checkouts, pre-signup trials. Stripe creates a fresh customer at checkout time from the email the user enters on the hosted page; the webhook handler backfills a `PaymentCustomer` row with `user_id=NULL`.
+- **Signed in** (auth service included): `POST /checkout` makes a `PaymentCustomer` for the user on first use, then reuses it, so Stripe sees one customer per user. Their plans and payments are linked to them, and [the user cannot be deleted](../auth/api.md) while a plan of theirs renews.
+- **A guest, or no auth service**: Stripe makes a new customer from the email typed on its page. The payment is recorded here with no customer. A subscription is not recorded: manage it in Stripe.
 
 ## Endpoint Summary
 
@@ -177,7 +170,7 @@ GET /api/v1/payment/subscriptions?status=active
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `status` | `string` | Filter: `active`, `past_due`, `canceled`, `incomplete`, `trialing`, `unpaid` |
+| `status` | `string` | Filter: `active`, `past_due`, `canceled`, `incomplete`, `incomplete_expired`, `trialing`, `unpaid` |
 
 **Response (200)**
 

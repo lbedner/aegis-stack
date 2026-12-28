@@ -230,8 +230,8 @@ btn btn-outline {{ {"sm": "btn-sm", "xs": "btn-xs"}[size] }} {{ tones.get(tone, 
 {% endmacro %}
 
 {# Closing the dialog it is in, unchanged: every dialog's Cancel. #}
-{% macro cancel_button() %}
-<button type="button" data-cancel @click="$el.closest('dialog').close()" class="text-xs text-aegis-muted hover:text-aegis-text">Cancel</button>
+{% macro cancel_button(label="Cancel") %}
+<button type="button" data-cancel @click="$el.closest('dialog').close()" class="text-xs text-aegis-muted hover:text-aegis-text">{{ label }}</button>
 {%- endmacro %}
 
 {# A dialog or drawer form's last row, at the bottom right: Cancel (closing

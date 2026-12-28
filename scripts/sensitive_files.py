@@ -4,13 +4,14 @@ login and the rest of ``GROUPS``, and new code that runs a command or reaches
 the network. A maintainer who has read it adds the label ``LABEL``.
 
 The verdict is a status on one commit, so a push after the label is judged
-again, and a label clicked as one lands does not count. That workflow runs main's copy of this file
-alone, so it imports nothing of the repository's.
+again, and a label clicked as one lands does not count. That workflow runs
+main's copy of this file alone, so it imports nothing of the repository's.
 
     python scripts/sensitive_files.py
 
-with ``GH_TOKEN``, ``REPO``, ``HEAD_REPO`` (owner/name), ``PR``, ``SHA`` (the
-head commit), ``ACTION``, ``ACTOR`` and ``RUN_URL`` set.
+with ``GH_TOKEN``, ``STATUS_TOKEN`` (posts the verdict), ``REPO``,
+``HEAD_REPO`` (owner/name), ``PR``, ``SHA`` (the head commit), ``ACTION``,
+``ACTOR`` and ``RUN_URL`` set.
 """
 
 import json
@@ -98,9 +99,13 @@ def _reasons(file: dict[str, Any]) -> list[str]:
     return why
 
 
-def _gh(path: str, *args: str) -> Any:
+def _gh(path: str, *args: str, token: str | None = None) -> Any:
     run = subprocess.run(
-        ["gh", "api", path, *args], capture_output=True, text=True, check=False
+        ["gh", "api", path, *args],
+        env=os.environ | ({"GH_TOKEN": token} if token else {}),
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if run.returncode:
         raise SystemExit(f"gh api {path}: {run.stderr.strip()}")
@@ -113,6 +118,7 @@ def _say(state: str, said: str) -> None:
         f"repos/{env['REPO']}/statuses/{env['SHA']}",
         *("-f", f"state={state}", "-f", f"context={CONTEXT}"),
         *("-f", f"description={said[:140]}", "-f", f"target_url={env['RUN_URL']}"),
+        token=env["STATUS_TOKEN"],
     )
     print(f"**{state}**: {said}")
 

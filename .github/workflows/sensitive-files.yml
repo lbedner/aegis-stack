@@ -6,10 +6,16 @@ name: Sensitive Files
 # files", not this job.
 #
 # ``pull_request_target``, so it runs from main, where the pull request
-# cannot edit it, with a token that can post the status. That token is why
-# this workflow never checks out the pull request or runs anything from it:
-# it asks GitHub for the list of files, and takes its one script from main.
+# cannot edit it, with tokens that can write. They are why this workflow
+# never checks out the pull request or runs anything from it: it asks GitHub
+# for the list of files, and takes its one script from main.
 # tests/core/test_ci_outside_prs.py holds it to that.
+#
+# GitHub blocks this trigger on public repositories: the Actions policy
+# "Sensitive files check" (Settings, Actions, Policies) allows this file.
+#
+# Illiana's app posts the status, and main takes it from her alone: a job in
+# the pull request, given this name, would come from the workflow's own bot.
 
 on:
   pull_request_target:
@@ -20,7 +26,7 @@ on:
 permissions:
   contents: read
   pull-requests: write  # takes the label off after a push
-  statuses: write
+  statuses: read  # when this commit was first held
 
 jobs:
   look:
@@ -32,9 +38,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Illiana's token, for the status alone
+        id: illiana
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
+        with:
+          app-id: ${{ secrets.ILLIANA_APP_ID }}
+          private-key: ${{ secrets.ILLIANA_APP_PRIVATE_KEY }}
+          permission-statuses: write
+
       - name: Judge the files, by main's rules
         env:
           GH_TOKEN: ${{ github.token }}
+          STATUS_TOKEN: ${{ steps.illiana.outputs.token }}
           REPO: ${{ github.repository }}
           MAIN: ${{ github.sha }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}

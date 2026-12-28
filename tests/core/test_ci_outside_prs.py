@@ -77,8 +77,23 @@ def test_a_workflow_with_our_token_never_runs_their_code(name: str) -> None:
         return
     steps = [step for job in loaded["jobs"].values() for step in job["steps"]]
 
-    assert not [step for step in steps if "uses" in step]
-    assert not [step for step in steps if "${{" in step["run"]]
+    used = {step["uses"].split("@")[0] for step in steps if "uses" in step}
+    assert used <= {"actions/create-github-app-token"}
+    assert not [step for step in steps if "${{" in step.get("run", "")]
+
+
+def test_the_check_is_posted_by_illiana_and_her_token_can_do_no_more() -> None:
+    """A stranger's own job is run by the workflow's bot, so a verdict from
+    the bot could be theirs. Main takes this one from her app alone."""
+    workflow = _workflow("sensitive-files.yml")
+    mint, judge = workflow["jobs"]["look"]["steps"]
+    allowed = {k: v for k, v in mint["with"].items() if k.startswith("permission-")}
+
+    assert allowed == {"permission-statuses": "write"}
+    assert (
+        judge["env"]["STATUS_TOKEN"] == f"${{{{ steps.{mint['id']}.outputs.token }}}}"
+    )
+    assert workflow["permissions"]["statuses"] == "read"
 
 
 def test_a_pull_request_moved_to_main_is_judged_like_any_other() -> None:

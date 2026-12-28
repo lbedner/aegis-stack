@@ -909,6 +909,9 @@ def update_command(
             data={"aegis_version": aegis_version},  # Update to current CLI version
             defaults=True,  # Use existing answers as defaults
             overwrite=True,  # Allow overwriting files
+            # Ours to keep (``_reconcile_new_answer_keys``): the template
+            # would record copier's temporary clone as where it came from.
+            exclude=[AnswerKeys.ANSWERS_FILENAME],
             conflict="rej",  # Create .rej files for conflicts
             unsafe=False,  # Disable _tasks (we run them ourselves)
             vcs_ref=target_ref,  # Use specified version

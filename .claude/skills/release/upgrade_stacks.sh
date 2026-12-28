@@ -12,9 +12,8 @@
 work=${1:?workdir}; mkdir -p "$work"; cd "$work"; work=$(pwd)
 I=()
 [ "${INDEX:-testpypi}" = testpypi ] && I=(--index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ --index-strategy unsafe-best-match)
-# The repo is cloned from GitHub once; copier's clones of the template (one
-# per init/update) read that mirror through a git URL rewrite scoped to this
-# run.
+# The repo is cloned from GitHub once; copier's clones of the template read
+# that mirror through a git URL rewrite scoped to this run.
 rm -rf "$work/.template.git"
 git clone -q --mirror https://github.com/lbedner/aegis-stack.git "$work/.template.git" ||
   { echo "template clone failed"; exit 1; }
@@ -34,7 +33,9 @@ install() {
   done
   echo "install of aegis-stack $v failed"; exit 1
 }
-aeg() { "$work/.cli/$1/bin/aegis" "${@:2}"; }
+# Copier keeps one clone per template, and stacks writing to it at once fail on
+# git's lock, so each stack ($name) has its own.
+aeg() { COPIER_CACHE_DIR="$work/.copier/$name" "$work/.cli/$1/bin/aegis" "${@:2}"; }
 commit() { git add -A; git commit -qm "$1" --no-verify >/dev/null 2>&1; }
 
 # The tests that drive a live browser, when a browser container is up. Stacks

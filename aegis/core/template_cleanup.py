@@ -491,6 +491,16 @@ def sync_template_changes(
         return SyncResult()
 
     result = SyncResult()
+    render = functools.partial(
+        run_copy,
+        src_path=template_src,
+        data=answers,
+        answers_file=AnswerKeys.answers_path(project_slug),
+        defaults=True,
+        overwrite=True,
+        unsafe=False,
+        quiet=True,
+    )
 
     with tempfile.TemporaryDirectory() as temp_dir:
         temp_path = Path(temp_dir)
@@ -499,16 +509,7 @@ def sync_template_changes(
 
         # Render the NEW template version
         try:
-            run_copy(
-                src_path=template_src,
-                dst_path=str(new_render),
-                data=answers,
-                defaults=True,
-                overwrite=True,
-                unsafe=False,
-                vcs_ref=vcs_ref,
-                quiet=True,
-            )
+            render(dst_path=str(new_render), vcs_ref=vcs_ref)
         except Exception as e:
             # An empty SyncResult here reads to the caller as "no changes and
             # no conflicts": post-gen runs, the baseline advances, the success
@@ -532,16 +533,7 @@ def sync_template_changes(
         old_rendered_dir: Path | None = None
         if old_commit:
             try:
-                run_copy(
-                    src_path=template_src,
-                    dst_path=str(old_render),
-                    data=answers,
-                    defaults=True,
-                    overwrite=True,
-                    unsafe=False,
-                    vcs_ref=old_commit,
-                    quiet=True,
-                )
+                render(dst_path=str(old_render), vcs_ref=old_commit)
                 candidate = old_render / project_slug
                 if candidate.exists():
                     _prune_render(candidate, answers)

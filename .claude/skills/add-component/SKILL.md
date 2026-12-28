@@ -296,9 +296,6 @@ Tests (this repo's own CLI/core test suite):
 - Copier conditional filenames are banned (broke on Windows); gate content
   with a full-body `{% if %}...{% endif %}` wrap inside the file instead of
   naming the file conditionally.
-- `copier` is pinned below 9.15 in `pyproject.toml` (9.15+ relocates
-  `.copier-answers.yml`, breaking `aegis update`); a dependabot ignore rule
-  guards the pin - do not "fix"/bump it even if a bot PR proposes it.
 - `.copier-answers.yml.jinja` looks incomplete on purpose: fields gated by a
   copier.yml `when:` clause (like `worker_backend`, `scheduler_backend`,
   `include_oauth`) are omitted from it, because Copier itself drops

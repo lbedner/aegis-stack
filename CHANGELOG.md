@@ -137,6 +137,16 @@
   whichever was made first. Of two that already share one, your own is shown.
 - **A context window of 1,500,000 tokens reads `1.5M`** (#2520), not `2M`,
   and in the model catalog too.
+- **Copier is no longer held at a version with a known security problem.** It
+  was, because a newer one put a project's `.copier-answers.yml` outside the
+  project, and an update then recorded a temporary folder as the project's
+  template. Aegis now says where that file goes and keeps it through an update,
+  so 9.15.2 and later work.
+- **What broke in the knowledge base is no longer told to the caller.** The
+  `/rag` API answered with the error's own words, which can name the server's
+  files and hosts. It now says what failed; the reason is in the log.
+- **The meeting bot takes only Google's own cookies for a Google sign-in.** One
+  from `notgoogle.com` passed.
 - **The dev stack's runner no longer mounts your whole home folder.** Docker
   followed every file change in it, and on a Mac the system's file-event
   service could take all the memory. It now sees its repository, that one's

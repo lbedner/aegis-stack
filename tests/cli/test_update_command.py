@@ -12,6 +12,7 @@ import yaml
 
 from aegis.commands import update as upd
 from aegis.constants import AnswerKeys
+from aegis.core.component_files import TEMPLATE_PROJECT_TREE
 from aegis.core.copier_manager import load_copier_answers
 from aegis.core.copier_updater import (
     resolve_ref_to_commit,
@@ -530,6 +531,42 @@ def test_the_flag_wins_over_the_variable(
     monkeypatch.setenv("AEGIS_TEMPLATE_PATH", "/env/path")
     code, _, err = _update(project, *(["--template-path", flag] if flag else []))
     assert (code, err) == (1, f"Template path does not exist: {used}\n")
+
+
+def test_copier_leaves_the_answers_to_us(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real Copier update. Every release's template records the checkout
+    Copier read it from as ``_src_path``, a folder gone by the next step."""
+    monkeypatch.setattr(upd, "run_post_generation_tasks", lambda *_, **__: True)
+    recorded = "_src_path: {{ _copier_conf.src_path }}\nproject_slug: demo\n"
+    tree = Path(TEMPLATE_PROJECT_TREE)
+    files = {
+        "copier.yml": f"_subdirectory: {tree.parent}\nproject_slug:\n  type: str\n",
+        f"{tree}/.copier-answers.yml.jinja": recorded,
+        f"{tree}/app.txt": "one\n",
+    }
+    template = repo((tmp_path / "template").resolve(), files)
+    git(template, "tag", "v0.1.0")
+    held = {
+        **HELD,
+        "_commit": git(template, "rev-parse", "HEAD"),
+        "_src_path": f"git+file://{template}",
+    }
+    generated = {ANSWERS: yaml.safe_dump(held), "app.txt": "one\n"}
+    project = repo((tmp_path / "demo").resolve(), generated)
+    (template / tree / "app.txt").write_text("two\n")
+    git(template, "commit", "-qam", "two")
+
+    where = ["--template-path", str(template), "--to-version", "HEAD"]
+    code, _, err = _update(project, *where, "--yes")
+
+    assert code == 0, err
+    assert (project / "app.txt").read_text() == "two\n"
+    answers = load_copier_answers(project)
+    assert answers["_src_path"] == held["_src_path"]
+    assert answers["_commit"] == git(template, "rev-parse", "HEAD")
+    assert answers.keys() == held.keys()
 
 
 @pytest.mark.parametrize(

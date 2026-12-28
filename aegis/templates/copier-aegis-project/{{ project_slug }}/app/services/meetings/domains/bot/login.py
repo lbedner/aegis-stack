@@ -100,7 +100,7 @@ def signed_in(state: dict[str, Any], now: float | None = None) -> bool:
     seconds), one that has not expired by then (-1: when Chrome closes)."""
     return any(
         cookie["name"] == SESSION_COOKIE
-        and cookie["domain"].endswith("google.com")
+        and f".{cookie['domain']}".endswith(".google.com")
         and (now is None or not 0 <= cookie.get("expires", -1) <= now)
         for cookie in state["cookies"]
     )

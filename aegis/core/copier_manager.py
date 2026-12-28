@@ -8,11 +8,11 @@ during the migration period.
 
 import subprocess
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import typer
 import yaml
-from copier import run_copy, run_update
+from copier import run_copy
 
 from aegis import __version__
 from aegis.i18n import t
@@ -311,6 +311,7 @@ def generate_with_copier(
             template_source,
             output_dir,  # Copier creates project_slug subdirectory from template
             data=copier_data,
+            answers_file=AnswerKeys.answers_path(template_context["project_slug"]),
             defaults=True,  # Use template defaults, overridden by our explicit data
             unsafe=False,  # No tasks in copier.yml anymore - we run them ourselves
             vcs_ref=resolved_ref,  # Use specified version if provided
@@ -578,71 +579,3 @@ def load_copier_answers(project_path: Path) -> dict[str, Any]:
             return answers
     except yaml.YAMLError as e:
         raise yaml.YAMLError(f"Failed to parse .copier-answers.yml: {e}") from e
-
-
-def update_with_copier(
-    project_path: Path,
-    additional_data: dict[str, Any] | None = None,
-    conflict_mode: Literal["inline", "rej"] = "rej",
-) -> None:
-    """
-    Update an existing Copier-generated project with new data.
-
-    This function uses Copier's update mechanism to add new components
-    or update existing project configuration.
-
-    Args:
-        project_path: Path to the existing project directory
-        additional_data: New data to merge (e.g., {"include_scheduler": True})
-        conflict_mode: How to handle conflicts - "rej" (separate files) or "inline" (markers)
-
-    Raises:
-        FileNotFoundError: If project doesn't have .copier-answers.yml
-        Exception: If Copier update fails
-
-    Example:
-        # Add scheduler component to existing project
-        update_with_copier(
-            Path("my-project"),
-            {"include_scheduler": True, "scheduler_backend": "memory"}
-        )
-    """
-    # Validate it's a Copier project
-    if not is_copier_project(project_path):
-        raise FileNotFoundError(
-            f"Project at {project_path} was not generated with Copier.\n"
-            f"The 'aegis add' command only works with Copier-generated projects.\n"
-            f"To add components, regenerate the project with the new components included."
-        )
-
-    # Load existing answers to validate state
-    try:
-        load_copier_answers(project_path)
-    except yaml.YAMLError as e:
-        raise Exception(
-            f"Failed to read project configuration: {e}\n"
-            f"The .copier-answers.yml file may be corrupted."
-        ) from e
-
-    # Prepare update data
-    update_data = additional_data or {}
-
-    # Run Copier update
-    # NOTE: We do NOT pass src_path - Copier will read it from .copier-answers.yml
-    # This is the key to making updates work!
-    try:
-        run_update(
-            dst_path=str(project_path),
-            data=update_data,
-            defaults=True,  # Use existing answers as defaults
-            overwrite=True,  # Allow overwriting files
-            conflict=conflict_mode,  # How to handle conflicts
-            unsafe=True,  # Allow running tasks (uv sync, make fix)
-            vcs_ref="HEAD",  # Use latest template (no versioning needed yet)
-        )
-    except Exception as e:
-        raise Exception(
-            f"Failed to update project: {e}\n"
-            f"This may be due to conflicts with manually modified files.\n"
-            f"Check for .rej files in the project directory for details."
-        ) from e

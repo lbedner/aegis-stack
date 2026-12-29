@@ -14,8 +14,12 @@ The waiting list and the cards that decide many rows at once (a batch, a
 kind) are ``changes_queue``.
 """
 
+from __future__ import annotations
+
 from collections.abc import Awaitable, Callable
-from typing import Any
+from dataclasses import dataclass
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, Response
@@ -45,6 +49,43 @@ from app.services.change_queue.deps import (
     found_change,
     owned_change,
 )
+
+if TYPE_CHECKING:
+    from app.components.web_frontend.routes.partials.changes_queue import BatchCard
+
+
+@dataclass(frozen=True)
+class CardView:
+    """One change's card as the approval templates render it."""
+
+    id: int
+    change_type: str
+    title: str
+    status: str
+    proposed_by_agent: str | None
+    conversation_id: str | None
+    batch_id: str | None
+    error: str | None
+    note: str | None
+    editable: bool
+    scans: int
+    created_at: datetime
+    resolved_at: datetime | None
+    subject: str | Markup | None
+    amount_cents: int | None
+    at: str | None
+    face: dict[str, Any] | None
+    display: list[tuple[str, str | Markup]]
+    cited: dict[str, Any] | None
+    outcome: str
+    label: str
+    tone: str
+    url: str
+    by: str | None
+    edit: str | None
+    refresh: str | Markup
+    pictures: list[str]
+
 
 PATH = "/partials/changes"
 router = APIRouter(prefix=PATH)
@@ -181,9 +222,7 @@ def redraws(url: str, on: str = "card") -> Markup:
     ).format(url, REVISED, on)
 
 
-async def card_views(
-    db: AsyncSession, rows: list[PendingChange]
-) -> list[dict[str, Any]]:
+async def card_views(db: AsyncSession, rows: list[PendingChange]) -> list[CardView]:
     """Rows as their cards show them, described together and faced
     together."""
     faces: dict[int, dict[str, Any]] = {}
@@ -196,44 +235,56 @@ async def card_views(
         if not card.scans and (line := _citing(card.display)) and line.document_id
     }
     drawn = await pictured(db, sorted(citing)) if pictured and citing else None
-    views = []
+    views: list[CardView] = []
     for row, card in zip(rows, cards):
         subject, *lines = card.display or [None]
         outcome = change_queue.outcome_of(row)
         label, tone = CARD_STATUS[outcome]
         url = change_url(card.id)
         views.append(
-            card.model_dump()
-            | {
-                "subject": _linked(subject) if subject else None,
-                "amount_cents": subject.amount_cents if subject else None,
-                "at": subject.at if subject else None,
-                "face": faces.get(card.id),
-                "display": [(line.label, _fact(line)) for line in lines if line],
+            CardView(
+                id=card.id,
+                change_type=card.change_type,
+                title=card.title,
+                status=card.status,
+                proposed_by_agent=card.proposed_by_agent,
+                conversation_id=card.conversation_id,
+                batch_id=card.batch_id,
+                error=card.error,
+                note=card.note,
+                editable=card.editable,
+                scans=card.scans,
+                created_at=card.created_at,
+                resolved_at=card.resolved_at,
+                subject=_linked(subject) if subject else None,
+                amount_cents=subject.amount_cents if subject else None,
+                at=subject.at if subject else None,
+                face=faces.get(card.id),
+                display=[(line.label, _fact(line)) for line in lines if line],
                 # A card's own pictures are what it files; else the page cited.
-                "cited": None if card.scans else _cited(card.display, drawn),
-                "outcome": outcome,
-                "label": label,
-                "tone": tone,
-                "url": url,
-                "by": proposer_line(card.proposed_by_agent),
-                "edit": edit_url(card.id) if card.editable else None,
-                "refresh": redraws(url) if card.editable else "",
-                "pictures": [
+                cited=None if card.scans else _cited(card.display, drawn),
+                outcome=outcome,
+                label=label,
+                tone=tone,
+                url=url,
+                by=proposer_line(card.proposed_by_agent),
+                edit=edit_url(card.id) if card.editable else None,
+                refresh=redraws(url) if card.editable else "",
+                pictures=[
                     f"{url}/scan" + (f"?page={n}" if n else "")
                     for n in range(card.scans)
                 ],
-            }
+            )
         )
     return views
 
 
-async def _view(db: AsyncSession, row: PendingChange) -> dict[str, Any]:
+async def _view(db: AsyncSession, row: PendingChange) -> CardView:
     (view,) = await card_views(db, [row])
     return view
 
 
-def render_card(view: dict[str, Any]) -> HTMLResponse:
+def render_card(view: CardView | BatchCard) -> HTMLResponse:
     """A card as the response, drawn as the waiting list draws it."""
     macros = templates.env.get_template("components/macros/changes.html").module
     return HTMLResponse(str(macros.card(view)))

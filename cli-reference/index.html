@@ -9379,8 +9379,8 @@ Marks what is already installed and prints the install steps for the rest.</p>
 <p><strong>Worker</strong> - Backend-specific CLI</p>
 <p>Background task processing with Redis-backed queues. Commands depend on your selected backend:</p>
 <p><strong>arq (default):</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-73-1"><a id="__codelineno-73-1" name="__codelineno-73-1" href="#__codelineno-73-1"></a>arq<span class="w"> </span>my_project.components.worker.queues.system.WorkerSettings<span class="w">   </span><span class="c1"># Start worker</span>
-</span><span id="__span-73-2"><a id="__codelineno-73-2" name="__codelineno-73-2" href="#__codelineno-73-2"></a>arq<span class="w"> </span>--watch<span class="w"> </span>my_project.components.worker.queues.system.WorkerSettings<span class="w">  </span><span class="c1"># Auto-reload</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-73-1"><a id="__codelineno-73-1" name="__codelineno-73-1" href="#__codelineno-73-1"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>app.entrypoints.worker<span class="w"> </span>system<span class="w">  </span><span class="c1"># Start worker</span>
+</span><span id="__span-73-2"><a id="__codelineno-73-2" name="__codelineno-73-2" href="#__codelineno-73-2"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>app.entrypoints.reloading<span class="w"> </span>app<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>app.entrypoints.worker<span class="w"> </span>system<span class="w">  </span><span class="c1"># Auto-reload</span>
 </span></code></pre></div></p>
 <p><strong>Dramatiq:</strong>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-74-1"><a id="__codelineno-74-1" name="__codelineno-74-1" href="#__codelineno-74-1"></a>dramatiq<span class="w"> </span>app.components.worker.broker<span class="w"> </span><span class="se">\</span>

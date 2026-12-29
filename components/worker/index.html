@@ -7774,13 +7774,14 @@
 <div class="tabbed-block">
 <p>Aegis Stack uses <strong>pure arq</strong> - no custom wrappers or abstractions. Your existing arq knowledge transfers 100%.</p>
 <p><strong>Start worker:</strong></p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>arq<span class="w"> </span>my_project.components.worker.queues.system.WorkerSettings
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>app.entrypoints.worker<span class="w"> </span>system
 </span></code></pre></div>
+<p>Not arq's own command, which cannot start a worker on Python 3.14.</p>
 <p><strong>Auto-reload (development):</strong></p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>arq<span class="w"> </span>--watch<span class="w"> </span>my_project.components.worker.queues.system.WorkerSettings
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>app.entrypoints.reloading<span class="w"> </span>app<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>app.entrypoints.worker<span class="w"> </span>system
 </span></code></pre></div>
 <p><strong>Check queue status:</strong></p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>arq<span class="w"> </span>--check<span class="w"> </span>my_project.components.worker.queues.system.WorkerSettings
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>arq<span class="w"> </span>app.components.worker.queues.system.WorkerSettings<span class="w"> </span>--check
 </span></code></pre></div>
 <p><strong>Example output:</strong>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>16:30:45: Starting worker for 1 functions: process_data_task, send_email_task
@@ -7945,7 +7946,7 @@
 </span><span id="__span-22-2"><a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a>make<span class="w"> </span>serve
 </span><span id="__span-22-3"><a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a>
 </span><span id="__span-22-4"><a id="__codelineno-22-4" name="__codelineno-22-4" href="#__codelineno-22-4"></a><span class="c1"># Terminal 2: Run worker with auto-reload (watches for code changes)</span>
-</span><span id="__span-22-5"><a id="__codelineno-22-5" name="__codelineno-22-5" href="#__codelineno-22-5"></a>arq<span class="w"> </span>--watch<span class="w"> </span>my_project.components.worker.queues.system.WorkerSettings
+</span><span id="__span-22-5"><a id="__codelineno-22-5" name="__codelineno-22-5" href="#__codelineno-22-5"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>app.entrypoints.reloading<span class="w"> </span>app<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>app.entrypoints.worker<span class="w"> </span>system
 </span></code></pre></div>
 </div>
 <div class="tabbed-block">

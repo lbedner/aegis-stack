@@ -714,7 +714,7 @@ REDIS_SOCKET_KEEPALIVE = True
     **Check queue metrics:**
 
     ```bash
-    arq app.components.worker.queues.system.WorkerSettings --check
+    uv run python -m arq app.components.worker.queues.system.WorkerSettings --check
     ```
 
     The API uses `LLEN` on queue keys for depth metrics.

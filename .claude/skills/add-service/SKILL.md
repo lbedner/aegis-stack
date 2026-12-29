@@ -201,11 +201,10 @@ Tests (this repo's own CLI/core test suite):
   entry to `NAMED_PROJECT_SPECS` so downstream tests copy a cached project
   instead of regenerating one (`tests/CLAUDE.md` explains the cache; skipping
   this entry costs 10+ minutes of CI time). Also add the new stack to
-  `tests/cli/test_stack_generation.py`'s `STACK_COMBINATIONS` and to the
-  `everything` entry in `NAMED_PROJECT_SPECS`.
-- `tests/cli/test_add_service_importable.py`: add the service name (with
-  bracket options if it would otherwise prompt interactively) to
-  `SERVICE_INVOCATIONS`. This is the regen-gap guard: it runs
+  `tests/cli/_stacks.py`'s `STACK_COMBINATIONS`.
+- `tests/cli/test_add_service_importable.py` covers every service in
+  `SERVICES`; add one to `ASKED`, with bracket options, only if its bare name
+  would prompt interactively. This is the regen-gap guard: it runs
   `aegis add-service <name>` against a cached base project and imports the
   webserver/CLI/routing entry chains in the generated project's own venv,
   catching files that render fine at `init` time but are missing from the
@@ -280,10 +279,9 @@ Cross-cutting:
 10. Add the `tests/core/test_services.py` spec-shape + wiring tests, the
     `tests/cli/conftest.py` cache entry, and the `STACK_COMBINATIONS` /
     `everything` entries.
-11. Add the service to `SERVICE_INVOCATIONS` in
-    `tests/cli/test_add_service_importable.py` and, if it owns tables, add a
-    migration test in the style of `test_add_service_migrations.py`. This
-    verifies the add path on an EXISTING project (`aegis add-service <name>`
+11. Run `tests/cli/test_add_service_importable.py -k <name>` and, if it owns
+    tables, add a migration test in the style of
+    `test_add_service_migrations.py`. This verifies the add path on an EXISTING project (`aegis add-service <name>`
     against a cached base), not just fresh `aegis init` - the only way to
     catch files that render at init time but are missing from the FileManifest.
 12. If any generated-project fix happened in a scratch/prototype project
@@ -315,8 +313,7 @@ Cross-cutting:
   correctly on fresh `init` (Copier just includes it) but is silently
   skipped by `add-service`/`remove-service` on an existing project - the gap
   only shows up when `tests/cli/test_add_service_importable.py` exercises
-  the add path, which is why that test's `SERVICE_INVOCATIONS` list must
-  include the new service.
+  the add path.
 - A file must be in **exactly one** place: either the spec's `FileManifest`
   (the service owns it outright) or nowhere (it is shared, and the
   render-diff engine handles it). Putting an owned file's path in a shared

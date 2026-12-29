@@ -3,6 +3,7 @@ Pytest configuration for CLI integration tests.
 """
 
 import dataclasses
+import functools
 import hashlib
 import os
 import shutil
@@ -22,7 +23,7 @@ from aegis.core.copier_manager import generate_with_copier
 from aegis.core.selection import check_components
 from aegis.core.template_generator import TemplateGenerator
 
-from .test_stack_generation import STACK_COMBINATIONS, StackCombination
+from ._stacks import STACK_COMBINATIONS, StackCombination
 from .test_utils import CLITestResult, run_aegis_init, run_project_command
 
 # Type alias for project_factory fixture
@@ -132,10 +133,6 @@ NAMED_PROJECT_SPECS: dict[str, ProjectTemplateSpec] = {
     "base_with_worker": ProjectTemplateSpec(components=("worker",)),
     "base_with_worker_taskiq": ProjectTemplateSpec(components=("worker[taskiq]",)),
     "base_with_worker_dramatiq": ProjectTemplateSpec(components=("worker[dramatiq]",)),
-    "base_with_redis": ProjectTemplateSpec(components=("redis",)),
-    "documents_worker": ProjectTemplateSpec(
-        components=("worker", "database"), services=("documents",)
-    ),
     "scheduler_and_database": ProjectTemplateSpec(components=("database", "scheduler")),
     "base_with_auth_service": ProjectTemplateSpec(services=("auth",)),
     # Memory with a provider other than the default, for upgrades that must
@@ -148,54 +145,20 @@ NAMED_PROJECT_SPECS: dict[str, ProjectTemplateSpec] = {
         components=("database",), services=("ai[sqlite]",)
     ),
     # AI with the option-gated rag + voice extras enabled — used to verify
-    # `aegis remove ai` deletes the full footprint, not just the add base.
+    # `aegis remove ai` deletes the full footprint, not just the add base. A
+    # server embeds for it: in process would install torch.
     "ai_with_rag_voice": ProjectTemplateSpec(
-        components=("database",), services=("ai[sqlite,rag,embed_in_process,voice]",)
-    ),
-    # Full-stack matrix entries (mirror STACK_COMBINATIONS service rows so
-    # ``make test-stacks-build`` doesn't pay a 30-40s regeneration cost
-    # per slow test — per ``tests/CLAUDE.md``, every new stack MUST have
-    # a cache entry or the matrix explodes past 10 minutes.
-    "auth_basic": ProjectTemplateSpec(services=("auth",)),
-    "ai_langchain": ProjectTemplateSpec(
-        components=("database", "htmx"),
-        services=("ai[sqlite,langchain,openai,voice]",),
+        components=("database",),
+        services=("ai[sqlite,openai,rag,embed_server,voice]",),
     ),
     "insights_full": ProjectTemplateSpec(
         components=("database", "scheduler"), services=("insights",)
     ),
-    "insights_per_user": ProjectTemplateSpec(
-        components=("database", "scheduler"),
-        services=("auth[org]", "insights[per_user]"),
-    ),
     "finance_with_database": ProjectTemplateSpec(
         components=("database", "scheduler"), services=("finance",)
     ),
-    # Finance + auth: owner-scoped finance, where the router's
-    # ``get_owner_user_id`` resolves through the authenticated user.
-    "finance_auth": ProjectTemplateSpec(
-        components=("database", "scheduler"), services=("auth", "finance")
-    ),
-    # htmx web frontend. The Flet frontend is CORE and still present in both:
-    # htmx is additive, so these stacks have two frontends.
+    # The Flet frontend is core and there too: htmx is additive.
     "base_htmx": ProjectTemplateSpec(components=("htmx",)),
-    "htmx_auth": ProjectTemplateSpec(
-        components=("htmx", "database"), services=("auth",)
-    ),
-    "everything": ProjectTemplateSpec(
-        components=("database", "scheduler", "worker", "redis", "htmx", "browser"),
-        services=(
-            "auth[org]",
-            "ai[sqlite]",
-            "insights",
-            "payment",
-            "blog",
-            "comms",
-            "research",
-            "tracker",
-            "meetings",
-        ),
-    ),
 }
 
 
@@ -346,63 +309,30 @@ def project_factory(
 
 
 @pytest.fixture(scope="session")
-def generated_stacks(
-    session_temp_dir: Path,
-) -> Callable[[str], tuple[StackCombination, CLITestResult]]:
+def generated_stack(session_temp_dir: Path) -> Callable[[StackCombination], Path]:
+    """The project of a stack of the matrix, generated when first asked for.
+
+    A full ``aegis init`` each (render, uv sync, make fix, migrations), so the
+    two files that use a stack share it, and a scoped run pays for no other.
+    One at a time: ``aegis init`` runs in this process and shares its state
+    (the ``generated_stacks`` xdist group keeps its users on one worker).
     """
-    Lazily generate stack combinations, memoized for the session.
 
-    Each combination is a full ``aegis init`` (render + uv sync + make fix +
-    migrations), 10-40s apiece — the single most expensive fixture in the
-    suite, and it grows with every matrix row (htmx, finance, ...). The old
-    eager version built ALL combinations the moment any test touched the
-    fixture, so a one-test run paid for the whole matrix. Now a stack is
-    generated on first request and reused for the rest of the session; a full
-    matrix run costs the same as before, a scoped run only pays for the
-    stacks its tests actually use.
-
-    Runs serially — ``run_aegis_init`` invokes the aegis CLI in-process via
-    Typer's ``CliRunner``, so it shares module state, cwd, and copier caches
-    (the ``generated_stacks`` xdist group pins all consumers to one worker).
-    """
-    stacks: dict[str, tuple[StackCombination, CLITestResult]] = {}
-    combinations = {c.name: c for c in STACK_COMBINATIONS}
-
-    def _get_or_generate(name: str) -> tuple[StackCombination, CLITestResult]:
-        if name in stacks:
-            return stacks[name]
-        combination = combinations.get(name)
-        if combination is None:
-            raise KeyError(
-                f"Stack '{name}' not found. Available: {sorted(combinations)}"
-            )
-
-        print(f"\n   - Generating {name} stack for session...")
+    @functools.cache
+    def generate(name: str) -> Path:
+        stack = next(each for each in STACK_COMBINATIONS if each.name == name)
         result = run_aegis_init(
-            combination.project_name,
-            combination.components,
+            stack.project_name,
+            stack.components,
             session_temp_dir,
-            services=combination.services or None,
+            services=stack.services or None,
             dev=True,
         )
-        if not result.success:
-            raise RuntimeError(
-                f"Failed to generate {name} stack for test session:\n"
-                f"STDOUT: {result.stdout}\n"
-                f"STDERR: {result.stderr}"
-            )
-        stacks[name] = (combination, result)
-        return stacks[name]
+        assert result.success, f"{result.stdout}\n{result.stderr}"
+        assert result.project_path
+        return result.project_path
 
-    return _get_or_generate
-
-
-@pytest.fixture
-def get_generated_stack(
-    generated_stacks: Callable[[str], tuple[StackCombination, CLITestResult]],
-) -> Any:
-    """Helper to get (lazily generating on first use) a stack by name."""
-    return generated_stacks
+    return lambda stack: generate(stack.name)
 
 
 # Database Runtime Testing Fixtures

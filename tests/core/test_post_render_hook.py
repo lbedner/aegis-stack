@@ -15,7 +15,7 @@ import pytest
 from aegis.core.components import COMPONENTS
 from aegis.core.manual_updater import ManualUpdater
 from aegis.core.plugins.spec import PluginKind, PluginSpec
-from tests._files import write_tree
+from tests._files import read_tree, write_tree
 
 WORKER = "app/components/worker"
 # Each backend's files; arq's are at the canonical names already.
@@ -53,8 +53,7 @@ def test_the_worker_keeps_the_chosen_backends_files(
 
     project._run_post_render_hook("worker", {"worker_backend": backend})
 
-    left = {str(p.relative_to(root)): p.read_text() for p in root.rglob("*.py")}
-    assert left == {
+    assert read_tree(root, "*.py") == {
         f"{WORKER}/queues/__init__.py": "",
         f"{WORKER}/queues/system.py": backend,
         f"{WORKER}/pools.py": backend,

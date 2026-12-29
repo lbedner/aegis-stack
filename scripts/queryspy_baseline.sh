@@ -25,7 +25,7 @@ mkdir -p "$OUT/baselines" "$REPO/tests/fixtures/queryspy"
 cd "$REPO" || exit 1
 
 uv run python - > "$OUT/stacks.txt" <<'PY'
-from tests.cli.test_stack_generation import STACK_COMBINATIONS as S
+from tests.cli._stacks import STACK_COMBINATIONS as S
 for c in S:
     print(c.name)
 PY

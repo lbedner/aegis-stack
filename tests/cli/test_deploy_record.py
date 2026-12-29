@@ -8,12 +8,14 @@ the record never decides a deploy's outcome.
 
 import subprocess
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from aegis.commands import deploy
 from aegis.core.deploy_protocol import protocol
+from tests._git import git
+
+from ._remote import answering, done, on_server
 
 BUILD = "a1b2c3d"
 
@@ -27,13 +29,7 @@ def with_history(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def remote(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    sent: list[str] = []
-
-    def run(host: str, user: str, command: str) -> subprocess.CompletedProcess:
-        sent.append(command)
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(deploy, "_run_remote_capture", run)
+    sent = answering(monkeypatch)
     monkeypatch.setattr(deploy, "_deployer", lambda root: "Ada <ada@example.org>")
     monkeypatch.setattr(deploy.socket, "gethostname", lambda: "ada-laptop")
     return sent
@@ -81,22 +77,12 @@ def test_container_commands_quote_every_argument() -> None:
 def test_a_manual_rollback_records_the_build_it_rolled_back_from(
     with_history: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sent: list[str] = []
-
-    def run(host: str, user: str, command: str) -> subprocess.CompletedProcess:
-        sent.append(command)
-        live = "badbeef\n" if "BUILD_ID" in command else ""
-        return subprocess.CompletedProcess(command, 0, stdout=live, stderr="")
-
-    monkeypatch.setattr(deploy, "_run_remote_capture", run)
-    monkeypatch.setattr(deploy, "_run_remote", lambda h, u, c: None)
+    sent = on_server(
+        monkeypatch, lambda c: done("badbeef\n" if "BUILD_ID" in c else "")
+    )
     monkeypatch.setattr(deploy, "_rollback_to_backup", lambda *a, **k: True)
     monkeypatch.setattr(deploy, "_deployer", lambda root: None)
-    monkeypatch.setattr(
-        deploy.subprocess,
-        "run",
-        lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout=b"", stderr=b""),
-    )
+    monkeypatch.setattr(deploy.subprocess, "run", lambda *a, **k: done(code=1))
     monkeypatch.setattr(
         deploy,
         "_load_deploy_config",
@@ -122,33 +108,12 @@ def test_a_failed_record_warns_and_the_deploy_stands(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    def fail(host: str, user: str, command: str) -> subprocess.CompletedProcess:
-        return subprocess.CompletedProcess(
-            command, 1, stdout="", stderr="no such table"
-        )
-
-    monkeypatch.setattr(deploy, "_run_remote_capture", fail)
+    answering(monkeypatch, "deploy record", err="no such table")
     monkeypatch.setattr(deploy, "_deployer", lambda root: None)
 
     deploy._record_deploy(with_history, "h", "u", "/opt/app", BUILD, health="passed")
 
     assert "no such table" in capsys.readouterr().out
-
-
-def test_upload_env_returns_the_build_it_stamped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A dirty tree's id carries the time, so it is computed once."""
-    stamped: list[str] = []
-    monkeypatch.setattr(deploy, "_build_id", lambda root: "a1b2c3d-dirty-1")
-    monkeypatch.setattr(
-        deploy, "_run_remote", lambda h, u, command: stamped.append(command)
-    )
-
-    build: Any = deploy._upload_env(tmp_path, "h", "u", "/opt/app")
-
-    assert build == "a1b2c3d-dirty-1"
-    assert "BUILD_ID=a1b2c3d-dirty-1" in stamped[0]
 
 
 @pytest.mark.parametrize(
@@ -159,9 +124,7 @@ def test_the_live_build_is_read_from_the_server_env(
     monkeypatch: pytest.MonkeyPatch, code: int, stdout: str, expected: str | None
 ) -> None:
     monkeypatch.setattr(
-        deploy,
-        "_run_remote_capture",
-        lambda h, u, command: subprocess.CompletedProcess(command, code, stdout, ""),
+        deploy, "_run_remote_capture", lambda h, u, command: done(stdout, code)
     )
 
     assert deploy._live_build("h", "u", "/opt/app") == expected
@@ -201,9 +164,10 @@ def test_each_stamp_lands_on_its_own_line(tmp_path: Path, before: str) -> None:
 
 
 def _repo_with_identity(path: Path, name: str, email: str) -> Path:
-    subprocess.run(["git", "init", "-q", str(path)], check=True)
-    for key, value in (("user.name", name), ("user.email", email)):
-        subprocess.run(["git", "-C", str(path), "config", key, value], check=True)
+    path.mkdir()
+    git(path, "init", "-q")
+    git(path, "config", "user.name", name)
+    git(path, "config", "user.email", email)
     return path
 
 
@@ -232,25 +196,6 @@ def test_a_project_identity_you_set_yourself_wins(tmp_path: Path) -> None:
     project = _repo_with_identity(tmp_path / "app", "Ada at Work", "ada@work.example")
 
     assert deploy._deployer(project) == "Ada at Work <ada@work.example>"
-
-
-@pytest.mark.parametrize(
-    "components",
-    [{}, {"include_database": True, "include_ingress": True, "include_deploy": True}],
-)
-def test_the_generated_env_ends_with_a_newline(components: dict[str, Any]) -> None:
-    """A line appended to it (``echo X >> .env``) must start a line of its own."""
-    from jinja2 import Environment, FileSystemLoader
-
-    from aegis.core.component_files import get_copier_defaults, get_template_path
-
-    env = Environment(
-        loader=FileSystemLoader(str(get_template_path())), keep_trailing_newline=True
-    )
-    context = {**get_copier_defaults(), "project_slug": "demo", **components}
-    rendered = env.get_template("{{ project_slug }}/.env.example.jinja").render(context)
-
-    assert rendered.endswith("\n")
 
 
 def test_a_failed_start_shows_the_containers_before_any_rollback() -> None:

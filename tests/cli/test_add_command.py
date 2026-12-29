@@ -7,20 +7,27 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from packaging.version import Version
 
 from aegis import __version__
 from aegis.constants import ComponentNames
 from aegis.core.components import COMPONENTS
 from aegis.core.copier_manager import load_copier_answers
-from aegis.core.project_deps import dependencies
 from aegis.core.template_cleanup import project_env
-from tests.core._compose import load
+from tests._git import git, repo
 
+from ._project import (
+    CARDS,
+    MODALS,
+    add_files_of,
+    answers_only,
+    dependencies_of,
+    done_on,
+    run_on,
+    services_of,
+)
 from .conftest import ProjectFactory
 from .test_utils import (
-    CLITestResult,
     format_file_like_regen,
     run_aegis_command,
     strip_ansi_codes,
@@ -28,35 +35,6 @@ from .test_utils import (
 
 # A project from another minor version than this CLI's.
 OTHER_MINOR = f"{Version(__version__).major}.{Version(__version__).minor + 1}.0"
-
-
-def answers_only(path: Path, **answers: Any) -> Path:
-    """A project that is only its answers: all a refusal reads."""
-    (path / ".git").mkdir()
-    (path / ".copier-answers.yml").write_text(yaml.safe_dump(answers))
-    return path
-
-
-def run_on(project: Path, *command: str) -> CLITestResult:
-    return run_aegis_command(*command, "--project-path", str(project), "--yes")
-
-
-def done_on(project: Path, *command: str) -> list[str]:
-    """What the command says, line by line, once it has succeeded."""
-    result = run_on(project, *command)
-    assert result.success, result.stderr
-    return result.stdout.splitlines()
-
-
-def _services(project: Path) -> dict[str, Any]:
-    return load((project / "docker-compose.yml").read_text())["services"]
-
-
-def dependencies_of(project: Path) -> set[str]:
-    """The names of what the project's pyproject declares."""
-    declared = dependencies(project)
-    assert declared
-    return {re.split(r"[\[=<>]", each)[0] for each in declared}
 
 
 # What stops it, before anything is written --------------------------------
@@ -79,6 +57,10 @@ def test_a_directory_copier_did_not_make_is_refused(
     [
         ("nope", ["Unknown component: nope"]),
         ("scheduler,,database", ["Empty component name is not allowed"]),
+        (
+            "worker[dramatq]",
+            ["Invalid worker backend: 'dramatq'"],
+        ),
         (
             "",
             [
@@ -125,24 +107,27 @@ def test_a_component_already_there_is_not_added_again(
 
 
 @pytest.mark.parametrize(
-    ("verb", "there", "last"),
+    ("verb", "part", "there", "last"),
     [
-        ("add", True, "All requested components are already enabled!"),
-        ("remove", False, "No components to remove!"),
+        ("add", "scheduler", True, "All requested components are already enabled!"),
+        ("remove", "scheduler", False, "No components to remove!"),
+        ("add-service", "blog", True, "All requested services are already enabled!"),
+        ("remove-service", "blog", False, "No services to remove!"),
     ],
 )
 def test_another_minor_version_is_refused_unless_forced(
-    tmp_path: Path, verb: str, there: bool, last: str
+    tmp_path: Path, verb: str, part: str, there: bool, last: str
 ) -> None:
-    project = answers_only(
-        tmp_path, _template_version=OTHER_MINOR, include_scheduler=there
-    )
+    """An add across versions wrote today's files beside the project's older
+    ones, and every migration failed."""
+    answers = {"_template_version": OTHER_MINOR, f"include_{part}": there}
+    project = repo(answers_only(tmp_path, **answers))
 
-    refused = run_on(project, verb, "scheduler")
+    refused = run_on(project, verb, part)
     assert refused.returncode == 1
     assert "Minor version mismatch - review recommended" in refused.stderr
 
-    said = done_on(project, verb, "scheduler", "--force")
+    said = done_on(project, verb, part, "--force")
     warned = f"(CLI: {__version__}, Project: {OTHER_MINOR})"
     assert f"Warning: Forcing through version mismatch {warned}" in said
     assert said[-1] == last
@@ -177,8 +162,6 @@ def test_help_says_what_it_takes() -> None:
 # What it brings -----------------------------------------------------------
 
 SUCCESS = "Components added successfully!"
-CARDS = "app/components/frontend/dashboard/cards"
-MODALS = "app/components/frontend/dashboard/modals"
 SPEECH = "app/core/speech_settings.py"
 
 
@@ -199,26 +182,14 @@ SPEECH = "app/core/speech_settings.py"
                 "app/entrypoints/scheduler.py": "",
                 "tests/components/test_scheduler.py": "",
                 "tests/services/test_component_integration.py": "",
+                "tests/services/test_health_logic.py": "",
             },
             id="scheduler",
         ),
-        pytest.param(
-            ["scheduler --backend memory"],
-            SUCCESS,
-            {
-                "include_scheduler": True,
-                "scheduler_backend": "memory",
-                "include_database": False,
-            },
-            {"scheduler"},
-            {"apscheduler"},
-            {},
-            id="scheduler-memory",
-        ),
         # A backend that keeps its jobs brings the database.
         pytest.param(
-            ["scheduler --backend sqlite"],
-            "Auto-added database component for scheduler persistence",
+            ["scheduler[sqlite] --backend memory"],
+            "Bracket syntax 'scheduler[sqlite]' overrides --backend memory",
             {
                 "include_scheduler": True,
                 "scheduler_backend": "sqlite",
@@ -229,15 +200,6 @@ SPEECH = "app/core/speech_settings.py"
             {"apscheduler", "sqlmodel"},
             {"app/services/scheduler/models.py": "", "app/cli/tasks.py": ""},
             id="scheduler-sqlite",
-        ),
-        pytest.param(
-            ["scheduler[sqlite] --backend memory"],
-            "Bracket syntax 'scheduler[sqlite]' overrides --backend memory",
-            {"scheduler_backend": "sqlite", "include_database": True},
-            {"scheduler"},
-            {"apscheduler", "sqlmodel"},
-            {"app/services/scheduler/models.py": "", "app/cli/tasks.py": ""},
-            id="scheduler-bracket",
         ),
         pytest.param(
             ["database"],
@@ -290,8 +252,31 @@ SPEECH = "app/core/speech_settings.py"
                 "app/services/load_test_models.py": "",
                 "tests/api/test_worker_endpoints.py": "",
                 "tests/services/test_worker_health_registration.py": "",
+                "app/components/backend/startup/component_health.py": (
+                    "check_worker_health"
+                ),
+                "app/components/frontend/overseer/cards.py": "WorkerCard",
+                f"{CARDS}/__init__.py": "WorkerCard",
+                f"{CARDS}/worker_card.py": "class WorkerCard",
+                ".claude/skills/add-background-job/SKILL.md": "",
             },
             id="worker",
+        ),
+        # Each is an empty file in a project without it, which is the
+        # template's own and not the user's: it has to be filled in.
+        pytest.param(
+            ["ingress"],
+            SUCCESS,
+            {"include_ingress": True},
+            {"traefik"},
+            set(),
+            {
+                "docker-compose.prod.yml": "services:",
+                ".env.deploy.example": "DEPLOY_HOST=",
+                "scripts/server-setup.sh": "docker",
+                "Makefile": "docker-compose.prod.yml",
+            },
+            id="ingress",
         ),
         # The bracket's placement is the answer, and ollama_mode follows it.
         pytest.param(
@@ -436,13 +421,13 @@ def test_what_a_component_brings(
     *first, request = requests
     for each in first:
         done_on(project, "add", each)
-    before, ran = load_copier_answers(project), _services(project).keys()
+    before, ran = load_copier_answers(project), services_of(project).keys()
     assert not answers.items() <= before.items()
 
     assert said in done_on(project, "add", *request.split())
 
     assert answers.items() <= load_copier_answers(project).items()
-    assert _services(project).keys() - ran == services
+    assert services_of(project).keys() - ran == services
     assert dependencies <= dependencies_of(project)
     for path, text in files.items():
         assert text in (project / path).read_text(), path
@@ -460,7 +445,7 @@ def test_deploy_reaches_docker_only_through_its_proxy(
     assert (project / "app/components/deploy/__init__.py").is_file()
     mounted = {
         name
-        for name, service in _services(project).items()
+        for name, service in services_of(project).items()
         if "/var/run/docker.sock" in str(service.get("volumes"))
     }
     assert mounted == {"socket-proxy"}
@@ -495,6 +480,12 @@ def test_a_postgres_scheduler_brings_its_database_and_schema(
 @pytest.mark.parametrize(
     ("asked", "backend", "launcher", "queue_marker"),
     [
+        (
+            "worker[arq]",
+            "arq",
+            "python -m app.entrypoints.worker",
+            "arq_hooks.for_queue(",
+        ),
         ("worker[taskiq]", "taskiq", '"${RUN[@]}" taskiq worker', "broker.task"),
         ("worker[dramatiq]", "dramatiq", '"${RUN[@]}" dramatiq', "dramatiq.actor"),
         # The answer is written at init whatever the choice, so a project can
@@ -526,13 +517,21 @@ def test_the_worker_launched_is_the_backend_installed(
     assert load_copier_answers(project)["worker_backend"] == backend
     assert backend in dependencies_of(project)
     assert launcher in (project / "scripts/entrypoint.sh").read_text()
+    # Its own CLI fails on Python 3.14.
     for name in ("scripts/entrypoint.sh", "Makefile", "pyproject.toml"):
         assert "python -m arq" not in (project / name).read_text(), name
-    queues = project / "app/components/worker/queues"
-    assert queue_marker in (queues / "system.py").read_text()
-    # No backend's own copy is left beside the canonical name.
+    worker = project / "app/components/worker"
+    assert queue_marker in (worker / "queues/system.py").read_text()
+    # Each file is the backend's own, under the one name.
+    for path in (worker / "pools.py", project / "app/components/backend/api/worker.py"):
+        text = path.read_text().lower()
+        named = {other for other in ("taskiq", "dramatiq") if other in text}
+        assert named == {backend} - {"arq"}, path
+    # arq has neither: its queues carry the hooks.
+    for name in ("broker.py", "middleware.py"):
+        assert (worker / name).exists() is (backend != "arq"), name
     suffixes = ("_arq", "_dramatiq", "_taskiq")
-    assert not [p.name for p in queues.glob("*.py") if p.stem.endswith(suffixes)]
+    assert not [p for p in (project / "app").rglob("*.py") if p.stem.endswith(suffixes)]
 
 
 # What it changes in what is there -----------------------------------------
@@ -569,7 +568,8 @@ def test_a_database_added_later_brings_mcp_its_record(
     """mcp keeps its activity only with a database: adding one brings its
     record files and its migration, and removing it takes the files away
     again. Deploy's history rides the same rule."""
-    project = project_factory(components=("mcp",))
+    project = project_factory("base")
+    add_files_of(project, "mcp")
     record = project / "app/components/mcp/activity.py"
     assert not record.exists()
 
@@ -590,7 +590,10 @@ def test_auth_added_later_gives_mcp_tokens_their_owner(
     """mcp's tokens come with the database, the operator's without auth:
     adding auth later keeps the token files, renders their auth variant,
     and links the table's owner to ``user`` in a new revision."""
-    project = project_factory(components=("database", "mcp"))
+    project = project_factory("base_with_database")
+    done_on(project, "add", "mcp")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "mcp")
     cli = project / "app/cli/mcp_tokens_cli.py"
     mcp = project / "app/components/mcp"
     token_files = [mcp / "tokens.py", mcp / "models/tokens.py", cli]

@@ -12,8 +12,8 @@ non-dev branch was dead for as long as a project had been on
 3.14. One entrypoint for both, and it starts the loop itself.
 """
 
+import argparse
 import asyncio
-import sys
 
 # Observability bootstrap BEFORE the app imports: auto-tracing installs an
 # import hook, so it must run while app.services is still unimported.
@@ -54,8 +54,9 @@ def settings_for(queue: str) -> Any:
     return module.WorkerSettings
 
 
-async def main(queue: str) -> None:
-    """Run one queue until something stops it.
+async def main(queue: str, burst: bool = False) -> None:
+    """Run one queue until something stops it, or in a ``burst`` until it
+    has no job left.
 
     Closed in a ``finally`` because watchfiles stops this process on
     every edit: without it the loop shuts before redis connections do,
@@ -64,7 +65,7 @@ async def main(queue: str) -> None:
     """
     setup_logging()
     check_queues()  # WORKER_QUEUES naming a queue that does not exist stops here
-    worker = create_worker(settings_for(queue))
+    worker = create_worker(settings_for(queue), burst=burst)
     redis = aioredis.from_url(settings.redis_url_effective)
     pause = asyncio.create_task(arq_hooks.follow_pause(worker, redis))
     try:
@@ -77,8 +78,12 @@ async def main(queue: str) -> None:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(prog="python -m app.entrypoints.worker")
+    parser.add_argument("queue", nargs="?", default=QueueName.SYSTEM)
+    parser.add_argument("--burst", action="store_true", help="exit once it is empty")
+    args = parser.parse_args()
     try:
-        asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else QueueName.SYSTEM))
+        asyncio.run(main(args.queue, burst=args.burst))
     except (KeyboardInterrupt, asyncio.CancelledError):
         # Being stopped is not a crash. watchfiles signals this process
         # on every edit, and a page of traceback per save is how a log

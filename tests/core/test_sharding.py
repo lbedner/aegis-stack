@@ -12,14 +12,19 @@ from pathlib import Path
 
 import pytest
 
+from tests.cli._stacks import STACK_COMBINATIONS
+
 REPO = Path(__file__).resolve().parents[2]
-TARGET = "tests/cli/test_stack_generation.py"
+TARGETS = [
+    "tests/cli/test_stack_generation.py",
+    "tests/cli/test_stack_validation.py",
+]
 
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
     # The repo's addopts carry -v, which turns -q's node ids into a tree.
     return subprocess.run(
-        [sys.executable, "-m", "pytest", TARGET, "--collect-only", "-q"]
+        [sys.executable, "-m", "pytest", *TARGETS, "--collect-only", "-q"]
         + ["-o", "addopts=", *args],
         cwd=REPO,
         capture_output=True,
@@ -36,7 +41,8 @@ def _collect(*args: str) -> set[str]:
 @pytest.mark.parametrize("shards", [2, 4])
 def test_the_shards_add_up_and_keep_each_stack_together(shards: int) -> None:
     everything = _collect()
-    assert len(everything) > 100  # the matrix, not an empty parse
+    # One test a stack in the generation file, one more in the validation's.
+    assert len(everything) == 2 * len(STACK_COMBINATIONS)
     parts = [_collect("--shard", f"{k}/{shards}") for k in range(1, shards + 1)]
 
     assert set().union(*parts) == everything
@@ -48,7 +54,8 @@ def test_the_shards_add_up_and_keep_each_stack_together(shards: int) -> None:
             stack = re.search(r"\[([^\]]+)\]$", node)
             if stack:
                 shard_of.setdefault(stack.group(1), set()).add(index)
-    assert shard_of and all(len(found) == 1 for found in shard_of.values())
+    assert len(shard_of) == len(STACK_COMBINATIONS)
+    assert all(len(found) == 1 for found in shard_of.values())
 
 
 def test_a_malformed_shard_is_refused() -> None:

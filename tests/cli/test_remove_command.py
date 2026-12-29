@@ -9,13 +9,14 @@ from aegis.core.components import COMPONENTS, CORE_COMPONENTS
 from aegis.core.copier_manager import load_copier_answers
 from tests._plugins import plugin
 
-from .conftest import ProjectFactory
-from .test_add_command import (
+from ._project import (
     answers_only,
+    changes_asked,
     dependencies_of,
     done_on,
     run_on,
 )
+from .conftest import ProjectFactory
 from .test_utils import format_file_like_regen, run_aegis_command, strip_ansi_codes
 
 # What stops it, before anything is deleted (the rest: test_add_command.py) -
@@ -129,10 +130,23 @@ API = "app/components/backend/api"
         # Redis is required by the worker being removed, so it goes too.
         (
             "base_with_worker",
-            "worker",
+            "worker[arq]",
             ["worker", "redis"],
             "arq",
-            ["app/components/worker/pools.py"],
+            [
+                "app/components/worker/pools.py",
+                ".claude/skills/add-background-job/SKILL.md",
+            ],
+        ),
+        (
+            "base_with_auth_service",
+            "auth",
+            ["auth"],
+            "python-jose",
+            [
+                "app/services/auth/__init__.py",
+                ".claude/skills/protect-an-endpoint/SKILL.md",
+            ],
         ),
         # A service's option-gated files go with it, though adding it bare
         # does not write them.
@@ -170,6 +184,19 @@ def test_what_is_removed(
     assert [answers[f"include_{name}"] for name in off] == [False] * len(off)
     assert dependency not in dependencies_of(project)
     assert not [path for path in files if (project / path).exists()]
+
+
+def test_the_makefile_does_not_name_the_compose_file_ingress_took_with_it(
+    project_factory: ProjectFactory,
+) -> None:
+    project = project_factory(components=("ingress",))
+    makefile, compose = project / "Makefile", project / "docker-compose.prod.yml"
+    assert compose.name in makefile.read_text()
+
+    done_on(project, "remove", "ingress")
+
+    assert not compose.exists()
+    assert compose.name not in makefile.read_text()
 
 
 @pytest.mark.slow
@@ -279,11 +306,15 @@ def test_a_part_another_requires_is_refused(
     [("remove", "database", "auth"), ("remove-service", "auth", "dash")],
 )
 def test_force_removes_it_with_a_warning(
-    auth_required_by_a_plugin: Path, command: str, part: str, needs_it: str
+    auth_required_by_a_plugin: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    part: str,
+    needs_it: str,
 ) -> None:
-    project = auth_required_by_a_plugin
+    removed = changes_asked(monkeypatch)
 
-    said = done_on(project, command, part, "--force")
+    said = done_on(auth_required_by_a_plugin, command, part, "--force")
 
     assert f"Forcing removal of {part!r}, still required by {needs_it!r}" in said
-    assert load_copier_answers(project)[f"include_{part}"] is False
+    assert removed == [(part, {})]

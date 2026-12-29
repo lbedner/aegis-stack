@@ -7556,7 +7556,7 @@ Persists results in Redis when present; degrades cleanly without it.</p>
 </tr>
 <tr>
 <td>SSE / streaming</td>
-<td><code>GET /events/worker/stream</code></td>
+<td><code>GET /api/v1/events/worker/stream</code></td>
 <td>runs, but treats stream as one response (timeout risk)</td>
 </tr>
 <tr>
@@ -7573,8 +7573,9 @@ Persists results in Redis when present; degrades cleanly without it.</p>
   offered) and fill in its request form, the one Server &gt; Routes shows:
   typed path and query parameters, a JSON body pre-filled from its model,
   who to sign in as (admin, user or anonymous, admin first when
-  <code>ADMIN_USER_EMAILS</code> names one), plus the requests and clients. A route
-  that writes asks you to confirm. It runs in the server itself, in-process
+  <code>ADMIN_USER_EMAILS</code> names one), plus the requests and clients. A run makes
+  the account it signs in as if there is none; one that is there must be active
+  and verified. A route that writes asks you to confirm. It runs in the server itself, in-process
   like <code>--in-process</code>, through the same service and store as the CLI. A
   run from here is capped at 5,000 requests and 50 clients; the CLI takes
   more.</li>

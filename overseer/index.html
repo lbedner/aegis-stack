@@ -7358,7 +7358,7 @@ the database's tables, the AI service's spend).</p>
 <p>Without the auth service, Overseer is open to read, like any route a stack
 serves without auth, and changes (a restart, a secret, a saved setting) are
 made only on the local dev build opened at <code>localhost</code>. With auth, every page,
-stream and action is for admins only: an account in <code>ADMIN_USER_EMAILS</code>, or
+stream and action is for admins only: a verified account in <code>ADMIN_USER_EMAILS</code>, or
 with the <code>admin</code> role under <code>auth[rbac]</code>. A deployed server's Overseer and
 admin paths also admit only the networks in <code>ADMIN_IP_ALLOWLIST</code>. Details:
 <a href="../components/web-frontend/#who-can-open-the-overseer">Who can open the Overseer</a>.</p>

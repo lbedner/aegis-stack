@@ -4817,15 +4817,15 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#auth-endpoints-rbac" class="md-nav__link">
+  <a href="#managing-users" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Auth Endpoints (RBAC+)
+        Managing Users
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Auth Endpoints (RBAC+)">
+    <nav class="md-nav" aria-label="Managing Users">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -7734,15 +7734,15 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#auth-endpoints-rbac" class="md-nav__link">
+  <a href="#managing-users" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Auth Endpoints (RBAC+)
+        Managing Users
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Auth Endpoints (RBAC+)">
+    <nav class="md-nav" aria-label="Managing Users">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -8239,7 +8239,7 @@ Org endpoints: <code>/api/v1/orgs/*</code></p>
 <h3 id="get-authme">GET /auth/me</h3>
 <p>Get the current authenticated user's profile.</p>
 <p><strong>Auth:</strong> Bearer token required</p>
-<p><strong>Response: <code>200 OK</code></strong>, <code>UserResponse</code> (see schema above)</p>
+<p><strong>Response: <code>200 OK</code></strong>, <code>UserResponse</code> (see schema above), and <code>is_admin</code> (<code>boolean</code>): whether they <a href="../../../components/web-frontend/#who-can-open-the-overseer">may open the Overseer</a></p>
 <p><strong>Status codes:</strong></p>
 <table>
 <thead>
@@ -8264,8 +8264,8 @@ Org endpoints: <code>/api/v1/orgs/*</code></p>
 </span></code></pre></div>
 <hr />
 <h3 id="get-authusersuser_id">GET /auth/users/{user_id}</h3>
-<p>Get a specific user by ID.</p>
-<p><strong>Auth:</strong> Bearer token required (any authenticated user)</p>
+<p>Get a specific user by ID. Caller must be the user themselves or an admin.</p>
+<p><strong>Auth:</strong> Bearer token required</p>
 <p><strong>Path parameters:</strong></p>
 <table>
 <thead>
@@ -8704,10 +8704,10 @@ Org endpoints: <code>/api/v1/orgs/*</code></p>
 </span><span id="__span-15-4"><a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="w">  </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;token&quot;: &quot;invite-token-here&quot;}&#39;</span>
 </span></code></pre></div>
 <hr />
-<h2 id="auth-endpoints-rbac">Auth Endpoints (RBAC+)</h2>
-<p>These endpoints require elevated roles (<code>admin</code> or <code>moderator</code>).</p>
+<h2 id="managing-users">Managing Users</h2>
+<p>These endpoints are for admins: the <code>admin</code> role, or a verified address in <code>ADMIN_USER_EMAILS</code>. Basic auth has no roles, so there only the list makes one.</p>
 <h3 id="get-authusers">GET /auth/users</h3>
-<p>List all users. Requires <code>admin</code> or <code>moderator</code> role.</p>
+<p>List all users. With roles, a <code>moderator</code> may too.</p>
 <p><strong>Auth:</strong> Bearer token, <code>admin</code> or <code>moderator</code></p>
 <p><strong>Response: <code>200 OK</code></strong>, <code>list[UserResponse]</code></p>
 <p><strong>Status codes:</strong></p>
@@ -8729,7 +8729,7 @@ Org endpoints: <code>/api/v1/orgs/*</code></p>
 </tr>
 <tr>
 <td><code>403</code></td>
-<td>Insufficient role</td>
+<td>Not an admin or a moderator</td>
 </tr>
 </tbody>
 </table>

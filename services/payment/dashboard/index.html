@@ -7387,14 +7387,11 @@
 <h2 id="settings-tab">Settings Tab</h2>
 <p>Confirms at a glance that test-mode isn't accidentally enabled in production, that your webhook secret is configured, and that the API key is live. The answer to "why aren't webhooks firing" or "why are no transactions showing up" is almost always visible here.</p>
 <h2 id="api">API</h2>
-<p>The modal loads all data via the payment API, with no direct DB queries:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>GET  /api/v1/payment/status
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>GET  /api/v1/payment/transactions?limit=50&amp;offset=0
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>GET  /api/v1/payment/subscriptions
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>GET  /api/v1/payment/disputes
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>GET  /api/v1/payment/catalog
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>POST /api/v1/payment/checkout-session
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>POST /api/v1/payment/refund
+<p>The lists and totals come with the service's health check. The rest is the payment API, where a refund and the revenue chart are <a href="../api/#authentication">an admin's</a>:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>GET  /api/v1/payment/revenue-timeseries
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>GET  /api/v1/payment/catalog
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>POST /api/v1/payment/checkout
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>POST /api/v1/payment/refund/{transaction_id}
 </span></code></pre></div>
 <p>Responses are server-cached with invalidation on webhook receipt, so repeated loads are cheap but new Stripe events surface within seconds.</p>
 

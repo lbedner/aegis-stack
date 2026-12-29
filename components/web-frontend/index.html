@@ -7410,10 +7410,17 @@ opened at <code>localhost</code>, <code>127.0.0.1</code> or <code>[::1]</code>; 
 and its controls hidden, with a line saying why. With auth, every Overseer page, live stream and action is open
 to admins only, not to every signed-in account. An admin is:</p>
 <ul>
-<li>an account whose email is in <code>ADMIN_USER_EMAILS</code>, or</li>
+<li>an account whose email is in <code>ADMIN_USER_EMAILS</code> and verified, or</li>
 <li>an account with the <code>admin</code> role, when the auth service runs at the RBAC
-  level (<code>auth[rbac]</code>).</li>
+  level (<code>auth[rbac]</code>) or above.</li>
 </ul>
+<p>The Flet dashboard (<code>/dashboard</code>) asks the same.</p>
+<p>Anyone may sign up with an address nobody has yet, so one on the list counts
+only once it is verified. The app sends no verification email of its own: make
+the account from the server's shell
+(<code>my-app auth create-user --email you@example.com</code>), promote one you already
+have (<code>my-app auth promote-user --email you@example.com</code>), or sign in with
+GitHub or Google.</p>
 <p>With <code>AUTH_ENABLED=false</code> (local development) the Overseer opens without
 signing in: a request with no session resolves to the dev user, an admin.</p>
 <p>Set the allowlist in <code>.env</code> as a JSON list, then restart the server:</p>
@@ -7429,8 +7436,8 @@ non-admin, so a new page cannot skip it; without auth,
 <code>tests/web/test_overseer_open.py</code> walks them signed out, and nothing refuses. <code>require_admin</code>,
 for API routes you protect yourself, uses the same definition (<code>is_admin</code>); the
 API's built-in operator routes keep their own checks.</p>
-<p>Basic auth has no email verification step. New registrations are ready
-immediately and the registration form redirects to <code>/overseer</code>. Email based
+<p>Basic auth has no page to verify an email on. New registrations are ready
+immediately, unverified, and the registration form redirects to <code>/overseer</code>. Email based
 password reset is also absent from basic auth because this configuration has
 no mail delivery; signed-in password changes remain available.</p>
 <p>The shared <code>feedback</code>, <code>form</code>, <code>layout</code>, and <code>table</code> macro files were compared

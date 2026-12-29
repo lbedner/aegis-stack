@@ -4758,6 +4758,28 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#create-user" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        create-user
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#promote-user" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        promote-user
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#create-test-user" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7299,6 +7321,28 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#create-user" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        create-user
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#promote-user" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        promote-user
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#create-test-user" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7383,24 +7427,33 @@
 <p><strong>Part of the Generated Project CLI</strong> - See <a href="../../../cli-reference/#service-clis">CLI Reference</a> for complete overview.</p>
 <p>Manage users from the command line with development-focused CLI commands.</p>
 <h2 id="overview">Overview</h2>
-<p>The auth service includes 3 CLI commands designed for development and testing workflows. All commands are accessible through your project's CLI tool.</p>
+<p>All commands are accessible through your project's CLI tool.</p>
 <h2 id="available-commands">Available Commands</h2>
+<h3 id="create-user">create-user</h3>
+<p>Create a real account. Its password is asked, hidden, twice, and its address counts as verified: you have the server's shell.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-user<span class="w"> </span>--email<span class="w"> </span><span class="s2">&quot;you@example.com&quot;</span>
+</span></code></pre></div>
+<h3 id="promote-user">promote-user</h3>
+<p>Vouch for an account that signed up on the site: its address is verified, so <code>ADMIN_USER_EMAILS</code> counts for it. With <code>auth[rbac]</code> or above it also changes the account's role, to <code>admin</code> if you name none; another role verifies nothing. If nobody had verified it, whoever signed up with it keeps their password, and the command says so: when that was not you, delete the account and make your own with <code>create-user</code>.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>my-app<span class="w"> </span>auth<span class="w"> </span>promote-user<span class="w"> </span>--email<span class="w"> </span><span class="s2">&quot;you@example.com&quot;</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>my-app<span class="w"> </span>auth<span class="w"> </span>promote-user<span class="w"> </span>--email<span class="w"> </span><span class="s2">&quot;you@example.com&quot;</span><span class="w"> </span>--role<span class="w"> </span>user<span class="w">  </span><span class="c1"># auth[rbac] and above</span>
+</span></code></pre></div>
 <h3 id="create-test-user">create-test-user</h3>
 <p>Create a single test user with automatic email generation and password creation.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># Create test user with auto-generated email and password</span>
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-user
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="c1"># Create with specific email</span>
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-user<span class="w"> </span>--email<span class="w"> </span><span class="s2">&quot;admin@example.com&quot;</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="c1"># Create with custom password</span>
-</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-user<span class="w"> </span>--password<span class="w"> </span><span class="s2">&quot;mypassword123&quot;</span>
-</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>
-</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="c1"># Create with full name</span>
-</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-user<span class="w"> </span>--full-name<span class="w"> </span><span class="s2">&quot;Test Admin&quot;</span>
-</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>
-</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="c1"># Customize auto-generated email pattern</span>
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-user<span class="w"> </span>--prefix<span class="w"> </span><span class="s2">&quot;admin&quot;</span><span class="w"> </span>--domain<span class="w"> </span><span class="s2">&quot;company.com&quot;</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="c1"># Create test user with auto-generated email and password</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-user
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="c1"># Create with specific email</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-user<span class="w"> </span>--email<span class="w"> </span><span class="s2">&quot;admin@example.com&quot;</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="c1"># Create with custom password</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-user<span class="w"> </span>--password<span class="w"> </span><span class="s2">&quot;mypassword123&quot;</span>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="c1"># Create with full name</span>
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-user<span class="w"> </span>--full-name<span class="w"> </span><span class="s2">&quot;Test Admin&quot;</span>
+</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a>
+</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a><span class="c1"># Customize auto-generated email pattern</span>
+</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-user<span class="w"> </span>--prefix<span class="w"> </span><span class="s2">&quot;admin&quot;</span><span class="w"> </span>--domain<span class="w"> </span><span class="s2">&quot;company.com&quot;</span>
 </span></code></pre></div>
 <p><strong>Options:</strong></p>
 <ul>
@@ -7419,14 +7472,14 @@
 </ul>
 <h3 id="create-test-users">create-test-users</h3>
 <p>Create multiple test users with shared credentials for bulk testing.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="c1"># Create 5 test users with auto-generated emails</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-users<span class="w"> </span>--count<span class="w"> </span><span class="m">5</span>
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="c1"># Create users with custom prefix and shared password</span>
-</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-users<span class="w"> </span>--count<span class="w"> </span><span class="m">3</span><span class="w"> </span>--prefix<span class="w"> </span><span class="s2">&quot;admin&quot;</span><span class="w"> </span>--password<span class="w"> </span><span class="s2">&quot;shared123&quot;</span>
-</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>
-</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="c1"># Create users with custom domain</span>
-</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-users<span class="w"> </span>--count<span class="w"> </span><span class="m">10</span><span class="w"> </span>--domain<span class="w"> </span><span class="s2">&quot;company.com&quot;</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># Create 5 test users with auto-generated emails</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-users<span class="w"> </span>--count<span class="w"> </span><span class="m">5</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="c1"># Create users with custom prefix and shared password</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-users<span class="w"> </span>--count<span class="w"> </span><span class="m">3</span><span class="w"> </span>--prefix<span class="w"> </span><span class="s2">&quot;admin&quot;</span><span class="w"> </span>--password<span class="w"> </span><span class="s2">&quot;shared123&quot;</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="c1"># Create users with custom domain</span>
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-users<span class="w"> </span>--count<span class="w"> </span><span class="m">10</span><span class="w"> </span>--domain<span class="w"> </span><span class="s2">&quot;company.com&quot;</span>
 </span></code></pre></div>
 <p><strong>Options:</strong></p>
 <ul>
@@ -7437,22 +7490,22 @@
 </ul>
 <h3 id="list-users">list-users</h3>
 <p>Display all users in the system.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="c1"># List all users</span>
-</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>my-app<span class="w"> </span>auth<span class="w"> </span>list-users
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="c1"># List all users</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>my-app<span class="w"> </span>auth<span class="w"> </span>list-users
 </span></code></pre></div>
 <p>Shows user ID, email, full name (if set), and creation date.</p>
 <h2 id="testing-api-integration">Testing API Integration</h2>
 <p>After creating test users, you can immediately test the authentication API:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># Create test user</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-user<span class="w"> </span>--email<span class="w"> </span><span class="s2">&quot;api@test.com&quot;</span><span class="w"> </span>--password<span class="w"> </span><span class="s2">&quot;test123&quot;</span>
-</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="c1"># Test login endpoint</span>
-</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/auth/token<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">  </span>-d<span class="w"> </span><span class="s2">&quot;username=api@test.com&amp;password=test123&quot;</span>
-</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>
-</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="c1"># Use returned token for protected endpoints</span>
-</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>curl<span class="w"> </span>-X<span class="w"> </span>GET<span class="w"> </span>http://localhost:8000/auth/me<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">&quot;Authorization: Bearer YOUR_TOKEN_HERE&quot;</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="c1"># Create test user</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>my-app<span class="w"> </span>auth<span class="w"> </span>create-test-user<span class="w"> </span>--email<span class="w"> </span><span class="s2">&quot;api@test.com&quot;</span><span class="w"> </span>--password<span class="w"> </span><span class="s2">&quot;test123&quot;</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="c1"># Test login endpoint</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/auth/token<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">  </span>-d<span class="w"> </span><span class="s2">&quot;username=api@test.com&amp;password=test123&quot;</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="c1"># Use returned token for protected endpoints</span>
+</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>curl<span class="w"> </span>-X<span class="w"> </span>GET<span class="w"> </span>http://localhost:8000/auth/me<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">&quot;Authorization: Bearer YOUR_TOKEN_HERE&quot;</span>
 </span></code></pre></div>
 <hr />
 <h2 id="see-also">See Also</h2>

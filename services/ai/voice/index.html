@@ -8105,7 +8105,7 @@ hearing here, thinking at the inference engine, speaking at
 <code>SPEECH_BASE_URL</code>, so each can run on another machine, or as several
 replicas behind the stack's ingress.</p>
 <h2 id="api-endpoints">API Endpoints</h2>
-<p>All endpoints are prefixed with <code>/voice</code>.</p>
+<p>All endpoints are prefixed with <code>/voice</code>. With auth, a preview is an admin's to ask for: the provider bills for it.</p>
 <h3 id="tts-catalog">TTS Catalog</h3>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="c1"># List TTS providers</span>
 </span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>curl<span class="w"> </span>http://localhost:8000/voice/catalog/tts/providers<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq

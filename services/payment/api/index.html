@@ -7798,9 +7798,53 @@
 <h2 id="base-url">Base URL</h2>
 <p>All endpoints are prefixed with <code>/api/v1/payment</code>.</p>
 <h2 id="authentication">Authentication</h2>
+<p>With the <a href="../../auth/">auth service</a>, send a session cookie or <code>Authorization: Bearer &lt;token&gt;</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Endpoint</th>
+<th>Signed out</th>
+<th>Signed in</th>
+<th>Admin</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>List or read transactions, subscriptions, disputes</td>
+<td><code>401</code></td>
+<td>Their own</td>
+<td>Everyone's</td>
+</tr>
+<tr>
+<td>Cancel a subscription, change its plan</td>
+<td><code>401</code></td>
+<td>Their own</td>
+<td>Anyone's</td>
+</tr>
+<tr>
+<td>Refund, <code>GET /status</code>, <code>GET /revenue-timeseries</code></td>
+<td><code>401</code></td>
+<td><code>403</code></td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>POST /checkout</code>, <code>GET /catalog</code></td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>POST /webhook</code></td>
+<td>Stripe's signature</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>Someone else's row answers <code>404</code>, as one that does not exist does. Changing a plan with <code>"proration_behavior": "none"</code> (no charge until the next period) is an admin's too. An admin is <a href="../../../components/web-frontend/#who-can-open-the-overseer">who can open the Overseer</a>.</p>
 <div class="admonition warning">
-<p class="admonition-title">These endpoints are open</p>
-<p>None of them asks who is calling, with or without the auth service: anyone who can reach the API can list payments, refund one or cancel a subscription. Before you deploy, put a dependency on the router, such as <code>require_admin</code> from <code>app.services.auth.deps</code>, and leave <code>POST /webhook</code> open: Stripe authenticates itself there by signature.</p>
+<p class="admonition-title">Without the auth service, reads are open</p>
+<p>Nobody signs in, so anyone who can reach the API can list payments. A refund, a cancel and a plan change are made only on the local dev build, at <code>localhost</code>, and answer <code>403</code> anywhere else. Add auth (<code>aegis add-service auth</code>) before you deploy.</p>
 </div>
 <h3 id="whose-a-purchase-is">Whose a purchase is</h3>
 <ul>
@@ -7848,6 +7892,11 @@
 <td>Cancel subscription</td>
 </tr>
 <tr>
+<td><code>POST</code></td>
+<td><code>/api/v1/payment/subscriptions/{id}/change-plan</code></td>
+<td>Change its price in place</td>
+</tr>
+<tr>
 <td><code>GET</code></td>
 <td><code>/api/v1/payment/disputes</code></td>
 <td>List disputes and early fraud warnings</td>
@@ -7861,6 +7910,16 @@
 <td><code>GET</code></td>
 <td><code>/api/v1/payment/status</code></td>
 <td>Service status overview</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/v1/payment/catalog</code></td>
+<td>Products and prices on sale</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/v1/payment/revenue-timeseries</code></td>
+<td>Daily revenue</td>
 </tr>
 <tr>
 <td><code>POST</code></td>
@@ -7954,8 +8013,8 @@
 <td>Card declined during checkout creation (rare at this step).</td>
 </tr>
 <tr>
-<td><code>401</code></td>
-<td><code>STRIPE_SECRET_KEY</code> is invalid or revoked.</td>
+<td><code>502</code></td>
+<td>Stripe did not answer, or <code>STRIPE_SECRET_KEY</code> is invalid or revoked.</td>
 </tr>
 </tbody>
 </table>
@@ -8054,7 +8113,7 @@
 </tbody>
 </table>
 <p><strong>Response (200)</strong>: returns the new refund <code>TransactionResponse</code> (a separate record, <code>type: "refund"</code>) linked to the original charge.</p>
-<p>Returns <code>404</code> if the transaction ID doesn't exist.</p>
+<p>Returns <code>404</code> if the transaction ID doesn't exist, and <code>409</code> if it is already refunded in full.</p>
 <h2 id="subscriptions">Subscriptions</h2>
 <h3 id="list-subscriptions">List Subscriptions</h3>
 <div class="language-http highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="err">GET /api/v1/payment/subscriptions?status=active</span>
@@ -8153,7 +8212,7 @@
 <h3 id="service-status-overview">Service Status Overview</h3>
 <div class="language-http highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="err">GET /api/v1/payment/status</span>
 </span></code></pre></div>
-<p>Returns a compact summary of provider health and aggregate metrics. This powers the dashboard Payment card and the <code>my-app payment status</code> CLI command.</p>
+<p>Returns a compact summary of provider health and aggregate metrics. <code>my-app payment status</code> prints the same from the CLI.</p>
 <p><strong>Response (200)</strong></p>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="p">{</span>
 </span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="w">  </span><span class="nt">&quot;provider&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;stripe&quot;</span><span class="p">,</span>

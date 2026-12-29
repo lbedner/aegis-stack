@@ -7367,8 +7367,9 @@ by calling <code>register_route(route, view_cls)</code> for each routed view.</p
 </span></code></pre></div>
 <p><code>core/routes.py</code> holds the route constants (<code>PROJECTS_ROUTE</code>, <code>LOGIN_ROUTE</code>,
 <code>PUBLIC_ROUTES</code>, ...). Public routes (login, register, the OAuth callback)
-skip the auth gate; everything else triggers an <code>is_authenticated()</code> check
-before the view is constructed.</p>
+skip the auth gate; everything else goes through <code>turned_away()</code> before the
+view is constructed: signed out, to the login; the dashboard, to anyone but
+an admin, is replaced by <code>AdminsOnlyView</code>, which says how to become one.</p>
 <h2 id="route-change-flow">Route change flow</h2>
 <p>When <code>page.go("/projects?slug=x")</code> fires (directly, from a button, or from
 the address bar), the router runs this sequence in
@@ -7384,6 +7385,8 @@ the address bar), the router runs this sequence in
     R-&gt;&gt;R: auth gate
     alt not authenticated
         R-&gt;&gt;U: redirect to LOGIN_ROUTE
+    else dashboard, not an admin
+        R-&gt;&gt;U: AdminsOnlyView
     else authenticated
         R-&gt;&gt;R: parse query params
         R-&gt;&gt;Cur: await on_leave

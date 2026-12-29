@@ -7409,7 +7409,7 @@
 </div>
 <h2 id="what-you-get">What You Get</h2>
 <ul>
-<li><strong><code>GET /api/v1/jobs</code></strong> - every job the process knows about, running first, newest first</li>
+<li><strong><code>GET /api/v1/jobs</code></strong> - every job the process knows about, running first, newest first (admins only with auth, as is the stream of all of them)</li>
 <li><strong><code>GET /api/v1/jobs/{id}</code></strong> - one job's current state</li>
 <li><strong>Two SSE streams</strong> - <code>/api/v1/jobs/events</code> for all of them, <code>/api/v1/jobs/{id}/events</code> for one</li>
 <li><strong>The same shape either way</strong> - a job that ran in-process and a job that ran on a worker are the same record, so a caller never asks which happened</li>

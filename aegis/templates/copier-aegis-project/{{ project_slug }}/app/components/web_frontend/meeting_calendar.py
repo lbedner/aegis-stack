@@ -28,7 +28,7 @@ from app.services.meetings.service import (
 )
 
 from .meeting_status import state_cell
-from .rendering import with_query
+from .rendering import chips, with_query
 
 MONTH_PARAM, AGENT_PARAM = "month", "agent"
 
@@ -71,11 +71,13 @@ async def calendar_context(
         "earlier": at(shift_month(month, -1)),
         "later": at(shift_month(month, 1)),
         "this_month": at(today),
-        "agents": [{"label": "All agents", "url": at(month, None), "active": not agent}]
-        + [
-            {"label": a.name, "url": at(month, a.name), "active": a.name == agent}
-            for a in every
-        ],
+        "agents": chips(
+            page,
+            AGENT_PARAM,
+            [(None, "All agents"), *((a.name, a.name) for a in every)],
+            agent,
+            **{MONTH_PARAM: f"{month:%Y-%m}"},
+        ),
         "weekdays": WEEKDAYS,
         "days": [
             _day(first + n * DAY, month, today, by_day, opened, detailed)

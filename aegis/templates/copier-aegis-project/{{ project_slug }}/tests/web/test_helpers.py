@@ -202,6 +202,13 @@ class TestChips:
             {"label": "ai", "url": "/p?kind=open&action=ai", "active": True},
         ]
 
+    def test_keeps_every_value_of_a_multi_select(self) -> None:
+        from app.components.web_frontend.rendering import chips
+
+        [every] = chips("/p", "usable", [(None, "All")], None, vendor=["a", "b"])
+
+        assert every["url"] == "/p?vendor=a&vendor=b"
+
 
 class TestStatusCell:
     def test_a_status_may_carry_a_second_line(self) -> None:

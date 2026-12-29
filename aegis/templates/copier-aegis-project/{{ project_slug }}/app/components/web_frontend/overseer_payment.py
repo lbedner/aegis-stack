@@ -39,6 +39,7 @@ from .filters import cents_to_input, dollars, money
 from .overseer_nav import SectionRequest, page_url
 from .rendering import (
     chart,
+    chips,
     drawer_state,
     pager,
     status_cell,
@@ -121,20 +122,11 @@ def price_label(entry: CatalogEntry) -> str:
     return f"{entry.product_name} - {money(entry.amount, entry.currency)}{per}"
 
 
-def _chips(
-    chips: tuple[tuple[str | None, str], ...], chosen: str | None, path: str
-) -> list[dict[str, Any]]:
-    return [
-        {"label": label, "url": with_query(path, status=key), "active": key == chosen}
-        for key, label in chips
-    ]
-
-
 def _chosen(
-    query: dict[str, str], chips: tuple[tuple[str | None, str], ...]
+    query: dict[str, str], choices: tuple[tuple[str | None, str], ...]
 ) -> str | None:
     wanted = query.get("status") or None
-    return wanted if wanted in {key for key, _ in chips} else None
+    return wanted if wanted in {key for key, _ in choices} else None
 
 
 def _provider(summary: Any, unset: bool) -> dict[str, Any]:
@@ -212,7 +204,7 @@ async def _transactions(
         DRAWER_PARAM,
         f"{PARTIALS}/transactions/{wanted}/drawer" if wanted.isdigit() else None,
     ) | {
-        "chips": _chips(TRANSACTION_CHIPS, chosen, path),
+        "chips": chips(path, "status", TRANSACTION_CHIPS, chosen),
         "rows": [_transaction_row(t, status=chosen) for t in rows],
         "pager": pager(path, page, PAGE_SIZE, total, status=chosen),
     }
@@ -245,7 +237,7 @@ async def _subscriptions(
     subs = await service.get_subscriptions(status=chosen)
     customers = await service.get_customers(s.customer_id for s in subs)
     return {
-        "chips": _chips(SUBSCRIPTION_CHIPS, chosen, path),
+        "chips": chips(path, "status", SUBSCRIPTION_CHIPS, chosen),
         "rows": [_subscription_row(s, customers) for s in subs],
     }
 
@@ -265,7 +257,7 @@ async def _disputes(
 ) -> dict[str, Any]:
     chosen = _chosen(query, DISPUTE_CHIPS)
     return {
-        "chips": _chips(DISPUTE_CHIPS, chosen, path),
+        "chips": chips(path, "status", DISPUTE_CHIPS, chosen),
         "rows": [
             {
                 "id": d.id,

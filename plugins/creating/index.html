@@ -7489,7 +7489,7 @@ disk, and picks up a plugin's the same way as its own.</p>
 </tr>
 <tr>
 <td><code>user_hooks.py</code></td>
-<td><code>keeps_user(db, user_id)</code>, why a user cannot be deleted yet, or <code>None</code>; <code>forget_user(db, user_id)</code>, which lets go of the plugin's rows before a permanent delete. Either or both</td>
+<td><code>keeps_user(db, user_id)</code>, why a user cannot be deleted yet, or <code>None</code>; <code>forget_user(db, user_id)</code>, which lets go of the plugin's rows before a permanent delete, and may return a list of what to await once it is committed. Either or both</td>
 </tr>
 <tr>
 <td><code>tools.py</code></td>

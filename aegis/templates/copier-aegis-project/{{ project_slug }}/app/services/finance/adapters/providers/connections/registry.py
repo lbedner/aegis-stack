@@ -45,31 +45,18 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 logger = logging.getLogger(__name__)
 
 
-async def disconnect_connection(
-    db: AsyncSession,
-    connection_id: int,
-    *,
-    owner_user_id: int | None = None,
+Revoke = Callable[[], Awaitable[None]]
+
+
+def _revoke_of(
+    connection: FinanceConnection,
     client: PlaidClient | None = None,
     snaptrade_client: SnapTradeClient | None = None,
-) -> tuple[bool, Callable[[], Awaitable[None]] | None]:
-    """Disconnect a connection: soft-delete it and every account under it
-    right away, and return a best-effort provider revoke for the caller to
-    run AFTER responding (FastAPI ``BackgroundTasks``). The provider round
-    trip is the slow part of a disconnect; keeping it out of the request
-    path makes the UI feel instant. Transactions/history rows are kept.
-
-    Returns ``(removed, revoke)``: ``removed`` is False when the connection
-    doesn't exist for this owner; ``revoke`` is None when there is nothing
-    to revoke remotely. The revoke callable never raises — provider errors
-    (already-invalid credential, unreachable API) are logged and swallowed,
-    since the local teardown has already happened.
-    """
-    connection = await get_connection(db, connection_id, owner_user_id=owner_user_id)
-    if connection is None:
-        return False, None
-
-    revoke: Callable[[], Awaitable[None]] | None = None
+) -> Revoke | None:
+    """What ends ``connection`` at its provider, for after its rows are gone
+    and committed: it holds what it needs. None with nothing to revoke. It
+    never raises: what the provider answers is logged."""
+    revoke: Revoke | None = None
     if connection.provider == Provider.SNAPTRADE:
         if connection.access_token_encrypted and connection.provider_item_id:
             # A corrupted/rekeyed ciphertext must never block the local
@@ -144,7 +131,41 @@ async def disconnect_connection(
                     )
 
             revoke = _revoke_plaid
+    return revoke
 
+
+async def revokes_for_owner(db: AsyncSession, owner_user_id: int) -> list[Revoke]:
+    """What ends each of an owner's connections at its provider, read before
+    their rows, and the only copy of each token, are deleted."""
+    found = await list_provider_connections(db, owner_user_id=owner_user_id)
+    return [revoke for one in found if (revoke := _revoke_of(one)) is not None]
+
+
+async def disconnect_connection(
+    db: AsyncSession,
+    connection_id: int,
+    *,
+    owner_user_id: int | None = None,
+    client: PlaidClient | None = None,
+    snaptrade_client: SnapTradeClient | None = None,
+) -> tuple[bool, Revoke | None]:
+    """Disconnect a connection: soft-delete it and every account under it
+    right away, and return a best-effort provider revoke for the caller to
+    run AFTER responding (FastAPI ``BackgroundTasks``). The provider round
+    trip is the slow part of a disconnect; keeping it out of the request
+    path makes the UI feel instant. Transactions/history rows are kept.
+
+    Returns ``(removed, revoke)``: ``removed`` is False when the connection
+    doesn't exist for this owner; ``revoke`` is None when there is nothing
+    to revoke remotely. The revoke callable never raises — provider errors
+    (already-invalid credential, unreachable API) are logged and swallowed,
+    since the local teardown has already happened.
+    """
+    connection = await get_connection(db, connection_id, owner_user_id=owner_user_id)
+    if connection is None:
+        return False, None
+
+    revoke = _revoke_of(connection, client, snaptrade_client)
     now = utcnow()
     accounts = await queries.live_accounts_for_connection(db, connection_id)
     for account in accounts:

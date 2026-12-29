@@ -39,7 +39,9 @@ from app.services.finance.adapters.providers.connections.plaid_sync import (
     sync_plaid_connection,
 )
 from app.services.finance.adapters.providers.connections.registry import (
+    Revoke,
     disconnect_connection,
+    revokes_for_owner,
     sync_one_connection,
     sync_owner_connections,
 )
@@ -50,6 +52,7 @@ from app.services.finance.adapters.providers.connections.snaptrade_sync import (
 )
 
 __all__ = [
+    "Revoke",
     "SyncResult",
     "common",
     "complete_hosted_link",
@@ -65,6 +68,7 @@ __all__ = [
     "refresh_webhook_urls",
     "registry",
     "relink_connection",
+    "revokes_for_owner",
     "snaptrade_sync",
     "start_snaptrade_connect",
     "sync_one_connection",

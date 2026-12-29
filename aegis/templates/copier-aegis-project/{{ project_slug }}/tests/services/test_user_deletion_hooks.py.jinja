@@ -1,0 +1,987 @@
+{%- set include_change_queue = include_finance or (include_ai and ai_backend != "memory") -%}
+{%- set include_mcp_tokens = include_mcp and include_database -%}
+{%- set has_hook_tests = include_finance or insights_per_user or include_change_queue or include_mcp_tokens -%}
+"""Hard-deleting a user clears their rows across services and components.
+
+Every table that references ``user.id`` without ``ON DELETE`` must release its
+rows in ``forget_user(db, user_id)`` so ``hard_delete_user`` succeeds under
+real foreign-key enforcement. Soft-deleting a user must leave all of them
+untouched, and hard-deleting must never touch another user's rows or
+standalone/operator (NULL-owner) rows.
+"""
+
+from collections.abc import Awaitable, Callable
+{%- if include_finance or insights_per_user %}
+from datetime import date
+{%- endif %}
+from typing import Any
+{%- if include_finance %}
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+{%- else %}
+{% endif %}
+import pytest
+{%- if include_finance %}
+from sqlmodel import col, select
+{%- elif has_hook_tests %}
+from sqlmodel import select
+{%- endif %}
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+import app.components as components
+{%- if include_mcp_tokens %}
+from app.components.mcp import tokens as mcp_tokens
+from app.components.mcp.models.tokens import McpToken
+{%- endif %}
+{%- if include_finance %}
+from app.core.encryption import encrypt_secret
+{%- endif %}
+{%- if insights_per_user %}
+from app.core.time import utcnow
+from app.models.org import Organization, OrganizationMember
+{%- endif %}
+from app.models.user import User
+import app.services as services
+from app.services.auth.domains.users import deletion
+from app.services.auth.domains.users.accounts import UserKeptError, UserService
+{%- if include_change_queue %}
+from app.services.change_queue.models import PendingChange
+{%- endif %}
+{%- if include_finance %}
+from app.services.finance.adapters.providers import connections
+from app.services.finance.adapters.providers.connections.common import (
+    _ACCESS_TOKEN_CONTEXT,
+    _SNAPTRADE_SECRET_CONTEXT,
+)
+from app.services.finance.models import (
+    FinanceAccount,
+    FinanceAnalystSnapshot,
+    FinanceAttachment,
+    FinanceBalanceSnapshot,
+    FinanceBudget,
+    FinanceBudgetCategory,
+    FinanceCategory,
+    FinanceCategoryAlias,
+    FinanceConnection,
+    FinanceCurrency,
+    FinanceHolding,
+    FinanceImportBatch,
+    FinanceImportBatchRow,
+    FinanceImportProfile,
+    FinanceInsight,
+    FinanceInstitution,
+    FinanceLiabilityDetail,
+    FinanceMerchant,
+    FinanceMerchantAlias,
+    FinanceNetWorthSnapshot,
+    FinanceRecurringStream,
+    FinanceRule,
+    FinanceSecurity,
+    FinanceSpendingBaseline,
+    FinanceSubject,
+    FinanceTag,
+    FinanceTrade,
+    FinanceTransaction,
+    FinanceTransactionChangelog,
+    FinanceTransactionSplit,
+    FinanceTransactionTag,
+    FinanceTransfer,
+    FinanceValuation,
+    FinanceWebhookEvent,
+)
+{%- endif %}
+{%- if insights_per_user %}
+from app.services.insights.models import (
+    EventOrigin,
+    Goal,
+    GoalKind,
+    GoalMetric,
+    InsightEvent,
+    InsightMetric,
+    InsightMetricType,
+    InsightSource,
+    Project,
+)
+{%- endif %}
+
+MakeUser = Callable[..., Awaitable[User]]
+{%- if has_hook_tests %}
+
+
+async def _count(db: AsyncSession, stmt: Any) -> int:
+    return len(list((await db.exec(stmt)).all()))
+{%- endif %}
+
+
+async def test_component_user_hooks_are_discovered(
+    async_db_session: AsyncSession,
+    user_factory: MakeUser,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both ``app.services`` and ``app.components`` hooks are consulted."""
+    user = await user_factory()
+    assert user.id is not None
+    users = UserService(async_db_session)
+    seen_packages: list[Any] = []
+    forgotten: list[int] = []
+
+    async def keeps(_db: AsyncSession, user_id: int) -> str | None:
+        return "Component holds a lease." if user_id == user.id else None
+
+    async def forgets(_db: AsyncSession, user_id: int) -> None:
+        forgotten.append(user_id)
+
+    def fake_declared(
+        package: Any, module: str, attr: str, required: bool = True
+    ) -> list[tuple[str, Any]]:
+        assert (module, required) == ("user_hooks", False)
+        seen_packages.append(package)
+        if package is components and attr == "keeps_user":
+            return [("demo", keeps)]
+        if package is components and attr == "forget_user":
+            return [("demo", forgets)]
+        return []
+
+    monkeypatch.setattr(deletion, "declared_by", fake_declared)
+
+    with pytest.raises(UserKeptError, match="Component holds a lease"):
+        await users.hard_delete_user(user.id)
+
+    assert seen_packages == [services, components]
+    assert forgotten == []
+
+    # Once nothing keeps the user, component forget_user runs on hard delete.
+    async def no_keep(_db: AsyncSession, _user_id: int) -> str | None:
+        return None
+
+    def allow_declared(
+        package: Any, module: str, attr: str, required: bool = True
+    ) -> list[tuple[str, Any]]:
+        if package is components and attr == "keeps_user":
+            return [("demo", no_keep)]
+        if package is components and attr == "forget_user":
+            return [("demo", forgets)]
+        return []
+
+    monkeypatch.setattr(deletion, "declared_by", allow_declared)
+
+    assert await users.hard_delete_user(user.id) is True
+    assert forgotten == [user.id]
+{%- if include_mcp_tokens %}
+
+
+async def test_hard_delete_clears_mcp_tokens_only_for_deleted_user(
+    async_db_session: AsyncSession,
+    user_factory: MakeUser,
+) -> None:
+    """Hard delete removes a user's live and revoked MCP tokens, keeping
+    operator (NULL) and bystander tokens; soft delete changes nothing."""
+    user = await user_factory()
+    other = await user_factory()
+    assert user.id is not None and other.id is not None
+
+    live_tok, _ = await mcp_tokens.create(async_db_session, user.id, "live", "read")
+    revoked_tok, _ = await mcp_tokens.create(
+        async_db_session, user.id, "revoked", "propose"
+    )
+    assert revoked_tok.id is not None
+    await mcp_tokens.revoke(async_db_session, revoked_tok.id, user.id)
+    other_tok, _ = await mcp_tokens.create(async_db_session, other.id, "other", "read")
+    op_tok, _ = await mcp_tokens.create(async_db_session, None, "operator", "read")
+    await async_db_session.commit()
+
+    users = UserService(async_db_session)
+    assert await users.delete_user(user.id) is True
+    assert (
+        await _count(
+            async_db_session, select(McpToken).where(McpToken.user_id == user.id)
+        )
+        == 2
+    )
+
+    assert await users.hard_delete_user(user.id) is True
+
+    assert (
+        await _count(
+            async_db_session, select(McpToken).where(McpToken.user_id == user.id)
+        )
+        == 0
+    )
+    assert await async_db_session.get(McpToken, live_tok.id) is None
+    assert await async_db_session.get(McpToken, revoked_tok.id) is None
+    assert await async_db_session.get(McpToken, other_tok.id) is not None
+    assert await async_db_session.get(McpToken, op_tok.id) is not None
+{%- endif %}
+{%- if include_change_queue %}
+
+
+async def test_hard_delete_clears_change_queue_rows_only_for_deleted_user(
+    async_db_session: AsyncSession,
+    user_factory: MakeUser,
+) -> None:
+    """Hard delete drops a user's pending/resolved change-queue rows while
+    preserving standalone (NULL) and other users' rows; soft delete leaves them."""
+    user = await user_factory()
+    other = await user_factory()
+    assert user.id is not None and other.id is not None
+
+    mine_pending = PendingChange(
+        owner_user_id=user.id, change_type="test.op", payload={"a": 1}, status="pending"
+    )
+    mine_approved = PendingChange(
+        owner_user_id=user.id,
+        change_type="test.op",
+        payload={"a": 2},
+        status="approved",
+    )
+    theirs = PendingChange(
+        owner_user_id=other.id,
+        change_type="test.op",
+        payload={"a": 3},
+        status="pending",
+    )
+    standalone = PendingChange(
+        owner_user_id=None, change_type="test.op", payload={"a": 4}, status="pending"
+    )
+    async_db_session.add_all([mine_pending, mine_approved, theirs, standalone])
+    await async_db_session.commit()
+
+    users = UserService(async_db_session)
+    assert await users.delete_user(user.id) is True
+    assert (
+        await _count(
+            async_db_session,
+            select(PendingChange).where(PendingChange.owner_user_id == user.id),
+        )
+        == 2
+    )
+
+    assert await users.hard_delete_user(user.id) is True
+
+    assert (
+        await _count(
+            async_db_session,
+            select(PendingChange).where(PendingChange.owner_user_id == user.id),
+        )
+        == 0
+    )
+    assert await async_db_session.get(PendingChange, theirs.id) is not None
+    assert await async_db_session.get(PendingChange, standalone.id) is not None
+{%- endif %}
+{%- if insights_per_user %}
+
+
+async def test_hard_delete_clears_insights_rows_only_for_deleted_user(
+    async_db_session: AsyncSession,
+    user_factory: MakeUser,
+) -> None:
+    """Hard delete removes projects, metrics, goals and authored events for the
+    deleted user without touching another user's project; soft delete leaves them."""
+    user = await user_factory()
+    other = await user_factory()
+    assert user.id is not None and other.id is not None
+
+    shared_org = Organization(name="Shared Org", slug="shared-org-del")
+    solo_org = Organization(name="Solo Org", slug="solo-org-del")
+    async_db_session.add_all([shared_org, solo_org])
+    await async_db_session.flush()
+    assert shared_org.id is not None and solo_org.id is not None
+
+    async_db_session.add_all(
+        [
+            OrganizationMember(
+                organization_id=shared_org.id, user_id=user.id, role="member"
+            ),
+            OrganizationMember(
+                organization_id=shared_org.id, user_id=other.id, role="owner"
+            ),
+            OrganizationMember(
+                organization_id=solo_org.id, user_id=user.id, role="owner"
+            ),
+        ]
+    )
+
+    source = InsightSource(key="github_del_test", display_name="GitHub")
+    async_db_session.add(source)
+    await async_db_session.flush()
+    assert source.id is not None
+    metric_type = InsightMetricType(
+        source_id=source.id, key="stars_del_test", display_name="Stars", unit="count"
+    )
+    async_db_session.add(metric_type)
+    await async_db_session.flush()
+    assert metric_type.id is not None
+
+    my_project = Project(
+        slug="my-proj-del",
+        name="My Project",
+        owner_user_id=user.id,
+        organization_id=solo_org.id,
+    )
+    other_project = Project(
+        slug="other-proj-del",
+        name="Other Project",
+        owner_user_id=other.id,
+        organization_id=shared_org.id,
+    )
+    async_db_session.add_all([my_project, other_project])
+    await async_db_session.flush()
+    assert my_project.id is not None and other_project.id is not None
+
+    now = utcnow()
+    my_metric = InsightMetric(
+        date=now,
+        metric_type_id=metric_type.id,
+        project_id=my_project.id,
+        value=42.0,
+        period="daily",
+    )
+    other_metric = InsightMetric(
+        date=now,
+        metric_type_id=metric_type.id,
+        project_id=other_project.id,
+        value=99.0,
+        period="daily",
+    )
+    my_goal = Goal(
+        user_id=user.id,
+        project_id=my_project.id,
+        metric_key=GoalMetric.GITHUB_STARS,
+        kind=GoalKind.ABSOLUTE,
+        target_value=100.0,
+        target_date=date(2026, 12, 31),
+    )
+    my_shared_goal = Goal(
+        user_id=user.id,
+        project_id=other_project.id,
+        metric_key=GoalMetric.GITHUB_STARS,
+        kind=GoalKind.ABSOLUTE,
+        target_value=200.0,
+        target_date=date(2026, 12, 31),
+    )
+    other_goal = Goal(
+        user_id=other.id,
+        project_id=other_project.id,
+        metric_key=GoalMetric.GITHUB_STARS,
+        kind=GoalKind.ABSOLUTE,
+        target_value=300.0,
+        target_date=date(2026, 12, 31),
+    )
+    my_project_event = InsightEvent(
+        date=now,
+        event_type="release",
+        description="v1",
+        origin=EventOrigin.USER.value,
+        project_id=my_project.id,
+        created_by_user_id=user.id,
+    )
+    my_shared_event = InsightEvent(
+        date=now,
+        event_type="note",
+        description="authored on shared",
+        origin=EventOrigin.USER.value,
+        project_id=other_project.id,
+        created_by_user_id=user.id,
+    )
+    other_event = InsightEvent(
+        date=now,
+        event_type="note",
+        description="theirs",
+        origin=EventOrigin.USER.value,
+        project_id=other_project.id,
+        created_by_user_id=other.id,
+    )
+    async_db_session.add_all(
+        [
+            my_metric,
+            other_metric,
+            my_goal,
+            my_shared_goal,
+            other_goal,
+            my_project_event,
+            my_shared_event,
+            other_event,
+        ]
+    )
+    await async_db_session.commit()
+
+    users = UserService(async_db_session)
+    assert await users.delete_user(user.id) is True
+    assert (
+        await _count(
+            async_db_session, select(Project).where(Project.owner_user_id == user.id)
+        )
+        == 1
+    )
+    assert (
+        await _count(async_db_session, select(Goal).where(Goal.user_id == user.id)) == 2
+    )
+    assert (
+        await _count(
+            async_db_session,
+            select(InsightEvent).where(InsightEvent.created_by_user_id == user.id),
+        )
+        == 2
+    )
+
+    assert await users.hard_delete_user(user.id) is True
+
+    assert (
+        await _count(
+            async_db_session, select(Project).where(Project.owner_user_id == user.id)
+        )
+        == 0
+    )
+    assert (
+        await _count(
+            async_db_session,
+            select(InsightMetric).where(InsightMetric.project_id == my_project.id),
+        )
+        == 0
+    )
+    assert (
+        await _count(async_db_session, select(Goal).where(Goal.user_id == user.id)) == 0
+    )
+    assert (
+        await _count(
+            async_db_session,
+            select(InsightEvent).where(InsightEvent.created_by_user_id == user.id),
+        )
+        == 0
+    )
+    assert (
+        await _count(
+            async_db_session,
+            select(InsightEvent).where(InsightEvent.project_id == my_project.id),
+        )
+        == 0
+    )
+    assert await async_db_session.get(Project, other_project.id) is not None
+    assert await async_db_session.get(InsightMetric, other_metric.id) is not None
+    assert await async_db_session.get(Goal, other_goal.id) is not None
+    assert await async_db_session.get(InsightEvent, other_event.id) is not None
+{%- endif %}
+{%- if include_finance %}
+
+
+@pytest.mark.parametrize(
+    ("provider", "client", "ends", "context", "sent"),
+    [
+        ("plaid", "PlaidClient", "remove_item", _ACCESS_TOKEN_CONTEXT, "tok"),
+        (
+            "snaptrade",
+            "SnapTradeClient",
+            "remove_authorization",
+            _SNAPTRADE_SECRET_CONTEXT,
+            "item-1",
+        ),
+    ],
+)
+@pytest.mark.parametrize("answer", [None, httpx.ConnectError("unreachable")])
+async def test_a_hard_delete_closes_their_bank_at_the_provider(
+    async_db_session: AsyncSession,
+    user_factory: MakeUser,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    client: str,
+    ends: str,
+    context: str,
+    sent: str,
+    answer: Exception | None,
+) -> None:
+    """The only copy of the token goes with the rows, so it is ended then:
+    after the commit, whatever the provider answers. A soft delete can be
+    undone, so it leaves the bank linked."""
+    user = await user_factory()
+    assert user.id is not None
+    async_db_session.add(
+        FinanceConnection(
+            owner_user_id=user.id,
+            provider=provider,
+            provider_item_id="item-1",
+            connection_type="aggregator_token",
+            access_token_encrypted=encrypt_secret("tok", context=context),
+        )
+    )
+    await async_db_session.commit()
+    in_transaction: list[bool] = []
+
+    async def end(*_sent: Any) -> None:
+        in_transaction.append(async_db_session.in_transaction())
+        if answer is not None:
+            raise answer
+
+    bank = MagicMock(is_personal=False, **{ends: AsyncMock(side_effect=end)})
+    monkeypatch.setattr(connections.registry, client, lambda: bank)
+    users = UserService(async_db_session)
+
+    assert await users.delete_user(user.id) is True
+    assert in_transaction == []
+    assert await users.hard_delete_user(user.id) is True
+
+    assert in_transaction == [False]
+    assert sent in getattr(bank, ends).await_args.args
+
+
+async def test_hard_delete_clears_every_finance_table_for_deleted_user(
+    async_db_session: AsyncSession,
+    user_factory: MakeUser,
+) -> None:
+    """Hard delete removes a row from every user-owned and child finance table
+    (including circular transfer links, self-FKs, join tables and webhooks)
+    without touching standalone (NULL) or another user's rows; soft delete
+    leaves every row in place."""
+    user = await user_factory()
+    other = await user_factory()
+    assert user.id is not None and other.id is not None
+
+    # Shared global reference rows.
+    if not (
+        await async_db_session.exec(
+            select(FinanceCurrency).where(FinanceCurrency.code == "usd")
+        )
+    ).first():
+        async_db_session.add(
+            FinanceCurrency(code="usd", name="US Dollar", symbol="$", decimals=2)
+        )
+        await async_db_session.flush()
+    inst = FinanceInstitution(provider="manual", name="Test Bank")
+    sec = FinanceSecurity(ticker="VTI", name="Vanguard Total Stock", currency="usd")
+    async_db_session.add_all([inst, sec])
+    await async_db_session.flush()
+    assert inst.id is not None and sec.id is not None
+
+    # Bystander + standalone rows that MUST survive hard delete untouched.
+    other_acct = FinanceAccount(
+        owner_user_id=other.id,
+        provider="manual",
+        name="Other Checking",
+        account_type="checking",
+        classification="asset",
+        currency="usd",
+        is_manual=True,
+    )
+    standalone_acct = FinanceAccount(
+        owner_user_id=None,
+        provider="manual",
+        name="Standalone Checking",
+        account_type="checking",
+        classification="asset",
+        currency="usd",
+        is_manual=True,
+    )
+    async_db_session.add_all([other_acct, standalone_acct])
+
+    # Every user-owned & child finance table for `user`.
+    subject = FinanceSubject(owner_user_id=user.id, name="Parent", kind="person")
+    conn = FinanceConnection(
+        owner_user_id=user.id,
+        institution_id=inst.id,
+        provider="plaid",
+        connection_type="aggregator_token",
+    )
+    parent_cat = FinanceCategory(
+        owner_user_id=user.id,
+        name="Parent Cat",
+        slug="parent-cat-del",
+        classification="expense",
+    )
+    async_db_session.add_all([subject, conn, parent_cat])
+    await async_db_session.flush()
+    assert subject.id is not None and conn.id is not None and parent_cat.id is not None
+
+    webhook = FinanceWebhookEvent(
+        connection_id=conn.id, provider="plaid", status="received"
+    )
+    child_cat = FinanceCategory(
+        owner_user_id=user.id,
+        parent_id=parent_cat.id,
+        name="Child Cat",
+        slug="child-cat-del",
+        classification="expense",
+    )
+    cat_alias = FinanceCategoryAlias(
+        owner_user_id=user.id,
+        category_id=parent_cat.id,
+        alias_text="Groceries",
+        normalized_alias="groceries-del",
+    )
+    merchant = FinanceMerchant(
+        owner_user_id=user.id,
+        name="Acme",
+        normalized_name="acme-del",
+        source="user",
+        default_category_id=parent_cat.id,
+    )
+    tag = FinanceTag(owner_user_id=user.id, name="Tax", normalized_name="tax-del")
+    rule = FinanceRule(owner_user_id=user.id, name="Auto Rule")
+    acct_a = FinanceAccount(
+        owner_user_id=user.id,
+        subject_id=subject.id,
+        connection_id=conn.id,
+        institution_id=inst.id,
+        provider="manual",
+        name="Checking",
+        account_type="checking",
+        classification="asset",
+        currency="usd",
+        is_manual=True,
+    )
+    acct_b = FinanceAccount(
+        owner_user_id=user.id,
+        connection_id=conn.id,
+        institution_id=inst.id,
+        provider="manual",
+        name="Card",
+        account_type="credit_card",
+        classification="liability",
+        currency="usd",
+        is_manual=True,
+    )
+    profile = FinanceImportProfile(
+        owner_user_id=user.id,
+        institution_id=inst.id,
+        name="CSV Profile",
+        source_format="csv",
+        amount_sign_convention="outflow_negative",
+        currency="usd",
+    )
+    budget = FinanceBudget(
+        owner_user_id=user.id,
+        name="Monthly",
+        period="monthly",
+        start_date=date(2026, 9, 1),
+        currency="usd",
+    )
+    networth = FinanceNetWorthSnapshot(
+        owner_user_id=user.id,
+        as_of_date=date(2026, 9, 29),
+        total_assets_amount=10000,
+        total_liabilities_amount=0,
+        net_worth_amount=10000,
+        currency="usd",
+    )
+    analyst_snap = FinanceAnalystSnapshot(
+        owner_user_id=user.id, as_of_date=date(2026, 9, 29)
+    )
+    async_db_session.add_all(
+        [
+            webhook,
+            child_cat,
+            cat_alias,
+            merchant,
+            tag,
+            rule,
+            acct_a,
+            acct_b,
+            profile,
+            budget,
+            networth,
+            analyst_snap,
+        ]
+    )
+    await async_db_session.flush()
+    assert (
+        merchant.id is not None
+        and tag.id is not None
+        and acct_a.id is not None
+        and acct_b.id is not None
+        and profile.id is not None
+        and budget.id is not None
+    )
+
+    merch_alias = FinanceMerchantAlias(
+        owner_user_id=user.id,
+        merchant_id=merchant.id,
+        alias_text="ACME #1",
+        normalized_alias="acme-1-del",
+    )
+    liability = FinanceLiabilityDetail(
+        owner_user_id=user.id,
+        account_id=acct_b.id,
+        secured_by_account_id=acct_a.id,
+        currency="usd",
+    )
+    bal_snap = FinanceBalanceSnapshot(
+        owner_user_id=user.id,
+        account_id=acct_a.id,
+        balance_date=date(2026, 9, 29),
+        balance=10000,
+        currency="usd",
+    )
+    valuation = FinanceValuation(
+        owner_user_id=user.id,
+        account_id=acct_a.id,
+        as_of_date=date(2026, 9, 29),
+        value=10000,
+        currency="usd",
+    )
+    batch = FinanceImportBatch(
+        owner_user_id=user.id,
+        connection_id=conn.id,
+        account_id=acct_a.id,
+        import_profile_id=profile.id,
+        source_type="csv",
+    )
+    stream = FinanceRecurringStream(
+        owner_user_id=user.id,
+        subject_id=subject.id,
+        account_id=acct_a.id,
+        merchant_id=merchant.id,
+        category_id=child_cat.id,
+        connection_id=conn.id,
+        name="Gym",
+        direction="outflow",
+        frequency="monthly",
+        source="user",
+        currency="usd",
+    )
+    budget_cat = FinanceBudgetCategory(
+        owner_user_id=user.id,
+        budget_id=budget.id,
+        category_id=child_cat.id,
+        period_month=202609,
+        allocated_amount=5000,
+        currency="usd",
+    )
+    baseline = FinanceSpendingBaseline(
+        owner_user_id=user.id,
+        category_id=child_cat.id,
+        merchant_id=merchant.id,
+        window_months=3,
+        period_month=202609,
+        trailing_avg_amount=2500,
+        currency="usd",
+    )
+    holding = FinanceHolding(
+        owner_user_id=user.id,
+        account_id=acct_a.id,
+        security_id=sec.id,
+        as_of_date=date(2026, 9, 29),
+        quantity_e8=100_000_000,
+        currency="usd",
+    )
+    async_db_session.add_all(
+        [
+            merch_alias,
+            liability,
+            bal_snap,
+            valuation,
+            batch,
+            stream,
+            budget_cat,
+            baseline,
+            holding,
+        ]
+    )
+    await async_db_session.flush()
+    assert batch.id is not None and stream.id is not None
+
+    txn_out = FinanceTransaction(
+        owner_user_id=user.id,
+        account_id=acct_a.id,
+        connection_id=conn.id,
+        import_batch_id=batch.id,
+        source="manual",
+        amount=-5000,
+        currency="usd",
+        date_=date(2026, 9, 29),
+        merchant_id=merchant.id,
+        category_id=child_cat.id,
+        recurring_stream_id=stream.id,
+        is_transfer=True,
+    )
+    async_db_session.add(txn_out)
+    await async_db_session.flush()
+    assert txn_out.id is not None
+
+    txn_in = FinanceTransaction(
+        owner_user_id=user.id,
+        account_id=acct_b.id,
+        connection_id=conn.id,
+        import_batch_id=batch.id,
+        source="manual",
+        amount=5000,
+        currency="usd",
+        date_=date(2026, 9, 29),
+        canonical_transaction_id=txn_out.id,
+        transfer_pair_transaction_id=txn_out.id,
+        is_transfer=True,
+    )
+    async_db_session.add(txn_in)
+    await async_db_session.flush()
+    assert txn_in.id is not None
+
+    transfer = FinanceTransfer(
+        owner_user_id=user.id,
+        from_account_id=acct_a.id,
+        to_account_id=acct_b.id,
+        from_transaction_id=txn_out.id,
+        to_transaction_id=txn_in.id,
+        amount=5000,
+        currency="usd",
+        match_method="user_manual",
+    )
+    async_db_session.add(transfer)
+    await async_db_session.flush()
+    assert transfer.id is not None
+
+    # Close the circular transaction <-> transfer FK.
+    txn_out.transfer_group_id = transfer.id
+    txn_in.transfer_group_id = transfer.id
+    async_db_session.add_all([txn_out, txn_in])
+
+    split = FinanceTransactionSplit(
+        owner_user_id=user.id,
+        parent_transaction_id=txn_out.id,
+        category_id=child_cat.id,
+        merchant_id=merchant.id,
+        amount=-5000,
+        currency="usd",
+        sort_order=0,
+    )
+    trade = FinanceTrade(
+        owner_user_id=user.id,
+        account_id=acct_a.id,
+        security_id=sec.id,
+        transaction_id=txn_out.id,
+        connection_id=conn.id,
+        import_batch_id=batch.id,
+        source="manual",
+        type="buy",
+        amount=-5000,
+        currency="usd",
+        trade_date=date(2026, 9, 29),
+    )
+    async_db_session.add_all([split, trade])
+    await async_db_session.flush()
+    assert split.id is not None and trade.id is not None
+
+    txn_tag = FinanceTransactionTag(
+        transaction_id=txn_out.id, tag_id=tag.id, split_id=split.id
+    )
+    changelog = FinanceTransactionChangelog(
+        transaction_id=txn_out.id,
+        owner_user_id=user.id,
+        field="memo",
+        old_value=None,
+        new_value="note",
+        change_source="user",
+    )
+    attachment = FinanceAttachment(
+        owner_user_id=user.id,
+        transaction_id=txn_out.id,
+        account_id=acct_a.id,
+        file_name="receipt.pdf",
+        storage_key="receipts/1.pdf",
+    )
+    batch_row = FinanceImportBatchRow(
+        import_batch_id=batch.id,
+        owner_user_id=user.id,
+        account_id=acct_a.id,
+        row_number=1,
+        parsed_status="inserted",
+        matched_transaction_id=txn_out.id,
+        matched_trade_id=trade.id,
+    )
+    insight = FinanceInsight(
+        owner_user_id=user.id,
+        insight_type="fee_charged",
+        severity="info",
+        title="Fee",
+        related_account_id=acct_a.id,
+        related_transaction_id=txn_out.id,
+        related_category_id=child_cat.id,
+        related_stream_id=stream.id,
+        dedup_key="fee-del-1",
+    )
+    async_db_session.add_all([txn_tag, changelog, attachment, batch_row, insight])
+    await async_db_session.commit()
+
+    owned_tables: tuple[Any, ...] = (
+        FinanceAccount,
+        FinanceAnalystSnapshot,
+        FinanceAttachment,
+        FinanceBalanceSnapshot,
+        FinanceBudget,
+        FinanceBudgetCategory,
+        FinanceCategory,
+        FinanceCategoryAlias,
+        FinanceConnection,
+        FinanceHolding,
+        FinanceImportBatch,
+        FinanceImportBatchRow,
+        FinanceImportProfile,
+        FinanceInsight,
+        FinanceLiabilityDetail,
+        FinanceMerchant,
+        FinanceMerchantAlias,
+        FinanceNetWorthSnapshot,
+        FinanceRecurringStream,
+        FinanceRule,
+        FinanceSpendingBaseline,
+        FinanceSubject,
+        FinanceTag,
+        FinanceTrade,
+        FinanceTransaction,
+        FinanceTransactionChangelog,
+        FinanceTransactionSplit,
+        FinanceTransfer,
+        FinanceValuation,
+    )
+
+    users = UserService(async_db_session)
+
+    # Soft delete must leave every finance row untouched.
+    assert await users.delete_user(user.id) is True
+    for model in owned_tables:
+        assert (
+            await _count(
+                async_db_session,
+                select(model).where(col(model.owner_user_id) == user.id),
+            )
+            >= 1
+        ), f"soft delete removed {model.__name__}"
+
+    # Hard delete removes all 31 user/child finance tables cleanly.
+    assert await users.hard_delete_user(user.id) is True
+
+    for model in owned_tables:
+        assert (
+            await _count(
+                async_db_session,
+                select(model).where(col(model.owner_user_id) == user.id),
+            )
+            == 0
+        ), f"hard delete left rows in {model.__name__}"
+    assert (
+        await _count(
+            async_db_session,
+            select(FinanceTransactionTag).where(
+                FinanceTransactionTag.transaction_id == txn_out.id
+            ),
+        )
+        == 0
+    )
+    assert (
+        await _count(
+            async_db_session,
+            select(FinanceWebhookEvent).where(
+                FinanceWebhookEvent.connection_id == conn.id
+            ),
+        )
+        == 0
+    )
+
+    # Standalone (NULL-owner) and bystander rows are untouched (never NULLed into standalone).
+    assert (
+        await _count(
+            async_db_session,
+            select(FinanceAccount).where(col(FinanceAccount.owner_user_id).is_(None)),
+        )
+        == 1
+    )
+    assert await async_db_session.get(FinanceAccount, standalone_acct.id) is not None
+    assert await async_db_session.get(FinanceAccount, other_acct.id) is not None
+{%- endif %}

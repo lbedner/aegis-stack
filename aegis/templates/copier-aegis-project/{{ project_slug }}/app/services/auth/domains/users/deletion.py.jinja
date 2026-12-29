@@ -1,7 +1,10 @@
 """Removing a user: soft, hard, and putting one back."""
 
+from collections.abc import Awaitable, Callable
+
 from sqlmodel import delete, update
 
+import app.components as components
 import app.services as services
 {% if include_oauth %}
 from app.core import github
@@ -35,14 +38,15 @@ class DeletionMixin(UserServiceBase):
     async def why_kept(self, user_id: int) -> str | None:
         """Why this user cannot be deleted yet, or None when they can.
 
-        Each service answers for itself with ``keeps_user(db, user_id)`` in
-        its ``user_hooks.py``, found on disk.
+        Each service or component answers for itself with
+        ``keeps_user(db, user_id)`` in its ``user_hooks.py``, found on disk.
         """
-        for _, keeps_user in declared_by(
-            services, "user_hooks", "keeps_user", required=False
-        ):
-            if why := await keeps_user(self.db, user_id):
-                return why
+        for package in (services, components):
+            for _, keeps_user in declared_by(
+                package, "user_hooks", "keeps_user", required=False
+            ):
+                if why := await keeps_user(self.db, user_id):
+                    return why
         return None
 
     async def _refuse_if_kept(self, user_id: int) -> None:
@@ -156,7 +160,9 @@ class DeletionMixin(UserServiceBase):
         the way Postgres does — production would raise an integrity
         error otherwise. A service with rows of its own that name the user
         lets go of them in ``forget_user(db, user_id)``, in its
-        ``user_hooks.py``. Raises ``UserKeptError`` as ``delete_user`` does.
+        ``user_hooks.py``, and may hand back a list of what to await once
+        they are gone for good (finance closes their banks). Raises
+        ``UserKeptError`` as ``delete_user`` does.
 
         Cleaned tables (all FK ``user.id`` without ``ON DELETE CASCADE``):
 
@@ -178,10 +184,12 @@ class DeletionMixin(UserServiceBase):
         if not user:
             return False
         await self._refuse_if_kept(user_id)
-        for _, forget_user in declared_by(
-            services, "user_hooks", "forget_user", required=False
-        ):
-            await forget_user(self.db, user_id)
+        after_commit: list[Callable[[], Awaitable[None]]] = []
+        for package in (services, components):
+            for _, forget_user in declared_by(
+                package, "user_hooks", "forget_user", required=False
+            ):
+                after_commit += await forget_user(self.db, user_id) or []
 {%- if include_auth_org %}
 
         # Capture solo-owned orgs before their membership rows are deleted
@@ -242,6 +250,8 @@ class DeletionMixin(UserServiceBase):
 {%- endif %}
         await self.db.delete(user)
         await self.db.commit()
+        for finish in after_commit:
+            await finish()
 {%- if include_oauth %}
         await github.forget_connected(user_id, email)
 {%- endif %}

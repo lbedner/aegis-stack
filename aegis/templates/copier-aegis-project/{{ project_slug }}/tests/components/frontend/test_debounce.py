@@ -24,6 +24,12 @@ class FakePage:
         self.tasks.append(task)
         return task
 
+    async def settle(self) -> None:
+        """Wait for the runs themselves, not a guess at how long they take: a
+        busy machine outlasts any short sleep. Shorter than the longest delay
+        here, so a run that waited it out is still caught."""
+        await asyncio.wait(self.tasks, timeout=2)
+
 
 @pytest.mark.asyncio
 async def test_only_the_last_keystroke_runs() -> None:
@@ -39,7 +45,7 @@ async def test_only_the_last_keystroke_runs() -> None:
 
     for label in ("s", "st", "sta", "star"):
         debounce.schedule(work(label))
-    await asyncio.sleep(0.05)
+    await page.settle()
 
     assert calls == ["star"]  # four keystrokes, one request
 
@@ -54,7 +60,7 @@ async def test_enter_skips_the_wait() -> None:
         calls.append("ran")
 
     debounce.run_now(work)
-    await asyncio.sleep(0.01)
+    await page.settle()
 
     assert calls == ["ran"]
 
@@ -73,7 +79,7 @@ async def test_pending_run_is_dropped_by_a_newer_one() -> None:
 
     debounce.schedule(slow)
     debounce.run_now(fast)  # Enter mid-typing
-    await asyncio.sleep(0.05)
+    await page.settle()
 
     assert calls == ["fast"]
 
@@ -92,10 +98,9 @@ async def test_in_flight_work_can_tell_it_was_superseded() -> None:
             painted.append(label)
 
     first = debounce.sequence
-    task = asyncio.ensure_future(load("stale", first))
+    page.run_task(lambda: load("stale", first))
     debounce.schedule(lambda: load("fresh", debounce.sequence))
-    await asyncio.sleep(0.1)
-    await task
+    await page.settle()
 
     assert painted == ["fresh"]  # the stale response never painted
 

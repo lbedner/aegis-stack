@@ -60,10 +60,15 @@ def _has_future_annotations(tree: ast.Module) -> bool:
     )
 
 
+def _is_type_checking(node: ast.If) -> bool:
+    """``if TYPE_CHECKING:``, however ``typing`` is spelled."""
+    return ast.unparse(node.test).split(".")[-1] == "TYPE_CHECKING"
+
+
 def _type_checking_only(tree: ast.Module) -> set[str]:
     names: set[str] = set()
     for node in tree.body:
-        if isinstance(node, ast.If) and "TYPE_CHECKING" in ast.unparse(node.test):
+        if isinstance(node, ast.If) and _is_type_checking(node):
             for stmt in node.body:
                 if isinstance(stmt, ast.Import | ast.ImportFrom):
                     names |= {(a.asname or a.name).split(".")[0] for a in stmt.names}
@@ -103,7 +108,11 @@ def _problems(path: Path, source: str) -> Iterator[str]:
     }
 
     def check_names(
-        names: Iterator[str], lineno: int, label: str, enclosing: str | None
+        names: Iterator[str],
+        lineno: int,
+        label: str,
+        enclosing: str | None,
+        in_function: bool,
     ) -> Iterator[str]:
         for name in names:
             where = f"{path.relative_to(TEMPLATE)}:{lineno} {label}"
@@ -111,27 +120,37 @@ def _problems(path: Path, source: str) -> Iterator[str]:
                 yield f"{where}: names its own class {name}"
             elif name in guarded:
                 yield f"{where}: {name} is imported only under TYPE_CHECKING"
-            elif defined_at.get(name, 0) > lineno:
+            elif not in_function and defined_at.get(name, 0) > lineno:
                 yield f"{where}: {name} is defined further down"
 
-    def check_stmt(stmt: ast.stmt, enclosing: str | None) -> Iterator[str]:
-        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+    def check(
+        node: ast.AST, enclosing: str | None = None, in_function: bool = False
+    ) -> Iterator[str]:
+        """Every statement at any depth that runs. In a function, a variable's
+        annotation is never evaluated, and the module is usually complete."""
+        children = ast.iter_child_nodes(node)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             yield from check_names(
-                _annotation_names(stmt), stmt.lineno, stmt.name, enclosing
+                _annotation_names(node), node.lineno, node.name, enclosing, in_function
             )
-        elif isinstance(stmt, ast.AnnAssign):
+            enclosing, in_function = None, True
+        elif isinstance(node, ast.ClassDef):
+            enclosing = node.name
+        elif isinstance(node, ast.AnnAssign) and (enclosing or not in_function):
             yield from check_names(
-                _expr_names(stmt.annotation),
-                stmt.lineno,
-                ast.unparse(stmt.target),
+                _expr_names(node.annotation),
+                node.lineno,
+                ast.unparse(node.target),
                 enclosing,
+                in_function,
             )
-        elif isinstance(stmt, ast.ClassDef):
-            for item in stmt.body:
-                yield from check_stmt(item, stmt.name)
+        elif isinstance(node, ast.If) and _is_type_checking(node):
+            children = iter(node.orelse)
+        for child in children:
+            if not isinstance(child, ast.expr):
+                yield from check(child, enclosing, in_function)
 
-    for node in tree.body:
-        yield from check_stmt(node, None)
+    yield from check(tree)
 
 
 def test_no_annotation_names_what_313_has_not_bound_yet() -> None:
@@ -139,6 +158,11 @@ def test_no_annotation_names_what_313_has_not_bound_yet() -> None:
         {problem for path, source in _sources() for problem in _problems(path, source)}
     )
     assert not found, "NameError at import on Python 3.13:\n" + "\n".join(found)
+
+
+GUARDED = (
+    "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from foo import Dep\n"
+)
 
 
 @pytest.mark.parametrize(
@@ -153,12 +177,24 @@ def test_no_annotation_names_what_313_has_not_bound_yet() -> None:
             "parent: names its own class A",
         ),
         (
-            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from foo import Dep\nx: Dep | None = None\n",
+            f"{GUARDED}x: Dep | None = None\n",
             "x: Dep is imported only under TYPE_CHECKING",
         ),
         (
             "x: Later | None = None\nclass Later:\n    pass\n",
             "x: Later is defined further down",
+        ),
+        (
+            f"{GUARDED}def outer():\n    def inner(x: Dep): ...\n",
+            "inner: Dep is imported only under TYPE_CHECKING",
+        ),
+        (
+            f"{GUARDED}try:\n    def f(x: Dep): ...\nexcept OSError: ...\n",
+            "f: Dep is imported only under TYPE_CHECKING",
+        ),
+        (
+            "if True:\n    class A:\n        parent: A | None = None\n",
+            "parent: names its own class A",
         ),
     ],
 )
@@ -175,6 +211,14 @@ def test_problems_reports_forward_annotations_in_functions_and_annassign(
         "from __future__ import annotations\nclass A:\n    parent: A | None = None\n",
         "from typing import Self\nclass A:\n    def copy(self) -> Self:\n        ...\n    parent: 'A | None' = None\n",
         "class Ready:\n    pass\nx: Ready | None = None\n",
+        # A local variable's annotation is never evaluated.
+        f"{GUARDED}def f():\n    x: Dep | None = None\n",
+        # A function's body runs once the whole module is there.
+        "def outer():\n    def inner(x: Later): ...\nclass Later: ...\n",
+        "def outer():\n    class A:\n        x: Later\nclass Later: ...\n",
+        # A TYPE_CHECKING block never runs.
+        f"{GUARDED}class A:\n    if TYPE_CHECKING:\n        x: Dep\n",
+        "if not TYPE_CHECKING:\n    from foo import Dep\nx: Dep\n",
     ],
 )
 def test_problems_allows_valid_or_deferred_annotations(source: str) -> None:

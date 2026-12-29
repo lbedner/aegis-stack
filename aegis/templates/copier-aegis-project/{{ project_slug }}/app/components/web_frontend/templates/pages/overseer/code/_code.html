@@ -55,8 +55,8 @@
              {% if code_symbol %}data-code-symbol="{{ code_symbol }}" data-line-prefix="{{ code_page.line }}"{% endif %}>
       {% if code_source is not none %}
       {% if code_symbol %}<div id="code-peek" popover class="tooltip-panel w-[28rem] max-w-[90vw] p-3"></div>{% endif %}
-      {% set caption %}{% for name, url in code_crumbs %}<a href="{{ url }}" data-code-crumb {{ hx_replace(url, "#" ~ code_page.view) }} class="hover:text-aegis-text">{{ name }}</a>/{% endfor %}{{ code_path.rpartition("/")[2] }} · {{ code_version }}{% endset %}
-      {{ code_block(code_source, caption=caption, filename=code_path, lines=True) }}
+      {% set caption %}{% for name, url in code_crumbs %}<a href="{{ url }}" data-code-crumb {{ hx_replace(url, "#" ~ code_page.view) }} class="hover:text-aegis-text">{{ name }}</a>/{% endfor %}{{ code_path.rpartition("/")[2] }} · {{ code_version }}{% if code_note %} · {{ code_note }}{% endif %}{% endset %}
+      {{ code_block(code_source, caption=caption, filename=code_path, lines=True, rendered=code_rendered) }}
       {% elif code_path %}
       <div data-code-missing>{{ empty_state(code_path ~ " is not shown here", "Only the project's source is: pick a file in the tree.") }}</div>
       {% else %}

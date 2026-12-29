@@ -270,6 +270,20 @@ class TestMarkdown:
         assert text(select(out, ".highlight .gr")[-1]) == "ValueError"
         assert "<b>" not in out
 
+    def test_plain_lines_numbers_every_line_and_escapes_html(self) -> None:
+        from app.components.web_frontend.markup import plain_lines
+
+        out = plain_lines("<b>1</b>\nplain\n")
+        assert "<b>" not in out and "&lt;b&gt;1&lt;/b&gt;" in out
+        assert [s.get("id") for s in select(out, ".highlight [id^='L-']")] == [
+            "L-1",
+            "L-2",
+        ]
+        assert [text(n) for n in select(out, ".highlight .linenos")] == ["1", "2"]
+        assert [
+            s.get("id") for s in select(plain_lines(""), ".highlight [id^='L-']")
+        ] == ["L-1"]
+
     def test_one_set_of_classes_styles_the_output(self) -> None:
         """A heading that looks different in chat than in a report is a bug
         nobody files and everybody notices."""

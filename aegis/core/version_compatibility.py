@@ -14,6 +14,7 @@ import yaml
 from packaging.version import Version, parse
 
 from aegis import __version__ as cli_version  # noqa: N813
+from aegis.constants import AnswerKeys
 from aegis.core.copier_manager import NO_AEGIS_VERSION, load_copier_answers
 from aegis.core.copier_updater import (
     get_available_versions,
@@ -257,8 +258,21 @@ def validate_version_compatibility(
     cli_version = get_cli_version()
     project_version = _comparable_version(project_path)
 
-    # Skip check if we can't determine project version
+    # Skip check if we can't determine project version. A missing answers
+    # file, or one with no recorded version, stays quiet. A file that is
+    # there but cannot be parsed is different: the gate is off, and saying
+    # nothing would hide that across a major version (#2545).
     if not project_version:
+        try:
+            load_copier_answers(project_path)
+        except FileNotFoundError:
+            return
+        except yaml.YAMLError:
+            brand.warn(
+                f"\nWarning: {AnswerKeys.ANSWERS_FILENAME} could not be parsed, "
+                f"so the version could not be checked against the CLI "
+                f"({cli_version}).\n"
+            )
         return
 
     compatibility = check_version_compatibility(cli_version, project_version)

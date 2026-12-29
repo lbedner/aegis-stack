@@ -92,6 +92,9 @@
 
 ### Changed
 
+- **Insights dates name the year when it is not this one.** The stars and
+  activity views use the shared `short_date`, so a date reads "Apr 5", or
+  "Apr 5, 2025" for an earlier year (#1597).
 - **`change_queue.list_changes` takes `change_type` and `unbatched` instead of
   `kind`.** Callers can filter by `change_type` alone or combine it with
   `unbatched=True` (as `waiting_cards` / `_waiting_of` do) (#2438).

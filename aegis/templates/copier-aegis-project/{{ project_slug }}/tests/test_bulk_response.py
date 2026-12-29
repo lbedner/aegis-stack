@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from app.core.config import settings
+from app.core.time import short_date
 from app.services.insights import utils
 from app.services.insights.domains.views import (
     InsightViewService,
@@ -479,11 +480,16 @@ class TestTabs:
         assert [
             (s.username, s.location, s.company, s.date) for s in view.recent_stars
         ] == [
-            ("two", "Oslo", "", "Apr 09"),
-            ("one", "Oslo", "", "Apr 07"),
-            ("one", "Oslo", "", "Mar 15"),
+            ("two", "Oslo", "", short_date("2026-04-09")),
+            ("one", "Oslo", "", short_date("2026-04-07")),
+            ("one", "Oslo", "", short_date("2026-03-15")),
         ]
         assert [(c.name, c.value) for c in view.top_countries] == [("Oslo", 3)]
+
+    def test_a_star_from_an_earlier_year_says_which(self) -> None:
+        view = _views(events={"new_star": {600: {"username": "one"}}}).stars(days=9)
+
+        assert [s.date for s in view.recent_stars] == ["Aug 23, 2024"]
 
     def test_a_reddit_post_says_when_it_peaked_and_where(self) -> None:
         places = [{"code": "OTHER", "name": "Elsewhere", "pct": 9.0}]
@@ -574,8 +580,6 @@ def test_what_a_week_of_one_kind_is_called(
         ("page_title", ("/docs/get-started/",), "Get Started"),
         ("page_title", ("/",), "Home"),
         ("pretty_date", ("2026-04-05",), "April 05, 2026"),
-        ("short_date", ("2026-04-05",), "Apr 05"),
-        ("short_date", ("soon",), "soon"),
         ("semver_tuple", ("0.6.10rc1",), ((0, 6, 10), "rc1")),
         ("semver_tuple", ("dev",), ((0,), "dev")),
     ],

@@ -7321,7 +7321,9 @@ where the files are the ones you are editing.</p>
 configuration files. Hidden files and folders (<code>.env</code>, <code>.git</code>) are never
 listed or served, and neither are generated or installed folders
 (<code>__pycache__</code>, <code>node_modules</code>, <code>dist</code>), data, symlinks, files larger than
-512 KB, or anything that is not text.</p>
+512 KB, or anything that is not text. Files past 2,500 lines or with a line
+past 2,000 characters open plain — still numbered at <code>#L-&lt;n&gt;</code>, with the caption
+saying they were not highlighted.</p>
 <p>It is on in dev (<code>APP_ENV</code> of <code>dev</code>, <code>development</code> or <code>local</code>). Anywhere else it stays off until
 <code>OVERSEER_CODE_ENABLED</code> is turned on, in <code>.env</code> or on the Web Frontend page's
 <strong>Settings</strong> section, because the source is a map of the app. Like every

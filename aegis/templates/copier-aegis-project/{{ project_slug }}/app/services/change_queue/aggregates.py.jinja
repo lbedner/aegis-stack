@@ -1,4 +1,4 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}"""What the propose/approve queue holds, as figures
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""What the propose/approve queue holds, as figures
 (``app.core.aggregates``): how many cards are in each status and of each
 type, never what one proposes."""
 

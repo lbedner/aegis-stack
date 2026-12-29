@@ -1,4 +1,4 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}"""Approval cards in the htmx UI (#1368): the change queue's card, its
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""Approval cards in the htmx UI (#1368): the change queue's card, its
 batch card, the review list, and the card a chat reply carries.
 
 A card renders the stored queue row, so what the user approves is what

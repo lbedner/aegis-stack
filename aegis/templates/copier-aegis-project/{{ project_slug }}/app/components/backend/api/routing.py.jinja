@@ -103,7 +103,7 @@ from app.components.backend.api.meetings.series import (
 {%- if include_finance %}
 from app.components.backend.api.finance.router import router as finance_router
 {%- endif %}
-{%- if include_finance or (include_ai and ai_backend != "memory") %}
+{%- if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}
 from app.components.backend.api import changes
 {%- endif %}
 {%- if include_secrets %}
@@ -234,7 +234,7 @@ def include_routers(app: FastAPI) -> None:
     {%- if include_finance %}
     app.include_router(finance_router, prefix="/api/v1")
     {%- endif %}
-    {%- if include_finance or (include_ai and ai_backend != "memory") %}
+    {%- if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}
     app.include_router(changes.router, prefix="/api/v1")
     {%- endif %}
     {%- for p in _plugins | default([]) %}

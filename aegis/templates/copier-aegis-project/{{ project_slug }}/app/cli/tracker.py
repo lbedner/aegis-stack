@@ -1,18 +1,24 @@
-"""``tracker``: the places work is tracked and what they hold, from the
-terminal."""
+"""``tracker``: the places work is tracked, what they hold and changes to it,
+from the terminal."""
 
-from typing import get_args
+from typing import Any, get_args
 
 from rich.markup import escape
 from rich.table import Table
 import typer
 
 from app.cli import theme
+from app.cli.changes_cli import decide, show
 from app.core.db import get_async_session
-from app.core.formatting import counted, format_relative_time
+from app.core.formatting import counted, format_relative_time, refusals
+from app.services import change_queue
 from app.services.tracker.service import (
+    COMMENT,
+    EDIT_MILESTONE,
     ITEMS,
     MOST_ITEMS,
+    MOVE_ITEM,
+    NEW_ITEM,
     SourceConfiguredError,
     SourceNameError,
     SourceNotFoundError,
@@ -175,3 +181,86 @@ async def item(
     for line in (f"#{found.key} {found.title}", f"{found.state}  {found.url}"):
         console.print(line, markup=False)
     console.print(found.body or "No description.", markup=False)
+
+
+WHERE = typer.Argument(..., help="Where, e.g. owner/repo")
+NUMBER = typer.Argument(..., help="The item's number")
+TEXT = typer.Option(None, "--body", "-b", help="Its text, in Markdown")
+YES = typer.Option(False, "--yes", "-y", help="Make it without asking")
+
+
+async def _change(kind: str, yes: bool, **payload: Any) -> None:
+    """File a change's card, show it, and make it once it is approved here;
+    turned down, it is rejected."""
+    async with get_async_session() as session:
+        try:
+            row = await change_queue.propose(session, kind, payload, owner_user_id=None)
+        except ValueError as error:
+            theme.fail("\n".join(refusals(error)))
+        card = await change_queue.card(session, row)
+        await session.commit()
+    # Asked with no session open: one would hold every other writer up.
+    if not yes:
+        show(card)
+        try:
+            yes = typer.confirm(f"Make this change at {payload['source']}?")
+        except typer.Abort:  # Ctrl-C is a no: leave no card waiting
+            yes = False
+    await decide(card.id, approve=yes)
+
+
+@app.command()
+async def new(
+    source: str = WHERE,
+    title: str = typer.Argument(..., help="Its title"),
+    body: str | None = TEXT,
+    milestone: str | None = typer.Option(None, "--milestone", "-m", help="Its number"),
+    yes: bool = YES,
+) -> None:
+    """Open an item (an issue, on GitHub)."""
+    await _change(
+        NEW_ITEM, yes, source=source, title=title, body=body, milestone=milestone
+    )
+
+
+@app.command()
+async def move(
+    source: str = WHERE,
+    item: str = NUMBER,
+    milestone: str | None = typer.Argument(None, help="To; none takes it out of any"),
+    yes: bool = YES,
+) -> None:
+    """Put an item in another milestone, or out of any."""
+    await _change(MOVE_ITEM, yes, source=source, item=item, milestone=milestone)
+
+
+@app.command()
+async def comment(
+    source: str = WHERE,
+    item: str = NUMBER,
+    body: str = typer.Argument(..., help="The comment, in Markdown"),
+    yes: bool = YES,
+) -> None:
+    """Comment on an item."""
+    await _change(COMMENT, yes, source=source, item=item, body=body)
+
+
+@app.command()
+async def edit_milestone(
+    source: str = WHERE,
+    milestone: str = typer.Argument(..., help="Its number"),
+    title: str | None = typer.Option(None, "--title"),
+    description: str | None = typer.Option(None, "--description"),
+    due: str | None = typer.Option(None, "--due", help="YYYY-MM-DD, or '' for none"),
+    yes: bool = YES,
+) -> None:
+    """Change a milestone's title, description or due date."""
+    await _change(
+        EDIT_MILESTONE,
+        yes,
+        source=source,
+        milestone=milestone,
+        title=title,
+        description=description,
+        due_on=due,
+    )

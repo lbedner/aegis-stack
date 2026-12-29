@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from app.components.web_frontend import overseer_blog
 from app.components.web_frontend.overseer_access import overseer_actor
 from app.components.web_frontend.rendering import dialog, go_to, toast_response
+from app.core.formatting import refusals
 from app.services.blog.deps import get_blog_service
 from app.services.blog.schemas import BlogPostCreate, BlogPostUpdate, BlogTagCreate
 from app.services.blog.service import BlogService
@@ -21,11 +22,6 @@ from app.services.shared.deps import Actor
 router = APIRouter(prefix=overseer_blog.PARTIALS)
 
 TAGS_PAGE = f"{overseer_blog.PAGE}/tags"
-
-
-def _first_error(exc: ValidationError) -> str:
-    error = exc.errors()[0]
-    return f"{str(error['loc'][-1]).replace('_', ' ').capitalize()}: {error['msg']}"
 
 
 @router.get("/posts/{post}/drawer", response_class=HTMLResponse)
@@ -68,7 +64,7 @@ async def create_post(
             payload, author_id=actor.id, author_name=actor.name
         )
     except ValidationError as exc:
-        return toast_response(_first_error(exc), "error")
+        return toast_response(refusals(exc)[0], "error")
     except ValueError as exc:
         return toast_response(str(exc), "error")
     return go_to(
@@ -94,7 +90,7 @@ async def save_post(
         )
         post = await service.update_post(post_id, payload)
     except ValidationError as exc:
-        return toast_response(_first_error(exc), "error")
+        return toast_response(refusals(exc)[0], "error")
     except ValueError as exc:
         return toast_response(str(exc), "error")
     if post is None:
@@ -126,7 +122,7 @@ async def create_tag(
     try:
         tag = await service.create_tag(BlogTagCreate(name=name))
     except ValidationError as exc:
-        return toast_response(_first_error(exc), "error")
+        return toast_response(refusals(exc)[0], "error")
     except ValueError as exc:
         return toast_response(str(exc), "error")
     return go_to(TAGS_PAGE, f"Added {tag.name}", target="#overseer-main")

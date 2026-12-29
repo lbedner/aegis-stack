@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 import re
 from urllib.parse import urlencode, urlparse
 
+from pydantic import ValidationError
+
 
 def spoken_key(text: str) -> str:
     """``text`` as said, to match by: however it was spaced or cased."""
@@ -403,3 +405,26 @@ def page_number(raw: str | None) -> int:
         return min(max(1, int(raw or 1)), 1_000_000)
     except ValueError:
         return 1
+
+
+def refusals(exc: ValueError) -> list[str]:
+    """Why what was typed was refused, a line for each field: of a model's
+    validation, whether raised or the cause of ``exc``; else what it says."""
+    invalid = exc if isinstance(exc, ValidationError) else exc.__cause__
+    if not isinstance(invalid, ValidationError):
+        return [str(exc)]
+    # A field that takes one of several shapes is refused once by each of
+    # them: its first says enough.
+    said: dict[tuple[str | int, ...], str] = {}
+    for error in invalid.errors():
+        said.setdefault(error["loc"][:1], _plainly(error["msg"]))
+    return [": ".join([*map(_field_name, at), why]) for at, why in said.items()]
+
+
+def _field_name(name: str | int) -> str:
+    return str(name).replace("_", " ").capitalize()
+
+
+def _plainly(said: str) -> str:
+    said = said.removeprefix("Value error, ")
+    return said[:1].upper() + said[1:]

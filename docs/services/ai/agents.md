@@ -126,7 +126,7 @@ Overseer builds a stack by voice on the stage: **Build a stack** beside the chat
 
 ## Proposals: Writes the User Approves
 
-A tool that changes something should not change it. It files a **pending change** instead: a card in the chat with **Approve** and **Reject**, and nothing runs until the user decides. The queue ships with every persistence-backed project (and with finance), and it knows nothing about any one service. A service makes a change proposable by registering a change type at import:
+A tool that changes something should not change it. It files a **pending change** instead: a card in the chat with **Approve** and **Reject**, and nothing runs until the user decides. The queue ships with every persistence-backed project (and with finance or the tracker), and it knows nothing about any one service. A service makes a change proposable by registering a change type at import:
 
 ```python
 from pydantic import BaseModel

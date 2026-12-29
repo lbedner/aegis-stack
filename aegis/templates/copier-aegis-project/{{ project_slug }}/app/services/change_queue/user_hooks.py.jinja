@@ -1,4 +1,4 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}"""How the change queue answers when a user is deleted (``app.services.auth``)."""
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""How the change queue answers when a user is deleted (``app.services.auth``)."""
 
 from sqlmodel import col, delete
 from sqlmodel.ext.asyncio.session import AsyncSession

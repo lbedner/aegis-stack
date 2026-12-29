@@ -1,7 +1,7 @@
 """The propose/approve queue's table, out of finance and into its own revision.
 
-``pending_change`` ships with any stack that can propose (finance, or AI
-on a persistent backend). A project that had the queue as
+``pending_change`` ships with any stack that can propose (finance, the
+tracker, or AI on a persistent backend). A project that had the queue as
 ``finance_pending_change`` keeps its rows, ids included: chat transcripts
 point at them by id.
 """
@@ -42,6 +42,10 @@ def test_finance_alone_ships_the_queue_after_its_own_tables() -> None:
 
 def test_ai_on_a_persistent_backend_ships_the_queue_without_finance() -> None:
     assert "change_queue" in _needs(include_ai=True, ai_backend="sqlite")
+
+
+def test_the_tracker_alone_ships_the_queue_after_its_own_tables() -> None:
+    assert _needs(include_tracker=True) == ["tracker", "change_queue"]
 
 
 def test_no_proposer_no_queue() -> None:

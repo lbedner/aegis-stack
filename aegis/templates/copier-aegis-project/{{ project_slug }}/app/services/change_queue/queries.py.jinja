@@ -1,4 +1,4 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}{%- set OWNER = "owner_user_id: int | None" ~ ("" if include_auth else " = None") %}"""Reads for the propose/approve queue."""
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}{%- set OWNER = "owner_user_id: int | None" ~ ("" if include_auth else " = None") %}"""Reads for the propose/approve queue."""
 
 from __future__ import annotations
 
@@ -29,6 +29,21 @@ async def get_change(
         *owner_filters(PendingChange.owner_user_id, owner_user_id),
     )
     return (await db.exec(query)).first()
+
+
+async def lock_rows(db: AsyncSession, rows: list[PendingChange]) -> list[PendingChange]:
+    """``rows`` as they stand now, held until the caller commits. Two
+    decisions on one card at once go one after the other, and the second
+    finds it decided: what an approval did outside this database (an issue
+    opened on GitHub) no rollback takes back."""
+    ids = [row.id for row in rows]
+    if not ids:
+        return []
+    query = select(PendingChange).where(col(PendingChange.id).in_(ids))
+    query = query.order_by(col(PendingChange.id)).with_for_update()
+    found = await db.exec(query, execution_options={"populate_existing": True})
+    held = {row.id: row for row in found}
+    return [held[i] for i in ids if i in held]
 
 
 async def count_changes(
@@ -65,6 +80,7 @@ async def list_changes(
     resolved_since: datetime | None = None,
     change_type: str | None = None,
     unbatched: bool = False,
+    service: str | None = None,
 ) -> list[PendingChange]:
     """Newest first. ``status=None`` returns the full audit trail;
     ``proposed_by_agent`` narrows to one proposer's cards, which is how an
@@ -72,7 +88,8 @@ async def list_changes(
     rows of those batches, read in one query; ``resolved_since`` drops
     rows decided before it, so a recent-history read stays bounded;
     ``change_type`` narrows to rows of that change type, and ``unbatched``
-    to rows proposed on their own (no batch)."""
+    to rows proposed on their own (no batch); ``service`` to its own change
+    types (``<service>.<change>``)."""
     query = select(PendingChange).order_by(
         PendingChange.id.desc()  # type: ignore[attr-defined]
     )
@@ -91,6 +108,9 @@ async def list_changes(
         )
     if change_type is not None:
         query = query.where(PendingChange.change_type == change_type)
+    if service is not None:
+        named = col(PendingChange.change_type)
+        query = query.where(named.startswith(f"{service}.", autoescape=True))
     if unbatched:
         query = query.where(col(PendingChange.batch_id).is_(None))
     query = query.where(

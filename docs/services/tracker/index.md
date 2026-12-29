@@ -20,6 +20,7 @@ Work tracked elsewhere, kept in the app's own tables: each GitHub repo's milesto
 - **Milestones** - title, state, due date, and GitHub's own open and closed counts. One deleted on GitHub is removed here.
 - **Items** - each issue with its body, state, labels, assignees, milestone and parent. Pull requests are kept too, marked in `extra`, and listed only when asked for.
 - **Only what changed** - the first sync takes everything; after it, each asks only for what changed since, and an unchanged repo costs a call or two. A very large repo is taken in over several syncs, each carrying on from the last, and a read that fails partway keeps what it read.
+- **Changes, once approved** - an item opened, moved or commented on, or a milestone edited, made on GitHub itself and only after someone approves it ([below](#changing-whats-tracked)).
 - **The last good copy** - a sync that fails loses nothing already kept, and says why in the source's `error`, which Overseer, `tracker sources`, the API and the service's health show.
 
 ## Reading GitHub
@@ -27,18 +28,36 @@ Work tracked elsewhere, kept in the app's own tables: each GitHub repo's milesto
 Either way is enough, and each source uses the first it has:
 
 1. **A connected GitHub account.** With `auth[oauth]` and the `secrets` component, a signed-in person opens `/api/v1/auth/oauth/github/connect`. It is separate from signing in with GitHub, which keeps no token. A source is read as whoever added it, until they disconnect or their account here is disabled.
-2. **A pasted token**, `TRACKER_GITHUB_TOKEN`, in `.env` or the secrets store: a fine-grained token with read-only Issues and Metadata.
+2. **A pasted token**, `TRACKER_GITHUB_TOKEN`, in `.env` or the secrets store: a fine-grained token with read-only Issues and Metadata. To make changes too, give it read and write on Issues.
 
 Disconnecting (`DELETE /api/v1/auth/oauth/github/connection`) goes back to the pasted token.
 
 !!! warning "Private repos through a connected account"
-    Connecting asks for no more than sign-in does, which reads public repos. For private ones add `?private=1`: GitHub's only scope that reads them, `repo`, can also write to them. The tracker only reads. A fine-grained token is the narrower choice.
+    Connecting asks for no more than sign-in does, which reads public repos. For private ones add `?private=1`: GitHub's only scope that reads them, `repo`, can also write to them. The tracker writes only what someone approves. A fine-grained token is the narrower choice.
+
+## Changing What's Tracked
+
+The tracker hooks into the system you already use, so a change is made there: a new item in a GitHub repo is a GitHub issue, never a copy kept here. Four changes can be proposed:
+
+| Change type | What it does | On GitHub |
+|---|---|---|
+| `tracker.create_item` | Opens an item, in a milestone or none | A new issue |
+| `tracker.move_item` | Puts an item in another milestone, or out of any | The issue's milestone |
+| `tracker.update_milestone` | Changes a milestone's title, description or due date | The milestone |
+| `tracker.comment` | Comments on an item | A comment on the issue |
+
+Each is a card on the approval queue, whoever proposed it, and shows all of what will be sent. Nothing leaves the app until it is approved: by an admin where people sign in, and only on the local dev build where no one does. Then it is made with the token the source is read with, the card says where it is, and the tracker shows it without waiting for the next sync. One GitHub refuses stays on its card, with why. Where GitHub never said whether a change was made, the card says to look there first, so nothing is made twice.
+
+- **In Overseer** - **New item** on the Items page (with several sources, pick one first), **Edit** on an opened milestone, **Comment** and **Move** on an opened item. Each shows its card to approve there and then; left alone, it waits on the Overview.
+- **In the terminal** - `tracker new`, `move`, `edit-milestone` and `comment` show the card and ask; `--yes` makes it without asking, and `--due ''` or `--description ''` takes one off a milestone. `changes list`, `show`, `approve` and `reject` are for cards someone else proposed.
+- **Over the API** - `POST /api/v1/changes` with the change type and its payload, then `POST /api/v1/changes/{id}/approve`.
+- **By an agent** - the default agent proposes with `tracker_change`, and cannot approve.
 
 ## In Overseer
 
 With the `htmx` component, **Services > Tracker** has three pages:
 
-- **Overview** - what the tracker holds, and each source with its last sync and, where that failed, why. Add a repo here, and sync or remove one from its options menu. A repo named in `TRACKER_GITHUB_REPOS` is removed there instead.
+- **Overview** - what the tracker holds, and each source with its last sync and, where that failed, why. Add a repo here, and sync or remove one from its options menu. Changes waiting for your approval are listed under them. A repo named in `TRACKER_GITHUB_REPOS` is removed there instead.
 - **Milestones** - how far along each is, by GitHub's own counts, and when it is due. Opening one lists its items.
 - **Items** - searched by title and text, and narrowed by state and source. Pull requests are left out until ticked. An item opens beside the list, with its body as it was typed, and has its own link.
 
@@ -50,6 +69,9 @@ any other. Asked nothing it says where things stand (open milestones and
 bugs); it takes a milestone by number or name, one issue by number, or a
 label, assignee, words or state. It is an admin's, and is served over MCP
 too. `aggregate("tracker.items")` counts items by source and milestone.
+
+It proposes a change with `tracker_change`, which files a card and changes
+nothing. To let an MCP client propose too, add it to `MCP_TOOLS`.
 
 ## API
 
@@ -65,4 +87,4 @@ The tracker is the app's, so reading it is an admin's and changing it an operato
 | `GET` | `/api/v1/tracker/milestones` | Milestones (`source_id`, `state`), the soonest due first |
 | `GET` | `/api/v1/tracker/items` | Items (`source_id`, `state`, `milestone`, `number`, `label`, `assignee`, `text`, `pull_requests`, `limit`, `offset`), the last changed first |
 
-The CLI has the same: `tracker sources`, `counts`, `add`, `remove`, `sync`, `milestones`, `items` and `item`, which prints one with its body.
+The CLI has the same: `tracker sources`, `counts`, `add`, `remove`, `sync`, `milestones`, `items` and `item`, which prints one with its body, and the changes above.

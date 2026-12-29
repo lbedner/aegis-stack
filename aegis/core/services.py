@@ -1871,7 +1871,8 @@ SERVICES: dict[str, ServiceSpec] = {
                 ),
             ],
         ),
-        migrations=[TRACKER_MIGRATION],
+        # The queue its changes wait on, shared with ai and finance.
+        migrations=[TRACKER_MIGRATION, CHANGE_QUEUE_MIGRATION],
         pyproject_deps=["alembic==1.16.5"],
         template_files=[
             "app/services/tracker/",
@@ -1883,6 +1884,7 @@ SERVICES: dict[str, ServiceSpec] = {
                 "app/components/backend/api/tracker",
                 "app/cli/tracker.py",
                 "tests/services/test_tracker_service.py",
+                "tests/services/test_tracker_changes.py",
                 "tests/services/test_tracker_tool.py",
                 "tests/services/test_tracker_sync.py",
                 "tests/api/test_tracker_endpoints.py",

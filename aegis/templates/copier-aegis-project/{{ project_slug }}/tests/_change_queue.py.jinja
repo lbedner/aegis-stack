@@ -1,4 +1,4 @@
-{% if include_finance or (include_ai and ai_backend != "memory") -%}
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") -%}
 """A change type no shipped service owns, for the change queue's tests:
 registered the way a new service registers its own, with one ``register``
 call. ``executed`` lists what approvals ran."""
@@ -111,6 +111,11 @@ def note_type(change_type: str, **options: Any) -> Iterator[None]:
         yield
     finally:
         registry._EXECUTORS.pop(change_type, None)
+
+
+async def card_lines(db: AsyncSession, row: PendingChange) -> dict[str, str]:
+    """What a card says, by its lines' labels."""
+    return {d.label: d.value for d in await change_queue.describe_change(db, row)}
 
 
 def queue_tools_on(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> Any:

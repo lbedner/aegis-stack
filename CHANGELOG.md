@@ -106,6 +106,7 @@
 
 ### Fixed
 
+- **A corrupt `.copier-answers.yml` no longer turns off the version check without a word** (#2545). `aegis add` and its siblings now warn that the version could not be checked, and still go on. A missing answers file, or one with no recorded version, stays quiet.
 - **Overseer > Code highlights files off the event loop and shows huge or
   minified files plain** (#1899). Opening a source file now runs Pygments in a
   worker thread so concurrent requests never stall behind it. Files past 2,500

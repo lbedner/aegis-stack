@@ -78,8 +78,42 @@ def test_a_dev_project_from_this_release_is_not_gated(
 
 
 def test_a_corrupt_answers_file_warns_instead_of_crashing(
-    tmp_path: Path, cli_015: None
+    tmp_path: Path, cli_015: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (tmp_path / ".copier-answers.yml").write_text("_template_version: [unclosed\n")
 
     validate_version_compatibility(tmp_path)
+
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert (
+        "Warning: .copier-answers.yml could not be parsed, so the "
+        "version could not be checked against the CLI (0.15.0)."
+    ) in output
+
+
+def test_a_missing_answers_file_says_nothing(
+    tmp_path: Path, cli_015: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    validate_version_compatibility(tmp_path)
+
+    captured = capsys.readouterr()
+    assert captured.out + captured.err == ""
+
+
+def test_no_recorded_version_says_nothing(
+    tmp_path: Path, cli_015: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / ".copier-answers.yml").write_text("project_name: demo\n")
+
+    validate_version_compatibility(tmp_path)
+
+    captured = capsys.readouterr()
+    assert captured.out + captured.err == ""
+
+
+def test_a_major_version_difference_blocks_even_with_force(
+    tmp_path: Path, cli_015: None
+) -> None:
+    with pytest.raises(typer.Exit):
+        validate_version_compatibility(_project(tmp_path, "1.0.0", "1.0.0"), force=True)

@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from tests.components.frontend._fakes import FakePage
 from tests.components.frontend._tree import rendered
 
 _CHANGE = {
@@ -32,9 +33,6 @@ def _panel() -> Any:
 
 
 class TestRevisitRefreshesCards:
-    def test_the_panel_opts_into_the_revisit_hook(self) -> None:
-        assert callable(getattr(_panel(), "refresh_on_revisit", None))
-
     @pytest.mark.asyncio
     async def test_a_revisit_rereads_every_rendered_card(self) -> None:
         from app.components.frontend.controls.chat.components import (
@@ -42,6 +40,7 @@ class TestRevisitRefreshesCards:
         )
 
         panel = _panel()
+        panel.page = page = FakePage()
         card = PendingChangeCard(dict(_CHANGE), on_action=_noop_action)
         panel._pending_cards.append(card)
 
@@ -50,7 +49,11 @@ class TestRevisitRefreshesCards:
             return {**_CHANGE, "status": "approved"}
 
         panel._changes.fetch = fetch  # type: ignore[method-assign]
-        await panel._refresh_pending_cards()
+        panel.refresh_on_revisit()
+
+        assert len(page.tasks) == 1
+        handler, args = page.tasks[0]
+        await handler(*args)
 
         assert "Approved" in rendered(card)
 

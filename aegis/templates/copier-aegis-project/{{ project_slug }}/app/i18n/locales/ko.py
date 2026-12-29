@@ -1136,7 +1136,10 @@ MESSAGES: dict[str, str] = {
     "auth.invalid_role": "오류: '{role}'은(는) 유효한 역할이 아닙니다. 유효한 역할: {valid}",
     "auth.user_promoted": "{email} 업데이트됨: 역할 {previous} -> {role}",
     "auth.promote_user_failed": "오류: 사용자 역할 변경에 실패했습니다: {error}",
+    "auth.promoted_unproved": "Whoever signed up with {email} keeps their password. If that was not you, delete the account and make your own with auth create-user.",
+    "auth.user_vouched": "Verified {email}.",
     "auth.help_promote_user": "사용자의 역할 변경 (예: 관리자로 승격).",
+    "auth.help_vouch_for_user": "Verify an account's address, so ADMIN_USER_EMAILS counts for it.",
     "auth.opt_promote_email": "업데이트할 사용자의 이메일",
     "auth.opt_promote_role": "새로 부여할 역할 (user, moderator, admin)",
     # ── Finance ──────────────────────────────────────────────────────

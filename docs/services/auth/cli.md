@@ -6,9 +6,26 @@ Manage users from the command line with development-focused CLI commands.
 
 ## Overview
 
-The auth service includes 3 CLI commands designed for development and testing workflows. All commands are accessible through your project's CLI tool.
+All commands are accessible through your project's CLI tool.
 
 ## Available Commands
+
+### create-user
+
+Create a real account. Its password is asked, hidden, twice, and its address counts as verified: you have the server's shell.
+
+```bash
+my-app auth create-user --email "you@example.com"
+```
+
+### promote-user
+
+Vouch for an account that signed up on the site: its address is verified, so `ADMIN_USER_EMAILS` counts for it. With `auth[rbac]` or above it also changes the account's role, to `admin` if you name none; another role verifies nothing. If nobody had verified it, whoever signed up with it keeps their password, and the command says so: when that was not you, delete the account and make your own with `create-user`.
+
+```bash
+my-app auth promote-user --email "you@example.com"
+my-app auth promote-user --email "you@example.com" --role user  # auth[rbac] and above
+```
 
 ### create-test-user
 

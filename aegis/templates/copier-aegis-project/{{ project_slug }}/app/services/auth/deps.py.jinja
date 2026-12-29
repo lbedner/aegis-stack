@@ -143,8 +143,8 @@ async def get_verified_user(
     user can still see their own account state, request a new
     verification email, and sign out.
 
-    Basic auth has no email delivery or verification step. The check is
-    also skipped when ``AUTH_ENABLED=False`` for the dev-mode user.
+    Basic auth has no page to verify one on, so nobody is asked there. The
+    check is also skipped when ``AUTH_ENABLED=False`` for the dev-mode user.
     """
 {%- if auth_level == "basic" %}
     return current_user
@@ -160,9 +160,14 @@ async def get_verified_user(
 {%- endif %}
 
 
+# Vouches for an account from the server's shell.
+PROMOTE = "{{ project_slug }} auth promote-user --email you@example.com"
+
+
 def is_admin(user: User) -> bool:
     """Operator access to this deployment: the ``ADMIN_USER_EMAILS``
-    allowlist{% if include_auth_rbac %} or the admin role{% endif %}. Every user is one with
+    allowlist (once the address is verified: anyone may sign up with one
+    nobody has yet){% if include_auth_rbac %} or the admin role{% endif %}. Every user is one with
     ``AUTH_ENABLED=False`` (dev), where the synthetic user stands in."""
     if not settings.AUTH_ENABLED:
         return True
@@ -170,7 +175,7 @@ def is_admin(user: User) -> bool:
     if user.role == "admin":
         return True
 {%- endif %}
-    return user.email in settings.ADMIN_USER_EMAILS
+    return user.is_verified and user.email in settings.ADMIN_USER_EMAILS
 
 
 async def require_admin(

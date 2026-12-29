@@ -6,7 +6,8 @@ through the lifecycle hooks. The flow on each navigation:
 
 1. Reentrancy guard rejects the call if a route change is already in flight.
 2. {% if include_auth %}If the destination is auth-protected and no session
-   token exists, redirect to ``/login``.{% else %}(No auth gate — project
+   token exists, redirect to ``/login``; the dashboard is an admin's, and
+   anyone else is shown why.{% else %}(No auth gate — project
    was generated without ``include_auth``.){% endif %}
 3. Look up the ``BaseView`` class for the route in ``ROUTE_TO_VIEW``.
 4. Instantiate it.
@@ -32,8 +33,9 @@ from app.components.frontend.core.routes import PUBLIC_ROUTES
 from app.core.log import logger
 
 {% if include_auth -%}
-from app.components.frontend.auth.session import is_authenticated
-from app.components.frontend.core.routes import LOGIN_ROUTE
+from app.components.frontend.auth.admins_only_view import AdminsOnlyView
+from app.components.frontend.auth.session import is_admin, is_authenticated
+from app.components.frontend.core.routes import DASHBOARD_ROUTE, LOGIN_ROUTE
 {%- endif %}
 
 if TYPE_CHECKING:
@@ -97,6 +99,24 @@ async def _call_on_leave(page: ft.Page) -> None:
             )
 
 
+{% if include_auth -%}
+async def turned_away(page: ft.Page, route: str) -> bool:
+    """Whether ``page`` may not be at ``route``, having been sent to the
+    login (signed out) or shown why (the dashboard, to anyone but an admin:
+    every service's rows are on it, as on ``/overseer``)."""
+    if not await is_authenticated(page):
+        redirect_to_login(page)
+        return True
+    base = urlparse(route).path.rstrip("/") or "/"
+    if base != DASHBOARD_ROUTE or is_admin(page):
+        return False
+    await _call_on_leave(page)
+    page.views[:] = [AdminsOnlyView(page=page, route=base)]
+    page.update()
+    return True
+
+
+{% endif -%}
 async def route_change(page: ft.Page, event: ft.RouteChangeEvent) -> None:
     """``page.on_route_change`` handler. Drives the View lifecycle."""
     if page.data is None:
@@ -117,8 +137,7 @@ async def route_change(page: ft.Page, event: ft.RouteChangeEvent) -> None:
         logger.info("router.route_change", route=route, raw=raw_route)
 
         {% if include_auth -%}
-        if is_authenticated_route(route) and not await is_authenticated(page):
-            redirect_to_login(page)
+        if is_authenticated_route(route) and await turned_away(page, route):
             return
         {%- endif %}
 

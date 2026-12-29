@@ -22,7 +22,7 @@ def include_routers(app: FastAPI) -> None:
     # Worker (if include_worker)
     app.include_router(worker.router, prefix="/api/v1")
     app.include_router(task_history.router, prefix="/api/v1")
-    app.include_router(worker_events.router, prefix="/events", tags=["events"])
+    app.include_router(worker_events.router, prefix="/api/v1/events", tags=["events"])
 
     # Scheduler (if scheduler_backend != "memory")
     app.include_router(scheduler.router, prefix="/api/v1")

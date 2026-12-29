@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.components.frontend.auth.session import is_authenticated, sign_out
+from app.components.frontend.auth.session import is_admin, is_authenticated, sign_out
 from app.components.frontend.core.routes import LOGIN_ROUTE
 from app.components.frontend.state.session_state import init_session_state
 from app.core.client import APIClient
@@ -38,6 +38,18 @@ async def test_someone_is_signed_in_if_the_server_says_who_they_are(
 
     api.get.assert_awaited_once_with("/api/v1/auth/me")
     assert page.data["session_state"].current_user == user
+
+
+@pytest.mark.parametrize(
+    ("user", "admin"),
+    [({"is_admin": True}, True), ({"is_admin": False}, False), ({}, False), (None, False)],
+)
+def test_an_admin_is_one_the_server_says_is(
+    page: MagicMock, user: dict[str, Any] | None, admin: bool
+) -> None:
+    page.data["session_state"].current_user = user
+
+    assert is_admin(page) is admin
 
 
 @pytest.mark.parametrize("fails", [None, RuntimeError("boom")])

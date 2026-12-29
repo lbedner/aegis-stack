@@ -6,13 +6,17 @@ consumer surface is polling (chat's attachment bar). Generic on
 purpose - nothing here knows what a consumer does with the image.
 """
 
-from fastapi import APIRouter, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
 from pydantic import BaseModel
 
 from app.core.chat_transcript import IMAGE_TYPES, MAX_ATTACHMENT_BYTES
 from app.core.pastebox import pastebox
+from app.services.shared.deps import get_admin_reader
 
-router = APIRouter(prefix="/pastebox", tags=["pastebox"])
+# One box for the whole app, so the dashboard's readers' alone.
+router = APIRouter(
+    prefix="/pastebox", tags=["pastebox"], dependencies=[Depends(get_admin_reader)]
+)
 
 
 class PasteStageResponse(BaseModel):

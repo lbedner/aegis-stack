@@ -491,6 +491,14 @@ def assert_file_contains(project_path: Path, relative_path: str, content: str) -
     assert content in file_content, f"Content '{content}' not found in {relative_path}"
 
 
+def is_for_admins(project_path: Path, router: str) -> bool:
+    """Whether a router asks for an admin: it depends on ``get_admin_reader``,
+    which lets anyone read until auth arrives and re-renders it."""
+    deps = (project_path / "app/services/shared/deps.py").read_text()
+    gated = "dependencies=[Depends(get_admin_reader)]"
+    return gated in (project_path / router).read_text() and "is_admin(user)" in deps
+
+
 def assert_database_config_present(config_content: str) -> None:
     """Assert that database configuration is present in config content."""
     assert "DATABASE_URL" in config_content

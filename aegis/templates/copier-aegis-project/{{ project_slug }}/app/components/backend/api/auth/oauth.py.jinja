@@ -178,16 +178,11 @@ async def github_callback(
     profile = profile_resp.json()
     emails = emails_resp.json()
 
-    # Pick the primary, verified email. Fall back to any verified one,
-    # or the profile email if neither list entry is flagged verified.
-    primary_email = (
-        next(
-            (e["email"] for e in emails if e.get("primary") and e.get("verified")),
-            None,
-        )
-        or next((e["email"] for e in emails if e.get("verified")), None)
-        or profile.get("email")
-    )
+    # The primary address if verified, else any verified one: it is taken as
+    # proved theirs (``upsert_from_oauth``), so never an unverified one.
+    verified = [e for e in emails if e.get("verified")]
+    verified.sort(key=lambda e: not e.get("primary"))
+    primary_email = verified[0]["email"] if verified else None
 
     if not primary_email:
         logger.warning(

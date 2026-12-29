@@ -21,7 +21,7 @@ runs ``add-service auth`` on top.
 import pytest
 
 from tests.cli.conftest import ProjectFactory
-from tests.cli.test_utils import run_aegis_command
+from tests.cli.test_utils import is_for_admins, run_aegis_command
 
 
 class TestAddServiceAuthRegeneratesSharedFrontendFiles:
@@ -82,12 +82,12 @@ class TestAddServiceAuthRegeneratesSharedFrontendFiles:
 
 
 class TestAddServiceAuthGuardsOtherSpecsRouters:
-    """Files other specs own that branch on auth are re-rendered (#1217).
+    """Routers other specs own ask for an admin once auth arrives (#1217).
 
-    The scheduler owns its API router, and the router renders an admin
-    guard once auth exists. Owned files were copied once and never
-    rendered again, so adding auth later left "Run Now" and the job list
-    open to anyone - the same gap that left finance without its owner keys.
+    The scheduler owns its API router. Its guard was once rendered there, and
+    owned files were copied once and never rendered again, so adding auth later
+    left "Run Now" and the job list open to anyone - the same gap that left
+    finance without its owner keys.
     """
 
     @pytest.mark.slow
@@ -96,8 +96,8 @@ class TestAddServiceAuthGuardsOtherSpecsRouters:
     ) -> None:
         # A persistent scheduler: the job API only ships with one.
         project_path = project_factory("base_with_scheduler_sqlite")
-        router = project_path / "app/components/backend/api/scheduler.py"
-        assert "_require_admin" not in router.read_text(), (
+        router = "app/components/backend/api/scheduler.py"
+        assert not is_for_admins(project_path, router), (
             "fixture's scheduler router should render without auth"
         )
 
@@ -106,5 +106,4 @@ class TestAddServiceAuthGuardsOtherSpecsRouters:
         )
         assert result.returncode == 0, f"add-service failed: {result.stderr}"
 
-        body = router.read_text()
-        assert "dependencies=[Depends(_require_admin)]" in body, body[:2000]
+        assert is_for_admins(project_path, router)

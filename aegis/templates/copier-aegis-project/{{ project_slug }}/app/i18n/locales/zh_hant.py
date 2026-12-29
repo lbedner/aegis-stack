@@ -1134,7 +1134,10 @@ MESSAGES: dict[str, str] = {
     "auth.invalid_role": "錯誤：「{role}」不是有效角色。可選角色：{valid}",
     "auth.user_promoted": "已更新 {email}：角色由 {previous} 變更為 {role}",
     "auth.promote_user_failed": "錯誤：更新使用者角色失敗：{error}",
+    "auth.promoted_unproved": "Whoever signed up with {email} keeps their password. If that was not you, delete the account and make your own with auth create-user.",
+    "auth.user_vouched": "Verified {email}.",
     "auth.help_promote_user": "變更使用者角色（例如提升為 admin）。",
+    "auth.help_vouch_for_user": "Verify an account's address, so ADMIN_USER_EMAILS counts for it.",
     "auth.opt_promote_email": "要更新的使用者電子郵件",
     "auth.opt_promote_role": "要指派的新角色（user、moderator、admin）",
     # ── Finance ──────────────────────────────────────────────────────

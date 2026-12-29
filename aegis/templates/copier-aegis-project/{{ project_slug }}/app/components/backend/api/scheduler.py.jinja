@@ -17,32 +17,15 @@ from app.services.scheduler import (
     import_job_function,
     run_triggered_job,
 )
-from app.services.shared.deps import Actor, get_admin_actor
-{%- if include_auth %}
-{%- if include_auth_rbac %}
-from app.services.auth.service import require_role
-{%- else %}
-from app.services.auth.deps import get_current_active_user
-{%- endif %}
+from app.services.shared.deps import Actor, get_admin_actor, get_admin_reader
 
-# Operator-only: scheduled job names + recent stats leak internals
-# (job args may carry user IDs / emails); the run-now action is a
-# trivial DoS vector if reachable anonymously. RBAC stacks gate on
-# ``role=admin``; basic-auth stacks have no role concept, so fall
-# back to "any authed user."
-{%- if include_auth_rbac %}
-_require_admin = require_role("admin")
-{%- else %}
-_require_admin = get_current_active_user
-{%- endif %}
-{%- endif %}
+# An admin's, with auth: scheduled job names and recent stats leak internals
+# (job args may carry user IDs / emails).
 
 router = APIRouter(
     prefix="/scheduler",
     tags=["scheduler"],
-{%- if include_auth %}
-    dependencies=[Depends(_require_admin)],
-{%- endif %}
+    dependencies=[Depends(get_admin_reader)],
 )
 
 

@@ -77,7 +77,7 @@ my-app api-load-test results <test-id>
 | POST with static payload | `POST /api/v1/tasks/enqueue` | works with `--payload` |
 | POST with dynamic payload | callable per request | field exists; resolver pending |
 | Auth-gated | `GET /api/v1/users/me` | works: signed in automatically (`--as-admin`, `--as-user`, `--anon`) |
-| SSE / streaming | `GET /events/worker/stream` | runs, but treats stream as one response (timeout risk) |
+| SSE / streaming | `GET /api/v1/events/worker/stream` | runs, but treats stream as one response (timeout risk) |
 | WebSocket | (none today) | out of scope |
 
 ## Overseer
@@ -88,8 +88,9 @@ Server > **Load Tests** starts a run and lists every run, the CLI's included.
   offered) and fill in its request form, the one Server > Routes shows:
   typed path and query parameters, a JSON body pre-filled from its model,
   who to sign in as (admin, user or anonymous, admin first when
-  `ADMIN_USER_EMAILS` names one), plus the requests and clients. A route
-  that writes asks you to confirm. It runs in the server itself, in-process
+  `ADMIN_USER_EMAILS` names one), plus the requests and clients. A run makes
+  the account it signs in as if there is none; one that is there must be active
+  and verified. A route that writes asks you to confirm. It runs in the server itself, in-process
   like `--in-process`, through the same service and store as the CLI. A
   run from here is capped at 5,000 requests and 50 clients; the CLI takes
   more.

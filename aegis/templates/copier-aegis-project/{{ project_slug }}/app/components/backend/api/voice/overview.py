@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 
 from app.components.backend.api.ai.service import ai_service
 import app.services.ai.service as ai
@@ -21,10 +22,19 @@ from app.services.ai.service import (
     use_voice,
     voice_overview,
 )
-from app.services.shared.deps import get_admin_actor
+from app.services.shared.deps import get_admin_actor, get_admin_reader
 
 router = APIRouter()
 CHANGE = [Depends(get_admin_actor)]
+# What a route that answers with speech says of it: the bytes, as MP3 or WAV.
+_BYTES = {"schema": {"type": "string", "format": "binary"}}
+AUDIO: dict[str, Any] = {
+    "response_class": Response,
+    "response_model": bytes,
+    "responses": {200: {"content": {"audio/mpeg": _BYTES, "audio/wav": _BYTES}}},
+}
+# Speech the provider bills for: an admin's, with auth.
+PREVIEW: dict[str, Any] = {**AUDIO, "dependencies": [Depends(get_admin_reader)]}
 # The voice designer is on the facade where the stack keeps voice profiles
 # (a database).
 KEEPS_PROFILES = hasattr(ai, "design")
@@ -86,7 +96,6 @@ if KEEPS_PROFILES:
     # The voice designer (``design``): a profile's voice put together, heard
     # unsaved and saved. Only where profiles are kept.
     from fastapi import Request
-    from fastapi.responses import Response
 
     from app.components.backend.api.ai.speech import heard
     from app.core.config import settings
@@ -126,7 +135,7 @@ if KEEPS_PROFILES:
         saved = await design.save_design(db, profile, picked, ai_service)
         return await design.design_view(db, saved.id, None)
 
-    @router.get("/design/preview")
+    @router.get("/design/preview", **PREVIEW)
     async def design_preview(request: Request) -> Response:
         """The choices in the query heard unsaved, as they would be said."""
         return await heard(
@@ -134,22 +143,29 @@ if KEEPS_PROFILES:
             design.PREVIEW_TEXT,
         )
 
-    @router.get("/design/profiles/{profile_id}/preview")
-    async def profile_preview(profile_id: int) -> Response:
-        """A saved profile's voice, whichever one is in use."""
+    async def _saved_voice(profile_id: int) -> Any:
+        """A saved profile's voice, its session closed before it is heard."""
         async with get_async_session(read_only=True) as db:
-            voice = await profiles.profile_voice(db, profile_id, settings)
+            return await profiles.profile_voice(db, profile_id, settings)
+
+    @router.get("/design/profiles/{profile_id}/preview", **PREVIEW)
+    async def profile_preview(
+        profile_id: int, voice: Any = Depends(_saved_voice)
+    ) -> Response:
+        """A saved profile's voice, whichever one is in use."""
         return await heard(
             voice, design.PREVIEW_TEXT, missing=f"No voice profile {profile_id}"
         )
 
-    @router.get("/design/clips/{clip_id}/audio")
-    async def clip_audio(clip_id: int, db: Any = Depends(_session)) -> Response:
-        """A clip's own audio, the voice its clone is spoken from."""
+    async def _clip(clip_id: int, db: Any = Depends(_session)) -> bytes:
         try:
-            audio = await clips.heard(db, clip_id)
+            return await clips.heard(db, clip_id)
         except (clips.ClipError, LookupError) as exc:
             raise HTTPException(404, str(exc)) from None
+
+    @router.get("/design/clips/{clip_id}/audio", **AUDIO)
+    async def clip_audio(audio: bytes = Depends(_clip)) -> Response:
+        """A clip's own audio, the voice its clone is spoken from."""
         return Response(content=audio, media_type="audio/wav")
 
     @router.get("/design/profiles", response_model=list[call_setup.Speaker])

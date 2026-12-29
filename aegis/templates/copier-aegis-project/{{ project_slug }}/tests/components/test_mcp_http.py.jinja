@@ -199,6 +199,8 @@ async def test_an_admins_token_also_sees_the_admin_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user = await user_factory()
+    user.is_verified = True
+    await async_db_session.flush()
     monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", [user.email])
     async with signed_in(async_db_session, user.id, "read") as rpc:
         tools = await _tools(rpc)

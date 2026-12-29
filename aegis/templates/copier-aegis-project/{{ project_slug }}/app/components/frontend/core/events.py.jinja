@@ -24,8 +24,7 @@ from app.components.frontend.core.session_health import reload_if_server_restart
 from app.core.log import logger
 
 {% if include_auth -%}
-from app.components.frontend.auth.session import is_authenticated
-from app.components.frontend.core.routing import redirect_to_login
+from app.components.frontend.core.routing import turned_away
 {%- endif %}
 
 
@@ -46,9 +45,9 @@ async def on_connect(event: ft.ControlEvent) -> None:
 
     {% if include_auth -%}
     # Refresh-or-redirect: if the user refreshes the browser on a
-    # protected route and their token has expired, kick them to login.
-    if not await is_authenticated(page):
-        redirect_to_login(page)
+    # protected route and their token has expired, kick them to login; no
+    # longer an admin, off the dashboard.
+    if await turned_away(page, page.route or ""):
         return
     {%- endif %}
 

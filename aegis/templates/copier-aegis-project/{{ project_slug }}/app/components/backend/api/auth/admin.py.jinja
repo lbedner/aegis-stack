@@ -1,9 +1,10 @@
 """Administering other people's accounts.
 
-Two complete variants: with RBAC every route is role-guarded, and
-without it every route needs a signed-in user. The gate is the one that was already
-here - the whole block moved with it.
+An admin's work (``is_admin``, as both dashboards ask). With roles, a
+moderator may see them too.
 """
+
+from collections.abc import Awaitable, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from app.core.audit import get_audit
@@ -22,7 +23,7 @@ from app.models.user import (
 )
 from app.components.backend.api.utils import value_errors_as
 from app.services.auth.service import get_current_user_from_token
-from app.services.auth.deps import get_current_active_user, get_session_token
+from app.services.auth.deps import get_current_active_user, get_session_token, is_admin
 from app.services.auth.service import RestoreConflictError, UserKeptError, UserService
 {%- if include_auth_rbac %}
 from app.services.auth.service import FixedRoleError
@@ -33,9 +34,6 @@ from pydantic import BaseModel
 {% if include_auth_rbac %}
 from app.core.security import VALID_ROLES
 {% endif %}
-{% if include_auth_rbac %}
-from app.services.auth.service import require_role
-{% endif %}
 
 router = APIRouter()
 
@@ -43,33 +41,28 @@ router = APIRouter()
 # for routes. The ``may_*`` checks are for callers that already hold the
 # user, like the web Overseer, which calls these handlers directly and so
 # skips their Depends.
-{%- if include_auth_rbac %}
-USER_READERS = ("admin", "moderator")
-USER_ADMINS = ("admin",)
-require_user_reader = require_role(*USER_READERS)
-require_user_admin = require_role(*USER_ADMINS)
+may_admin_users = is_admin
 
 
 def may_read_users(user: User) -> bool:
-    return user.role in USER_READERS
+    return is_admin(user){% if include_auth_rbac %} or user.role == "moderator"{% endif %}
 
 
-def may_admin_users(user: User) -> bool:
-    return user.role in USER_ADMINS
-{%- else %}
-require_user_reader = get_current_active_user
-require_user_admin = get_current_active_user
+def _allowed(may: Callable[[User], bool]) -> Callable[..., Awaitable[User]]:
+    """The guard of a route for whoever ``may``: 403 to anyone else."""
+
+    async def guard(user: User = Depends(get_current_active_user)) -> User:
+        if not may(user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Admins only"
+            )
+        return user
+
+    return guard
 
 
-def may_read_users(user: User) -> bool:
-    """Without roles, any signed-in user may."""
-    return True
-
-
-def may_admin_users(user: User) -> bool:
-    """Without roles, any signed-in user may."""
-    return True
-{%- endif %}
+require_user_reader = _allowed(may_read_users)
+require_user_admin = _allowed(may_admin_users)
 
 
 {% if include_auth_rbac %}
@@ -79,25 +72,14 @@ class RoleUpdateRequest(BaseModel):
     role: str
 {% endif %}
 
-{% if include_auth_rbac %}
 @router.get("/users", response_model=list[UserResponse])
 async def list_users(
     current_user: User = Depends(require_user_reader),
     user_service: UserService = Depends(get_user_service),
 ) -> list[UserResponse]:
-    """List all users. Requires admin or moderator role."""
+    """List all users. An admin's{% if include_auth_rbac %} or a moderator's{% endif %}."""
     users = await user_service.list_users()
     return [UserResponse.model_validate(u) for u in users]
-{% else %}
-@router.get("/users", response_model=list[UserResponse])
-async def list_users(
-    current_user: User = Depends(require_user_reader),
-    user_service: UserService = Depends(get_user_service),
-) -> list[UserResponse]:
-    """List all users. Requires a signed-in user."""
-    users = await user_service.list_users()
-    return [UserResponse.model_validate(user) for user in users]
-{% endif %}
 
 
 @router.post(
@@ -138,12 +120,7 @@ async def get_user(
     """Get a specific user by ID. Caller must be the user or an admin."""
     current_user = await get_current_user_from_token(token, user_service)
     is_self = current_user.id == user_id
-{% if include_auth_rbac %}
-    is_admin = current_user.role == "admin"
-{% else %}
-    is_admin = False
-{% endif %}
-    if not is_self and not is_admin:
+    if not is_self and not may_admin_users(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not authorized to view this user",
@@ -168,12 +145,7 @@ async def update_user(
     """Update a user's profile. Caller must be the user or an admin."""
     current_user = await get_current_user_from_token(token, user_service)
     is_self = current_user.id == user_id
-{% if include_auth_rbac %}
-    is_admin = current_user.role == "admin"
-{% else %}
-    is_admin = False
-{% endif %}
-    if not is_self and not is_admin:
+    if not is_self and not may_admin_users(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not authorized to update this user",

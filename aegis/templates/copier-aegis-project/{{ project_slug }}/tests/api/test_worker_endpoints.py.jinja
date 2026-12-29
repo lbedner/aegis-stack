@@ -21,9 +21,9 @@ URL = "/api/v1/tasks/enqueue"
 
 
 @pytest.fixture
-def caller({% if include_auth %}authenticated_client{% else %}client{% endif %}: TestClient) -> TestClient:
+def caller({% if include_auth %}operator{% else %}client{% endif %}: TestClient) -> TestClient:
     """Who may ask: an admin, or, with no one to sign in, anyone."""
-    return {% if include_auth %}authenticated_client{% else %}client{% endif %}
+    return {% if include_auth %}operator{% else %}client{% endif %}
 
 {% if worker_backend == "arq" %}
 

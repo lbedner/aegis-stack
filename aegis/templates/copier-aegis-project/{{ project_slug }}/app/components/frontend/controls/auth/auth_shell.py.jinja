@@ -18,6 +18,15 @@ import flet as ft
 from app.components.frontend.controls.auth.branding_panel import BrandingPanel
 from app.components.frontend.controls.brand_mark import BrandMark
 
+_PROJECT_NAME = "{{ project_name }}"
+_PROJECT_TAGLINE = (
+    {% if project_description -%}
+    "{{ project_description | replace('"', '\\"') }}"
+    {%- else -%}
+    "Know how your stack is really doing."
+    {%- endif %}
+)
+
 
 class AuthShell(ft.ResponsiveRow):
     """Two-column auth shell. Wrap a form_block with it."""
@@ -26,11 +35,9 @@ class AuthShell(ft.ResponsiveRow):
         self,
         *,
         form_block: ft.Control,
-        project_name: str,
-        project_tagline: str,
         footer: ft.Control | None = None,
     ) -> None:
-        brand = BrandMark(project_name=project_name)
+        brand = BrandMark(project_name=_PROJECT_NAME)
 
         # Footer is optional — caller supplies one (e.g. cross-link to the
         # other auth view). When omitted, we still hold the bottom slot
@@ -59,7 +66,7 @@ class AuthShell(ft.ResponsiveRow):
 
         right = ft.Container(
             content=BrandingPanel(
-                project_name=project_name, tagline=project_tagline
+                project_name=_PROJECT_NAME, tagline=_PROJECT_TAGLINE
             ),
             col={"xs": 0, "md": 7, "lg": 7, "xl": 8},
             bgcolor=ft.Colors.SURFACE,

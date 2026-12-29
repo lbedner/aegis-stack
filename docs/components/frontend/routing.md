@@ -24,8 +24,9 @@ register_route(PROJECTS_ROUTE, ProjectListView)
 
 `core/routes.py` holds the route constants (`PROJECTS_ROUTE`, `LOGIN_ROUTE`,
 `PUBLIC_ROUTES`, ...). Public routes (login, register, the OAuth callback)
-skip the auth gate; everything else triggers an `is_authenticated()` check
-before the view is constructed.
+skip the auth gate; everything else goes through `turned_away()` before the
+view is constructed: signed out, to the login; the dashboard, to anyone but
+an admin, is replaced by `AdminsOnlyView`, which says how to become one.
 
 ## Route change flow
 
@@ -45,6 +46,8 @@ sequenceDiagram
     R->>R: auth gate
     alt not authenticated
         R->>U: redirect to LOGIN_ROUTE
+    else dashboard, not an admin
+        R->>U: AdminsOnlyView
     else authenticated
         R->>R: parse query params
         R->>Cur: await on_leave

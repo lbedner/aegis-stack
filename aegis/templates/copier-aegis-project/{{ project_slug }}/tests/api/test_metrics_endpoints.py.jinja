@@ -10,14 +10,14 @@ from app.components.backend.middleware.performance import metrics_service
 
 
 @pytest.fixture
-def reader({% if include_auth %}authenticated_client{% else %}client{% endif %}: TestClient) -> Iterator[TestClient]:
+def reader({% if include_auth %}operator{% else %}client{% endif %}: TestClient) -> Iterator[TestClient]:
     """Who may read them (an admin, or, with no one to sign in, anyone),
     after three requests of two routes."""
     metrics_service.reset()
     metrics_service.record("GET", "/users/{id}", 100.0)
     metrics_service.record("GET", "/users/{id}", 200.0)
     metrics_service.record("POST", "/users", 60.0)
-    yield {% if include_auth %}authenticated_client{% else %}client{% endif %}
+    yield {% if include_auth %}operator{% else %}client{% endif %}
 
     metrics_service.reset()
 

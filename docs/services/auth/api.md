@@ -118,7 +118,7 @@ Get the current authenticated user's profile.
 
 **Auth:** Bearer token required
 
-**Response: `200 OK`**, `UserResponse` (see schema above)
+**Response: `200 OK`**, `UserResponse` (see schema above), and `is_admin` (`boolean`): whether they [may open the Overseer](../../components/web-frontend/index.md#who-can-open-the-overseer)
 
 **Status codes:**
 
@@ -136,9 +136,9 @@ curl http://localhost:8000/api/v1/auth/me \
 
 ### GET /auth/users/{user_id}
 
-Get a specific user by ID.
+Get a specific user by ID. Caller must be the user themselves or an admin.
 
-**Auth:** Bearer token required (any authenticated user)
+**Auth:** Bearer token required
 
 **Path parameters:**
 
@@ -401,13 +401,13 @@ curl -X POST http://localhost:8000/api/v1/auth/accept-invite \
 
 ---
 
-## Auth Endpoints (RBAC+)
+## Managing Users
 
-These endpoints require elevated roles (`admin` or `moderator`).
+These endpoints are for admins: the `admin` role, or a verified address in `ADMIN_USER_EMAILS`. Basic auth has no roles, so there only the list makes one.
 
 ### GET /auth/users
 
-List all users. Requires `admin` or `moderator` role.
+List all users. With roles, a `moderator` may too.
 
 **Auth:** Bearer token, `admin` or `moderator`
 
@@ -419,7 +419,7 @@ List all users. Requires `admin` or `moderator` role.
 |------|-----------|
 | `200` | Success |
 | `401` | Not authenticated |
-| `403` | Insufficient role |
+| `403` | Not an admin or a moderator |
 
 ```bash
 curl http://localhost:8000/api/v1/auth/users \

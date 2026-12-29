@@ -7,10 +7,7 @@ vendor information, and current configuration status.
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
-{%- if include_ai and include_auth %}
-from fastapi import Depends
-{%- endif %}
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlmodel import Session
 
@@ -30,25 +27,11 @@ from app.services.ai.service import (
     list_vendors,
     set_active_model,
 )
-{%- if include_ai and include_auth %}
-{%- if include_auth_rbac %}
-from app.services.auth.service import require_role
-{%- else %}
-from app.services.auth.deps import get_current_active_user
-{%- endif %}
-{%- endif %}
+from app.services.shared.deps import get_admin_reader
 
 router = APIRouter(prefix="/llm", tags=["llm"])
-{% if include_ai and include_auth %}
-# Switching the model rewrites runtime configuration, so it is not a read.
-# Auth-enabled stacks require a signed-in caller; standalone stacks have no
-# identity to check against and leave it open like the rest of the dashboard API.
-{%- if include_auth_rbac %}
-require_model_switch = require_role("admin")
-{%- else %}
-require_model_switch = get_current_active_user
-{%- endif %}
-{% endif %}
+# Switching the model rewrites runtime configuration: an admin's, with auth.
+ADMINS_ONLY = [Depends(get_admin_reader)]
 
 
 # Response models
@@ -317,12 +300,11 @@ async def get_current() -> CurrentConfigResponse:
         )
 
 
-@router.post("/current", response_model=SetModelResponse)
+@router.post(
+    "/current", response_model=SetModelResponse, dependencies=ADMINS_ONLY
+)
 async def set_current(
     body: SetModelRequest,
-{%- if include_ai and include_auth %}
-    _user: Any = Depends(require_model_switch),
-{%- endif %}
 ) -> SetModelResponse:
     """Switch the active LLM model.
 
@@ -352,11 +334,10 @@ async def set_current(
     )
 
 
-@router.delete("/current", response_model=CurrentConfigResponse)
+@router.delete(
+    "/current", response_model=CurrentConfigResponse, dependencies=ADMINS_ONLY
+)
 async def clear_current(
-{%- if include_ai and include_auth %}
-    _user: Any = Depends(require_model_switch),
-{%- endif %}
 ) -> CurrentConfigResponse:
     """Remove the stored model override; .env becomes the source again.
 

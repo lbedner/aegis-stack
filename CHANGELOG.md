@@ -147,6 +147,45 @@
   files and hosts. It now says what failed; the reason is in the log.
 - **The meeting bot takes only Google's own cookies for a Google sign-in.** One
   from `notgoogle.com` passed.
+- **The payment API asks who is calling.** With the auth service, any caller
+  could list every payment, refund one, or cancel or change anyone's plan. Now
+  a signed-in user reads and changes only their own, an admin everyone's, and
+  a refund, the status and the revenue are an admin's. Existing callers of
+  these routes need a token. A customer changing plan cannot ask not to be
+  billed for it. A bad Stripe key answers 502, not 401, and refunding what is
+  already refunded in full 409, not 500. A checkout, the
+  catalog and Stripe's webhook are as they were. Without auth, a refund, a
+  cancel and a plan change are made only on the local dev build.
+- **The Flet dashboard is for admins only, as Overseer is.** With auth, any
+  signed-in account could open it and read every service's data, customers'
+  emails and payments included. Anyone else now sees why, and how an admin is
+  made. `GET /auth/me` says whether you are one (`is_admin`). The routes behind
+  it ask the same: request metrics, traffic, worker tasks, their history and
+  live events, scheduled jobs, the list of background jobs, pasted images,
+  voice previews, sending email and SMS, switching the model, and every user and
+  organization. On basic auth any signed-in account could use them, deleting
+  users included; the worker's live events, its tasks on TaskIQ and Dramatiq,
+  the jobs list, pastes and voice previews asked nobody; with roles, an admin
+  by `ADMIN_USER_EMAILS` alone was refused.
+- **The worker's live events are at `/api/v1/events/worker/stream`,** with the
+  rest of the API. They were at `/events/worker/stream`, which is gone: the
+  dashboard follows, a client of your own has to.
+- **The API docs say a voice preview is audio.** They said JSON.
+- **An address in `ADMIN_USER_EMAILS` counts once it is verified,** at every
+  auth level. Whoever signed up with one that had no account yet was an admin.
+  If this shuts you out, run
+  `<project> auth promote-user --email you@example.com` on the server; basic
+  auth has the command now too. An account made with `auth create-user` or
+  `auth create-test-user` starts verified. On basic auth one made by signing up
+  no longer does; those made before this still count as verified, so check who
+  has an address before you add it to the list.
+- **Signing in with GitHub or Google takes an unverified account over.** It
+  links to the account with that address, and whoever signed up with it kept
+  their password, though they never proved it theirs. Now the password,
+  sessions and tokens from before that end. A password tried on an account
+  without one is refused, not a 500. A load test
+  no longer verifies an account it did not make, and an address GitHub has not
+  verified is not taken as someone's.
 - **The dev stack's runner no longer mounts your whole home folder.** Docker
   followed every file change in it, and on a Mac the system's file-event
   service could take all the memory. It now sees its repository, that one's

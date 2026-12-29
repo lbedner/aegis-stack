@@ -38,16 +38,13 @@ Confirms at a glance that test-mode isn't accidentally enabled in production, th
 
 ## API
 
-The modal loads all data via the payment API, with no direct DB queries:
+The lists and totals come with the service's health check. The rest is the payment API, where a refund and the revenue chart are [an admin's](api.md#authentication):
 
 ```
-GET  /api/v1/payment/status
-GET  /api/v1/payment/transactions?limit=50&offset=0
-GET  /api/v1/payment/subscriptions
-GET  /api/v1/payment/disputes
+GET  /api/v1/payment/revenue-timeseries
 GET  /api/v1/payment/catalog
-POST /api/v1/payment/checkout-session
-POST /api/v1/payment/refund
+POST /api/v1/payment/checkout
+POST /api/v1/payment/refund/{transaction_id}
 ```
 
 Responses are server-cached with invalidation on webhook receipt, so repeated loads are cheap but new Stripe events surface within seconds.

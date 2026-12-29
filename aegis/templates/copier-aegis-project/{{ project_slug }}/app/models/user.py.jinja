@@ -262,3 +262,9 @@ class UserResponse(UserBase):
             **user.model_dump(),
             "has_password": bool(user.hashed_password),
         })
+
+
+class MeResponse(UserResponse):
+    """Whoever is signed in, and whether this deployment is theirs to run."""
+
+    is_admin: bool

@@ -31,7 +31,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from tests._audit import recording
 from tests._bearer import bearer
-from tests._crud import Acts, Creates, Deletes, {% if include_auth_rbac %}Reads, {% endif %}Thing{% if include_auth_rbac %}, Updates{% endif %}
+from tests._crud import Acts, Creates, Deletes, Reads, Thing, Updates
 from tests._session import in_turn, rows_of
 from tests.conftest import DEFAULT_USER_PASSWORD as _PASSWORD
 
@@ -113,13 +113,26 @@ class TestAuthEndpoints:
         assert data["email"] == self.BODY["email"]
         assert data["full_name"] == self.BODY["full_name"]
         assert data["is_active"] is True
-        # Basic auth has no email verification, so sign-ups start verified.
-        assert data["is_verified"] {{ "is True" if auth_level == "basic" else "is False" }}
+        assert data["is_verified"] is False  # anyone may sign up with any address
         assert "id" in data
         assert "created_at" in data
         assert not data.keys() & {"password", "hashed_password"}
         assert response.cookies[SESSION_COOKIE]
         assert "HttpOnly" in response.headers["set-cookie"]
+
+    @pytest.mark.parametrize("listed", [[], ["owner7@example.com"]])
+    def test_me_says_whether_they_are_an_admin(
+        self,
+        async_client_with_db: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        listed: list[str],
+    ) -> None:
+        """A page asks, to know what to show them."""
+        monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", listed)
+
+        me = async_client_with_db.get(ME, headers=bearer("owner7@example.com")).json()
+
+        assert me["is_admin"] is bool(listed)
 
     def test_register_duplicate_email(
         self, async_client_with_db: TestClient, user: User
@@ -540,22 +553,20 @@ class Accounts(Thing):
     needs = {"email": "new.person@example.com", "password": "a-long-password"}
     takes = {"full_name": "New Person"}
     hides = ("password", "hashed_password")
-{%- if include_auth_rbac %}
     kept_from = status.HTTP_403_FORBIDDEN
-{%- else %}
-    shared = True  # with no roles, everyone signed in administers
-{%- endif %}
+
+    @pytest.fixture
+    def caller(self, operator: TestClient) -> TestClient:
+        return operator
 
 
-class TestUsers(Accounts, Creates, {% if include_auth_rbac %}Reads, Updates, {% endif %}Deletes):
+class TestUsers(Accounts, Creates, Reads, Updates, Deletes):
     """An administrator adds an account without signing in as it (unlike
     /register, which signs the new user in)."""
 
     refuses = ({"email": "nobody"}, {"password": "short"})
-{%- if include_auth_rbac %}
     changes = {"full_name": "Newer Person"}
     changed_in = "params"
-{%- endif %}
 
     def test_the_account_can_sign_in(self, caller: TestClient) -> None:
         made = self.send(caller, self.path, self.needs)
@@ -584,7 +595,6 @@ class TestUsers(Accounts, Creates, {% if include_auth_rbac %}Reads, Updates, {% 
 
         assert response.status_code == status.HTTP_409_CONFLICT
         assert response.json()["detail"] == "On the Pro plan."
-{%- if include_auth_rbac %}
 
     def test_non_admin_is_forbidden(
         self, async_client_with_db: TestClient, user: User
@@ -592,7 +602,6 @@ class TestUsers(Accounts, Creates, {% if include_auth_rbac %}Reads, Updates, {% 
         async_client_with_db.headers.update(bearer(user.email))
         response = self.send(async_client_with_db, self.path, self.needs)
         assert response.status_code == status.HTTP_403_FORBIDDEN
-{%- endif %}
 
 
 class TestRestored(Accounts, Acts):
@@ -731,14 +740,14 @@ class TestAdminSessions:
 
     async def test_an_admin_signs_out_one_of_someones_sessions(
         self,
-        authenticated_client: TestClient,
+        operator: TestClient,
         user: User,
         signed_in: tuple[RefreshService, str, str],
     ) -> None:
         service, first, second = signed_in
         family = await service.family_of(first)
 
-        response = authenticated_client.delete(f"{USERS}/{user.id}/sessions/{family}")
+        response = operator.delete(f"{USERS}/{user.id}/sessions/{family}")
 
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert await service.validate(first) is None
@@ -746,7 +755,7 @@ class TestAdminSessions:
 
     async def test_a_session_that_is_not_that_users_is_not_found(
         self,
-        authenticated_client: TestClient,
+        operator: TestClient,
         user: User,
         user_factory: MakeUser,
         signed_in: tuple[RefreshService, str, str],
@@ -755,7 +764,7 @@ class TestAdminSessions:
         other = await user_factory()
         family = await service.family_of(first)
 
-        response = authenticated_client.delete(f"{USERS}/{other.id}/sessions/{family}")
+        response = operator.delete(f"{USERS}/{other.id}/sessions/{family}")
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
         assert await service.validate(first) == user.id
@@ -763,13 +772,13 @@ class TestAdminSessions:
     @in_turn
     async def test_an_admin_signs_someone_out_everywhere(
         self,
-        authenticated_client: TestClient,
+        operator: TestClient,
         user: User,
         signed_in: tuple[RefreshService, str, str],
     ) -> None:
         service, *both = signed_in
 
-        response = authenticated_client.delete(f"{USERS}/{user.id}/sessions")
+        response = operator.delete(f"{USERS}/{user.id}/sessions")
 
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"revoked": 2}
@@ -781,7 +790,6 @@ class TestAdminSessions:
     ) -> None:
         response = async_client_with_db.delete(f"{USERS}/1/sessions{which}")
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
-{%- if include_auth_rbac %}
 
     @pytest.mark.parametrize("which", ["", "/x"])
     async def test_only_an_admin_may(
@@ -797,4 +805,54 @@ class TestAdminSessions:
             f"{USERS}/{user.id}/sessions{which}", headers=bearer(member.email)
         )
         assert response.status_code == status.HTTP_403_FORBIDDEN
-{%- endif %}
+
+
+class TestAdminRoutes:
+    """What the dashboards show is asked of these routes too: they ask who is
+    an admin as the dashboards do (``is_admin``)."""
+
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("GET", "/api/v1/metrics/summary"),
+            ("GET", "/api/v1/traffic/sources"),
+            ("GET", "/api/v1/tasks/"),
+            ("GET", "/api/v1/tasks/history/system"),
+            ("GET", "/api/v1/events/worker/stream"),
+            ("GET", "/api/v1/scheduler/jobs"),
+            ("GET", "/api/v1/comms/domains"),
+            ("DELETE", "/api/v1/llm/current"),
+            ("GET", "/api/v1/jobs"),
+            ("GET", "/api/v1/jobs/events"),
+            ("POST", "/api/v1/pastebox/drain"),
+            ("GET", "/api/v1/voice/preview/cedar"),
+            ("GET", "/api/v1/orgs/all"),
+            ("GET", "/api/v1/orgs/memberships"),
+            ("GET", USERS),
+        ],
+    )
+    def test_a_member_is_refused(
+        self, async_client_with_db: TestClient, user: User, method: str, path: str
+    ) -> None:
+        answer = async_client_with_db.request(
+            method, path, headers=bearer(user.email)
+        )
+        if answer.status_code == status.HTTP_404_NOT_FOUND:
+            pytest.skip("not in this stack")
+        assert answer.status_code == status.HTTP_403_FORBIDDEN
+
+    @pytest.mark.parametrize("path", ["/api/v1/metrics/summary", USERS])
+    async def test_an_admin_by_the_list_alone_is_let_in(
+        self,
+        async_client_with_db: TestClient,
+        async_db_session: AsyncSession,
+        user: User,
+        monkeypatch: pytest.MonkeyPatch,
+        path: str,
+    ) -> None:
+        await UserService(async_db_session).update_user(user.id, is_verified=True)
+        monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", [user.email])
+
+        answer = async_client_with_db.get(path, headers=bearer(user.email))
+
+        assert answer.status_code == status.HTTP_200_OK

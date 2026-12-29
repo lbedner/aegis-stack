@@ -79,7 +79,9 @@ def get_password_hash(password: str) -> str:
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a password against its hash."""
+    """Verify a password against its hash; none matches an account without one."""
+    if not hashed_password:
+        return False
     truncated = _truncate_password(plain_password)
     return bcrypt.checkpw(truncated.encode("utf-8"), hashed_password.encode("utf-8"))
 

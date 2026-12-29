@@ -1300,6 +1300,7 @@ SERVICES: dict[str, ServiceSpec] = {
                 "app/cli/payment.py",
                 "app/cli/payment_views.py",
                 "app/cli/payment_e2e.py",
+                "tests/_payment.py",
                 "tests/services/test_payment_service.py",
                 "tests/services/test_payment_models.py",
                 "tests/services/test_payment_catalog.py",

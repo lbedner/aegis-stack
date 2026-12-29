@@ -6,7 +6,7 @@ Command-line interface for auth service management tasks.
 
 import secrets
 import string
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING{% if include_auth_rbac %}, Any{% endif %}
 
 if TYPE_CHECKING:
     pass
@@ -78,13 +78,15 @@ async def find_next_available_email(
 async def _add_user(
     user_service: UserService, email: str, password: str, full_name: str | None
 ) -> User:
-    """Create the account, refusing an email already taken."""
+    """Create the account, refusing an email already taken. Its address is
+    verified: whoever has the server's shell vouches for it."""
     if await user_service.get_user_by_email(email):
         theme.bad(t("auth.user_already_exists", email=email))
         raise typer.Exit(1)
-    return await user_service.create_user(
+    user = await user_service.create_user(
         UserCreate(email=email, password=password, full_name=full_name)
     )
+    return await user_service.update_user(user.id, is_verified=True) or user
 
 
 @app.command(help=lazy_t("auth.help_create_user"))
@@ -248,22 +250,25 @@ async def _create_test_users(
         raise typer.Exit(1)
 
 
-{% if include_auth_rbac %}
-@app.command(help=lazy_t("auth.help_promote_user"))
+@app.command(help=lazy_t("auth.{{ 'help_promote_user' if include_auth_rbac else 'help_vouch_for_user' }}"))
 async def promote_user(
     email: str = typer.Option(..., help=lazy_t("auth.opt_promote_email")),
+{%- if include_auth_rbac %}
     role: str = typer.Option("admin", help=lazy_t("auth.opt_promote_role")),
+{%- endif %}
 ) -> None:
-    await _promote_user(email, role)
-
-
-async def _promote_user(email: str, role: str) -> None:
-    """Async implementation of promote_user."""
+{%- if include_auth_rbac %}
     if role not in VALID_ROLES:
         theme.bad(
             t("auth.invalid_role", role=role, valid=", ".join(sorted(VALID_ROLES)))
         )
         raise typer.Exit(1)
+    changes: dict[str, Any] = {"role": role}
+    if role == "admin":  # an operator's changes ask for a verified address too
+        changes["is_verified"] = True
+{%- else %}
+    changes = {"is_verified": True}
+{%- endif %}
 
     try:
         async with get_async_session() as session:
@@ -273,10 +278,14 @@ async def _promote_user(email: str, role: str) -> None:
                 theme.bad(t("auth.user_not_found", email=email))
                 raise typer.Exit(1)
 
+            unproved = "is_verified" in changes and not user.is_verified
+{%- if include_auth_rbac %}
             previous_role = user.role
-            updated = await user_service.update_user(user.id, role=role)
+{%- endif %}
+            updated = await user_service.update_user(user.id, **changes)
             assert updated is not None  # we just fetched it
 
+{%- if include_auth_rbac %}
             theme.good(
                 t(
                     "auth.user_promoted",
@@ -286,6 +295,13 @@ async def _promote_user(email: str, role: str) -> None:
                 ),
                 bold=True,
             )
+{%- else %}
+            theme.good(t("auth.user_vouched", email=updated.email), bold=True)
+            if not is_admin(updated):
+                theme.warn(t("auth.not_admin"))
+{%- endif %}
+            if unproved:
+                theme.warn(t("auth.promoted_unproved", email=updated.email))
 
     except typer.Exit:
         raise
@@ -294,7 +310,6 @@ async def _promote_user(email: str, role: str) -> None:
         raise typer.Exit(1)
 
 
-{% endif %}
 @app.command(help=lazy_t("auth.help_list_users"))
 async def list_users() -> None:
     await _list_users()

@@ -468,6 +468,8 @@ MESSAGES: dict[str, str] = {
     "auth.invalid_role": "错误：「{role}」不是有效角色。可选角色：{valid}",
     "auth.user_promoted": "已更新 {email}：角色由 {previous} 变更为 {role}",
     "auth.promote_user_failed": "错误：更新用户角色失败：{error}",
+    "auth.promoted_unproved": "最初用 {email} 注册的人仍可用原密码登录。如果不是你本人，请删除该账号，再用 auth create-user 重新创建。",
+    "auth.user_vouched": "已确认 {email} 的邮箱归其本人所有。",
     # 帮助文本
     "auth.help": "认证管理命令",
     "auth.help_create_user": "创建账户；密码会隐藏输入并询问两次。",
@@ -480,6 +482,7 @@ MESSAGES: dict[str, str] = {
     "auth.help_create_test_users": "批量创建测试用户，用于开发和测试",
     "auth.help_list_users": "列出所有用户",
     "auth.help_promote_user": "修改用户角色（例如提升为管理员）",
+    "auth.help_vouch_for_user": "确认某个账户的邮箱归其本人所有，使 ADMIN_USER_EMAILS 对其生效。",
     "auth.opt_email": "用户邮箱（自动递增，如 test@、test1@ 等）",
     "auth.opt_password": "用户密码（不指定则自动生成）",
     "auth.opt_full_name": "用户全名",

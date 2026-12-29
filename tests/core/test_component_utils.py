@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from aegis.constants import AnswerKeys
 from aegis.core.component_utils import (
     clean_component_names,
     extract_base_component_name,
@@ -92,6 +93,20 @@ def test_a_name_that_cannot_be_written(base: Any, engine: str, why: str) -> None
 )
 def test_names_without_their_options(names: list[str], bases: list[str]) -> None:
     assert clean_component_names(names) == bases
+
+
+@pytest.mark.parametrize(
+    ("name", "key"),
+    [
+        ("scheduler", "include_scheduler"),
+        ("database[sqlite]", "include_database"),
+        ("ai[pydantic-ai,sqlite,voice]", "include_ai"),
+    ],
+)
+def test_an_answer_names_the_part_and_never_its_options(name: str, key: str) -> None:
+    """One that kept the bracket matched no copier question, and every later
+    update carried it forward."""
+    assert AnswerKeys.include_key(name) == key
 
 
 @pytest.mark.parametrize(

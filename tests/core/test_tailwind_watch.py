@@ -13,176 +13,128 @@ leaves it older than the template on a perfectly healthy watcher.
 These run the real script under ``sh`` with a stub ``tailwindcss``.
 """
 
-from __future__ import annotations
-
 import os
 import shutil
 import signal
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from aegis.core.component_files import get_template_path
+from tests._files import write_tree
+from tests.core._compose import compose
+from tests.core._templates import APP
 
-SCRIPT = (
-    get_template_path()
-    / "{{ project_slug }}"
-    / "app/components/web_frontend/tailwind_watch.sh"
-)
 WEB = "app/components/web_frontend"
+SCRIPT = APP / "components/web_frontend/tailwind_watch.sh"
+STUCK = "exec sleep 600"
 
 pytestmark = pytest.mark.skipif(shutil.which("sh") is None, reason="needs sh")
 
 
-def _project(tmp_path: Path) -> Path:
-    for rel in (f"{WEB}/templates", f"{WEB}/static/js", f"{WEB}/static/dist"):
-        (tmp_path / rel).mkdir(parents=True)
-    (tmp_path / f"{WEB}/static/input.css").write_text("@tailwind base;\n")
-    (tmp_path / f"{WEB}/templates/page.html").write_text("<p></p>\n")
-    (tmp_path / "tailwind.config.js").write_text("module.exports = {}\n")
-    return tmp_path
+class Watcher:
+    """The script, over a ``tailwindcss`` that builds once and then does
+    ``after``. ``said`` is its stderr, once it has ended."""
+
+    said = ""
+
+    def __init__(self, root: Path, after: str) -> None:
+        self.root, self.page = root, root / f"{WEB}/templates/page.html"
+        self.starts = 0
+        files = {
+            f"{WEB}/templates/page.html": "<p></p>\n",
+            f"{WEB}/templates/old.html": '<p class="mt-8"></p>\n',
+            f"{WEB}/static/input.css": "@tailwind base;\n",
+            f"{WEB}/static/js/": "",
+            "tailwind.config.js": "module.exports = {}\n",
+            "tailwindcss": f'#!/bin/sh\necho start >> "{root}/starts"\n'
+            f'echo "Done in 3ms."\n{after}\n',
+        }
+        write_tree(root, files)
+        (root / "tailwindcss").chmod(0o755)
+
+    def restarted(self, *, within: float = 10) -> bool:
+        """Whether it starts once more in that time."""
+        deadline, log = time.monotonic() + within, self.root / "starts"
+        while time.monotonic() < deadline:
+            starts = len(log.read_text().splitlines()) if log.exists() else 0
+            if starts > self.starts:
+                self.starts += 1
+                return True
+            time.sleep(0.05)
+        return False
 
 
-def _stub(tmp_path: Path, body: str) -> Path:
-    """A ``tailwindcss`` that counts its starts in ``starts``, then ``body``."""
-    stub = tmp_path / "tailwindcss"
-    stub.write_text(
-        "#!/bin/sh\n"
-        f'echo start >> "{tmp_path}/starts"\n'
-        f'out="{tmp_path}/{WEB}/static/dist/app.css"\n'
-        'echo "/* built */" > "$out"\n'
-        'echo "Done in 3ms."\n'
-        f"{body}\n"
-    )
-    stub.chmod(0o755)
-    return stub
-
-
-def _run(root: Path, stub: Path) -> subprocess.Popen[bytes]:
-    return subprocess.Popen(
+@contextmanager
+def _watching(root: Path, after: str = STUCK, check: float = 0.3) -> Iterator[Watcher]:
+    """Started, and its first build done. It is looked at each ``check``
+    seconds, and restarted at the second look that finds it behind."""
+    watcher = Watcher(root, after)
+    env = {
+        "TAILWIND_ROOT": str(root),
+        "TAILWIND_BIN": str(root / "tailwindcss"),
+        "TAILWIND_CHECK_SECONDS": str(check),
+    }
+    process = subprocess.Popen(
         ["sh", str(SCRIPT)],
-        env={
-            **os.environ,
-            "TAILWIND_ROOT": str(root),
-            "TAILWIND_BIN": str(stub),
-            "TAILWIND_CHECK_SECONDS": "1",
-        },
+        env={**os.environ, **env},
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
-
-
-def _starts(root: Path) -> int:
-    path = root / "starts"
-    return len(path.read_text().splitlines()) if path.exists() else 0
-
-
-def _stop(proc: subprocess.Popen[bytes]) -> str:
-    proc.send_signal(signal.SIGTERM)
-    _, err = proc.communicate(timeout=10)
-    return err.decode()
-
-
-def test_a_watcher_that_stopped_rebuilding_is_restarted(tmp_path: Path) -> None:
-    root = _project(tmp_path)
-    proc = _run(root, _stub(root, "exec sleep 600"))
     try:
-        time.sleep(1.5)
-        assert _starts(root) == 1
-        time.sleep(1.1)
-        (root / f"{WEB}/templates/page.html").write_text('<p class="mt-4"></p>\n')
-        deadline = time.time() + 8
-        while _starts(root) < 2 and time.time() < deadline:
-            time.sleep(0.2)
+        assert watcher.restarted()
+        time.sleep(0.5)  # the build it printed has been read
+        yield watcher
     finally:
-        err = _stop(proc)
-    assert _starts(root) >= 2, err
-    assert "was not rebuilt" in err
+        process.send_signal(signal.SIGTERM)
+        # Compose stops a container so. One that waits is killed.
+        _, said = process.communicate(timeout=3)
+        watcher.said = said.decode()
+    assert process.returncode == 0
 
 
-def test_a_stuck_watcher_is_restarted_after_a_source_is_deleted(
-    tmp_path: Path,
-) -> None:
-    """A deleted file is never newer than the last build, so the list of
-    sources is compared too."""
-    root = _project(tmp_path)
-    extra = root / f"{WEB}/templates/old.html"
-    extra.write_text('<p class="mt-8"></p>\n')
-    proc = _run(root, _stub(root, "exec sleep 600"))
-    try:
-        time.sleep(1.5)
-        assert _starts(root) == 1
-        extra.unlink()
-        deadline = time.time() + 8
-        while _starts(root) < 2 and time.time() < deadline:
-            time.sleep(0.2)
-    finally:
-        err = _stop(proc)
-    assert _starts(root) >= 2, err
+def test_one_that_stopped_rebuilding_is_restarted(tmp_path: Path) -> None:
+    with _watching(tmp_path) as watcher:
+        watcher.page.write_text('<p class="mt-4"></p>\n')
+        assert watcher.restarted()
+    assert "page.html changed and was not rebuilt" in watcher.said
 
 
-def test_a_watcher_that_exits_is_restarted(tmp_path: Path) -> None:
-    root = _project(tmp_path)
-    proc = _run(root, _stub(root, "exit 1"))
-    try:
-        deadline = time.time() + 8
-        while _starts(root) < 3 and time.time() < deadline:
-            time.sleep(0.2)
-    finally:
-        _stop(proc)
-    assert _starts(root) >= 3
+def test_so_is_one_that_missed_a_deleted_file(tmp_path: Path) -> None:
+    """That is never newer than the build, so the list is compared too."""
+    with _watching(tmp_path) as watcher:
+        watcher.page.with_name("old.html").unlink()
+        assert watcher.restarted()
 
 
-def test_an_edit_that_changes_no_css_does_not_restart_it(tmp_path: Path) -> None:
-    """A healthy watcher rebuilds (and says so) without rewriting an
-    identical app.css; that must not read as a stuck one."""
-    root = _project(tmp_path)
-    page = root / f"{WEB}/templates/page.html"
-    healthy = (
-        f'last=$(stat -f %m "{page}" 2>/dev/null || stat -c %Y "{page}")\n'
-        "while sleep 0.2; do\n"
-        f'  now=$(stat -f %m "{page}" 2>/dev/null || stat -c %Y "{page}")\n'
-        '  [ "$now" != "$last" ] && { last=$now; echo "Done in 2ms."; }\n'
-        "done"
+def test_and_one_that_exits(tmp_path: Path) -> None:
+    with _watching(tmp_path, "exit 1") as watcher:
+        assert watcher.restarted() and watcher.restarted()
+
+
+def test_a_healthy_one_is_left_alone(tmp_path: Path) -> None:
+    """It builds again and says so, but writes no ``app.css`` where the edit
+    changed no class. And with nothing edited it says nothing."""
+    page = f'"{tmp_path}/{WEB}/templates/page.html"'
+    rebuilds = (
+        f'touch "{tmp_path}/built"\nwhile sleep 0.1; do\n'
+        f'  [ {page} -nt "{tmp_path}/built" ] || continue\n'
+        f'  touch "{tmp_path}/built"; echo "Done in 2ms."\ndone'
     )
-    proc = _run(root, _stub(root, healthy))
-    try:
-        time.sleep(1.5)
-        page.write_text("<p></p>\n<!-- no new class -->\n")
-        time.sleep(4)
-    finally:
-        _stop(proc)
-    assert _starts(root) == 1
+    # Time enough to build between two looks, on a busy machine too.
+    with _watching(tmp_path, rebuilds, check=1) as watcher:
+        assert not watcher.restarted(within=2.2)
+        watcher.page.write_text("<p></p>\n<!-- no new class -->\n")
+        assert not watcher.restarted(within=2.2)
+    # Said before it waits to start again.
+    assert "not rebuilt" not in watcher.said
 
 
-def test_a_quiet_project_is_left_alone(tmp_path: Path) -> None:
-    root = _project(tmp_path)
-    proc = _run(root, _stub(root, "exec sleep 600"))
-    try:
-        time.sleep(4)
-    finally:
-        _stop(proc)
-    assert _starts(root) == 1
-
-
-def test_sigterm_stops_it_promptly(tmp_path: Path) -> None:
-    """Compose stops the container with SIGTERM; it must not wait out the
-    grace period and be killed."""
-    root = _project(tmp_path)
-    proc = _run(root, _stub(root, "exec sleep 600"))
-    time.sleep(1.2)
-    started = time.time()
-    _stop(proc)
-    assert time.time() - started < 3
-    assert proc.returncode == 0
-
-
-def test_the_dev_stack_runs_tailwind_under_the_supervisor() -> None:
-    from tests.core._compose import load, render
-
-    compose = load(render("docker-compose.dev.yml.jinja", include_htmx=True))
-    command = " ".join(compose["services"]["tailwind"]["command"])
+def test_the_dev_stack_runs_it() -> None:
+    stack = compose("dev", include_htmx=True)
+    command = " ".join(stack["services"]["tailwind"]["command"])
     assert "tailwind_watch.sh" in command
     assert "npx tailwindcss" not in command

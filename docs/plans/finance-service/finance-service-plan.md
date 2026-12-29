@@ -110,7 +110,7 @@ docs/services/finance/                      # shipped service docs
 ```
 
 ### 2.7 Prerequisites & validation
-Declared on the spec (§2.1) and enforced by `validate_service_dependencies()` + `service_resolver.py`. Finance requires database + scheduler (components) and auth (service, for `owner_user_id`). If a sub-option needs more (e.g. a future `finance[per_user]`), use the conditional cross-service block in `service_resolver.py` (the `insights[per_user] → auth[org]` precedent). Missing components are surfaced + auto-added at `add-service` time.
+Declared on the spec (§2.1) and enforced by `service_resolver.py`. Finance requires database + scheduler (components) and auth (service, for `owner_user_id`). If a sub-option needs more (e.g. a future `finance[per_user]`), use the conditional cross-service block in `service_resolver.py` (the `insights[per_user] → auth[org]` precedent). Missing components are surfaced + auto-added at `add-service` time.
 
 ---
 

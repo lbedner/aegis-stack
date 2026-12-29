@@ -1,32 +1,40 @@
-"""Next steps after a command that changes what a project installs: what
-it added is not importable until the image is rebuilt, so the steps say to
-rebuild first (#1523: the app crashed on a missing ``fastmcp`` after
-``aegis add mcp``). Whether to is read from the outcome, the project's
-dependencies before and after (``project_deps``), not from each spec."""
+"""What to do next, said after a project is made or changed.
+
+What an add brought is not importable until the image is rebuilt, so the steps
+say to rebuild first (#1523: the app crashed on a missing ``fastmcp`` after
+``aegis add mcp``). Whether to is read from the project's dependencies before
+and after (``project_deps``), not from each spec.
+"""
 
 from pathlib import Path
 
 import pytest
 
+from aegis.commands import update
 from aegis.constants import Messages
 from aegis.core import project_deps
+from aegis.core.post_gen_tasks import next_steps
+from tests._git import repo
 
 
-def test_the_steps_say_to_rebuild_when_it_brings_dependencies(
+@pytest.mark.parametrize(("ran_in", "cd"), [(".", "my-app"), ("here", "{root}/my-app")])
+def test_the_cd_line_is_what_one_types_from_where_init_ran(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ran_in: str, cd: str
+) -> None:
+    (tmp_path / ran_in).mkdir(exist_ok=True)
+    monkeypatch.chdir(tmp_path / ran_in)
+    first = next_steps(tmp_path / "my-app")[0]
+    assert first.strip() == f"cd {cd.format(root=tmp_path)}"
+
+
+def test_a_rebuild_comes_first_and_only_where_one_is_needed(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     Messages.print_next_steps(rebuild=True)
-
     out = capsys.readouterr().out
-    assert "make rebuild" in out
-    assert out.index("make rebuild") < out.index("make check")
+    assert 0 < out.index("make rebuild") < out.index("make check")
 
-
-def test_nothing_to_rebuild_says_nothing_about_it(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
     Messages.print_next_steps()
-
     assert "make rebuild" not in capsys.readouterr().out
 
 
@@ -57,12 +65,7 @@ def test_a_project_without_a_readable_pyproject_has_none(tmp_path: Path) -> None
 def test_a_conflicted_update_remembers_what_it_started_with(tmp_path: Path) -> None:
     """``aegis update --finish`` compares against the dependencies from
     before the update, not from before the finish."""
-    import subprocess
-
-    from aegis.commands import update
-
-    # The record lives in the project's git directory.
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    repo(tmp_path, {"app.py": ""})  # the record lives in its git directory
     update._record_pending_update(
         tmp_path,
         target_ref="v1",

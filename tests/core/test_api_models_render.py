@@ -8,14 +8,11 @@ combination and reads the classes back; it used to run a full ``aegis
 init`` per matrix stack to read the same file.
 """
 
-from __future__ import annotations
-
 import ast
 
 import pytest
-from jinja2 import Environment, FileSystemLoader
 
-from aegis.core.component_files import get_copier_defaults, get_template_path
+from tests.core._compose import render
 
 WORKER = {
     "TaskRequest",
@@ -35,20 +32,9 @@ SCHEDULER = {
 }
 
 
-def _classes(include_worker: bool, scheduler_backend: str) -> set[str]:
-    env = Environment(
-        loader=FileSystemLoader(str(get_template_path())), keep_trailing_newline=True
-    )
-    rendered = env.get_template(
-        "{{ project_slug }}/app/components/backend/api/models.py.jinja"
-    ).render(
-        {
-            **get_copier_defaults(),
-            "include_worker": include_worker,
-            "scheduler_backend": scheduler_backend,
-        }
-    )
-    tree = ast.parse(rendered)  # every combination is valid Python
+def _classes(**answers: object) -> set[str]:
+    text = render("app/components/backend/api/models.py.jinja", **answers)
+    tree = ast.parse(text)  # every combination is valid Python
     return {node.name for node in ast.walk(tree) if isinstance(node, ast.ClassDef)}
 
 
@@ -57,7 +43,9 @@ def _classes(include_worker: bool, scheduler_backend: str) -> set[str]:
 def test_each_gate_brings_exactly_its_models(
     include_worker: bool, scheduler_backend: str
 ) -> None:
-    classes = _classes(include_worker, scheduler_backend)
+    classes = _classes(
+        include_worker=include_worker, scheduler_backend=scheduler_backend
+    )
 
     assert classes & WORKER == (WORKER if include_worker else set())
     scheduled = scheduler_backend != "memory"

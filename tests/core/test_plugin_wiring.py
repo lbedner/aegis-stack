@@ -171,6 +171,24 @@ def test_the_options_written_are_a_copy() -> None:
         ("comms", {}, ["comms_router"]),
         ("insights", {}, ["insights_router"]),
         ("payment", {}, ["payment_router", "payment_pages_router"]),
+        # Before the meeting routes: /meetings/admin, /people, /search and
+        # /series are not ids.
+        (
+            "meetings",
+            {},
+            [
+                "meetings_search_admin_router",
+                "meetings_search_router",
+                "meetings_moments_admin_router",
+                "meetings_moments_router",
+                "meetings_series_admin_router",
+                "meetings_series_router",
+                "meetings_people_admin_router",
+                "meetings_people_router",
+                "meetings_admin_router",
+                "meetings_router",
+            ],
+        ),
     ],
 )
 def test_the_routers_a_service_mounts(

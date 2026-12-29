@@ -1,85 +1,78 @@
-"""Every container built from the app image mounts the shared object store.
+"""Every container built from the app image sees the same folders.
 
-A service's own ``volumes:`` list REPLACES the ``x-app`` anchor's (YAML
-merge keys never join lists). The scheduler declared one for its backup
-directory and so lost ``storage-data``: every scheduled job ran against a
-private, empty ``/data/storage`` (#1251, found in aegis-steward).
+A service's own ``volumes:`` or ``environment:`` list REPLACES the ``x-app``
+anchor's (YAML merge keys never join lists), and several services declare
+one. The scheduler lost the object store that way and every scheduled job
+ran against a private, empty one (#1251); the worker wrote its database
+backups into its own layer, gone with the next deploy (#1560); and a SQLite
+file nothing mounted started empty after each. So a folder is a mount on
+each of them, and its path is the image's own ``ENV``.
 """
-
-from __future__ import annotations
 
 from typing import Any
 
 import pytest
-import yaml
-from jinja2 import Environment, FileSystemLoader
 
-from aegis.core.component_files import get_copier_defaults, get_template_path
+from tests.core._compose import app_services, compose, render
 
-PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
 STORAGE = "storage-data:/data/storage"
+SQLITE = "./data:/code/data"
+BACKUPS = "backup-data:/var/backups/app"
+FULL = {
+    f"include_{part}": True
+    for part in ("worker", "scheduler", "redis", "database", "storage", "ingress")
+} | {"include_observability": True, "database_engine": "sqlite"}
 
 
-def _compose(**overrides: Any) -> dict[str, Any]:
-    env = Environment(loader=FileSystemLoader(str(get_template_path())))
-    context = {
-        **get_copier_defaults(),
-        "project_slug": "demo",
-        "include_worker": True,
-        "include_scheduler": True,
-        "include_redis": True,
-        "include_database": True,
-        **overrides,
-    }
-    rendered = env.get_template(
-        f"{PROJECT_SLUG_PLACEHOLDER}/docker-compose.yml.jinja"
-    ).render(context)
-    return yaml.safe_load(rendered)
-
-
-def _app_services(compose: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    image = compose["x-app"]["image"]
-    return {
-        name: svc
-        for name, svc in compose["services"].items()
-        if svc.get("image") == image
-    }
+def _compose(**answers: Any) -> dict[str, Any]:
+    return compose(**FULL | answers)
 
 
 @pytest.mark.parametrize(
-    "stack",
+    ("answers", "shared"),
     [
-        {},
-        {"scheduler_backend": "sqlite"},
-        {"include_database": False},
-        {"include_scheduler": False},
+        ({}, {STORAGE, SQLITE, BACKUPS}),
+        ({"scheduler_backend": "sqlite"}, {STORAGE, SQLITE, BACKUPS}),
+        # Its data is in a container of its own.
+        ({"database_engine": "postgres"}, {STORAGE, BACKUPS}),
+        # No scheduler to ask for a backup.
+        ({"include_scheduler": False}, {STORAGE, SQLITE}),
+        ({"include_database": False}, {STORAGE}),
     ],
-    ids=["default", "persistent-scheduler", "no-database", "no-scheduler"],
 )
-def test_every_app_container_mounts_the_object_store(stack: dict[str, Any]) -> None:
-    services = _app_services(_compose(**stack))
+def test_every_app_container_mounts_the_same_folders(
+    answers: dict[str, Any], shared: set[str]
+) -> None:
+    stack = _compose(**answers)
+    services = app_services(stack)
+    assert {"webserver", "worker-system"} <= services.keys()
+    mounts = {name: set(service["volumes"]) for name, service in services.items()}
+    assert mounts == dict.fromkeys(services, shared)
 
-    missing = [
-        name for name, svc in services.items() if STORAGE not in svc.get("volumes", [])
-    ]
-    assert not missing, f"{missing} do not mount {STORAGE}"
+    # Compose refuses to start on a named volume nobody declared.
+    named = {
+        str(mount).split(":")[0]
+        for service in stack["services"].values()
+        for mount in service.get("volumes", [])
+    }
+    assert {name for name in named if name[0] not in "./"} <= set(stack["volumes"])
 
 
 @pytest.mark.parametrize(
-    "stack",
-    [{}, {"include_scheduler": False}, {"include_database": False}],
-    ids=["default", "no-scheduler", "no-database"],
+    ("setting", "path", "without"),
+    [
+        ("STORAGE_ROOT", STORAGE.split(":")[1], None),
+        ("DATABASE_BACKUP_DIR", BACKUPS.split(":")[1], "include_scheduler"),
+    ],
 )
-def test_every_named_volume_a_service_mounts_is_declared(
-    stack: dict[str, Any],
+def test_the_image_says_where_each_folder_is(
+    setting: str, path: str, without: str | None
 ) -> None:
-    """Moving a mount onto the anchor must not outrun its declaration:
-    compose refuses to start on an undeclared named volume."""
-    compose = _compose(**stack)
-    declared = set(compose.get("volumes") or {})
-    for name, svc in compose["services"].items():
-        for mount in svc.get("volumes", []):
-            source = str(mount).split(":", 1)[0]
-            if source.startswith((".", "/")):
-                continue
-            assert source in declared, f"{name} mounts undeclared volume {source}"
+    assert f"ENV {setting}={path}\n" in render("Dockerfile.jinja", **FULL)
+    if without:
+        assert setting not in render("Dockerfile.jinja", **FULL | {without: False})
+
+    # A compose list would carry it to that service alone.
+    for name, service in _compose()["services"].items():
+        keys = [str(entry).split("=")[0] for entry in service.get("environment", [])]
+        assert setting not in keys, name

@@ -8,19 +8,11 @@ dependency uninstalled pytest (#1066).
 
 from __future__ import annotations
 
-import tomllib
-
-from tests.core._compose import render
-
-PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
-
-
-def _pyproject(**overrides: object) -> dict:
-    return tomllib.loads(render("pyproject.toml.jinja", **overrides))
+from tests.core._compose import pyproject, render
 
 
 def test_the_test_runner_is_in_the_group_uv_installs_by_default() -> None:
-    data = _pyproject()
+    data = pyproject()
 
     group = " ".join(data["dependency-groups"]["dev"])
     assert "pytest" in group
@@ -29,7 +21,7 @@ def test_the_test_runner_is_in_the_group_uv_installs_by_default() -> None:
 
 def test_no_dev_extra_competes_with_the_group() -> None:
     """Two homes is what made ``uv add --dev`` destructive."""
-    data = _pyproject()
+    data = pyproject()
 
     assert "dev" not in data.get("project", {}).get("optional-dependencies", {})
 
@@ -67,7 +59,7 @@ def test_the_lock_is_required_to_install_on_the_ci_platform() -> None:
     it on Linux. A release caught while its files were still being uploaded had
     no Linux wheel, so ``uv sync`` failed on every runner (#2414)."""
     for overrides in ({}, {"include_ai": True, "ai_rag": True}):
-        uv = _pyproject(**overrides)["tool"]["uv"]
+        uv = pyproject(**overrides)["tool"]["uv"]
 
         assert uv["required-environments"] == [
             "sys_platform == 'linux' and platform_machine == 'x86_64'"

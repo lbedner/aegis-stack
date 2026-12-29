@@ -10,13 +10,13 @@ Overseer dashboard.
 
 ```bash
 # 1. See what's loadable
-my-app api-load-test list
+{{ project_slug }} api-load-test list
 
 # 2. Hit a simple endpoint
-my-app api-load-test run /health/ --requests 500 --clients 10 --in-process
+{{ project_slug }} api-load-test run /health/ --requests 500 --clients 10 --in-process
 
 # 3. Pull recent runs (out of Redis)
-my-app api-load-test recent
+{{ project_slug }} api-load-test recent
 ```
 
 `--in-process` runs the test through `httpx.ASGITransport` directly against
@@ -31,7 +31,7 @@ below mirror the rows in `api-load-test list`.
 ### Plain GET, no parameters
 
 ```bash
-my-app api-load-test run /health/ --requests 500 --clients 10 --in-process
+{{ project_slug }} api-load-test run /health/ --requests 500 --clients 10 --in-process
 ```
 
 ### GET with a path parameter
@@ -41,7 +41,7 @@ the value with `--path-param`. Forgetting it fails fast with a message naming
 the missing keys (no silent 404s).
 
 ```bash
-my-app api-load-test run /api/v1/tasks/status/{task_id} \
+{{ project_slug }} api-load-test run /api/v1/tasks/status/{task_id} \
     --path-param task_id=abc-123 \
     --requests 100 --clients 5 --in-process
 ```
@@ -49,7 +49,7 @@ my-app api-load-test run /api/v1/tasks/status/{task_id} \
 Multiple params? Repeat the flag:
 
 ```bash
-my-app api-load-test run /api/v1/items/{item_id}/owner/{user_id} \
+{{ project_slug }} api-load-test run /api/v1/items/{item_id}/owner/{user_id} \
     --path-param item_id=42 --path-param user_id=u-9 \
     --requests 100 --clients 5 --in-process
 ```
@@ -57,7 +57,7 @@ my-app api-load-test run /api/v1/items/{item_id}/owner/{user_id} \
 ### POST with a static payload
 
 ```bash
-my-app api-load-test run /api/v1/tasks/enqueue \
+{{ project_slug }} api-load-test run /api/v1/tasks/enqueue \
     --method POST \
     --payload '{"queue": "load_test", "task": "ping"}' \
     --requests 200 --clients 10 --in-process
@@ -66,7 +66,7 @@ my-app api-load-test run /api/v1/tasks/enqueue \
 Or read the payload from a file:
 
 ```bash
-my-app api-load-test run /api/v1/items \
+{{ project_slug }} api-load-test run /api/v1/items \
     --method POST \
     --payload-file ./fixtures/new_item.json \
     --requests 200 --clients 10
@@ -77,8 +77,8 @@ my-app api-load-test run /api/v1/items \
 Today: pass the bearer token in a header.
 
 ```bash
-TOKEN=$(my-app auth login alice@example.com --print-token)
-my-app api-load-test run /api/v1/users/me \
+TOKEN=$({{ project_slug }} auth login alice@example.com --print-token)
+{{ project_slug }} api-load-test run /api/v1/users/me \
     --header "Authorization=Bearer $TOKEN" \
     --requests 200 --clients 5
 ```
@@ -124,7 +124,7 @@ Results persist in Redis at `api_load_test:results:<test_id>` with a
 | | `--in-process` (default off) | Out-of-process |
 |---|---|---|
 | Transport | `httpx.ASGITransport` against the app object | Real HTTP over the network |
-| Server needed | No | Yes (`my-app run` first) |
+| Server needed | No | Yes (`{{ project_slug }} run` first) |
 | Realism | Skips uvicorn / keep-alive / etc. | Exercises the whole stack |
 | Use for | CI, quick checks, throughput regression tests | Validating production-shape numbers |
 

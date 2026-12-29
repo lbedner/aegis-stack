@@ -18,7 +18,6 @@ from ..constants import (
     PaymentProviders,
     StorageBackends,
 )
-from ..i18n import t
 from .component_files import AI_LIVE_CALLS, AI_PERSISTENCE, group_on
 from .file_manifest import FileManifest
 from .migration_generator import (
@@ -1149,12 +1148,8 @@ SERVICES: dict[str, ServiceSpec] = {
                 # NB: ``auto_requires`` here would only let us add
                 # COMPONENTS (the resolver validates each returned
                 # string as a component name). We need to require the
-                # ``auth`` SERVICE — declaring that lives in
-                # ``validate_service_dependencies`` instead, which has
-                # access to the full selected-services list and can
-                # error with "insights[per_user] requires the auth
-                # service" when missing. See that function for the
-                # check.
+                # ``auth`` SERVICE, which ``service_resolver.per_user_rule``
+                # does: it sees every selected service.
             ),
         ],
         pyproject_deps=[
@@ -2178,43 +2173,3 @@ def get_service_dependencies(service_name: str) -> list[str]:
 
     service = SERVICES[service_name]
     return service.required_components.copy()
-
-
-def validate_service_dependencies(
-    selected_services: list[str], available_components: list[str]
-) -> list[str]:
-    """
-    Validate that all required components are available for selected services.
-
-    Args:
-        selected_services: List of service names to validate
-        available_components: List of available component names
-
-    Returns:
-        List of error messages (empty if valid)
-    """
-    errors = []
-
-    for service_name in selected_services:
-        if service_name not in SERVICES:
-            errors.append(t("validation.unknown_service", name=service_name))
-            continue
-
-        service = SERVICES[service_name]
-
-        # Check required components
-        for required_comp in service.required_components:
-            if required_comp not in available_components:
-                errors.append(
-                    f"Service '{service_name}' requires component '{required_comp}'"
-                )
-
-        # Check service conflicts
-        if service.conflicts:
-            for conflict in service.conflicts:
-                if conflict in selected_services:
-                    errors.append(
-                        f"Service '{service_name}' conflicts with service '{conflict}'"
-                    )
-
-    return errors

@@ -13,6 +13,8 @@ Slow by construction (one generate plus one update per pair), so it runs in
 the nightly slow suite rather than on every PR.
 """
 
+import os
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -97,8 +99,6 @@ def _database_migrated(project: Path) -> bool:
     which is nothing to migrate rather than a failure to migrate; a stack
     that has revisions must be stamped with the last of them.
     """
-    import sqlite3
-
     versions = project / "alembic" / "versions"
     revisions = sorted(p.stem.split("_")[0] for p in versions.glob("*.py"))
     if not revisions:
@@ -130,60 +130,34 @@ def _init_at_version(parent: Path, name: str, version: str, args: list[str]) -> 
     return parent / name
 
 
+def _update_cleanly(project: Path, template: Path, *args: str) -> None:
+    """The ways its owner finds out it did not: the command fails, a ``.rej``
+    appears, a file is left with markers in it. And a database that stayed
+    where it was: a revision has to apply to one that HAS ROWS, which the
+    generator's own never does, and an update whose migration failed exits 0."""
+    result = run_update(project, template, *args)
+    said = f"{result.stdout[-4000:]}\n{result.stderr[-2000:]}"
+    assert result.returncode == 0, said
+    assert find_rej_files(project) == []
+    assert _marker_files(project) == []
+    assert _database_migrated(project), said
+
+
 @pytest.mark.skipif(not FROM_VERSIONS, reason="no release tags (shallow clone)")
 @pytest.mark.parametrize("from_version", FROM_VERSIONS)
 @pytest.mark.parametrize("stack", sorted(STACKS))
 def test_update_from_release_leaves_nothing_to_resolve(
-    tmp_path: Path,
-    template_path: Path,
-    stack: str,
-    from_version: str,
+    tmp_path: Path, template_path: Path, stack: str, from_version: str
 ) -> None:
-    """A supported project updates to HEAD without hand work.
-
-    The three assertions are the three ways a user finds out it did not:
-    the command fails, a ``.rej`` file appears, or a file is left carrying
-    conflict markers that break the next thing they run.
-    """
     project = _init_at_version(
         tmp_path, f"upgrade-{stack}", from_version, STACKS[stack]
     )
 
-    result = run_update(project, template_path)
+    _update_cleanly(project, template_path)
 
-    assert result.returncode == 0, (
-        f"{stack} from {from_version} failed to update:\n"
-        f"{result.stdout[-3000:]}\n{result.stderr[-2000:]}"
-    )
-    assert find_rej_files(project) == []
-    assert _marker_files(project) == []
-    assert _database_migrated(project), (
-        f"{stack} from {from_version} merged but did not migrate:\n"
-        f"{result.stdout[-3000:]}"
-    )
-
-
-@pytest.mark.skipif(not FROM_VERSIONS, reason="no release tags (shallow clone)")
-@pytest.mark.parametrize("from_version", FROM_VERSIONS)
-def test_update_advances_the_recorded_version(
-    tmp_path: Path,
-    template_path: Path,
-    from_version: str,
-) -> None:
-    """The baseline moves, or the next update re-applies the same diff.
-
-    One stack is enough: the advance is per-project bookkeeping, not
-    per-stack behavior, and the expensive axis is already swept above.
-    """
-    project = _init_at_version(tmp_path, "upgrade-stamp", from_version, [])
-
-    result = run_update(project, template_path)
-    assert result.returncode == 0, result.stdout[-3000:]
-
+    # Or the next one applies the same changes again.
     answers = yaml.safe_load((project / ".copier-answers.yml").read_text())
-    assert answers["_template_version"] != from_version, (
-        "the recorded template version did not move off the starting release"
-    )
+    assert answers["_template_version"] != from_version
 
 
 # The pair above generates its "old" project with TODAY's CLI pointed at an
@@ -229,24 +203,8 @@ def test_update_from_a_published_release_leaves_nothing_to_resolve(
         text=True,
     )
     if install.returncode != 0:
-        pytest.skip(
-            f"cannot install aegis-stack {PUBLISHED_FROM}: {install.stderr[-500:]}"
-        )
+        # Offline, it cannot run. In CI a skip would go unseen every night.
+        stop = pytest.fail if os.environ.get("CI") else pytest.skip
+        stop(f"cannot install {PUBLISHED_FROM}: {install.stderr[-500:]}")
 
-    project = tmp_path / name
-    result = run_update(project, template_path, "--to-version", "HEAD")
-
-    assert result.returncode == 0, (
-        f"a published {PUBLISHED_FROM} project cannot update:\n"
-        f"{result.stdout[-4000:]}\n{result.stderr[-2000:]}"
-    )
-    assert find_rej_files(project) == []
-    assert _marker_files(project) == []
-    # A clean merge is only half an update. The revision it generates still
-    # has to apply to a database that HAS ROWS, which the generator's own
-    # scratch database never does, and an update whose migration failed
-    # still exits 0 - so nothing above this line notices.
-    assert _database_migrated(project), (
-        f"the database did not reach the revision the update wrote:\n"
-        f"{result.stdout[-4000:]}"
-    )
+    _update_cleanly(tmp_path / name, template_path, "--to-version", "HEAD")

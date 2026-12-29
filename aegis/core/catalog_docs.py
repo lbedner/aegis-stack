@@ -9,6 +9,7 @@ fails when one has drifted.
 
 import re
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -84,12 +85,15 @@ def rendered(text: str) -> str:
     return text
 
 
+def _answers(project: Path) -> dict[str, Any]:
+    path = project / AnswerKeys.ANSWERS_FILENAME
+    return (yaml.safe_load(path.read_text()) if path.exists() else {}) or {}
+
+
 def installed(project: Path) -> list[PluginSpec]:
     """The components and services ``project`` has, by its answers: every
     always-on component, and each part whose ``include_<name>`` is on."""
-    answers_file = project / AnswerKeys.ANSWERS_FILENAME
-    answers = yaml.safe_load(answers_file.read_text()) if answers_file.exists() else {}
-    on = {key for key, value in (answers or {}).items() if value is True}
+    on = {key for key, value in _answers(project).items() if value is True}
     return [
         spec
         for spec in [*COMPONENTS.values(), *SERVICES.values()]
@@ -103,12 +107,15 @@ def _part_line(spec: PluginSpec) -> str:
 
 
 def parts_list(specs: list[PluginSpec]) -> str:
-    """A project's README section: its components, then its services."""
+    """A project's README section: its components, then its services, then
+    what to do first with each service."""
     lines: list[str] = []
     for heading, kind in (("Components", COMPONENTS), ("Services", SERVICES)):
         mine = [s for s in specs if s.name in kind and kind[s.name] is s]
         if mine:
             lines += [f"### {heading}", "", *map(_part_line, mine), ""]
+    if steps := [f"- {step}" for s in specs for step in s.readme.first_steps]:
+        lines += ["### First Steps", "", *steps, ""]
     lines.append(
         "Each part's routes, jobs and tables: the docs' *What It Is Made Of* "
         "page (`stack.md`), read from the code when the docs are built."
@@ -123,7 +130,9 @@ def fill_readme(project: Path) -> None:
     if not readme.exists() or PARTS_START not in readme.read_text():
         return
     block = re.compile(rf"{re.escape(PARTS_START)}.*?{re.escape(PARTS_END)}", re.DOTALL)
-    filled = f"{PARTS_START}\n{parts_list(installed(project))}\n{PARTS_END}"
+    slug = _answers(project).get("project_slug") or project.name
+    listed = parts_list(installed(project)).replace("<project_slug>", slug)
+    filled = f"{PARTS_START}\n{listed}\n{PARTS_END}"
     readme.write_text(block.sub(lambda _: filled, readme.read_text()))
 
 

@@ -8,11 +8,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from tests.core.test_generated_ci_parallel import _ci
+from tests.core._compose import generated_ci
 
 
 def _job(**overrides: object) -> dict[str, Any]:
-    return _ci(**overrides)["jobs"]["illiana"]
+    return generated_ci(**overrides)["jobs"]["illiana"]
 
 
 def _step(job: dict[str, Any], name: str) -> dict[str, Any]:

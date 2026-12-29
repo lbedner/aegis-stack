@@ -12,10 +12,17 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.cache import get_cache
 from app.services.insights.adapters.collectors import collection
 from app.services.insights.adapters.collectors.base import CollectionResult
 from app.services.insights.adapters.collectors.collection import CollectorService
-from app.services.insights.constants import MetricKeys, Periods, SourceKeys
+from app.services.insights.constants import (
+    MetricKeys,
+    Periods,
+    SourceKeys,
+    all_insights_key,
+    project_insights_key,
+)
 from app.services.insights.models import (
     InsightEvent,
     InsightMetric,
@@ -121,6 +128,39 @@ class TestCollectSource:
         assert fetched == [False]
         [source] = await rows_of(async_db_session, InsightSource)
         assert source.last_collected_at is not None
+
+    @pytest.mark.parametrize("skipped", [False, True])
+    async def test_what_it_collects_empties_the_cached_payload(
+        self,
+        async_db_session: AsyncSession,
+        fetched: list[bool],
+        monkeypatch: pytest.MonkeyPatch,
+        skipped: bool,
+    ) -> None:
+        """The pages show it at once, not when the payload expires. A source
+        with nothing configured collects nothing, and clears nothing. A
+        project's own payload goes with it."""
+        key = SourceKeys.GITHUB_TRAFFIC
+        project = await seed_project_for_collector(async_db_session)
+        await seed_source(async_db_session, key, MetricKeys.CLONES)
+        if skipped:
+            nothing = CollectionResult(source_key=key, success=True, skipped=True)
+            collector = collection.COLLECTOR_REGISTRY[key]
+            monkeypatch.setattr(collector, "collect", AsyncMock(return_value=nothing))
+        cache = get_cache()
+        shown = [
+            all_insights_key(),
+            *([project_insights_key(project.id)] if project else []),
+        ]
+        for payload in shown:
+            await cache.set(payload, {"old": True})
+
+        service = CollectorService(async_db_session, **collector_kwargs(project))
+        await service.collect_source(key)
+
+        for payload in shown:
+            assert await cache.get(payload) == ({"old": True} if skipped else None)
+            await cache.invalidate(payload)
 
 
 class TestCollectAll:

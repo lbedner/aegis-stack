@@ -12,97 +12,63 @@ running must be the entrypoint's own process (``exec``), and ``uv`` may run
 only as the one-off dev ``uv sync``, never as a resident parent.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
-import yaml
-from jinja2 import Environment, FileSystemLoader
 
-from aegis.core.component_files import get_copier_defaults, get_template_path
-from tests.core._compose import entrypoint_calls as _run
-
-SLUG = "{{ project_slug }}"
+from tests.core._compose import app_services, compose, entrypoint_calls, render
 
 
-def _render(rel: str, **overrides: Any) -> str:
-    env = Environment(
-        loader=FileSystemLoader(str(get_template_path())), keep_trailing_newline=True
-    )
-    ctx = {**get_copier_defaults(), "project_slug": "demo", **overrides}
-    return env.get_template(f"{SLUG}/{rel}").render(ctx)
-
-
-ROLES = [
-    pytest.param(["webserver"], {}, "python", id="webserver"),
-    pytest.param(["scheduler"], {"include_scheduler": True}, "python", id="scheduler"),
-    pytest.param(
-        ["worker", "system"],
-        {"include_worker": True, "worker_backend": "arq"},
-        "python",
-        id="worker-arq",
-    ),
-    pytest.param(
-        ["worker", "system"],
-        {"include_worker": True, "worker_backend": "taskiq"},
-        "taskiq",
-        id="worker-taskiq",
-    ),
-    pytest.param(
-        ["worker", "system"],
-        {"include_worker": True, "worker_backend": "dramatiq"},
-        "dramatiq",
-        id="worker-dramatiq",
-    ),
-]
-
-
-@pytest.mark.parametrize(("role", "ctx", "program"), ROLES)
-def test_production_execs_the_program_and_never_runs_uv(
-    tmp_path: Path, role: list[str], ctx: dict[str, Any], program: str
+@pytest.mark.parametrize(
+    ("env", "syncs"),
+    [
+        ({}, []),
+        # ``uv add`` on the host lands on a restart.
+        ({"APP_ENV": "dev"}, ["sync"]),
+    ],
+)
+@pytest.mark.parametrize(
+    ("role", "backend", "program"),
+    [
+        (["webserver"], None, "python"),
+        (["scheduler"], None, "python"),
+        (["worker", "system"], "arq", "python"),
+        (["worker", "system"], "taskiq", "taskiq"),
+        (["worker", "system"], "dramatiq", "dramatiq"),
+    ],
+)
+def test_the_program_takes_the_entrypoints_place(
+    tmp_path: Path,
+    role: list[str],
+    backend: str | None,
+    program: str,
+    env: dict[str, str],
+    syncs: list[str],
 ) -> None:
-    calls = _run(tmp_path, role, {}, **ctx)
+    answers = {"include_worker": True, "include_scheduler": True}
+    answers |= {"worker_backend": backend} if backend else {}
 
-    assert not [c for c in calls if c["cmd"] == "uv"], calls
-    assert calls[-1]["cmd"] == program
-    assert calls[-1]["exec"], "the program must replace the entrypoint (exec)"
+    calls = entrypoint_calls(tmp_path, role, env, **answers)
 
-
-@pytest.mark.parametrize(("role", "ctx", "program"), ROLES)
-def test_dev_syncs_once_then_execs_the_program(
-    tmp_path: Path, role: list[str], ctx: dict[str, Any], program: str
-) -> None:
-    """``uv add`` on the host still lands on restart: one ``uv sync``, which
-    exits, then the program (under its reloader) replaces the entrypoint."""
-    calls = _run(tmp_path, role, {"APP_ENV": "dev"}, **ctx)
-
-    uv = [c for c in calls if c["cmd"] == "uv"]
-    assert [c["args"].split()[0] for c in uv] == ["sync"], calls
-    assert not uv[0]["exec"]
-    assert calls[-1]["cmd"] in (program, "python")  # python: the dev supervisor
+    uv = [call for call in calls if call["cmd"] == "uv"]
+    assert [call["args"].split()[0] for call in uv] == syncs
+    assert not any(call["exec"] for call in uv)
+    # In dev a reloader of ours may be over it.
+    assert calls[-1]["cmd"] in ({program, "python"} if env else {program})
     assert calls[-1]["exec"]
 
 
 def test_the_image_runs_the_entrypoint_directly() -> None:
-    dockerfile = (get_template_path() / SLUG / "Dockerfile.jinja").read_text()
-    entrypoint = next(
-        line for line in dockerfile.splitlines() if line.startswith("ENTRYPOINT")
-    )
-    assert json.loads(entrypoint.removeprefix("ENTRYPOINT").strip())[0] != "uv"
+    lines = render("Dockerfile.jinja").splitlines()
+    [entrypoint] = [line for line in lines if line.startswith("ENTRYPOINT")]
+    assert json.loads(entrypoint.removeprefix("ENTRYPOINT"))[0] != "uv"
 
 
 def test_every_app_container_has_an_init() -> None:
     """Whatever is PID 1 must reap the orphans granian, taskiq and dramatiq
     leave behind, and pass signals on; the program itself does neither."""
-    compose = yaml.safe_load(
-        _render(
-            "docker-compose.yml.jinja",
-            include_worker=True,
-            include_scheduler=True,
-            include_redis=True,
-        )
-    )
-    assert compose["x-app"].get("init") is True
+    answers = {"include_worker": True, "include_scheduler": True, "include_redis": True}
+    services = app_services(compose(**answers))
+    assert {"scheduler", "worker-system"} <= services.keys()
+    assert all(each["init"] is True for each in services.values())

@@ -16,9 +16,13 @@ from __future__ import annotations
 from typing import Any
 
 import flet as ft
+import pytest
 
 from app.components.frontend.dashboard.modals.finance_modal.transactions_panel.rows import (
     RegisterRowBuilder,
+)
+from app.components.frontend.dashboard.modals.finance_modal.transactions_view import (
+    register_columns,
 )
 
 
@@ -104,6 +108,21 @@ class TestTheRowShape:
         every = _builder(all_accounts=True)
         assert len(every.row("txn", TXN)) == len(one.row("txn", TXN)) + 1
         assert len(every.row("trade", trade)) == len(one.row("trade", trade)) + 1
+
+    @pytest.mark.parametrize("all_accounts", [False, True])
+    @pytest.mark.parametrize("kind", ["txn", "trade"])
+    def test_each_row_matches_the_register_columns(
+        self, kind: str, all_accounts: bool
+    ) -> None:
+        """A cell dropped from both kinds would still match each other,
+        so compare each row directly against ``register_columns``."""
+        record = (
+            TXN
+            if kind == "txn"
+            else {"trade_date": "2026-09-18", "type": "buy", "amount": 1000}
+        )
+        row = _builder(all_accounts=all_accounts).row(kind, record)
+        assert len(row) == len(register_columns(all_accounts))
 
     def test_a_trade_is_not_categorised(self) -> None:
         """Trades are position moves, not spending - the category cell

@@ -1,4 +1,4 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}"""The approval queue as a list (#1368): every waiting card, and the cards
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""The approval queue as a list (#1368): every waiting card, and the cards
 that decide many rows at once.
 
 A batch (rows proposed together) is one card, and so are waiting cards of
@@ -9,10 +9,12 @@ only the rows the reader saw, ``_decide_kind``). A single card is
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, Response
+from markupsafe import Markup
 from sqlmodel.ext.asyncio.session import AsyncSession
 from starlette.datastructures import FormData
 
@@ -21,6 +23,7 @@ from app.components.web_frontend.rendering import templates, trigger
 from app.components.web_frontend.routes.partials.changes import (
     PATH,
     RESOLVED,
+    CardView,
     batch_url,
     card_missing,
     card_views,
@@ -32,36 +35,67 @@ from app.core.chat_transcript import batch_outcome
 from app.core.db import get_async_db
 from app.services import change_queue
 from app.services.change_queue import PendingChange
-from app.services.change_queue.deps import found_batch, owned_batch
+from app.services.change_queue.deps import (
+    decided_batch,
+    found_batch,
+    refuse_outsiders,
+)
 from app.services.shared.deps import get_owner_user_id
 
 router = APIRouter(prefix=PATH)
 
 
-Shape = Callable[[list[dict[str, Any]]], dict[str, Any]]
+@dataclass(frozen=True)
+class CardGroup:
+    """Batch rows sharing the same face and lines, folded together."""
+
+    rows: list[CardView]
+    shared: list[tuple[str, str | Markup]]
+    face: dict[str, Any] | None
+    total: int | None
+    span: str | None
+
+
+@dataclass(frozen=True)
+class BatchCard:
+    """A batch or a kind of waiting changes rendered as one card."""
+
+    ids: list[int]
+    batch_id: str
+    url: str
+    refresh: str | Markup
+    title: str
+    by: str | None
+    rows: list[CardView]
+    groups: list[CardGroup]
+    pending: bool
+    outcome: str | None
+
+
+Shape = Callable[[list[CardView]], CardView | BatchCard]
 
 
 def _batch_shape(
-    batch_id: str, views: list[dict[str, Any]], url: str | None = None, on: str = "card"
-) -> dict[str, Any]:
+    batch_id: str, views: list[CardView], url: str | None = None, on: str = "card"
+) -> BatchCard:
     """One batch as its card shows it: every row, one decision, rows that
     say the same thing folded together (``_groups``), and once decided, its
     outcome. ``ids``, the rows still waiting, go back with the decision
     (``_decide_kind``)."""
-    pending = [v["id"] for v in views if v["status"] == "pending"]
+    pending = [v.id for v in views if v.status == "pending"]
     url = url or batch_url(batch_id)
-    return {
-        "ids": pending,
-        "batch_id": batch_id,
-        "url": url,
-        "refresh": redraws(url, on) if any(v["edit"] for v in views) else "",
-        "title": views[0]["title"],
-        "by": views[0]["by"],
-        "rows": views,
-        "groups": _groups(views),
-        "pending": bool(pending),
-        "outcome": None if pending else batch_outcome(v["outcome"] for v in views),
-    }
+    return BatchCard(
+        ids=pending,
+        batch_id=batch_id,
+        url=url,
+        refresh=redraws(url, on) if any(v.edit for v in views) else "",
+        title=views[0].title,
+        by=views[0].by,
+        rows=views,
+        groups=_groups(views),
+        pending=bool(pending),
+        outcome=None if pending else batch_outcome(v.outcome for v in views),
+    )
 
 
 def _kind_shape(change_type: str) -> Shape:
@@ -87,40 +121,43 @@ def _kinds(rows: list[PendingChange]) -> dict[str, list[PendingChange]]:
     return kinds
 
 
-def _groups(views: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _groups(views: list[CardView]) -> list[CardGroup]:
     """A batch's rows folded into groups of the same change, in first-seen
     order: rows whose face and lines match but for the subject (which one
     it is about) read once, with ``shared`` those lines, what their
     subjects' amounts come to and the dates they span. A group carries its
     rows, so each one's skip survives behind the fold; one row is never a
     group."""
-    found: dict[Any, list[dict[str, Any]]] = {}
+    found: dict[Any, list[CardView]] = {}
     for view in views:
-        rest = tuple((label, str(value)) for label, value in view["display"])
-        face = (view["face"] or {}).get("name")
-        found.setdefault((face, rest) if rest else view["id"], []).append(view)
+        rest = tuple((label, str(value)) for label, value in view.display)
+        face = (view.face or {}).get("name")
+        found.setdefault((face, rest) if rest else view.id, []).append(view)
     return [_group(rows) for rows in found.values()]
 
 
-def _group(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    amounts = [row["amount_cents"] for row in rows]
-    dates = sorted(row["at"] for row in rows if row["at"])
-    return {
-        "rows": rows,
-        "shared": rows[0]["display"],
-        "face": rows[0]["face"],
-        "total": None if None in amounts else sum(amounts),
-        "span": " - ".join(dict.fromkeys(short_date(d) for d in (dates[0], dates[-1])))
+def _group(rows: list[CardView]) -> CardGroup:
+    amounts = [row.amount_cents for row in rows if row.amount_cents is not None]
+    dates = sorted(row.at for row in rows if row.at)
+    return CardGroup(
+        rows=rows,
+        shared=rows[0].display,
+        face=rows[0].face,
+        total=sum(amounts) if len(amounts) == len(rows) else None,
+        span=" - ".join(dict.fromkeys(short_date(d) for d in (dates[0], dates[-1])))
         if dates
         else None,
-    }
+    )
 
 
-async def waiting_cards(db: AsyncSession, owner: int | None) -> list[dict[str, Any]]:
+async def waiting_cards(
+    db: AsyncSession, owner: int | None, service: str | None = None
+) -> list[CardView | BatchCard]:
     """Every card still waiting for ``owner``, a batch as one card (every
     batch read in one query) and so are cards of one kind proposed on their
-    own: what ``partials/changes/review.html`` draws."""
-    rows = await change_queue.list_changes(db, owner_user_id=owner, status="pending")
+    own: what ``partials/changes/review.html`` draws. With ``service``, only
+    its own."""
+    rows = await change_queue.list_changes(db, owner_user_id=owner, service=service)
     ids = [*{row.batch_id for row in rows if row.batch_id}]
     batches: dict[str, list[PendingChange]] = {}
     if ids:
@@ -138,7 +175,7 @@ async def waiting_cards(db: AsyncSession, owner: int | None) -> list[dict[str, A
             groups.append(batches.pop(row.batch_id))
     # Every card on the page is described in one pass.
     views = iter(await card_views(db, [row for group in groups for row in group]))
-    cards = []
+    cards: list[CardView | BatchCard] = []
     for group in groups:
         shown = [next(views) for _ in group]
         if group[0].batch_id:
@@ -151,13 +188,16 @@ async def waiting_cards(db: AsyncSession, owner: int | None) -> list[dict[str, A
 @router.get("", response_class=HTMLResponse)
 async def review(
     request: Request,
+    service: str | None = None,
     db: AsyncSession = Depends(get_async_db),
     owner: int | None = Depends(get_owner_user_id),
 ) -> Response:
+    """The drawer's list, or the cards alone for the page of one ``service``."""
+    name = "review" if service else "waiting"
     return templates.TemplateResponse(
         request,
-        "partials/changes/waiting.html",
-        {"cards": await waiting_cards(db, owner)},
+        f"partials/changes/{name}.html",
+        {"cards": await waiting_cards(db, owner, service)},
     )
 
 
@@ -206,7 +246,7 @@ async def show_batch(
 async def approve_batch(
     request: Request,
     batch_id: str,
-    rows: list[PendingChange] = Depends(owned_batch),
+    rows: list[PendingChange] = Depends(decided_batch),
     db: AsyncSession = Depends(get_async_db),
 ) -> Response:
     return await _decide(db, rows, _batch(batch_id), await request.form())
@@ -215,7 +255,7 @@ async def approve_batch(
 @router.post("/batch/{batch_id}/reject", response_class=HTMLResponse)
 async def reject_batch(
     batch_id: str,
-    rows: list[PendingChange] = Depends(owned_batch),
+    rows: list[PendingChange] = Depends(decided_batch),
     db: AsyncSession = Depends(get_async_db),
 ) -> Response:
     return await _decide(db, rows, _batch(batch_id))
@@ -258,6 +298,7 @@ async def _decide_kind(
 ) -> Response:
     """Only the rows the reader saw (``change_ids``): one proposed after the
     page drew waits for its own look."""
+    refuse_outsiders(request, change_type)
     # ponytail: every waiting row of the kind in one request (192 contacts
     # here); cap at change_queue's MAX_BATCH_SIZE or enqueue if it drags.
     form = await request.form()

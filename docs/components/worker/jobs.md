@@ -7,7 +7,7 @@ A worker runs the work. **Jobs** are how the rest of the application - an API ca
 
 ## What You Get
 
-- **`GET /api/v1/jobs`** - every job the process knows about, running first, newest first
+- **`GET /api/v1/jobs`** - every job the process knows about, running first, newest first (admins only with auth, as is the stream of all of them)
 - **`GET /api/v1/jobs/{id}`** - one job's current state
 - **Two SSE streams** - `/api/v1/jobs/events` for all of them, `/api/v1/jobs/{id}/events` for one
 - **The same shape either way** - a job that ran in-process and a job that ran on a worker are the same record, so a caller never asks which happened

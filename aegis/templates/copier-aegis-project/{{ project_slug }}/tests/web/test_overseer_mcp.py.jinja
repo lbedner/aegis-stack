@@ -13,7 +13,7 @@ from app.components.web_frontend import overseer_mcp
 from app.core.config import settings
 from app.core.tools import load_tools, register_tool
 from app.services.system.models import ComponentStatus, ComponentStatusType
-from tests.web.dom import one, select, text
+from tests.web.dom import button, one, select, text
 from tests.web.overseer import on_session, page_html, sign_in, status_with
 
 PAGE = "/overseer/components/mcp"
@@ -227,7 +227,7 @@ def test_a_new_token_is_shown_once(
     assert shown.status_code == 200, shown.text
     assert made == [(VIEWER, "laptop", "propose")]
     assert "mcp_the-value-shown-once" in text(one(shown.text, "#mcp-token-value"))
-    done = next(b for b in select(shown.text, "button") if text(b) == "Done")
+    done = button(shown.text, "Done")
     assert done.get("@click") == "$el.closest('dialog').close()"  # not escaped
 
 

@@ -193,6 +193,7 @@ CONNECTION_OWNERS = {
     "complete_snaptrade_connect": "snaptrade_sync.lifecycle",
     "sync_snaptrade_connection": "snaptrade_sync.sync",
     "disconnect_connection": "registry",
+    "revokes_for_owner": "registry",
     "sync_owner_connections": "registry",
     "sync_one_connection": "registry",
     "list_provider_connections": "common",

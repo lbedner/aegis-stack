@@ -13,7 +13,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.db import release_lock
 from app.core.time import utcnow
 from app.services.shared.queries import chunks, upsert
-from app.services.tracker.adapters.base import Fetched
+from app.services.tracker.adapters.base import Fetched, Sent
 from app.services.tracker.adapters.registry import provider_for
 from app.services.tracker.models import (
     ItemFields,
@@ -37,7 +37,7 @@ async def sync_source(db: AsyncSession, source: TrackerSource) -> TrackerSource:
     try:
         async with aclosing(provider_for(source.provider).fetch(source)) as parts:
             async for part in parts:
-                await _keep(db, source.id, part)
+                await keep(db, source.id, part)
                 source.cursor = part.cursor
                 db.add(source)
                 await db.commit()
@@ -54,9 +54,9 @@ async def sync_source(db: AsyncSession, source: TrackerSource) -> TrackerSource:
     return source
 
 
-async def _keep(db: AsyncSession, source_id: int, part: Fetched) -> None:
+async def keep(db: AsyncSession, source_id: int, part: Fetched | Sent) -> None:
     await _upsert(db, TrackerMilestone, source_id, part.milestones)
-    if part.every_milestone:
+    if isinstance(part, Fetched) and part.every_milestone:
         here = [m.key for m in part.milestones]
         await db.execute(
             delete(TrackerMilestone).where(

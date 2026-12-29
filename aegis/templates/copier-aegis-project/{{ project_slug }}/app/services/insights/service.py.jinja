@@ -10,6 +10,9 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import Any
 
+{% if insights_per_user -%}
+from sqlmodel import col, delete, select
+{% endif -%}
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.time import today
@@ -19,6 +22,9 @@ from .constants import MetricKeys, Periods
 from .models import (
     EVENT_TYPE_LABELS,
     EventOrigin,
+{%- if insights_per_user %}
+    Goal,
+{%- endif %}
     InsightEvent,
     InsightMetric,
     InsightMetricType,
@@ -317,6 +323,29 @@ class InsightService:
             "total_metrics": total_metrics,
         }
 
+{% if insights_per_user %}
+    async def forget_user(self, user_id: int) -> None:
+        """Drop every project, metric, goal and event owned by ``user_id``."""
+        owned_projects = select(Project.id).where(Project.owner_user_id == user_id)
+        await self.db.exec(
+            delete(InsightMetric).where(
+                col(InsightMetric.project_id).in_(owned_projects)
+            )
+        )
+        await self.db.exec(
+            delete(Goal).where(
+                (col(Goal.user_id) == user_id) | col(Goal.project_id).in_(owned_projects)
+            )
+        )
+        await self.db.exec(
+            delete(InsightEvent).where(
+                (col(InsightEvent.created_by_user_id) == user_id)
+                | col(InsightEvent.project_id).in_(owned_projects)
+            )
+        )
+        await self.db.exec(delete(Project).where(Project.owner_user_id == user_id))
+
+{% endif %}
     # -------------------------------------------------------------------
     # Internal helpers
     # -------------------------------------------------------------------

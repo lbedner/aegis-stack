@@ -96,16 +96,20 @@ await client.post(
 
 ### Listing active subscriptions
 
+With the auth service, whoever is signed in sees their own (an admin, everyone's), so send their token; without it, leave the header out:
+
 ```bash
-curl "http://localhost:8000/api/v1/payment/subscriptions?status=active"
+curl "http://localhost:8000/api/v1/payment/subscriptions?status=active" \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 ### Cancelling at period end
 
 ```python
-async def cancel_user_subscription(db: AsyncSession, subscription_id: int) -> None:
+async def cancel_user_subscription(token: str, subscription_id: int) -> None:
     await client.post(
-        f"http://localhost:8000/api/v1/payment/subscriptions/{subscription_id}/cancel"
+        f"http://localhost:8000/api/v1/payment/subscriptions/{subscription_id}/cancel",
+        headers={"Authorization": f"Bearer {token}"},
     )
 ```
 
@@ -113,10 +117,11 @@ The subscription keeps billing until `current_period_end`, then Stripe stops. Th
 
 ## Refunding a Charge
 
-Full refund:
+With the auth service, `$TOKEN` is an admin's. Full refund:
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/payment/refund/42 \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"reason": "requested_by_customer"}'
 ```
@@ -125,6 +130,7 @@ Partial refund (amount in cents):
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/payment/refund/42 \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"amount": 500, "reason": "requested_by_customer"}'
 ```
@@ -203,7 +209,8 @@ class FraudAwarePaymentService(PaymentService):
 List disputes that need attention (from the CLI, an admin page, or a cron job):
 
 ```bash
-curl "http://localhost:8000/api/v1/payment/disputes?status=open"
+curl "http://localhost:8000/api/v1/payment/disputes?status=open" \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 Or in code:

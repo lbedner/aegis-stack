@@ -40,10 +40,10 @@ from app.models.org import (
 from app.services.auth.service import (
     get_current_user_from_token,
 {%- if include_auth_rbac %}
-    require_role,
 {%- endif %}
 )
 from app.services.auth.deps import get_session_token
+from app.services.shared.deps import get_admin_reader
 from app.services.auth.service import (
     InviteService,
     MembershipService,
@@ -168,13 +168,12 @@ async def list_my_orgs(
     return [OrgResponse.model_validate(org) for org in orgs]
 
 
-@router.get("/all", response_model=list[OrgResponse])
+@router.get(
+    "/all",
+    response_model=list[OrgResponse],
+    dependencies=[Depends(get_admin_reader)],
+)
 async def list_all_orgs(
-{% if include_auth_rbac %}
-    user=Depends(require_role("admin")),
-{% else %}
-    user=Depends(_get_current_user),
-{% endif %}
     org_service: OrgService = Depends(get_org_service),
 ) -> list[OrgResponse]:
     """List all organizations. Requires admin role."""
@@ -182,13 +181,12 @@ async def list_all_orgs(
     return [OrgResponse.model_validate(org) for org in orgs]
 
 
-@router.get("/memberships", response_model=list[UserMembershipResponse])
+@router.get(
+    "/memberships",
+    response_model=list[UserMembershipResponse],
+    dependencies=[Depends(get_admin_reader)],
+)
 async def list_all_memberships(
-{% if include_auth_rbac %}
-    user=Depends(require_role("admin")),
-{% else %}
-    user=Depends(_get_current_user),
-{% endif %}
     membership_service: MembershipService = Depends(get_membership_service),
 ) -> list[UserMembershipResponse]:
     """List all memberships with org names. Requires admin role."""

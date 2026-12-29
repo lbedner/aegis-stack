@@ -90,9 +90,18 @@ opened at `localhost`, `127.0.0.1` or `[::1]`; anywhere else it is refused
 and its controls hidden, with a line saying why. With auth, every Overseer page, live stream and action is open
 to admins only, not to every signed-in account. An admin is:
 
-- an account whose email is in `ADMIN_USER_EMAILS`, or
+- an account whose email is in `ADMIN_USER_EMAILS` and verified, or
 - an account with the `admin` role, when the auth service runs at the RBAC
-  level (`auth[rbac]`).
+  level (`auth[rbac]`) or above.
+
+The Flet dashboard (`/dashboard`) asks the same.
+
+Anyone may sign up with an address nobody has yet, so one on the list counts
+only once it is verified. The app sends no verification email of its own: make
+the account from the server's shell
+(`my-app auth create-user --email you@example.com`), promote one you already
+have (`my-app auth promote-user --email you@example.com`), or sign in with
+GitHub or Google.
 
 With `AUTH_ENABLED=false` (local development) the Overseer opens without
 signing in: a request with no session resolves to the dev user, an admin.
@@ -114,8 +123,8 @@ non-admin, so a new page cannot skip it; without auth,
 for API routes you protect yourself, uses the same definition (`is_admin`); the
 API's built-in operator routes keep their own checks.
 
-Basic auth has no email verification step. New registrations are ready
-immediately and the registration form redirects to `/overseer`. Email based
+Basic auth has no page to verify an email on. New registrations are ready
+immediately, unverified, and the registration form redirects to `/overseer`. Email based
 password reset is also absent from basic auth because this configuration has
 no mail delivery; signed-in password changes remain available.
 

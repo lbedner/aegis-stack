@@ -561,11 +561,11 @@ async def test_speech_plays_into_the_mic_and_says_how_long(page: Page) -> None:
 async def test_speech_still_being_made_plays_piece_after_piece(page: Page) -> None:
     """A live voice sends its speech in pieces as it is made: each plays
     after the one before, and the page says how much is still to play."""
-    first = await card.stream(page, _pcm(0.25, 24_000), 24_000)
     sent = time.monotonic()
+    first = await card.stream(page, _pcm(0.25, 24_000), 24_000)
     second = await card.stream(page, _pcm(0.25, 24_000), 24_000)
     # Some of the first piece has played by the time the second is queued:
-    # at most as long as the second took to send.
+    # at most as long as the two took to send.
     played = time.monotonic() - sent
 
     assert first == pytest.approx(0.25, abs=0.05)

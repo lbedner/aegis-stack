@@ -16,9 +16,16 @@ from app.components.web_frontend import overseer_tracker  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.core.time import today  # noqa: E402
 from app.services.system.models import ComponentStatus  # noqa: E402
-from tests._tracker import REPO, FakeRepo, issue, milestone  # noqa: E402
+from tests._tracker import (  # noqa: E402
+    REPO,
+    FakeRepo,
+    issue,
+    milestone,
+    run_by_admins,
+)
 from tests.web.dom import (  # noqa: E402
     asked,
+    button,
     facts,
     figures,
     none,
@@ -42,6 +49,7 @@ overseer = overseer_with(
 @pytest.fixture
 def repo(monkeypatch: pytest.MonkeyPatch) -> FakeRepo:
     """``acme/app`` with a milestone under way, one done, and its work."""
+    run_by_admins(monkeypatch)
     fake = FakeRepo(monkeypatch)
     late = (today() - timedelta(days=3)).isoformat()
     fake.milestones = [
@@ -72,7 +80,7 @@ def _add(client: TestClient) -> str:
 def _verb(html: str, label: str) -> Any:
     """The one source's ``label`` in its options menu."""
     (row,) = table_rows(html, "#tracker-sources table")
-    return next(b for b in select(row["Actions"], "button") if text(b) == label)
+    return button(row["Actions"], label)
 
 
 @pytest.fixture
@@ -129,22 +137,22 @@ def test_a_failed_sync_is_said_and_stays_on_its_source(
 
 
 def test_a_source_is_removed_once_confirmed(synced: TestClient) -> None:
-    title, button = asked(synced, _verb(_get(synced), "Remove"))
+    title, confirm = asked(synced, _verb(_get(synced), "Remove"))
     assert REPO in title
-    assert synced.delete(button.get("hx-delete")).status_code == 204
+    assert synced.delete(confirm.get("hx-delete")).status_code == 204
     none(_get(synced), "#tracker-sources table")
     # Gone since, from another tab: said, and no longer drawn.
-    assert synced.delete(button.get("hx-delete")).status_code == 404
-    late = synced.post(button.get("hx-delete") + "/sync")
+    assert synced.delete(confirm.get("hx-delete")).status_code == 404
+    late = synced.post(confirm.get("hx-delete") + "/sync")
     assert triggers(late)["toast"]["tone"] == "error"
 
 
 def test_a_source_the_settings_name_says_where_to_remove_it(
     synced: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _, button = asked(synced, _verb(_get(synced), "Remove"))
+    _, confirm = asked(synced, _verb(_get(synced), "Remove"))
     monkeypatch.setattr(settings, "TRACKER_GITHUB_REPOS", REPO)
-    refused = synced.delete(button.get("hx-delete"))
+    refused = synced.delete(confirm.get("hx-delete"))
     assert refused.status_code == 409
     assert "TRACKER_GITHUB_REPOS" in refused.json()["detail"]
 
@@ -234,3 +242,112 @@ def test_an_address_that_names_no_item_opens_none(
     synced: TestClient, wanted: str
 ) -> None:
     assert not _drawer_url(_get(synced, "items", f"item={wanted}"))
+
+
+def _opener(html: str, label: str) -> str:
+    return button(html, label).get("hx-get")
+
+
+def _sent(client: TestClient, form: str, **typed: str) -> Any:
+    """``form`` sent as a browser would: what it holds, then ``typed``."""
+    (sheet,) = select(client.get(form).text, "form")
+    held = {
+        f.get("name"): f.text or "" if f.tag == "textarea" else f.get("value") or ""
+        for f in sheet.cssselect("input[name], textarea[name]")
+    }
+    held |= {
+        s.get("name"): s.cssselect("option[selected]")[0].get("value")
+        for s in sheet.cssselect("select")
+    }
+    # A browser ends a textarea's lines its own way.
+    held = {k: v.replace("\n", "\r\n") for k, v in held.items()}
+    return client.post(sheet.get("hx-post"), data=held | typed)
+
+
+def _approve(client: TestClient, card: str) -> str:
+    return client.post(button(card, "Approve").get("hx-post")).text
+
+
+def test_a_new_item_is_made_once_its_card_is_approved(
+    synced: TestClient, repo: FakeRepo
+) -> None:
+    form = _opener(_get(synced, "items", "source=1&milestone=7"), "New item")
+    body = "As CSV → PDF\n\n- one\n  - two"
+    card = _sent(synced, form, title="Export invoices", body=body).text
+    assert facts(card, "[data-change]") == {
+        "In": REPO,
+        "Milestone": "#7 Launch",
+        "Text": "As CSV → PDF - one - two",
+    }
+    # Read as it was typed: the lines are what is approved.
+    said = [w.text_content() for w in select(card, "[data-will]")]
+    assert body in said
+    assert repo.made == []
+    done = _approve(synced, card)
+    assert "Approved" in done
+    assert "acme/app/issues/" in one(done, "[data-note] a").get("href")
+    assert [path for _, path, _ in repo.made] == ["/issues"]
+    assert "Export invoices" in _titles(_get(synced, "items"))
+
+
+def test_an_item_is_commented_on_and_moved_from_its_drawer(
+    synced: TestClient, repo: FakeRepo
+) -> None:
+    drawer = synced.get("/partials/overseer/tracker/items/1/1/drawer").text
+    _approve(synced, _sent(synced, _opener(drawer, "Comment"), body="Seen").text)
+    _approve(synced, _sent(synced, _opener(drawer, "Move"), milestone="").text)
+    assert [(path, body) for _, path, body in repo.made] == [
+        ("/issues/1/comments", {"body": "Seen"}),
+        ("/issues/1", {"milestone": None}),
+    ]
+
+
+def test_a_milestones_edit_sends_only_what_was_changed(
+    overseer: TestClient, repo: FakeRepo
+) -> None:
+    repo.milestones[1]["description"] = "One\nTwo"
+    overseer.post(_verb(_add(overseer), "Sync now").get("hx-post"))
+    form = _opener(_get(overseer, "items", "source=1&milestone=7"), "Edit")
+    untouched = _sent(overseer, form)
+    assert untouched.status_code == 422
+    assert "Change its title, description or due date" in untouched.text
+    _approve(overseer, _sent(overseer, form, title="Launch day", due_on="").text)
+    edits = {"title": "Launch day", "due_on": None}
+    assert repo.made == [("PATCH", "/milestones/7", edits)]
+
+
+def test_what_waits_is_listed_on_the_overview(
+    synced: TestClient, repo: FakeRepo
+) -> None:
+    drawer = synced.get("/partials/overseer/tracker/items/1/1/drawer").text
+    _sent(synced, _opener(drawer, "Comment"), body="Later")
+    html = _get(synced)
+    waiting = one(html, "#tracker-waiting [hx-get]").get("hx-get")
+    cards = synced.get(waiting).text
+    assert facts(cards, "[data-change]")["Comment"] == "Later"
+    # Deciding one draws the Overview again.
+    assert one(html, "#tracker-overview [data-redraws]").get("hx-get") == PAGE
+    # Another service's page does not show the tracker's.
+    other = synced.get(waiting.replace("tracker", "finance")).text
+    none(other, "[data-change]")
+
+
+def test_with_several_sources_a_new_item_asks_for_one(synced: TestClient) -> None:
+    synced.post(SOURCES, data={"location": "acme/other"})
+    everywhere = select(_get(synced, "items"), "button")
+    assert "New item" not in [text(b) for b in everywhere]
+    assert _opener(_get(synced, "items", "source=1"), "New item")
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "9/tracker.create_item",
+        "1/tracker.nonsense",
+        "1/tracker.comment?item=999",
+        "1/tracker.move_item?item=x",
+        "1/tracker.update_milestone?milestone=999",
+    ],
+)
+def test_there_is_no_form_for_what_is_not_there(synced: TestClient, form: str) -> None:
+    assert synced.get(f"/partials/overseer/tracker/changes/{form}").status_code == 404

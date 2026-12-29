@@ -1,12 +1,15 @@
 """The tracker over HTTP: a repo is added, synced and read back."""
 
+from importlib.util import find_spec
+
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
 from app.core.config import settings
-from tests._audit import as_admin
+from tests._audit import as_admin, at_localhost
 from tests._crud import AnOperators, Creates, Deletes, with_sign_in
-from tests._tracker import REPO, FakeRepo, issue, milestone
+from tests._tracker import REPO, FakeRepo, issue, milestone, run_by_admins
 
 # Each test adds a source, syncs it and reads it back.
 pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
@@ -76,3 +79,50 @@ def test_a_stranger_reads_nothing(client: TestClient) -> None:
     included."""
     for path in ("counts", "milestones", "items"):
         assert client.get(f"{TRACKER}/{path}").status_code == 401
+
+
+def test_a_change_is_proposed_and_made_over_the_queues_own_routes(
+    authenticated_client: TestClient, repo: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = as_admin(authenticated_client)
+    run_by_admins(monkeypatch)
+    repo.issues = [issue(1, "Login is broken")]
+    client.post(f"{TRACKER}/sources/{_add(client)}/sync")
+    payload = {"source": REPO, "item": 1, "body": "Seen"}
+    filed = client.post(
+        "/api/v1/changes", json={"change_type": "tracker.comment", "payload": payload}
+    )
+    assert filed.status_code == 200, filed.text
+    assert repo.made == []
+    done = client.post(f"/api/v1/changes/{filed.json()['id']}/approve").json()
+    assert done["status"] == "approved" and "issues/1" in done["note"]
+    assert repo.made == [("POST", "/issues/1/comments", {"body": "Seen"})]
+
+
+@pytest.mark.skipif(
+    find_spec("app.models.user") is not None, reason="the queue asks for an admin"
+)
+def test_with_no_sign_in_a_change_is_the_dev_builds_alone(
+    app: FastAPI, client: TestClient, repo: FakeRepo
+) -> None:
+    """What a stranger could otherwise do: write with the app's own token."""
+    repo.issues = [issue(1, "Login is broken")]
+    here = at_localhost(app)
+    client = as_admin(client)
+    client.post(f"{TRACKER}/sources/{_add(client)}/sync")
+    change = {
+        "change_type": "tracker.comment",
+        "payload": {"source": REPO, "item": 1, "body": "Spam"},
+    }
+    filed = here.post("/api/v1/changes", json=change)
+    assert filed.status_code == 200, filed.text
+    card = filed.json()["id"]
+    refused = [
+        client.post("/api/v1/changes", json=change),
+        client.post(f"/api/v1/changes/{card}/approve"),
+        client.post(f"/api/v1/changes/{card}/reject"),
+        client.post("/partials/changes/kind/tracker.comment/approve"),
+        client.post(f"/partials/changes/{card}/approve"),
+    ]
+    assert [r.status_code for r in refused] == [403] * 5
+    assert repo.made == []

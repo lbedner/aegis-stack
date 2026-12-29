@@ -468,6 +468,8 @@ MESSAGES: dict[str, str] = {
     "auth.invalid_role": "Error: '{role}' is not a valid role. Valid roles: {valid}",
     "auth.user_promoted": "Updated {email}: role {previous} -> {role}",
     "auth.promote_user_failed": "Error: Failed to promote user: {error}",
+    "auth.promoted_unproved": "Whoever signed up with {email} keeps their password. If that was not you, delete the account and make your own with auth create-user.",
+    "auth.user_vouched": "Verified {email}.",
     # Help text
     "auth.help": "Authentication management commands",
     "auth.help_create_user": "Create an account; its password is asked, hidden, twice.",
@@ -480,6 +482,7 @@ MESSAGES: dict[str, str] = {
     "auth.help_create_test_users": "Create multiple test users for development and testing.",
     "auth.help_list_users": "List all users in the system.",
     "auth.help_promote_user": "Change a user's role (e.g. promote to admin).",
+    "auth.help_vouch_for_user": "Verify an account's address, so ADMIN_USER_EMAILS counts for it.",
     "auth.opt_email": "User email address (auto-increment: test@example.com, test1@example.com, etc.)",
     "auth.opt_password": "User password (generated if not provided)",
     "auth.opt_full_name": "User full name",

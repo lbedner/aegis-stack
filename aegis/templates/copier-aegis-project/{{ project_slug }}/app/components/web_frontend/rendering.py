@@ -105,7 +105,9 @@ def hx_dialog(url: str, extra: str = "") -> Markup:
     with ``htmx:targetError`` until the page is reloaded. Found live on
     a row-form's opener ("I can't open a new one until I refresh").
     Saying ``innerHTML`` here costs nothing and cannot be borrowed
-    against, and it fixes every opener at once."""
+    against, and it fixes every opener at once. What a form that filters
+    the page (``hx_replace``) selects and pushes is turned off alike: an
+    opener inside one opened empty, and put its own address in the bar."""
     return hx_into(url, DIALOG_BODY, extra)
 
 
@@ -121,7 +123,8 @@ def hx_into(url: str, target: str, extra: str = "", *, verb: str = "get") -> Mar
     """The attributes for "get ``url`` into ``target``" (or ``verb`` it):
     its swap stated (``hx_dialog`` says why), ``extra`` riding along."""
     return Markup(
-        f'hx-{verb}="{escape(url)}" hx-target="{target}" hx-swap="innerHTML" {extra}'
+        f'hx-{verb}="{escape(url)}" hx-target="{target}" hx-swap="innerHTML" '
+        f'hx-select="unset" hx-push-url="false" {extra}'
     )
 
 
@@ -265,7 +268,7 @@ def chips(
     param: str,
     choices: Iterable[tuple[str | None, str]],
     chosen: str | None,
-    **kept: str | None,
+    **kept: str | list[str] | None,
 ) -> list[dict[str, Any]]:
     """A filter's chips, for ``pages/overseer/_chips.html``: one per
     ``(key, label)`` choice, each a link to ``path`` with ``param`` set to

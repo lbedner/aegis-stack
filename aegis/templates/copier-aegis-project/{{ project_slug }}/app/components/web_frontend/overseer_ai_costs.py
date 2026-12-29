@@ -29,6 +29,7 @@ from . import overseer_ai_costs_views as views
 from .chat_surface import HAS_CALLS, HAS_VOICE
 from .overseer_access import user_names
 from .overseer_ai_common import section_url
+from .rendering import chips
 
 TABS = {
     "overview": "Overview",
@@ -126,6 +127,7 @@ async def _frame(
     picked = query.get("month")
     horizon = _horizon(query.get("horizon"))
     months = _months(await first_call(db), now) if tab in MONTH_TABS else []
+    shown = None if tab == "overview" else tab
     return {
         "tab": tab,
         "tabs": [
@@ -133,22 +135,21 @@ async def _frame(
             for key, label in TABS.items()
         ],
         "month_label": month.strftime("%B %Y"),
-        "chips": [
-            {
-                "label": m.strftime("%b %Y"),
-                "url": _url(tab, month=m.strftime("%Y-%m")),
-                "active": m == month,
-            }
-            for m in months
-        ],
-        "horizons": [
-            {
-                "label": f"{h} months",
-                "url": _url(tab, month=picked, horizon=str(h)),
-                "active": h == horizon,
-            }
-            for h in views.HORIZONS
-        ],
+        "chips": chips(
+            section_url("costs"),
+            "month",
+            [(m.strftime("%Y-%m"), m.strftime("%b %Y")) for m in months],
+            month.strftime("%Y-%m"),
+            tab=shown,
+        ),
+        "horizons": chips(
+            section_url("costs"),
+            "horizon",
+            [(str(h), f"{h} months") for h in views.HORIZONS],
+            str(horizon),
+            tab=shown,
+            month=picked,
+        ),
     }
 
 

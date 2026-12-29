@@ -1,0 +1,108 @@
+name: Live Services
+
+# A generated project's tests that need a real browser, Redis or Postgres.
+# Everywhere else they skip for want of one, so here a skip fails the run:
+# nightly, on demand, and on a pull request that changes one of them or the
+# code they test. The lists hold every such test
+# (tests/core/test_live_services_ci.py).
+
+on:
+  schedule:
+    - cron: '30 8 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/live-services.yml'
+      - '**/app/components/browser/**'
+      - '**/app/components/backend/error_tracking/**'
+      - '**/app/components/web_frontend/overseer_errors.py'
+      - '**/app/services/meetings/**'
+      - '**/app/services/system/errors/**'
+      - '**/app/services/system/ui_errors.py'
+      - '**/app/services/system/ui_logs.py'
+      - '**/tests/conftest.py.jinja'
+      - '**/tests/_*.py'
+      - '**/tests/components/test_browser.py'
+      - '**/tests/components/test_error_tracking_integration.py'
+      - '**/tests/services/test_error_store.py'
+      - '**/tests/services/test_meet_page.py'
+      - '**/tests/services/test_meetings_audio.py'
+      - '**/tests/services/test_meetings_card.py'
+      - '**/tests/services/test_meetings_search.py'
+      - '**/tests/services/test_meetings_tile.py'
+      - '**/tests/services/test_ui_errors.py'
+      - '**/tests/web/test_overseer_errors_live.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-services-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6390:6379
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      AEGIS_ERROR_TRACKING_REDIS_URL: redis://127.0.0.1:6390
+      AEGIS_ERROR_TRACKING_DOCKER_TEST: '1'
+      TEST_POSTGRES_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/postgres
+      TESTS: >-
+        tests/components/test_browser.py
+        tests/components/test_error_tracking_integration.py
+        tests/services/test_error_store.py
+        tests/services/test_meet_page.py
+        tests/services/test_meetings_audio.py
+        tests/services/test_meetings_card.py
+        tests/services/test_meetings_search.py
+        tests/services/test_meetings_tile.py
+        tests/services/test_ui_errors.py
+        tests/web/test_overseer_errors_live.py
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Generate a project with these tests
+        run: |
+          uv sync --python 3.11 --all-extras
+          uv run aegis init live --dev --no-interactive --yes \
+            --output-dir "$RUNNER_TEMP" \
+            -c "database[postgres],redis,htmx,browser,runner,deploy" -s "ai[postgres],meetings"
+
+      - name: Start its browser, and get the image its tests start
+        working-directory: ${{ runner.temp }}/live
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait browser
+          docker pull python:3.14-slim
+
+      - name: Run them, and fail on a skip
+        shell: bash
+        working-directory: ${{ runner.temp }}/live
+        run: |
+          uv run pytest $TESTS -n 4 -rs --tb=short | tee "$RUNNER_TEMP/ran.txt"
+          if grep '^SKIPPED' "$RUNNER_TEMP/ran.txt"; then
+            echo "::error::These need a browser, Redis or Postgres, and did not run"
+            exit 1
+          fi

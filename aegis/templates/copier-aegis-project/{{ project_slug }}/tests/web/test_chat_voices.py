@@ -487,12 +487,11 @@ class TestCalls:
         where = {"mode": chat_calls.CHAIN, "slot": chat_calls.THINKS}
         html = hx.get(VOICES, params={**where, "q": query}).text
 
-        box = one(html, "[data-calls] form[hx-select]")
+        box = one(html, "[data-calls] form[hx-select='#call-list']")
         kept = {
             i.get("name"): i.get("value") for i in select(box, "input[type=hidden]")
         }
         assert kept == where
-        assert box.get("hx-select") == "#call-list"
         assert one(box, "input[name=q]").get("value") == query
         rows = select(html, "#call-list [data-call-model]")
         assert [r.get("data-call-model") for r in rows] == listed

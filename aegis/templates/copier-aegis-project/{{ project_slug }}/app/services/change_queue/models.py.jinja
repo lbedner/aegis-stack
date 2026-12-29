@@ -1,4 +1,4 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}"""The propose/approve queue's table (the rules live in ``queue``).
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""The propose/approve queue's table (the rules live in ``queue``).
 
 Every resolution keeps its row: the queue IS the audit trail.
 

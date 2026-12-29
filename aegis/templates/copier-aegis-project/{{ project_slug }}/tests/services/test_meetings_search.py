@@ -19,36 +19,13 @@ from app.services.meetings.domains.search import queries
 from app.services.meetings.domains.search.service import search_meetings
 from app.services.meetings.models import (
     ActionItem,
-    BotAccount,
-    CalendarEvent,
-    Meeting,
-    MeetingNoteItem,
-    MeetingNoteLine,
-    MeetingNotes,
-    MeetingParticipant,
-    MeetingPerson,
     NoteItem,
     Notes,
-    TranscriptLine,
 )
 from app.services.meetings.service import MeetingsService
 from tests._meetings import ended, said
 
 POSTGRES = os.environ.get("TEST_POSTGRES_URL")
-TABLES = [
-    model.__table__  # type: ignore[attr-defined]
-    for model in (
-        BotAccount,
-        Meeting,
-        CalendarEvent,
-        MeetingPerson,
-        MeetingParticipant,
-        TranscriptLine,
-        MeetingNotes,
-        MeetingNoteItem,
-        MeetingNoteLine,
-    )
-]
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -69,8 +46,10 @@ async def db(
     engine = create_async_engine(
         POSTGRES, connect_args={"server_settings": {"search_path": schema}}
     )
+    # Those of a schema of their own (finance's) would land outside this one.
+    tables = [t for t in SQLModel.metadata.sorted_tables if t.schema is None]
     async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all, tables=TABLES)
+        await conn.run_sync(SQLModel.metadata.create_all, tables=tables)
     try:
         async with AsyncSession(engine, expire_on_commit=False) as session:
             yield session

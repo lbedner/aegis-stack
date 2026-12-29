@@ -23,13 +23,57 @@ from aegis.core.selection import check_components
 from aegis.core.template_generator import TemplateGenerator
 
 from .test_stack_generation import STACK_COMBINATIONS, StackCombination
-from .test_utils import CLITestResult, run_aegis_init
+from .test_utils import CLITestResult, run_aegis_init, run_project_command
 
 # Type alias for project_factory fixture
 ProjectFactory = Callable[..., Path]
 
-# PostgreSQL test configuration (password can be overridden via environment)
 POSTGRES_TEST_PASSWORD = os.environ.get("POSTGRES_TEST_PASSWORD", "postgres")
+POSTGRES_PORT = 5432
+POSTGRES_RUNTIME_DB = "test-database-postgres-runtime"
+
+
+def postgres_url(database: str) -> str:
+    host = f"localhost:{POSTGRES_PORT}"
+    return f"postgresql://postgres:{POSTGRES_TEST_PASSWORD}@{host}/{database}"
+
+
+def _ask_postgres(statement: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["psql", postgres_url("postgres"), "-c", statement],
+        capture_output=True,
+        text=True,
+    )
+
+
+def need_postgres() -> None:
+    """Skips the test when no Postgres on localhost takes the test password
+    (or there is no ``psql`` to ask with). A run that sets
+    ``POSTGRES_TEST_PASSWORD`` (slow-suites.yml) says there is one, so there
+    the test fails: a skip would hide that it never came up."""
+    try:
+        asked = _ask_postgres("SELECT 1")
+        if asked.returncode == 0:
+            return
+        why = asked.stderr.strip()
+    except FileNotFoundError:
+        why = "psql is not installed"
+    missing = f"No PostgreSQL to test on at localhost:{POSTGRES_PORT}: {why}"
+    if "POSTGRES_TEST_PASSWORD" in os.environ:
+        pytest.fail(missing)
+    pytest.skip(missing)
+
+
+def fresh_postgres(database: str) -> str:
+    """The url of an empty ``database``, the last run's dropped."""
+    need_postgres()
+    for statement in (
+        f'DROP DATABASE IF EXISTS "{database}"',
+        f'CREATE DATABASE "{database}"',
+    ):
+        done = _ask_postgres(statement)
+        assert done.returncode == 0, done.stderr
+    return postgres_url(database)
 
 
 @pytest.fixture
@@ -372,69 +416,13 @@ def get_generated_stack(
 def generated_db_project_postgres(
     project_template_cache: Callable[[ProjectTemplateSpec], Path],
     session_temp_dir: Path,
-) -> CLITestResult | None:
+) -> CLITestResult:
     """
     Get a cached PostgreSQL database project for runtime testing.
 
     Uses the project_template_cache for fast project generation.
-    Returns None if PostgreSQL is not available.
     """
-    import os
-    import socket
-    import subprocess
-    import sys
-
-    from .test_utils import CLITestResult, run_project_command
-
-    # Check if PostgreSQL is available
-    try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(1)
-        result = sock.connect_ex(("localhost", 5432))
-        sock.close()
-        if result != 0:
-            print("PostgreSQL not available on localhost:5432, skipping setup")
-            return None
-    except Exception:
-        print("Could not check PostgreSQL availability, skipping setup")
-        return None
-
-    # Create the test database in PostgreSQL
-    db_name = "test-database-postgres-runtime"
-    print(f"Creating PostgreSQL database: {db_name}")
-    try:
-        subprocess.run(
-            [
-                "psql",
-                "-h",
-                "localhost",
-                "-U",
-                "postgres",
-                "-c",
-                f'DROP DATABASE IF EXISTS "{db_name}"',
-            ],
-            capture_output=True,
-            env={**dict(os.environ), "PGPASSWORD": POSTGRES_TEST_PASSWORD},
-        )
-        create_result = subprocess.run(
-            [
-                "psql",
-                "-h",
-                "localhost",
-                "-U",
-                "postgres",
-                "-c",
-                f'CREATE DATABASE "{db_name}"',
-            ],
-            capture_output=True,
-            env={**dict(os.environ), "PGPASSWORD": POSTGRES_TEST_PASSWORD},
-        )
-        if create_result.returncode != 0:
-            print(f"Failed to create database: {create_result.stderr.decode()}")
-            return None
-    except Exception as e:
-        print(f"Could not create PostgreSQL database: {e}")
-        return None
+    fresh_postgres(POSTGRES_RUNTIME_DB)
 
     # Get cached project and copy to session temp dir (exclude .venv - wrong Python version)
     print("Using cached PostgreSQL project template...")
@@ -487,8 +475,6 @@ def generated_db_project(
 
     Uses the project_template_cache for fast project generation.
     """
-    from .test_utils import CLITestResult, run_project_command
-
     # Get cached project and copy to session temp dir (exclude .venv - wrong Python version)
     print("Using cached SQLite project template...")
     # Rendered for the interpreter these tests run under, not the default.

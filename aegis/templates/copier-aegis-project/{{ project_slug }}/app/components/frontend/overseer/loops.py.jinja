@@ -123,14 +123,15 @@ async def listen_for_worker_events(
     logger.info("SSE: starting worker event listener", session_id=session)
     while loops.alive():
         try:
-            logger.info("SSE: connecting to /events/worker/stream", session_id=session)
+            logger.info("SSE: connecting to the worker stream", session_id=session)
             async with api_client.stream(
                 "GET",
-                "/events/worker/stream",
+                "/api/v1/events/worker/stream",
                 timeout=httpx.Timeout(
                     connect=5.0, read=15.0, write=5.0, pool=5.0,
                 ),
             ) as response:
+                response.raise_for_status()
                 logger.info(
                     "SSE: connected",
                     status=response.status_code,

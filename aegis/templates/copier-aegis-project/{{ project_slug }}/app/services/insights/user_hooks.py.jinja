@@ -1,0 +1,12 @@
+{% if insights_per_user -%}
+"""How insights answers when a user is deleted (``app.services.auth``)."""
+
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.services.insights.service import InsightService
+
+
+async def forget_user(db: AsyncSession, user_id: int) -> None:
+    """Drop every project, metric, goal and event owned by ``user_id``."""
+    await InsightService(db).forget_user(user_id)
+{%- endif %}

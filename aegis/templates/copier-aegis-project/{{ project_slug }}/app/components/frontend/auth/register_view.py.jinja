@@ -47,14 +47,6 @@ from app.components.frontend.state.session_state import get_session_state
 from app.components.frontend.theme import AegisTheme as Theme
 from app.core.log import logger
 
-_PROJECT_NAME = "{{ project_name }}"
-_PROJECT_TAGLINE = (
-    {% if project_description -%}
-    "{{ project_description | replace('"', '\\"') }}"
-    {%- else -%}
-    "Know how your stack is really doing."
-    {%- endif %}
-)
 _FORM_MAX_WIDTH = 360
 
 
@@ -177,8 +169,6 @@ class RegisterView(BaseView):
         self.controls = [
             AuthShell(
                 form_block=form_block,
-                project_name=_PROJECT_NAME,
-                project_tagline=_PROJECT_TAGLINE,
                 footer=footer,
             )
         ]

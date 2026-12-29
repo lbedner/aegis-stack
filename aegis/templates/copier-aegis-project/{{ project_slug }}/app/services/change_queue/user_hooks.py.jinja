@@ -1,0 +1,14 @@
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""How the change queue answers when a user is deleted (``app.services.auth``)."""
+
+from sqlmodel import col, delete
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.services.change_queue.models import PendingChange
+
+
+async def forget_user(db: AsyncSession, user_id: int) -> None:
+    """Drop every queued change owned by ``user_id``."""
+    await db.exec(
+        delete(PendingChange).where(col(PendingChange.owner_user_id) == user_id)
+    )
+{%- endif %}

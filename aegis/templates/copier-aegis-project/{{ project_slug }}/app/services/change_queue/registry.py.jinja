@@ -1,4 +1,4 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}"""The change-type registry: what the queue knows how to execute.
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""The change-type registry: what the queue knows how to execute.
 
 One entry per mutation kind, registered by the service that owns the
 mutation: a payload contract, an executor, a describer - never new
@@ -58,6 +58,9 @@ class ChangeExecutor:
         Callable[[AsyncSession, list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]]
         | None
     ) = None
+    # Refuses (a ``ValueError``) what could never be carried out, its target not
+    # being here, before a card is filed; it may name the target as it is kept.
+    check: Callable[[AsyncSession, list[Any]], Awaitable[None]] | None = None
     # When an agent should propose it; the payload's own fields (and their
     # ``Field(description=...)``) say what it holds.
     description: str = ""
@@ -66,6 +69,9 @@ class ChangeExecutor:
     # An operator's change: filed and approved only for an admin, and
     # named only to one.
     admin: bool = False
+    # What it does is done outside this database (an issue opened on GitHub),
+    # where no rollback reaches: each approval is committed before the next.
+    outside: bool = False
     # Whether the person answering the card may put their own words on it
     # first (``revise``): a card read off a header names the sender as the
     # header does, and the reader knows the name better. Off by default: a

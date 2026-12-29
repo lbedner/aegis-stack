@@ -141,7 +141,7 @@ not what it is called:
 | `deps.py` | the request-scoped wiring | optional |
 | `tools.py` | what it hands the AI: its chat tools | optional |
 | `change_types.py` | what it hands the change queue: its executors | optional |
-| `user_hooks.py` | what it says as a user is deleted: `keeps_user(db, user_id)` gives the reason they cannot be yet, or `None`; `forget_user(db, user_id)` lets go of its rows before a permanent delete. A service has either or both | optional |
+| `user_hooks.py` | what it says as a user is deleted: `keeps_user(db, user_id)` gives the reason they cannot be yet, or `None`; `forget_user(db, user_id)` lets go of its rows before a permanent delete, and may return a list of what to await once it is committed. A service has either or both | optional |
 | `sources.py` | what it hands research: the sources a plugin registers | optional |
 | `aggregates.py` | what it holds, as figures an agent reads: `AGGREGATES`, each a count or sum by label, never rows | optional |
 | `overseer.py` | its own Overseer page: `OVERSEER`, an `OverseerPage` (`app.core.overseer_pages`) naming the page's module and partials by import path, its templates in `pages/overseer/<service>/` | optional |

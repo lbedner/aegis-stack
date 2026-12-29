@@ -149,6 +149,8 @@ EXPECTED_EFFECTS = {
     "meetings": "read",
     # The project's issues and milestones.
     "tracker": "read",
+    # A change to them is a card; nothing is sent until it is approved.
+    "tracker_change": "proposes",
     # Which pages her tile shows in the call she is in.
     "meeting_pages": "writes",
     # Out of the call she is in; offered only there.
@@ -238,6 +240,7 @@ EXPECTED_CARDS = frozenset(
         "replace_memory",
         "update_memory",
         "forget_memory",
+        "tracker_change",
     }
 )
 

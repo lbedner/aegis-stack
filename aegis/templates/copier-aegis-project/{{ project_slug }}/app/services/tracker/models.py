@@ -9,9 +9,10 @@ kept before what it names.
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import Field as Holds
 from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
@@ -153,3 +154,57 @@ class BugWeeks(BaseModel):
     opened: list[int]
     closed: list[int]
     synced: bool
+
+
+class Change(BaseModel):
+    """A change to make where the work is tracked, in the tracker's words:
+    the source's provider makes it in its own (``Provider.send``). Filed as a
+    card, and sent only once that is approved."""
+
+    model_config = ConfigDict(extra="forbid", coerce_numbers_to_str=True)
+
+    source: str = Holds(description="Where it is tracked, e.g. owner/repo.")
+    why: str | None = Holds(
+        default=None,
+        max_length=300,
+        description="One line on why, shown on the card; never sent.",
+    )
+
+
+class NewItem(Change):
+    title: str = Holds(min_length=1, max_length=256, description="Its title.")
+    body: str | None = Holds(default=None, description="Its text, in Markdown.")
+    milestone: str | None = Holds(
+        default=None, description="The milestone's number to put it in, if any."
+    )
+
+
+class MoveItem(Change):
+    item: str = Holds(description="The item's number.")
+    milestone: str | None = Holds(
+        description="The milestone's number to move it to; null takes it out of any."
+    )
+
+
+class MilestoneEdit(Change):
+    milestone: str = Holds(description="The milestone's number.")
+    title: str | None = Holds(
+        default=None, min_length=1, description="Its new title; null keeps it."
+    )
+    description: str | None = Holds(
+        default=None, description='Its new description, "" for none; null keeps it.'
+    )
+    due_on: date | Literal[""] | None = Holds(
+        default=None, description='Its new due date, "" for none; null keeps it.'
+    )
+
+    @model_validator(mode="after")
+    def _changes_something(self) -> Self:
+        if self.title is None and self.description is None and self.due_on is None:
+            raise ValueError("change its title, description or due date")
+        return self
+
+
+class NewComment(Change):
+    item: str = Holds(description="The number of the item to comment on.")
+    body: str = Holds(min_length=1, description="The comment, in Markdown.")

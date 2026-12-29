@@ -1,4 +1,4 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}"""The propose/approve queue as a primitive any service can use.
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""The propose/approve queue as a primitive any service can use.
 
 Nothing here is finance: a change type registered by the test itself is
 proposed, then approved or rejected through the same HTTP surface the
@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 import pytest
+from sqlalchemy import update
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -170,6 +171,58 @@ def test_a_services_change_types_module_registers_itself(
         assert "demo.note" in change_queue.registered_change_types()
     finally:
         registry._EXECUTORS.pop("demo.note", None)
+
+
+async def _approved_elsewhere(db: AsyncSession, row: PendingChange) -> None:
+    """Landed by someone else: this session still holds the card as it was."""
+    await db.execute(
+        update(PendingChange)
+        .where(col(PendingChange.id) == row.id)
+        .values(status="approved")
+        .execution_options(synchronize_session=False)
+    )
+    assert row.status == "pending"
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("again", ["approve", "reject"])
+async def test_a_card_decided_meanwhile_is_not_decided_again(
+    async_db_session: AsyncSession, batch: bool, again: str
+) -> None:
+    """Two clicks read the card waiting; the second acts after the first has
+    landed, and what an approval did elsewhere cannot be done twice."""
+    row = await change_queue.propose(
+        async_db_session, NOTE, {"text": "once"}, owner_user_id=None
+    )
+    await _approved_elsewhere(async_db_session, row)
+
+    if batch:
+        decide = getattr(change_queue, f"{again}_rows")
+        done = await decide(async_db_session, [row])
+        assert (done.approved, done.rejected, done.failed) == (0, 0, 0)
+    else:
+        with pytest.raises(ValueError, match="already approved"):
+            await getattr(change_queue, f"{again}_row")(async_db_session, row)
+
+    assert executed == []
+    assert row.status == "approved"
+
+
+async def test_a_batch_approved_meanwhile_is_not_withdrawn(
+    async_db_session: AsyncSession,
+) -> None:
+    rows = await change_queue.propose_many(
+        async_db_session,
+        NOTE,
+        [{"text": "one"}],
+        owner_user_id=None,
+        proposed_by_agent="scribe",
+    )
+    await _approved_elsewhere(async_db_session, rows[0])
+    gone = await change_queue.withdraw_batch(
+        async_db_session, rows[0].batch_id or "", agent_slug="scribe", owner_user_id=None
+    )
+    assert (gone, rows[0].status) == (0, "approved")
 
 
 async def test_a_type_fills_in_what_the_app_knows(

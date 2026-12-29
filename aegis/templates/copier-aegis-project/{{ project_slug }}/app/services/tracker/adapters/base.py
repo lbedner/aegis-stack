@@ -1,11 +1,16 @@
 """What a provider is to the tracker: how it names a place, and how it reads
-one. ``PROVIDERS`` (``registry``) lists them."""
+and changes one. ``PROVIDERS`` (``registry``) lists them."""
 
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.services.tracker.models import ItemFields, MilestoneFields, TrackerSource
+from app.services.tracker.models import (
+    Change,
+    ItemFields,
+    MilestoneFields,
+    TrackerSource,
+)
 
 
 class SourceNameError(ValueError):
@@ -14,6 +19,10 @@ class SourceNameError(ValueError):
 
 class FetchError(Exception):
     """A provider could not be read, with why, to show."""
+
+
+class SendError(ValueError):
+    """A change could not be made there, with why, for its card."""
 
 
 @dataclass
@@ -28,13 +37,24 @@ class Fetched:
     items: list[ItemFields] = field(default_factory=list)
 
 
+@dataclass
+class Sent:
+    """A change made: where to see it, and what it left as the provider
+    returned it, kept without waiting for the next sync."""
+
+    url: str | None
+    milestones: list[MilestoneFields] = field(default_factory=list)
+    items: list[ItemFields] = field(default_factory=list)
+
+
 @dataclass(frozen=True)
 class Provider:
     """``locate`` is a place as typed made the one way it is kept, or a
     ``SourceNameError``; ``configured`` the places its ``setting`` names;
     ``connected`` a user's own token there, if they connected an account;
     ``fetch`` what changed since the source's cursor, a part at a time, so
-    what was read before a failure is kept."""
+    what was read before a failure is kept; ``send`` makes one change there,
+    or a ``SendError``."""
 
     name: str
     setting: str
@@ -42,3 +62,4 @@ class Provider:
     configured: Callable[[], list[str]]
     connected: Callable[[int | None], Awaitable[str | None]]
     fetch: Callable[[TrackerSource], AsyncGenerator[Fetched]]
+    send: Callable[[TrackerSource, Change], Awaitable[Sent]]

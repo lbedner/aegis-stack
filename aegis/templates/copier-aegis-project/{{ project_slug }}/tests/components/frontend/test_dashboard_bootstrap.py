@@ -169,8 +169,8 @@ async def test_the_background_loops_are_tracked_for_cancellation(
 
 async def test_page_load_opens_no_worker_stream(booted: _StubView) -> None:
     """The worker feed serves only the worker modal, so it connects when the
-    modal opens. Every tab used to open ``/events/worker/stream`` at load
-    and discard every event until then."""
+    modal opens. Every tab used to open it at load and
+    discard every event until then."""
     await asyncio.sleep(0)
     client = get_session_state(booted.page).api_client
 

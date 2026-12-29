@@ -1,10 +1,11 @@
 {# One item: what it is, and its body as it was typed. A stranger wrote it,
    so it is text, never markup: rendering it would fetch their images. #}
+{% from "components/macros/form.html" import action %}
 {% from "components/macros/layout.html" import badge, dialog_title, facts as fact_list %}
 {% from "pages/overseer/tracker/_macros.html" import on_site %}
 <div id="tracker-item" class="space-y-4">
   {{ dialog_title(item.title, about) }}
-  <div class="flex items-center gap-4 text-xs">{{ badge(state.label, state.tone) }}{{ on_site(item.url) }}</div>
+  <div class="flex items-center gap-4 text-xs">{{ badge(state.label, state.tone) }}{{ on_site(item.url) }}{{ action("Comment", hx_dialog(comment_url, "data-write")) }}{{ action("Move", hx_dialog(move_url, "data-write")) }}</div>
   {{ fact_list(facts) }}
   <div id="tracker-item-body" class="border-t border-aegis-border pt-4 whitespace-pre-wrap break-words text-sm leading-relaxed text-aegis-text">{{ item.body or "No description." }}</div>
 </div>

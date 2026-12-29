@@ -1,4 +1,4 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}"""Approval cards in the htmx UI (#1368): the change queue's card, its
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""Approval cards in the htmx UI (#1368): the change queue's card, its
 batch card, the review list, and the card a chat reply carries.
 
 A card renders the stored queue row, so what the user approves is what
@@ -570,6 +570,46 @@ async def test_a_folded_group_says_what_its_rows_come_to(
     group = one(card, "[data-change-group]")
     assert text(one(group, "[data-total]")) == "$4.00"
     assert text(one(group, "[data-span]")) == "Jul 1 - Jul 15"
+
+
+async def test_card_views_and_waiting_cards_return_typed_models(
+    async_db_session: AsyncSession,
+    acting_owner_user_id: int | None,
+) -> None:
+    """Change cards pass typed view models instead of plain dicts."""
+    from app.components.web_frontend.routes.partials.changes import CardView, card_views
+    from app.components.web_frontend.routes.partials.changes_queue import (
+        BatchCard,
+        CardGroup,
+        waiting_cards,
+    )
+
+    solo_row = await change_queue.propose(
+        async_db_session, NOTE, {"text": "solo"}, owner_user_id=acting_owner_user_id
+    )
+    await async_db_session.commit()
+    batch_rows = await _propose_batch(
+        async_db_session, acting_owner_user_id, "first | same", "second | same"
+    )
+
+    (view,) = await card_views(async_db_session, [solo_row])
+    assert isinstance(view, CardView)
+    assert view.id == solo_row.id
+    assert view.url == f"/partials/changes/{solo_row.id}"
+    assert view.outcome == "pending"
+
+    cards = await waiting_cards(async_db_session, acting_owner_user_id)
+    assert all(isinstance(card, CardView | BatchCard) for card in cards)
+    solo = next(c for c in cards if isinstance(c, CardView))
+    assert solo.id == solo_row.id
+    batch = next(c for c in cards if isinstance(c, BatchCard))
+    assert batch.batch_id == batch_rows[0].batch_id
+    assert batch.pending is True
+    assert batch.outcome is None
+    assert all(isinstance(r, CardView) for r in batch.rows)
+    assert all(isinstance(g, CardGroup) for g in batch.groups)
+    assert len(batch.groups) == 1
+    assert len(batch.groups[0].rows) == 2
 
 
 def test_a_card_without_pictures_has_none_to_serve(hx_user: TestClient) -> None:

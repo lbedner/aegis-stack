@@ -245,7 +245,7 @@ replicas behind the stack's ingress.
 
 ## API Endpoints
 
-All endpoints are prefixed with `/voice`.
+All endpoints are prefixed with `/voice`. With auth, a preview is an admin's to ask for: the provider bills for it.
 
 ### TTS Catalog
 

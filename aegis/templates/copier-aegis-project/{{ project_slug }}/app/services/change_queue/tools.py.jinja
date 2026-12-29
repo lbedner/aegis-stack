@@ -1,4 +1,4 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}"""The propose/approve queue's tools: propose, never mutate.
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""The propose/approve queue's tools: propose, never mutate.
 
 A model's only write door, whoever runs it: a chat agent or an MCP
 client. ``propose`` and ``propose_many`` file pending changes of any
@@ -336,8 +336,7 @@ async def revise(
 
     async def work(session: AsyncSession) -> Revised:
         rows = await change_queue.list_changes(session, owner_user_id=_owner())
-        revised: list[int] = []
-        errors: dict[str, str] = {}
+        meant = []
         for row in rows:
             if pending_change_ids and row.id not in pending_change_ids:
                 continue
@@ -348,13 +347,12 @@ async def revise(
             executor = change_queue.executor_for(row.change_type)
             if not pending_change_ids and not change_queue.editable_fields(executor):
                 continue
-            try:
-                await change_queue.revise_row(session, row, fields)
-            except ValueError as e:
-                errors[str(row.id)] = str(e)
-                continue
-            revised.append(int(row.id or 0))
-        return Revised(revised=revised, errors=errors or None)
+            meant.append(row)
+        refused = await change_queue.revise_rows(session, meant, fields)
+        return Revised(
+            revised=[row.id for row in meant if row.id and row.id not in refused],
+            errors={str(i): why for i, why in refused.items()} or None,
+        )
 
     return await _committed(work)
 

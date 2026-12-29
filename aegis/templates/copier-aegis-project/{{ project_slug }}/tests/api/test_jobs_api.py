@@ -6,6 +6,7 @@ import pytest
 from app.components.backend.api.documents import pages
 from app.core.storage import FilesystemStorage
 from app.services.documents.domains.extraction import dispatch
+from tests._audit import as_admin
 from tests._jobs import wait_for_job
 from tests._pdf import pdf_bytes
 
@@ -44,7 +45,7 @@ def test_every_job_is_listed_with_when_it_started(authenticated_app_client: Test
     second = _extract_in_background(authenticated_app_client, "Jobs list two")
     wait_for_job(authenticated_app_client, second)
 
-    listed = authenticated_app_client.get("/api/v1/jobs")
+    listed = as_admin(authenticated_app_client).get("/api/v1/jobs")
 
     assert listed.status_code == 200
     rows = {row["job_id"]: row for row in listed.json()}

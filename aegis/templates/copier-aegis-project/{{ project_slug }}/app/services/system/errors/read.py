@@ -61,7 +61,8 @@ async def search(
         group = groups.setdefault(row.fingerprint, [row, 0, row.timestamp])
         group[1] += 1
         group[2] = min(group[2], row.timestamp)
-        if row.timestamp > group[0].timestamp:
+        # At one time the higher id, as the unfiltered list's sorted set has it.
+        if (row.timestamp, row.id) > (group[0].timestamp, group[0].id):
             group[0] = row
     issues = sorted(
         (_issue(*group) for group in groups.values()),

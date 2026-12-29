@@ -26,7 +26,10 @@ from app.services.payment.demo_seed import seed_fake_data  # noqa: E402
 from app.services.payment.deps import get_payment_service  # noqa: E402
 from app.services.payment.health import invalidate_payment_health_cache  # noqa: E402
 from app.services.payment.models import PaymentSubscription  # noqa: E402
-from app.services.payment.service import PaymentService  # noqa: E402
+from app.services.payment.service import (  # noqa: E402
+    AlreadyRefundedError,
+    PaymentService,
+)
 from app.services.system.models import ComponentStatus  # noqa: E402
 from tests._session import rows_of  # noqa: E402
 from tests.web.dom import figures, location, one, select, text, triggers  # noqa: E402
@@ -207,10 +210,18 @@ def test_a_bad_amount_is_refused(app: FastAPI, pay: TestClient) -> None:
     assert triggers(response)["toast"]["tone"] == "error" and not service.calls
 
 
-def test_a_provider_refusal_is_the_toast(app: FastAPI, pay: TestClient) -> None:
-    import stripe
-
-    _stub(app, _Recorder(error=stripe.InvalidRequestError("Already refunded", None)))
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        stripe.InvalidRequestError("Already refunded", None),
+        AlreadyRefundedError("Already refunded"),
+    ],
+)
+def test_a_refusal_is_the_toast(
+    app: FastAPI, pay: TestClient, refusal: Exception
+) -> None:
+    """Stripe's, or ours before it is asked."""
+    _stub(app, _Recorder(error=refusal))
     response = pay.post(
         f"{PARTIALS}/transactions/7/refund",
         data={"amount": "", "original": "4999", "reason": "duplicate"},

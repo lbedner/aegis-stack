@@ -24,9 +24,9 @@ CALL = {"to": PHONE, "twiml_url": "https://example.com/twiml"}
 
 @pytest.fixture
 {%- if include_auth %}
-def api(authenticated_client: TestClient) -> TestClient:
+def api(operator: TestClient) -> TestClient:
     """An admin: what sends or adds is admin-only with auth."""
-    return authenticated_client
+    return operator
 {%- else %}
 def api(client: TestClient) -> TestClient:
     return client

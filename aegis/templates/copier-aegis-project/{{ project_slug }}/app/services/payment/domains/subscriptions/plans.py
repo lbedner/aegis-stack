@@ -26,7 +26,7 @@ class SubscriptionsMixin(PaymentServiceBase):
         if status:
             query = query.where(PaymentSubscription.status == status)
         if user_id is not None:
-            customer_ids = await self._customer_ids_for_user(user_id)
+            customer_ids = self._customer_ids_for_user(user_id)
             query = query.where(PaymentSubscription.customer_id.in_(customer_ids))  # type: ignore[attr-defined]
         result = await self.db.exec(query)
         return list(result.all())
@@ -67,7 +67,7 @@ class SubscriptionsMixin(PaymentServiceBase):
             PaymentSubscription.id == subscription_id
         )
         if user_id is not None:
-            customer_ids = await self._customer_ids_for_user(user_id)
+            customer_ids = self._customer_ids_for_user(user_id)
             query = query.where(
                 PaymentSubscription.customer_id.in_(customer_ids)  # type: ignore[attr-defined]
             )
@@ -96,7 +96,7 @@ class SubscriptionsMixin(PaymentServiceBase):
             PaymentSubscription.id == subscription_id
         )
         if user_id is not None:
-            customer_ids = await self._customer_ids_for_user(user_id)
+            customer_ids = self._customer_ids_for_user(user_id)
             query = query.where(
                 PaymentSubscription.customer_id.in_(customer_ids)  # type: ignore[attr-defined]
             )

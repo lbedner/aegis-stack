@@ -116,7 +116,13 @@ def _known_owner_rows() -> list[Any]:
     from app.models.user import User
 
     return [
-        User(id=n, email=f"owner{n}@example.com", hashed_password="!", is_active=True)
+        User(
+            id=n,
+            email=f"owner{n}@example.com",
+            hashed_password="!",
+            is_active=True,
+            is_verified=True,
+        )
         for n in KNOWN_OWNER_IDS
     ]
 {%- endif %}
@@ -1316,18 +1322,23 @@ async def acting_owner_user_id(admin_user) -> int | None:
 @pytest.fixture
 async def auth_user(async_db_session: AsyncSession):
     """Create a generic authenticated user. Basic auth has no role
-    concept, so this is just "a logged-in user" — no admin claim."""
+    concept, so this is just "a logged-in user", no admin claim. The address
+    is verified, so ``operator`` can list it."""
     from app.models.user import UserCreate
     from app.services.auth.domains.users.accounts import UserService
 
     user_service = UserService(async_db_session)
-    return await user_service.create_user(
+    user = await user_service.create_user(
         UserCreate(
             email="auth-fixture@test.com",
             full_name="Auth Fixture",
             password=DEFAULT_USER_PASSWORD,
         )
     )
+    user.is_verified = True
+    async_db_session.add(user)
+    await async_db_session.flush()
+    return user
 
 
 @pytest.fixture

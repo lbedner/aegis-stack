@@ -1,17 +1,28 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}"""Route dependencies for the change queue: a card or batch the signed-in
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""Route dependencies for the change queue: a card or batch the signed-in
 user owns, or a 404 (``found_*``: or None, for a route that says so
 another way). One home for "not found or not yours", shared by the JSON
 routes (``api/changes.py``) and the htmx cards (``routes/partials/changes.py``),
-so neither confirms another user's card exists.
+so neither confirms another user's card exists. ``decided_*`` are those a
+request may also decide (``refuse_outsiders``).
 """
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.db import get_async_db
 from app.services.change_queue.models import PendingChange
 from app.services.change_queue.queries import batch_rows, get_change
-from app.services.shared.deps import get_owner_user_id
+from app.services.change_queue.registry import known_executor
+from app.services.shared.deps import get_owner_user_id, operator_refusal
+
+
+def refuse_outsiders(request: Request, change_type: str) -> None:
+    """403 where ``change_type`` is an operator's (``ChangeExecutor.admin``)
+    and ``request`` may not make one: with no auth service, anywhere past the
+    local dev build. With auth the queue asks whether the owner is an admin."""
+    executor = known_executor(change_type)
+    if executor and executor.admin and (refused := operator_refusal(request)):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=refused)
 
 
 async def found_change(
@@ -45,5 +56,19 @@ async def owned_batch(
 ) -> list[PendingChange]:
     if rows is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Batch not found")
+    return rows
+
+
+async def decided_change(
+    request: Request, row: PendingChange = Depends(owned_change)
+) -> PendingChange:
+    refuse_outsiders(request, row.change_type)
+    return row
+
+
+async def decided_batch(
+    request: Request, rows: list[PendingChange] = Depends(owned_batch)
+) -> list[PendingChange]:
+    refuse_outsiders(request, rows[0].change_type)
     return rows
 {% endif %}

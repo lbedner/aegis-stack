@@ -1,16 +1,23 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}"""The propose/approve queue's HTTP surface (FW-05): approval behind
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""The propose/approve queue's HTTP surface (FW-05): approval behind
 the app user, never in a tool (the rules live in ``change_queue.queue``).
 Every change type any service registered resolves through these routes.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from collections.abc import Awaitable, Callable
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.db import get_async_db
-from app.core.log import logger
 from app.services import change_queue
 from app.services.change_queue import PendingChange
-from app.services.change_queue.deps import owned_batch, owned_change
+from app.services.change_queue.deps import (
+    decided_batch,
+    decided_change,
+    owned_batch,
+    owned_change,
+    refuse_outsiders,
+)
 from app.services.change_queue.schemas import (
     BatchResolveRequest,
     BatchResolveResponse,
@@ -27,11 +34,13 @@ router = APIRouter(prefix="/changes", tags=["changes"])
 
 @router.post("", response_model=PendingChangeResponse)
 async def propose_change(
+    request: Request,
     body: ChangeProposal,
     db: AsyncSession = Depends(get_async_db),
     owner_user_id: int | None = Depends(get_owner_user_id),
 ) -> PendingChangeResponse:
     """Record a proposal. Nothing moves here."""
+    refuse_outsiders(request, body.change_type)
     try:
         row = await change_queue.propose(
             db,
@@ -85,39 +94,35 @@ async def get_change(
     return await change_queue.card(db, row)
 
 
+async def _settled(
+    db: AsyncSession, row: PendingChange, decide: Callable[..., Awaitable[object]]
+) -> PendingChangeResponse:
+    """The card once decided; what refused it is a 400, and a crash a 500
+    that keeps its internals from the client."""
+    why = await change_queue.settle(db, row, decide)
+    if isinstance(why, ValueError):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(why))
+    if why is not None:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The change could not be executed.",
+        )
+    return await change_queue.card(db, row)
+
+
 @router.post("/{change_id}/approve", response_model=PendingChangeResponse)
 async def approve_change(
-    row: PendingChange = Depends(owned_change),
+    row: PendingChange = Depends(decided_change),
     db: AsyncSession = Depends(get_async_db),
 ) -> PendingChangeResponse:
     """Execute the stored mutation."""
-    try:
-        await change_queue.approve_row(db, row)
-    except ValueError as e:
-        await db.commit()  # a recorded execution error is audit
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
-        ) from None
-    except Exception:
-        # Same audit rule for a NON-domain crash - the row's recorded
-        # error must survive, or the card shows a pending change with
-        # no explanation - but internals never reach the client.
-        await db.commit()
-        logger.exception(f"Executing pending change {row.id} failed")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="The change could not be executed.",
-        ) from None
-    response = await change_queue.card(db, row)
-    await db.commit()
-    await change_queue.after_commit(db)
-    return response
+    return await _settled(db, row, change_queue.approve_row)
 
 
 @router.post("/{change_id}/revise", response_model=PendingChangeResponse)
 async def revise_change(
     body: ChangeRevision,
-    row: PendingChange = Depends(owned_change),
+    row: PendingChange = Depends(decided_change),
     db: AsyncSession = Depends(get_async_db),
 ) -> PendingChangeResponse:
     """Put the reader's own words on a waiting card of a type that allows
@@ -135,18 +140,10 @@ async def revise_change(
 
 @router.post("/{change_id}/reject", response_model=PendingChangeResponse)
 async def reject_change(
-    row: PendingChange = Depends(owned_change),
+    row: PendingChange = Depends(decided_change),
     db: AsyncSession = Depends(get_async_db),
 ) -> PendingChangeResponse:
-    try:
-        await change_queue.reject_row(db, row)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
-        ) from None
-    response = await change_queue.card(db, row)
-    await db.commit()
-    return response
+    return await _settled(db, row, change_queue.reject_row)
 
 
 @router.get("/batch/{batch_id}", response_model=PendingChangeListResponse)
@@ -163,7 +160,7 @@ async def get_batch(
 @router.post("/batch/{batch_id}/approve", response_model=BatchResolveResponse)
 async def approve_batch(
     body: BatchResolveRequest,
-    rows: list[PendingChange] = Depends(owned_batch),
+    rows: list[PendingChange] = Depends(decided_batch),
     db: AsyncSession = Depends(get_async_db),
 ) -> BatchResolveResponse:
     """Approve the batch's pending rows, rejecting any vetoed ids."""
@@ -175,7 +172,7 @@ async def approve_batch(
 
 @router.post("/batch/{batch_id}/reject", response_model=BatchResolveResponse)
 async def reject_batch(
-    rows: list[PendingChange] = Depends(owned_batch),
+    rows: list[PendingChange] = Depends(decided_batch),
     db: AsyncSession = Depends(get_async_db),
 ) -> BatchResolveResponse:
     summary = await change_queue.reject_rows(db, rows)

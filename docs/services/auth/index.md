@@ -298,7 +298,9 @@ consent → callback → cookie set → 303 to `/`. No view code to write.
   Authlib-driven `state` + PKCE redirects.
 - `GET /api/v1/auth/oauth/{provider}/callback`, exchanges the code,
   upserts a local user (linking by email when an account already
-  exists), sets the `<project>_session` HttpOnly cookie, and 303s to
+  exists; one nobody had verified is verified from then on, and its
+  password, sessions and tokens end, since whoever signed up with that
+  address never proved it theirs), sets the `<project>_session` HttpOnly cookie, and 303s to
   `/app` (or to the same-origin `?next=` the user came in with).
 - `GET /api/v1/auth/oauth/connections` and
   `DELETE /api/v1/auth/oauth/connections/{provider}`, list and

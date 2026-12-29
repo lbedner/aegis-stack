@@ -8,8 +8,9 @@ from unittest.mock import AsyncMock, MagicMock
 import flet as ft
 import pytest
 
+from app.components.frontend.auth.admins_only_view import AdminsOnlyView
 from app.components.frontend.controls.views.base import BaseView
-from app.components.frontend.core import routing
+from app.components.frontend.core import events, routing
 from app.components.frontend.core.routes import DASHBOARD_ROUTE, LOGIN_ROUTE
 
 
@@ -38,6 +39,7 @@ def signed_in(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(routing, "ROUTE_TO_VIEW", routes)
     answer = AsyncMock(return_value=True)
     monkeypatch.setattr(routing, "is_authenticated", answer)
+    monkeypatch.setattr(routing, "is_admin", lambda page: True)
     return answer
 
 
@@ -110,6 +112,40 @@ async def test_signed_out_only_the_login_page_is_shown(
 
     await _go(page, LOGIN_ROUTE)
     assert [view.route for view in page.views] == [LOGIN_ROUTE]
+
+
+async def test_the_dashboard_is_an_admins(
+    page: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every service's rows are on it, whoever's they are."""
+    monkeypatch.setattr(routing, "is_admin", lambda page: False)
+
+    await _go(page, "/a")
+    (before,) = page.views
+    await _go(page, DASHBOARD_ROUTE)
+
+    assert before.left == 1
+    assert [type(view) for view in page.views] == [AdminsOnlyView]
+
+
+async def test_a_reconnect_asks_again(
+    page: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Who was an admin when the tab opened may not be one now, or may be
+    one since."""
+    monkeypatch.setattr(
+        events, "reload_if_server_restarted", AsyncMock(return_value=False)
+    )
+    await _go(page, DASHBOARD_ROUTE)
+
+    monkeypatch.setattr(routing, "is_admin", lambda page: False)
+    await events.on_connect(MagicMock(page=page))
+    assert [type(view) for view in page.views] == [AdminsOnlyView]
+
+    monkeypatch.setattr(routing, "is_admin", lambda page: True)
+    page.on_route_change = lambda event: routing.route_change(page, event)
+    await events.on_connect(MagicMock(page=page))
+    assert [type(view) for view in page.views] == [_FakeView]
 
 
 def test_someone_on_the_login_page_is_not_sent_there() -> None:

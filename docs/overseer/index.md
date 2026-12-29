@@ -47,7 +47,7 @@ Under every page:
 Without the auth service, Overseer is open to read, like any route a stack
 serves without auth, and changes (a restart, a secret, a saved setting) are
 made only on the local dev build opened at `localhost`. With auth, every page,
-stream and action is for admins only: an account in `ADMIN_USER_EMAILS`, or
+stream and action is for admins only: a verified account in `ADMIN_USER_EMAILS`, or
 with the `admin` role under `auth[rbac]`. A deployed server's Overseer and
 admin paths also admit only the networks in `ADMIN_IP_ALLOWLIST`. Details:
 [Who can open the Overseer](../components/web-frontend/index.md#who-can-open-the-overseer).

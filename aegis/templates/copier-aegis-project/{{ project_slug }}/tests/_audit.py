@@ -17,7 +17,7 @@ ADMIN = Actor(7, "ops@example.com", "ops@example.com")
 
 def has_roles() -> bool:
     """Whether users have roles here (``auth[rbac]`` and up): without them,
-    everyone signed in may do what a role would guard."""
+    the ``ADMIN_USER_EMAILS`` list alone makes an admin."""
     if find_spec("app.models.user") is None:
         return False
     from app.models.user import User

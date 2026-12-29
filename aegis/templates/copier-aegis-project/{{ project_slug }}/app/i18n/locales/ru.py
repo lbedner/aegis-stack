@@ -1137,7 +1137,10 @@ MESSAGES: dict[str, str] = {
     "auth.invalid_role": "Ошибка: «{role}» — недопустимая роль. Доступные роли: {valid}",
     "auth.user_promoted": "Обновлён {email}: роль {previous} -> {role}",
     "auth.promote_user_failed": "Ошибка: не удалось изменить роль пользователя: {error}",
+    "auth.promoted_unproved": "Whoever signed up with {email} keeps their password. If that was not you, delete the account and make your own with auth create-user.",
+    "auth.user_vouched": "Verified {email}.",
     "auth.help_promote_user": "Изменить роль пользователя (например, повысить до admin).",
+    "auth.help_vouch_for_user": "Verify an account's address, so ADMIN_USER_EMAILS counts for it.",
     "auth.opt_promote_email": "Email обновляемого пользователя",
     "auth.opt_promote_role": "Новая назначаемая роль (user, moderator, admin)",
     # ── Finance ──────────────────────────────────────────────────────

@@ -1,0 +1,74 @@
+{% if include_auth -%}
+"""What a signed-in account that is not an admin sees in place of the
+dashboard: why, and how an admin is made."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import flet as ft
+
+from app.components.frontend.auth.session import sign_out
+from app.components.frontend.controls.auth import AuthShell
+from app.components.frontend.controls.buttons import PulseButton
+from app.components.frontend.controls.text import DisplayText, SecondaryText
+from app.components.frontend.controls.views.base import BaseView
+from app.services.auth.deps import PROMOTE
+
+_WIDTH = 360
+_HOW = [
+    "The dashboard shows this deployment's services and everyone's data, so "
+    "it opens to admins only, and this account is not one.",
+    "To make it one, add its email to ADMIN_USER_EMAILS in .env and restart "
+    "the server.",
+    "An address on the list counts once it is verified. To vouch for it, run "
+    f"this in the server's shell: {PROMOTE}",
+]
+
+
+class AdminsOnlyView(BaseView):
+    """The dashboard, refused."""
+
+    def __init__(self, *, page: ft.Page, route: str) -> None:
+        super().__init__(
+            page=page,
+            route=route,
+            padding=0,
+            bgcolor=ft.Colors.SURFACE,
+            spacing=0,
+        )
+        leave = PulseButton(
+            text="Sign in as someone else", on_click_callable=self._leave
+        )
+        leave.width = _WIDTH
+        said = [
+            SecondaryText(line, color=ft.Colors.ON_SURFACE_VARIANT, width=_WIDTH)
+            for line in _HOW
+        ]
+        self.controls = [
+            AuthShell(
+                form_block=ft.Column(
+                    controls=[
+                        DisplayText("Admins only", color=ft.Colors.ON_SURFACE),
+                        *said,
+                        ft.Container(height=8),
+                        leave,
+                    ],
+                    spacing=14,
+                    tight=True,
+                )
+            )
+        ]
+
+    async def on_enter(self, params: dict[str, Any]) -> None:
+        """Nothing to load."""
+
+    async def on_refresh(self) -> None:
+        """Asked only of whoever may be here (``turned_away``): they are an
+        admin by now, so to the dashboard. By its handler: ``page.go`` to the
+        route the page is at does nothing."""
+        await self.page.on_route_change(ft.RouteChangeEvent(route=self.route))
+
+    async def _leave(self, *_: Any) -> None:
+        await sign_out(self.page)
+{%- endif %}

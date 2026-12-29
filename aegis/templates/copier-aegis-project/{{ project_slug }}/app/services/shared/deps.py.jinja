@@ -3,8 +3,9 @@
 ``get_owner_user_id`` centralizes owner scoping in one place: it resolves to
 the authenticated user's id when the auth service is present, else ``None``
 (single-user / standalone) - so route handlers stay auth-agnostic and never
-repeat the auth guard per endpoint. ``get_admin_actor`` does the same for
-an operator's change (a restart, a secret set, a deploy): an admin with
+repeat the auth guard per endpoint. Where an admin works on everyone's rows,
+``get_reader_scope`` and ``get_writer_scope`` do. ``get_admin_actor`` does the
+same for an operator's change (a restart, a secret set, a deploy): an admin with
 auth; without it, only where ``operator_refusal`` allows. Every write action
 depends on it (or on Overseer's page-side twin, ``overseer_actor``), and a
 UI hides its write controls where ``operator_refusal`` says why not.
@@ -125,6 +126,17 @@ async def get_optional_owner_user_id(
     return user.id if user else None
 
 
+async def get_reader_scope(
+    user: User = Depends(get_current_active_user),
+) -> int | None:
+    """Whose rows a caller reads where an operator works on everyone's:
+    their own, or, for an admin, everyone's (``None``)."""
+    return None if is_admin(user) else user.id
+
+
+# Whose they may change: the same.
+get_writer_scope = get_reader_scope
+
 # Whose a token a machine shows the app is, to whoever makes or revokes
 # one (an MCP client's, a runner's): the signed-in person's own.
 get_token_holder = get_owner_user_id
@@ -174,6 +186,9 @@ async def get_owner_user_id() -> int | None:
 # the same way.
 get_optional_owner_user_id = get_owner_user_id
 
+# Everyone's rows, to whoever reads them.
+get_reader_scope = get_owner_user_id
+
 
 async def get_token_holder(actor: Actor = Depends(get_admin_actor)) -> int | None:
     """Whose a token a machine shows the app is, to whoever makes or
@@ -181,6 +196,10 @@ async def get_token_holder(actor: Actor = Depends(get_admin_actor)) -> int | Non
     operator's (None), and theirs to change only where ``get_admin_actor``
     lets a change through."""
     return actor.id
+
+
+# Everyone's rows to change, where ``get_admin_actor`` lets a change through.
+get_writer_scope = get_token_holder
 {%- endif %}
 
 

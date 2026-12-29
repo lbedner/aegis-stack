@@ -1,4 +1,4 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}"""Approval cards (#1368): the change queue as htmx fragments.
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""Approval cards (#1368): the change queue as htmx fragments.
 
 A card renders the stored queue row through ``change_queue.card`` (the same
 builder the JSON routes in ``api/changes.py`` use), so what the user
@@ -14,8 +14,12 @@ The waiting list and the cards that decide many rows at once (a batch, a
 kind) are ``changes_queue``.
 """
 
+from __future__ import annotations
+
 from collections.abc import Awaitable, Callable
-from typing import Any
+from dataclasses import dataclass
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, Response
@@ -29,10 +33,11 @@ from app.components.web_frontend.rendering import (
     templates,
     toast_response,
     trigger,
+    with_query,
 )
 from app.core.chat_transcript import CARD_STATUS, proposer_line
 from app.core.db import get_async_db
-from app.core.log import logger
+from app.core.formatting import refusals
 from app.core.storage import get_storage
 from app.core.untrusted import untrusted_picture
 from app.services import change_queue
@@ -42,11 +47,53 @@ from app.services.change_queue import (
     PendingChange,
 )
 from app.services.change_queue.deps import (
+    decided_change,
     found_change,
     owned_change,
 )
 
+if TYPE_CHECKING:
+    from app.components.web_frontend.routes.partials.changes_queue import BatchCard
+
+
+@dataclass(frozen=True)
+class CardView:
+    """One change's card as the approval templates render it."""
+
+    id: int
+    change_type: str
+    title: str
+    status: str
+    proposed_by_agent: str | None
+    conversation_id: str | None
+    batch_id: str | None
+    error: str | None
+    note: str | None
+    editable: bool
+    scans: int
+    created_at: datetime
+    resolved_at: datetime | None
+    subject: str | Markup | None
+    amount_cents: int | None
+    at: str | None
+    face: dict[str, Any] | None
+    display: list[tuple[str, str | Markup]]
+    cited: dict[str, Any] | None
+    outcome: str
+    label: str
+    tone: str
+    url: str
+    by: str | None
+    edit: str | None
+    refresh: str | Markup
+    pictures: list[str]
+
+
 PATH = "/partials/changes"
+# A change's fields as a form in the one dialog: a waiting card's, or one a
+# page is about to propose.
+FORM = "partials/changes/edit.html"
+CORRECT_FIRST = "Change what is wrong, then approve it on the card."
 router = APIRouter(prefix=PATH)
 # Sent with every decision, so what it changed redraws elsewhere on the page
 # (``redraws_on_decision`` in components/macros/changes.html).
@@ -56,8 +103,10 @@ RESOLVED = "change:resolved"
 REVISED = "change:revised"
 # What a page behind listens for to redraw (``redraws_on_decision``).
 templates.env.globals["change_resolved"] = RESOLVED
-# What will change, marked on a card's line.
-WILL = Markup('<span data-will class="text-aegis-teal font-medium">{}</span>')
+# What will change, marked on a card's line, its line breaks kept.
+WILL = Markup(
+    '<span data-will class="text-aegis-teal font-medium whitespace-pre-wrap">{}</span>'
+)
 
 # The face each card a service knows wears beside its subject: ``avatar``'s
 # arguments (``name``, ``icon_url``...) by change id, for a whole list of
@@ -89,6 +138,11 @@ def change_url(change_id: int | str) -> str:
 
 def edit_url(change_id: int | str) -> str:
     return f"{change_url(change_id)}/edit"
+
+
+def waiting_url(service: str) -> str:
+    """The cards waiting of one service's own, for its page."""
+    return with_query(PATH, service=service)
 
 
 def batch_url(batch_id: str) -> str:
@@ -129,7 +183,10 @@ def _linked(line: ChangeDisplayRow) -> str | Markup:
 
 def _will(value: str) -> Markup:
     """A proposed value with the part that will change marked: an arrow's
-    target, else what leads a "head · rest" line, else all of it."""
+    target, else what leads a "head · rest" line, else all of it, as text of
+    several lines always is."""
+    if "\n" in value:
+        return WILL.format(value)
     before, arrow, target = value.rpartition(" → ")
     if arrow:
         return Markup("{} → {}").format(before, WILL.format(target))
@@ -181,9 +238,7 @@ def redraws(url: str, on: str = "card") -> Markup:
     ).format(url, REVISED, on)
 
 
-async def card_views(
-    db: AsyncSession, rows: list[PendingChange]
-) -> list[dict[str, Any]]:
+async def card_views(db: AsyncSession, rows: list[PendingChange]) -> list[CardView]:
     """Rows as their cards show them, described together and faced
     together."""
     faces: dict[int, dict[str, Any]] = {}
@@ -196,44 +251,56 @@ async def card_views(
         if not card.scans and (line := _citing(card.display)) and line.document_id
     }
     drawn = await pictured(db, sorted(citing)) if pictured and citing else None
-    views = []
+    views: list[CardView] = []
     for row, card in zip(rows, cards):
         subject, *lines = card.display or [None]
         outcome = change_queue.outcome_of(row)
         label, tone = CARD_STATUS[outcome]
         url = change_url(card.id)
         views.append(
-            card.model_dump()
-            | {
-                "subject": _linked(subject) if subject else None,
-                "amount_cents": subject.amount_cents if subject else None,
-                "at": subject.at if subject else None,
-                "face": faces.get(card.id),
-                "display": [(line.label, _fact(line)) for line in lines if line],
+            CardView(
+                id=card.id,
+                change_type=card.change_type,
+                title=card.title,
+                status=card.status,
+                proposed_by_agent=card.proposed_by_agent,
+                conversation_id=card.conversation_id,
+                batch_id=card.batch_id,
+                error=card.error,
+                note=card.note,
+                editable=card.editable,
+                scans=card.scans,
+                created_at=card.created_at,
+                resolved_at=card.resolved_at,
+                subject=_linked(subject) if subject else None,
+                amount_cents=subject.amount_cents if subject else None,
+                at=subject.at if subject else None,
+                face=faces.get(card.id),
+                display=[(line.label, _fact(line)) for line in lines if line],
                 # A card's own pictures are what it files; else the page cited.
-                "cited": None if card.scans else _cited(card.display, drawn),
-                "outcome": outcome,
-                "label": label,
-                "tone": tone,
-                "url": url,
-                "by": proposer_line(card.proposed_by_agent),
-                "edit": edit_url(card.id) if card.editable else None,
-                "refresh": redraws(url) if card.editable else "",
-                "pictures": [
+                cited=None if card.scans else _cited(card.display, drawn),
+                outcome=outcome,
+                label=label,
+                tone=tone,
+                url=url,
+                by=proposer_line(card.proposed_by_agent),
+                edit=edit_url(card.id) if card.editable else None,
+                refresh=redraws(url) if card.editable else "",
+                pictures=[
                     f"{url}/scan" + (f"?page={n}" if n else "")
                     for n in range(card.scans)
                 ],
-            }
+            )
         )
     return views
 
 
-async def _view(db: AsyncSession, row: PendingChange) -> dict[str, Any]:
+async def _view(db: AsyncSession, row: PendingChange) -> CardView:
     (view,) = await card_views(db, [row])
     return view
 
 
-def render_card(view: dict[str, Any]) -> HTMLResponse:
+def render_card(view: CardView | BatchCard) -> HTMLResponse:
     """A card as the response, drawn as the waiting list draws it."""
     macros = templates.env.get_template("components/macros/changes.html").module
     return HTMLResponse(str(macros.card(view)))
@@ -243,16 +310,8 @@ async def _resolve(
     db: AsyncSession, row: PendingChange, action: Callable[..., Awaitable[Any]]
 ) -> Response:
     """Approve or reject, then show the card as it now stands: one already
-    resolved shows as it is; a failed run stays on the card as its error,
-    recorded like the JSON route records it."""
-    try:
-        await action(db, row)
-    except ValueError:
-        pass  # already resolved, or the run's own error
-    except Exception:
-        logger.exception(f"Resolving pending change {row.id} failed")
-    await db.commit()
-    await change_queue.after_commit(db)
+    resolved shows as it is; a failed run stays on the card as its error."""
+    await change_queue.settle(db, row, action)
     return trigger(render_card(await _view(db, row)), RESOLVED)
 
 
@@ -269,7 +328,7 @@ async def show(
 
 @router.post("/{change_id}/approve", response_class=HTMLResponse)
 async def approve(
-    row: PendingChange = Depends(owned_change),
+    row: PendingChange = Depends(decided_change),
     db: AsyncSession = Depends(get_async_db),
 ) -> Response:
     return await _resolve(db, row, change_queue.approve_row)
@@ -277,7 +336,7 @@ async def approve(
 
 @router.post("/{change_id}/reject", response_class=HTMLResponse)
 async def reject(
-    row: PendingChange = Depends(owned_change),
+    row: PendingChange = Depends(decided_change),
     db: AsyncSession = Depends(get_async_db),
 ) -> Response:
     return await _resolve(db, row, change_queue.reject_row)
@@ -295,13 +354,14 @@ def _edit_fields(
             "label": name.replace("_", " ").capitalize(),
             "value": values.get(name) or "",
             "required": executor.payload_model.model_fields[name].is_required(),
+            "drawn": "select" if name in executor.choices else "text",
             "options": [{"id": o, "name": o} for o in executor.choices.get(name, ())],
         }
         for name in change_queue.editable_fields(executor)
     ]
 
 
-async def _editable(row: PendingChange = Depends(owned_change)) -> PendingChange:
+async def _editable(row: PendingChange = Depends(decided_change)) -> PendingChange:
     """A waiting card whose type takes edits, or a 404: a decided card, or
     one that is answered rather than edited, has no form."""
     executor = change_queue.known_executor(row.change_type)
@@ -318,12 +378,14 @@ def _edit_form(
     errors: list[str] | None = None,
 ) -> Response:
     executor = change_queue.executor_for(row.change_type)
+    by = proposer_line(row.proposed_by_agent)
     return dialog(
         request,
-        "partials/changes/edit.html",
+        FORM,
         status_code,
         title=executor.title,
-        by=proposer_line(row.proposed_by_agent),
+        about=" ".join(filter(None, [by and f"{by}.", CORRECT_FIRST])),
+        button="Save",
         post=edit_url(str(row.id)),
         fields=_edit_fields(executor, values),
         errors=errors or [],
@@ -357,7 +419,7 @@ async def save_edit(
     try:
         await change_queue.revise_row(db, row, fields)
     except ValueError as exc:
-        return _edit_form(request, row, row.payload | fields, 422, [str(exc)])
+        return _edit_form(request, row, row.payload | fields, 422, refusals(exc))
     await db.commit()
     if row.batch_id:
         revised = {"card": batch_url(row.batch_id)}

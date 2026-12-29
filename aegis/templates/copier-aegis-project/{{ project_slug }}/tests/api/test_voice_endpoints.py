@@ -24,6 +24,7 @@ from app.services.ai.domains.voice.models import (
     VoiceChatResponse,
 )
 from app.services.ai.domains.voice.tts.config import get_tts_config
+from app.services.shared.deps import get_admin_reader
 from tests._audit import as_admin
 from tests._voice_errors import AnsweredError
 
@@ -42,7 +43,8 @@ IN_USE = {
 
 @pytest.fixture
 def client(app: FastAPI) -> TestClient:
-    """The app as it answers before its startup has run."""
+    """The app as it answers an admin's reads before its startup has run."""
+    app.dependency_overrides[get_admin_reader] = lambda: None
     return TestClient(app)
 
 
@@ -472,6 +474,19 @@ def test_a_saved_profile_is_heard_in_its_own_voice(
     speaker.assert_called_once()
     assert speaker.call_args.args[0].TTS_VOICE == profile["voice"].lower()
     assert missing.status_code == 404
+
+
+def test_what_answers_with_speech_says_so_in_the_api_docs(app: FastAPI) -> None:
+    """Not JSON: a client made from the docs would try to read it as that."""
+    said = {
+        path: set(answers["200"]["content"])
+        for path, methods in app.openapi()["paths"].items()
+        if path.startswith(VOICE) and ("/preview" in path or path.endswith("/audio"))
+        for answers in [how["responses"] for how in methods.values()]
+    }
+
+    assert f"{VOICE}/preview" in said
+    assert all(media == {"audio/mpeg", "audio/wav"} for media in said.values()), said
 
 
 def test_the_models_table_leaves_out_the_library(

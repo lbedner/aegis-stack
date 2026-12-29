@@ -10,10 +10,16 @@ projects with the tracker service (see ``overseer_sections``).
 
 from typing import Any, get_args
 
+from app.components.web_frontend.routes.partials.changes import waiting_url
 from app.core.formatting import format_relative_time, page_number
 from app.core.time import short_date, today
+from app.services import change_queue
 from app.services.system.models import ComponentStatus
 from app.services.tracker.service import (
+    COMMENT,
+    EDIT_MILESTONE,
+    MOVE_ITEM,
+    NEW_ITEM,
     State,
     TrackerItem,
     TrackerMilestone,
@@ -32,6 +38,7 @@ SECTIONS = (
 PAGE = page_url("services", "tracker")
 PARTIALS = "/partials/overseer/tracker"
 SOURCES = f"{PARTIALS}/sources"
+CHANGES = f"{PARTIALS}/changes"
 PAGE_SIZE = 50
 # Which item is open in the drawer, as ``<source>-<number>``.
 DRAWER_PARAM = "item"
@@ -42,6 +49,12 @@ def items_url(source_id: int, milestone: str | None = None) -> str:
     """A source's items, or one of its milestones': a milestone's key means
     nothing without its source."""
     return with_query(f"{PAGE}/items", source=str(source_id), milestone=milestone)
+
+
+def change_url(change_type: str, source_id: int, **about: str | None) -> str:
+    """The form that proposes a change at one source; ``about`` names its
+    ``item`` or ``milestone``."""
+    return with_query(f"{CHANGES}/{source_id}/{change_type}", **about)
 
 
 def _state(state: str) -> dict[str, str]:
@@ -69,6 +82,8 @@ async def overview(service: TrackerService) -> dict[str, Any]:
     sources = await service.sources()
     counts = await service.counts(sources)
     return {
+        "overview_url": PAGE,
+        "waiting_url": waiting_url("tracker"),
         "add_url": SOURCES,
         "sources": [_source_row(source) for source in sources],
         "figures": [
@@ -215,6 +230,8 @@ async def _items(service: TrackerService, query: Any, path: str) -> dict[str, An
     names = {at: m.title for at, m in milestones.items()}
     here = with_query(path, **filters, page=str(page) if page > 1 else None)
     wanted = query.get(DRAWER_PARAM) or ""
+    # A new item goes somewhere: the source filtered to, or the only one.
+    new_at = source or (next(iter(places)) if len(places) == 1 else None)
     context = drawer_state(DRAWER_PARAM, _drawer_url(wanted, places)) | {
         "path": path,
         "rows": [_item_row(item, places, names, here) for item in rows],
@@ -227,6 +244,15 @@ async def _items(service: TrackerService, query: Any, path: str) -> dict[str, An
         "pull_requests": pull_requests,
         "milestone": milestone,
         "clear_url": with_query(path, **filters | {"milestone": None}),
+        "here": here,
+        "new_url": change_url(NEW_ITEM, new_at, milestone=filters["milestone"])
+        if new_at
+        else None,
+        "edit_url": change_url(
+            EDIT_MILESTONE, milestone.source_id, milestone=milestone.key
+        )
+        if milestone
+        else None,
     }
     return context | _along(milestone) if milestone else context
 
@@ -245,6 +271,8 @@ async def item_context(
     return {
         "item": item,
         "about": f"{kind} #{item.key} in {place}",
+        "comment_url": change_url(COMMENT, source_id, item=item.key),
+        "move_url": change_url(MOVE_ITEM, source_id, item=item.key),
         "state": _state(item.state),
         "facts": [
             ("Author", item.author),
@@ -257,6 +285,105 @@ async def item_context(
             ("Closed", short_date(item.closed_at)),
         ],
     }
+
+
+# The fields typed or picked in each change's form, as their labels and how
+# they are drawn (``partials/changes/edit.html``).
+FORMS: dict[str, dict[str, tuple[str, str]]] = {
+    NEW_ITEM: {
+        "title": ("Title", "text"),
+        "milestone": ("Milestone", "select"),
+        "body": ("Description, in Markdown", "long"),
+    },
+    MOVE_ITEM: {"milestone": ("Milestone", "select")},
+    EDIT_MILESTONE: {
+        "title": ("Title", "text"),
+        "due_on": ("Due", "date"),
+        "description": ("Description", "long"),
+    },
+    COMMENT: {"body": ("Comment, in Markdown", "long")},
+}
+
+
+def _plain(text: str | None) -> str:
+    """Text as a browser's form sends it back, so what was left alone is told
+    from what was edited."""
+    return (text or "").replace("\r\n", "\n").strip()
+
+
+async def _as_it_is(
+    service: TrackerService,
+    change_type: str,
+    source_id: int,
+    item: str | None,
+    milestone: TrackerMilestone | None,
+) -> dict[str, str] | None:
+    """What a change's form starts from, or None where what it would change is
+    not kept here."""
+    if change_type == EDIT_MILESTONE:
+        return milestone and {
+            "title": milestone.title,
+            "description": _plain(milestone.description),
+            "due_on": milestone.due_on.isoformat() if milestone.due_on else "",
+        }
+    if change_type == NEW_ITEM:
+        return {"milestone": milestone.key if milestone else ""}
+    number = int(item) if item and item.isdecimal() else 0
+    found = await service.item(source_id, number)
+    return found and {"milestone": found.milestone_key or ""}
+
+
+async def change_form(
+    service: TrackerService,
+    source_id: int,
+    change_type: str,
+    *,
+    item: str | None,
+    milestone: str | None,
+    typed: dict[str, str] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """A change's form, as it is or as ``typed``, and the payload it comes
+    to. None where there is no such form, or what it would change is not
+    kept here."""
+    place = _places(await service.sources()).get(source_id)
+    fields = FORMS.get(change_type)
+    if place is None or fields is None:
+        return None
+    found = [] if change_type == COMMENT else await service.milestones(source_id)
+    about = next((m for m in found if m.key == milestone), None)
+    was = await _as_it_is(service, change_type, source_id, item, about)
+    if was is None:
+        return None
+    values = was if typed is None else {n: _plain(typed.get(n)) for n in fields}
+    kind = change_queue.executor_for(change_type)
+    form = {
+        "title": kind.title,
+        "about": f"#{item} in {place}" if item else place,
+        "button": "Review",
+        "post": change_url(change_type, source_id, item=item, milestone=milestone),
+        "fields": [
+            {
+                "name": name,
+                "label": label,
+                "drawn": drawn,
+                "value": values.get(name),
+                "required": kind.payload_model.model_fields[name].is_required(),
+                "blank": "No milestone",
+                "options": [
+                    {"id": m.key, "name": m.title}
+                    for m in found
+                    if m.state == "open" or m.key == values.get("milestone")
+                ],
+            }
+            for name, (label, drawn) in fields.items()
+        ],
+    }
+    named = {"source": place} | ({"item": item} if item else {})
+    if change_type == EDIT_MILESTONE:  # only what was changed of it
+        edits = {name: value for name, value in values.items() if value != was[name]}
+        return form, named | {"milestone": milestone} | edits
+    picked = {"milestone": values["milestone"] or None} if "milestone" in fields else {}
+    return form, named | values | picked
 
 
 async def confirm_context(

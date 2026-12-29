@@ -6,8 +6,8 @@ Covers the three resolution paths:
 1. Existing ``(provider, provider_user_id)`` row -> return that user
    and refresh display metadata.
 2. New identity but email matches an existing local user -> link the
-   identity to that user (account linking) and flip ``is_verified``
-   if the local account hadn't verified yet.
+   identity to that user (account linking). One nobody had verified is
+   verified from then on, and what was a way into it before ends.
 3. Brand-new user -> create with ``hashed_password=""`` (OAuth-only)
    and link. Refused with ``RegistrationClosedError`` when
    ``settings.REGISTRATION_ENABLED`` is False.
@@ -26,6 +26,7 @@ from app.core.config import settings
 from app.core.visitor import GUEST_EMAIL
 {%- endif %}
 from app.models.user import OAuthProvider, User, UserOAuthIdentity
+from app.services.auth.domains.sessions.tokens import RefreshService
 from app.services.auth.domains.users.accounts import (
     RegistrationClosedError,
     UserService,
@@ -105,10 +106,9 @@ async def test_an_account_with_that_email_is_linked_to(
     signs_in: SignIn,
     user_factory: Callable[..., Awaitable[User]],
 ) -> None:
-    """And keeps its password: they sign in either way."""
+    """And keeps its password, once proved theirs: they sign in either way."""
     existing = await user_factory(email="bridge@example.com")
-    # Set here: at the basic level a new account starts verified.
-    existing.is_verified = False
+    existing.is_verified = True
     async_db_session.add(existing)
     await async_db_session.commit()
     password = existing.hashed_password
@@ -116,8 +116,48 @@ async def test_an_account_with_that_email_is_linked_to(
     user = await signs_in(provider=OAuthProvider.GOOGLE, email=existing.email)
 
     assert user.id == existing.id
-    assert user.is_verified is True  # the provider has confirmed the email
     assert user.hashed_password == password != ""
+
+
+async def test_an_address_is_taken_back_from_who_never_proved_it(
+    async_db_session: AsyncSession,
+    signs_in: SignIn,
+    user_factory: Callable[..., Awaitable[User]],
+) -> None:
+    """Whoever signed up with it is out, an admin's or not: it may be put on
+    the list later."""
+    squatted = await user_factory(email="boss@example.com")
+    refresh = RefreshService(async_db_session)
+    token = await refresh.mint(squatted.id)
+
+    user = await signs_in(email=squatted.email)
+
+    assert (user.id, user.is_verified, user.hashed_password) == (squatted.id, True, "")
+    assert await refresh.validate(token) is None
+
+
+async def test_the_tokens_they_made_end_too(
+    async_db_session: AsyncSession,
+    signs_in: SignIn,
+    user_factory: Callable[..., Awaitable[User]],
+) -> None:
+    """A machine's token is a way in as much as a session is."""
+    tokens = pytest.importorskip("app.components.mcp.tokens")
+    squatted = await user_factory(email="boss@example.com")
+    _, value = await tokens.create(async_db_session, squatted.id, "theirs", "read")
+
+    await signs_in(email=squatted.email)
+
+    assert await tokens.resolve(async_db_session, value) is None
+
+
+async def test_no_password_signs_in_an_account_without_one(
+    async_db_session: AsyncSession, signs_in: SignIn
+) -> None:
+    user = await signs_in()
+    signs = UserService(async_db_session).authenticate_credentials
+
+    assert await signs(user.email, "") == (None, "invalid")
 
 
 async def test_registration_closed_nobody_new_comes_in(

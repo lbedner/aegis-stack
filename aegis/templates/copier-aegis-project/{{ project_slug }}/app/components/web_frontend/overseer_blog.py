@@ -16,7 +16,7 @@ from app.services.blog.service import BlogService
 from app.services.system.models import ComponentStatus
 
 from .overseer_nav import SectionRequest, page_url
-from .rendering import drawer_state, status_cell, with_query
+from .rendering import chips, drawer_state, status_cell, with_query
 
 SECTIONS = (
     (None, {"overview": "Overview"}),
@@ -107,14 +107,7 @@ async def _posts(
         DRAWER_PARAM, f"{PARTIALS}/posts/{shown}/drawer" if shown else None
     ) | {
         "status": status,
-        "chips": [
-            {
-                "label": label,
-                "url": path + (f"?status={s}" if s else ""),
-                "active": s == status,
-            }
-            for s, label in STATUS_CHIPS
-        ],
+        "chips": chips(path, "status", STATUS_CHIPS, status),
         "rows": [_post_row(p, status=status) for p in posts],
         "total": total,
     }

@@ -7,8 +7,9 @@ primary path (the dashboard's LoadingOverlay consumes it); the JSON
 snapshot exists for tests, curl, and anything that cannot hold a stream.
 
 Job ids are single-use uuid4 capability tokens minted per operation, so
-these endpoints carry no auth dependency of their own: knowing the id IS
+one's status carries no auth dependency of its own: knowing the id IS
 the authorization, the same trust model as an unguessable download link.
+Every job at once, ids and all, is an admin's to read.
 """
 
 from __future__ import annotations
@@ -17,14 +18,16 @@ from collections.abc import AsyncIterator
 import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.core.concurrency import until_closing
+from app.services.shared.deps import get_admin_reader
 from app.services.system.jobs import get_job_runner
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
+ADMINS_ONLY = [Depends(get_admin_reader)]
 
 
 class JobStatusResponse(BaseModel):
@@ -46,7 +49,7 @@ class JobStartedResponse(BaseModel):
     job_id: str
 
 
-@router.get("", response_model=list[JobStatusResponse])
+@router.get("", response_model=list[JobStatusResponse], dependencies=ADMINS_ONLY)
 async def list_jobs() -> list[JobStatusResponse]:
     """Every job known here or in the shared store, running first."""
     return [
@@ -55,7 +58,7 @@ async def list_jobs() -> list[JobStatusResponse]:
     ]
 
 
-@router.get("/events")
+@router.get("/events", dependencies=ADMINS_ONLY)
 async def all_job_events() -> StreamingResponse:
     """SSE stream of every job's status changes, for a live activity view.
 

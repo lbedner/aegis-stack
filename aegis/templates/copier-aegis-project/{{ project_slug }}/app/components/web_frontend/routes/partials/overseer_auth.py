@@ -21,6 +21,7 @@ from app.components.web_frontend.overseer_nav import find_installed, page_url
 from app.components.web_frontend.rendering import dialog, dialog_done
 from app.core.audit import AuditEmitter, get_audit
 from app.core.db import get_async_db
+from app.core.formatting import refusals
 from app.models.user import User, UserCreate
 from app.services.auth.deps import get_optional_user, get_user_service
 from app.services.auth.service import UserService
@@ -89,13 +90,6 @@ def _form(request: Request, form: dict[str, str], errors: list[str]) -> Response
     )
 
 
-def _messages(exc: ValidationError) -> list[str]:
-    return [
-        f"{str(error['loc'][-1]).replace('_', ' ').capitalize()}: {error['msg']}"
-        for error in exc.errors()
-    ]
-
-
 @router.post("/users", response_class=HTMLResponse)
 async def create_user(
     request: Request,
@@ -112,7 +106,7 @@ async def create_user(
     try:
         data = UserCreate(email=email, password=password, full_name=full_name or None)
     except ValidationError as exc:
-        return _form(request, form, _messages(exc))
+        return _form(request, form, refusals(exc))
     try:
         await api_create_user(
             user_data=data, current_user=viewer, user_service=user_service, audit=audit

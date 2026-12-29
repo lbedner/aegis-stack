@@ -21,6 +21,7 @@ from app.components.backend.middleware.dashboard_scripts import (
 )
 from app.core.appearance import FLET_MODE_KEY, HTMX_MODE_KEY
 from app.core.pastebox import Pastebox
+from tests._audit import as_admin
 
 _PNG = b"\x89PNG fake bytes"
 
@@ -68,6 +69,10 @@ class TestPasteboxStore:
 
 
 class TestPasteboxEndpoints:
+    @pytest.fixture
+    def client(self, client: TestClient) -> TestClient:
+        return as_admin(client)
+
     def test_paste_then_drain_roundtrip(self, client: TestClient) -> None:
         posted = client.post(
             "/api/v1/pastebox",

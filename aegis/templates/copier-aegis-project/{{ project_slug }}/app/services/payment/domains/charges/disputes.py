@@ -3,6 +3,7 @@
 import logging
 
 from sqlmodel import select
+from sqlmodel.sql.expression import SelectOfScalar
 
 from app.core.time import utcnow
 from app.services.payment.adapters.providers.base import WebhookEvent
@@ -167,8 +168,7 @@ class DisputesMixin(PaymentServiceBase):
         elif status:
             query = query.where(PaymentDispute.status == status)
         if user_id is not None:
-            customer_ids = await self._customer_ids_for_user(user_id)
-            txn_ids = await self._transaction_ids_for_customers(customer_ids)
+            txn_ids = self._transaction_ids_for_user(user_id)
             query = query.where(PaymentDispute.transaction_id.in_(txn_ids))  # type: ignore[attr-defined]
         result = await self.db.exec(query)
         return list(result.all())
@@ -183,23 +183,14 @@ class DisputesMixin(PaymentServiceBase):
         """
         query = select(PaymentDispute).where(PaymentDispute.id == dispute_id)
         if user_id is not None:
-            customer_ids = await self._customer_ids_for_user(user_id)
-            txn_ids = await self._transaction_ids_for_customers(customer_ids)
+            txn_ids = self._transaction_ids_for_user(user_id)
             query = query.where(PaymentDispute.transaction_id.in_(txn_ids))  # type: ignore[attr-defined]
         result = await self.db.exec(query)
         return result.first()
 
-    async def _transaction_ids_for_customers(
-        self, customer_ids: list[int]
-    ) -> list[int]:
-        """Return PaymentTransaction ids for the given customer ids.
-
-        Returns [-1] if no matches so WHERE-IN queries match nothing.
-        """
-        result = await self.db.exec(
-            select(PaymentTransaction.id).where(
-                PaymentTransaction.customer_id.in_(customer_ids)  # type: ignore[attr-defined]
-            )
+    def _transaction_ids_for_user(self, user_id: int) -> SelectOfScalar[int | None]:
+        """A user's transaction ids, as the subquery their disputes are kept to."""
+        customer_ids = self._customer_ids_for_user(user_id)
+        return select(PaymentTransaction.id).where(
+            PaymentTransaction.customer_id.in_(customer_ids)  # type: ignore[attr-defined]
         )
-        ids = [tid for tid in result.all() if tid is not None]
-        return ids or [-1]

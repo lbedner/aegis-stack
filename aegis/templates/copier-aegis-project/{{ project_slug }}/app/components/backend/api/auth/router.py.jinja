@@ -37,6 +37,7 @@ from app.models.org import AcceptInviteRequest, InviteResponse
 {% endif %}
 from app.models.refresh_token import RefreshToken, SessionResponse
 from app.models.user import (
+    MeResponse,
 {% if auth_level != "basic" %}
     EmailVerifyRequest,
 {% endif %}
@@ -56,7 +57,7 @@ from app.models.user import (
     UserResponse,
 )
 from app.services.auth.service import get_current_user_from_token
-from app.services.auth.deps import get_session_token
+from app.services.auth.deps import get_session_token, is_admin
 {% if auth_level != "basic" %}
 from app.services.auth.deps import get_current_active_user
 {% endif %}
@@ -308,14 +309,15 @@ async def resend_verification(
 
 
 
-@router.get("/me", response_model=UserResponse)
+@router.get("/me", response_model=MeResponse)
 async def get_current_user(
     token: str | None = Depends(get_session_token),
     user_service: UserService = Depends(get_user_service),
-) -> UserResponse:
+) -> MeResponse:
     """Get current authenticated user."""
     user = await get_current_user_from_token(token, user_service, guests=True)
-    return UserResponse.model_validate(user)
+    known = UserResponse.from_user(user).model_dump()
+    return MeResponse(**known, is_admin=is_admin(user))
 
 
 

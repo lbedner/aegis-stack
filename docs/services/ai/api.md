@@ -874,7 +874,7 @@ RAG service health status including configuration and validation.
 
 ## Voice Endpoints
 
-All voice endpoints are prefixed with `/voice`. See [Voice](voice.md) for full documentation.
+All voice endpoints are prefixed with `/voice`. With auth, a preview is an admin's to ask for: the provider bills for it. See [Voice](voice.md) for full documentation.
 
 ### TTS Catalog
 

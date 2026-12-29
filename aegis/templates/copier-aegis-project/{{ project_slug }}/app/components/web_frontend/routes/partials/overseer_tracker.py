@@ -1,7 +1,8 @@
 """Actions for the Overseer Tracker page: add a source, sync one now, remove
-one, and open an item in the drawer. Mounted by ``routes/pages.py`` at
+one, open an item in the drawer, and propose a change to one. Mounted by ``routes/pages.py`` at
 ``overseer_tracker.PARTIALS``; every write goes through ``TrackerService`` on
-the request's session.
+the request's session. A change is filed on the approval queue and its card
+shown to approve: nothing is sent before that.
 """
 
 from typing import Annotated
@@ -11,8 +12,16 @@ from fastapi.responses import HTMLResponse, Response
 
 from app.components.web_frontend import overseer_tracker
 from app.components.web_frontend.overseer_access import overseer_actor
-from app.components.web_frontend.rendering import dialog, or_404, with_toast
-from app.services.shared.deps import Actor
+from app.components.web_frontend.rendering import (
+    dialog,
+    form_fields,
+    or_404,
+    with_toast,
+)
+from app.components.web_frontend.routes.partials.changes import FORM, card_views
+from app.core.formatting import refusals
+from app.services import change_queue
+from app.services.shared.deps import Actor, get_owner_user_id
 from app.services.tracker.deps import get_tracker_service
 from app.services.tracker.service import (
     SourceConfiguredError,
@@ -86,3 +95,54 @@ async def item_drawer(
 ) -> Response:
     context = or_404(await overseer_tracker.item_context(service, source_id, number))
     return dialog(request, "pages/overseer/tracker/_drawer.html", **context)
+
+
+@router.get("/changes/{source_id}/{change_type}", response_class=HTMLResponse)
+async def change_form(
+    request: Request,
+    source_id: int,
+    change_type: str,
+    service: Tracker,
+    item: str | None = None,
+    milestone: str | None = None,
+) -> Response:
+    form, _ = or_404(
+        await overseer_tracker.change_form(
+            service, source_id, change_type, item=item, milestone=milestone
+        )
+    )
+    return dialog(request, FORM, **form, errors=[])
+
+
+@router.post("/changes/{source_id}/{change_type}", response_class=HTMLResponse)
+async def propose_change(
+    request: Request,
+    source_id: int,
+    change_type: str,
+    service: Tracker,
+    item: str | None = None,
+    milestone: str | None = None,
+    owner: int | None = Depends(get_owner_user_id),
+) -> Response:
+    """File the change and answer with its card, to approve or turn down there
+    and then; left alone, it waits on the Overview. Refused, the form comes
+    back as typed, with why."""
+    form, payload = or_404(
+        await overseer_tracker.change_form(
+            service,
+            source_id,
+            change_type,
+            item=item,
+            milestone=milestone,
+            typed=await form_fields(request),
+        )
+    )
+    try:
+        row = await change_queue.propose(
+            service.db, change_type, payload, owner_user_id=owner
+        )
+    except ValueError as exc:
+        return dialog(request, FORM, 422, **form, errors=refusals(exc))
+    (card,) = await card_views(service.db, [row])
+    await service.db.commit()
+    return dialog(request, "pages/overseer/tracker/_proposed.html", card=card)

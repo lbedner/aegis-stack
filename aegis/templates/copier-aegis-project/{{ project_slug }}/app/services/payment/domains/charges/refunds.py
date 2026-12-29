@@ -12,6 +12,11 @@ from app.services.payment.models import (
 )
 
 
+class AlreadyRefundedError(ValueError):
+    """Raised by ``refund_transaction`` on a charge refunded in full: there
+    is nothing left to give back. The endpoint answers 409."""
+
+
 class RefundsMixin(PaymentServiceBase):
     """One verb, but it moves money, so it checks the local row, asks the
 
@@ -39,7 +44,7 @@ class RefundsMixin(PaymentServiceBase):
         # provider_transaction_id (seed data) or get rejected by Stripe
         # with a less actionable error for real charges.
         if txn.status == TransactionStatus.REFUNDED:
-            raise RuntimeError(
+            raise AlreadyRefundedError(
                 "Transaction is already fully refunded and cannot be refunded again."
             )
 

@@ -1,5 +1,5 @@
 """GitHub Issues: a repo's milestones and issues, its pull requests among
-them.
+them, read and, one approved change at a time, written.
 
 Issues are read oldest change first and the cursor is the last change read,
 so a read cut short is carried on by the next one. It is GitHub's time, never
@@ -24,9 +24,20 @@ from app.services.tracker.adapters.base import (
     Fetched,
     FetchError,
     Provider,
+    SendError,
+    Sent,
     SourceNameError,
 )
-from app.services.tracker.models import ItemFields, MilestoneFields, TrackerSource
+from app.services.tracker.models import (
+    Change,
+    ItemFields,
+    MilestoneEdit,
+    MilestoneFields,
+    MoveItem,
+    NewComment,
+    NewItem,
+    TrackerSource,
+)
 
 TOKEN = "TRACKER_GITHUB_TOKEN"
 SECRETS = (Secret(TOKEN, owner="Tracker", label="GitHub token", verify=verify_token),)
@@ -35,6 +46,10 @@ REPO = re.compile(r"[a-z0-9][a-z0-9-]*/(?!\.+$)[a-z0-9._-]+")
 PER_PAGE = 100
 # The most pages of one list a sync reads; the next carries on.
 MOST_PAGES = 50
+# A change is made while someone waits on its card.
+SEND_SECONDS = 15.0
+# It never reached GitHub; any other lost connection may have.
+NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 class Cursor(BaseModel):
@@ -66,12 +81,19 @@ def configured() -> list[str]:
     return list(found)
 
 
-async def fetch(source: TrackerSource) -> AsyncGenerator[Fetched]:
-    """What changed in the repo, read as its owner's connected account, else
-    with the pasted token: its milestones, then its issues by the page."""
+async def _token(source: TrackerSource, refused: type[Exception]) -> str:
+    """Its owner's connected account, else the pasted token; without either,
+    ``refused`` says what to set."""
     token = await connected_token(source.owner_user_id) or await secrets.get(TOKEN)
     if not token:
-        raise FetchError(f"No GitHub token: connect GitHub, or set {TOKEN}")
+        raise refused(f"No GitHub token: connect GitHub, or set {TOKEN}")
+    return token
+
+
+async def fetch(source: TrackerSource) -> AsyncGenerator[Fetched]:
+    """What changed in the repo: its milestones, then its issues by the
+    page."""
+    token = await _token(source, FetchError)
     cursor = Cursor.model_validate(source.cursor)
     try:
         async with GitHub(token) as api:
@@ -80,6 +102,93 @@ async def fetch(source: TrackerSource) -> AsyncGenerator[Fetched]:
                 yield page
     except httpx.HTTPError as exc:
         raise FetchError(_why(exc, source.location)) from exc
+
+
+async def send(source: TrackerSource, change: Change) -> Sent:
+    """Make ``change`` in the repo, with the token it is read with."""
+    method, path, body = _request(change)
+    token = await _token(source, SendError)
+    try:
+        async with GitHub(token, timeout=SEND_SECONDS, patience=0) as api:
+            answer = await api.request(
+                method, f"/repos/{source.location}{path}", json=body
+            )
+            answer.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise SendError(_why_not(exc, source.location)) from exc
+    try:
+        return _made(change, answer.json(), source.location)
+    except (ValueError, KeyError, TypeError):
+        # Made all the same: failing the card would have it made again.
+        logger.exception("GitHub's answer to a change made no sense")
+        return Sent(url=None)
+
+
+def _made(change: Change, row: dict[str, Any], repo: str) -> Sent:
+    """What ``change`` left, as GitHub answered it."""
+    match change:
+        case NewItem() | MoveItem():
+            return Sent(row["html_url"], items=[_item(row, repo)])
+        case MilestoneEdit():
+            return Sent(row["html_url"], milestones=[_milestone(row)])
+    return Sent(row["html_url"])
+
+
+def _number(key: str) -> int:
+    """An issue's or a milestone's number: it goes into an address."""
+    if not (key.isascii() and key.isdigit()):
+        raise SendError(f"{key!r} is not a number GitHub gave out")
+    return int(key)
+
+
+def _request(change: Change) -> tuple[str, str, dict[str, Any]]:
+    """The call ``change`` is on GitHub, its path under the repo's."""
+    match change:
+        case NewItem():
+            body = change.model_dump(include={"title", "body"}, exclude_none=True)
+            if change.milestone is not None:
+                body["milestone"] = _number(change.milestone)
+            return "POST", "/issues", body
+        case MoveItem():
+            to = None if change.milestone is None else _number(change.milestone)
+            return "PATCH", f"/issues/{_number(change.item)}", {"milestone": to}
+        case MilestoneEdit():
+            body = change.model_dump(
+                include={"title", "description"}, exclude_none=True
+            )
+            if change.due_on is not None:
+                # Midday: GitHub keeps the day it is on its own coast.
+                due = change.due_on and f"{change.due_on.isoformat()}T12:00:00Z"
+                body["due_on"] = due or None
+            return "PATCH", f"/milestones/{_number(change.milestone)}", body
+        case NewComment():
+            path = f"/issues/{_number(change.item)}/comments"
+            return "POST", path, {"body": change.body}
+    raise SendError(f"GitHub has no way to make a {type(change).__name__}")
+
+
+def _why_not(exc: httpx.HTTPError, repo: str) -> str:
+    """Why a change was not made, or may have been."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        unsure = exc.response.is_server_error
+    else:
+        unsure = not isinstance(exc, NEVER_SENT)
+    if unsure:
+        return (
+            "GitHub did not say whether it was made: look there before "
+            "approving it again"
+        )
+    if isinstance(exc, httpx.HTTPStatusError) and not isinstance(exc, RateLimitedError):
+        status = exc.response.status_code
+        if status == httpx.codes.FORBIDDEN:
+            return f"GitHub will not let this token change {repo}: it needs write on Issues"
+        if status == httpx.codes.NOT_FOUND:
+            return (
+                f"GitHub has no such thing at {repo}, or this token cannot write there"
+            )
+        if status == httpx.codes.UNPROCESSABLE_ENTITY:
+            return f"GitHub refused it: {exc.response.json().get('message')}"
+    return _why(exc, repo)
 
 
 def _why(exc: httpx.HTTPError, repo: str) -> str:
@@ -204,4 +313,5 @@ PROVIDER = Provider(
     configured=configured,
     connected=connected_token,
     fetch=fetch,
+    send=send,
 )

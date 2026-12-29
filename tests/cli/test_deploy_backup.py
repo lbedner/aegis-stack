@@ -16,10 +16,10 @@ import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 import typer
-import yaml
 from typer.testing import CliRunner
 
 from aegis.__main__ import app
@@ -31,35 +31,22 @@ from aegis.commands.deploy_backup import (
     SNAPSHOT,
     is_sqlite,
     list_backups,
+    prune_backups,
     snapshot_sqlite,
 )
 from aegis.core.deploy_protocol import protocol
 from aegis.i18n import t
 
+from ._remote import answering, bash, deploy_config, done, on_server
+
 TS = "2026-01-01_000000"
 SERVER = {"host": "h", "user": "u", "path": "/srv/app"}
-
-
-def _answering(
-    monkeypatch: pytest.MonkeyPatch, *fail: str, code: int = 1, err: str = ""
-) -> list[str]:
-    """A server every call succeeds on but those naming a ``fail`` marker."""
-    calls: list[str] = []
-
-    def remote(host: str, user: str, command: str) -> subprocess.CompletedProcess:
-        calls.append(command)
-        answer = (code, err) if any(m in command for m in fail) else (0, "")
-        return subprocess.CompletedProcess([], answer[0], "", answer[1])
-
-    monkeypatch.setattr(deploy_mod, "_run_remote_capture", remote)
-    monkeypatch.setattr(deploy_mod, "_run_remote", remote)
-    return calls
 
 
 def _backup(
     monkeypatch: pytest.MonkeyPatch, *, sqlite: bool, fail: tuple[str, ...] = ()
 ) -> list[str]:
-    calls = _answering(monkeypatch, *fail)
+    calls = answering(monkeypatch, *fail)
     assert _create_backup("h", "u", "/srv/app", include_db=True, sqlite=sqlite)
     return calls
 
@@ -89,12 +76,6 @@ class TestSqliteSnapshot:
     ) -> None:
         """It runs before anything else of the backup exists. Run for real,
         with ``echo`` standing in for docker compose."""
-
-        def bash(command: str) -> subprocess.CompletedProcess[str]:
-            return subprocess.run(
-                ["bash", "-c", command], capture_output=True, text=True
-            )
-
         backup = tmp_path / "backups" / TS
         assert snapshot_sqlite(bash, "echo", str(backup))
         assert (backup / DATABASE_FILE).read_text().startswith("exec -T webserver")
@@ -178,7 +159,7 @@ class TestSteps:
         deploy's backup, a provision's deploy, would replace its steps with
         ones it does not have."""
         monkeypatch.setenv(protocol.PROTOCOL["progress_env"], outer)
-        _answering(monkeypatch)
+        answering(monkeypatch)
         assert _create_backup("h", "u", "/srv/app", sqlite=True)
         assert "::aegis-progress" not in capsys.readouterr().out
 
@@ -208,32 +189,62 @@ def test_the_servers_backups_are_listed_in_one_call(tmp_path: Path) -> None:
             (root / name / held).write_text("x" * 2048)
         os.utime(root / name, (int(name[8:10]), int(name[8:10])))
     (root / "lost+found").mkdir()
-    calls: list[str] = []
+    run = Mock(side_effect=bash)
 
-    def bash(command: str) -> subprocess.CompletedProcess[str]:
-        calls.append(command)
-        return subprocess.run(["bash", "-c", command], capture_output=True, text=True)
-
-    listed = list_backups(bash, str(tmp_path))
+    listed = list_backups(run, str(tmp_path))
     assert [(b["name"], b["database"]) for b in listed] == [
         ("2026-10-15_020000", True),
         ("2026-10-14_020000", False),
         ("2026-10-13_020000", True),
     ]
     assert all(b["size"] for b in listed)
-    assert len(calls) == 1
+    run.assert_called_once()
     assert list_backups(bash, str(tmp_path / "nothing-yet")) == []
+
+
+@pytest.mark.parametrize(
+    ("keep_count", "kept"),
+    [(1, ["2026-10-15_020000"]), (2, ["2026-10-14_020000", "2026-10-15_020000"])],
+)
+def test_only_the_newest_backups_are_kept(
+    tmp_path: Path, keep_count: int, kept: list[str]
+) -> None:
+    """Run for real. A folder that is no backup of ours is never removed."""
+    root = tmp_path / "backups"
+    for day in (13, 14, 15):
+        (root / f"2026-10-{day}_020000" / "files").mkdir(parents=True)
+        os.utime(root / f"2026-10-{day}_020000", (day, day))
+    (root / "by-hand").mkdir()
+    os.utime(root / "by-hand", (1, 1))
+
+    prune_backups(bash, str(tmp_path), keep_count)
+
+    assert sorted(p.name for p in root.iterdir()) == [*kept, "by-hand"]
+
+
+@pytest.mark.parametrize(("config", "kept"), [({}, 5), ({"keep_count": 2}, 2)])
+def test_a_backup_prunes_to_the_count_in_the_config(
+    monkeypatch: pytest.MonkeyPatch, config: dict[str, int], kept: int
+) -> None:
+    pruned: list[int] = []
+    answering(monkeypatch)
+    monkeypatch.setattr(
+        deploy_mod,
+        "_require_deploy_config",
+        lambda _: {"server": SERVER, "backup": config},
+    )
+    monkeypatch.setattr(deploy_mod, "prune_backups", lambda *a: pruned.append(a[-1]))
+
+    deploy_mod.deploy_backup_command(project_path=None)
+
+    assert pruned == [kept]
 
 
 def test_a_failed_listing_is_refused_not_an_empty_list() -> None:
     """A dropped connection is not a server with no backups: the Overseer
     keeps what this returns for an hour."""
-
-    def down(command: str) -> subprocess.CompletedProcess:
-        return subprocess.CompletedProcess([], 255, "", "ssh: timed out")
-
     with pytest.raises(protocol.RefusedError, match="ssh: timed out"):
-        list_backups(down, "/srv/app")
+        list_backups(lambda _: done(code=255, stderr="ssh: timed out"), "/srv/app")
 
 
 @pytest.mark.parametrize(
@@ -255,7 +266,7 @@ def test_a_postgres_backup_without_its_dump_says_so(
     """Only compose saying the stack has no postgres is no dump to take: a
     failed call, or a postgres not running, would otherwise be a backup
     holding no database, said by nothing."""
-    _answering(monkeypatch, "ps postgres", code=code, err=err)
+    answering(monkeypatch, "ps postgres", code=code, err=err)
     assert _create_backup("h", "u", "/srv/app", include_db=True, sqlite=False)
     assert (t("deploy.backup_db_failed") in capsys.readouterr().out) is warned
 
@@ -264,12 +275,7 @@ def test_a_postgres_backup_without_its_dump_says_so(
 def test_a_dump_that_failed_is_told_from_one_that_worked(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, code: int
 ) -> None:
-    def remote(host: str, user: str, command: str) -> subprocess.CompletedProcess:
-        dumps = "pg_dump" in command
-        return subprocess.CompletedProcess([], code if dumps else 0, "up", "")
-
-    monkeypatch.setattr(deploy_mod, "_run_remote_capture", remote)
-    monkeypatch.setattr(deploy_mod, "_run_remote", remote)
+    on_server(monkeypatch, lambda c: done("up", code=code if "pg_dump" in c else 0))
 
     assert _create_backup("h", "u", "/srv/app", include_db=True, sqlite=False)
     assert (t("deploy.backup_db_failed") in capsys.readouterr().out) is bool(code)
@@ -295,13 +301,12 @@ def test_a_deployment_it_cannot_check_is_not_a_first_deploy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A dropped connection read as nothing deployed skips the backup."""
-    (tmp_path / ".aegis").mkdir()
-    (tmp_path / ".aegis" / "deploy.yml").write_text(yaml.safe_dump({"server": SERVER}))
+    deploy_config(tmp_path, server=SERVER)
     (tmp_path / ".env").write_text(
         f"APP_ENV=prod\nAUTH_ENABLED=true\nSECRET_KEY={'0123456789abcdef' * 4}\n"
     )
     monkeypatch.setattr(deploy_mod, "_check_disk_space", lambda *a: None)
-    calls = _answering(monkeypatch, "test -f", code=255, err="ssh: timed out")
+    calls = answering(monkeypatch, "test -f", code=255, err="ssh: timed out")
     result = CliRunner().invoke(app, ["deploy", "--project-path", str(tmp_path)])
     assert result.exit_code == 1
     assert "ssh: timed out" in result.output
@@ -309,19 +314,14 @@ def test_a_deployment_it_cannot_check_is_not_a_first_deploy(
 
 
 def test_an_unreadable_backups_folder_is_refused_not_empty(tmp_path: Path) -> None:
-    def run(command: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["bash", "-c", command], capture_output=True, text=True, cwd=tmp_path
-        )
-
-    assert list_backups(run, str(tmp_path)) == []
+    assert list_backups(bash, str(tmp_path)) == []
     folder = tmp_path / "backups"
     folder.mkdir(mode=0)
     if os.access(folder, os.X_OK):
         pytest.skip("running as root")
     try:
         with pytest.raises(protocol.RefusedError):
-            list_backups(run, str(tmp_path))
+            list_backups(bash, str(tmp_path))
     finally:
         folder.chmod(0o700)
 
@@ -332,7 +332,7 @@ def test_a_rollback_it_cannot_check_stops_before_touching_anything(
 ) -> None:
     """A dropped connection is neither "no such backup" nor "no dump": the
     second would restore the files and silently leave the database."""
-    calls = _answering(monkeypatch, marker, code=255, err="ssh: timed out")
+    calls = answering(monkeypatch, marker, code=255, err="ssh: timed out")
     assert not _rollback_to_backup("h", "u", "/srv/app", TS, keep=[])
     assert "ssh: timed out" in capsys.readouterr().err
     assert not any(" down " in c or "rsync" in c for c in calls)
@@ -341,7 +341,7 @@ def test_a_rollback_it_cannot_check_stops_before_touching_anything(
 def test_a_failed_lookup_of_the_latest_is_not_no_backups(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
-    _answering(monkeypatch, "ls -1t", code=255, err="ssh: timed out")
+    answering(monkeypatch, "ls -1t", code=255, err="ssh: timed out")
     monkeypatch.setattr(
         deploy_mod, "_require_deploy_config", lambda _: {"server": SERVER}
     )
@@ -385,7 +385,7 @@ class TestStaysOnTheServer:
 
 class TestRollback:
     def _rollback(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-        calls = _answering(monkeypatch)
+        calls = answering(monkeypatch)
         assert _rollback_to_backup("h", "u", "/srv/app", TS, keep=[])
         return calls
 

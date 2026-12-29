@@ -4,7 +4,7 @@ This guide covers arq worker architecture patterns and development for the Aegis
 
 ## Worker Architecture (arq)
 
-Aegis Stack uses pure **arq patterns** without custom wrappers, following native arq CLI and configuration patterns.
+Aegis Stack uses pure **arq patterns** without custom wrappers, configured as arq documents.
 
 ### Worker Configuration Structure
 
@@ -60,7 +60,11 @@ class WorkerSettings:
     job_timeout = settings_for(QueueName.SYSTEM).timeout_seconds
 ```
 
-## Native arq CLI Usage
+## Running a Worker
+
+arq's own CLI starts no worker on Python 3.14 (it needs an event loop that is
+already running). `app/entrypoints/worker.py` does, and is what the containers
+run; `--check` is arq's and works.
 
 ### Worker Health Checks
 ```bash
@@ -73,10 +77,10 @@ uv run python -m arq app.components.worker.queues.media.WorkerSettings --check
 ### Local Worker Development
 ```bash
 # Run worker locally with auto-reload for development
-uv run python -m arq app.components.worker.queues.system.WorkerSettings --watch app/
+uv run python -m app.entrypoints.reloading app python -m app.entrypoints.worker system
 
 # Run worker in burst mode (process all jobs and exit)
-uv run python -m arq app.components.worker.queues.system.WorkerSettings --burst
+uv run python -m app.entrypoints.worker system --burst
 ```
 
 ### Worker Concurrency (all backends)
@@ -111,7 +115,6 @@ actor with no `time_limit` of its own.
 ## Key Differences from Custom Worker Systems
 
 ### ✅ What We Do (Pure arq):
-- Use native arq CLI: `python -m arq WorkerSettings`
 - Standard `WorkerSettings` classes with `functions` list
 - Direct task imports into worker configurations
 - Native arq health checking and monitoring

@@ -216,11 +216,16 @@ async def test_history_files_each_job_under_its_queue(
 async def test_the_worker_reports_what_it_runs_with(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Startup reports the flags taskiq really got; shutdown clears it."""
+    """Startup reports the flags taskiq really got; shutdown clears it. Each
+    is said on the stream too."""
     from app.components.worker import middleware, runtime
 
     started: dict[str, Any] = {}
     stopped: list[str] = []
+    said: list[tuple[str, str]] = []
+
+    async def publish(redis: Any, event: str, queue: str) -> None:
+        said.append((event, queue))
 
     def start(redis: Any, fields: dict[str, Any]) -> None:
         started.update(fields)
@@ -229,6 +234,7 @@ async def test_the_worker_reports_what_it_runs_with(
         stopped.append(worker)
 
     monkeypatch.setattr(middleware.aioredis, "from_url", lambda *_a, **_k: AsyncMock())
+    monkeypatch.setattr(middleware, "publish_event", publish)
     monkeypatch.setattr(runtime, "start_reporting", start)
     monkeypatch.setattr(runtime, "stop_reporting", stop)
     monkeypatch.setattr(
@@ -241,9 +247,11 @@ async def test_the_worker_reports_what_it_runs_with(
     await mw.startup()
     assert started["engine"] == "taskiq" and started["queue"] == "load_test"
     assert started["processes"] == 1 and started["concurrency"] == 50
+    assert said == [("worker.started", "load_test")]
 
     await mw.shutdown()
     assert stopped == [started["worker"]]
+    assert said[1:] == [("worker.stopped", "load_test")]
 
 {%- elif worker_backend == "dramatiq" %}
 
@@ -325,12 +333,17 @@ def test_after_process_message_failed() -> None:
 
 
 def test_the_worker_reports_what_it_runs_with(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Boot reports the threads and processes dramatiq really got."""
+    """Boot reports the threads and processes dramatiq really got. That it
+    booted, and that it stopped, is said on the stream too."""
     from app.components.worker import middleware, runtime
 
     published: list[dict[str, Any]] = []
     monkeypatch.setattr(
         runtime, "publish_runtime_sync", lambda _redis, fields: published.append(fields)
+    )
+    said: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        middleware, "_sync_publish", lambda _redis, *event: said.append(event)
     )
     monkeypatch.setattr(middleware.redis, "from_url", lambda *_a, **_k: MagicMock())
     monkeypatch.setattr(
@@ -343,7 +356,7 @@ def test_the_worker_reports_what_it_runs_with(monkeypatch: pytest.MonkeyPatch) -
     worker.worker_threads = 15
     mw = EventPublishMiddleware()
     mw.before_worker_boot(MagicMock(), worker)
-    mw._stop_event.set()
+    mw.before_worker_shutdown(MagicMock(), worker)
 
     (fields,) = published
     assert fields["engine"] == "dramatiq" and fields["queue"] == "system"
@@ -351,6 +364,7 @@ def test_the_worker_reports_what_it_runs_with(monkeypatch: pytest.MonkeyPatch) -
     # Prefetch what its threads run, not dramatiq's twice that, however it
     # was launched: consumers are built after this hook, from this value.
     assert worker.queue_prefetch == 15
+    assert said == [("worker.started", "system"), ("worker.stopped", "system")]
 {%- else %}
 
 
@@ -358,19 +372,30 @@ def test_the_worker_reports_what_it_runs_with(monkeypatch: pytest.MonkeyPatch) -
 async def test_the_worker_reports_what_it_runs_with(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Startup reports arq's max_jobs, which comes from the settings."""
+    """Startup reports arq's max_jobs, which comes from the settings. That it
+    started, and that it stopped, is said on the stream too."""
     from app.components.worker import arq_hooks, runtime
     from app.components.worker.queues import system
 
     started: dict[str, Any] = {}
+    said: list[tuple[str, str]] = []
+
+    async def publish(redis: Any, event: str, queue: str) -> None:
+        said.append((event, queue))
+
+    monkeypatch.setattr(arq_hooks, "publish_event", publish)
+    monkeypatch.setattr(runtime, "stop_reporting", AsyncMock())
     monkeypatch.setattr(arq_hooks.aioredis, "from_url", lambda *_a, **_k: AsyncMock())
     monkeypatch.setattr(
         runtime, "start_reporting", lambda _redis, fields: started.update(fields)
     )
-    await system.WorkerSettings.on_startup({})
+    ctx: dict[str, Any] = {}
+    await system.WorkerSettings.on_startup(ctx)
+    await system.WorkerSettings.on_shutdown(ctx)
 
     assert started["engine"] == "arq" and started["queue"] == "system"
     assert started["concurrency"] == system.WorkerSettings.max_jobs
+    assert said == [("worker.started", "system"), ("worker.stopped", "system")]
 
 
 ARQ_HOOKS = ("on_startup", "on_shutdown", "on_job_start", "after_job_end")

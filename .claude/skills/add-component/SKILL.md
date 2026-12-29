@@ -218,20 +218,18 @@ i18n:
 
 Tests (this repo's own CLI/core test suite):
 
-- `tests/cli/test_stack_generation.py`: add a `StackCombination` entry to
+- `tests/cli/_stacks.py`: add a `StackCombination` entry to
   `STACK_COMBINATIONS` (mirrors the `worker`/`scheduler`/`full` entries) with
-  `expected_files`, `expected_docker_services`, and `expected_pyproject_deps`.
+  `files`, `containers`, and `dependencies`.
 - `tests/cli/conftest.py`: add a `<name>_with_<variant>` entry to
   `NAMED_PROJECT_SPECS` for each new variant value (see
   `base_with_worker_taskiq` / `base_with_worker_dramatiq`) so downstream
   tests copy a cached project instead of regenerating one.
-- `tests/cli/test_add_command.py`: add coverage for `aegis add <name>` (and,
-  if applicable, `aegis add <name>[<variant>]`) following the existing
-  `test_add_scheduler_with_backend_flag_sqlite` / `test_add_worker_auto_adds_redis`
-  style. There is no dedicated "importable regen guard" test for components
-  analogous to `add-service`'s `SERVICE_INVOCATIONS` - add explicit add-path
-  assertions here instead so a missing `FileManifest` entry surfaces as a
-  test failure rather than a stub file in the wild.
+- `tests/cli/test_add_command.py`: add a row to `test_what_a_component_brings`
+  for `aegis add <name>` (and, if applicable, `aegis add <name>[<variant>]`),
+  naming its answers, containers, dependencies and files. No test imports a
+  project after each component is added, as `test_add_service_importable.py`
+  does for services, so a missing `FileManifest` entry shows only here.
 - `tests/core/test_spec_docs_paths.py` and `tests/core/test_i18n.py` need no
   edits - they parametrize over `COMPONENTS`/`SERVICES` and the locale
   catalogs automatically; they just need to pass.
@@ -239,7 +237,7 @@ Tests (this repo's own CLI/core test suite):
 ## Procedure
 
 1. Write the failing test first: add a `StackCombination` to
-   `tests/cli/test_stack_generation.py::STACK_COMBINATIONS` asserting the
+   `tests/cli/_stacks.py::STACK_COMBINATIONS` asserting the
    new component's expected files/docker services/deps. Confirm it fails
    for the right reason (component doesn't exist yet).
 2. Add `ComponentNames.<NAME>` (+ `INFRASTRUCTURE_ORDER` entry) and
@@ -266,7 +264,7 @@ Tests (this repo's own CLI/core test suite):
    `prompt.<component>_<axis>` / `choice.<component>.<value>` for a variant
    axis) to `en.py`, then stub the same keys into every other locale for
    parity; `tests/core/test_i18n.py` fails otherwise.
-9. Add the `tests/cli/test_stack_generation.py` combination (from step 1,
+9. Add the `tests/cli/_stacks.py` combination (from step 1,
    now passing), the `tests/cli/conftest.py` cache entries per variant, and
    `tests/cli/test_add_command.py` add-path coverage.
 10. If any generated-project fix happened in a scratch/prototype project
@@ -307,9 +305,9 @@ Tests (this repo's own CLI/core test suite):
   `get_component_file_mapping()` derives from. A file present in the
   template but missing from `primary` renders correctly on fresh `init`
   (Copier just includes it) but is silently skipped by `aegis add`/`aegis
-  remove` on an existing project - there is no equivalent to `add-service`'s
-  `SERVICE_INVOCATIONS` regen-gap guard for components today, so cover this
-  with explicit `tests/cli/test_add_command.py` assertions instead.
+  remove` on an existing project - no test imports a project after each
+  component is added, so cover this with its `tests/cli/test_add_command.py`
+  row instead.
 - The worker backend suffix-rename in `post_gen_tasks.cleanup_components`
   (`_rename_backend_files` / `_remove_backend_files`) is the concrete model
   for a variant axis that ships parallel source files

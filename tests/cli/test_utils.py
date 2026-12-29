@@ -178,6 +178,7 @@ def run_command(
 def run_aegis_command(
     subcommand: str,
     *args: str,
+    says: str | None = None,
 ) -> CLITestResult:
     """
     Run an aegis CLI command and return results using Typer's CliRunner.
@@ -185,6 +186,7 @@ def run_aegis_command(
     Args:
         subcommand: The aegis subcommand (init, version, components)
         *args: Additional arguments to pass to the command
+        says: What is typed at its questions
 
     Returns:
         CLITestResult with command results
@@ -197,6 +199,7 @@ def run_aegis_command(
     result = CLI_RUNNER.invoke(
         app,
         [subcommand, *args],
+        input=says,
         catch_exceptions=False,
     )
     duration = time.time() - start_time
@@ -256,65 +259,10 @@ def run_project_command(
     )
 
 
-def run_quality_checks(project_path: Path, timeout: int = 120) -> list[CLITestResult]:
-    """
-    Run standard quality checks on a generated project.
-
-    Args:
-        project_path: Path to the generated project
-        timeout: Timeout for each command (used as fallback)
-
-    Returns:
-        List of CLITestResult for each quality check
-    """
-    results = []
-
-    # Install dependencies
-    results.append(
-        run_project_command(
-            ["uv", "sync"],
-            project_path,
-            timeout=QUALITY_CHECK_TIMEOUTS["dependency_install"],
-            step_name="Dependency Installation",
-            env_overrides=STANDARD_ENV_OVERRIDES,
-        )
-    )
-
-    # CLI installation
-    results.append(
-        run_project_command(
-            ["uv", "pip", "install", "-e", "."],
-            project_path,
-            timeout=QUALITY_CHECK_TIMEOUTS["cli_install"],
-            step_name="CLI Installation",
-            env_overrides=STANDARD_ENV_OVERRIDES,
-        )
-    )
-
-    # Linting with fixes
-    results.append(
-        run_project_command(
-            ["uv", "run", "ruff", "check", "--fix", "."],
-            project_path,
-            timeout=QUALITY_CHECK_TIMEOUTS["lint"],
-            step_name="Linting",
-            env_overrides=STANDARD_ENV_OVERRIDES,
-        )
-    )
-
-    # Type checking
-    results.append(
-        run_project_command(
-            ["uv", "run", "ty", "check"],
-            project_path,
-            timeout=QUALITY_CHECK_TIMEOUTS["typecheck"],
-            step_name="Type Checking",
-            env_overrides=STANDARD_ENV_OVERRIDES,
-        )
-    )
-
-    # Tests. A database stack ships queryspy in its dev extra, so the same
-    # run doubles as the N+1 gate rather than paying for a second suite pass.
+def run_quality_checks(project_path: Path) -> list[CLITestResult]:
+    """The project installed, linted (with fixes), type-checked and tested."""
+    # A database stack ships queryspy in its dev extra, so the same run
+    # doubles as the N+1 gate rather than paying for a second suite pass.
     # The baseline records what the templates already do; only a *new*
     # finding fails. Entries key on paths relative to the generated project,
     # identical across stacks, so one file serves the whole matrix and a
@@ -329,17 +277,19 @@ def run_quality_checks(project_path: Path, timeout: int = 120) -> list[CLITestRe
             "--queryspy-strict",
             "--queryspy-baseline=.queryspy-baseline.json",
         ]
-    results.append(
+    commands = {
+        "dependency_install": ["uv", "sync"],
+        "cli_install": ["uv", "pip", "install", "-e", "."],
+        "lint": ["uv", "run", "ruff", "check", "--fix", "."],
+        "typecheck": ["uv", "run", "ty", "check"],
+        "tests": pytest_command,
+    }
+    return [
         run_project_command(
-            pytest_command,
-            project_path,
-            timeout=QUALITY_CHECK_TIMEOUTS["tests"],
-            step_name="Tests",
-            env_overrides=STANDARD_ENV_OVERRIDES,
+            command, project_path, timeout=QUALITY_CHECK_TIMEOUTS[step], step_name=step
         )
-    )
-
-    return results
+        for step, command in commands.items()
+    ]
 
 
 def run_aegis_init(
@@ -400,69 +350,6 @@ def run_aegis_init(
     return result
 
 
-def validate_project_structure(
-    project_path: Path, expected_files: list[str]
-) -> list[str]:
-    """Validate that expected files/directories exist in generated project."""
-    missing_files = []
-
-    for expected_file in expected_files:
-        file_path = project_path / expected_file
-        if not file_path.exists():
-            missing_files.append(expected_file)
-
-    return missing_files
-
-
-def validate_docker_compose(
-    project_path: Path, expected_services: list[str]
-) -> list[str]:
-    """Validate Docker Compose services are correctly defined."""
-    docker_compose_path = project_path / "docker-compose.yml"
-
-    if not docker_compose_path.exists():
-        return ["docker-compose.yml file missing"]
-
-    try:
-        content = docker_compose_path.read_text()
-        missing_services = []
-
-        for service in expected_services:
-            if f"{service}:" not in content:
-                missing_services.append(
-                    f"Service '{service}' not found in docker-compose.yml"
-                )
-
-        return missing_services
-
-    except Exception as e:
-        return [f"Error reading docker-compose.yml: {e}"]
-
-
-def validate_pyproject_dependencies(
-    project_path: Path, expected_deps: list[str]
-) -> list[str]:
-    """Validate that required dependencies are in pyproject.toml."""
-    pyproject_path = project_path / "pyproject.toml"
-
-    if not pyproject_path.exists():
-        return ["pyproject.toml file missing"]
-
-    try:
-        content = pyproject_path.read_text()
-        missing_deps = []
-
-        for dep in expected_deps:
-            # Check for dependency with or without version constraints
-            if f'"{dep}' not in content and f"'{dep}" not in content:
-                missing_deps.append(f"Dependency '{dep}' not found in pyproject.toml")
-
-        return missing_deps
-
-    except Exception as e:
-        return [f"Error reading pyproject.toml: {e}"]
-
-
 def format_file_like_regen(file_path: Path, project_path: Path) -> None:
     """Run a project file through the same ruff normalization the shared-file
     regen path applies (``run_ruff_on_text`` with the project's config),
@@ -489,14 +376,6 @@ def assert_file_contains(project_path: Path, relative_path: str, content: str) -
 
     file_content = file_path.read_text()
     assert content in file_content, f"Content '{content}' not found in {relative_path}"
-
-
-def is_for_admins(project_path: Path, router: str) -> bool:
-    """Whether a router asks for an admin: it depends on ``get_admin_reader``,
-    which lets anyone read until auth arrives and re-renders it."""
-    deps = (project_path / "app/services/shared/deps.py").read_text()
-    gated = "dependencies=[Depends(get_admin_reader)]"
-    return gated in (project_path / router).read_text() and "is_admin(user)" in deps
 
 
 def assert_database_config_present(config_content: str) -> None:
@@ -555,24 +434,11 @@ def assert_db_file_structure(db_content: str) -> None:
     assert "db_session.close()" in db_content
 
 
-def run_cli_help_command(*args: str, timeout: int | None = None) -> CLITestResult:
-    """
-    Run CLI help commands with shorter timeout for quick tests.
-
-    Args:
-        *args: Arguments to pass to aegis command
-        timeout: Command timeout in seconds (defaults to CLI_TIMEOUT_QUICK)
-
-    Returns:
-        CLITestResult with command results
-    """
-    if timeout is None:
-        timeout = CLI_TIMEOUT_QUICK
-
-    cmd = ["uv", "run", "python", "-m", "aegis"] + list(args)
+def run_cli_help_command(*args: str) -> CLITestResult:
+    """An aegis command as a process of its own, given the short timeout."""
     return run_command(
-        cmd=cmd,
-        timeout=timeout,
+        cmd=["uv", "run", "python", "-m", "aegis", *args],
+        timeout=CLI_TIMEOUT_QUICK,
         step_name=f"aegis {' '.join(args)}",
     )
 

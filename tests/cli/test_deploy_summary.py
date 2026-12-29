@@ -14,6 +14,7 @@ import pytest
 from aegis.commands import deploy
 
 HOST = "203.0.113.7"
+NAME = "203-0-113-7.sslip.io"
 
 
 def _project(tmp_path: Path, *, allowlist: bool = True) -> Path:
@@ -29,27 +30,24 @@ def _urls(text: str) -> list[str]:
     return re.findall(r"https?://[^\s)]+", text)
 
 
-def test_the_provisioned_name_wins_over_the_ip(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("domain", "tls", "address"),
+    [
+        (NAME, False, f"http://{NAME}"),
+        (NAME, True, f"https://{NAME}"),
+        (None, False, f"http://{HOST}"),
+    ],
+)
+def test_the_links_are_to_where_it_answers(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    domain: str | None,
+    tls: bool,
+    address: str,
 ) -> None:
-    config = {"server": {"host": HOST}, "domain": "203-0-113-7.sslip.io"}
-
-    deploy._print_deployed(config, _project(tmp_path))
-
-    out = capsys.readouterr().out
-    assert _urls(out) == [
-        "http://203-0-113-7.sslip.io",
-        "http://203-0-113-7.sslip.io/dashboard/",
-    ]
-    assert HOST not in out
-
-
-def test_without_a_name_the_host_is_used(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    deploy._print_deployed({"server": {"host": HOST}}, _project(tmp_path))
-
-    assert _urls(capsys.readouterr().out)[0] == f"http://{HOST}"
+    config = {"server": {"host": HOST}, **({"domain": domain} if domain else {})}
+    deploy._print_deployed(config, _project(tmp_path), tls=tls)
+    assert _urls(capsys.readouterr().out) == [address, f"{address}/dashboard/"]
 
 
 @pytest.mark.parametrize("allowlist_set", [True, False])
@@ -85,26 +83,12 @@ def test_the_allowlist_is_read_from_the_file_a_deploy_ships(
     assert deploy._admin_allowlist_set(tmp_path) is expected
 
 
-def test_with_tls_the_links_are_https(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    config = {"server": {"host": HOST}, "domain": "203-0-113-7.sslip.io"}
-
-    deploy._print_deployed(config, _project(tmp_path), tls=True)
-
-    out = capsys.readouterr().out
-    assert _urls(out) == [
-        "https://203-0-113-7.sslip.io",
-        "https://203-0-113-7.sslip.io/dashboard/",
-    ]
-
-
 def test_with_tls_the_health_check_goes_through_https_for_the_name() -> None:
     """Port 80 redirects to HTTPS, and curl without -L passes on the redirect."""
-    command = deploy._health_check_command("203-0-113-7.sslip.io", tls=True)
+    command = deploy._health_check_command(NAME, tls=True)
 
-    assert _urls(command) == ["https://203-0-113-7.sslip.io/health/"]
-    assert "--resolve 203-0-113-7.sslip.io:443:127.0.0.1" in command
+    assert _urls(command) == [f"https://{NAME}/health/"]
+    assert f"--resolve {NAME}:443:127.0.0.1" in command
 
 
 def test_without_tls_the_health_check_is_plain_http() -> None:
@@ -136,6 +120,6 @@ def test_the_name_traefik_routes_on_wins_over_the_provisioned_one(
         "ingress_tls: true\ningress_domain: app.example.org\n"
     )
 
-    name, _ = deploy._public_address({"domain": "203-0-113-7.sslip.io"}, tmp_path)
+    name, _ = deploy._public_address({"domain": NAME}, tmp_path)
 
     assert name == "app.example.org"

@@ -12,6 +12,8 @@ One entrypoint for both branches, and it owns the loop.
 from __future__ import annotations
 
 import asyncio
+import runpy
+import sys
 
 import pytest
 
@@ -45,12 +47,45 @@ class Recorder:
 
 
 @pytest.mark.asyncio
-async def test_it_runs_the_worker_it_built(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("burst", [False, True])
+async def test_it_runs_the_worker_it_built(
+    monkeypatch: pytest.MonkeyPatch, burst: bool
+) -> None:
     built = Recorder()
-    monkeypatch.setattr(worker, "create_worker", lambda settings: built)
+    asked: list[bool] = []
 
-    await worker.main("system")
+    def create(settings: object, burst: bool) -> Recorder:
+        asked.append(burst)
+        return built
 
+    monkeypatch.setattr(worker, "create_worker", create)
+
+    await worker.main("system", burst=burst)
+
+    assert asked == [burst]
+    assert built.seen == ["ran", "closed"]
+
+
+@pytest.mark.filterwarnings("ignore:.*found in sys.modules:RuntimeWarning")
+@pytest.mark.parametrize(
+    ("command", "burst"), [([], False), (["load_test", "--burst"], True)]
+)
+def test_the_command_names_the_queue_and_asks_for_a_burst(
+    monkeypatch: pytest.MonkeyPatch, command: list[str], burst: bool
+) -> None:
+    built = Recorder()
+    asked: list[tuple[object, bool]] = []
+
+    def create(settings: object, burst: bool) -> Recorder:
+        asked.append((settings, burst))
+        return built
+
+    monkeypatch.setattr("arq.worker.create_worker", create)
+    monkeypatch.setattr(sys, "argv", ["worker", *command])
+
+    runpy.run_module("app.entrypoints.worker", run_name="__main__")
+
+    assert asked == [(worker.settings_for(command[0] if command else "system"), burst)]
     assert built.seen == ["ran", "closed"]
 
 
@@ -62,7 +97,7 @@ async def test_a_stopped_worker_still_lets_go_of_redis(
     the loop shuts before redis connections do, and each reload prints
     a page of "Event loop is closed" from their deallocators."""
     built = Recorder(explode=asyncio.CancelledError)
-    monkeypatch.setattr(worker, "create_worker", lambda settings: built)
+    monkeypatch.setattr(worker, "create_worker", lambda *_, **__: built)
 
     with pytest.raises(asyncio.CancelledError):
         await worker.main("system")

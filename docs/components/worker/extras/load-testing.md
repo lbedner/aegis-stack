@@ -54,8 +54,7 @@ The load testing extra adds one additional queue:
 === "arq"
 
     ```bash
-    # Standard arq command
-    arq app.components.worker.queues.load_test.WorkerSettings
+    uv run python -m app.entrypoints.worker load_test
 
     # With Docker
     docker compose up worker-load-test

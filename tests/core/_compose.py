@@ -24,7 +24,9 @@ _Loader.add_constructor("!override", _Loader.construct_sequence)
 
 @functools.cache
 def _environment() -> Environment:
-    return Environment(loader=FileSystemLoader(str(get_template_path())))
+    return Environment(
+        loader=FileSystemLoader(str(get_template_path())), keep_trailing_newline=True
+    )
 
 
 _defaults = functools.cache(get_copier_defaults)

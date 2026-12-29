@@ -107,6 +107,10 @@
 ### Fixed
 
 - **A corrupt `.copier-answers.yml` no longer turns off the version check without a word** (#2545). `aegis add` and its siblings now warn that the version could not be checked, and still go on. A missing answers file, or one with no recorded version, stays quiet.
+- **`make worker-test` works on Python 3.14 in an arq project.** It ran arq's
+  own CLI, which finds no event loop there and exits with an error, the job
+  left in the queue. It runs the entrypoint the containers use, which takes
+  `--burst`.
 - **Overseer > Code highlights files off the event loop and shows huge or
   minified files plain** (#1899). Opening a source file now runs Pygments in a
   worker thread so concurrent requests never stall behind it. Files past 2,500

@@ -41,7 +41,7 @@ import re
 
 from aegis.core.option_spec import OptionMode
 from aegis.core.services import SERVICES
-from tests.cli.test_stack_generation import STACK_COMBINATIONS
+from tests.cli._stacks import STACK_COMBINATIONS
 
 # Service pairs no stack in the matrix builds together. Empty, and worth
 # keeping that way: `everything` carries every service, so every pair is

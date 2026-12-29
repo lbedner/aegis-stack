@@ -1,105 +1,61 @@
-"""
-Tests for ``aegis plugins create`` (#774).
-
-The scaffolder itself is unit-tested in
-``tests/core/test_plugin_scaffold.py``. These tests cover the CLI
-surface: argument validation, confirmation prompt, and the success
-banner that points the user at next steps.
-"""
-
-from __future__ import annotations
+"""``aegis plugins create``: what it refuses, asks and says. What it writes:
+``core/test_plugin_scaffold.py``."""
 
 from pathlib import Path
 
-from typer.testing import CliRunner
+import pytest
 
-from aegis.commands.plugins import plugins_app
+from .test_utils import run_aegis_command
 
-runner = CliRunner()
-
-
-class TestArgValidation:
-    def test_invalid_name_errors(self, tmp_path: Path) -> None:
-        result = runner.invoke(
-            plugins_app,
-            ["create", "Stripe", "--target-dir", str(tmp_path), "--yes"],
-        )
-        assert result.exit_code == 1
-        assert "must be lowercase" in result.output
-
-    def test_missing_target_dir_errors(self, tmp_path: Path) -> None:
-        nope = tmp_path / "missing"
-        result = runner.invoke(
-            plugins_app,
-            ["create", "scraper", "--target-dir", str(nope), "--yes"],
-        )
-        assert result.exit_code == 1
-        assert "does not exist" in result.output
-
-    def test_existing_output_dir_errors(self, tmp_path: Path) -> None:
-        (tmp_path / "aegis-stack-scraper").mkdir()
-        result = runner.invoke(
-            plugins_app,
-            ["create", "scraper", "--target-dir", str(tmp_path), "--yes"],
-        )
-        assert result.exit_code == 1
-        assert "already exists" in result.output
+NAME = "aegis-stack-scraper"
 
 
-class TestSuccessFlow:
-    def test_takes_the_repository(self, tmp_path: Path) -> None:
-        url = "https://github.com/someone/aegis-stack-scraper"
-        result = runner.invoke(
-            plugins_app,
-            ["create", "scraper", "--target-dir", str(tmp_path)]
-            + ["--repository", url, "--yes"],
-        )
+def _create(
+    target: Path, *args: str, name: str = "scraper", says: str | None = None
+) -> tuple[int, str]:
+    command = ["plugins", "create", name, "--target-dir", str(target), *args]
+    result = run_aegis_command(*command, says=says)
+    return result.returncode, result.stdout + result.stderr
 
-        assert result.exit_code == 0, result.output
-        pyproject = (tmp_path / "aegis-stack-scraper" / "pyproject.toml").read_text()
-        assert f'Repository = "{url}"' in pyproject
 
-    def test_creates_scaffold(self, tmp_path: Path) -> None:
-        result = runner.invoke(
-            plugins_app,
-            [
-                "create",
-                "scraper",
-                "--target-dir",
-                str(tmp_path),
-                "--author",
-                "Demo Dev",
-                "--description",
-                "Demo plugin",
-                "--yes",
-            ],
-        )
-        assert result.exit_code == 0
-        assert "Created" in result.output
-        assert "Next steps:" in result.output
-        # Spot-check that the scaffold actually landed.
-        assert (tmp_path / "aegis-stack-scraper" / "pyproject.toml").is_file()
+def test_a_name_that_is_no_package_is_refused(tmp_path: Path) -> None:
+    code, output = _create(tmp_path, "--yes", name="Stripe")
+    assert (code, "must be lowercase" in output) == (1, True), output
+    assert list(tmp_path.iterdir()) == []
 
-    def test_next_steps_name_the_file_that_was_created(self, tmp_path: Path) -> None:
-        """The edit hint used to print ``src/aegis_stack_<name>/plugin.py``
-        with the placeholder never filled in."""
-        result = runner.invoke(
-            plugins_app,
-            ["create", "scraper", "--target-dir", str(tmp_path), "--yes"],
-        )
-        assert result.exit_code == 0
-        plugin_file = "src/aegis_stack_scraper/plugin.py"
-        assert plugin_file in result.output
-        assert (tmp_path / "aegis-stack-scraper" / plugin_file).is_file()
-        assert "<name>" not in result.output
 
-    def test_cancellation_creates_nothing(self, tmp_path: Path) -> None:
-        # No --yes; simulate the user typing 'n' at the prompt.
-        result = runner.invoke(
-            plugins_app,
-            ["create", "scraper", "--target-dir", str(tmp_path)],
-            input="n\n",
-        )
-        assert result.exit_code == 0
-        assert "Cancelled" in result.output
-        assert not (tmp_path / "aegis-stack-scraper").exists()
+@pytest.mark.parametrize(
+    ("target", "said"), [("missing", "does not exist"), (".", "already exists")]
+)
+def test_a_place_it_cannot_write_to_is_refused(
+    tmp_path: Path, target: str, said: str
+) -> None:
+    (tmp_path / NAME).mkdir()
+    code, output = _create(tmp_path / target, "--yes")
+    assert (code, said in output) == (1, True), output
+    assert list((tmp_path / NAME).iterdir()) == []
+
+
+def test_what_it_is_told_is_in_the_package(tmp_path: Path) -> None:
+    url = "https://github.com/someone/aegis-stack-scraper"
+    code, output = _create(
+        tmp_path,
+        *("--author", "Demo Dev", "--description", "Reads pages"),
+        *("--repository", url, "--yes"),
+    )
+
+    assert code == 0, output
+    pyproject = (tmp_path / NAME / "pyproject.toml").read_text()
+    for told in ("Demo Dev", "Reads pages", f'Repository = "{url}"'):
+        assert told in pyproject
+    # The next step is a file that is there.
+    assert "Created" in output
+    _, _, steps = output.partition("Next steps:")
+    assert "src/aegis_stack_scraper/plugin.py" in steps
+    assert (tmp_path / NAME / "src/aegis_stack_scraper/plugin.py").is_file()
+
+
+def test_no_creates_nothing(tmp_path: Path) -> None:
+    code, output = _create(tmp_path, says="n\n")
+    assert (code, "Cancelled" in output) == (0, True), output
+    assert not (tmp_path / NAME).exists()

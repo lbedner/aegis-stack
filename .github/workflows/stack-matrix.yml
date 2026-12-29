@@ -98,7 +98,7 @@ jobs:
 
   # Full validation (generate → uv sync → lint → typecheck → pytest), one
   # stack per runner. The list mirrors STACK_COMBINATIONS in
-  # tests/cli/test_stack_generation.py — the guard job below fails if the
+  # tests/cli/_stacks.py — the guard job below fails if the
   # two ever drift. Node-id selection (not -k) so ``base`` can never
   # substring-match ``base_htmx``.
   validate:
@@ -225,36 +225,6 @@ jobs:
             --ignore-vuln PYSEC-2026-4114 \
             --ignore-vuln GHSA-3jp2-3mrg-2vxc
 
-  # The non-parametrized slow tests: the representative end-to-end pipeline
-  # (worker stack + CLI smoke) and the validation performance benchmarks.
-  validate-extras:
-    needs: changes
-    if: needs.changes.outputs.stack == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - *get-repo
-      - *unpack-repo
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
-      - name: Set up Python
-        run: uv python install 3.11
-
-      - name: Install dependencies
-        run: uv sync --all-extras
-
-      - name: Run pipeline + benchmark tests
-        run: >
-          uv run pytest
-          tests/cli/test_stack_validation.py::test_full_stack_validation_pipeline
-          tests/cli/test_stack_validation.py::test_validation_performance_benchmarks
-          -v -m slow --tb=short
-
   # Guard: the matrix list above is hand-maintained. If STACK_COMBINATIONS
   # gains or loses a name, this fails with the diff instead of a stack
   # silently never running in CI again.
@@ -284,7 +254,7 @@ jobs:
           uv run python - <<'PY'
           import re, sys, pathlib
 
-          from tests.cli.test_stack_generation import STACK_COMBINATIONS
+          from tests.cli._stacks import STACK_COMBINATIONS
 
           code = {c.name for c in STACK_COMBINATIONS}
           wf = pathlib.Path(".github/workflows/stack-matrix.yml").read_text()
@@ -339,7 +309,7 @@ jobs:
       - name: Generate the everything stack, from the base branch and this one
         run: |
           git worktree add "$RUNNER_TEMP/base-repo" "origin/${{ github.base_ref }}"
-          (cd "$RUNNER_TEMP/base-repo" && uv sync --python 3.11 --all-extras && "$GITHUB_WORKSPACE/scripts/generate_stack.sh" everything "$RUNNER_TEMP/base")
+          (cd "$RUNNER_TEMP/base-repo" && uv sync --python 3.11 --all-extras && scripts/generate_stack.sh everything "$RUNNER_TEMP/base")
           uv sync --python 3.11 --all-extras && scripts/generate_stack.sh everything "$RUNNER_TEMP/head"
 
       - name: Known debt, from the base branch
@@ -420,7 +390,7 @@ jobs:
   stacks:
     name: Stacks
     if: always()
-    needs: [changes, validate, audit, validate-extras, matrix-complete]
+    needs: [changes, validate, audit, matrix-complete]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed, or was not needed

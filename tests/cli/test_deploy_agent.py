@@ -36,9 +36,11 @@ from aegis.commands.deploy_backup import BACKUP_TIMESTAMP_RE
 from aegis.core.component_files import PROJECT_SLUG_PLACEHOLDER, get_template_path
 from aegis.core.provision import digitalocean
 from aegis.i18n import t
+from tests._files import write_tree
+from tests._provision import DO_TOKEN
+from tests.cli._remote import deploy_config, done, on_server
 from tests.cli.test_utils import strip_ansi_codes
 
-DO_TOKEN = "do-secret-token-5678"
 SENT_TOKEN = "dop_v1_sent-by-the-app-wxyz"  # one the Overseer sends
 PK, SK = "pk1_" + "c" * 24 + "pkey", "sk1_" + "d" * 24 + "skey"  # Porkbun's
 SYSTEM = get_template_path() / PROJECT_SLUG_PLACEHOLDER / "app" / "services" / "system"
@@ -224,6 +226,20 @@ def _job(redis: FakeRedis, store_class: Any, job_id: str) -> Any:
     return asyncio.run(store_class(_Async(redis)).get(job_id))
 
 
+def _ran(
+    project: Path,
+    store_class: Any,
+    action: str,
+    args: dict[str, str] | None = None,
+    **request: Any,
+) -> tuple[FakeRedis, Any]:
+    """One request, served: the Redis it was on, and its job."""
+    redis = FakeRedis()
+    job_id = _request(redis, store_class, action, args, **request)
+    _serve(redis, project)
+    return redis, _job(redis, store_class, job_id)
+
+
 # ---------------------------------------------------------------------------
 # The allowlist
 # ---------------------------------------------------------------------------
@@ -338,10 +354,7 @@ def test_the_heartbeat_names_the_providers_it_has_tokens_for(project: Path) -> N
 def test_a_request_runs_and_its_output_streams_into_the_job(
     project: Path, app_store: Any
 ) -> None:
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "rollback", {"backup": "2026-10-01_020000"})
-    _serve(redis, project)
-    job = _job(redis, app_store, job_id)
+    redis, job = _ran(project, app_store, "rollback", {"backup": "2026-10-01_020000"})
     assert job.status == "done"
     ran = f"ran deploy-rollback --project-path {project} --backup 2026-10-01_020000"
     assert job.result["lines"][0] == ran
@@ -355,10 +368,7 @@ def test_the_commands_step_is_kept_beside_its_output_not_in_it(
     project: Path, app_store: Any
 ) -> None:
     """A step bar's place, which the command prints only for the agent."""
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "rollback", {"backup": "2026-10-01_020000"})
-    _serve(redis, project)
-    job = _job(redis, app_store, job_id)
+    _, job = _ran(project, app_store, "rollback", {"backup": "2026-10-01_020000"})
     assert job.result["progress"] == PROGRESS
     marker = agent.PROTOCOL["progress"]
     assert not any(marker in line for line in [*job.result["lines"], job.label])
@@ -394,10 +404,7 @@ def test_a_command_that_fails_fails_the_job(
     project: Path, app_store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FAKE_EXIT", "3")
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "deploy")
-    _serve(redis, project)
-    job = _job(redis, app_store, job_id)
+    _, job = _ran(project, app_store, "deploy")
     assert job.status == "failed"
     assert "aegis deploy" in job.error and "3" in job.error
     assert job.result["lines"][0] == f"ran deploy --project-path {project}"
@@ -406,35 +413,25 @@ def test_a_command_that_fails_fails_the_job(
 def test_the_command_is_told_who_asked(project: Path, app_store: Any) -> None:
     """The Overseer user the request names, for the event the command
     records (aegis-stack#1482)."""
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "backup")
-    _serve(redis, project)
-    assert "asked by ada" in _job(redis, app_store, job_id).result["lines"]
+    _, job = _ran(project, app_store, "backup")
+    assert "asked by ada" in job.result["lines"]
 
 
 def test_a_destroy_carries_the_typed_name(project: Path, app_store: Any) -> None:
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "destroy", {"confirm": "my-app"})
-    _serve(redis, project)
-    line = _job(redis, app_store, job_id).result["lines"][0]
+    _, job = _ran(project, app_store, "destroy", {"confirm": "my-app"})
+    line = job.result["lines"][0]
     assert line == f"ran deploy-destroy --project-path {project} --confirm my-app"
 
 
 def test_a_stale_request_is_failed_not_run(project: Path, app_store: Any) -> None:
-    redis = FakeRedis()
     old = datetime.now(UTC) - timedelta(minutes=30)
-    job_id = _request(redis, app_store, "deploy", at=old)
-    _serve(redis, project)
-    job = _job(redis, app_store, job_id)
+    _, job = _ran(project, app_store, "deploy", at=old)
     assert job.status == "failed" and "30" in job.error
     assert not job.result["lines"]
 
 
 def test_a_refused_request_says_why(project: Path, app_store: Any) -> None:
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "rollback", {"backup": "$(reboot)"})
-    _serve(redis, project)
-    job = _job(redis, app_store, job_id)
+    _, job = _ran(project, app_store, "rollback", {"backup": "$(reboot)"})
     assert job.status == "failed" and "backup" in job.error
 
 
@@ -523,8 +520,10 @@ CATALOG_KEY = "deploy:catalog:digitalocean"
 
 
 def _kept(redis: Any, key: str) -> dict[str, Any]:
-    """What the agent kept under ``key``, but when it read it
-    (``checked_at``, which every kept answer says)."""
+    """What the agent kept under ``key``, for as long as the protocol says,
+    but when it read it (``checked_at``, which every kept answer says)."""
+    action = key.split(":")[1]
+    assert redis.ttl[key] == agent.PROTOCOL["actions"][action]["seconds"]
     found = json.loads(redis.strings[key])
     datetime.fromisoformat(found.pop("checked_at"))
     return found
@@ -536,17 +535,14 @@ def test_a_catalog_is_kept_in_redis_for_the_overseer(
     """The provider's sizes and regions, as its client lists them, with
     its currency, for an hour; the token is in none of it."""
     tokens = _price_api(monkeypatch, 12)
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "catalog", CATALOGUED)
-    _serve(redis, project)
-    assert _job(redis, app_store, job_id).status == "done"
-    found = json.loads(redis.strings[CATALOG_KEY])
+    redis, job = _ran(project, app_store, "catalog", CATALOGUED)
+    assert job.status == "done"
+    found = _kept(redis, CATALOG_KEY)
     assert found["currency"] == "USD"
     assert found["regions"] == [{"slug": "nyc3", "name": "New York 3"}]
     assert [(s["slug"], s["prices"]) for s in found["sizes"]] == [
         ("s-1vcpu-2gb", {"nyc3": "12.00"})
     ]
-    assert redis.ttl[CATALOG_KEY] == agent.PROTOCOL["actions"]["catalog"]["seconds"]
     assert tokens == [DO_TOKEN]
     _nowhere(redis, DO_TOKEN)
 
@@ -558,13 +554,9 @@ def test_the_stacks_footprint_is_kept_in_redis_for_the_overseer(
     background; it needs no token."""
     measured = {"services": [], "volumes": [], "images": 0}
     monkeypatch.setattr(agent, "measure", lambda root: measured)
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "footprint", {})
-    _serve(redis, project)
-    assert _job(redis, app_store, job_id).status == "done"
-    key = "deploy:footprint"
-    assert _kept(redis, key) == measured
-    assert redis.ttl[key] == agent.PROTOCOL["actions"]["footprint"]["seconds"]
+    redis, job = _ran(project, app_store, "footprint", {})
+    assert job.status == "done"
+    assert _kept(redis, "deploy:footprint") == measured
 
 
 def test_what_is_already_kept_is_not_fetched_again(
@@ -591,10 +583,7 @@ def test_docker_failing_fails_the_footprint_saying_why(
         raise agent.DockerError("Cannot connect to the Docker daemon")
 
     monkeypatch.setattr(agent, "measure", broken)
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "footprint", {})
-    _serve(redis, project)
-    job = _job(redis, app_store, job_id)
+    _, job = _ran(project, app_store, "footprint", {})
     assert job.status == "failed" and "Docker daemon" in job.error
 
 
@@ -613,19 +602,14 @@ def test_the_account_is_kept_with_its_currency(
         return lambda method, path, body=None: answers[path]
 
     monkeypatch.setattr(agent, "json_requester", requester)
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "account", CATALOGUED)
-    _serve(redis, project)
-    assert _job(redis, app_store, job_id).status == "done"
-    key = "deploy:account:digitalocean"
-    found = _kept(redis, key)
-    assert found == {
+    redis, job = _ran(project, app_store, "account", CATALOGUED)
+    assert job.status == "done"
+    assert _kept(redis, "deploy:account:digitalocean") == {
         "servers": [],
         "month_to_date": "3.10",
         "missing": [],
         "currency": "USD",
     }
-    assert redis.ttl[key] == agent.PROTOCOL["actions"]["account"]["seconds"]
     assert tokens == [DO_TOKEN]
 
 
@@ -654,19 +638,16 @@ def test_the_servers_backups_are_kept_for_the_overseer(
     monkeypatch.setattr(
         agent, "list_backups", lambda run, path: seen.append(path) or LISTED
     )
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "backups", {})
-    _serve(redis, project)
-    assert _job(redis, app_store, job_id).status == "done"
+    redis, job = _ran(project, app_store, "backups", {})
+    assert job.status == "done"
     assert _kept(redis, "deploy:backups") == {"backups": LISTED}
     assert seen == ["/opt/app"]
 
 
 def _server(project: Path) -> None:
-    (project / ".aegis").mkdir(exist_ok=True)
-    (project / ".aegis" / "deploy.yml").write_text(
-        "server:\n  host: h\n  user: u\n  path: /opt/app\n"
-    )
+    """The project has a server, and the ``deploy`` commands to ask it with."""
+    deploy_config(project, server={"host": "h", "user": "u", "path": "/opt/app"})
+    write_tree(project, {"app/cli/deploy_cli.py": ""})
 
 
 def test_the_servers_deploy_history_is_kept_for_the_overseer(
@@ -675,28 +656,21 @@ def test_the_servers_deploy_history_is_kept_for_the_overseer(
     """The protocol's ``history``: its last line is the JSON, whatever the
     app logged before it."""
     _server(project)
-    (project / "app" / "cli").mkdir(parents=True)
-    (project / "app" / "cli" / "deploy_cli.py").write_text("")
     rows = [{"build_id": "1c956eef", "health": "passed"}]
     events = [{"kind": "restore-drill", "outcome": "ok"}]
-    ran: list[str] = []
 
-    def remote(host: str, user: str, command: str) -> subprocess.CompletedProcess:
-        ran.append(command)
+    def answer(command: str) -> subprocess.CompletedProcess[str]:
         found = events if command.endswith("deploy events") else rows
-        out = "a log line\n" + json.dumps(found) + "\n"
-        return subprocess.CompletedProcess([], 0, out, "")
+        return done(f"a log line\n{json.dumps(found)}\n")
 
-    monkeypatch.setattr(agent, "_run_remote_capture", remote)
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "history", {})
-    _serve(redis, project)
-    assert _job(redis, app_store, job_id).status == "done"
+    ran = on_server(monkeypatch, answer, agent)
+    redis, job = _ran(project, app_store, "history", {})
+    assert job.status == "done"
     kept = _kept(redis, "deploy:history")
     assert kept == {"deploys": rows, "events": events}
-    history, done = ran
+    history, events_asked = ran
     assert "exec -T webserver python -m app.cli.main deploy history" in history
-    assert done.endswith("deploy events")
+    assert events_asked.endswith("deploy events")
 
 
 def test_the_servers_missing_files_are_kept_for_the_overseer(
@@ -706,17 +680,9 @@ def test_the_servers_missing_files_are_kept_for_the_overseer(
     stdout is the keys alone (aegis-stack#1681)."""
     _server(project)
     gone = "sha256/aa/aa/" + "a" * 64
-    ran: list[str] = []
-
-    def remote(host: str, user: str, command: str) -> subprocess.CompletedProcess:
-        ran.append(command)
-        return subprocess.CompletedProcess([], 1, gone + "\n", "1 missing")
-
-    monkeypatch.setattr(agent, "_run_remote_capture", remote)
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "storage", {})
-    _serve(redis, project)
-    assert _job(redis, app_store, job_id).status == "done"
+    ran = on_server(monkeypatch, lambda _: done(f"{gone}\n", 1, "1 missing"), agent)
+    redis, job = _ran(project, app_store, "storage", {})
+    assert job.status == "done"
     assert _kept(redis, "deploy:storage") == {"missing": [gone]}
     (command,) = ran
     assert "exec -T webserver python -m app.cli.main storage check" in command
@@ -735,19 +701,17 @@ def test_events_a_project_lacks_are_none_and_a_failed_call_is_not(
     """2 is a server from before ``deploy events``; anything else would
     keep an empty log for an hour, hiding what failed."""
     _server(project)
-    (project / "app" / "cli").mkdir(parents=True)
-    (project / "app" / "cli" / "deploy_cli.py").write_text("")
-
-    def remote(host: str, user: str, command: str) -> subprocess.CompletedProcess:
-        if command.endswith("deploy events"):
-            return subprocess.CompletedProcess([], code, "", "ssh: timed out")
-        return subprocess.CompletedProcess([], 0, "[]\n", "")
-
-    monkeypatch.setattr(agent, "_run_remote_capture", remote)
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "history", {})
-    _serve(redis, project)
-    assert _job(redis, app_store, job_id).status == status
+    on_server(
+        monkeypatch,
+        lambda command: (
+            done(code=code, stderr="ssh: timed out")
+            if command.endswith("deploy events")
+            else done("[]\n")
+        ),
+        agent,
+    )
+    _, job = _ran(project, app_store, "history", {})
+    assert job.status == status
 
 
 def test_a_failed_storage_check_fails_the_job_with_its_reason(
@@ -755,15 +719,8 @@ def test_a_failed_storage_check_fails_the_job_with_its_reason(
 ) -> None:
     """The connection, not the project: the job says so (aegis-stack#1956)."""
     _server(project)
-
-    def remote(host: str, user: str, command: str) -> subprocess.CompletedProcess:
-        return subprocess.CompletedProcess([], 255, "", "ssh: timed out")
-
-    monkeypatch.setattr(agent, "_run_remote_capture", remote)
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "storage", {})
-    _serve(redis, project)
-    job = _job(redis, app_store, job_id)
+    on_server(monkeypatch, lambda _: done("", 255, "ssh: timed out"), agent)
+    _, job = _ran(project, app_store, "storage", {})
     assert job.status == "failed"
     assert job.error == t("deploy.storage_check_failed", error="ssh: timed out")
 
@@ -849,10 +806,7 @@ def test_a_catalog_without_the_token_says_which(
     project: Path, app_store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("DIGITALOCEAN_TOKEN")
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "catalog", CATALOGUED)
-    _serve(redis, project)
-    job = _job(redis, app_store, job_id)
+    _, job = _ran(project, app_store, "catalog", CATALOGUED)
     assert job.status == "failed" and "DIGITALOCEAN_TOKEN" in job.error
 
 
@@ -860,10 +814,7 @@ def test_provisioning_rechecks_the_price_first(
     project: Path, app_store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _price_api(monkeypatch, 14)
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "provision", QUOTED | {"price": "12.00"})
-    _serve(redis, project)
-    job = _job(redis, app_store, job_id)
+    _, job = _ran(project, app_store, "provision", QUOTED | {"price": "12.00"})
     assert job.status == "failed" and "14.00" in job.error
     assert not job.result["lines"]  # nothing ran
 
@@ -872,11 +823,9 @@ def test_provisioning_at_the_confirmed_price_runs(
     project: Path, app_store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _price_api(monkeypatch, 12)
-    redis = FakeRedis()
     args = QUOTED | {"price": "12.00", "domain": "app.example.com"}
-    job_id = _request(redis, app_store, "provision", args)
-    _serve(redis, project)
-    line = _job(redis, app_store, job_id).result["lines"][0]
+    _, job = _ran(project, app_store, "provision", args)
+    line = job.result["lines"][0]
     assert line == (
         f"ran deploy-provision --project-path {project} --yes --provider "
         "digitalocean --size s-1vcpu-2gb --region nyc3 --domain app.example.com"
@@ -887,10 +836,8 @@ def test_a_token_the_app_sends_is_used_over_the_environments(
     project: Path, app_store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tokens = _price_api(monkeypatch, 12)
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, "catalog", CATALOGUED, token=SENT_TOKEN)
-    _serve(redis, project)
-    assert _job(redis, app_store, job_id).status == "done"
+    redis, job = _ran(project, app_store, "catalog", CATALOGUED, token=SENT_TOKEN)
+    assert job.status == "done"
     assert tokens == [SENT_TOKEN]
     _nowhere(redis, SENT_TOKEN)
 
@@ -899,11 +846,9 @@ def test_a_sent_token_reaches_the_command_in_its_environment_never_its_args(
     project: Path, app_store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _price_api(monkeypatch, 12)
-    redis = FakeRedis()
     args = QUOTED | {"price": "12.00"}
-    job_id = _request(redis, app_store, "provision", args, token=SENT_TOKEN)
-    _serve(redis, project)
-    ran, token = _job(redis, app_store, job_id).result["lines"][:2]
+    redis, job = _ran(project, app_store, "provision", args, token=SENT_TOKEN)
+    ran, token = job.result["lines"][:2]
     assert ran.startswith("ran deploy-provision") and SENT_TOKEN not in ran
     assert token == "token ...wxyz"  # masked in the line the job keeps
     _nowhere(redis, SENT_TOKEN)
@@ -913,7 +858,6 @@ def test_a_provisions_dns_keys_reach_its_command_masked_never_its_args(
     project: Path, app_store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _price_api(monkeypatch, 12)
-    redis = FakeRedis()
     args = QUOTED | {
         "price": "12.00",
         "domain": "app.example.com",
@@ -921,11 +865,10 @@ def test_a_provisions_dns_keys_reach_its_command_masked_never_its_args(
         "allowlist": "203.0.113.9/32",
     }
     keys = {"PORKBUN_API_KEY": PK, "PORKBUN_SECRET_KEY": SK}
-    job_id = _request(
-        redis, app_store, "provision", args, token=SENT_TOKEN, dns_keys=keys
+    redis, job = _ran(
+        project, app_store, "provision", args, token=SENT_TOKEN, dns_keys=keys
     )
-    _serve(redis, project)
-    ran, _, dns = _job(redis, app_store, job_id).result["lines"][:3]
+    ran, _, dns = job.result["lines"][:3]
     assert "--dns porkbun" in ran and PK not in ran
     assert "--allowlist 203.0.113.9/32" in ran
     assert dns == "dns ...pkey"
@@ -947,13 +890,10 @@ def test_dns_keys_other_than_a_dns_providers_are_refused(
     """Only a DNS provider's own variables reach the command: anything else
     (``PATH``, ``LD_PRELOAD``) would change what it runs."""
     _price_api(monkeypatch, 12)
-    redis = FakeRedis()
     args = QUOTED | {"price": "12.00", "domain": "app.example.com", "dns": "porkbun"}
-    job_id = _request(
-        redis, app_store, "provision", args, token=SENT_TOKEN, dns_keys=keys
+    _, job = _ran(
+        project, app_store, "provision", args, token=SENT_TOKEN, dns_keys=keys
     )
-    _serve(redis, project)
-    job = _job(redis, app_store, job_id)
     assert job.status == "failed" and "DNS" in job.error
     assert not job.result["lines"]
 
@@ -962,15 +902,10 @@ def test_a_destroy_sends_the_token_of_the_provisioned_servers_provider(
     project: Path, app_store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("DIGITALOCEAN_TOKEN")
-    (project / ".aegis").mkdir()
-    (project / ".aegis" / "deploy.yml").write_text(
-        "provision:\n  provider: digitalocean\n"
-    )
-    redis = FakeRedis()
+    deploy_config(project, provision={"provider": "digitalocean"})
     args = {"confirm": "my-app"}
-    job_id = _request(redis, app_store, "destroy", args, token=SENT_TOKEN)
-    _serve(redis, project)
-    assert _job(redis, app_store, job_id).result["lines"][1] == "token ...wxyz"
+    redis, job = _ran(project, app_store, "destroy", args, token=SENT_TOKEN)
+    assert job.result["lines"][1] == "token ...wxyz"
     _nowhere(redis, SENT_TOKEN)
 
 
@@ -994,10 +929,7 @@ def test_a_malformed_or_unwanted_token_is_refused_and_nothing_runs(
     token: Any,
 ) -> None:
     tokens = _price_api(monkeypatch, 12)
-    redis = FakeRedis()
-    job_id = _request(redis, app_store, action, args, token=token)
-    _serve(redis, project)
-    job = _job(redis, app_store, job_id)
+    _, job = _ran(project, app_store, action, args, token=token)
     assert job.status == "failed" and "token" in job.error
     assert not job.result["lines"] and not tokens
     assert str(token) not in job.error
@@ -1200,7 +1132,6 @@ def test_it_listens_again_wherever_its_redis_comes_back(
 
 def test_a_server_older_than_the_command_has_none(tmp_path: Path) -> None:
     """The project here has ``deploy``; the server's copy may not yet."""
-    (tmp_path / "app" / "cli").mkdir(parents=True)
-    (tmp_path / "app" / "cli" / "deploy_cli.py").touch()
+    _server(tmp_path)
     lacks = subprocess.CompletedProcess([], 2, "", "No such command 'history'.")
     assert app_deploy(tmp_path, lambda _: lacks, "/srv/app", "history") is None

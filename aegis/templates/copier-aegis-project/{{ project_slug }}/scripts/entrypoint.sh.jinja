@@ -251,7 +251,7 @@ elif [ "$run_command" = "help" ]; then
 {%- elif worker_backend == "dramatiq" %}
     echo "  worker      - Run dramatiq worker"
 {%- else %}
-    echo "  worker      - Run arq worker (standard arq CLI patterns)"
+    echo "  worker      - Run arq worker"
 {%- endif %}
 {%- endif %}
 {%- if include_htmx %}

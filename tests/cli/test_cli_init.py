@@ -12,7 +12,6 @@ from .test_utils import (
     assert_database_config_present,
     assert_db_file_structure,
     assert_file_contains,
-    validate_project_structure,
 )
 
 CORE = [
@@ -145,7 +144,7 @@ def test_the_project_a_component_leaves(
     says: list[tuple[str, str]],
 ) -> None:
     project = project_factory(stack)
-    assert validate_project_structure(project, [*CORE, *has]) == []
+    assert [path for path in [*CORE, *has] if not (project / path).exists()] == []
     assert [path for path in lacks if (project / path).exists()] == []
     for path, text in [("pyproject.toml", 'name = "{name}"'), *says]:
         assert_file_contains(project, path, text.replace("{name}", project.name))

@@ -1,4 +1,4 @@
-"""Writing a tree of files for a test: a project, or part of one."""
+"""A tree of files for a test, written and read: a project, or part of one."""
 
 from pathlib import Path
 
@@ -14,3 +14,12 @@ def write_tree(root: Path, files: dict[str, str]) -> None:
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
+
+
+def read_tree(root: Path, pattern: str = "*") -> dict[str, str]:
+    """What ``write_tree`` would write: each file under ``root``, and its text."""
+    return {
+        str(path.relative_to(root)): path.read_text()
+        for path in root.rglob(pattern)
+        if path.is_file()
+    }

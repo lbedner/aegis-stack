@@ -314,7 +314,7 @@ Start the worker to process queued jobs:
 make serve
 
 # Terminal 2: Run the worker
-arq app.components.worker.main.WorkerSettings
+uv run python -m app.entrypoints.worker system
 ```
 
 Or with Docker Compose:

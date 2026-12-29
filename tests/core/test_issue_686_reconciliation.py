@@ -5,8 +5,6 @@
 * ``ManualUpdater.reconcile_answers_from_disk``: an answers file with no
   flag for a service the project has would render ``app/core/config.py``
   without its settings, so the flag is read off the disk and saved.
-
-On a whole project: tests/cli/test_issue_686_integration.py.
 """
 
 from pathlib import Path

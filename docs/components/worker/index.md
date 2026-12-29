@@ -103,19 +103,21 @@ The Overseer dashboard provides real-time worker monitoring, queue status, job c
     **Start worker:**
 
     ```bash
-    arq my_project.components.worker.queues.system.WorkerSettings
+    uv run python -m app.entrypoints.worker system
     ```
+
+    Not arq's own command, which cannot start a worker on Python 3.14.
 
     **Auto-reload (development):**
 
     ```bash
-    arq --watch my_project.components.worker.queues.system.WorkerSettings
+    uv run python -m app.entrypoints.reloading app python -m app.entrypoints.worker system
     ```
 
     **Check queue status:**
 
     ```bash
-    arq --check my_project.components.worker.queues.system.WorkerSettings
+    uv run python -m arq app.components.worker.queues.system.WorkerSettings --check
     ```
 
     **Example output:**
@@ -319,7 +321,7 @@ Worker runs automatically as part of docker-compose stack.
     make serve
 
     # Terminal 2: Run worker with auto-reload (watches for code changes)
-    arq --watch my_project.components.worker.queues.system.WorkerSettings
+    uv run python -m app.entrypoints.reloading app python -m app.entrypoints.worker system
     ```
 
 === "Dramatiq"

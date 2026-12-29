@@ -16,13 +16,9 @@ covered automatically, with no registration anywhere.
 This is deliberately a pure-render sweep — no project generation — so it
 runs in seconds and can afford to cover every component and service in
 both directions. The trade-off is that it simulates the on-disk state
-rather than observing a real one; ``tests/cli/test_add_ingress_populates_stubs.py``
-is the end-to-end counterpart that proves the simulation is faithful.
+rather than observing a real one; ``tests/cli/test_add_command.py`` is
+the end-to-end counterpart that proves the simulation is faithful.
 
-Intended to outlive ``tests/cli/test_shared_files_completeness.py``: that
-one checks a hand-maintained list is complete, which stops meaning
-anything once the list is gone (RD-07, aegis-stack#922). This one checks
-the derivation behaves, which keeps meaning something.
 """
 
 from __future__ import annotations

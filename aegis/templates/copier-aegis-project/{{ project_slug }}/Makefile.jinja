@@ -299,7 +299,7 @@ db-fresh: db-clean serve ## Nuclear DB reset + restart
 
 worker-test: ## Test workers in burst mode (process and exit)
 	@echo "Testing system worker in burst mode..."
-	@uv run python -m arq app.components.worker.queues.system.WorkerSettings --burst
+	@uv run python -m app.entrypoints.worker system --burst
 
 {% endif %}#=============================================================================
 # HELP AND INFO

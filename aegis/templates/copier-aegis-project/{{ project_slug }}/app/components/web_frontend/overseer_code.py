@@ -31,6 +31,7 @@ from app.services.system.errors.fingerprint import FRAME
 from app.services.system.models import ComponentStatus
 from app.services.system.patterns import PROJECT_ROOT
 
+from . import markup
 from .markup import LINE_ANCHOR
 from .overseer_nav import NavItem, SectionRequest
 from .rendering import templates, with_query
@@ -62,6 +63,10 @@ SOURCE_NAMES = frozenset({"Dockerfile", "Makefile"})
 OWNED = frozenset({"app", "tests"})
 # A file larger than this is not source anyone reads here.
 MAX_BYTES = 512 * 1024
+# Past either cap a file opens plain (numbered, not highlighted): Pygments
+# spends seconds on minified bundles and multi-thousand-line generated files.
+MAX_HIGHLIGHT_LINES = 2_500
+MAX_HIGHLIGHT_LINE_LENGTH = 2_000
 # A frame in a traceback Pygments highlighted (``pytb``): its file, line.
 # The file is escaped HTML (Python's own frames are ``&lt;frozen ...&gt;``).
 HIGHLIGHTED_FRAME = re.compile(
@@ -378,11 +383,35 @@ def symbol_context(path: str, line: int, col: int) -> dict[str, Any]:
     }
 
 
+def plain_reason(source: str) -> str | None:
+    """Why ``source`` is shown plain instead of highlighted, or None."""
+    lines = source.splitlines()
+    if len(lines) > MAX_HIGHLIGHT_LINES:
+        return f"not highlighted ({len(lines):,} lines)"
+    if any(len(line) > MAX_HIGHLIGHT_LINE_LENGTH for line in lines):
+        return "not highlighted (long line)"
+    return None
+
+
+def _render_source(source: str, path: str) -> tuple[Markup, str | None]:
+    """Render ``source`` off the event loop: plain when past either cap,
+    otherwise highlighted by Pygments."""
+    if reason := plain_reason(source):
+        return markup.plain_lines(source), reason
+    return markup.highlight(source, filename=path, lines=True), None
+
+
 async def section_context(
     section: str, component: ComponentStatus, req: SectionRequest
 ) -> dict[str, Any]:
     path = req.query.get(FILE, "")
     scope = Scope.of(req.query)
+    source = read(path) if path else None
+    rendered, note = (
+        await asyncio.to_thread(_render_source, source, path)
+        if source is not None
+        else (None, None)
+    )
     context = {
         "section_subtitle": "The project's source, read-only.",
         "code_scope": scope,
@@ -390,7 +419,9 @@ async def section_context(
         # The open file in no scope: where the chips pick a new one.
         "code_unscoped": Scope().url(path),
         "code_path": path,
-        "code_source": read(path) if path else None,
+        "code_source": source,
+        "code_rendered": rendered,
+        "code_note": note,
         "code_version": version(),
         "code_symbol": with_query(SYMBOL, **{FILE: path})
         if path.endswith(".py")

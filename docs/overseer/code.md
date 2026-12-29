@@ -49,7 +49,9 @@ Only source is listed or served: Python, templates, styles, scripts, docs and
 configuration files. Hidden files and folders (`.env`, `.git`) are never
 listed or served, and neither are generated or installed folders
 (`__pycache__`, `node_modules`, `dist`), data, symlinks, files larger than
-512 KB, or anything that is not text.
+512 KB, or anything that is not text. Files past 2,500 lines or with a line
+past 2,000 characters open plain — still numbered at `#L-<n>`, with the caption
+saying they were not highlighted.
 
 It is on in dev (`APP_ENV` of `dev`, `development` or `local`). Anywhere else it stays off until
 `OVERSEER_CODE_ENABLED` is turned on, in `.env` or on the Web Frontend page's

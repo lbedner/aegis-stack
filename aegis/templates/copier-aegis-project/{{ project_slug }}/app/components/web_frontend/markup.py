@@ -128,6 +128,21 @@ def highlight(
     return Markup(render(code, lexer, formatter))
 
 
+def plain_lines(code: str) -> Markup:
+    """Source as unhighlighted HTML, numbered as ``highlight(..., lines=True)``
+    is, each line at its own address (``#L-<n>``) with raw HTML escaped.
+    Used when a file is too large or minified for Pygments."""
+    lines = code.splitlines() or [""]
+    width = len(str(len(lines)))
+    rows = "".join(
+        f'<span id="{LINE_ANCHOR}-{number}">'
+        f'<span class="linenos">{number:>{width}}</span>'
+        f"{html.escape(line)}\n</span>"
+        for number, line in enumerate(lines, 1)
+    )
+    return Markup(f'<div class="highlight"><pre><span></span>{rows}</pre></div>\n')
+
+
 _MARKDOWN = _safe_markdown()
 
 

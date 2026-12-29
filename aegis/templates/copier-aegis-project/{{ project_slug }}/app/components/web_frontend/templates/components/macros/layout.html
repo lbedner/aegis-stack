@@ -735,24 +735,27 @@
 
 {# A block of source in the code block's box: highlighted by the
    ``highlight`` filter for ``lang`` (``pytb`` a Python traceback) or for
-   ``filename``, plain without either; ``lines`` numbers it. ``wrap`` wraps
-   long lines (data such as a response body or a curl command) rather than
-   scrolling them, so the block never widens what holds it. #}
-{% macro highlighted(text, lang=None, wrap=False, filename=None, lines=False) %}
+   ``filename``, plain without either; ``lines`` numbers it. ``rendered``
+   is pre-rendered markup (for example highlighted off the event loop).
+   ``wrap`` wraps long lines (data such as a response body or a curl
+   command) rather than scrolling them, so the block never widens what
+   holds it. #}
+{% macro highlighted(text, lang=None, wrap=False, filename=None, lines=False, rendered=None) %}
 {% set box = "code-block" ~ (" code-block--wrap" if wrap else "") %}
-{% if lang or filename %}<div class="{{ box }}">{{ text|highlight(lang, filename, lines) }}</div>
+{% if rendered is not none %}<div class="{{ box }}">{{ rendered }}</div>
+{% elif lang or filename %}<div class="{{ box }}">{{ text|highlight(lang, filename, lines) }}</div>
 {% else %}<pre class="{{ box }}">{{ text }}</pre>{% endif %}
 {% endmacro %}
 
 {# ``highlighted`` (SQL, Python) with a copy button, which always takes the
    plain text. ``caption`` is a line above it, such as the file it came
    from. #}
-{% macro code_block(text, caption=None, lang=None, wrap=False, filename=None, lines=False) %}
+{% macro code_block(text, caption=None, lang=None, wrap=False, filename=None, lines=False, rendered=None) %}
 <div class="space-y-2 min-w-0">
   <div class="flex items-center justify-between gap-3">
     <p class="text-xxs text-aegis-muted truncate">{{ caption or "" }}</p>{{ copy_button(text) }}
   </div>
-  {{ highlighted(text, lang, wrap, filename, lines) }}
+  {{ highlighted(text, lang, wrap, filename, lines, rendered=rendered) }}
 </div>
 {% endmacro %}
 

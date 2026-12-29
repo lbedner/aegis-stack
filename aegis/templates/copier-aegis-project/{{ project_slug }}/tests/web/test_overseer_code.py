@@ -5,9 +5,12 @@ import asyncio
 import contextlib
 import os
 from pathlib import Path
+import threading
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import httpx
+import pygments
 import pytest
 
 from app.components.web_frontend import overseer_code
@@ -466,3 +469,109 @@ def test_an_indexed_file_opens_here_by_its_full_path(
     url = overseer_code.file_url(f"{project}/app/main.py")
     assert url and "app%2Fmain.py" in url
     assert overseer_code.file_url("/srv/docs/intro.md") is None
+
+
+async def test_highlighting_a_file_does_not_block_other_requests(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch, project: Path
+) -> None:
+    """Pygments runs off the event loop, once per open file, so a slow
+    highlight never stalls a concurrent request."""
+    monkeypatch.setattr(settings, "APP_ENV", AppEnv.DEV)
+    reported_only(monkeypatch)
+    auth = ComponentStatus(name="auth", message="ok")
+    sign_in(app, monkeypatch, status_with(CACHE, services=[auth]))
+
+    entered = threading.Event()
+    release = threading.Event()
+    released_in_time = False
+    calls = 0
+    real_highlight = pygments.highlight
+
+    def slow_highlight(*args: object, **kwargs: object) -> str:
+        nonlocal calls, released_in_time
+        calls += 1
+        entered.set()
+        released_in_time = release.wait(timeout=0.5)
+        return real_highlight(*args, **kwargs)
+
+    monkeypatch.setattr(pygments, "highlight", slow_highlight)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        slow = asyncio.create_task(
+            http.get(
+                f"{PAGE}?file=app/main.py",
+                headers={"HX-Request": "true", "HX-Target": overseer_code.PANE},
+            )
+        )
+        for _ in range(50):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set(), "highlighter never ran"
+
+        concurrent = await http.get(PAGE)
+        still_highlighting = not slow.done()
+        release.set()
+        slow_response = await slow
+
+    assert concurrent.status_code == 200
+    assert still_highlighting, "concurrent request waited behind highlighter"
+    assert released_in_time, "highlighter blocked the event loop until timeout"
+    assert slow_response.status_code == 200
+    assert calls == 1
+    assert "def" in [text(k) for k in select(slow_response.text, ".highlight .k")]
+    one(slow_response.text, '[id="L-4"]')
+
+
+def test_a_minified_file_opens_plain_and_numbered(
+    client: TestClient, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A single very long line (such as a minified bundle) skips Pygments,
+    stays numbered at ``#L-<n>``, escapes raw HTML and explains why in the
+    caption."""
+    source = "var s = '<script>alert(1)</script>';" + "a" * 5_000 + "\n"
+    write_tree(project, {"static/bundle.js": source})
+
+    def fail_highlight(*_: object, **__: object) -> str:
+        raise AssertionError("minified file should not be highlighted")
+
+    monkeypatch.setattr(pygments, "highlight", fail_highlight)
+
+    html = page_html(client, f"{PAGE}?file=static/bundle.js")
+    pane = one(html, "#code-file")
+    assert "not highlighted" in text(one(pane, "p")).lower()
+    line = one(pane, '[id="L-1"]')
+    assert text(one(line, ".linenos")) == "1"
+    none(pane, ".highlight .k")
+    none(pane, ".highlight .kd")
+    none(pane, "script")
+    assert "<script>alert(1)</script>" in text(line)
+    assert one(pane, "[data-copy]").get("data-copy") == source
+
+
+def test_a_file_past_the_line_cap_opens_plain_and_numbered(
+    client: TestClient, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file with more lines than the highlight cap renders plain, keeps
+    every ``#L-<n>`` anchor and line number, and explains why in the
+    caption."""
+    monkeypatch.setattr(overseer_code, "MAX_HIGHLIGHT_LINES", 10)
+    source = "\n".join(f"x_{i} = {i}" for i in range(1, 13)) + "\n"
+    write_tree(project, {"app/huge.py": source})
+
+    def fail_highlight(*_: object, **__: object) -> str:
+        raise AssertionError("huge file should not be highlighted")
+
+    monkeypatch.setattr(pygments, "highlight", fail_highlight)
+
+    html = page_html(client, f"{PAGE}?file=app/huge.py")
+    pane = one(html, "#code-file")
+    caption = text(one(pane, "p")).lower()
+    assert "not highlighted" in caption
+    assert "12" in caption
+    one(pane, '[id="L-1"]')
+    last = one(pane, '[id="L-12"]')
+    assert text(one(last, ".linenos")) == "12"
+    assert "x_12 = 12" in text(last)
+    none(pane, ".highlight .k")

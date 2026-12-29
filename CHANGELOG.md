@@ -95,6 +95,12 @@
 
 ### Fixed
 
+- **Overseer > Code highlights files off the event loop and shows huge or
+  minified files plain** (#1899). Opening a source file now runs Pygments in a
+  worker thread so concurrent requests never stall behind it. Files past 2,500
+  lines or with any line past 2,000 characters render unhighlighted — still
+  numbered with `#L-<n>` anchors and escaped HTML — with the caption explaining
+  why.
 - **Hard-deleting a user clears their finance, insights, change-queue and MCP
   token rows** (#2502). `DELETE /api/v1/auth/users/{user_id}?hard=true` failed
   with a foreign-key `IntegrityError` when the user owned rows in those tables.

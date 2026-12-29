@@ -51,16 +51,6 @@ def pretty_date(dt: datetime | str) -> str:
     return dt.strftime("%B %d, %Y")
 
 
-def short_date(dt: datetime | str) -> str:
-    """'Apr 03'."""
-    if isinstance(dt, str):
-        try:
-            dt = datetime.fromisoformat(dt)
-        except ValueError:
-            return dt
-    return dt.strftime("%b %d")
-
-
 def day_str(dt: datetime | str) -> str:
     """'2026-04-10'."""
     if isinstance(dt, str):

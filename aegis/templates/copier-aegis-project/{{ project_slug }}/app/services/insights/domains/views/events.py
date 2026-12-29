@@ -7,6 +7,7 @@ from datetime import datetime
 import re
 from typing import Any
 
+from app.core.time import short_date
 from app.services.insights.models import event_type_display
 from app.services.insights.schemas import BulkInsightsResponse
 from app.services.insights.schemas.views import (
@@ -20,7 +21,6 @@ from app.services.insights.domains.views.formatting import (
     day_str,
     event_color,
     pretty_date,
-    short_date,
 )
 
 GITHUB_EVENT_TYPES = {

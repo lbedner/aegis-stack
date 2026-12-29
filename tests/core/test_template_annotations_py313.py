@@ -21,6 +21,7 @@ import ast
 from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
 from jinja2 import Environment, FileSystemLoader
 
 from aegis.core.component_files import get_copier_defaults, get_template_path
@@ -69,6 +70,14 @@ def _type_checking_only(tree: ast.Module) -> set[str]:
     return names
 
 
+def _expr_names(annotation: ast.expr | None) -> Iterator[str]:
+    if annotation is None:
+        return
+    for node in ast.walk(annotation):
+        if isinstance(node, ast.Name):
+            yield node.id
+
+
 def _annotation_names(func: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[str]:
     args = func.args
     annotated = [
@@ -79,11 +88,7 @@ def _annotation_names(func: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[
         *([args.kwarg] if args.kwarg else []),
     ]
     for annotation in [a.annotation for a in annotated] + [func.returns]:
-        if annotation is None:
-            continue
-        for node in ast.walk(annotation):
-            if isinstance(node, ast.Name):
-                yield node.id
+        yield from _expr_names(annotation)
 
 
 def _problems(path: Path, source: str) -> Iterator[str]:
@@ -97,23 +102,36 @@ def _problems(path: Path, source: str) -> Iterator[str]:
         if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
     }
 
-    def check(func: ast.FunctionDef | ast.AsyncFunctionDef, enclosing: str | None):
-        for name in _annotation_names(func):
-            where = f"{path.relative_to(TEMPLATE)}:{func.lineno} {func.name}"
+    def check_names(
+        names: Iterator[str], lineno: int, label: str, enclosing: str | None
+    ) -> Iterator[str]:
+        for name in names:
+            where = f"{path.relative_to(TEMPLATE)}:{lineno} {label}"
             if name == enclosing:
                 yield f"{where}: names its own class {name}"
             elif name in guarded:
                 yield f"{where}: {name} is imported only under TYPE_CHECKING"
-            elif defined_at.get(name, 0) > func.lineno:
+            elif defined_at.get(name, 0) > lineno:
                 yield f"{where}: {name} is defined further down"
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            for item in node.body:
-                if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
-                    yield from check(item, node.name)
-        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            yield from check(node, None)
+    def check_stmt(stmt: ast.stmt, enclosing: str | None) -> Iterator[str]:
+        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+            yield from check_names(
+                _annotation_names(stmt), stmt.lineno, stmt.name, enclosing
+            )
+        elif isinstance(stmt, ast.AnnAssign):
+            yield from check_names(
+                _expr_names(stmt.annotation),
+                stmt.lineno,
+                ast.unparse(stmt.target),
+                enclosing,
+            )
+        elif isinstance(stmt, ast.ClassDef):
+            for item in stmt.body:
+                yield from check_stmt(item, stmt.name)
+
+    for node in tree.body:
+        yield from check_stmt(node, None)
 
 
 def test_no_annotation_names_what_313_has_not_bound_yet() -> None:
@@ -121,3 +139,43 @@ def test_no_annotation_names_what_313_has_not_bound_yet() -> None:
         {problem for path, source in _sources() for problem in _problems(path, source)}
     )
     assert not found, "NameError at import on Python 3.13:\n" + "\n".join(found)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_fragment"),
+    [
+        (
+            "class A:\n    def copy(self) -> A:\n        ...\n",
+            "copy: names its own class A",
+        ),
+        (
+            "class A:\n    parent: A | None = None\n",
+            "parent: names its own class A",
+        ),
+        (
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from foo import Dep\nx: Dep | None = None\n",
+            "x: Dep is imported only under TYPE_CHECKING",
+        ),
+        (
+            "x: Later | None = None\nclass Later:\n    pass\n",
+            "x: Later is defined further down",
+        ),
+    ],
+)
+def test_problems_reports_forward_annotations_in_functions_and_annassign(
+    source: str, expected_fragment: str
+) -> None:
+    problems = list(_problems(TEMPLATE / "sample.py", source))
+    assert any(expected_fragment in p for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from __future__ import annotations\nclass A:\n    parent: A | None = None\n",
+        "from typing import Self\nclass A:\n    def copy(self) -> Self:\n        ...\n    parent: 'A | None' = None\n",
+        "class Ready:\n    pass\nx: Ready | None = None\n",
+    ],
+)
+def test_problems_allows_valid_or_deferred_annotations(source: str) -> None:
+    assert list(_problems(TEMPLATE / "sample.py", source)) == []

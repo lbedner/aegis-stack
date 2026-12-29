@@ -23,7 +23,7 @@ from .overseer_ai_common import (
     per_million,
     section_url,
 )
-from .rendering import drawer_state
+from .rendering import chips, drawer_state
 
 CATALOG_LIMIT = 100
 # The catalog's release window: a label, and how far back (None: all time,
@@ -34,6 +34,7 @@ RELEASED = {
     "1y": ("1 year", timedelta(days=365)),
     "all": ("All time", None),
 }
+USABLE = ((None, "All models"), ("1", "Usable now"))
 MODEL_PARAM = "model"
 # A model's kind (LargeLanguageModel.mode) as the page says it.
 KINDS = {
@@ -93,6 +94,12 @@ def _vendor_options(chosen: list[str], vendors: list[Any]) -> list[dict[str, Any
     ]
 
 
+def _chips(param: str, choices: Any, filters: dict[str, Any]) -> list[dict[str, Any]]:
+    """One filter's chips, each keeping the other filters."""
+    kept = {name: value for name, value in filters.items() if name != param}
+    return chips(section_url("catalog"), param, choices, filters[param], **kept)
+
+
 def model_url(model_id: str, **filters: str | None) -> str:
     return section_url("catalog", **filters, **{MODEL_PARAM: model_id})
 
@@ -138,25 +145,15 @@ async def section_context(db: Any, query: Any) -> dict[str, Any]:
         "q": q or "",
         "usable": usable,
         "catalog_url": section_url("catalog"),
-        "chips": [
-            {
-                "label": label,
-                "url": section_url("catalog", **(filters | {"usable": flag})),
-                "active": (flag == "1") == usable,
-            }
-            for flag, label in ((None, "All models"), ("1", "Usable now"))
-        ],
-        "released_chips": [
-            {
-                "label": label,
-                "url": section_url(
-                    "catalog",
-                    **(filters | {"released": None if key == "all" else key}),
-                ),
-                "active": key == released,
-            }
-            for key, (label, _) in RELEASED.items()
-        ],
+        "chips": _chips("usable", USABLE, filters),
+        "released_chips": _chips(
+            "released",
+            [
+                (None if key == "all" else key, name)
+                for key, (name, _) in RELEASED.items()
+            ],
+            filters,
+        ),
         "released": filters["released"],
         "vendor_options": _vendor_options(chosen, await catalog_vendors(db)),
         "rows": [

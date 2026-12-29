@@ -18,7 +18,7 @@ from app.core.formatting import format_span, format_timestamp
 
 from .overseer_live import fragment_events
 from .overseer_nav import page_url
-from .rendering import drawer_state, fragment, status_cell, with_query
+from .rendering import chips, drawer_state, fragment, status_cell, with_query
 
 PAGE = page_url("components", ComponentName.BACKEND) + "/connections"
 PARTIALS = "/partials/overseer/server/connections"
@@ -88,22 +88,12 @@ def _row(
 
 def _chips(filters: dict[str, str | None]) -> dict[str, list[dict[str, Any]]]:
     return {
-        "state_chips": [
-            {
-                "label": label,
-                "url": with_query(PAGE, state=key, kind=filters["kind"]),
-                "active": key == filters["state"],
-            }
-            for key, label in STATE_CHIPS
-        ],
-        "kind_chips": [
-            {
-                "label": label,
-                "url": with_query(PAGE, state=filters["state"], kind=key),
-                "active": key == filters["kind"],
-            }
-            for key, label in KIND_CHIPS
-        ],
+        "state_chips": chips(
+            PAGE, "state", STATE_CHIPS, filters["state"], kind=filters["kind"]
+        ),
+        "kind_chips": chips(
+            PAGE, "kind", KIND_CHIPS, filters["kind"], state=filters["state"]
+        ),
     }
 
 

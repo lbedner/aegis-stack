@@ -1,4 +1,4 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}{%- set OWNER = "owner_user_id: int | None" ~ ("" if include_auth else " = None") %}"""Revising a waiting card: the reader's own words on it before approving.
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}{%- set OWNER = "owner_user_id: int | None" ~ ("" if include_auth else " = None") %}"""Revising a waiting card: the reader's own words on it before approving.
 
 A card is a proposal, and a proposal can be corrected before it is
 answered - for the types that opt in (``ChangeExecutor.editable``), only
@@ -17,8 +17,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.time import utcnow
 from app.services.change_queue.models import PendingChange
-from app.services.change_queue.queries import get_change
-from app.services.change_queue.queue import _found, _require_pending
+from app.services.change_queue.queries import get_change, lock_rows
+from app.services.change_queue.queue import _found, _held, _require_pending
 from app.services.change_queue.registry import (
     ChangeExecutor,
     editable_fields,
@@ -45,7 +45,25 @@ async def revise_row(
     agent: the fields given take what was given (blank clears one), the
     rest stay as the card has them. Asking to change a field that is not
     editable is refused, naming those that are."""
-    _require_pending(row)
+    return await _revise(db, await _held(db, row), fields)
+
+
+async def revise_rows(
+    db: AsyncSession, rows: list[PendingChange], fields: dict[str, str]
+) -> dict[int, str]:
+    """``revise_row`` for each of ``rows``, and why for each it could not."""
+    refused: dict[int, str] = {}
+    for row in await lock_rows(db, rows):
+        try:
+            await _revise(db, _require_pending(row), fields)
+        except ValueError as e:
+            refused[row.id or 0] = str(e)
+    return refused
+
+
+async def _revise(
+    db: AsyncSession, row: PendingChange, fields: dict[str, str]
+) -> PendingChange:
     executor = executor_for(row.change_type)
     editable = editable_fields(executor)
     if not editable:
@@ -60,7 +78,7 @@ async def revise_row(
     try:
         model = executor.payload_model.model_validate(kept | given)
     except ValidationError as e:
-        raise ValueError(f"invalid {row.change_type} payload: {e}") from None
+        raise ValueError(f"invalid {row.change_type} payload: {e}") from e
     row.payload = model.model_dump(mode="json")
     # An error from running the old words is not about these.
     row.result = {}

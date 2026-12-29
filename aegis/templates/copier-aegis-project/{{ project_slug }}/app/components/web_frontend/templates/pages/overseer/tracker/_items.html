@@ -1,11 +1,13 @@
 {# Items, the last changed first, filtered and paged on the server; one
    milestone's when it was opened from Milestones. An item opens in the
    drawer. Titles and labels are strangers' text: only ever escaped. #}
+{% from "components/macros/changes.html" import redraws_on_decision %}
 {% from "components/macros/layout.html" import card, chip, drawer_sync %}
 {% from "components/macros/table.html" import data_table, pager as page_links %}
-{% from "components/macros/form.html" import checkbox, hidden_fields, range_chips, search_input, select %}
+{% from "components/macros/form.html" import action, checkbox, hidden_fields, range_chips, search_input, select %}
 {% from "pages/overseer/tracker/_macros.html" import along, on_site %}
 {% set several = source_options|length > 1 %}
+{{ redraws_on_decision(here, "#overseer-main") }}
 {% if milestone %}
 <section id="tracker-milestone" class="mb-4 space-y-2">
   <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -13,6 +15,7 @@
     {{ along(progress) }}
     {% if due %}<span class="text-xs text-aegis-muted">Due {{ due.label }}</span>{% endif %}
     {{ on_site(milestone.url) }}
+    {{ action("Edit", hx_dialog(edit_url, "data-write")) }}
     {{ chip("All items", False, clear_url, hx_replace(clear_url, "#overseer-main")) }}
   </div>
   {% if milestone.description %}<p class="max-w-3xl whitespace-pre-line break-words text-xs text-aegis-muted">{{ milestone.description }}</p>{% endif %}
@@ -24,6 +27,7 @@
   {% if milestone %}{{ hidden_fields({"source": source, "milestone": milestone.key}.items()) }}
   {% elif several %}{{ select("source", source_options, source, blank="All sources", label="Source") }}{% endif %}
   {{ checkbox("pull_requests", pull_requests, "Pull requests", value="1") }}
+  {% if new_url %}{{ action("New item", hx_dialog(new_url, "data-write")) }}{% endif %}
 </form>
 {% call card(None, id="tracker-items") %}
   {{ data_table([

@@ -51,6 +51,23 @@ async def milestones(
     return list((await db.exec(query.order_by(*order))).all())
 
 
+async def titles(
+    db: AsyncSession,
+    model: type[TrackerItem | TrackerMilestone],
+    named: set[tuple[int, str]],
+) -> dict[tuple[int, str], str]:
+    """The titles of the items or milestones ``named``, each by its source
+    and key: a key means nothing without its source."""
+    if not named:
+        return {}
+    sources, keys = zip(*named, strict=True)
+    query = select(model.source_id, model.key, model.title).where(
+        col(model.source_id).in_(set(sources)), col(model.key).in_(set(keys))
+    )
+    found = await db.exec(query)
+    return {(source, key): title for source, key, title in found}
+
+
 def _names(column: ColumnElement, name: str) -> ColumnElement[bool]:
     """Whether a JSON list of names holds ``name``, whatever its case, read
     as its text so SQLite and Postgres ask alike."""

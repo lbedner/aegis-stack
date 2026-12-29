@@ -1,4 +1,4 @@
-{%- set include_change_queue = include_finance or (include_ai and ai_backend != "memory") -%}
+{%- set include_change_queue = include_finance or include_tracker or (include_ai and ai_backend != "memory") -%}
 {%- set include_mcp_tokens = include_mcp and include_database -%}
 {%- set has_hook_tests = include_finance or insights_per_user or include_change_queue or include_mcp_tokens -%}
 """Hard-deleting a user clears their rows across services and components.

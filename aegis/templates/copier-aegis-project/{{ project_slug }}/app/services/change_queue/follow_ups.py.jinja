@@ -1,6 +1,7 @@
-{% if include_finance or (include_ai and ai_backend != "memory") %}"""After the commit: each landed approval's own follow-up.
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""After the commit: each landed approval's own follow-up.
 
-``approve`` runs inside the caller's transaction, so work that needs the
+``approve`` runs inside the caller's transaction (but for an ``outside``
+type, which commits its own), so work that needs the
 change COMMITTED first (a job that must find the new row) cannot run
 there. The queue notes every row an approval lands on the session
 (``landed``); whoever commits calls ``after_commit`` once it has, which
@@ -65,4 +66,26 @@ async def after_commit(db: AsyncSession) -> list[PendingChange]:
         except Exception:
             logger.exception("A listener to landed approvals failed")
     return rows
+
+
+async def settle(
+    db: AsyncSession,
+    row: PendingChange,
+    decide: Callable[[AsyncSession, PendingChange], Awaitable[object]],
+) -> Exception | None:
+    """Decide one card (``approve_row``, ``reject_row``) and commit it, for
+    every surface alike. What went wrong is returned, not raised: it is
+    already on the card, which the commit keeps, and is logged where it is
+    not the change's own refusal (a ``ValueError``)."""
+    why: Exception | None = None
+    try:
+        await decide(db, row)
+    except ValueError as exc:
+        why = exc
+    except Exception as exc:
+        logger.exception(f"Deciding change {row.id} failed")
+        why = exc
+    await db.commit()
+    await after_commit(db)
+    return why
 {% endif %}

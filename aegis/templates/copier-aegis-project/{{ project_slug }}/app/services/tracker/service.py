@@ -17,6 +17,13 @@ from app.services.tracker.domains.agents import (
     DEFAULT_AGENT_TOOLS,
     tracker_module_definition,
 )
+from app.services.tracker.domains.changes import (
+    COMMENT,
+    EDIT_MILESTONE,
+    MOVE_ITEM,
+    NEW_ITEM,
+    source_called,
+)
 from app.services.tracker.domains.sync import (
     SyncFailedError,
     sync_source,
@@ -39,11 +46,15 @@ ITEMS, MOST_ITEMS = 50, 500
 MOST_PASSED = 1_000_000_000
 
 __all__ = [
+    "COMMENT",
     "DEFAULT_AGENT_MODULES",
     "DEFAULT_AGENT_TOOLS",
+    "EDIT_MILESTONE",
     "ITEMS",
     "BugWeeks",
     "MOST_ITEMS",
+    "MOVE_ITEM",
+    "NEW_ITEM",
     "SourceConfiguredError",
     "SourceNameError",
     "SourceNotFoundError",
@@ -57,6 +68,7 @@ __all__ = [
     "TrackerSource",
     "bug_weeks",
     "item_counts",
+    "source_called",
     "tracker_module_definition",
 ]
 

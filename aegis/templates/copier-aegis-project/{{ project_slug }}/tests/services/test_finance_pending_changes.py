@@ -26,6 +26,8 @@ from app.services.finance.models import (
     FinanceTransaction,
 )
 from app.services.finance.service import FinanceService
+from tests._change_queue import card_lines
+from tests._session import in_turn
 from tests.services._finance_factories import (
     seed_account,
     seed_category,
@@ -120,10 +122,6 @@ async def _approve(svc: FinanceService, row: PendingChange) -> PendingChange:
 
 async def _reject(svc: FinanceService, row: PendingChange) -> PendingChange:
     return await change_queue.reject(svc.db, row.id, owner_user_id=1)
-
-
-async def _card(svc: FinanceService, row: PendingChange) -> dict[str, str]:
-    return {d.label: d.value for d in await change_queue.describe_change(svc.db, row)}
 
 
 async def _filed(
@@ -279,12 +277,12 @@ async def test_a_card_shows_the_move_and_keeps_it_once_approved(
         await _approve(svc, await propose(*already))
     row = await propose(change_type, to)
 
-    card = await _card(svc, row)
+    card = await card_lines(svc.db, row)
     await _approve(svc, row)
 
     assert card[label] == shown
     assert "ATM 880" in card["Transaction"]
-    assert await _card(svc, row) == card
+    assert await card_lines(svc.db, row) == card
 
 
 async def test_a_rejected_card_keeps_its_moment(
@@ -298,7 +296,7 @@ async def test_a_rejected_card_keeps_its_moment(
 
     await svc.categorize_transaction(txn.id, categories["Shopping"], owner_user_id=1)
 
-    assert (await _card(svc, row))["Category"] == f"Uncategorized → {GROCERIES}"
+    assert (await card_lines(svc.db, row))["Category"] == f"Uncategorized → {GROCERIES}"
 
 
 async def test_what_waits_is_listed_and_an_agents_own_when_asked(
@@ -449,10 +447,10 @@ class TestMatch:
         """Approving it then would fail: the card says so first."""
         row = await propose(MATCH)
 
-        card = await _card(svc, row)
+        card = await card_lines(svc.db, row)
         await svc.delete_recurring(bill.id, owner_user_id=1)
         await svc.soft_delete_transactions([txn.id], owner_user_id=1)
-        after = await _card(svc, row)
+        after = await card_lines(svc.db, row)
 
         assert "$10.00" in card["Payment"]
         assert "Jul 31, 2026" in card["Payment"]
@@ -478,11 +476,12 @@ class TestMatch:
         txn.recurring_stream_id = holder.id
         await svc.db.flush()
 
-        card = await _card(svc, await propose(MATCH))
+        card = await card_lines(svc.db, await propose(MATCH))
 
         assert card["Bill"] == "Water → Eleanor Nursing Care"
 
 
+@in_turn
 async def test_a_payee_is_made_once_and_only_when_approved(
     svc: FinanceService, txns: list[FinanceTransaction]
 ) -> None:
@@ -512,6 +511,7 @@ class TestTags:
         tags = await transaction_tags(svc.db, [txn.id])
         return sorted(tag.name for tag in tags.get(txn.id, []))
 
+    @in_turn
     async def test_they_add_up_and_come_off_one_at_a_time(
         self, svc: FinanceService, propose: Propose, txn: FinanceTransaction
     ) -> None:
@@ -625,7 +625,7 @@ class TestLegacyInvalidPayloads:
     async def test_one_is_described_and_can_still_be_rejected(
         self, svc: FinanceService, row: PendingChange
     ) -> None:
-        card = await _card(svc, row)
+        card = await card_lines(svc.db, row)
 
         rejected = await _reject(svc, row)
 

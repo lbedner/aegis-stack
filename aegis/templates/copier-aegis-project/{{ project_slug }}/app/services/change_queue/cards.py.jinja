@@ -1,0 +1,141 @@
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""What a card says: rows of the queue as every surface shows them, read
+from the database (``ChangeExecutor.describe``), never the model's words.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import ValidationError
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.core.chat_transcript import card_outcome
+from app.services.change_queue.models import PendingChange
+from app.services.change_queue.registry import (
+    ChangeExecutor,
+    editable_fields,
+    executor_for,
+    known_executor,
+)
+from app.services.change_queue.schemas import ChangeDisplayRow, PendingChangeResponse
+
+
+async def describe_rows(
+    db: AsyncSession, rows: list[PendingChange]
+) -> list[list[ChangeDisplayRow]]:
+    """Live card bodies for stored rows, in order: one ``describe`` call
+    per change type and owner, however many rows share it.
+
+    Tolerant of tightened rules and a moved world: validation guards the
+    DOOR (propose); a stored payload that no longer validates, or that
+    ``describe`` now refuses (its target deleted, locked), is exactly what
+    reject/withdraw exist to clean up, so it renders why instead of
+    raising."""
+    bodies: dict[int, list[ChangeDisplayRow]] = {}
+    groups: dict[tuple[str, int | None], list[tuple[int, Any]]] = {}
+    for index, row in enumerate(rows):
+        executor = known_executor(row.change_type)
+        if executor is None:
+            bodies[index] = _unusable(row.change_type, "Type gone", str(row.payload))
+            continue
+        try:
+            model = executor.payload_model(**row.payload)
+        except ValidationError:
+            bodies[index] = _unusable(
+                executor.title, "Payload (no longer valid)", str(row.payload)
+            )
+            continue
+        groups.setdefault((row.change_type, row.owner_user_id), []).append(
+            (index, model)
+        )
+    for (change_type, owner), members in groups.items():
+        models = [model for _, model in members]
+        executor = executor_for(change_type)
+        try:
+            described = await executor.describe(db, models, owner)
+        except ValueError:
+            # One refused row would take its group down: describe the
+            # group a row at a time, so only that one says why.
+            described = [
+                await _describe_alone(db, executor, model, owner) for model in models
+            ]
+        bodies.update(zip((index for index, _ in members), described))
+    return [bodies[index] for index in range(len(rows))]
+
+
+async def _describe_alone(
+    db: AsyncSession, executor: ChangeExecutor, model: Any, owner: int | None
+) -> list[ChangeDisplayRow]:
+    """One stored row's card, or why it no longer applies."""
+    try:
+        (body,) = await executor.describe(db, [model], owner)
+    except ValueError as e:
+        return _unusable(executor.title, "No longer applies", str(e))
+    return body
+
+
+def _unusable(title: str, label: str, why: str) -> list[ChangeDisplayRow]:
+    """The card of a stored row that can no longer be carried out: what it
+    was, and why not."""
+    return [
+        ChangeDisplayRow(label="Change", value=title),
+        ChangeDisplayRow(label=label, value=why),
+    ]
+
+
+async def cards(
+    db: AsyncSession, rows: list[PendingChange]
+) -> list[PendingChangeResponse]:
+    """The cards every confirmation surface renders (the JSON routes and
+    the htmx cards alike), built from the stored rows in a fixed number
+    of queries."""
+    return [
+        PendingChangeResponse.from_row(
+            row,
+            title=executor.title if executor else row.change_type,
+            display=display,
+            editable=row.status == "pending" and bool(editable_fields(executor)),
+        )
+        for row, display in zip(rows, await describe_changes(db, rows))
+        for executor in [known_executor(row.change_type)]
+    ]
+
+
+async def card(db: AsyncSession, row: PendingChange) -> PendingChangeResponse:
+    (one,) = await cards(db, [row])
+    return one
+
+
+def outcome_of(row: PendingChange) -> str:
+    """The row's status as a person reads it (``card_outcome``)."""
+    return card_outcome(row.status, (row.result or {}).get("note"))
+
+
+async def describe_changes(
+    db: AsyncSession, rows: list[PendingChange]
+) -> list[list[ChangeDisplayRow]]:
+    """The cards' body lines, in order: system truth, never model copy.
+
+    Pending rows resolve from the database at read time (the world may
+    have moved since the proposal); resolved rows read the snapshot
+    frozen at resolution - history does not re-resolve.
+    """
+    bodies: dict[int, list[ChangeDisplayRow]] = {}
+    live: list[tuple[int, PendingChange]] = []
+    for index, row in enumerate(rows):
+        frozen = (row.result or {}).get("display")
+        if row.status != "pending" and isinstance(frozen, list):
+            bodies[index] = [ChangeDisplayRow(**line) for line in frozen]
+        else:
+            live.append((index, row))
+    described = await describe_rows(db, [row for _, row in live])
+    bodies.update(zip((index for index, _ in live), described))
+    return [bodies[index] for index in range(len(rows))]
+
+
+async def describe_change(
+    db: AsyncSession, row: PendingChange
+) -> list[ChangeDisplayRow]:
+    (body,) = await describe_changes(db, [row])
+    return body
+{% endif %}

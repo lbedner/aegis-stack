@@ -1687,10 +1687,10 @@ def get_services_needing_migrations(context: dict[str, Any]) -> list[str]:
     if include_finance_on and include_auth_on:
         services.append("finance_auth_link")
 
-    # The propose/approve queue, wherever something can propose: finance, or
-    # AI on a persistent backend. After auth (owner key to ``user``) and
-    # after finance (it carries finance's old queue rows over).
-    if include_finance_on or ai_persistent:
+    # The propose/approve queue, wherever something can propose: finance, the
+    # tracker, or AI on a persistent backend. After auth (owner key to
+    # ``user``) and after finance (it carries finance's old queue rows over).
+    if include_finance_on or ai_persistent or on(AnswerKeys.TRACKER):
         services.append("change_queue")
 
     # Scheduler component: its job store and execution-history tables, on

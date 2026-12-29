@@ -89,8 +89,9 @@
 {% if row.error %}<div class="mt-2">{{ error_banner([row.error]) }}</div>{% endif %}
 {% endmacro %}
 
-{# Why a decided row went the way it did: a withdrawal's reason, a veto. #}
-{% macro _note(row) %}{% if row.note and row.status != "pending" %}<p class="mt-2 text-xs text-aegis-muted" data-note>{{ row.note }}</p>{% endif %}{% endmacro %}
+{# Why a decided row went the way it did: a withdrawal's reason, a veto, or
+   where what was made is. #}
+{% macro _note(row) %}{% if row.note and row.status != "pending" %}<p class="mt-2 text-xs text-aegis-muted" data-note>{{ row.note|urlize(target="_blank", rel="noopener") }}</p>{% endif %}{% endmacro %}
 
 {% macro change_card(change) %}
 {% call _card("div", "change-" ~ change.id, "data-change", change.title, badge(change.label, change.tone), change.by, decided=change.status != "pending", refresh=change.refresh) %}

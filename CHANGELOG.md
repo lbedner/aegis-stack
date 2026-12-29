@@ -16,6 +16,17 @@
 - **A guide to contributing, coding agents included.** `CONTRIBUTING.md` says
   how to pick an issue, set up, test a template change and open the pull
   request. `SECURITY.md` says how to report a security hole privately.
+- **A change to tracked work is made where it is tracked.** Open an issue, move
+  one to another milestone, edit a milestone or comment, from Overseer, the
+  CLI, the API or by asking Illiana. Each is a card showing all of what will be
+  sent, and nothing reaches GitHub until it is approved. An app with the
+  tracker now has the approval queue whatever else it was built with, and the
+  terminal has `changes list`, `show`, `approve` and `reject`.
+- **A card is decided once.** Two approvals of one card at the same moment made
+  its change twice on Postgres. The second now finds it decided.
+- **With no sign-in, an operator's change is approved only on the dev build.**
+  A deployed app without auth let anyone approve one over the queue's own
+  routes, where every other operator's change was already refused.
 - **The tracker has a page in Overseer.** Services > Tracker shows each GitHub
   repo with its last sync and, where that failed, why; adds, syncs and removes
   one; shows how far along each milestone is and when it is due; and searches

@@ -1,7 +1,9 @@
-"""The tracker's one tool, what an agent answers about the project's work
-with: what is asked picks the answer. Admin only, as the tracker is."""
+"""The tracker's tools: the one an agent answers about the project's work
+with, where what is asked picks the answer, and the one it proposes a change
+with. Admin only, as the tracker is."""
 
 from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -13,12 +15,14 @@ from app.services.system import cuts
 from app.services.tracker.service import (
     MOST_ITEMS,
     BugWeeks,
+    SourceNameError,
     State,
     TrackerItem,
     TrackerMilestone,
     TrackerService,
     bug_weeks,
     item_counts,
+    source_called,
 )
 
 # The most items one answer lists.
@@ -174,12 +178,10 @@ async def tracker(
         places = {s.id: s.location for s in sources if s.id is not None}
         only = None
         if source is not None:
-            where = source.strip().lower()
-            only = next((i for i, at in places.items() if at.lower() == where), None)
-            if only is None:
-                return Refused(
-                    error=f"No source {source}: {', '.join(places.values())}"
-                )
+            try:
+                only = source_called(sources, source).id
+            except SourceNameError as exc:
+                return Refused(error=str(exc))
         if number is not None:
             milestone = state = None
         asked = (milestone, number, label, assignee, text, state)
@@ -225,6 +227,62 @@ async def tracker(
     return ItemsFound(items=items, note=note)
 
 
+# The tracker's change types, without its name (``tracker.<verb>``).
+Verb = Literal["create_item", "move_item", "update_milestone", "comment"]
+
+
+async def tracker_change(
+    verb: Verb,
+    source: str,
+    item: str | None = None,
+    milestone: str | None = None,
+    title: str | None = None,
+    body: str | None = None,
+    description: str | None = None,
+    due_on: date | Literal[""] | None = None,
+    why: str | None = None,
+) -> BaseModel:
+    """Propose one change to the project's work, made where it is tracked (an
+    issue on GitHub) once the user approves its card. Until then nothing has
+    changed: say it is ready to approve, never that it is done.
+
+    - ``create_item``: ``title``, and ``body`` (Markdown) and ``milestone``
+      where they are known. Look first (``tracker(text=...)``): one that is
+      there already gets a comment, not a twin.
+    - ``move_item``: ``item`` to ``milestone``; none given takes it out of
+      its milestone.
+    - ``update_milestone``: ``milestone``, and what changes of its ``title``,
+      ``description`` and ``due_on`` ("" for none of the last two).
+    - ``comment``: ``item`` and ``body``.
+
+    ``source`` is ``owner/repo``; ``item`` and ``milestone`` are numbers, both
+    as ``tracker`` gives them. ``why`` is one line for the card, never sent."""
+    from app.services.change_queue import tools as queue_tools
+
+    given = {
+        "source": source,
+        "item": item,
+        "milestone": milestone,
+        "title": title,
+        "body": body,
+        "description": description,
+        "due_on": due_on,
+        "why": why,
+    }
+    payload = {field: value for field, value in given.items() if value is not None}
+    if verb == "move_item":  # said, though it is none: out of any
+        payload.setdefault("milestone", None)
+    return await queue_tools.propose(f"tracker.{verb}", payload)
+
+
 register_tool(
     "tracker", tracker, effect="read", admin=True, doing="Reading the tracker"
+)
+register_tool(
+    "tracker_change",
+    tracker_change,
+    effect="proposes",
+    cards=True,
+    admin=True,
+    doing="Proposing a change to the tracker",
 )

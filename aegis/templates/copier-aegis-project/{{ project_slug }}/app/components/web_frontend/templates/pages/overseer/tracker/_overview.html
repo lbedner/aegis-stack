@@ -1,7 +1,8 @@
 {# What the tracker holds, and each source: its last sync, why it failed
    where it did, and its verbs. Adding or syncing one answers with this
-   whole block, so the figures move with it. #}
-{% from "components/macros/layout.html" import card, dropdown, menu_item, stats_strip %}
+   whole block, so the figures move with it; so does deciding a change. #}
+{% from "components/macros/changes.html" import redraws_on_decision %}
+{% from "components/macros/layout.html" import card, dropdown, lazy, menu_item, stats_strip %}
 {% from "components/macros/table.html" import data_table %}
 {% from "components/macros/form.html" import primary_button, text_input %}
 {% macro source_actions(row) -%}
@@ -11,6 +12,7 @@
 {% endcall %}
 {%- endmacro %}
 <div id="tracker-overview" class="space-y-4">
+  {{ redraws_on_decision(overview_url, "#tracker-overview") }}
   {{ stats_strip(figures, id="tracker-figures") }}
   <div class="flex flex-wrap items-center gap-3">
     <form data-write {{ hx_swap(add_url, "#tracker-overview", "post") }} class="flex flex-wrap items-center gap-3">
@@ -26,4 +28,5 @@
       {"key": "synced", "label": "Last sync"},
     ], sources, actions=source_actions, empty="No sources yet. Add a GitHub repo to keep its milestones and issues here.") }}
   {% endcall %}
+  {% call card("Waiting for your approval", id="tracker-waiting") %}{{ lazy(waiting_url) }}{% endcall %}
 </div>

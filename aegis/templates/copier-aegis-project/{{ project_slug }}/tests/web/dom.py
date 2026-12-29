@@ -172,6 +172,11 @@ def table_text(markup: Markup, table: str = "table") -> list[dict[str, str]]:
     ]
 
 
+def button(markup: Markup, label: str) -> HtmlElement:
+    """The button that reads ``label``, the first where several do."""
+    return next(b for b in select(markup, "button") if text(b) == label)
+
+
 def chosen(markup: Markup, select_css: str) -> str | None:
     """The value of the option a select (``select_css``) has selected."""
     picked = select(markup, f"{select_css} option[selected]")

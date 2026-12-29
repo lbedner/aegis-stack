@@ -1,4 +1,4 @@
-{% if include_mcp and (include_finance or (include_ai and ai_backend != "memory")) %}"""Any assistant can suggest; only you can change.
+{% if include_mcp and (include_finance or include_tracker or (include_ai and ai_backend != "memory")) %}"""Any assistant can suggest; only you can change.
 
 A change an MCP client asks for is a card in the app's own queue, filed
 under that client, and nothing moves until a person approves it.

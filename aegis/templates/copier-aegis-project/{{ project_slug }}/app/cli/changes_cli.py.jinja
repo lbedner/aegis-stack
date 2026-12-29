@@ -1,0 +1,89 @@
+{% if include_finance or include_tracker or (include_ai and ai_backend != "memory") %}"""``changes``: what waits for an approval, from the terminal. Whoever runs this
+runs the server, so it sees every owner's cards."""
+
+from rich.markup import escape
+from rich.table import Table
+from sqlmodel.ext.asyncio.session import AsyncSession
+import typer
+
+from app.cli import theme
+from app.core.db import get_async_session
+from app.core.formatting import format_relative_time
+from app.services import change_queue
+from app.services.change_queue import PendingChange
+from app.services.change_queue.schemas import PendingChangeResponse
+
+app = typer.Typer(help="Proposed changes: nothing happens until one is approved.")
+console = theme.console()
+
+
+def show(card: PendingChangeResponse) -> None:
+    """One card, all of it. Its words may be a stranger's: never markup."""
+    console.print(f"{card.id}  {card.title}  [{card.status}]", markup=False)
+    for line in card.display:
+        console.print(f"  {line.label}: {line.value}", markup=False)
+    if said := card.error or card.note:
+        console.print(f"  {said}", markup=False)
+
+
+async def _found(session: AsyncSession, change_id: int) -> PendingChange:
+    row = await change_queue.get_change(session, change_id, owner_user_id=None)
+    if row is None:
+        theme.fail(f"No change {change_id}")
+    return row
+
+
+async def decide(change_id: int, approve: bool) -> None:
+    """Approve or reject one card, and say how it went. One that could not be
+    made stays waiting, with why."""
+    async with get_async_session() as session:
+        row = await _found(session, change_id)
+        act = change_queue.approve_row if approve else change_queue.reject_row
+        why = await change_queue.settle(session, row, act)
+        card = await change_queue.card(session, row)
+    show(card)
+    if why:
+        theme.fail(str(why) or type(why).__name__)
+
+
+@app.command("list")
+async def list_changes(
+    status: str = typer.Option(
+        "pending", "--status", help="pending, approved, rejected, expired or all"
+    ),
+) -> None:
+    """The cards waiting for an approval, the newest first."""
+    async with get_async_session(read_only=True) as session:
+        rows = await change_queue.list_changes(
+            session, owner_user_id=None, status=None if status == "all" else status
+        )
+        cards = await change_queue.cards(session, rows)
+    table = Table(title="Changes")
+    for column in ("ID", "Change", "What", "Status", "Proposed"):
+        table.add_column(column)
+    for card in cards:
+        what = card.display[0].value if card.display else ""
+        when = format_relative_time(card.created_at)
+        table.add_row(str(card.id), card.title, escape(what), card.status, when)
+    console.print(table)
+
+
+@app.command("show")
+async def show_change(change_id: int) -> None:
+    """One card, with everything approving it would do."""
+    async with get_async_session(read_only=True) as session:
+        card = await change_queue.card(session, await _found(session, change_id))
+    show(card)
+
+
+@app.command()
+async def approve(change_id: int) -> None:
+    """Make the change a card proposes."""
+    await decide(change_id, approve=True)
+
+
+@app.command()
+async def reject(change_id: int) -> None:
+    """Turn a card down; nothing is changed."""
+    await decide(change_id, approve=False)
+{% endif %}

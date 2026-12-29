@@ -70,6 +70,19 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-extras
 
+      # The runner's pg_dump is newer than this server, which cannot restore
+      # its dumps. ``docker`` by its full path: the tests put a fake one on
+      # the PATH.
+      - name: Use the server's own pg_dump, as a deploy does
+        env:
+          SERVER: ${{ job.services.postgres.id }}
+        run: |
+          mkdir "$RUNNER_TEMP/pg"
+          printf '#!/bin/sh\nexec %s exec -e PGHOST -e PGUSER -e PGPASSWORD %s pg_dump "$@"\n' \
+            "$(command -v docker)" "$SERVER" > "$RUNNER_TEMP/pg/pg_dump"
+          chmod +x "$RUNNER_TEMP/pg/pg_dump"
+          echo "$RUNNER_TEMP/pg" >> "$GITHUB_PATH"
+
       - name: Run the slow suites
         run: >
           uv run pytest -m slow -n auto --dist=loadgroup -v --tb=short

@@ -62,6 +62,17 @@ def test_a_bad_stream_status_is_an_error_not_a_hang() -> None:
     assert outcome.result is None and "404" in (outcome.error or "")
 
 
+def test_a_stream_that_ends_while_running_is_an_error() -> None:
+    labels: list[str] = []
+    api = _Api(200, [{"status": "running", "label": "page 1 of 2"}])
+
+    outcome = asyncio.run(follow_job(api, "j1", on_label=labels.append))
+
+    assert labels == ["page 1 of 2"]
+    assert outcome.result is None
+    assert outcome.error == "The job stream ended without a result."
+
+
 def test_following_every_job_hands_each_snapshot_over() -> None:
     seen: list[dict[str, Any]] = []
     api = _Api(

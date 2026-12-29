@@ -1,229 +1,120 @@
-"""A plugin's worker queue gets a worker.
+"""A plugin's worker queue gets a worker, with what the plugin says it needs.
 
 Compose runs one worker container per queue, so a queue a plugin ships
-(``app/components/worker/queues/<name>.py``) would have no process reading
-it unless the plugin says so. ``PluginSpec.worker_queues`` names them, and
-the stack emits ``worker-<name>`` beside its own workers: one process, so
-a host paced per process stays paced, bind-mounted in dev like the rest.
+(``app/components/worker/queues/<name>.py``) would have no process reading it
+unless the plugin says so. ``PluginSpec.worker_queues`` names them, bare or as
+a ``WorkerQueueWiring`` with a concurrency and a memory limit.
 """
 
-from __future__ import annotations
-
+import json
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
-from jinja2 import Environment, FileSystemLoader
 
-from aegis.core.component_files import get_copier_defaults, get_template_path
+from aegis.constants import WorkerBackends
 from aegis.core.plugins.composer import PLUGINS_ANSWER_KEY, serialize_plugin_to_answer
-from aegis.core.plugins.spec import (
-    PluginKind,
-    PluginSpec,
-    WorkerQueueWiring,
-)
-
-SLUG = "{{ project_slug }}"
-
-
-def _render(rel: str, **answers: Any) -> str:
-    env = Environment(loader=FileSystemLoader(str(get_template_path())))
-    context = {**get_copier_defaults(), **answers}
-    return env.get_template(f"{SLUG}/{rel}.jinja").render(context)
-
-
-def _plugin() -> dict[str, Any]:
-    spec = PluginSpec(
-        name="crawl4ai",
-        kind=PluginKind.SERVICE,
-        description="d",
-        worker_queues=["crawler"],
-    )
-    return serialize_plugin_to_answer(spec)
+from aegis.core.plugins.spec import WorkerQueueWiring
+from tests._files import write_tree
+from tests._plugins import plugin
+from tests.core._compose import compose, render
+from tests.core._templates import APP
 
 
 def _media(*queues: str | WorkerQueueWiring) -> dict[str, Any]:
-    """The answer a ``media`` plugin with these queues writes."""
-    spec = PluginSpec(
-        name="media",
-        kind=PluginKind.SERVICE,
-        description="d",
-        worker_queues=list(queues),
-    )
-    return serialize_plugin_to_answer(spec)
+    """The answers of a project with a ``media`` plugin that has ``queues``."""
+    spec = plugin("media", worker_queues=list(queues))
+    return {PLUGINS_ANSWER_KEY: [serialize_plugin_to_answer(spec)]}
 
 
-def test_the_spec_has_no_queues_by_default() -> None:
-    assert (
-        PluginSpec(name="x", kind=PluginKind.SERVICE, description="d").worker_queues
-        == []
-    )
+def _services(overlay: str = "", **answers: Any) -> dict[str, Any]:
+    answers = {"include_worker": True, "include_redis": True, **answers}
+    return compose(overlay, **answers)["services"]
 
 
 def test_the_answer_carries_the_queues() -> None:
-    assert _plugin()["worker_queues"] == ["crawler"]
+    bare, wired = "crawler", WorkerQueueWiring("media", concurrency=2, memory="1G")
+    (answer,) = _media(bare, wired)[PLUGINS_ANSWER_KEY]
+    assert answer["worker_queues"] == ["crawler", "media"]
+    assert answer["worker_queue_settings"] == [
+        {"name": "media", "concurrency": 2, "max_wait_seconds": None, "memory": "1G"}
+    ]
 
 
-def test_a_worker_stack_runs_the_plugins_queue() -> None:
-    compose = _render(
-        "docker-compose.yml",
-        include_worker=True,
-        include_redis=True,
-        worker_backend="taskiq",
-        **{PLUGINS_ANSWER_KEY: [_plugin()]},
+@pytest.mark.parametrize("backend", WorkerBackends.ALL)
+def test_a_worker_stack_runs_the_plugins_queue(backend: str) -> None:
+    worker = _services(worker_backend=backend, **_media("media"))["worker-media"]
+    assert worker["command"] == ["worker", "media"]
+    assert "WORKER_QUEUE_TYPE=media" in worker["environment"]
+    # One process, so that a host paced per process stays paced. arq runs no
+    # other number and names none.
+    processes = [e for e in worker["environment"] if e.startswith("WORKER_PROCESSES=")]
+    one = "WORKER_PROCESSES=${MEDIA_WORKER_PROCESSES:-1}"
+    assert processes == [one] * (backend != WorkerBackends.ARQ)
+
+
+def test_dev_mounts_the_plugins_worker_and_no_worker_component_has_none() -> None:
+    overlay = _services("dev", **_media("media"))
+    assert overlay["worker-media"] == {"volumes": [".:/code"]}
+    assert "worker-media" not in _services(include_worker=False, **_media("media"))
+
+
+@pytest.mark.parametrize(
+    ("queue", "memory"),
+    [("media", "512M"), (WorkerQueueWiring("media", memory="1G"), "1G")],
+)
+def test_the_worker_gets_the_memory_its_work_needs(
+    queue: str | WorkerQueueWiring, memory: str
+) -> None:
+    """A 1080p ffmpeg encode peaked at 520 MB and was killed on its first
+    real job. The environment still wins."""
+    limits = _services(**_media(queue))["worker-media"]["deploy"]["resources"]["limits"]
+    assert limits["memory"] == f"${{MEDIA_WORKER_MEMORY:-{memory}}}"
+
+
+def test_memory_is_dockers_spelling() -> None:
+    """Rendered into compose as is, so it is refused at the spec."""
+    with pytest.raises(ValueError, match="memory"):
+        _media(WorkerQueueWiring(name="media", memory="lots"))
+
+
+@pytest.mark.parametrize(
+    ("queues", "added"),
+    [
+        (["media"], {}),
+        # A queue that set only its memory keeps the project's number of jobs.
+        ([WorkerQueueWiring("media", memory="1G")], {}),
+        ([WorkerQueueWiring("media", concurrency=2)], {"media": (2, 300)}),
+        (
+            [WorkerQueueWiring("media", concurrency=2, max_wait_seconds=900)],
+            {"media": (2, 900)},
+        ),
+    ],
+)
+def test_the_app_runs_the_queue_at_the_plugins_concurrency(
+    tmp_path: Path,
+    queues: list[str | WorkerQueueWiring],
+    added: dict[str, tuple[int, int]],
+) -> None:
+    """A media conversion is an ffmpeg child holding a core: ten at once on a
+    2-vCPU box makes the app unresponsive (#1870)."""
+    core = "app/core"
+    defaults = f"{core}/plugin_queue_defaults.py"
+    plain = ("constants.py", "queue_workers.py")
+    files = {f"{core}/{name}": (APP / "core" / name).read_text() for name in plain}
+    files[defaults] = render(
+        f"{defaults}.jinja", include_worker=True, **_media(*queues)
     )
-    service = compose[compose.index("  worker-crawler:") :]
-    assert "      - worker\n      - crawler\n" in service
-    assert "WORKER_QUEUE_TYPE=crawler" in service
-    assert "WORKER_PROCESSES=${CRAWLER_WORKER_PROCESSES:-1}" in service, (
-        "one process, so a host paced per process stays paced"
+    write_tree(tmp_path, files)
+    show = (
+        "import json; from app.core.queue_workers import DEFAULT_QUEUES as each;"
+        "print(json.dumps({k: [q.concurrency, q.max_wait_seconds]"
+        " for k, q in each.items()}))"
     )
-
-
-def test_arq_names_no_process_count() -> None:
-    compose = _render(
-        "docker-compose.yml",
-        include_worker=True,
-        include_redis=True,
-        worker_backend="arq",
-        **{PLUGINS_ANSWER_KEY: [_plugin()]},
+    shown = subprocess.run(
+        [sys.executable, "-c", show], cwd=tmp_path, capture_output=True, check=True
     )
-    service = compose[compose.index("  worker-crawler:") :]
-    assert "WORKER_PROCESSES" not in service.split("\n\n")[0]
-
-
-def test_without_a_worker_the_queue_gets_nothing() -> None:
-    compose = _render(
-        "docker-compose.yml", include_worker=False, **{PLUGINS_ANSWER_KEY: [_plugin()]}
-    )
-    assert "worker-crawler" not in compose
-
-
-def test_dev_mounts_the_plugins_worker() -> None:
-    overlay = _render(
-        "docker-compose.dev.yml",
-        include_worker=True,
-        worker_backend="taskiq",
-        **{PLUGINS_ANSWER_KEY: [_plugin()]},
-    )
-    assert "  worker-crawler:\n    volumes:\n      - .:/code" in overlay
-
-
-class TestPluginQueueConcurrency:
-    """A plugin's queue ships the concurrency it needs, not the default.
-
-    A media conversion is an ffmpeg child holding a core; ten at once on a
-    2-vCPU box makes the app unresponsive. The project could already
-    override it with ``WORKER_QUEUES``, but a plugin could not ship the
-    number — so every install started wrong (issue #1870).
-    """
-
-    def test_a_bare_name_still_works(self) -> None:
-        """Back-compat: plugins predating the wiring keep `["crawler"]`."""
-        spec = PluginSpec(
-            name="crawl4ai",
-            kind=PluginKind.SERVICE,
-            description="d",
-            worker_queues=["crawler"],
-        )
-
-        serialized = serialize_plugin_to_answer(spec)
-
-        assert serialized["worker_queues"] == ["crawler"]
-        assert serialized["worker_queue_settings"] == []
-
-    def test_a_wiring_carries_its_concurrency(self) -> None:
-        serialized = _media(
-            WorkerQueueWiring(name="media", concurrency=2, max_wait_seconds=900)
-        )
-
-        assert serialized["worker_queues"] == ["media"]
-        assert serialized["worker_queue_settings"] == [
-            {"name": "media", "concurrency": 2, "max_wait_seconds": 900, "memory": None}
-        ]
-
-    def test_the_defaults_module_renders_the_plugin_number(self) -> None:
-        rendered = _render(
-            "app/core/plugin_queue_defaults.py",
-            include_worker=True,
-            **{
-                PLUGINS_ANSWER_KEY: [
-                    _media(WorkerQueueWiring(name="media", concurrency=2))
-                ]
-            },
-        )
-
-        assert '"media"' in rendered
-        assert "concurrency=2" in rendered
-
-    def test_a_stack_without_plugins_renders_an_empty_mapping(self) -> None:
-        rendered = _render("app/core/plugin_queue_defaults.py", include_worker=True)
-
-        assert "PLUGIN_QUEUE_DEFAULTS: dict[str, QueueWorker] = {}" in rendered
-        assert "QueueWorker(" not in rendered
-
-    def test_the_settings_merge_the_plugin_defaults(self) -> None:
-        """``queue_workers.py`` is plain Python: read it, don't render it."""
-        rendered = (
-            get_template_path() / "{{ project_slug }}" / "app/core/queue_workers.py"
-        ).read_text()
-
-        assert "PLUGIN_QUEUE_DEFAULTS" in rendered
-        assert "{**_STACK_QUEUES, **PLUGIN_QUEUE_DEFAULTS}" in rendered
-
-    def test_an_env_override_still_wins(self) -> None:
-        """The merged dict is only the field *default*: pydantic lets the
-        `WORKER_QUEUES` environment replace it wholesale."""
-        rendered = _render(
-            "app/core/config.py", include_worker=True, worker_backend="arq"
-        )
-
-        assert "Field(default_factory=DEFAULT_QUEUES.copy)" in rendered
-
-
-class TestPluginQueueMemory:
-    """A plugin's worker ships the memory its work needs, not 512M.
-
-    A 1080p ffmpeg encode peaked at 520 MB: the media worker was killed on
-    its first real job until the project edited its generated compose file
-    by hand, which the next ``aegis update`` would undo.
-    """
-
-    @staticmethod
-    def _worker(*queues: str | WorkerQueueWiring) -> str:
-        """The ``worker-media`` service a compose file renders."""
-        compose = _render(
-            "docker-compose.yml",
-            include_worker=True,
-            include_redis=True,
-            worker_backend="arq",
-            **{PLUGINS_ANSWER_KEY: [_media(*queues)]},
-        )
-        return compose[compose.index("  worker-media:") :].split("\n\n")[0]
-
-    def test_the_worker_gets_it_and_the_env_still_wins(self) -> None:
-        worker = self._worker(WorkerQueueWiring(name="media", memory="1G"))
-
-        assert "memory: ${MEDIA_WORKER_MEMORY:-1G}" in worker
-
-    def test_a_queue_that_names_none_keeps_the_default(self) -> None:
-        assert "memory: ${MEDIA_WORKER_MEMORY:-512M}" in self._worker("media")
-
-    def test_memory_alone_adds_no_concurrency(self) -> None:
-        """The defaults module is concurrency's: a queue that set only its
-        memory keeps the project's default number of jobs."""
-        rendered = _render(
-            "app/core/plugin_queue_defaults.py",
-            include_worker=True,
-            **{
-                PLUGINS_ANSWER_KEY: [
-                    _media(WorkerQueueWiring(name="media", memory="1G"))
-                ]
-            },
-        )
-
-        assert "QueueWorker(" not in rendered
-
-    def test_memory_is_dockers_spelling(self) -> None:
-        """Rendered into compose as is, so it is refused at the spec."""
-        with pytest.raises(ValueError, match="memory"):
-            _media(WorkerQueueWiring(name="media", memory="lots"))
+    settings = {name: tuple(each) for name, each in json.loads(shown.stdout).items()}
+    assert settings == {"load_test": (50, 300), "system": (15, 300)} | added

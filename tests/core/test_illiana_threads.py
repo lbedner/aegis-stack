@@ -1,24 +1,14 @@
 """Illiana's review threads (``scripts/illiana_threads.py``)."""
 
-import importlib.util
 import json
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
-SCRIPT = Path(__file__).parents[2] / "scripts/illiana_threads.py"
+import pytest
+
+from scripts import illiana_threads as threads
+
 STORE = "templates/{{ project_slug }}/app/services/notes/store.py.jinja"
-
-
-def _script() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("illiana_threads", SCRIPT)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-threads = _script()
 
 
 def _spot(line: int | None, key: str, blocking: bool = True) -> Any:
@@ -127,3 +117,42 @@ def test_a_thread_says_the_rule_and_carries_its_key() -> None:
     assert threads.key_of(body) == "service.takes-session service:notes store abc"
     # A rule with no fix of its own does not say its title twice.
     assert bare.split("\n\n")[1] == "A second session waits."
+
+
+def test_a_push_is_sent_as_one_review_and_one_change_to_the_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The base moved the place down a line: CI has it on 2, the head on 1."""
+    monkeypatch.setattr(
+        threads, "_lines", lambda _path, sha="": ("open()",) if sha else ("", "open()")
+    )
+    comments = [
+        {"id": "T1", "isResolved": False, "body": threads.body(_spot(1, "gone"))},
+        {"id": "T2", "isResolved": False, "body": "A person's own."},
+    ]
+    nodes = [
+        {**each, "comments": {"nodes": [{"body": each["body"]}]}} for each in comments
+    ]
+    held = {"repository": {"pullRequest": {"reviewThreads": {"nodes": nodes}}}}
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def gh(path: str, *_: str, payload: dict[str, Any] | None = None) -> Any:
+        if path.endswith("/files?per_page=100"):
+            return [{"filename": STORE, "patch": "@@ -0,0 +1 @@\n+open()"}]
+        assert payload is not None
+        sent.append((path, payload))
+        return {"data": held}
+
+    monkeypatch.setattr(threads, "_gh", gh)
+
+    spot = _spot(2, "new")
+    threads.sync([spot], "owner/repo", 7, "abc1234567")
+
+    (asked, _), (changed, resolve), (reviewed, review) = sent
+    assert asked == changed == "graphql"
+    assert resolve["variables"] == {"fixed": "Fixed in `abc1234`.", "t0": "T1"}
+    assert reviewed == "repos/owner/repo/pulls/7/reviews"
+    assert (review["commit_id"], review["event"]) == ("abc1234567", "COMMENT")
+    assert review["comments"] == [
+        {"path": STORE, "line": 1, "side": "RIGHT", "body": threads.body(spot)}
+    ]

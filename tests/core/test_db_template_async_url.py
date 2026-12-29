@@ -9,40 +9,31 @@ URL and the whole suite fails to collect. The CI matrix never generates a
 Postgres project (it would need a server), so nothing else catches this.
 """
 
-from __future__ import annotations
-
 import ast
 from typing import Any
 
 import pytest
-from jinja2 import Environment, FileSystemLoader
 
-from aegis.core.component_files import get_copier_defaults, get_template_path
+from tests.core._compose import render
 
 
-def _converter(engine: str) -> Any:
-    env = Environment(
-        loader=FileSystemLoader(str(get_template_path())), keep_trailing_newline=True
+@pytest.mark.parametrize(
+    ("engine", "url", "asynchronous"),
+    [
+        ("sqlite", "sqlite:////tmp/app.db", "sqlite+aiosqlite:////tmp/app.db"),
+        ("postgres", "sqlite:////tmp/app.db", "sqlite+aiosqlite:////tmp/app.db"),
+        ("postgres", "postgresql://u:p@h/db", "postgresql+asyncpg://u:p@h/db"),
+    ],
+)
+def test_a_url_gets_its_async_driver(engine: str, url: str, asynchronous: str) -> None:
+    source = render(
+        "app/core/db.py.jinja", include_database=True, database_engine=engine
     )
-    ctx = {**get_copier_defaults(), "include_database": True, "database_engine": engine}
-    source = env.get_template("{{ project_slug }}/app/core/db.py.jinja").render(ctx)
-    tree = ast.parse(source)
-    fn = next(
-        n
-        for n in tree.body
-        if isinstance(n, ast.FunctionDef) and n.name == "_get_async_database_url"
-    )
-    ns: dict[str, Any] = {}
-    exec(compile(ast.Module(body=[fn], type_ignores=[]), "db.py", "exec"), ns)
-    return ns["_get_async_database_url"]
-
-
-@pytest.mark.parametrize("engine", ["sqlite", "postgres"])
-def test_sqlite_url_becomes_aiosqlite_for_every_engine(engine: str) -> None:
-    convert = _converter(engine)
-    assert convert("sqlite:////tmp/x/app.db") == "sqlite+aiosqlite:////tmp/x/app.db"
-
-
-def test_postgres_url_becomes_asyncpg_for_a_postgres_project() -> None:
-    convert = _converter("postgres")
-    assert convert("postgresql://u:p@h/db") == "postgresql+asyncpg://u:p@h/db"
+    [convert] = [
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.FunctionDef) and node.name == "_get_async_database_url"
+    ]
+    names: dict[str, Any] = {}
+    exec(compile(ast.Module([convert], []), "db.py", "exec"), names)  # noqa: S102
+    assert names["_get_async_database_url"](url) == asynchronous

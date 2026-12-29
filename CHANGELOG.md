@@ -106,6 +106,18 @@
 
 ### Fixed
 
+- **`aegis update` no longer calls settings removed that are still there**
+  (#2523). It read only the fields written in `Settings` itself, so a key it
+  inherits, such as `BROWSER_URL`, was reported as one that stops the app at
+  its next start.
+- **`.env.example` names `REDIS_URL` only in a project with Redis** (#2523).
+  One with the cache in memory was given it too, and an app refuses a setting
+  it does not declare. `.env.deploy.example` left it out of a project that has
+  Redis.
+- **A generated README says what to do first with each service** (#2523). The
+  services had the steps, and nothing printed them.
+- **The API load testing page names your project's own command** (#2523), not
+  `my-app`.
 - **A corrupt `.copier-answers.yml` no longer turns off the version check without a word** (#2545). `aegis add` and its siblings now warn that the version could not be checked, and still go on. A missing answers file, or one with no recorded version, stays quiet.
 - **`make worker-test` works on Python 3.14 in an arq project.** It ran arq's
   own CLI, which finds no event loop there and exits with an error, the job

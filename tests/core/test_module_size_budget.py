@@ -20,11 +20,10 @@ Three rules, because one number cannot express the shape:
   a 759-line package is a normal shape, 72% of a 1,200-line one is a god
   module wearing a folder.
 
-BUDGET is a RATCHET, not an allowlist. Each entry records the file's size when
-it was measured; the test fails if a file grows past its own entry. So
-existing debt does not block work, nothing gets worse, and anything new must
-meet the budget outright. Shrink a file below its limit and the last test
-tells you to delete its line.
+BUDGET is a RATCHET, not an allowlist. Each entry is the file's size now: it
+fails when the file grows, and when it shrinks, so that the ground won is
+kept. So existing debt does not block work, nothing gets worse, and anything
+new must meet the budget outright. A file that breaks no rule has no entry.
 """
 
 from __future__ import annotations
@@ -32,10 +31,9 @@ from __future__ import annotations
 import collections
 from pathlib import Path
 
-TEMPLATE_APP = (
-    Path(__file__).parent.parent.parent
-    / "aegis/templates/copier-aegis-project/{{ project_slug }}/app"
-)
+import pytest
+
+from tests.core._templates import APP
 
 LOGIC_LIMIT = 500
 DECLARATION_LIMIT = 900
@@ -51,31 +49,18 @@ DECLARATION_FILES = ("core/parts.py", "core/stack_menu/menu.py")
 
 # path -> line count when recorded. The refactoring backlog, largest first.
 BUDGET: dict[str, int] = {
-    # Was one 3,940-line module, now a package of fourteen. These four
-    # still carry a long builder each; the numbers ratchet down as the
-    # sections come out, and nothing may give the ground back.
-    # 404 lines of Docker runtime reading; surfaced when the deploy component
-    # gained deploy history (a third module). Debt recorded at size; the fix
-    # is splitting the socket client from the readers.
-    "i18n/locales/en.py": 1359,  # agents grant/revoke
-    "i18n/locales/zh.py": 1336,  # agents grant/revoke
-    "i18n/locales/de.py": 1257,
-    "i18n/locales/es.py": 1257,
-    "i18n/locales/fr.py": 1257,
-    "i18n/locales/ja.py": 1257,
-    "i18n/locales/ru.py": 1257,
-    "i18n/locales/ko.py": 1256,
-    "i18n/locales/zh_hant.py": 1254,
+    "i18n/locales/en.py": 1358,  # agents grant/revoke
+    "i18n/locales/zh.py": 1335,  # agents grant/revoke
+    "i18n/locales/de.py": 1256,
+    "i18n/locales/es.py": 1256,
+    "i18n/locales/fr.py": 1256,
+    "i18n/locales/ja.py": 1256,
+    "i18n/locales/ru.py": 1256,
+    "i18n/locales/ko.py": 1255,
+    "i18n/locales/zh_hant.py": 1253,
     "components/frontend/controls/data_table/table.py": 750,
-    # 809 not 796: BUILD_ID (3 lines), WEBSERVER_ENGINE (4) and
-    # WEBSERVER_LOOP (6, its Literal wraps) had nowhere else to live,
-    # settings are this file. Now 309 over the 500 limit. The serving
-    # settings are the third group to land here by default; grouping them
-    # into nested models is the split this file keeps asking for. 816:
-    # the off-site backup's four settings (#1482), with the deploy ones.
-    # +6: the S3 public endpoint setting (storage). A setting is not logic,
-    # but the ratchet is per file — splitting this module is its own job.
-    "core/config.py.jinja": 823,
+    # Settings: they are this file. Nested models are the split it asks for.
+    "core/config.py.jinja": 822,
     # declare.py is unchanged at 408 and under the 500 cap. It trips the
     # SHARE rule only because detect.py - the other big file in
     # recurring/ - became a package, leaving declare the largest thing
@@ -83,18 +68,15 @@ BUDGET: dict[str, int] = {
     # rule's 400 floor) but it is 8 lines past that floor and under its
     # own cap, so it is recorded rather than churned.
     "services/finance/domains/detection/recurring/declare.py": 408,
-    # 597: the header/auth helpers went public for app/cli/bench.py, and the
-    # module gained `from __future__ import annotations` because its
-    # TYPE_CHECKING-only FastAPI import broke at runtime on 3.13.
-    "cli/slash_commands.py.jinja": 579,
+    "cli/slash_commands.py.jinja": 570,
     "services/system/health_db_sqlite.py.jinja": 559,
     "cli/finance.py.jinja": 551,
-    "components/backend/api/orgs/router.py.jinja": 534,
+    "components/backend/api/orgs/router.py.jinja": 530,
     "services/system/health_db_postgres.py.jinja": 503,
     # 501, one line past the cap: a changed reading is announced where it is
     # kept. It was within two lines of the cap before; the split is its own job.
     "core/series.py": 501,
-    "services/load_test_workloads.py": 456,
+    "services/load_test_workloads.py": 447,
     "services/finance/domains/investments/securities.py": 426,
 }
 
@@ -123,51 +105,27 @@ def _limit_for(rel: str) -> int:
 
 def _python_files() -> dict[str, int]:
     return {
-        str(p.relative_to(TEMPLATE_APP)): len(p.read_text().splitlines())
-        for p in TEMPLATE_APP.rglob("*")
+        str(p.relative_to(APP)): len(p.read_text().splitlines())
+        for p in APP.rglob("*")
         if p.suffix in (".py", ".jinja") and "__pycache__" not in str(p)
     }
 
 
-def test_a_name_that_merely_contains_a_part_is_not_a_declaration() -> None:
-    """The 900-line allowance is for lists, not for anything whose path
-    happens to spell one.
-
-    ``models_tab.py`` is a UI tab and ``_i18n_click.py`` is CLI glue;
-    a substring test handed both the declaration limit, which would let
-    either grow to 900 lines of logic unremarked.
-    """
-    assert not _is_declaration("components/frontend/dashboard/modals/models_tab.py")
-    assert not _is_declaration("cli/_i18n_click.py")
-    assert not _is_declaration("services/finance/seeds_helper.py")
-
-
-def test_real_declaration_modules_still_get_the_allowance() -> None:
-    assert _is_declaration("i18n/locales/en.py")
-    assert _is_declaration("services/blog/models.py")
-    assert _is_declaration("services/load_test_models.py")
-    assert _is_declaration("services/ai/fixtures/llm_fixtures.py")
-
-
-def test_no_module_exceeds_its_line_budget() -> None:
-    over = []
-    for rel, lines in sorted(_python_files().items()):
-        limit = BUDGET.get(rel) or _limit_for(rel)
-        if lines > limit:
-            how = "over its recorded size" if rel in BUDGET else "over budget"
-            over.append(f"{rel}: {lines} lines, {how} ({limit})")
-    assert not over, "Split these, or the budget is a suggestion:\n  " + "\n  ".join(
-        over
-    )
-
-
-def test_no_module_dominates_its_package() -> None:
-    dominant = [
-        rel for rel in sorted(_dominant_modules(_python_files())) if rel not in BUDGET
-    ]
-    assert not dominant, (
-        "These packages are one file wearing a folder:\n  " + "\n  ".join(dominant)
-    )
+@pytest.mark.parametrize(
+    ("path", "a_list"),
+    [
+        ("i18n/locales/en.py", True),
+        ("services/blog/models.py", True),
+        ("services/load_test_models.py", True),
+        ("services/ai/fixtures/llm_fixtures.py", True),
+        # A UI tab, CLI glue and a helper, whose names only contain a part.
+        ("components/frontend/dashboard/modals/models_tab.py", False),
+        ("cli/_i18n_click.py", False),
+        ("services/finance/seeds_helper.py", False),
+    ],
+)
+def test_the_longer_limit_is_for_lists(path: str, a_list: bool) -> None:
+    assert _is_declaration(path) is a_list
 
 
 def _dominant_modules(sizes: dict[str, int]) -> set[str]:
@@ -186,15 +144,15 @@ def _dominant_modules(sizes: dict[str, int]) -> set[str]:
     return found
 
 
-def test_the_backlog_has_no_dead_entries() -> None:
-    """A file that got fixed must leave the list, or the next regression hides
-    behind a stale allowance. An entry earns its place by still failing one of
-    the two rules - the line cap OR the package share."""
+def test_every_module_meets_its_budget_and_the_debt_is_what_is_recorded() -> None:
     sizes = _python_files()
     dominant = _dominant_modules(sizes)
-    stale = [
-        f"{rel} ({sizes.get(rel, 0)} lines, limit {_limit_for(rel)})"
-        for rel in sorted(BUDGET)
-        if rel not in sizes or (sizes[rel] <= _limit_for(rel) and rel not in dominant)
-    ]
-    assert not stale, "Under budget now - remove from BUDGET:\n  " + "\n  ".join(stale)
+    debt = {
+        path: lines
+        for path, lines in sizes.items()
+        if lines > _limit_for(path) or path in dominant
+    }
+    assert debt == BUDGET, (
+        "Split what is new or grew (500 lines of logic, 900 of declarations, "
+        "never most of its package); record what shrank, or delete its line"
+    )

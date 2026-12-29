@@ -14,16 +14,11 @@ added or removed.
 
 from __future__ import annotations
 
-import ast
-
 import pytest
 
-from aegis.core.component_files import get_template_path
 from aegis.core.plugins.composer import PLUGINS_ANSWER_KEY, serialize_plugin_to_answer
 from aegis.core.plugins.spec import PluginKind, PluginSpec
-from aegis.core.render_diff import build_template_env
-
-CLI_MAIN = "{{ project_slug }}/app/cli/main.py.jinja"
+from tests.core._compose import setting
 
 
 def _groups(plugins: dict[str, str | None]) -> dict[str, tuple[str, str]]:
@@ -41,12 +36,7 @@ def _groups(plugins: dict[str, str | None]) -> dict[str, tuple[str, str]]:
         )
         for name, verb in plugins.items()
     ]
-    template = build_template_env(get_template_path()).get_template(CLI_MAIN)
-    for node in ast.parse(template.render({PLUGINS_ANSWER_KEY: answers})).body:
-        if isinstance(node, ast.AnnAssign) and ast.unparse(node.target) == "GROUPS":
-            assert node.value is not None
-            return ast.literal_eval(node.value)
-    raise AssertionError("app/cli/main.py has no GROUPS")
+    return setting("app/cli/main.py.jinja", "GROUPS", **{PLUGINS_ANSWER_KEY: answers})
 
 
 @pytest.mark.parametrize(

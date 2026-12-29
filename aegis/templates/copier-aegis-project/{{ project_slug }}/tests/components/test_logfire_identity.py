@@ -11,15 +11,28 @@ import pytest
 from app.components.backend.middleware import logfire_tracing
 from app.core.config import settings
 
+# What the SDK reads of the spans it holds back when Logfire is slow: with
+# no bound they fill the container's memory.
+CAPS = (
+    "OTEL_BSP_MAX_QUEUE_SIZE",
+    "OTEL_BSP_MAX_EXPORT_BATCH_SIZE",
+    "OTEL_BSP_EXPORT_TIMEOUT",
+    "OTEL_BSP_SCHEDULE_DELAY",
+)
+
 
 @pytest.fixture
 def configured(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """What ``logfire.configure`` was called with; the instrumentations
     it goes on to install, no-ops."""
     seen: dict[str, Any] = {}
+
+    def configure(**given: Any) -> None:
+        seen.update(given, caps=[os.environ.get(name) for name in CAPS])
+
     monkeypatch.setattr(settings, "LOGFIRE_TOKEN", "test-token")
     monkeypatch.setattr(logfire_tracing, "_configured", None)
-    monkeypatch.setattr(logfire, "configure", lambda **kw: seen.update(kw))
+    monkeypatch.setattr(logfire, "configure", configure)
     for name in dir(logfire):
         if name.startswith("instrument_"):
             monkeypatch.setattr(logfire, name, lambda *a, **kw: None)
@@ -29,7 +42,9 @@ def configured(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         lambda: None,
         raising=False,
     )
-    monkeypatch.delenv("OTEL_RESOURCE_ATTRIBUTES", raising=False)
+    for name in ("OTEL_RESOURCE_ATTRIBUTES", *CAPS):
+        monkeypatch.setenv(name, "")  # so that what is set is taken back
+        monkeypatch.delenv(name)
     return seen
 
 
@@ -43,3 +58,23 @@ def test_a_process_reports_its_own_name_in_the_stacks_namespace(
     assert configured["environment"] == settings.APP_ENV
     attributes = os.environ["OTEL_RESOURCE_ATTRIBUTES"]
     assert f"service.namespace={settings.PROJECT_NAME}" in attributes
+
+
+def test_it_is_handed_the_token_and_what_it_may_hold(
+    configured: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Logfire looks for a token in the process environment, where ``.env``
+    never puts one, and raises: the app stopped importing."""
+    monkeypatch.setenv(CAPS[0], "7")
+    assert logfire_tracing.configure_logfire()
+    assert configured["token"] == "test-token"
+    asked = [str(getattr(settings, name)) for name in CAPS[1:]]
+    assert configured["caps"] == ["7", *asked]
+
+
+def test_with_no_token_nothing_is_set_up(
+    configured: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "LOGFIRE_TOKEN", "")
+    assert not logfire_tracing.configure_logfire()
+    assert configured == {}

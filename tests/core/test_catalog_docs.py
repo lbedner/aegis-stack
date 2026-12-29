@@ -12,6 +12,7 @@ import yaml
 from aegis.core import catalog_docs
 from aegis.core.components import COMPONENTS
 from aegis.core.services import SERVICES
+from tests.core._templates import APP
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -38,15 +39,11 @@ def test_every_spec_has_a_row(kind: str, specs: dict) -> None:
         assert spec.description in table, spec.name
 
 
-def test_an_edit_inside_a_table_is_undone() -> None:
-    marked = f"{catalog_docs.start('services')}\n| a hand edit |\n{catalog_docs.end('services')}"
+@pytest.mark.parametrize("edit", ["| a hand edit |\n", ""])
+def test_what_is_in_a_table_is_written_again(edit: str) -> None:
+    marked = f"{catalog_docs.start('services')}\n{edit}{catalog_docs.end('services')}"
     assert "a hand edit" not in catalog_docs.rendered(marked)
     assert catalog_docs.table("services") in catalog_docs.rendered(marked)
-
-
-def test_an_empty_table_is_filled() -> None:
-    marked = f"{catalog_docs.start('components')}\n{catalog_docs.end('components')}"
-    assert catalog_docs.table("components") in catalog_docs.rendered(marked)
 
 
 def test_the_dead_docs_index_is_gone() -> None:
@@ -108,10 +105,7 @@ def test_the_nav_calls_a_part_experimental_only_when_its_spec_does(name: str) ->
 def test_every_component_has_its_name_in_the_app() -> None:
     """A component the CLI calls ``redis`` the app calls ``cache``: every
     spec's app name is one ``ComponentName`` has, so each rename is said."""
-    constants = (
-        ROOT
-        / "aegis/templates/copier-aegis-project/{{ project_slug }}/app/core/constants.py"
-    ).read_text()
+    constants = (APP / "core/constants.py").read_text()
     names = constants.split("class ComponentName")[1].split("\nclass ")[0]
     known = set(re.findall(r'=\s*"([a-z_]+)"', names))
     assert {s.app_name for s in COMPONENTS.values()} <= known
@@ -128,7 +122,8 @@ def _project(tmp_path: Path, answers: dict[str, object]) -> Path:
 def test_a_projects_readme_lists_exactly_what_it_has(tmp_path: Path) -> None:
     """Generated from the project's answers (``include_<name>``), so Redis
     shows where ``include_redis`` is on, and a part it lacks is absent."""
-    project = _project(tmp_path, {"include_redis": True, "include_blog": True})
+    answers = {"project_slug": "demo", "include_redis": True, "include_blog": True}
+    project = _project(tmp_path, answers)
     catalog_docs.fill_readme(project)
     readme = (project / "README.md").read_text()
     for spec in (COMPONENTS["backend"], COMPONENTS["redis"], SERVICES["blog"]):
@@ -136,6 +131,8 @@ def test_a_projects_readme_lists_exactly_what_it_has(tmp_path: Path) -> None:
     assert COMPONENTS["backend"].readme.reach in readme
     assert f"**{COMPONENTS['worker'].display_title}**" not in readme
     assert "stack.md" in readme  # where each part's routes, jobs and tables are
+    assert "`uv run demo blog import <path>`" in readme  # a service's first step
+    assert "insights collect" not in readme
     assert readme.endswith("More.\n")
 
 

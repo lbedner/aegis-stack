@@ -16,75 +16,55 @@ generated-project one because any single stack renders only a subset of
 both sides.
 """
 
-from __future__ import annotations
-
+import ast
 import re
+from pathlib import Path
 
-import pytest
+from tests.core._templates import APP, modules
 
-from aegis.core.component_files import get_template_path
-
-TEMPLATE = get_template_path() / "{{ project_slug }}"
-FRONTEND = TEMPLATE / "app" / "components" / "frontend"
-
-READ = re.compile(r'metadata\.get\(\s*["\']([a-zA-Z_0-9]+)["\']')
-# A producer writes the key as a dict key, a kwarg, or a subscript
-# assignment. Jinja-rendered files count; their tags are stripped first.
-WRITTEN = re.compile(
-    r'["\']([a-zA-Z_0-9]+)["\']\s*:'  # {"key": value}
-    r"|\b([a-zA-Z_0-9]+)\s*="  # key=value  /  key = value
-    r'|\[\s*["\']([a-zA-Z_0-9]+)["\']\s*\]'  # d["key"] = value
-)
+FRONTENDS = (APP / "components/frontend", APP / "components/web_frontend")
+READ = re.compile(r"metadata\.get\(\s*[\"']([a-zA-Z_0-9]+)[\"']")
 
 
-def _source(path) -> str:
-    text = path.read_text(errors="ignore")
-    if path.suffix == ".jinja":
-        text = re.sub(r"\{%.*?%\}", "", text, flags=re.S)
-        text = re.sub(r"\{\{.*?\}\}", "X", text, flags=re.S)
-    return text
+def _reads(path: Path) -> bool:
+    """A page, or what a page is made of (``services/system/ui_*.py``)."""
+    in_a_page = any(frontend in path.parents for frontend in FRONTENDS)
+    return in_a_page or path.match("services/system/ui*")
 
 
-def _python_files(root):
-    for path in sorted(root.rglob("*")):
-        if path.is_file() and path.suffix in (".py", ".jinja"):
-            yield path
-
-
-def keys_read() -> dict[str, set[str]]:
-    """Metadata keys the dashboard reads, and where."""
+def _read() -> dict[str, set[str]]:
+    """Each metadata key a page reads, and where."""
     found: dict[str, set[str]] = {}
-    for path in _python_files(FRONTEND):
-        for match in READ.finditer(_source(path)):
-            found.setdefault(match.group(1), set()).add(path.name)
+    for path in APP.rglob("*"):
+        if path.suffix in (".py", ".jinja", ".html") and _reads(path):
+            for key in READ.findall(path.read_text()):
+                found.setdefault(key, set()).add(path.name)
     return found
 
 
-def keys_produced() -> set[str]:
-    """Every name written as a key or kwarg outside the frontend."""
-    produced: set[str] = set()
-    for path in _python_files(TEMPLATE / "app"):
-        if FRONTEND in path.parents:
-            continue
-        for match in WRITTEN.finditer(_source(path)):
-            produced.update(g for g in match.groups() if g)
-    return produced
+def _written(tree: ast.Module) -> set[str | None]:
+    """The names a module gives a value under: a dict's keys, a call's
+    keywords, ``d["key"] = value``, a model's fields. Not a variable's."""
+    keys: set[str | None] = set()
+    named: list[ast.expr | None] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            named += node.keys
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+            named.append(node.slice)
+        elif isinstance(node, ast.keyword):
+            keys.add(node.arg)
+        elif isinstance(node, ast.ClassDef):
+            keys |= {
+                ast.unparse(each.target)
+                for each in node.body
+                if isinstance(each, ast.AnnAssign)
+            }
+    return keys | {str(key.value) for key in named if isinstance(key, ast.Constant)}
 
 
-READS = keys_read()
-PRODUCED = keys_produced()
-
-
-def test_the_dashboard_reads_something() -> None:
-    """Guard the guard: a regex that matches nothing would pass every
-    assertion below."""
-    assert len(READS) > 50, f"only found {len(READS)} metadata reads; regex drifted"
-
-
-@pytest.mark.parametrize("key", sorted(READS))
-def test_every_key_the_dashboard_reads_is_produced(key: str) -> None:
-    assert key in PRODUCED, (
-        f"'{key}' is read in {', '.join(sorted(READS[key]))} but nothing "
-        f"outside the frontend ever writes it. The .get() default renders "
-        f"instead, so the field shows a plausible value and says nothing."
-    )
+def test_every_key_a_page_reads_is_written_by_something() -> None:
+    read = _read()
+    assert len(read) > 100, "the reads are no longer found"
+    written = set().union(*(_written(t) for p, t in modules() if not _reads(p)))
+    assert {key: where for key, where in read.items() if key not in written} == {}

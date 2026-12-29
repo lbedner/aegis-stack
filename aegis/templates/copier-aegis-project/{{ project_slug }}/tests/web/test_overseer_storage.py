@@ -87,7 +87,7 @@ class BrokenBucket(FakeBucket):
 STORAGE = ComponentStatus(
     name="storage",
     status=ComponentStatusType.HEALTHY,
-    message="Bucket my-app reachable",
+    message="Bucket app reachable",
     metadata={
         "backend": "s3",
         "endpoint": "seaweedfs:8333",

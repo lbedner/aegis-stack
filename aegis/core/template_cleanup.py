@@ -1172,27 +1172,43 @@ def _active_env_keys(env_path: Path) -> set[str]:
     return keys
 
 
-def _settings_field_names(config_path: Path) -> set[str] | None:
-    """Field names of the ``Settings`` class in ``config_path``, by AST.
+def _settings_field_names(
+    project_path: Path, module: str = "app.core.config", name: str = "Settings"
+) -> set[str] | None:
+    """Field names of the class ``name`` in the project's ``module`` and of
+    those it inherits from the project's own code, by AST.
 
     No import: the project's venv may not exist yet and importing app code
     from the CLI would be wrong anyway. A field is an annotated assignment
     directly in the class body (``NAME: type = default``); methods,
     properties and ``model_config`` are not fields. ``None`` when there is
-    no ``Settings`` class to compare against.
+    no such class to compare against.
     """
+    path = project_path / module.replace(".", "/")
+    path = path / "__init__.py" if path.is_dir() else path.with_suffix(".py")
     try:
-        tree = ast.parse(config_path.read_text())
+        tree = ast.parse(path.read_text())
     except (OSError, SyntaxError):
         return None
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == "Settings":
-            return {
-                stmt.target.id
-                for stmt in node.body
-                if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
-            } - {"model_config"}
-    return None
+    classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+    if name not in classes:
+        return None
+    imported = {
+        alias.asname or alias.name: (node.module, alias.name)
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.module
+        for alias in node.names
+    }
+    fields = {
+        stmt.target.id
+        for stmt in classes[name].body
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+    } - {"model_config"}
+    for base in classes[name].bases:
+        said = ast.unparse(base)
+        home, called = imported.get(said, (module, said))
+        fields |= _settings_field_names(project_path, home, called) or set()
+    return fields
 
 
 # The production env, kept beside the dev ``.env``.
@@ -1253,15 +1269,14 @@ def removed_env_keys(project_path: Path) -> list[RemovedEnvKey]:
     ``Settings`` uses ``extra="forbid"``, so every such key crashes the app
     at boot with a pydantic ``extra_forbidden`` error - after the update has
     already reported success. This is a set difference against the
-    project's own updated ``app/core/config.py``, not a template diff.
+    project's own updated ``Settings``, not a template diff.
 
     Report only. ``.env`` holds real credentials and is never edited.
     """
     env_path = project_path / ".env"
-    config_path = project_path / "app" / "core" / "config.py"
-    if not env_path.is_file() or not config_path.is_file():
+    if not env_path.is_file():
         return []
-    declared = _settings_field_names(config_path)
+    declared = _settings_field_names(project_path)
     if declared is None:
         return []
     return [

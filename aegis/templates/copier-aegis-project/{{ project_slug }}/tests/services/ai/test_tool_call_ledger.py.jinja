@@ -201,26 +201,22 @@ class TestTheWrapperIsTransparent:
             assert await instrument("a", _said)(None) == "said"
 
 
-class TestTheRegistryWrapsWhatItResolves:
-    def test_resolved_tools_are_instrumented(
-        self, written: list[dict[str, Any]]
-    ) -> None:
-        """Wrapping happens at the registry, so a tool added later is
-        measured by existing; the agent calls it by its registered name."""
-        from app.core.tools import register_tool, unregister_tool
-        from app.services.ai.domains.chat.tools import resolve_tools
+async def test_a_tool_an_agent_is_given_is_recorded(
+    written: list[dict[str, Any]],
+) -> None:
+    """Wrapped where names become tools (``resolve_tools``), so that a tool
+    added later is recorded without asking for it."""
+    from app.core.tools import register_tool, unregister_tool
+    from app.services.ai.domains.chat.tools import resolve_tools
 
-        async def probe(_ctx: Any) -> str:
-            return "probe"
+    register_tool("ledger_probe", _said, effect="read", replace=True)
+    try:
+        (tool,) = resolve_tools(["ledger_probe"])
+        assert await tool(None) == "said"
+    finally:
+        unregister_tool("ledger_probe")
 
-        register_tool("ledger_probe", probe, effect="read", replace=True)
-        try:
-            resolved = resolve_tools(["ledger_probe"])
-            assert len(resolved) == 1
-            assert resolved[0].__name__ == "ledger_probe"
-            assert resolved[0] is not probe
-        finally:
-            unregister_tool("ledger_probe")
+    assert [row["tool_name"] for row in written] == ["ledger_probe"]
 
 
 {% endif %}

@@ -35,21 +35,10 @@ def test_answers_file_lands_inside_project(tmp_path: Path) -> None:
     )
     generate_with_copier(template_gen, output_dir, dev_mode=True)
 
-    # Copier creates the project under its slug, not the raw project name.
-    project_slug = template_gen.get_template_context()["project_slug"]
-    project_path = output_dir / project_slug
-    answers_inside = project_path / AnswerKeys.ANSWERS_FILENAME
-    answers_in_parent = output_dir / AnswerKeys.ANSWERS_FILENAME
-
-    assert answers_inside.exists(), (
-        f"{AnswerKeys.ANSWERS_FILENAME} is missing from the project dir "
-        f"({project_path}). Copier likely wrote it to the output parent "
-        f"({output_dir}); this breaks `aegis update`."
-    )
-    assert not answers_in_parent.exists(), (
-        f"{AnswerKeys.ANSWERS_FILENAME} leaked into the output parent "
-        f"({output_dir}) instead of the project dir."
-    )
+    found = output_dir.rglob(AnswerKeys.ANSWERS_FILENAME)
+    # Under its slug, not the raw project name.
+    slug = template_gen.get_template_context()["project_slug"]
+    assert [path.parent for path in found] == [output_dir / slug]
 
 
 def test_an_update_finds_the_answers_of_the_version_it_moves_to(

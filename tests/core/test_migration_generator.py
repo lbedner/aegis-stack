@@ -7,6 +7,7 @@ import pytest
 
 from aegis.core import migration_generator
 from aegis.core.component_files import get_template_path
+from aegis.core.components import COMPONENTS
 from aegis.core.migration_generator import (
     MIGRATION_SPECS,
     get_existing_migrations,
@@ -15,11 +16,15 @@ from aegis.core.migration_generator import (
     get_services_needing_migrations,
     service_has_migration,
 )
+from aegis.core.migration_spec import collect_migrations
 from aegis.core.render_diff import build_template_env
+from aegis.core.services import SERVICES
+from tests.core._compose import render
 
 AUTH = {"include_auth": True}
 BLOG = {"include_blog": True}
 FINANCE = {"include_finance": True}
+PAYMENT = {"include_payment": True}
 SCHEDULER = {"include_scheduler": True}
 AI = {"include_ai": True, "ai_backend": "sqlite"}
 AI_EXTRAS = {"ai_rag": True, "ai_voice": True, "ai_evals": True}
@@ -29,76 +34,82 @@ AI_ROWS = ["ai_one_shape_prompts", "ai_asks_prompts", "ai_unasked_prompts"]
 VOICE_ROWS = [*AI_ROWS, "ai_voice_writes_currency"]
 
 
-@pytest.mark.parametrize(
-    ("answers", "needed"),
-    [
-        ({}, []),
-        (AUTH, AUTH_TABLES),
-        # Organizations need roles: the level brings both, a flag its own.
-        (AUTH | {"auth_level": "basic"}, AUTH_TABLES),
-        (AUTH | {"auth_level": "rbac"}, [*AUTH_TABLES, "auth_rbac"]),
-        (AUTH | {"auth_level": "org"}, [*AUTH_TABLES, "auth_rbac", "auth_org"]),
-        (AUTH | {"include_auth_rbac": "yes"}, [*AUTH_TABLES, "auth_rbac"]),
-        (AUTH | {"include_auth_org": "yes"}, [*AUTH_TABLES, "auth_org"]),
-        (AUTH | {"include_auth_org": "no"}, AUTH_TABLES),
-        ({"include_auth": False, "include_auth_org": "yes"}, []),
-        # AI keeps rows only on a database, whatever else is on.
-        (AI, ["ai", "ai_agents", "ai_sentiment", *AI_ROWS, "change_queue"]),
-        (
-            AI | {"ai_rag": True},
-            [
-                "ai",
-                "ai_agents",
-                "ai_knowledge",
-                "ai_sentiment",
-                *AI_ROWS,
-                "change_queue",
-            ],
-        ),
-        (
-            AI | {"ai_voice": True, "ai_rag": False, "ai_evals": False},
-            [
-                "ai",
-                "ai_agents",
-                "ai_sentiment",
-                "ai_voice",
-                *VOICE_ROWS,
-                "change_queue",
-            ],
-        ),
-        (
-            AI | {"ai_backend": "postgres", "ai_evals": True},
-            ["ai", "ai_agents", "ai_sentiment", "ai_evals", *AI_ROWS, "change_queue"],
-        ),
-        (AI | AI_EXTRAS | {"ai_backend": "memory"}, []),
-        (AI | AI_EXTRAS | {"include_ai": False}, []),
-        (
-            AUTH | AI | AI_EXTRAS,
-            [
-                *AUTH_TABLES,
-                "ai",
-                "ai_agents",
-                "ai_knowledge",
-                "ai_sentiment",
-                "ai_voice",
-                "ai_evals",
-                *VOICE_ROWS,
-                "change_queue",
-            ],
-        ),
-        (BLOG, ["blog"]),
-        ({"include_documents": True}, ["documents"]),
-        (FINANCE, ["finance", "change_queue"]),
-        # The key to the user follows both tables.
-        (
-            AUTH | FINANCE,
-            [*AUTH_TABLES, "finance", "finance_auth_link", "change_queue"],
-        ),
-        (SCHEDULER | {"scheduler_backend": "postgres"}, ["scheduler"]),
-        (SCHEDULER | {"scheduler_backend": "sqlite"}, ["scheduler"]),
-        (SCHEDULER | {"scheduler_backend": "memory"}, []),
-    ],
-)
+NEEDED: list[tuple[dict[str, Any], list[str]]] = [
+    ({}, []),
+    (AUTH, AUTH_TABLES),
+    # Organizations need roles: the level brings both, a flag its own.
+    (AUTH | {"auth_level": "basic"}, AUTH_TABLES),
+    (AUTH | {"auth_level": "rbac"}, [*AUTH_TABLES, "auth_rbac"]),
+    (AUTH | {"auth_level": "org"}, [*AUTH_TABLES, "auth_rbac", "auth_org"]),
+    (AUTH | {"include_auth_rbac": "yes"}, [*AUTH_TABLES, "auth_rbac"]),
+    (AUTH | {"include_auth_org": "yes"}, [*AUTH_TABLES, "auth_org"]),
+    (AUTH | {"include_auth_org": "no"}, AUTH_TABLES),
+    ({"include_auth": False, "include_auth_org": "yes"}, []),
+    # AI keeps rows only on a database, whatever else is on.
+    (AI, ["ai", "ai_agents", "ai_sentiment", *AI_ROWS, "change_queue"]),
+    (
+        AI | {"ai_rag": True},
+        [
+            "ai",
+            "ai_agents",
+            "ai_knowledge",
+            "ai_sentiment",
+            *AI_ROWS,
+            "change_queue",
+        ],
+    ),
+    (
+        AI | {"ai_voice": True, "ai_rag": False, "ai_evals": False},
+        [
+            "ai",
+            "ai_agents",
+            "ai_sentiment",
+            "ai_voice",
+            *VOICE_ROWS,
+            "change_queue",
+        ],
+    ),
+    (
+        AI | {"ai_backend": "postgres", "ai_evals": True},
+        ["ai", "ai_agents", "ai_sentiment", "ai_evals", *AI_ROWS, "change_queue"],
+    ),
+    (AI | AI_EXTRAS | {"ai_backend": "memory"}, []),
+    (AI | AI_EXTRAS | {"include_ai": False}, []),
+    (
+        AUTH | AI | AI_EXTRAS,
+        [
+            *AUTH_TABLES,
+            "ai",
+            "ai_agents",
+            "ai_knowledge",
+            "ai_sentiment",
+            "ai_voice",
+            "ai_evals",
+            *VOICE_ROWS,
+            "change_queue",
+        ],
+    ),
+    (BLOG, ["blog"]),
+    ({"include_documents": True}, ["documents"]),
+    (FINANCE, ["finance", "change_queue"]),
+    # The key to the user follows both tables.
+    (
+        AUTH | FINANCE,
+        [*AUTH_TABLES, "finance", "finance_auth_link", "change_queue"],
+    ),
+    ({"include_tracker": True}, ["tracker", "change_queue"]),
+    ({"include_research": True}, ["research"]),
+    ({"include_meetings": True}, ["meetings"]),
+    ({"include_insights": True}, ["insights"]),
+    (PAYMENT, ["payment"]),
+    (AUTH | PAYMENT, [*AUTH_TABLES, "payment", "payment_auth_link"]),
+    (SCHEDULER | {"scheduler_backend": "postgres"}, ["scheduler"]),
+    (SCHEDULER | {"scheduler_backend": "sqlite"}, ["scheduler"]),
+    (SCHEDULER | {"scheduler_backend": "memory"}, []),
+]
+
+
+@pytest.mark.parametrize(("answers", "needed"), NEEDED)
 def test_the_revisions_a_stack_needs(
     answers: dict[str, Any], needed: list[str]
 ) -> None:
@@ -109,8 +120,35 @@ def test_the_revisions_a_stack_needs(
     assert set(needed) <= set(MIGRATION_SPECS)
 
 
+def test_every_services_revision_is_asked_for_by_some_stack() -> None:
+    """One that none asks for has a table no project ever gets."""
+    services = collect_migrations(SERVICES.values())
+    assert set(services) <= {name for _, needed in NEEDED for name in needed}
+
+
+def test_two_parts_that_ship_one_revision_ship_the_same() -> None:
+    """The queue comes with whatever can propose; the last one's is used."""
+    parts = [*SERVICES.values(), *COMPONENTS.values()]
+    shipped = [migration for part in parts for migration in part.migrations]
+    assert all(MIGRATION_SPECS[each.service_name] is each for each in shipped)
+
+
 def test_the_schedulers_tables_have_their_own_schema() -> None:
     assert MIGRATION_SPECS["scheduler"].schema == "scheduler"
+
+
+@pytest.mark.parametrize(
+    ("part", "model"),
+    [("deploy", "models"), ("mcp", "models/calls"), ("secrets", "models")],
+)
+def test_so_do_a_components(part: str, model: str) -> None:
+    """Apart from the services' tables. SQLite has none to put them in."""
+    assert MIGRATION_SPECS[part].schema == part
+    named = f'"schema": "{part}"'
+    name = f"app/components/{part}/{model}.py.jinja"
+    text = render(name, database_engine="postgres")
+    assert text.count(named) == text.count("table=True") > 0
+    assert named not in render(name, database_engine="sqlite")
 
 
 def _project(root: Path, revisions: list[str] | None) -> Path:

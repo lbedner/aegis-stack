@@ -8,19 +8,19 @@ TaskIQ dependencies available; the CLI environment alone skips those cases.
 from __future__ import annotations
 
 import ast
-from pathlib import Path
+import asyncio
+import socket
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from tests.core._data_after import stub_module
+from tests.core._templates import APP
 
-WORKER_DIR = (
-    Path(__file__).parent.parent.parent
-    / "aegis/templates/copier-aegis-project/{{ project_slug }}"
-    / "app/components/worker"
-)
+WORKER_DIR = APP / "components/worker"
 
 
 def _source(name: str) -> str:
@@ -31,52 +31,37 @@ def _tree(name: str) -> ast.Module:
     return ast.parse(_source(name))
 
 
-def _kwargs(call: ast.Call) -> dict[str | None, ast.expr]:
-    return {kw.arg: kw.value for kw in call.keywords}
-
-
-def _is_false(value: ast.expr | None) -> bool:
-    return isinstance(value, ast.Constant) and value.value is False
-
-
-# --- Static: the wiring lives in the shared broker, opt-outs on the tasks ---
-
-
-def test_meetings_task_opts_out_of_retry() -> None:
-    tree = _tree("queues/meetings_taskiq.py")
-    task = next(
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, ast.AsyncFunctionDef) and n.name == "run_meeting_task"
-    )
-    decorators = [d for d in task.decorator_list if isinstance(d, ast.Call)]
-    assert decorators, "run_meeting_task is not registered with broker.task(...)"
-    kwargs = _kwargs(decorators[0])
-    assert _is_false(kwargs.get("retry_on_error")), (
-        "a call delivered twice finds its meeting taken: run_meeting_task "
-        "must set retry_on_error=False"
-    )
-    assert "timeout" in kwargs, "the existing timeout label must survive"
-
-
-@pytest.mark.parametrize("target", ["run_evals_task", "generate_evals_task"])
-def test_evals_registrations_opt_out_of_retry(target: str) -> None:
-    tree = _tree("queues/system_taskiq.py")
-    registrations = [
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == target for t in n.targets)
-        and isinstance(n.value, ast.Call)
-        and isinstance(n.value.func, ast.Call)
+@pytest.mark.parametrize(
+    ("queue", "task"),
+    [
+        # A call delivered twice finds its meeting taken.
+        ("meetings", "run_meeting_task"),
+        # Each try is paid model calls, and a failure is an answer.
+        ("system", "run_evals_task"),
+        ("system", "generate_evals_task"),
+    ],
+)
+def test_a_task_that_must_run_once_is_not_retried(queue: str, task: str) -> None:
+    [registered] = [
+        labels
+        for node in ast.walk(_tree(f"queues/{queue}_taskiq.py"))
+        for name, labels in _registrations(node)
+        if name == task
     ]
-    assert registrations, f"{target} is not registered via broker.task(...)(...)"
-    kwargs = _kwargs(registrations[0].value.func)
-    assert _is_false(kwargs.get("retry_on_error")), (
-        f"each try of {target} is paid model calls, and a failure is an "
-        "answer: it must set retry_on_error=False"
-    )
-    assert "timeout" in kwargs, "the existing timeout label must survive"
+    assert registered["retry_on_error"] == "False"
+    assert "timeout" in registered
+
+
+def _registrations(node: ast.AST) -> Iterator[tuple[str, dict[str | None, str]]]:
+    """``@broker.task(...)`` over a function, or ``name = broker.task(...)(f)``."""
+    calls: list[tuple[str, ast.expr]] = []
+    if isinstance(node, ast.AsyncFunctionDef):
+        calls = [(node.name, each) for each in node.decorator_list]
+    elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+        calls = [(ast.unparse(node.targets[0]), node.value.func)]
+    for name, call in calls:
+        if isinstance(call, ast.Call):
+            yield name, {kw.arg: ast.unparse(kw.value) for kw in call.keywords}
 
 
 @pytest.fixture
@@ -96,36 +81,19 @@ class _Recorder:
         self.idle: list[bool] = []
 
 
-def _load_post_execute(
-    tq: Any, recorder: _Recorder, monkeypatch: pytest.MonkeyPatch
-) -> Any:
-    """Exec the template's real ``post_execute`` with stubbed I/O.
+def _load_hooks(tq: Any, recorder: _Recorder, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Exec the template's real ``pre_execute`` and ``post_execute`` with stubbed I/O.
 
     Same loader shape as ``test_db_template_async_url``: pull the function
     out of the template AST and exec it. Only the Redis-facing names are
     stubbed; the message and result are real taskiq objects.
     """
     tree = _tree("middleware_taskiq.py")
-    short_name = next(
-        n
-        for n in tree.body
-        if isinstance(n, ast.FunctionDef) and n.name == "_short_name"
-    )
-    cls = next(
-        n
-        for n in tree.body
-        if isinstance(n, ast.ClassDef) and n.name == "EventPublishMiddleware"
-    )
-    pre = next(
-        n
-        for n in cls.body
-        if isinstance(n, ast.AsyncFunctionDef) and n.name == "pre_execute"
-    )
-    post = next(
-        n
-        for n in cls.body
-        if isinstance(n, ast.AsyncFunctionDef) and n.name == "post_execute"
-    )
+    named = {
+        node.name: node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
 
     async def publish_event(
         redis: Any, event_type: str, queue: str, payload: dict[str, Any] | None = None
@@ -172,16 +140,16 @@ def _load_post_execute(
         "edges": SimpleNamespace(into=lambda *args, **kwargs: None, QUEUE="queue"),
         "unwrap": lambda task: task,
     }
+    used = ("_short_name", "pre_execute", "post_execute")
     exec(
         compile(
-            ast.Module(body=[short_name, pre, post], type_ignores=[]),
+            ast.Module([named[each] for each in used], []),
             "middleware.py",
             "exec",
         ),
         ns,
     )  # noqa: S102
-    ns["post_execute"].pre_execute = ns["pre_execute"]
-    return ns["post_execute"]
+    return SimpleNamespace(pre=ns["pre_execute"], post=ns["post_execute"])
 
 
 def _self_stub(recorder: _Recorder) -> Any:
@@ -210,53 +178,20 @@ async def test_pending_retry_records_no_terminal_failure(
     tq: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     recorder = _Recorder()
-    post_execute = _load_post_execute(tq, recorder, monkeypatch)
+    hooks = _load_hooks(tq, recorder, monkeypatch)
     result = tq.TaskiqResult(
         is_err=True,
         return_value=None,
         execution_time=0.0,
         error=tq.NoResultError(),
     )
-    await post_execute(_self_stub(recorder), _message(tq), result)
+    await hooks.post(_self_stub(recorder), _message(tq), result)
     assert recorder.events == [], "a pending retry must not publish job.failed"
     assert recorder.finished == [], "a pending retry must not write failure history"
     # The attempt really did finish: claim, run log and idle stay correct.
     assert recorder.released == [("job-1", 0)]
     assert recorder.unbound == [True]
     assert recorder.idle == [True]
-
-
-async def test_terminal_failure_still_records(
-    tq: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Retries exhausted or opted out: the original error survives."""
-    recorder = _Recorder()
-    post_execute = _load_post_execute(tq, recorder, monkeypatch)
-    result = tq.TaskiqResult(
-        is_err=True,
-        return_value=None,
-        execution_time=0.0,
-        error=ValueError("boom"),
-    )
-    await post_execute(_self_stub(recorder), _message(tq), result)
-    assert [event for event, _ in recorder.events] == ["job.failed"]
-    assert recorder.finished == [
-        {"task_id": "job-1", "success": False, "error": "boom"}
-    ]
-    assert recorder.idle == [True]
-
-
-async def test_success_still_records_completion(
-    tq: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    recorder = _Recorder()
-    post_execute = _load_post_execute(tq, recorder, monkeypatch)
-    result = tq.TaskiqResult(
-        is_err=False, return_value="ok", execution_time=0.0, error=None
-    )
-    await post_execute(_self_stub(recorder), _message(tq), result)
-    assert [event for event, _ in recorder.events] == ["job.completed"]
-    assert recorder.finished == [{"task_id": "job-1", "success": True, "error": None}]
 
 
 def _events_middleware(tq: Any, post_execute: Any) -> Any:
@@ -272,68 +207,8 @@ def _events_middleware(tq: Any, post_execute: Any) -> Any:
     return middleware
 
 
-async def test_failing_task_reruns_until_max_tries(
-    tq: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The shared wiring on an InMemoryBroker: 3 tries, one failure record."""
-    recorder = _Recorder()
-    post_execute = _load_post_execute(tq, recorder, monkeypatch)
-    broker = tq.InMemoryBroker(await_inplace=True)
-    broker.queue_name = "taskiq:system"
-    broker.add_middlewares(
-        *_shared_broker().middlewares,
-        _events_middleware(tq, post_execute),
-    )
-    runs: list[int] = []
-
-    @broker.task
-    async def always_fails() -> None:
-        runs.append(1)
-        raise ValueError("boom")
-
-    await broker.startup()
-    await always_fails.kiq()
-    await broker.wait_all()
-    assert len(runs) == 3, "WORKER_MAX_TRIES=3 means 3 total attempts"
-    assert [event for event, _ in recorder.events] == ["job.failed"], (
-        "only the final attempt is a terminal failure"
-    )
-    assert len(recorder.finished) == 1
-    assert recorder.finished[0]["success"] is False
-
-
-async def test_opted_out_task_runs_once(
-    tq: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    recorder = _Recorder()
-    post_execute = _load_post_execute(tq, recorder, monkeypatch)
-    broker = tq.InMemoryBroker(await_inplace=True)
-    broker.queue_name = "taskiq:system"
-    broker.add_middlewares(
-        *_shared_broker().middlewares,
-        _events_middleware(tq, post_execute),
-    )
-    runs: list[int] = []
-
-    @broker.task(retry_on_error=False)
-    async def never_retried() -> None:
-        runs.append(1)
-        raise ValueError("boom")
-
-    await broker.startup()
-    await never_retried.kiq()
-    await broker.wait_all()
-    assert len(runs) == 1
-    assert [event for event, _ in recorder.events] == ["job.failed"]
-    assert len(recorder.finished) == 1
-    assert recorder.finished[0]["success"] is False
-
-
 def _shared_broker() -> Any:
     """Run the real broker constructor without starting its Redis connection."""
-    import asyncio
-    import socket
-
     redis_broker = pytest.importorskip("taskiq_redis")
 
     tree = _tree("broker_taskiq.py")
@@ -361,48 +236,63 @@ def _shared_broker() -> Any:
     )
 
 
-async def test_transient_failure_keeps_only_success(
-    tq: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("labels", "fails", "runs", "events", "finished"),
+    [
+        # Three tries in all, and one record of it, with what went wrong.
+        ({}, 9, 3, ["job.failed"], (False, "boom")),
+        ({"retry_on_error": False}, 9, 1, ["job.failed"], (False, "boom")),
+        # A failure that a later try got past is no failure.
+        ({}, 1, 2, ["job.completed"], (True, None)),
+    ],
+)
+async def test_a_job_is_recorded_once_it_is_over(
+    tq: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    labels: dict[str, Any],
+    fails: int,
+    runs: int,
+    events: list[str],
+    finished: tuple[bool, str | None],
 ) -> None:
     recorder = _Recorder()
-    post_execute = _load_post_execute(tq, recorder, monkeypatch)
+    hooks = _load_hooks(tq, recorder, monkeypatch)
     broker = tq.InMemoryBroker(await_inplace=True)
     broker.queue_name = "taskiq:system"
     broker.add_middlewares(
-        *_shared_broker().middlewares, _events_middleware(tq, post_execute)
+        *_shared_broker().middlewares, _events_middleware(tq, hooks.post)
     )
-    attempts: list[int] = []
+    tries: list[int] = []
 
-    @broker.task
-    async def transient() -> str:
-        attempts.append(1)
-        if len(attempts) == 1:
-            raise ValueError("transient")
+    @broker.task(**labels)
+    async def job() -> str:
+        tries.append(1)
+        if len(tries) <= fails:
+            raise ValueError("boom")
         return "done"
 
     try:
-        task = await transient.kiq()
-        result = await broker.result_backend.get_result(task.task_id)
-        assert len(attempts) == 2
-        assert not result.is_err
-        assert result.return_value == "done"
-        assert [event for event, _ in recorder.events] == ["job.completed"]
-        assert len(recorder.finished) == 1
-        assert recorder.finished[0]["success"] is True
+        sent = await job.kiq()
+        await broker.wait_all()
+        result = await broker.result_backend.get_result(sent.task_id)
     finally:
         await broker.shutdown()
+
+    assert len(tries) == runs
+    assert result.return_value == ("done" if finished[0] else None)
+    assert [event for event, _ in recorder.events] == events
+    [record] = recorder.finished
+    assert (record["success"], record["error"]) == finished
+    assert recorder.idle == [True] * runs
 
 
 async def test_old_attempt_does_not_release_retry_claim(
     tq: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import asyncio
-    from unittest.mock import AsyncMock
-
     broker = _shared_broker()
     broker._keep = AsyncMock()
     recorder = _Recorder()
-    post_execute = _load_post_execute(tq, recorder, monkeypatch)
+    hooks = _load_hooks(tq, recorder, monkeypatch)
     middleware = SimpleNamespace(broker=broker, _redis=None)
     messages = []
     for attempt, stream_id in [(0, b"1-0"), (1, b"2-0")]:
@@ -415,7 +305,7 @@ async def test_old_attempt_does_not_release_retry_claim(
         )
         data = broker.formatter.dumps(message).message
         broker._delivered("taskiq:system", stream_id, data)
-        await post_execute.pre_execute(middleware, message)
+        await hooks.pre(middleware, message)
         messages.append(message)
     # TaskIQ mutates the failed message's retry label while enqueueing the retry.
     messages[0].labels["_retries"] = 1
@@ -423,7 +313,7 @@ async def test_old_attempt_does_not_release_retry_claim(
         result = tq.TaskiqResult(
             is_err=True, return_value=None, execution_time=0, error=tq.NoResultError()
         )
-        await post_execute(middleware, messages[0], result)
+        await hooks.post(middleware, messages[0], result)
         assert ("job-1", 0) not in broker._claims
         assert ("job-1", 1) in broker._claims
         assert not broker._keeping[("job-1", 1)].cancelling()

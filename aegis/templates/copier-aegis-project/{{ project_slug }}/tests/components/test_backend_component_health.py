@@ -89,20 +89,42 @@ def test_a_cold_cache_fills_itself_rather_than_reporting_unavailable(
     assert route.total_routes > 0
 
 
-async def test_an_uninspectable_app_is_still_healthy(cold_cache: None) -> None:
+def _leave_test_mode() -> None:
+    """Call inside ``patch.dict(os.environ)``, which restores what this removes."""
+    os.environ["_"] = "/usr/bin/probe"
+    os.environ.pop("PYTEST_CURRENT_TEST", None)
+
+
+@pytest.mark.parametrize(
+    ("production", "message"),
+    [
+        (False, "FastAPI backend available (test mode)"),
+        (True, "FastAPI backend active (introspection unavailable)"),
+    ],
+    ids=["test", "production"],
+)
+async def test_an_uninspectable_app_is_still_healthy(
+    cold_cache: None, production: bool, message: str
+) -> None:
     """No introspection is a missing detail, not a down backend."""
-    with patch.object(health_metadata, "get_configured_app", return_value=None):
+    with (
+        patch.object(health_metadata, "get_configured_app", return_value=None),
+        patch.dict(os.environ),
+    ):
+        if production:
+            _leave_test_mode()
         status = await backend_component_health()
 
     assert status.status == ComponentStatusType.HEALTHY
-    assert "unavailable" in status.message or "unavailable" in str(status.metadata)
+    assert status.message == message
+    assert "unavailable" in str(status.metadata)
 
 
 async def test_production_mode_reports_lifecycle_and_performance() -> None:
     """The Server card's modal reads both keys; test mode never has them."""
     # patch.dict restores the whole environment on exit, deletion included.
-    with patch.dict(os.environ, {"_": "/usr/bin/probe"}, clear=False):
-        os.environ.pop("PYTEST_CURRENT_TEST", None)
+    with patch.dict(os.environ):
+        _leave_test_mode()
         status = await backend_component_health()
 
     assert status.status == ComponentStatusType.HEALTHY

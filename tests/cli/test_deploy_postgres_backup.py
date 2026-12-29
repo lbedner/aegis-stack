@@ -19,7 +19,7 @@ from aegis.commands import deploy_backup
 from aegis.commands.deploy import _create_backup, _rollback_to_backup
 from aegis.i18n import t
 
-from .conftest import POSTGRES_TEST_PASSWORD
+from .conftest import POSTGRES_TEST_PASSWORD, fresh_postgres
 
 DB = "aegis-rollback-test"
 DOCKER = """\
@@ -216,10 +216,7 @@ def database(server: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         "PGPASSWORD": POSTGRES_TEST_PASSWORD,
     }.items():
         monkeypatch.setenv(name, value)
-    if subprocess.run(["pg_isready", "-q"], capture_output=True).returncode:
-        pytest.skip("PostgreSQL not available on localhost:5432")
-    _sql(f'DROP DATABASE IF EXISTS "{DB}"', "postgres")
-    _sql(f'CREATE DATABASE "{DB}"', "postgres")
+    fresh_postgres(DB)
     yield
     _sql(f'DROP DATABASE IF EXISTS "{DB}"', "postgres")
 

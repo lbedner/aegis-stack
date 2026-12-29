@@ -110,6 +110,16 @@
   components so MCP tokens are purged too. Their banks are then closed at
   Plaid or SnapTrade, whose tokens go with the rows. Soft deletes leave all of these
   untouched.
+- **A generated project's tests that need a browser, Redis or PostgreSQL run,
+  every night** (#2521). They skipped everywhere, CI included, so nineteen had
+  broken unseen: meeting search on PostgreSQL and the live Errors page. A
+  workflow of their own gives them all three and fails on a skip, and Aegis's
+  own PostgreSQL tests fail where a run says there is a database and none
+  answers. The documented command for the Docker error-tracking test now runs
+  all of its file.
+- **A filter on the Errors page does not change which error an issue shows**
+  (#2521). Of two at the same moment, the whole list always showed the same
+  one and a filtered list showed either.
 - **A rollback of a PostgreSQL stack restores its database** (#2509). Since
   0.16.0 any rollback to a backup without a SQLite snapshot, the automatic one
   after a failed health check too, stopped the services, failed and left them

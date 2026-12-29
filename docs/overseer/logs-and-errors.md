@@ -141,23 +141,26 @@ socket proxy, container logging drivers, and source limits. Sources retry withou
 blocking requests. A running state indicates current collection health; it does
 not certify that Docker's historical logs are complete.
 
-Run the isolated real Docker/Redis scenario from a generated project with Redis
-and deploy installed:
+The tests that need a real Redis run only against one you name, never the
+development stack's, each in its own namespace. From a generated project with
+Redis and deploy installed:
 
 ```bash
+docker run --rm -d -p 6390:6379 --name error-test-redis redis:7-alpine
+export AEGIS_ERROR_TRACKING_REDIS_URL=redis://127.0.0.1:6390
+uv run pytest tests/services/test_error_store.py tests/services/test_ui_errors.py tests/web/test_overseer_errors_live.py -q
+```
+
+The Docker scenario needs that Redis too, and starts containers of its own from
+its image and one more, which it does not pull:
+
+```bash
+docker pull python:3.14-slim
 AEGIS_ERROR_TRACKING_DOCKER_TEST=1 uv run pytest tests/components/test_error_tracking_integration.py -q
 ```
 
-It uses unique Redis namespaces and disposable source containers, verifies
-closed-browser collection, grouping, exact traces, replay, failover and container
-replacement, and removes its containers and keys afterward. The Redis contract
-and SSE tests run only against a Redis you name, never the development stack's,
-each in its own namespace:
-
-```bash
-docker run --rm -d -p 6390:6379 --name error-test-redis redis
-AEGIS_ERROR_TRACKING_REDIS_URL=redis://127.0.0.1:6390 uv run pytest tests/services/test_error_store.py -q
-```
+It verifies closed-browser collection, grouping, exact traces, replay, failover
+and container replacement, and removes its containers and keys afterward.
 
 ## How a line names its service
 

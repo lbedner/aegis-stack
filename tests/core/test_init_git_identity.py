@@ -10,7 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from aegis.core.copier_manager import AEGIS_GIT_EMAIL, ensure_commit_identity
+from aegis.core.copier_manager import (
+    AEGIS_GIT_EMAIL,
+    AEGIS_GIT_NAME,
+    ensure_commit_identity,
+)
+from tests._git import git
 
 
 def _local(repo: Path, key: str) -> str:
@@ -46,6 +51,8 @@ def test_your_own_identity_is_left_to_author_your_commits(
     ensure_commit_identity(repo)
 
     assert _local(repo, "user.email") == ""
+    git(repo, "commit", "--allow-empty", "-qm", "init")
+    assert git(repo, "log", "-1", "--format=%an <%ae>") == "Ada <ada@example.org>"
 
 
 def test_with_no_identity_anywhere_init_can_still_commit(
@@ -55,4 +62,8 @@ def test_with_no_identity_anywhere_init_can_still_commit(
 
     ensure_commit_identity(repo)
 
-    assert _local(repo, "user.email") == AEGIS_GIT_EMAIL
+    git(repo, "commit", "--allow-empty", "-qm", "init")
+    assert (
+        git(repo, "log", "-1", "--format=%an <%ae>")
+        == f"{AEGIS_GIT_NAME} <{AEGIS_GIT_EMAIL}>"
+    )

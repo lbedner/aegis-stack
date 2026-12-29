@@ -7448,18 +7448,20 @@ and expired detail. For degraded collection, check Redis connectivity, the Docke
 socket proxy, container logging drivers, and source limits. Sources retry without
 blocking requests. A running state indicates current collection health; it does
 not certify that Docker's historical logs are complete.</p>
-<p>Run the isolated real Docker/Redis scenario from a generated project with Redis
-and deploy installed:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nv">AEGIS_ERROR_TRACKING_DOCKER_TEST</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>tests/components/test_error_tracking_integration.py<span class="w"> </span>-q
+<p>The tests that need a real Redis run only against one you name, never the
+development stack's, each in its own namespace. From a generated project with
+Redis and deploy installed:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-d<span class="w"> </span>-p<span class="w"> </span><span class="m">6390</span>:6379<span class="w"> </span>--name<span class="w"> </span>error-test-redis<span class="w"> </span>redis:7-alpine
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="nb">export</span><span class="w"> </span><span class="nv">AEGIS_ERROR_TRACKING_REDIS_URL</span><span class="o">=</span>redis://127.0.0.1:6390
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>tests/services/test_error_store.py<span class="w"> </span>tests/services/test_ui_errors.py<span class="w"> </span>tests/web/test_overseer_errors_live.py<span class="w"> </span>-q
 </span></code></pre></div>
-<p>It uses unique Redis namespaces and disposable source containers, verifies
-closed-browser collection, grouping, exact traces, replay, failover and container
-replacement, and removes its containers and keys afterward. The Redis contract
-and SSE tests run only against a Redis you name, never the development stack's,
-each in its own namespace:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-d<span class="w"> </span>-p<span class="w"> </span><span class="m">6390</span>:6379<span class="w"> </span>--name<span class="w"> </span>error-test-redis<span class="w"> </span>redis
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="nv">AEGIS_ERROR_TRACKING_REDIS_URL</span><span class="o">=</span>redis://127.0.0.1:6390<span class="w"> </span>uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>tests/services/test_error_store.py<span class="w"> </span>-q
+<p>The Docker scenario needs that Redis too, and starts containers of its own from
+its image and one more, which it does not pull:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>docker<span class="w"> </span>pull<span class="w"> </span>python:3.14-slim
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="nv">AEGIS_ERROR_TRACKING_DOCKER_TEST</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>tests/components/test_error_tracking_integration.py<span class="w"> </span>-q
 </span></code></pre></div>
+<p>It verifies closed-browser collection, grouping, exact traces, replay, failover
+and container replacement, and removes its containers and keys afterward.</p>
 <h2 id="how-a-line-names-its-service">How a line names its service</h2>
 <p>Keep using <code>from app.core.log import logger</code>. The shared logging processor derives
 <code>app_service</code> from who owns the code (<code>app.core.ownership.owner</code>): a file under

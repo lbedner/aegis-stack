@@ -5859,6 +5859,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#changing-whats-tracked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changing What's Tracked
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#in-overseer" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7270,6 +7281,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#changing-whats-tracked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changing What's Tracked
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#in-overseer" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7342,23 +7364,64 @@
 <li><strong>Milestones</strong> - title, state, due date, and GitHub's own open and closed counts. One deleted on GitHub is removed here.</li>
 <li><strong>Items</strong> - each issue with its body, state, labels, assignees, milestone and parent. Pull requests are kept too, marked in <code>extra</code>, and listed only when asked for.</li>
 <li><strong>Only what changed</strong> - the first sync takes everything; after it, each asks only for what changed since, and an unchanged repo costs a call or two. A very large repo is taken in over several syncs, each carrying on from the last, and a read that fails partway keeps what it read.</li>
+<li><strong>Changes, once approved</strong> - an item opened, moved or commented on, or a milestone edited, made on GitHub itself and only after someone approves it (<a href="#changing-whats-tracked">below</a>).</li>
 <li><strong>The last good copy</strong> - a sync that fails loses nothing already kept, and says why in the source's <code>error</code>, which Overseer, <code>tracker sources</code>, the API and the service's health show.</li>
 </ul>
 <h2 id="reading-github">Reading GitHub</h2>
 <p>Either way is enough, and each source uses the first it has:</p>
 <ol>
 <li><strong>A connected GitHub account.</strong> With <code>auth[oauth]</code> and the <code>secrets</code> component, a signed-in person opens <code>/api/v1/auth/oauth/github/connect</code>. It is separate from signing in with GitHub, which keeps no token. A source is read as whoever added it, until they disconnect or their account here is disabled.</li>
-<li><strong>A pasted token</strong>, <code>TRACKER_GITHUB_TOKEN</code>, in <code>.env</code> or the secrets store: a fine-grained token with read-only Issues and Metadata.</li>
+<li><strong>A pasted token</strong>, <code>TRACKER_GITHUB_TOKEN</code>, in <code>.env</code> or the secrets store: a fine-grained token with read-only Issues and Metadata. To make changes too, give it read and write on Issues.</li>
 </ol>
 <p>Disconnecting (<code>DELETE /api/v1/auth/oauth/github/connection</code>) goes back to the pasted token.</p>
 <div class="admonition warning">
 <p class="admonition-title">Private repos through a connected account</p>
-<p>Connecting asks for no more than sign-in does, which reads public repos. For private ones add <code>?private=1</code>: GitHub's only scope that reads them, <code>repo</code>, can also write to them. The tracker only reads. A fine-grained token is the narrower choice.</p>
+<p>Connecting asks for no more than sign-in does, which reads public repos. For private ones add <code>?private=1</code>: GitHub's only scope that reads them, <code>repo</code>, can also write to them. The tracker writes only what someone approves. A fine-grained token is the narrower choice.</p>
 </div>
+<h2 id="changing-whats-tracked">Changing What's Tracked</h2>
+<p>The tracker hooks into the system you already use, so a change is made there: a new item in a GitHub repo is a GitHub issue, never a copy kept here. Four changes can be proposed:</p>
+<table>
+<thead>
+<tr>
+<th>Change type</th>
+<th>What it does</th>
+<th>On GitHub</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tracker.create_item</code></td>
+<td>Opens an item, in a milestone or none</td>
+<td>A new issue</td>
+</tr>
+<tr>
+<td><code>tracker.move_item</code></td>
+<td>Puts an item in another milestone, or out of any</td>
+<td>The issue's milestone</td>
+</tr>
+<tr>
+<td><code>tracker.update_milestone</code></td>
+<td>Changes a milestone's title, description or due date</td>
+<td>The milestone</td>
+</tr>
+<tr>
+<td><code>tracker.comment</code></td>
+<td>Comments on an item</td>
+<td>A comment on the issue</td>
+</tr>
+</tbody>
+</table>
+<p>Each is a card on the approval queue, whoever proposed it, and shows all of what will be sent. Nothing leaves the app until it is approved: by an admin where people sign in, and only on the local dev build where no one does. Then it is made with the token the source is read with, the card says where it is, and the tracker shows it without waiting for the next sync. One GitHub refuses stays on its card, with why. Where GitHub never said whether a change was made, the card says to look there first, so nothing is made twice.</p>
+<ul>
+<li><strong>In Overseer</strong> - <strong>New item</strong> on the Items page (with several sources, pick one first), <strong>Edit</strong> on an opened milestone, <strong>Comment</strong> and <strong>Move</strong> on an opened item. Each shows its card to approve there and then; left alone, it waits on the Overview.</li>
+<li><strong>In the terminal</strong> - <code>tracker new</code>, <code>move</code>, <code>edit-milestone</code> and <code>comment</code> show the card and ask; <code>--yes</code> makes it without asking, and <code>--due ''</code> or <code>--description ''</code> takes one off a milestone. <code>changes list</code>, <code>show</code>, <code>approve</code> and <code>reject</code> are for cards someone else proposed.</li>
+<li><strong>Over the API</strong> - <code>POST /api/v1/changes</code> with the change type and its payload, then <code>POST /api/v1/changes/{id}/approve</code>.</li>
+<li><strong>By an agent</strong> - the default agent proposes with <code>tracker_change</code>, and cannot approve.</li>
+</ul>
 <h2 id="in-overseer">In Overseer</h2>
 <p>With the <code>htmx</code> component, <strong>Services &gt; Tracker</strong> has three pages:</p>
 <ul>
-<li><strong>Overview</strong> - what the tracker holds, and each source with its last sync and, where that failed, why. Add a repo here, and sync or remove one from its options menu. A repo named in <code>TRACKER_GITHUB_REPOS</code> is removed there instead.</li>
+<li><strong>Overview</strong> - what the tracker holds, and each source with its last sync and, where that failed, why. Add a repo here, and sync or remove one from its options menu. Changes waiting for your approval are listed under them. A repo named in <code>TRACKER_GITHUB_REPOS</code> is removed there instead.</li>
 <li><strong>Milestones</strong> - how far along each is, by GitHub's own counts, and when it is due. Opening one lists its items.</li>
 <li><strong>Items</strong> - searched by title and text, and narrowed by state and source. Pull requests are left out until ticked. An item opens beside the list, with its body as it was typed, and has its own link.</li>
 </ul>
@@ -7369,6 +7432,8 @@ any other. Asked nothing it says where things stand (open milestones and
 bugs); it takes a milestone by number or name, one issue by number, or a
 label, assignee, words or state. It is an admin's, and is served over MCP
 too. <code>aggregate("tracker.items")</code> counts items by source and milestone.</p>
+<p>It proposes a change with <code>tracker_change</code>, which files a card and changes
+nothing. To let an MCP client propose too, add it to <code>MCP_TOOLS</code>.</p>
 <h2 id="api">API</h2>
 <p>The tracker is the app's, so reading it is an admin's and changing it an operator's.</p>
 <table>
@@ -7417,7 +7482,7 @@ too. <code>aggregate("tracker.items")</code> counts items by source and mileston
 </tr>
 </tbody>
 </table>
-<p>The CLI has the same: <code>tracker sources</code>, <code>counts</code>, <code>add</code>, <code>remove</code>, <code>sync</code>, <code>milestones</code>, <code>items</code> and <code>item</code>, which prints one with its body.</p>
+<p>The CLI has the same: <code>tracker sources</code>, <code>counts</code>, <code>add</code>, <code>remove</code>, <code>sync</code>, <code>milestones</code>, <code>items</code> and <code>item</code>, which prints one with its body, and the changes above.</p>
 
 
 

@@ -210,11 +210,11 @@ async def test_the_drawer_follows_a_meeting_the_bot_is_in(
 
     drawer = page_html(overseer, f"{PARTIALS}/{meeting.id}/drawer")
 
-    live = one(drawer, "#meeting-body")
-    assert live.get("hx-get") == body_url and "every" in live.get("hx-trigger")
-    assert "every" in one(page_html(overseer, body_url), "#meeting-body").get(
-        "hx-trigger"
-    )
+    live = one(drawer, "#meeting-body > [hx-preserve]")
+    assert (live.get("hx-get"), live.get("hx-target")) == (body_url, "#meeting-body")
+    assert live.get("hx-trigger") == "sse:changed"
+    again = one(page_html(overseer, body_url), "#meeting-body > [hx-preserve]")
+    assert again.get("id") == live.get("id")  # the one stream, kept over the swap
 
 
 async def test_from_the_drawer_the_admin_says_who_they_are_and_rewrites_notes(
@@ -282,17 +282,19 @@ async def test_the_list_follows_each_meetings_status_over_sse(
     meeting = await MeetingsService(async_db_session, None).request(MEET)
     live = one(page_html(overseer, PAGE), "#meetings-live")
     assert live.get("sse-connect") == overseer_meetings.EVENTS
+    monkeypatch.setattr(overseer_meetings, "get_async_session", opens(async_db_session))
+    monkeypatch.setattr(overseer_meetings, "LIST_SECONDS", 0.0)
+    stream = overseer_meetings.meetings_events(max_frames=2)
+    figures, before = await anext(stream), await anext(stream)
+    assert "event: meetings-figures" in figures and "In call" not in before
+
     await transition(
         async_db_session,
         meeting.id,  # type: ignore[arg-type]
         MeetingStatus.IN_CALL,
         from_=(MeetingStatus.REQUESTED,),
     )
-    monkeypatch.setattr(overseer_meetings, "get_async_session", opens(async_db_session))
-
-    frames = await sent_events(overseer_meetings.meetings_events(max_frames=1))
-
-    (table,) = [f for f in frames if "event: meetings-table" in f]
+    (table,) = [f for f in await sent_events(stream) if "event: meetings-table" in f]
     row = one(frame_html(table), "#overseer-meetings tbody tr")
     assert one(row, "[data-tone]").get("data-tone") == "ok"
     assert "In call" in text(row)

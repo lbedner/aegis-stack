@@ -11,10 +11,12 @@ from pydantic_ai import capture_run_messages
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.meetings.domains import changes
 from app.services.meetings.domains.people import guides
 from app.services.meetings.domains.people.service import GUIDING, PeopleService
 from app.services.meetings.models import GuideRow, Notes
 from app.services.meetings.service import MeetingsService
+from tests._changes import announced
 from tests._meetings import answering, ended, guide_of, metering, person_id, prompt_of
 
 
@@ -63,7 +65,8 @@ async def test_each_point_cites_the_lines_it_rests_on(
         },
     )
 
-    await guides.write_guide(await person_id(async_db_session, 1, "Ada"))
+    written = guides.write_guide(await person_id(async_db_session, 1, "Ada"))
+    assert await announced(written) == {changes.MEETINGS}
 
     kept = await _kept(async_db_session, 1)
     guide = await guide_of(async_db_session, kept.guide.person_id)

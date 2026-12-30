@@ -2,7 +2,7 @@
 and read what came out of it. An app page (``/meetings``), not Overseer's:
 each meeting is its owner's (``get_meetings_service``).
 
-One meeting's page is a body that re-reads itself every few seconds while
+One meeting's page is a body that re-reads itself as it changes while
 something is still happening (the bot on its way in or in the call, the
 notes being written), and stops once nothing is.
 """
@@ -13,11 +13,16 @@ from operator import attrgetter
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 from app.components.web_frontend.meeting_agents import agent_options
 from app.components.web_frontend.meeting_calendar import calendar_context
 from app.components.web_frontend.meeting_status import TONES, state_cell
+from app.components.web_frontend.overseer_live import (
+    Since,
+    event_stream,
+    rings,
+)
 from app.components.web_frontend.rendering import (
     fragment,
     navigate,
@@ -27,6 +32,7 @@ from app.components.web_frontend.rendering import (
     viewer_zone,
 )
 from app.core.formatting import format_clock, format_relative_time
+from app.core.series_changes import mark
 from app.services.meetings.deps import as_http, get_meetings_service
 from app.services.meetings.service import (
     AgentNotFoundError,
@@ -43,6 +49,7 @@ from app.services.meetings.service import (
     line_about,
     parts_named,
     send_bot,
+    shown_with,
 )
 
 router = APIRouter(prefix="/meetings")
@@ -194,8 +201,11 @@ async def body_context(record: MeetingRecord) -> dict[str, Any]:
 
 
 async def meeting_context(svc: MeetingsService, meeting_id: int) -> dict[str, Any]:
+    """``body_context`` of the meeting, and where the changes stood when it
+    was read (``since``), which its page follows it from."""
+    since = await mark()
     with as_http():
-        return await body_context(await svc.read(meeting_id))
+        return await body_context(await svc.read(meeting_id)) | {"since": since}
 
 
 @router.get("", response_class=HTMLResponse)
@@ -235,7 +245,8 @@ def meeting_routes(
     prefix: str,
     more: Callable[[MeetingsService], Awaitable[dict[str, Any]]] | None = None,
 ) -> None:
-    """The routes one meeting's live body answers: it re-reads itself, asks
+    """The routes one meeting's live body answers: it re-reads itself, told
+    when to (``rings``), asks
     the bot to leave, says which speaker the owner is, writes the notes
     again, reads the call over again for moments, asks Illiana what a line
     is about. The Meetings page and Overseer's drawer register the same
@@ -243,19 +254,22 @@ def meeting_routes(
     (the router's own), and what else its body shows (``more``)."""
     scoped = Annotated[MeetingsService, Depends(service)]
 
-    async def drawn(svc: MeetingsService, record: MeetingRecord) -> HTMLResponse:
-        extra = await more(svc) if more else {}
-        context = await body_context(record) | extra
-        return HTMLResponse(fragment(body, **context, prefix=prefix))
-
     async def read(svc: MeetingsService, meeting_id: int) -> HTMLResponse:
-        with as_http():
-            record = await svc.read(meeting_id)
-        return await drawn(svc, record)
+        context = await meeting_context(svc, meeting_id)
+        extra = await more(svc) if more else {}
+        return HTMLResponse(fragment(body, **context | extra, prefix=prefix))
 
     @router.get("/{meeting_id}/body", response_class=HTMLResponse)
     async def live(svc: scoped, meeting_id: int) -> HTMLResponse:  # type: ignore[valid-type]
         return await read(svc, meeting_id)
+
+    @router.get("/{meeting_id}/events", include_in_schema=False)
+    async def events(svc: scoped, meeting_id: int, since: Since) -> StreamingResponse:  # type: ignore[valid-type]
+        """The body told to read itself again, each time what it shows
+        changes."""
+        with as_http():
+            await svc.get(meeting_id)
+        return event_stream(rings(shown_with(meeting_id), since))
 
     @router.post("/{meeting_id}/leave", response_class=HTMLResponse)
     async def leave(svc: scoped, meeting_id: int) -> HTMLResponse:  # type: ignore[valid-type]
@@ -278,15 +292,15 @@ def meeting_routes(
     async def write_notes(svc: scoped, meeting_id: int) -> HTMLResponse:  # type: ignore[valid-type]
         """Write the notes again, over the old ones."""
         with as_http():
-            record = await svc.write_notes_again(meeting_id)
-        return await drawn(svc, record)
+            await svc.write_notes_again(meeting_id)
+        return await read(svc, meeting_id)
 
     @router.post("/{meeting_id}/moments/find", response_class=HTMLResponse)
     async def look_over(svc: scoped, meeting_id: int) -> HTMLResponse:  # type: ignore[valid-type]
         """Read the call over again for moments."""
         with as_http():
-            record = await svc.look_over(meeting_id)
-        return await drawn(svc, record)
+            await svc.look_over(meeting_id)
+        return await read(svc, meeting_id)
 
     @router.post("/{meeting_id}/moments/{moment_id}/runs", response_class=HTMLResponse)
     async def ask(

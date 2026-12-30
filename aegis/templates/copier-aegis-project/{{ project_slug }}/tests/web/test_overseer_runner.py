@@ -3,6 +3,7 @@ by what was asked, with where it stands, how long it took and what it
 cost; a row opens the run whole, with the worktree and session that pick
 it up from a terminal."""
 
+import asyncio
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -787,6 +788,24 @@ async def test_a_runs_stream_stays_open_while_its_push_goes(
     back = await sent_events(overseer_runner.drawer_events(run_id, max_frames=1))
     assert back[-1].startswith(f"event: {overseer_runner.RUN_DONE}\n")
     assert push.result in frame_html(back[0])
+
+
+async def test_a_runs_drawer_is_sent_again_as_its_runner_answers(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Told, not found on the next look: no read until the run changes."""
+    db = async_db_session
+    monkeypatch.setattr(overseer_runner, "get_async_session", opens(db))
+    monkeypatch.setattr(overseer_runner, "LIVE_SECONDS", 0.0)
+    run = await claimed(db, await asked(db))
+    stream = overseer_runner.drawer_events(run.id or 0)
+    assert "Running" in frame_html(await anext(stream))
+
+    await runs.finish(db, run.id or 0, None, "Yes.", ok=True, runner="laptop")
+
+    back = await asyncio.wait_for(sent_events(stream), 5)
+    assert "Yes." in frame_html(back[0])
+    assert back[-1].startswith(f"event: {overseer_runner.RUN_DONE}\n")
 
 
 async def test_a_runs_stream_closes_once_it_is_back(

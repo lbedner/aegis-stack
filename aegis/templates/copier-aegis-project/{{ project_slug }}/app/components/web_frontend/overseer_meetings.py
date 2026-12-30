@@ -24,6 +24,7 @@ from app.core.formatting import format_relative_time
 from app.services.meetings.service import (
     LINE_PARAM,
     MEETING_PARAM,
+    MEETINGS,
     CalendarEventDetail,
     GuideRecord,
     GuideRow,
@@ -46,7 +47,7 @@ from .meeting_agents import agent_options, agents_context, owner_options
 from .meeting_calendar import calendar_context
 from .meeting_pages import pages_context
 from .meeting_status import state_cell
-from .overseer_live import fragments_events
+from .overseer_live import followed
 from .overseer_meeting_search import search_context
 from .overseer_nav import SectionRequest, page_url
 from .rendering import drawer_state, fragment, with_query
@@ -84,7 +85,7 @@ LIMIT = 200
 EVENTS = f"{PARTIALS}/events"
 FIGURES = "pages/overseer/meetings/_figures.html"
 TABLE = "pages/overseer/meetings/_table.html"
-INTERVAL_SECONDS = 3.0
+LIST_SECONDS = 3.0  # at most how often the list is read again
 
 
 async def section_context(
@@ -138,7 +139,8 @@ async def _listing(db: AsyncSession) -> tuple[dict[str, Any], list[Any], list[An
 
 
 def meetings_events(max_frames: int | None = None) -> AsyncIterator[str]:
-    """The list and its figures over SSE, sent again only when they change."""
+    """The list and its figures over SSE, read again as a meeting's status
+    moves and sent when they change."""
 
     async def render() -> dict[str, str]:
         async with get_async_session(read_only=True) as db:
@@ -148,7 +150,7 @@ def meetings_events(max_frames: int | None = None) -> AsyncIterator[str]:
             "meetings-table": fragment(TABLE, **listed),
         }
 
-    return fragments_events(render, INTERVAL_SECONDS, max_frames)
+    return followed(render, {MEETINGS}, max_frames, rest=LIST_SECONDS)
 
 
 async def _calendar(req: SectionRequest) -> dict[str, Any]:
@@ -238,25 +240,29 @@ def _series_row(row: SeriesRow) -> dict[str, Any]:
     }
 
 
-def series_context(record: SeriesRecord) -> dict[str, Any]:
+def series_context(record: SeriesRecord, since: str) -> dict[str, Any]:
     """One series in the drawer: its run over time, a card per part, then
     each theme, every point with the lines it rests on, each opening its
-    meeting."""
+    meeting; followed from ``since`` (``series_changes.mark``, before the
+    record was read) while it is written."""
     return {
         "record": record,
         "base": f"{SERIES_PARTIALS}/{record.series.id}",
+        "since": since,
         "written": format_relative_time(record.series.written_at),
         "said": said(thread_quotes([*record.over_time, *record.sections])),
     }
 
 
-def guide_context(record: GuideRecord) -> dict[str, Any]:
+def guide_context(record: GuideRecord, since: str) -> dict[str, Any]:
     """One guide in the drawer: each part, its points with the lines they
-    rest on, then the person's threads, each line opening its meeting."""
+    rest on, then the person's threads, each line opening its meeting;
+    followed from ``since`` as a series is."""
     points = [p for section in record.sections for p in section.points]
     return {
         "record": record,
         "base": f"{PEOPLE_PARTIALS}/{record.guide.id}",
+        "since": since,
         "written": format_relative_time(record.guide.written_at),
         "said": said(
             [*(q for p in points for q in p.quotes), *thread_quotes(record.threads)]

@@ -17,6 +17,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.db import get_async_session
 from app.core.log import logger
 from app.services.ai.service import write
+from app.services.meetings.domains import changes
 from app.services.meetings.domains.actions.prompt import numbered
 from app.services.meetings.domains.agents import NOTES_AGENT, NOTES_PROMPT
 from app.services.meetings.domains.notes.service import keep_failure, keep_notes
@@ -33,8 +34,7 @@ ACTION = "meetings:notes"
 async def write_notes(meeting_id: int) -> None:
     """Write the meeting's notes, or why they could not be written (the
     ones it had stay); a meeting where nothing was said gets none."""
-    WRITING.add(meeting_id)
-    try:
+    async with changes.under_way(WRITING, meeting_id, changes.meeting(meeting_id)):
         async with get_async_session() as session:
             svc = MeetingsService(session, None)
             meeting = await svc.get(meeting_id)
@@ -51,8 +51,6 @@ async def write_notes(meeting_id: int) -> None:
             return
         async with get_async_session() as session:
             await keep_notes(session, meeting_id, notes, model_name)
-    finally:
-        WRITING.discard(meeting_id)
 
 
 async def _earlier(session: AsyncSession, meeting: Meeting) -> Earlier:

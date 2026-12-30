@@ -4,17 +4,21 @@ The page connects when it renders and the stream ends after
 ``MAX_STREAM_SECONDS`` (the browser reconnects), so nothing samples while
 nobody is looking. A frame goes out only when the fragment changed. It is
 read again on a timer (``fragments_events``, ``LiveBlock.stream``) or,
-where all it shows is samplers' readings, as one of them changes
-(``LiveBlock.pushed``).
+where what it shows is announced as it changes (``series_changes``: a
+sampler's reading, a row saved), as it is (``LiveBlock.pushed``,
+``followed``, ``until_done``). A part that is a route of its own is only told
+(``rings``), and asks for itself again.
 """
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 import contextlib
+from contextlib import aclosing
 from dataclasses import dataclass
 import time
-from typing import Any
+from typing import Annotated, Any
 
+from fastapi import Depends, Query
 from fastapi.responses import StreamingResponse
 from markupsafe import Markup
 
@@ -103,28 +107,93 @@ class LiveBlock:
         (``series_changes``); no more often than the samplers read, so a
         burst of changes is one render."""
 
-        async def frames() -> AsyncIterator[str]:
-            # Marked before the first read: a change after it is not missed.
-            since = await series_changes.mark()
-            waiting = series_changes.changes(samplers, since, also)
-            drawn = time.monotonic()
+        return _as_heard(
+            self._render(view),
+            samplers,
+            also,
+            rest=series.TICK_SECONDS,
+            max_frames=max_frames,
+        )
 
-            async def changed() -> None:
-                nonlocal drawn
-                await anext(waiting)
-                rest = drawn + series.TICK_SECONDS - time.monotonic()
-                await asyncio.sleep(max(0.0, rest))
-                drawn = time.monotonic()
 
-            try:
-                async for frame in fragments_events(
-                    self._render(view), 0, max_frames, wait=changed
-                ):
-                    yield frame
-            finally:
-                await waiting.aclose()
+# Where the changes stand before a route reads anything
+# (``series_changes.mark``), which what it draws is followed from; and that
+# mark again, as the stream following it is asked for.
+Marked = Annotated[str, Depends(series_changes.mark)]
+Since = Annotated[str, Query(pattern=r"^\d{1,16}(-\d{1,16})?$")]
+# A page's event that something it shows changed (``rings``), and that one
+# part of it answers by asking for itself again (``hx-trigger="sse:changed"``).
+CHANGED = "changed"
+# How often at most a part that asks for itself again does.
+RINGS_SECONDS = 3.0
 
-        return heartbeat(frames())
+
+def _as_heard(
+    render: Callable[[], Awaitable[dict[str, str]]],
+    samplers: Collection[str],
+    also: Collection[str],
+    *,
+    rest: float,
+    recheck: float | None = None,
+    max_frames: int | None = None,
+    done: str | None = None,
+) -> AsyncIterator[str]:
+    """``render()``'s fragments at once, then each time one of these is
+    announced (``changes``)."""
+
+    async def frames() -> AsyncIterator[str]:
+        # Marked before the first read: a change after it is not missed.
+        since = await series_changes.mark()
+        async with aclosing(
+            series_changes.changes(samplers, since, also, recheck, rest)
+        ) as waiting:
+            async for sent in fragments_events(
+                render, 0, max_frames, done=done, wait=waiting.__anext__
+            ):
+                yield sent
+
+    return heartbeat(frames())
+
+
+def followed(
+    render: Callable[[], Awaitable[dict[str, str]]],
+    names: Collection[str],
+    max_frames: int | None = None,
+    *,
+    rest: float,
+    done: str | None = None,
+) -> AsyncIterator[str]:
+    """Fragments of what is saved (``render()``: html by event name), read
+    again as any of ``names`` is announced (at most every ``rest`` seconds,
+    and once a quiet ``RECHECK_SECONDS``) and each sent when it changes."""
+    return _as_heard(
+        render,
+        (),
+        names,
+        rest=rest,
+        recheck=series_changes.RECHECK_SECONDS,
+        max_frames=max_frames,
+        done=done,
+    )
+
+
+def rings(
+    names: Collection[str], since: str, rest: float = RINGS_SECONDS
+) -> AsyncIterator[str]:
+    """``CHANGED`` each time any of ``names`` is announced, from ``since``
+    (the mark the page was read at: ``series_changes.mark``), and once a
+    quiet ``RECHECK_SECONDS``: a part of a page that reads itself again
+    from its own route, told when to."""
+
+    async def frames() -> AsyncIterator[str]:
+        recheck = series_changes.RECHECK_SECONDS
+        async with aclosing(
+            series_changes.changes((), since, names, recheck, rest)
+        ) as waiting:
+            async for _ in waiting:
+                yield frame(CHANGED, CHANGED)
+
+    return heartbeat(frames())
 
 
 async def fragments_events(
@@ -133,7 +202,7 @@ async def fragments_events(
     max_frames: int | None = None,
     *,
     done: str | None = None,
-    wait: Callable[[], Awaitable[None]] | None = None,
+    wait: Callable[[], Awaitable[object]] | None = None,
 ) -> AsyncIterator[str]:
     """Several fragments on one stream (a table and its charts, say):
     ``render()`` gives html by event name, and each event goes out when
@@ -168,19 +237,21 @@ async def fragments_events(
 def until_done(
     render: Callable[[], Awaitable[tuple[dict[str, str], bool]]],
     done: str,
-    interval: float,
+    names: Collection[str],
     max_frames: int | None = None,
+    *,
+    rest: float,
 ) -> AsyncIterator[str]:
-    """Fragments of something that goes (an agent's run), each sent when it
-    changes: ``render()`` gives html by event name and whether it still
-    goes. Once it does not, that last time and ``done``, which the page
-    closes its stream on (``sse-close``), and nothing more is read."""
+    """``followed``, for something that goes (an agent's run): ``render()``
+    gives html by event name and whether it still goes. Once it does not,
+    that last time and ``done``, which the page closes its stream on
+    (``sse-close``), and nothing more is read."""
 
     async def one() -> dict[str, str]:
         sent, going = await render()
         return sent if going else sent | {done: "done"}
 
-    return fragments_events(one, interval, max_frames, done=done)
+    return followed(one, names, max_frames, rest=rest, done=done)
 
 
 def changed_frames(last: dict[str, str], payloads: dict[str, str]) -> list[str]:

@@ -92,7 +92,7 @@ async def test_an_answer_shows_under_its_question_and_the_drawer_follows_until_t
     )
 
     waiting = page_html(overseer, f"{PARTIALS}/{meeting_id}/drawer")
-    assert "every" in (one(waiting, "#meeting-body").get("hx-trigger") or "")
+    assert one(waiting, "#meeting-body-changes").get("hx-trigger") == "sse:changed"
 
     run = await claim(async_db_session, None, ["agent"], runner="laptop")
     await finish(
@@ -107,7 +107,7 @@ async def test_an_answer_shows_under_its_question_and_the_drawer_follows_until_t
     answered = page_html(overseer, f"{PARTIALS}/{meeting_id}/drawer")
     assert "Yes: export.py ships it." in text(one(answered, "[data-run]"))
     assert "laptop" in text(one(answered, "[data-run]"))
-    assert not one(answered, "#meeting-body").get("hx-trigger")
+    none(answered, "#meeting-body-changes")
 
 
 async def test_a_question_folds_away_unless_it_is_being_answered(
@@ -205,11 +205,11 @@ async def test_a_look_over_cleans_up_in_the_background_and_the_drawer_follows(
     found = overseer.post(f"{PARTIALS}/{meeting_id}/moments/find", headers=HX)
 
     assert found.status_code == 200, found.text
-    assert not cleaned and "every 3s" in found.text
+    assert not cleaned and "sse:changed" in found.text
     await held.pop()
     assert cleaned == [meeting_id]
     done = page_html(overseer, f"{PARTIALS}/{meeting_id}/body")
-    assert "every 3s" not in done
+    assert "sse:changed" not in done
 
 
 async def test_a_burst_of_questions_is_one_card(

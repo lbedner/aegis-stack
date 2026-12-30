@@ -107,8 +107,8 @@ async def test_a_guide_is_written_again_from_the_drawer(
     response = overseer.post(f"{PARTIALS}/{guide_id}/guide", headers=HX)
 
     assert response.status_code == 200, response.text
-    body = one(response.text, "#guide-body")
-    assert body.get("hx-trigger") == "every 3s"
+    live = one(response.text, "#guide-body-changes")
+    assert live.get("hx-trigger") == "sse:changed"
     none(response.text, "[data-write-guide]")
     for run in held:
         await run

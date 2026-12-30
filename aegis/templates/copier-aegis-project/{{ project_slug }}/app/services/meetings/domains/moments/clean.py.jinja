@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from app.core.db import get_async_session
 from app.core.log import logger
 from app.services.ai.service import write
+from app.services.meetings.domains import changes
 from app.services.meetings.domains.actions.prompt import Said, covered, turns
 from app.services.meetings.domains.agents import QUESTIONS_AGENT, QUESTIONS_PROMPT
 from app.services.meetings.domains.moments import queries
@@ -47,11 +48,8 @@ class Verdicts(BaseModel):
 async def clean_up(meeting_id: int) -> None:
     """Sort the meeting's question cards (``CLEANING`` while it does); a
     model that fails leaves them as they were."""
-    CLEANING.add(meeting_id)
-    try:
+    async with changes.under_way(CLEANING, meeting_id, changes.meeting(meeting_id)):
         await _clean_up(meeting_id)
-    finally:
-        CLEANING.discard(meeting_id)
 
 
 async def _clean_up(meeting_id: int) -> None:

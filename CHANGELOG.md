@@ -100,6 +100,13 @@
 
 ### Changed
 
+- **Open pages are told when something changes.** A meeting under way, a guide
+  or a series being written, and the new-server form asked again every few
+  seconds from the browser; a run's drawer and the meetings list were read
+  again every few seconds on the server. Each is now told over SSE as it is
+  saved, whichever process saved it. Any code can do the same:
+  `announce(name)` after a commit (`app.core.series_changes`), and `followed`,
+  `until_done` or `rings` on the page. See Live updates in the docs.
 - **Insights dates name the year when it is not this one.** The stars and
   activity views use the shared `short_date`, so a date reads "Apr 5", or
   "Apr 5, 2025" for an earlier year (#1597).
@@ -125,6 +132,8 @@
 - **A tab open across a webserver restart reloads once** (#2524). It kept the
   old process's id, so Overseer reloaded it again each time its connection
   dropped and came back.
+- **A meeting's notes appear by themselves when the bot runs on the worker.**
+  Its page stopped following the moment the bot left, before they were written.
 - **`aegis update` no longer calls settings removed that are still there**
   (#2523). It read only the fields written in `Settings` itself, so a key it
   inherits, such as `BROWSER_URL`, was reported as one that stops the app at

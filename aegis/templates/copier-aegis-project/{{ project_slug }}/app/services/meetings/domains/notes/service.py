@@ -8,6 +8,7 @@ at it; a pass that fails keeps the notes it had, with why.
 """
 
 from collections.abc import Iterable
+from datetime import timedelta
 from typing import Any
 
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -33,8 +34,20 @@ from app.services.meetings.models import (
 )
 
 SUMMARY = "summary"
+# How long after the bot has left its notes may still come.
+NOTES_WITHIN = timedelta(minutes=5)
 # The parts of ``Notes`` kept as items, in the order they read.
 PARTS = tuple(name for name in Notes.model_fields if name != SUMMARY)
+
+
+def notes_due(meeting: Meeting, kept: KeptNotes | None) -> bool:
+    """The bot left lately and has kept no notes, nor why not: it is writing
+    them, in whichever process it ran (``WRITING`` is only this one's).
+
+    ponytail: told by the time since; a bot stopped as it left writes none,
+    and they read as being written until then. Mark the row if that bites."""
+    left = meeting.left_at
+    return kept is None and left is not None and utcnow() - left < NOTES_WITHIN
 
 
 def in_parts(notes: Notes) -> list[tuple[str, list[NoteItem]]]:

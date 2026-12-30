@@ -13,6 +13,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services import change_queue
 from app.services.change_queue.schemas import PendingChangeResponse
+from app.services.meetings.domains import changes
 from app.services.meetings.domains.tracked import board, sorter
 from app.services.meetings.domains.tracked.service import SORTING
 from app.services.meetings.service import (
@@ -28,6 +29,7 @@ from app.services.tracker.service import (
     NEW_MILESTONE,
     TrackerService,
 )
+from tests._changes import announced
 from tests._meetings import OTHER, answering, ended, metering, prompt_of
 from tests._meetings_tracked import Answer, synced_repo
 from tests._tracker import REPO, FakeRepo
@@ -68,7 +70,8 @@ class Room:
     ) -> None:
         given = answer if isinstance(answer, Exception) else answer(lines)
         self.asked = answering(self.monkeypatch, given)
-        await sorter.sort_meeting(meeting)
+        heard = await announced(sorter.sort_meeting(meeting))
+        assert changes.meeting(meeting) in heard
 
     async def read(self, meeting: int) -> TrackedRecord:
         return await read_tracked(MeetingsService(self.db, None), meeting)

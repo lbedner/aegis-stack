@@ -9,8 +9,10 @@ from typing import Any
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.meetings.domains import changes
 from app.services.meetings.domains.notes import writer as notes
 from app.services.meetings.service import WRITING, MeetingsService
+from tests._changes import announced
 from tests._meetings import MEET, answering, metering, said
 
 
@@ -58,7 +60,8 @@ async def test_each_item_cites_the_lines_it_came_from(
         },
     )
 
-    await notes.write_notes(meeting_id)
+    written = notes.write_notes(meeting_id)
+    assert await announced(written) == {changes.meeting(meeting_id)}
 
     kept = (await _kept(async_db_session, meeting_id)).notes
     assert kept.summary == "Ada writes the docs."

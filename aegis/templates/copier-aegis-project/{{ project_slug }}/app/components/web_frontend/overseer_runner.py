@@ -63,7 +63,7 @@ PARTIALS = "/partials/overseer/runner"
 DRAWER = "pages/overseer/runner/_drawer.html"
 # What of it changes while a run goes, sent again as it does
 # (``drawer_events``): as ``RUN_EVENT``, then ``RUN_DONE`` once it is back,
-# which closes the stream; read again every ``LIVE_SECONDS``.
+# which closes the stream; at most every ``LIVE_SECONDS``.
 DRAWER_LIVE = "pages/overseer/runner/_drawer_live.html"
 RUN_EVENT, RUN_DONE = "run", "run-done"
 LIVE_SECONDS = 2.0
@@ -386,11 +386,11 @@ async def drawer(
 
 def drawer_events(run_id: int, max_frames: int | None = None) -> AsyncIterator[str]:
     """A run's drawer over SSE: what changes while it, or a push of its
-    branch, goes, sent again only when it does, until both are back
-    (``until_done``). Its runner posts by
-    HTTP and nothing announces a change, so the run is read each round.
+    branch, goes, read again as any run is said to change (``runs.RUNS``,
+    ``runs.STEPS``: its push is a run of its own) and sent when it did,
+    until both are back (``until_done``).
 
-    ponytail: each round reads and renders its whole session (up to
+    ponytail: each read takes and renders its whole session (up to
     ``MOST_STEPS`` lines) to find what changed; send only the lines past the
     last one sent (a ``beforeend`` swap) when sessions grow that long."""
 
@@ -402,4 +402,5 @@ def drawer_events(run_id: int, max_frames: int | None = None) -> AsyncIterator[s
             return {}, False
         return {RUN_EVENT: fragment(DRAWER_LIVE, **context)}, context["follow"]
 
-    return until_done(live, RUN_DONE, LIVE_SECONDS, max_frames)
+    names = (runs.RUNS, runs.STEPS)
+    return until_done(live, RUN_DONE, names, max_frames, rest=LIVE_SECONDS)

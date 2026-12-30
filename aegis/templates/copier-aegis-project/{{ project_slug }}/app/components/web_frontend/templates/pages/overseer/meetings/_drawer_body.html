@@ -4,16 +4,16 @@
    accounts here: ``owners``),
    then the same notes and transcript as the Meetings page (_sections.html),
    with the meeting's threads loaded between them (_threads_body.html).
-   While something is still happening it re-reads itself every few
-   seconds, as the page does. #}
+   While something is still happening it re-reads itself as it changes,
+   as the page does. #}
 {% from "components/macros/layout.html" import facts %}
 {% from "components/macros/form.html" import action, primary_button, select %}
 {% from "pages/meetings/_macros.html" import follow, bot_steps, failure, status_line %}
 {% set base = prefix ~ "/" ~ meeting.id %}
 {% set with_threads = true %}
 {% set owner = (owners|default([]))|selectattr("id", "equalto", meeting.owner_user_id)|map(attribute="name")|first %}
-<div id="meeting-body" data-drawer-wide class="space-y-6"
-     {% if following %}{{ follow(base ~ "/body") }}{% endif %}>
+<div id="meeting-body" data-drawer-wide class="space-y-6">
+  {% if following %}{{ follow("meeting-body", base, since) }}{% endif %}
   <div class="flex flex-wrap items-center justify-between gap-3">
     <span class="flex items-center gap-3">{{ status_line(status, length) }}</span>
     <span class="flex items-center gap-2">

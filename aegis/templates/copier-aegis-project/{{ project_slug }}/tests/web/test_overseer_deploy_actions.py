@@ -16,6 +16,7 @@ from app.components.deploy.protocol import PROTOCOL, PROVISION_STEPS, is_kept, k
 from app.components.web_frontend import overseer_deploy_actions as actions
 from app.components.web_frontend import overseer_deploy_form as deploy_form
 from app.components.web_frontend import overseer_secrets
+from app.components.web_frontend.overseer_live import CHANGED, frame
 from app.core import exposure, secrets
 from app.core.config import settings
 from app.services.system import hosting
@@ -608,7 +609,24 @@ def test_without_a_catalog_it_asks_the_agent_and_waits(
     assert agent.LAST not in redis.strings
     one(form, "[data-waiting] progress:not([value])")  # a bar, moving
     assert form.get("hx-get") == f"{CATALOG_URL}?job={request['job_id']}"
-    assert form.get("hx-trigger") == "every 1s"
+    assert form.get("hx-trigger") == "sse:changed"
+    assert form.get("sse-connect") == f"{actions.ANSWER}?job={request['job_id']}"
+
+
+async def test_a_part_is_rung_once_the_agent_answers(
+    redis: FakeRedis, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While it works nothing is sent; once its answer is kept (or its job
+    is gone, which the part then says) the part loads again."""
+    _form(TestClient(app))
+    (request,) = _queued(redis)
+
+    monkeypatch.setattr(actions, "INTERVAL_SECONDS", 0.0)
+    working = actions.answer_events(request["job_id"], max_frames=1)
+    assert await sent_events(working) == []
+
+    gone = await sent_events(actions.answer_events("0" * 32, max_frames=1))
+    assert gone == [frame(CHANGED, CHANGED)]
 
 
 def test_a_poll_while_the_agent_works_leaves_the_bar_running(

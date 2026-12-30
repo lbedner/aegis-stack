@@ -25,6 +25,7 @@ from app.components.runner.models import (
 )
 from app.components.runner.protocol import CALLED, KEEP, PUSH, RETURNED, SAID, Line
 from app.core.time import utcnow
+from tests._changes import announced
 from tests._runner import ISSUE, a_run, answered, asked, claimed, late, someone_else
 
 
@@ -716,3 +717,36 @@ async def test_what_an_agent_says_is_kept_with_its_keys_hidden(
         "Bash export GITHUB_TOKEN=[redacted]",
         "Used api_key=[redacted]",
     )
+
+
+async def test_every_process_hears_a_run_change(
+    async_db_session: AsyncSession,
+) -> None:
+    """What stands differently is ``RUNS``; what its agent is doing, which
+    only the run's own drawer shows, is ``STEPS``."""
+    db = async_db_session
+    assert await announced(asked(db)) == {runs.RUNS}
+    run = (await db.exec(select(RunnerRun))).one()
+    assert await announced(claimed(db, run)) == {runs.RUNS}
+    line = Line(kind=SAID, text="Looking.")
+    heard = runs.hear(db, run.id or 0, None, "laptop", [line])
+    assert await announced(heard) == {runs.STEPS}
+    noted = runs.note(db, None, run.session_id or "", "Bash ls")
+    assert await announced(noted) == {runs.STEPS}
+    back = runs.finish(db, run.id or 0, None, "Fixed.", ok=True, runner="laptop")
+    assert await announced(back) == {runs.RUNS}
+
+
+async def test_a_run_stopped_or_given_up_on_is_announced(
+    async_db_session: AsyncSession,
+) -> None:
+    db = async_db_session
+    await asked(db)
+    stopped = runs.stop(db, ISSUE, ["acme/app#12"])
+    assert await announced(stopped) == {runs.RUNS}
+    assert await announced(runs.fail_abandoned(db)) == set()
+
+    long_ago = utcnow() - timedelta(days=2)
+    db.add(a_run(status=CLAIMED, runner="laptop", claimed_at=long_ago))
+    await db.commit()
+    assert await announced(runs.fail_abandoned(db)) == {runs.RUNS}

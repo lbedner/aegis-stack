@@ -1,15 +1,18 @@
 """The bot's run as kept on its meeting row: every status change, the
 heartbeat that tells a live run from a stopped one, failing the runs that
-stopped, the captions as transcript lines, and what it did on the page. Each commits: a run holds
-no session across a slow browser step."""
+stopped, the captions as transcript lines, and what it did on the page.
+Each commits (a run holds no session across a slow browser step), then
+announces the meeting (``domains.changes``) where a page shows it."""
 
 from datetime import timedelta
 from typing import Any
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.series_changes import announce
 from app.core.time import utcnow
 from app.services.meetings import queries
+from app.services.meetings.domains import changes
 from app.services.meetings.domains.moments import service as moments
 from app.services.meetings.domains.moments.detectors import Before
 from app.services.meetings.domains.people import participants
@@ -51,6 +54,8 @@ async def transition(
         values["failure_reason"] = None if reason is None else fitted(reason)
     moved = await queries.move(db, meeting_id, from_, values)
     await db.commit()
+    if moved:
+        await changes.moved(meeting_id)
     return moved
 
 
@@ -69,7 +74,9 @@ async def fail_interrupted(db: AsyncSession) -> int:
     stale = utcnow() - timedelta(seconds=STALE_SECONDS)
     failed = await queries.fail_stale(db, IN_PROGRESS, stale)
     await db.commit()
-    return failed
+    if failed:
+        await changes.moved(*failed)
+    return len(failed)
 
 
 async def write_captions(
@@ -131,6 +138,7 @@ async def write_captions(
     await moments.ask_for_new(db, made)
     found = [(m.id or 0, m.kind) for m in made]  # read before the commit expires them
     await db.commit()
+    await announce(changes.meeting(meeting_id))
     return found
 
 
@@ -141,3 +149,4 @@ async def keep_steps(db: AsyncSession, meeting_id: int, steps: list[Took]) -> No
         for step, how, seen, at in steps
     )
     await db.commit()
+    await announce(changes.meeting(meeting_id))

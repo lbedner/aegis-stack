@@ -10,9 +10,11 @@ model is pydantic-ai's ``TestModel``: what is under test is the plumbing."""
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.meetings.domains import changes
 from app.services.meetings.domains.actions.runs import ask
 from app.services.meetings.domains.moments import clean
 from app.services.meetings.domains.moments.service import moments_of
+from tests._changes import announced
 from tests._meetings import a_meeting, answering, metering, said
 
 
@@ -49,7 +51,8 @@ async def test_the_cards_worth_asking_are_kept_and_named_by_topic(
         },
     )
 
-    await clean.clean_up(meeting_id)
+    cleaned = clean.clean_up(meeting_id)
+    assert await announced(cleaned) == {changes.meeting(meeting_id)}
 
     kept = await moments_of(async_db_session, meeting_id)
     assert [(card.id, card.topic) for card in kept] == [

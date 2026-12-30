@@ -7,6 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from fastapi.responses import HTMLResponse
 
+from app.components.web_frontend.overseer_live import Marked
 from app.components.web_frontend.overseer_meetings import PARTIALS
 from app.components.web_frontend.rendering import fragment
 from app.components.web_frontend.routes.partials.changes import card_views
@@ -25,7 +26,7 @@ Viewer = Annotated[int | None, Depends(get_owner_user_id)]
 
 
 async def _tab(
-    svc: MeetingsService, meeting_id: int, viewer: int | None
+    svc: MeetingsService, meeting_id: int, viewer: int | None, since: str
 ) -> HTMLResponse:
     """The cards are the meeting's owner's to decide: another admin reads
     them. While it is being sorted there are none to show."""
@@ -39,18 +40,24 @@ async def _tab(
             cards=cards,
             theirs=any(card.theirs and card.status == "pending" for card in cards),
             url=f"{PARTIALS}/{meeting_id}/tracked",
+            base=f"{PARTIALS}/{meeting_id}",
+            since=since,
         )
     )
 
 
 @router.get("/{meeting_id}/tracked", response_class=HTMLResponse)
-async def tracked(meeting_id: int, svc: Every, viewer: Viewer) -> HTMLResponse:
+async def tracked(
+    meeting_id: int, svc: Every, viewer: Viewer, since: Marked
+) -> HTMLResponse:
     with as_http():
-        return await _tab(svc, meeting_id, viewer)
+        return await _tab(svc, meeting_id, viewer, since)
 
 
 @router.post("/{meeting_id}/tracked", response_class=HTMLResponse)
-async def sort(meeting_id: int, svc: Every, viewer: Viewer) -> HTMLResponse:
+async def sort(
+    meeting_id: int, svc: Every, viewer: Viewer, since: Marked
+) -> HTMLResponse:
     with as_http():
         await sort_again(svc, meeting_id)
-        return await _tab(svc, meeting_id, viewer)
+        return await _tab(svc, meeting_id, viewer, since)

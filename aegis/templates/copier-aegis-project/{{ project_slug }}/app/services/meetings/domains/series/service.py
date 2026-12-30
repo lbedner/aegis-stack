@@ -72,11 +72,12 @@ class SeriesService:
         line it was said in."""
         series = await self.get(series_id)
         owner, link = series.owner_user_id, series.link
+        # Before what it writes is read: one done meanwhile is still followed.
+        writing = (owner, link) in THEMING
         notes = await notes_of(self.db, series)
         lines = {n for kind in PARTS for p in getattr(notes, kind) for n in p.lines}
         cited = await quotes(self.db, lines)
         meetings = await self.meetings(series)
-        writing = (owner, link) in THEMING
         return SeriesRecord(
             series=series,
             name=series_name(series),

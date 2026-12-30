@@ -2042,6 +2042,7 @@ SERVICES: dict[str, ServiceSpec] = {
                 "tests/services/test_meetings_kept.py",
                 "tests/services/test_meetings_bot.py",
                 "tests/services/test_meet_page.py",
+                "tests/services/test_meetings_changes.py",
                 "tests/services/test_meetings_card.py",
                 "tests/services/test_meetings_tile.py",
                 "tests/services/test_meetings_login.py",

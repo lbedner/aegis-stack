@@ -61,6 +61,57 @@ CPU, and similar values still need a bounded server-side sampling cadence.
 Jobs and worker lifecycle events can publish immediately because those changes
 already originate inside the application.
 
+## Following something saved
+
+A page that shows a row somebody else changes (a run, a meeting under way) is
+told when it does. Nothing asks on a timer, from the browser or the server.
+
+Whatever saves the row announces it once it has committed:
+
+```python
+from app.core.series_changes import announce
+
+await db.commit()
+await announce("runs")
+```
+
+Only the name is announced, never what changed: what hears it reads again. It
+goes over a Redis stream where the stack has Redis, so the webserver hears the
+worker; without it, only the same process does. Redis not answering is logged
+and never fails the save.
+
+An open page follows names in one of two ways, both in `overseer_live`:
+
+- **`followed(render, names, rest=...)`** sends the page its HTML, read again
+  each time one of `names` is announced and sent when it changed. Overseer's
+  meetings list is one. **`until_done`** is the same for something that ends,
+  and closes the stream when it does: a runner run's drawer.
+- **`rings(names, since)`** sends no HTML, only a `changed` event, for a part
+  of a page that already has a route of its own to read itself from:
+
+  ```html
+  <div id="note">
+    <div id="note-changes" hx-preserve hidden hx-ext="sse"
+         sse-connect="/notes/7/events?since={{ since }}"
+         hx-get="/notes/7/body" hx-trigger="sse:changed"
+         hx-target="#note" hx-swap="outerHTML"></div>
+    ...
+  </div>
+  ```
+
+  `hx-preserve` keeps the one stream over each swap, and a body that comes back
+  without it closes it. `since` is where the changes stood before the page was
+  read (`series_changes.mark()`, or `since: Marked` on a route), so a change
+  made before the stream opens still rings. The meeting pages do this through
+  their `follow` macro.
+
+Each reads at most once per `rest` seconds, however much is announced, and once
+every 15 seconds with nothing heard (`RECHECK_SECONDS`), for a stack without
+Redis whose change was made in another process.
+
+A browser on HTTP/1.1 opens six connections to a server at most, over all its
+tabs, and every open stream is one: close it once there is nothing to follow.
+
 ## Time series and live charts
 
 Anything the app polls or counts can be kept as a time series and charted

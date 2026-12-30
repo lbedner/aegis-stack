@@ -145,9 +145,9 @@ async def status_of(db: AsyncSession, meeting_id: int) -> str | None:
 
 async def fail_stale(
     db: AsyncSession, statuses: Iterable[MeetingStatus], seen_before: datetime
-) -> int:
+) -> list[int]:
     """Fail every meeting in one of ``statuses`` whose run last beat before
-    ``seen_before`` (or never); how many."""
+    ``seen_before`` (or never): their ids."""
     result = await db.exec(  # type: ignore[call-overload]
         update(Meeting)
         .where(
@@ -158,8 +158,9 @@ async def fail_stale(
             status=MeetingStatus.FAILED,
             failure_reason="The app stopped during the meeting",
         )
+        .returning(col(Meeting.id))
     )
-    return result.rowcount
+    return [meeting_id for (meeting_id,) in result.all()]
 
 
 async def update_lines(db: AsyncSession, changed: list[dict[str, Any]]) -> None:

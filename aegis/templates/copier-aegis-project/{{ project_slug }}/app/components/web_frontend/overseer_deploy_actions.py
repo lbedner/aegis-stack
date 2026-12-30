@@ -28,7 +28,7 @@ from app.services.system import hosting
 from app.services.system.job_store import KEEP_SECONDS
 from app.services.system.jobs import JobSnapshot
 
-from .overseer_live import fragment_events
+from .overseer_live import CHANGED, fragment_events, fragments_events
 from .rendering import fragment, status_cell, with_query
 
 EVENTS = "/overseer/events/deployments/job"
@@ -37,6 +37,7 @@ PARTIALS = "/partials/overseer/deployments"
 JOB = "pages/overseer/deployments/_job.html"
 PAGE = "/overseer/deployments"  # the Deployments page (its nav item's url)
 JOBS_URL = f"{PAGE}/jobs"  # a job's own page: ?job=<id>
+ANSWER = f"{PARTIALS}/answer"  # a part told that the agent answered it
 INTERVAL_SECONDS = 1.0
 AGENT_COMMAND = "aegis deploy-agent"
 CD_COMMAND = "aegis deploy-cd-setup"
@@ -296,3 +297,47 @@ def asked_from_card(action: str) -> bool:
     """An action the card's buttons ask (each its job, titled): ``TITLES``,
     the protocol's actions that are not ``kept``."""
     return action in TITLES
+
+
+async def listening() -> dict[str, Any]:
+    """The listening agent's heartbeat; refused when none is, or one older
+    than this app."""
+    beat = await deploy_agent.agent()
+    if beat is None:
+        raise RefusedError(f"No deploy agent is listening: start {AGENT_COMMAND}.")
+    if deploy_agent.stale(beat):
+        raise RefusedError(deploy_agent.STALE)
+    return beat
+
+
+async def working(job: str) -> None:
+    """The agent is still on ``job``; RefusedError, saying why, once it is
+    not: done (what it found is kept, or was), failed, gone, or the agent
+    stopped, so nothing waits forever."""
+    asked = await deploy_agent.job(job)
+    if asked is None or asked.status == "done":
+        raise RefusedError("The deploy agent's answer is gone: ask again.")
+    if asked.status == "failed":
+        action = deploy_agent.action_of(asked)
+        raise RefusedError(asked.error or f"The deploy agent could not {action}.")
+    await listening()
+
+
+def answer_events(job: str, max_frames: int | None = None) -> AsyncIterator[str]:
+    """``CHANGED``, once, when the agent is done with ``job`` (``working``):
+    the part waiting on it asks for itself again, and shows what was found
+    or why not.
+
+    ponytail: the job is read here every ``INTERVAL_SECONDS``: the agent is
+    the aegis CLI on the developer's machine, whose release may be older
+    than this app, so its jobs are not announced. Announce them
+    (``series_changes``) once its protocol says it does."""
+
+    async def told() -> dict[str, str]:
+        try:
+            await working(job)
+        except RefusedError:
+            return {CHANGED: CHANGED}
+        return {}
+
+    return fragments_events(told, INTERVAL_SECONDS, max_frames, done=CHANGED)

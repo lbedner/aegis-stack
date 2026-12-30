@@ -21,16 +21,13 @@ from tests.core._compose import entrypoint_calls, render
 # container's main process with nothing under it.
 RELOADER = "python -m app.entrypoints.reloading /code/app"
 SCHEDULER = "python -m app.entrypoints.scheduler"
-# Not arq's own CLI: it needs a running loop, a RuntimeError on Python 3.14,
-# and its watch flag re-runs the worker without importing anything again.
-# Both branches run one entrypoint, as a command only dev runs is a command
-# only dev has tested.
+# No engine's own CLI: none sets up tracing before it imports the queue, and
+# arq's needs a running loop, a RuntimeError on Python 3.14. Dev and the rest
+# run one entrypoint, as a command only dev runs is a command only dev has
+# tested.
 ARQ = "python -m app.entrypoints.worker system"
-TASKIQ = "taskiq worker app.components.worker.queues.system:broker --workers"
-DRAMATIQ = (
-    "dramatiq app.components.worker.broker app.components.worker.queues.system"
-    " --queues system --processes 2 --threads"
-)
+TASKIQ = f"{ARQ} --workers"
+DRAMATIQ = f"{ARQ} --processes 2 --threads"
 
 
 DEV = {"APP_ENV": "dev"}

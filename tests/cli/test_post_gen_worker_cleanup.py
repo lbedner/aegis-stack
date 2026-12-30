@@ -22,7 +22,7 @@ EVERY_BACKEND = (
     "app/services/system/health_worker",
 )
 NOT_ARQ = ("app/components/worker/broker", "app/components/worker/middleware")
-ARQ_ONLY = (f"{QUEUES}/mine", "app/entrypoints/worker")
+ARQ_ONLY = (f"{QUEUES}/mine", "app/components/worker/arq_hooks")
 
 
 @pytest.mark.parametrize("backend", WorkerBackends.ALL)

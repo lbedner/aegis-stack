@@ -1,3 +1,86 @@
+{%- if worker_backend == "taskiq" -%}
+#!/usr/bin/env python3
+"""
+Worker entrypoint for {{ project_name }}.
+
+Runs TaskIQ's own worker command on one queue. Not ``taskiq worker``
+directly: that imports the queue, and ``app.services`` with it, before
+anything could set up tracing. Each worker process sets it up as it starts:
+a forked one has this module's, any other imports this module first.
+
+    python -m app.entrypoints.worker system --workers 2
+"""
+
+import sys
+
+# Observability bootstrap BEFORE the app imports: auto-tracing installs an
+# import hook, so it must run while app.services is still unimported.
+try:
+    from app.components.backend.middleware.logfire_tracing import (
+        install_auto_tracing,
+    )
+except ImportError:  # observability component not installed
+    pass
+else:
+    install_auto_tracing(unit="worker")
+
+from taskiq.cli.worker.cmd import WorkerCMD  # noqa: E402
+
+from app.core.constants import QueueName  # noqa: E402
+
+
+def main(queue: str = QueueName.SYSTEM, *options: str) -> int | None:
+    """Run one queue's broker, with any ``options`` of ``taskiq worker``."""
+    broker = f"app.components.worker.queues.{queue}:broker"
+    return WorkerCMD().exec([broker, *options])
+
+
+if __name__ == "__main__":
+    sys.exit(main(*sys.argv[1:]))
+{%- elif worker_backend == "dramatiq" -%}
+#!/usr/bin/env python3
+"""
+Worker entrypoint for {{ project_name }}.
+
+Runs Dramatiq's own command on one queue. Not ``dramatiq`` directly: that
+imports the queue, and ``app.services`` with it, before anything could set
+up tracing. Each worker process sets it up as it starts: a forked one has
+this module's, any other imports this module first.
+
+    python -m app.entrypoints.worker system --processes 2 --threads 8
+"""
+
+import sys
+
+# Observability bootstrap BEFORE the app imports: auto-tracing installs an
+# import hook, so it must run while app.services is still unimported.
+try:
+    from app.components.backend.middleware.logfire_tracing import (
+        install_auto_tracing,
+    )
+except ImportError:  # observability component not installed
+    pass
+else:
+    install_auto_tracing(unit="worker")
+
+from dramatiq import cli  # noqa: E402
+
+from app.core.constants import QueueName  # noqa: E402
+
+
+def main(queue: str = QueueName.SYSTEM, *options: str) -> int:
+    """Run one queue, with any ``options`` of ``dramatiq``."""
+    # The broker first, then the queue: importing it registers its actors.
+    modules = ["app.components.worker.broker", f"app.components.worker.queues.{queue}"]
+    command = [*modules, "--queues", queue, *options]
+    # On a reload (``--watch``, SIGHUP) dramatiq runs ``sys.argv`` as a command.
+    sys.argv = [sys.executable, "-m", "app.entrypoints.worker", queue, *options]
+    return cli.main(cli.make_argument_parser().parse_args(command))
+
+
+if __name__ == "__main__":
+    sys.exit(main(*sys.argv[1:]))
+{%- else -%}
 #!/usr/bin/env python3
 """
 Worker entrypoint for {{ project_name }}.
@@ -89,3 +172,4 @@ if __name__ == "__main__":
         # on every edit, and a page of traceback per save is how a log
         # nobody reads gets made.
         pass
+{%- endif %}

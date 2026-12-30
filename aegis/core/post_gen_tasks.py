@@ -121,7 +121,6 @@ def remove_dir(project_path: Path, dirpath: str) -> None:
 
 # Files only an arq worker runs. See cleanup_worker_backend_files.
 ARQ_ONLY_FILES = (
-    "app/entrypoints/worker.py",
     "tests/components/test_worker_entrypoint.py",
     # The queues' shared lifecycle hooks: arq has no middleware.
     "app/components/worker/arq_hooks.py",
@@ -243,9 +242,7 @@ def cleanup_worker_backend_files(project_path: Path, worker_backend: str) -> Non
     if not queues_dir.exists():
         return
 
-    # arq's CLI cannot start its own event loop on Python 3.14, so arq
-    # stacks run through app/entrypoints/worker.py. taskiq and dramatiq
-    # start theirs; their stacks must not carry an arq module nothing
+    # taskiq and dramatiq stacks must not carry an arq module nothing
     # runs, whose ``import arq`` would fail there.
     if worker_backend != WorkerBackends.ARQ:
         for rel in ARQ_ONLY_FILES:

@@ -32,3 +32,27 @@ def test_the_web_process_alone_traces_the_ui(module: str, traces_it: bool) -> No
     tracing = "app/components/backend/middleware/logfire_tracing.py.jinja"
     shared = assigned(render(tracing, **answers), "SERVICE_MODULES")
     assert shared and UI not in ast.unparse(shared)
+
+
+@pytest.mark.parametrize("backend", ["arq", "taskiq", "dramatiq"])
+def test_every_engines_worker_is_traced_before_the_app_is_imported(
+    backend: str,
+) -> None:
+    """Only arq's was. A service already imported is not traced, so nothing
+    but the tracing itself is imported from the app first."""
+    entrypoint = render(
+        "app/entrypoints/worker.py.jinja",
+        include_worker=True,
+        include_observability=True,
+        worker_backend=backend,
+    )
+    body = ast.parse(entrypoint).body
+    [bootstrap] = [
+        i
+        for i, node in enumerate(body)
+        if 'install_auto_tracing(unit="worker")' in ast.unparse(node).replace("'", '"')
+    ]
+    assert not any(
+        isinstance(node, ast.ImportFrom) and (node.module or "").startswith("app.")
+        for node in body[:bootstrap]
+    )

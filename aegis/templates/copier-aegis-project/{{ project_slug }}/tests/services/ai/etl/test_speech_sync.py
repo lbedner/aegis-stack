@@ -4,6 +4,7 @@ inference engine's chat models, so the catalog lists it beside the cloud
 voices."""
 
 from collections.abc import Iterator
+from dataclasses import fields
 
 import pytest
 from sqlmodel import Session, select
@@ -93,9 +94,23 @@ async def test_no_server_set_or_answering_adds_nothing_and_is_no_error(
 
 
 def test_a_tally_merged_in_adds_every_count_and_error() -> None:
-    """The speech server's tally joins the engine's whole."""
-    total = SyncResult(models_added=1, prices_synced=2, errors=["a"])
-    total.merge(SyncResult(models_added=3, prices_synced=4, errors=["b"]))
+    """The speech server's tally joins the engine's whole.
 
-    assert (total.models_added, total.prices_synced) == (4, 6)
+    Every count gets a value of its own, so a merge that drops or swaps one
+    fails. The counts come from the dataclass, so a new one is covered too.
+    """
+    # Arrange
+    counts = [f.name for f in fields(SyncResult) if f.name != "errors"]
+    total = SyncResult(**{name: n for n, name in enumerate(counts, 1)})
+    other = SyncResult(**{name: 10 * n for n, name in enumerate(counts, 1)})
+    total.errors, other.errors = ["a"], ["b"]
+
+    # Act
+    total.merge(other)
+
+    # Assert
+    assert counts
+    assert {name: getattr(total, name) for name in counts} == {
+        name: 11 * n for n, name in enumerate(counts, 1)
+    }
     assert total.errors == ["a", "b"]

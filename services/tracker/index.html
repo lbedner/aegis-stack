@@ -1121,6 +1121,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../components/backend/webhooks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Webhooks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../components/backend/cache/" class="md-nav__link">
         
   
@@ -5859,6 +5887,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#as-it-happens" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        As It Happens
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#changing-whats-tracked" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7281,6 +7320,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#as-it-happens" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        As It Happens
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#changing-whats-tracked" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7356,7 +7406,7 @@
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>my-app<span class="w"> </span>tracker<span class="w"> </span>sync
 </span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>my-app<span class="w"> </span>tracker<span class="w"> </span>items<span class="w"> </span>--state<span class="w"> </span>open<span class="w"> </span>--label<span class="w"> </span>bug
 </span></code></pre></div>
-<p>The tracker requires the <code>database</code> component. With the <code>scheduler</code>, every source is read again every 15 minutes; without it, a source syncs when you ask.</p>
+<p>The tracker requires the <code>database</code> component. With the <code>scheduler</code>, every source is read again every 15 minutes; without it, a source syncs when you ask. Add a <a href="#as-it-happens">webhook</a> and it is read as soon as something changes, with either.</p>
 </div>
 <h2 id="what-you-get">What You Get</h2>
 <ul>
@@ -7378,6 +7428,13 @@
 <p class="admonition-title">Private repos through a connected account</p>
 <p>Connecting asks for no more than sign-in does, which reads public repos. For private ones add <code>?private=1</code>: GitHub's only scope that reads them, <code>repo</code>, can also write to them. The tracker writes only what someone approves. A fine-grained token is the narrower choice.</p>
 </div>
+<h2 id="as-it-happens">As It Happens</h2>
+<p>A repo's webhook has it read again within seconds of an issue, milestone or pull request changing there. <a href="../../components/backend/webhooks/#github">Set one up</a>, with those three events ticked. The event only says something changed: what is kept is read from GitHub, as in any other sync.</p>
+<ul>
+<li>A source is never read twice at once. Asked while it is being read, by an event, the schedule or a person, it is read once more after.</li>
+<li>An open Tracker page in Overseer shows a sync as it lands.</li>
+<li>The 15-minute sync stays, for an event that never came.</li>
+</ul>
 <h2 id="changing-whats-tracked">Changing What's Tracked</h2>
 <p>The tracker hooks into the system you already use, so a change is made there: a new item in a GitHub repo is a GitHub issue, never a copy kept here. Six changes can be proposed:</p>
 <table>

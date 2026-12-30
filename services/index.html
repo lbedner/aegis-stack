@@ -1121,6 +1121,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../components/backend/webhooks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Webhooks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../components/backend/cache/" class="md-nav__link">
         
   
@@ -7699,6 +7727,11 @@ not what it is called:</p>
 <tr>
 <td><code>user_hooks.py</code></td>
 <td>what it says as a user is deleted: <code>keeps_user(db, user_id)</code> gives the reason they cannot be yet, or <code>None</code>; <code>forget_user(db, user_id)</code> lets go of its rows before a permanent delete, and may return a list of what to await once it is committed. A service has either or both</td>
+<td>optional</td>
+</tr>
+<tr>
+<td><code>event_hooks.py</code></td>
+<td>what it does when an outside system says something happened: <code>LISTENERS</code>, each a <code>Listener</code> (<code>app.core.webhooks</code>), see <a href="../components/backend/webhooks/">Webhooks</a></td>
 <td>optional</td>
 </tr>
 <tr>

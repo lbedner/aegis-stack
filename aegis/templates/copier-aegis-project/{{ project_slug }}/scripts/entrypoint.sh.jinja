@@ -91,9 +91,6 @@ elif [ "$run_command" = "worker" ]; then
     queue_type="${1:-system}"  # Default to system queue if not specified
     shift
 
-    # Build the module path for the broker
-    broker_module="app.components.worker.queues.${queue_type}:broker"
-
     # Worker processes (default: 2) - controls parallelism for CPU-bound tasks
     worker_processes="${WORKER_PROCESSES:-2}"
 
@@ -116,23 +113,18 @@ elif [ "$run_command" = "worker" ]; then
     if worker_watch && "${RUN[@]}" python -c "import watchfiles" 2>/dev/null; then
         echo "Starting ${queue_type} taskiq worker with auto-reload (1 process, forkserver disabled)..."
         exec "${RUN[@]}" python -m app.entrypoints.reloading /code/app \
-            taskiq worker "${broker_module}" --workers 1 --max-async-tasks "${concurrency}" "$@"
+            python -m app.entrypoints.worker "${queue_type}" --workers 1 --max-async-tasks "${concurrency}" "$@"
     fi
 
     # watchfiles ships via uvicorn[standard] (not guaranteed in every
     # stack shape) - a missing watcher must not stop the worker.
     echo "Starting ${queue_type} taskiq worker with ${worker_processes} processes, ${concurrency} jobs each..."
-    exec "${RUN[@]}" taskiq worker "${broker_module}" --workers "${worker_processes}" \
+    exec "${RUN[@]}" python -m app.entrypoints.worker "${queue_type}" --workers "${worker_processes}" \
         --max-async-tasks "${concurrency}" "$@"
 {%- elif worker_backend == "dramatiq" %}
     # Worker component using Dramatiq
     queue_type="${1:-system}"  # Default to system queue if not specified
     shift
-
-    # Broker module + queue module (dramatiq discovers actors by importing modules).
-    # broker_dramatiq.py is renamed to broker.py during post-generation.
-    broker_module="app.components.worker.broker"
-    queue_module="app.components.worker.queues.${queue_type}"
 
     # Worker processes, and threads per process: the queue's concurrency.
     worker_processes="${WORKER_PROCESSES:-2}"
@@ -143,11 +135,11 @@ elif [ "$run_command" = "worker" ]; then
     # any backend in dev should feel the same.
     if worker_watch; then
         echo "Starting ${queue_type} dramatiq worker with auto-reload (${worker_processes} processes, ${worker_threads} threads)..."
-        exec "${RUN[@]}" dramatiq "${broker_module}" "${queue_module}" --queues "${queue_type}" \
+        exec "${RUN[@]}" python -m app.entrypoints.worker "${queue_type}" \
             --processes "${worker_processes}" --threads "${worker_threads}" --watch /code/app "$@"
     else
         echo "Starting ${queue_type} dramatiq worker with ${worker_processes} processes, ${worker_threads} threads..."
-        exec "${RUN[@]}" dramatiq "${broker_module}" "${queue_module}" --queues "${queue_type}" \
+        exec "${RUN[@]}" python -m app.entrypoints.worker "${queue_type}" \
             --processes "${worker_processes}" --threads "${worker_threads}" "$@"
     fi
 {%- else %}

@@ -483,14 +483,14 @@ def test_a_postgres_scheduler_brings_its_database_and_schema(
         (
             "worker[arq]",
             "arq",
-            "python -m app.entrypoints.worker",
+            "from arq.worker import",
             "arq_hooks.for_queue(",
         ),
-        ("worker[taskiq]", "taskiq", '"${RUN[@]}" taskiq worker', "broker.task"),
-        ("worker[dramatiq]", "dramatiq", '"${RUN[@]}" dramatiq', "dramatiq.actor"),
+        ("worker[taskiq]", "taskiq", "from taskiq.cli", "broker.task"),
+        ("worker[dramatiq]", "dramatiq", "from dramatiq import cli", "dramatiq.actor"),
         # The answer is written at init whatever the choice, so a project can
         # hold one before it has a worker.
-        ("worker", "taskiq", '"${RUN[@]}" taskiq worker', "broker.task"),
+        ("worker", "taskiq", "from taskiq.cli", "broker.task"),
     ],
 )
 def test_the_worker_launched_is_the_backend_installed(
@@ -516,7 +516,9 @@ def test_the_worker_launched_is_the_backend_installed(
 
     assert load_copier_answers(project)["worker_backend"] == backend
     assert backend in dependencies_of(project)
-    assert launcher in (project / "scripts/entrypoint.sh").read_text()
+    started = "python -m app.entrypoints.worker"
+    assert started in (project / "scripts/entrypoint.sh").read_text()
+    assert launcher in (project / "app/entrypoints/worker.py").read_text()
     # Its own CLI fails on Python 3.14.
     for name in ("scripts/entrypoint.sh", "Makefile", "pyproject.toml"):
         assert "python -m arq" not in (project / name).read_text(), name

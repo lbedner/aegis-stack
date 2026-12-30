@@ -34,8 +34,8 @@ from tests.core._compose import app_services, compose, entrypoint_calls, render
         (["webserver"], None, "python"),
         (["scheduler"], None, "python"),
         (["worker", "system"], "arq", "python"),
-        (["worker", "system"], "taskiq", "taskiq"),
-        (["worker", "system"], "dramatiq", "dramatiq"),
+        (["worker", "system"], "taskiq", "python"),
+        (["worker", "system"], "dramatiq", "python"),
     ],
 )
 def test_the_program_takes_the_entrypoints_place(

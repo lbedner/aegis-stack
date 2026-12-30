@@ -117,6 +117,9 @@
 
 ### Fixed
 
+- **A TaskIQ or Dramatiq worker sends its traces to Logfire** (#2574). Only
+  arq's did. All three now start through `app/entrypoints/worker.py`, which
+  sets up tracing in each worker process before the queue is imported.
 - **A scheduled job whose code is gone is written to a file before it is
   deleted** (#2524). The scheduler promises that at start, but an earlier step
   had already deleted the ones it could not load, so those were never in the

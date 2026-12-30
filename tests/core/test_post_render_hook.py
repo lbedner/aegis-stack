@@ -28,10 +28,8 @@ VARIANTS = {
     f"{WORKER}/pools_dramatiq.py": "dramatiq",
     f"{WORKER}/pools_taskiq.py": "taskiq",
 }
-# arq's CLI cannot start its own event loop on Python 3.14; the others start
-# theirs, and an import of ``arq`` would fail in their stacks.
+# An import of ``arq`` would fail in the others' stacks.
 ARQ_ONLY = (
-    "app/entrypoints/worker.py",
     "tests/components/test_worker_entrypoint.py",
     f"{WORKER}/arq_hooks.py",
 )

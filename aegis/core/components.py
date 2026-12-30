@@ -206,9 +206,9 @@ COMPONENTS: dict[str, ComponentSpec] = {
             # leaves it. worker_taskiq.py IS here — cleanup removes it.
             primary=[
                 "app/components/worker",
+                "app/entrypoints/worker.py",
                 # arq-only: removed for taskiq and dramatiq by
                 # cleanup_worker_backend_files (see ARQ_ONLY_FILES).
-                "app/entrypoints/worker.py",
                 "tests/components/test_worker_entrypoint.py",
                 ".claude/skills/add-background-job",
                 "app/cli/load_test.py",

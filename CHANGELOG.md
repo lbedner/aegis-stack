@@ -141,6 +141,13 @@
   sets up tracing in each worker process before the queue is imported.
 - **An item opens from a filtered list in Overseer.** On Tracker's Items, with a
   search or a filter set, the address got a second `?` and the item never opened.
+- **A live call past its vendor time limit reopens instead of ending** (#2416).
+  When a provider closes a session on its time limit (`session_expired` /
+  `live_session_expired`), `drive` now reports `expired` instead of `error`
+  and both `live_voice` and the chat call socket open a new session on the same
+  conversation with the same instructions (without re-sending `ready` or the
+  opening greeting on a phone call). Repeated immediate expiries stop after
+  three reopens, and non-limit errors still end the call as before.
 - **A scheduled job whose code is gone is written to a file before it is
   deleted** (#2524). The scheduler promises that at start, but an earlier step
   had already deleted the ones it could not load, so those were never in the

@@ -851,6 +851,165 @@ def test_a_call_into_a_conversation_does_not_meet_them_again() -> None:
     assert chat_live_lines.opening(SimpleNamespace(messages=[])) == ("greeting", {})
 
 
+def test_a_phone_call_reopens_after_its_session_expires(
+    app: FastAPI,
+    ends: tuple[queue.Queue[str], Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the provider ends a phone call's session on ``session_expired``,
+    the socket stays open and a new session takes over on the same
+    conversation without sending ``ready`` or the greeting again."""
+    from pydantic_ai.messages import RealtimeSessionErrorEvent
+
+    monkeypatch.setattr(FakeSession, "voiced", False)
+    monkeypatch.setattr(chat_live, "HEARD_AFTER_ANSWER_SECONDS", 0.0)
+
+    async def drop() -> None:
+        raise ConnectionError("socket closed after limit")
+
+    first = FakeRealtime(
+        [
+            PartEndEvent(
+                index=0, part=SpeechPart(speaker="user", transcript="My name is Sam.")
+            ),
+            PartEndEvent(
+                index=1, part=SpeechPart(speaker="assistant", transcript="Hi Sam.")
+            ),
+            RealtimeTurnCompleteEvent(),
+            RealtimeSessionErrorEvent(
+                message="Your session hit the maximum duration of 60 minutes.",
+                code="session_expired",
+            ),
+            drop,
+        ],
+        after_text=True,
+        ends=True,
+    )
+    second = FakeRealtime(
+        [
+            PartEndEvent(
+                index=0, part=SpeechPart(speaker="user", transcript="Still there?")
+            ),
+            PartEndEvent(
+                index=1, part=SpeechPart(speaker="assistant", transcript="Yes!")
+            ),
+            RealtimeTurnCompleteEvent(),
+        ],
+        after_audio=True,
+    )
+    pool = [first, second]
+    built: list[dict[str, Any]] = []
+
+    async def engine_now() -> tuple[Any, dict[str, Any]]:
+        return ENGINE, {"label": ENGINE.llm.title}
+
+    async def realtime_for(*args: Any, **kwargs: Any) -> Any:
+        built.append(kwargs)
+        return pool.pop(0), kwargs["agent_slug"] or "assistant"
+
+    monkeypatch.setattr(chat_live, "_engine_now", engine_now)
+    monkeypatch.setattr(realtime_calls, "realtime_for", realtime_for)
+
+    heard, on_call_end = ends
+    mount = replace(OVERSEER, bind=None, on_call_end=on_call_end)
+    with _calls(mount).websocket_connect(SOCKET) as ws:
+        ready = ws.receive_json()
+        assert ready["type"] == "ready"
+        ws.send_json({"type": "answered"})
+        # Wait until the second session is wired up.
+        for _ in range(100):
+            if len(built) == 2:
+                break
+            threading.Event().wait(0.01)
+        assert len(built) == 2
+        assert built[1]["conversation"].id == built[0]["conversation"].id
+        assert [m.content for m in built[1]["conversation"].messages] == [
+            "My name is Sam.",
+            "Hi Sam.",
+        ]
+        ws.send_bytes(b"\x10\x20")
+        _, told = _hear(ws, "saved")
+        ws.close()
+        assert heard.get(timeout=5) == "page"
+
+    assert [t["type"] for t in told].count("ready") == 0
+    assert second.live.sent == []  # greeting was not replayed
+    assert second.live.audio == [b"\x10\x20"]  # caller audio reached the new session
+
+
+def test_a_phone_call_still_ends_on_a_non_expiry_error(
+    app: FastAPI,
+    ends: tuple[queue.Queue[str], Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error that is not a session time limit still ends the call."""
+    monkeypatch.setattr(FakeSession, "voiced", False)
+
+    async def boom() -> None:
+        raise RuntimeError("provider exploded")
+
+    broken = FakeRealtime([boom], after_text=True, ends=True)
+
+    async def engine_now() -> tuple[Any, dict[str, Any]]:
+        return ENGINE, {"label": ENGINE.llm.title}
+
+    async def realtime_for(*args: Any, **kwargs: Any) -> Any:
+        return broken, kwargs["agent_slug"] or "assistant"
+
+    monkeypatch.setattr(chat_live, "_engine_now", engine_now)
+    monkeypatch.setattr(realtime_calls, "realtime_for", realtime_for)
+
+    heard, on_call_end = ends
+    mount = replace(OVERSEER, bind=None, on_call_end=on_call_end)
+    with _calls(mount).websocket_connect(SOCKET) as ws:
+        assert ws.receive_json()["type"] == "ready"
+        assert heard.get(timeout=5) == "error"
+
+
+def test_a_phone_call_stops_reopening_after_repeated_instant_expiries(
+    app: FastAPI,
+    ends: tuple[queue.Queue[str], Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server that immediately expires every session does not loop forever."""
+    from pydantic_ai.messages import RealtimeSessionErrorEvent
+
+    monkeypatch.setattr(FakeSession, "voiced", False)
+    opened = 0
+
+    async def engine_now() -> tuple[Any, dict[str, Any]]:
+        return ENGINE, {"label": ENGINE.llm.title}
+
+    async def realtime_for(*args: Any, **kwargs: Any) -> Any:
+        nonlocal opened
+        opened += 1
+        return (
+            FakeRealtime(
+                [
+                    RealtimeSessionErrorEvent(
+                        message="session expired",
+                        code="session_expired",
+                    )
+                ],
+                after_text=opened == 1,
+                ends=True,
+            ),
+            kwargs["agent_slug"] or "assistant",
+        )
+
+    monkeypatch.setattr(realtime_calls, "HANG_UP_GRACE", 0.01)
+    monkeypatch.setattr(chat_live, "_engine_now", engine_now)
+    monkeypatch.setattr(realtime_calls, "realtime_for", realtime_for)
+
+    heard, on_call_end = ends
+    mount = replace(OVERSEER, bind=None, on_call_end=on_call_end)
+    with _calls(mount).websocket_connect(SOCKET) as ws:
+        assert ws.receive_json()["type"] == "ready"
+        assert heard.get(timeout=5) == "expired"
+
+    assert opened == 1 + realtime_calls.MAX_FAST_REOPENS
+
+
 def test_a_call_opened_to_build_a_stack_opens_on_it() -> None:
     """A new call the stage opened to build a stack (``?opening=build``)
     starts on it; one under way carries on; a name with no line is no cue,

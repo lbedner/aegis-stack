@@ -1334,6 +1334,138 @@ class TestDrivingACall:
 
         assert ended == ("provider" if ends else "page")
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("code", "raises", "expected"),
+        [
+            ("session_expired", False, "expired"),
+            ("session_expired", True, "expired"),
+            ("live_session_expired", False, "expired"),
+            ("response_incomplete", True, "error"),
+            ("response_incomplete", False, "provider"),
+        ],
+    )
+    async def test_a_session_past_its_time_limit_ends_as_expired(
+        self,
+        conversation: Any,
+        ledger: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+        code: str,
+        raises: bool,
+        expected: str,
+    ) -> None:
+        """A vendor time-limit close is distinct from a failure so callers
+        reopen the session instead of dropping the call; any other error
+        still ends as today."""
+        from pydantic_ai.messages import RealtimeSessionErrorEvent
+
+        from app.services.ai.domains.voice import realtime_calls
+
+        errors: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(
+            realtime_calls.logger, "exception", lambda *a, **kw: errors.append((a, kw))
+        )
+        events: list[Any] = [
+            RealtimeSessionErrorEvent(
+                message="Your session hit the maximum duration of 60 minutes.",
+                code=code,
+            ),
+            # OpenAI follows session_expired with a non-recoverable close event.
+            RealtimeSessionErrorEvent(
+                message="OpenAI connection closed",
+                recoverable=False,
+            ),
+        ]
+        if raises:
+
+            async def drop() -> None:
+                raise ConnectionError("socket closed")
+
+            events.append(drop)
+
+        async def stay_on(session: object) -> None:
+            await asyncio.Event().wait()
+
+        ended = await _call(
+            ledger,
+            FakeRealtime(events, ends=True),
+            conversation,
+            "openai:gpt-realtime-2.1",
+            alongside=stay_on,
+        )
+
+        assert ended == expected
+        assert bool(errors) == (expected == "error")
+
+    @pytest.mark.asyncio
+    async def test_a_hang_up_beats_a_time_limit(
+        self, conversation: Any, ledger: AsyncSession
+    ) -> None:
+        """If the caller hung up as the session expired, the call ended by
+        the page and must not reopen."""
+        from pydantic_ai.messages import RealtimeSessionErrorEvent
+
+        events = [
+            RealtimeSessionErrorEvent(
+                message="Your session hit the maximum duration of 60 minutes.",
+                code="session_expired",
+            )
+        ]
+
+        ended = await _call(
+            ledger,
+            FakeRealtime(events, ends=True),
+            conversation,
+            "openai:gpt-realtime-2.1",
+        )
+
+        assert ended == "page"
+
+    @pytest.mark.asyncio
+    async def test_a_callback_error_after_expiry_is_still_an_error(
+        self,
+        conversation: Any,
+        ledger: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An exception raised by our own callback after ``session_expired``
+        must not be masked as a normal time-limit close."""
+        from pydantic_ai.messages import RealtimeSessionErrorEvent
+
+        from app.services.ai.domains.voice import realtime_calls
+
+        errors: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(
+            realtime_calls.logger, "exception", lambda *a, **kw: errors.append((a, kw))
+        )
+
+        async def broken_event(event: object) -> None:
+            if not isinstance(event, RealtimeSessionErrorEvent):
+                raise RuntimeError("callback bug")
+
+        async def stay_on(session: object) -> None:
+            await asyncio.Event().wait()
+
+        events: list[Any] = [
+            RealtimeSessionErrorEvent(
+                message="Your session hit the maximum duration of 60 minutes.",
+                code="session_expired",
+            ),
+            RealtimeTurnCompleteEvent(),
+        ]
+
+        ended = await _call(
+            ledger,
+            FakeRealtime(events, ends=True),
+            conversation,
+            "openai:gpt-realtime-2.1",
+            alongside=stay_on,
+            on_event=broken_event,
+        )
+
+        assert ended == "error"
+        assert len(errors) == 1
+
 
 def test_a_call_speaks_only_a_prebuilt_gemini_voice(
     monkeypatch: pytest.MonkeyPatch,

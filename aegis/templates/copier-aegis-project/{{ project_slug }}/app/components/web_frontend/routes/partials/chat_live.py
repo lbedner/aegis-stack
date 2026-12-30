@@ -26,6 +26,7 @@ from collections.abc import Awaitable, Callable
 import contextlib
 import functools
 import json
+import math
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, WebSocket
@@ -139,26 +140,34 @@ async def _carry(
     *,
     as_app: bool,
     opens: str | None = None,
+    reopened: bool = False,
 ) -> None:
     """The audio, both ways, until the page hangs up or the server ends
     the call (``stopped``); ``clock`` runs beside it (the longest call),
-    and ``see`` looks at a picture the page shows, beside the call."""
-    await ws.send_json(
-        {
-            "type": "ready",
-            "input_rate": session.audio_input_sample_rate,
-            "output_rate": session.audio_output_sample_rate,
-            "conversation_id": conversation.id,
-            "engine": info,
-            # A model whose turns are inferred (GPT-Live) answers when it
-            # chooses: an "Okay" can go by unanswered, so a turn of yours
-            # owes nothing until it speaks.
-            "chooses": bool(session.profile.get("synthesizes_turn_boundary")),
-            "deaf_for": DEAF_UNTIL_OPENED_SECONDS,  # its ringback stops then
-        }
-    )
+    and ``see`` looks at a picture the page shows, beside the call. On a
+    ``reopened`` session after a vendor time limit, the page is already live
+    so ``ready`` and the opening greeting are not sent again."""
+    if not reopened:
+        await ws.send_json(
+            {
+                "type": "ready",
+                "input_rate": session.audio_input_sample_rate,
+                "output_rate": session.audio_output_sample_rate,
+                "conversation_id": conversation.id,
+                "engine": info,
+                # A model whose turns are inferred (GPT-Live) answers when it
+                # chooses: an "Okay" can go by unanswered, so a turn of yours
+                # owes nothing until it speaks.
+                "chooses": bool(session.profile.get("synthesizes_turn_boundary")),
+                "deaf_for": DEAF_UNTIL_OPENED_SECONDS,  # its ringback stops then
+            }
+        )
 
-    deaf_until = asyncio.get_running_loop().time() + DEAF_UNTIL_OPENED_SECONDS
+    deaf_until = (
+        -math.inf
+        if reopened
+        else asyncio.get_running_loop().time() + DEAF_UNTIL_OPENED_SECONDS
+    )
 
     def heard(audio: bytes) -> bytes:
         """What the caller sent, or silence as long while she opens."""
@@ -200,8 +209,9 @@ async def _carry(
     if clock:
         tasks.append(asyncio.create_task(clock(session)))
     try:
-        key, fields = opening(conversation, opens)
-        await say(session, key, as_app=as_app, **fields)
+        if not reopened:
+            key, fields = opening(conversation, opens)
+            await say(session, key, as_app=as_app, **fields)
         hearing = asyncio.create_task(listen())
         tasks += [hearing, asyncio.create_task(stopped.wait())]
         await asyncio.wait(tasks[-2:], return_when=asyncio.FIRST_COMPLETED)
@@ -318,10 +328,11 @@ def live_router(
                     await send(ws, {"type": "ended", "reason": reason})
                     stopped.set()
 
-                async def clock(session: Any, longest: float) -> None:
+                async def clock(session: Any, deadline: float) -> None:
                     """The mount's longest call: a cue to wrap up, then the end."""
-                    wrap = min(WRAP_UP_SECONDS, longest)
-                    await asyncio.sleep(longest - wrap)
+                    remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+                    wrap = min(WRAP_UP_SECONDS, remaining)
+                    await asyncio.sleep(remaining - wrap)
                     with contextlib.suppress(Exception):  # the limit holds regardless
                         await say(session, "wrap_up", as_app=as_app)
                     await asyncio.sleep(wrap)
@@ -361,40 +372,76 @@ def live_router(
                         await end("refused", reason)
 
                 longest = bound.longest_call
+                deadline = (
+                    asyncio.get_running_loop().time() + longest if longest else None
+                )
                 model = live_engines.realtime_model(engine)
                 as_app = live_engines.is_gpt_live(model)
+                fast_expires = 0
+                reopened = False
                 # The call's ledger row is kept on its own session, each
                 # write committed as it lands (``drive``).
                 async with get_async_session() as ledger:
                     with staging(ws):
-                        how = await realtime_calls.drive(
-                            ai_service,
-                            realtime,
-                            ledger=ledger,
-                            alongside=lambda session: _carry(
-                                ws,
-                                session,
-                                conversation,
-                                info if operator else None,
-                                stopped,
-                                functools.partial(clock, longest=longest)
-                                if longest
-                                else None,
-                                see,
-                                as_app=as_app,
-                                opens=allowed(bound, opens),
-                            ),
-                            on_event=lambda event: tell(ws, event),
-                            on_saved=saved,
-                            on_drawn=lambda card_ids: show_cards(ws, card_ids),
-                            conversation_id=conversation.id,
-                            model=model,
-                            agent_slug=answers,
-                            user_id=bound.user,
-                            owner_user_id=owner_user_id,
-                            subject=bound.subject,
-                            admin=admin,
-                        )
+                        while True:
+                            started = asyncio.get_running_loop().time()
+                            how = await realtime_calls.drive(
+                                ai_service,
+                                realtime,
+                                ledger=ledger,
+                                alongside=lambda session, again=reopened: _carry(
+                                    ws,
+                                    session,
+                                    conversation,
+                                    info if operator else None,
+                                    stopped,
+                                    functools.partial(clock, deadline=deadline)
+                                    if deadline is not None
+                                    else None,
+                                    see,
+                                    as_app=as_app,
+                                    opens=allowed(bound, opens),
+                                    reopened=again,
+                                ),
+                                on_event=lambda event: tell(ws, event),
+                                on_saved=saved,
+                                on_drawn=lambda card_ids: show_cards(ws, card_ids),
+                                conversation_id=conversation.id,
+                                model=model,
+                                agent_slug=answers,
+                                user_id=bound.user,
+                                owner_user_id=owner_user_id,
+                                subject=bound.subject,
+                                admin=admin,
+                            )
+                            if how != "expired" or stopped.is_set():
+                                break
+                            now = asyncio.get_running_loop().time()
+                            if deadline is not None and now >= deadline:
+                                break
+                            if now - started < realtime_calls.FAST_EXPIRE_SECONDS:
+                                fast_expires += 1
+                            else:
+                                fast_expires = 0
+                            if fast_expires > realtime_calls.MAX_FAST_REOPENS:
+                                logger.warning(
+                                    "Live call kept expiring; stopping reopen",
+                                    model=model,
+                                    conversation_id=conversation.id,
+                                )
+                                break
+                            try:
+                                conversation, realtime, answers = await call_for(
+                                    bound,
+                                    owner_user_id,
+                                    conversation.id,
+                                    engine,
+                                )
+                            except Exception:
+                                logger.exception("Reopening a live call failed")
+                                how = "error"
+                                break
+                            reopened = True
                 how = server_end or how
                 try:
                     await ws.close()

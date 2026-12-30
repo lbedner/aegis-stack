@@ -132,6 +132,14 @@ def engine_change(
     return change
 
 
+# A meeting's Tracked tab in Overseer: it takes both the tracker and the htmx
+# frontend, so both groups name it.
+_MEETINGS_TRACKED_PAGE = (
+    "app/components/web_frontend/routes/partials/overseer_meeting_tracked.py",
+    "app/components/web_frontend/templates/pages/overseer/meetings/_tracked_body.html",
+    "tests/web/test_overseer_meeting_tracked.py",
+)
+
 SERVICES: dict[str, ServiceSpec] = {
     "auth": ServiceSpec(
         readme=ReadmeWiring(
@@ -2116,6 +2124,19 @@ SERVICES: dict[str, ServiceSpec] = {
                     "tests/web/test_overseer_meeting_moments.py",
                     "app/components/web_frontend/meeting_pages.py",
                     "tests/web/test_overseer_meeting_pages.py",
+                    *_MEETINGS_TRACKED_PAGE,
+                ],
+                # What was said, proposed where work is tracked.
+                "include_tracker": [
+                    "app/services/meetings/change_types.py",
+                    "app/services/meetings/domains/tracked",
+                    "app/components/backend/api/meetings/tracked.py",
+                    "app/cli/meeting_tracked.py",
+                    *_MEETINGS_TRACKED_PAGE,
+                    "tests/_meetings_tracked.py",
+                    "tests/services/test_meetings_tracked.py",
+                    "tests/api/test_meetings_tracked_endpoints.py",
+                    "tests/cli/test_meeting_tracked_cli.py",
                 ],
                 # The bot's own queue, where the stack has a worker: a call
                 # outlives any webserver restart.

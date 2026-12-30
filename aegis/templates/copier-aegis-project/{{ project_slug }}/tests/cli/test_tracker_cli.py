@@ -111,6 +111,19 @@ async def test_each_change_has_a_command(repo: FakeRepo) -> None:
         )
 
 
+async def test_a_milestone_is_made_and_an_item_closed(repo: FakeRepo) -> None:
+    repo.issues = [issue(1, "Broken")]
+    await tracker.sync(None)
+    await tracker.new_milestone(
+        REPO, "Search", description=None, due="2031-03-10", yes=True
+    )
+    await tracker.close(REPO, "1", yes=True)
+    assert [(method, path) for method, path, _ in repo.made] == [
+        ("POST", "/milestones"),
+        ("PATCH", "/issues/1"),
+    ]
+
+
 async def test_a_date_that_is_none_is_refused_by_its_name(
     repo: FakeRepo, capsys: pytest.CaptureFixture[str]
 ) -> None:

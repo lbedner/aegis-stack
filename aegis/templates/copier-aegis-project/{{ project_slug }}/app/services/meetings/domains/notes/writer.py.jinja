@@ -17,6 +17,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.db import get_async_session
 from app.core.log import logger
 from app.services.ai.service import write
+from app.services.meetings.domains.actions.prompt import numbered
 from app.services.meetings.domains.agents import NOTES_AGENT, NOTES_PROMPT
 from app.services.meetings.domains.notes.service import keep_failure, keep_notes
 from app.services.meetings.domains.people import queries as people
@@ -68,7 +69,7 @@ async def _earlier(session: AsyncSession, meeting: Meeting) -> Earlier:
 async def _ask(
     meeting: Meeting, lines: list[tuple[str, TranscriptLine]], before: Earlier
 ) -> tuple[Notes, str]:
-    said = "\n".join(f"[{line.id}] {speaker}: {line.text}" for speaker, line in lines)
+    said = "\n".join(numbered(line.id, speaker, line.text) for speaker, line in lines)
     notes, model_name = await write(
         NOTES_AGENT,
         NOTES_PROMPT,

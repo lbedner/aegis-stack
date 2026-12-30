@@ -18,6 +18,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.db import get_async_session
 from app.core.log import logger
 from app.services.ai.service import write
+from app.services.meetings.domains.actions.prompt import numbered
 from app.services.meetings.domains.agents import THEMES_AGENT, THEMES_PROMPT
 from app.services.meetings.domains.notes.service import notes_of
 from app.services.meetings.domains.people.queries import quotes
@@ -132,7 +133,7 @@ def _prompt(read: Read, cited: dict[int, Quote]) -> str:
             for item in getattr(notes, kind):
                 said.append(f"- {label}: {item.text}")
                 said += [
-                    f"  [{n}] {cited[n].speaker}: {cited[n].text}"
+                    "  " + numbered(n, cited[n].speaker, cited[n].text)
                     for n in item.lines
                     if n in cited
                 ]

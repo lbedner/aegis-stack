@@ -12,16 +12,25 @@ from app.core.db import insert
 from app.services.tracker import queries
 from app.services.tracker.adapters.base import SourceNameError
 from app.services.tracker.adapters.registry import PROVIDERS, provider_for
+from app.services.tracker.domains.about import (
+    About,
+    about,
+    item_of,
+    item_ref,
+    milestone_awaited,
+)
 from app.services.tracker.domains.agents import (
     DEFAULT_AGENT_MODULES,
     DEFAULT_AGENT_TOOLS,
     tracker_module_definition,
 )
 from app.services.tracker.domains.changes import (
+    CLOSE_ITEM,
     COMMENT,
     EDIT_MILESTONE,
     MOVE_ITEM,
     NEW_ITEM,
+    NEW_MILESTONE,
     source_called,
 )
 from app.services.tracker.domains.sync import (
@@ -46,6 +55,8 @@ ITEMS, MOST_ITEMS = 50, 500
 MOST_PASSED = 1_000_000_000
 
 __all__ = [
+    "About",
+    "CLOSE_ITEM",
     "COMMENT",
     "DEFAULT_AGENT_MODULES",
     "DEFAULT_AGENT_TOOLS",
@@ -55,6 +66,7 @@ __all__ = [
     "MOST_ITEMS",
     "MOVE_ITEM",
     "NEW_ITEM",
+    "NEW_MILESTONE",
     "SourceConfiguredError",
     "SourceNameError",
     "SourceNotFoundError",
@@ -66,8 +78,12 @@ __all__ = [
     "TrackerMilestone",
     "TrackerService",
     "TrackerSource",
+    "about",
     "bug_weeks",
     "item_counts",
+    "item_of",
+    "item_ref",
+    "milestone_awaited",
     "source_called",
     "tracker_module_definition",
 ]
@@ -190,6 +206,11 @@ class TrackerService:
             offset=min(offset, MOST_PASSED),
             bodies=bodies,
         )
+
+    async def open_items(self) -> list[TrackerItem]:
+        """Every open item, the last changed first, for what must miss none;
+        without its body."""
+        return await queries.items(self.db, state="open", limit=None, bodies=False)
 
     async def item(self, source_id: int, number: int) -> TrackerItem | None:
         """One issue or pull request, by its number where it is tracked."""

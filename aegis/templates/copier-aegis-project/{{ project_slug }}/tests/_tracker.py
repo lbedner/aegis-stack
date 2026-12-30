@@ -99,6 +99,10 @@ class FakeRepo:
         if rest.endswith("/comments"):
             url = f"https://github.com/{REPO}/issues/{rest.split('/')[0]}#c1"
             return httpx.Response(201, json={"html_url": url})
+        if not rest and kind == "milestones":
+            made = milestone(20 + len(self.made), **body)
+            self.milestones.append(made)
+            return httpx.Response(201, json=made)
         if not rest:
             made = issue(100 + len(self.made), day=20, **body)
             self.issues.append(made)

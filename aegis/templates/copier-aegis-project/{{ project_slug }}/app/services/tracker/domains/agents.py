@@ -17,8 +17,8 @@ memory.
 - "Milestone 82" is its number here; a milestone can be asked for by name.
 - Answer with the items by name, not only their count, and say when it was \
 last synced if that is more than a day ago.
-- When someone wants an issue opened, moved or commented on, or a milestone \
-changed, propose it with `tracker_change`: it is made where the work is \
+- When someone wants an issue opened, moved, commented on or closed, or a \
+milestone opened or changed, propose it with `tracker_change`: it is made where the work is \
 tracked once they approve the card, and not before."""
 
 

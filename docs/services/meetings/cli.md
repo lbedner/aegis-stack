@@ -16,6 +16,7 @@ my-app meetings list                     # Newest first (-n LIMIT)
 my-app meetings show <id>                # Status, notes and transcript
 my-app meetings search "<words>"         # Lines and notes with any of the words (-n LIMIT)
 my-app meetings series [ID]              # The series, or one in full
+my-app meetings tracked <id>             # What it proposed to the tracker (--again: sort it again)
 my-app meetings look-over [ID...]        # Read calls over again for moments (--series, --all)
 
 # Pages her card shows between answers

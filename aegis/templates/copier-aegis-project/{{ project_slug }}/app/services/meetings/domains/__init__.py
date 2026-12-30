@@ -9,5 +9,7 @@
 - ``people`` - how to work with each person who speaks.
 - ``search`` - words across every transcript and every meeting's notes.
 - ``series`` - the meetings on one link, and what they keep coming back to.
+- ``tracked`` - what was said, proposed as epics and items where work is
+  tracked (with the tracker service).
 - ``threads`` - commitments, contradictions and positions, per person.
 """

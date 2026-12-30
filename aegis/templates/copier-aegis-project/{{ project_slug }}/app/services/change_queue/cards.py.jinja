@@ -14,6 +14,7 @@ from app.services.change_queue.models import PendingChange
 from app.services.change_queue.registry import (
     ChangeExecutor,
     editable_fields,
+    evidence_for,
     executor_for,
     known_executor,
 )
@@ -118,7 +119,9 @@ async def describe_changes(
 
     Pending rows resolve from the database at read time (the world may
     have moved since the proposal); resolved rows read the snapshot
-    frozen at resolution - history does not re-resolve.
+    frozen at resolution - history does not re-resolve. Then what each came
+    from (``registry.register_evidence``), always read where it is kept: it is
+    another service's, which may delete it.
     """
     bodies: dict[int, list[ChangeDisplayRow]] = {}
     live: list[tuple[int, PendingChange]] = []
@@ -130,7 +133,11 @@ async def describe_changes(
             live.append((index, row))
     described = await describe_rows(db, [row for _, row in live])
     bodies.update(zip((index for index, _ in live), described))
-    return [bodies[index] for index in range(len(rows))]
+    came_from = await evidence_for(db, rows)
+    return [
+        [*bodies[index], *came_from.get(row.id or 0, [])]
+        for index, row in enumerate(rows)
+    ]
 
 
 async def describe_change(

@@ -18,7 +18,8 @@ here, so a meeting's runs are forgotten as it is deleted
 the rows are how they are kept (``domains.notes``, ``domains.people``).
 
 One module per domain the tables belong to (``accounts``, ``bot``,
-``calendar``, ``moments``, ``notes``, ``pages``, ``people``, ``series``), the meeting
+``calendar``, ``moments``, ``notes``, ``pages``, ``people``, ``series``,
+``tracked``), the meeting
 itself (``meeting``), and what they all share (``base``). Importing this
 package imports every table module, which is the point: a model never
 imported is absent from ``SQLModel.metadata``, and alembic autogenerate
@@ -129,6 +130,15 @@ from app.services.meetings.models.series import (
     SeriesRow,
     Theme,
 )
+from app.services.meetings.models.tracked import (
+    MeetingTracked,
+    MeetingTrackedChange,
+    MeetingTrackedLine,
+    SaidEpic,
+    SaidItem,
+    SaidUpdate,
+    SaidWork,
+)
 
 __all__ = [
     "ALREADY",
@@ -195,6 +205,9 @@ __all__ = [
     "MeetingStatus",
     "MeetingTheme",
     "MeetingThemeLine",
+    "MeetingTracked",
+    "MeetingTrackedChange",
+    "MeetingTrackedLine",
     "MomentRecord",
     "NOT_DONE",
     "NoteItem",
@@ -208,6 +221,10 @@ __all__ = [
     "LineAbout",
     "RunRecord",
     "STILL_WANTED",
+    "SaidEpic",
+    "SaidItem",
+    "SaidUpdate",
+    "SaidWork",
     "SeriesNotes",
     "SeriesRecord",
     "SeriesRow",

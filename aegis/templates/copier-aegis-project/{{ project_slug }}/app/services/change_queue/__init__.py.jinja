@@ -38,6 +38,7 @@ from app.services.change_queue.queries import (
     list_changes,
 )
 from app.services.change_queue.queue import (
+    MAX_BATCH_SIZE,
     approve,
     approve_row,
     approve_rows,
@@ -49,6 +50,7 @@ from app.services.change_queue.queue import (
     reject_rows,
     withdraw,
     withdraw_batch,
+    withdraw_rows,
 )
 from app.services.change_queue.registry import (
     ChangeExecutor,
@@ -57,6 +59,7 @@ from app.services.change_queue.registry import (
     executor_for,
     known_executor,
     register,
+    register_evidence,
     registered_change_types,
 )
 from app.services.change_queue.revisions import (
@@ -72,6 +75,7 @@ PART_OF = "shared"
 
 
 __all__ = [
+    "MAX_BATCH_SIZE",
     "ChangeDisplayRow",
     "ChangeExecutor",
     "PendingChange",
@@ -99,6 +103,7 @@ __all__ = [
     "propose",
     "propose_many",
     "register",
+    "register_evidence",
     "registered_change_types",
     "reject",
     "reject_row",
@@ -109,5 +114,6 @@ __all__ = [
     "settle",
     "withdraw",
     "withdraw_batch",
+    "withdraw_rows",
 ]
 {% endif %}

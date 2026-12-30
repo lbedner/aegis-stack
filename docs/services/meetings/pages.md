@@ -18,7 +18,7 @@ With auth, each user sees only their own meetings.
 
 Overseer > Services > Meetings does the same across every owner:
 
-- **Overview** - how many meetings and how many in a call now, search, send the bot, and every meeting; a row opens it in the drawer: notes, transcript, threads, Leave, Delete.
+- **Overview** - how many meetings and how many in a call now, search, send the bot, and every meeting; a row opens it in the drawer: notes, transcript, threads, what it proposed to the [tracker](notes.md#tracked-work), Leave, Delete.
 - **Calendar** - every agent's month.
 - **Series** and **People** - what keeps coming up, and each person's guide.
 - **Agents** - each agent's sign-in, picture, switches and default owner.

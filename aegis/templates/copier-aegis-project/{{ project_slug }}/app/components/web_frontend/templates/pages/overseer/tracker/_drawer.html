@@ -5,7 +5,7 @@
 {% from "pages/overseer/tracker/_macros.html" import on_site %}
 <div id="tracker-item" class="space-y-4">
   {{ dialog_title(item.title, about) }}
-  <div class="flex items-center gap-4 text-xs">{{ badge(state.label, state.tone) }}{{ on_site(item.url) }}{{ action("Comment", hx_dialog(comment_url, "data-write")) }}{{ action("Move", hx_dialog(move_url, "data-write")) }}</div>
+  <div class="flex items-center gap-4 text-xs">{{ badge(state.label, state.tone) }}{{ on_site(item.url) }}{{ action("Comment", hx_dialog(comment_url, "data-write")) }}{{ action("Move", hx_dialog(move_url, "data-write")) }}{% if close_url %}{{ action("Close", hx_dialog_post(close_url) ~ " data-write") }}{% endif %}</div>
   {{ fact_list(facts) }}
   <div id="tracker-item-body" class="border-t border-aegis-border pt-4 whitespace-pre-wrap break-words text-sm leading-relaxed text-aegis-text">{{ item.body or "No description." }}</div>
 </div>

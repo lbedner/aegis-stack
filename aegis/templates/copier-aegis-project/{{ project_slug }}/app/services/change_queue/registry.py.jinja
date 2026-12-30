@@ -25,6 +25,7 @@ from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.discovery import import_modules_named
+from app.services.change_queue.models import PendingChange
 from app.services.change_queue.schemas import ChangeDisplayRow, ChangeTypeContract
 
 
@@ -96,7 +97,15 @@ class ChangeExecutor:
     ) = None
 
 
+# What a service says a card came from (the lines of a meeting it was said
+# in), by card id: shown under the change's own rows, whichever service's
+# change it is, read where it is kept and never copied onto the card.
+Evidence = Callable[
+    [AsyncSession, list[int]], Awaitable[dict[int, list[ChangeDisplayRow]]]
+]
+
 _EXECUTORS: dict[str, ChangeExecutor] = {}
+_EVIDENCE: list[tuple[str, Evidence]] = []
 # Whether every service's types have been imported (``_known``).
 _loaded = False
 
@@ -121,6 +130,29 @@ def register(executor: ChangeExecutor) -> ChangeExecutor:
         raise ValueError(f"change type {executor.change_type!r} already registered")
     _EXECUTORS[executor.change_type] = executor
     return executor
+
+
+def register_evidence(service: str, evidence: Evidence) -> None:
+    """Say what ``service``'s cards (its own types, ``<service>.<change>``)
+    came from; called from the ``change_types`` of whoever knows. No other
+    service's cards cost a read."""
+    _EVIDENCE.append((service, evidence))
+
+
+async def evidence_for(
+    db: AsyncSession, rows: list[PendingChange]
+) -> dict[int, list[ChangeDisplayRow]]:
+    """What is known of where those cards came from, by card id, one read
+    for all of a service's."""
+    _known()
+    found: dict[int, list[ChangeDisplayRow]] = {}
+    for service, evidence in _EVIDENCE:
+        ids = [
+            row.id for row in rows if row.id and row.change_type.startswith(f"{service}.")
+        ]
+        for change_id, lines in (await evidence(db, ids) if ids else {}).items():
+            found.setdefault(change_id, []).extend(lines)
+    return found
 
 
 def executor_for(change_type: str) -> ChangeExecutor:

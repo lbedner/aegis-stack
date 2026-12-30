@@ -90,6 +90,11 @@ from app.components.web_frontend.routes.partials import (
 from app.components.web_frontend.routes.partials import (
     overseer_meetings as overseer_meetings_partials,
 )
+{%- if include_tracker %}
+from app.components.web_frontend.routes.partials import (
+    overseer_meeting_tracked as overseer_meeting_tracked_partials,
+)
+{%- endif %}
 {%- endif %}
 {%- if include_comms %}
 from app.components.web_frontend.routes.partials import (
@@ -216,6 +221,9 @@ router.include_router(overseer_documents_partials.router)
 {%- endif %}
 {%- if include_meetings %}
 router.include_router(overseer_meetings_partials.router)
+{%- if include_tracker %}
+router.include_router(overseer_meeting_tracked_partials.router)
+{%- endif %}
 {%- endif %}
 {%- if include_comms %}
 router.include_router(overseer_comms_partials.router)

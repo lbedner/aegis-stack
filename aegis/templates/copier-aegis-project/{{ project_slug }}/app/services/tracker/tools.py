@@ -228,7 +228,14 @@ async def tracker(
 
 
 # The tracker's change types, without its name (``tracker.<verb>``).
-Verb = Literal["create_item", "move_item", "update_milestone", "comment"]
+Verb = Literal[
+    "create_item",
+    "move_item",
+    "close_item",
+    "comment",
+    "create_milestone",
+    "update_milestone",
+]
 
 
 async def tracker_change(
@@ -236,6 +243,7 @@ async def tracker_change(
     source: str,
     item: str | None = None,
     milestone: str | None = None,
+    new_milestone: str | None = None,
     title: str | None = None,
     body: str | None = None,
     description: str | None = None,
@@ -248,9 +256,13 @@ async def tracker_change(
 
     - ``create_item``: ``title``, and ``body`` (Markdown) and ``milestone``
       where they are known. Look first (``tracker(text=...)``): one that is
-      there already gets a comment, not a twin.
+      there already gets a comment, not a twin. Under a milestone you are
+      proposing too, give its title as ``new_milestone``.
     - ``move_item``: ``item`` to ``milestone``; none given takes it out of
       its milestone.
+    - ``close_item``: ``item``, once its work is done.
+    - ``create_milestone``: ``title``, and ``description`` and ``due_on``
+      where they are known: an epic, with its items under it.
     - ``update_milestone``: ``milestone``, and what changes of its ``title``,
       ``description`` and ``due_on`` ("" for none of the last two).
     - ``comment``: ``item`` and ``body``.
@@ -263,6 +275,7 @@ async def tracker_change(
         "source": source,
         "item": item,
         "milestone": milestone,
+        "new_milestone": new_milestone,
         "title": title,
         "body": body,
         "description": description,

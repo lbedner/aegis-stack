@@ -302,6 +302,36 @@ def test_an_item_is_commented_on_and_moved_from_its_drawer(
     ]
 
 
+def test_an_open_item_is_closed_from_its_drawer(
+    synced: TestClient, repo: FakeRepo
+) -> None:
+    """There is nothing to fill in: the button goes straight to the card."""
+    drawer = "/partials/overseer/tracker/items/1/1/drawer"
+    close = button(synced.get(drawer).text, "Close").get("hx-post")
+    _approve(synced, synced.post(close).text)
+    assert [(path, body) for _, path, body in repo.made] == [
+        ("/issues/1", {"state": "closed", "state_reason": "completed"})
+    ]
+
+
+def test_a_closed_item_has_nothing_to_close(
+    overseer: TestClient, repo: FakeRepo
+) -> None:
+    repo.issues[0]["state"] = "closed"
+    overseer.post(_verb(_add(overseer), "Sync now").get("hx-post"))
+    drawer = overseer.get("/partials/overseer/tracker/items/1/1/drawer").text
+    assert "Close" not in [text(b) for b in select(drawer, "button")]
+
+
+def test_a_new_milestone_is_made_from_the_milestones_page(
+    synced: TestClient, repo: FakeRepo
+) -> None:
+    form = _opener(_get(synced, "milestones"), "New milestone")
+    _approve(synced, _sent(synced, form, title="Search").text)
+    assert repo.made == [("POST", "/milestones", {"title": "Search"})]
+    assert "Search" in text(one(_get(synced, "milestones"), "#tracker-milestones"))
+
+
 def test_a_milestones_edit_sends_only_what_was_changed(
     overseer: TestClient, repo: FakeRepo
 ) -> None:

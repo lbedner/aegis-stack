@@ -1,0 +1,242 @@
+{% if include_ai and ai_backend != "memory" and ai_framework == "pydantic-ai" %}
+"""A meeting sorted into tracked work: one pass of the ``meeting-tracked``
+agent (``agents``) over the transcript and what is tracked already
+(``board``), its answer filed as the tracker's own changes on the approval
+queue, each citing the lines it came from. Nothing leaves the app until a
+card is approved. Metered like every other model call (``meetings:tracked``
+in AI spend).
+
+The bot runs it last, once the meeting is written up (``domains.bot.after``);
+Overseer, the API and the terminal run it again on request, which takes back
+the meeting's cards nobody has decided. A pass that fails keeps them, with why.
+"""
+
+from collections.abc import Iterator
+
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.core.db import get_async_session, release_lock
+from app.core.log import logger
+from app.core.units import unit_of_work
+from app.services import change_queue
+from app.services.ai.service import write
+from app.services.meetings.domains.actions.prompt import numbered
+from app.services.meetings.domains.labels import note_points
+from app.services.meetings.domains.notes.service import cited, notes_of
+from app.services.meetings.domains.tracked import queries
+from app.services.meetings.domains.tracked.agents import TRACKED_PROMPT
+from app.services.meetings.domains.tracked.board import Board, read_board, shown
+from app.services.meetings.domains.tracked.queries import QUIET, TRACKED_AGENT
+from app.services.meetings.domains.tracked.service import SORTING
+from app.services.meetings.models import (
+    Meeting,
+    SaidEpic,
+    SaidUpdate,
+    SaidWork,
+    TranscriptLine,
+)
+from app.services.meetings.service import MeetingsService
+from app.services.shared import deps
+from app.services.tracker.service import (
+    CLOSE_ITEM,
+    COMMENT,
+    NEW_ITEM,
+    NEW_MILESTONE,
+    About,
+    about,
+)
+
+ACTION = "meetings:tracked"
+NOT_AN_ADMINS = "Only an admin's meetings are proposed to the tracker"
+
+# A change to file: its type, its payload, and the lines it came from.
+Proposal = tuple[str, dict[str, str], list[int]]
+# A transcript: each line with who said it.
+Said = list[tuple[str, TranscriptLine]]
+
+
+@unit_of_work
+async def sort_meeting(meeting_id: int) -> None:
+    """Propose what the meeting said as epics and items, or keep why not; one
+    where nothing was said, or with nothing tracked, is left alone."""
+    SORTING.add(meeting_id)
+    try:
+        async with get_async_session() as session:
+            svc = MeetingsService(session, None)
+            meeting = await svc.get(meeting_id)
+            await _sort(session, meeting, await svc.transcript(meeting))
+    finally:
+        SORTING.discard(meeting_id)
+
+
+async def _sort(session: AsyncSession, meeting: Meeting, lines: Said) -> None:
+    meeting_id, owner = meeting.id or 0, meeting.owner_user_id
+    board = await read_board(session, meeting)
+    if not lines or not board.places:
+        return
+    if not await deps.owner_is_admin(session, owner):
+        await queries.keep_pass(session, meeting_id, error=NOT_AN_ADMINS)
+        return
+    prompt = _prompt(board, await _before(session, board), lines)
+    heard = {line.id for _, line in lines if line.id}
+    await release_lock(session)
+    try:
+        said, model_name = await write(
+            TRACKED_AGENT,
+            TRACKED_PROMPT,
+            SaidWork,
+            prompt,
+            action=ACTION,
+            owner_user_id=owner,
+        )
+        # Cards may have been decided while the model answered: its answer is
+        # held to the board as it is now, nothing remembered from before.
+        session.expunge_all()
+        board = await read_board(session, meeting)
+        await _file(session, meeting, list(_proposals(said, board, heard)))
+        await queries.keep_pass(session, meeting_id, model_name=model_name)
+    except Exception as exc:
+        logger.exception("Meeting not sorted", meeting_id=meeting_id)
+        await session.rollback()
+        why = str(exc) or type(exc).__name__
+        await queries.keep_pass(session, meeting_id, error=why)
+
+
+async def _before(session: AsyncSession, board: Board) -> str:
+    """The notes of the meetings just before this one, where something may
+    have gone quiet: it is by them too, besides this one's own lines."""
+    kept = await notes_of(session, board.before) if board.quiet else {}
+    return "\n".join(
+        f"- {point.text}"
+        for row in kept.values()
+        if row.notes
+        for point in note_points(row.notes)
+    )
+
+
+def _prompt(board: Board, before: str, lines: Said) -> str:
+    said = "\n".join(numbered(line.id, speaker, line.text) for speaker, line in lines)
+    earlier = f"\n\nThe meetings before it noted:\n{before}" if before else ""
+    return f"{shown(board)}{earlier}\n\nThis meeting:\n{said}"
+
+
+def _proposals(said: SaidWork, board: Board, heard: set[int]) -> Iterator[Proposal]:
+    """What to file of ``said``: only what cites a line, and is not there,
+    waiting or turned down already."""
+    refused = {about(row.change_type, row.payload) for row in board.refused}
+    waiting = {about(row.change_type, row.payload) for row in board.waiting}
+    # Two meetings may each add to one item.
+    known = {key for key in waiting if key[0] != COMMENT}
+    known |= {about(row.change_type, row.payload) for row in board.decided}
+    known |= {key for key in refused if key[0] == NEW_ITEM}
+    known |= {
+        about(NEW_ITEM, {"source": board.places[item.source_id], "title": item.title})
+        for item in board.items.values()
+    }
+    for epic in said.epics:
+        # One turned down and proposed again since is there to join.
+        yield from _epic(epic, board, heard, known, refused - waiting)
+    updates = {(board.named(u.item), u.done, u.text): u for u in said.updates}
+    for update in updates.values():
+        yield from _update(update, board, heard, known)
+    spoken_of = {ref for ref, _, _ in updates}
+    for ref in dict.fromkeys(board.named(ref) for ref in said.quiet):
+        if ref in board.quiet and ref not in spoken_of:
+            yield COMMENT, _on(board, ref) | {"body": QUIET}, board.quiet[ref]
+
+
+def _on(board: Board, ref: str) -> dict[str, str]:
+    item = board.items[ref]
+    return {"source": board.places[item.source_id], "item": item.key}
+
+
+def _update(
+    update: SaidUpdate, board: Board, heard: set[int], known: set[About]
+) -> Iterator[Proposal]:
+    ref, lines = board.named(update.item), cited(update.lines, heard)
+    if ref not in board.items:
+        logger.warning("Said of an item that is not there", item=update.item)
+        return
+    item = _on(board, ref)
+    if not lines or not (update.done or update.text.strip()):
+        return
+    if update.done:
+        if _new(about(CLOSE_ITEM, item), known):
+            yield CLOSE_ITEM, item, lines
+    elif about(COMMENT, item) not in known:
+        yield COMMENT, item | {"body": update.text}, lines
+
+
+def _epic(
+    epic: SaidEpic,
+    board: Board,
+    heard: set[int],
+    known: set[About],
+    refused: set[About],
+) -> Iterator[Proposal]:
+    """The epic, unless it is one already, then what is new under it."""
+    place = board.place(epic.source)
+    if place is None:
+        logger.warning("Said for no place work is tracked", source=epic.source)
+        return
+    where = {"source": board.places[place]}
+    items = [
+        (item, lines)
+        for item in epic.items
+        if (lines := cited(item.lines, heard))
+        and _new(about(NEW_ITEM, where | {"title": item.text}), known)
+    ]
+    # An epic nobody named is there for its items, and cites what they do.
+    lines = cited(epic.lines, heard) or list(
+        dict.fromkeys(line for _, own in items for line in own)
+    )
+    if not lines:
+        return
+    topic = where | {"title": epic.text}
+    there = (
+        e.key
+        for e in board.epics
+        if e.source_id == place and e.title.lower() == epic.text.lower()
+    )
+    under: dict[str, str] = {}
+    if number := next(there, None):
+        under = {"milestone": number}
+    elif about(NEW_MILESTONE, topic) not in refused:
+        under = {"new_milestone": epic.text}
+        if _new(about(NEW_MILESTONE, topic), known):
+            says = {"description": epic.body} if epic.body else {}
+            yield NEW_MILESTONE, topic | says, lines
+    for item, own in items:
+        body = {"body": item.body} if item.body else {}
+        yield NEW_ITEM, where | {"title": item.text} | body | under, own
+
+
+def _new(key: About, known: set[About]) -> bool:
+    """Whether ``key`` was not known, which it is from now on: the model may
+    say one thing twice."""
+    fresh = key not in known
+    known.add(key)
+    return fresh
+
+
+async def _file(
+    session: AsyncSession, meeting: Meeting, proposals: list[Proposal]
+) -> None:
+    """The proposals as cards, epics first, in place of those the meeting had
+    waiting; the caller commits, so a pass files all of them or none."""
+    meeting_id = meeting.id or 0
+    await queries.take_back(session, meeting_id, "Sorted again")
+    for kind in (NEW_MILESTONE, NEW_ITEM, COMMENT, CLOSE_ITEM):
+        filed = [(payload, lines) for k, payload, lines in proposals if k == kind]
+        for at in range(0, len(filed), change_queue.MAX_BATCH_SIZE):
+            batch = filed[at : at + change_queue.MAX_BATCH_SIZE]
+            rows = await change_queue.propose_many(
+                session,
+                kind,
+                [payload for payload, _ in batch],
+                owner_user_id=meeting.owner_user_id,
+                proposed_by_agent=TRACKED_AGENT,
+            )
+            cites = [lines for _, lines in batch]
+            queries.keep(session, meeting_id, zip(rows, cites, strict=True))
+{% endif %}

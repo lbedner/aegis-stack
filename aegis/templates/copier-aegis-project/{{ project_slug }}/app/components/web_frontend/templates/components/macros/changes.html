@@ -96,7 +96,7 @@
 {% macro change_card(change) %}
 {% call _card("div", "change-" ~ change.id, "data-change", change.title, badge(change.label, change.tone), change.by, decided=change.status != "pending", refresh=change.refresh) %}
   {{ _body(change) }}
-  {% if change.status == "pending" %}{{ _actions(change.url, "data-change", "Reject", change.edit) }}{% endif %}
+  {% if change.status == "pending" and not change.theirs %}{{ _actions(change.url, "data-change", "Reject", change.edit) }}{% endif %}
 {% endcall %}
 {% endmacro %}
 

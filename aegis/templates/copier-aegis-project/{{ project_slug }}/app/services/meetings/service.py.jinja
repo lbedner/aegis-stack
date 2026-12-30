@@ -177,6 +177,17 @@ if TYPE_CHECKING:
     from app.services.meetings.domains.threads.service import (  # noqa: F401
         meeting_threads,
     )
+{%- if include_tracker %}
+    from app.services.meetings.domains.tracked.service import (  # noqa: F401
+        TrackedRecord,
+        TrackedState,
+        proposed_by,
+        read_tracked,
+        sort_again,
+        sorting,
+        tracked_state,
+    )
+{%- endif %}
     from app.services.meetings.models import (  # noqa: F401
         PAGE_SECONDS,
         BotAccount,
@@ -206,6 +217,8 @@ DEFAULT_BOT_NAME = "Notetaker"
 # The model pass that writes a meeting's notes: only a stack with a model
 # to ask (ai on pydantic-ai, with a database) has the module.
 NOTES = "app.services.meetings.domains.notes.writer"
+# What a meeting proposed to the tracker: only with the tracker service.
+TRACKED = "app.services.meetings.domains.tracked.queries"
 # The meetings whose notes this process is writing now.
 WRITING: set[int] = set()
 
@@ -416,8 +429,9 @@ class MeetingsService:
         participants go with it), anyone who spoke only in it (and their
         guide), whatever elsewhere cited only its lines (another meeting's
         note item, a guide's point, a series' theme, a contradiction left
-        with one side), and its series if it was the last on its link. One
-        the bot is still in is refused: ask it to leave first."""
+        with one side), what it proposed to the tracker that still waits, and
+        its series if it was the last on its link. One the bot is still in is
+        refused: ask it to leave first."""
         meeting = await self.get(meeting_id)
         if meeting.status in IN_PROGRESS:
             raise MeetingInProgressError(
@@ -431,6 +445,8 @@ class MeetingsService:
             self.db, MeetingThemeLine.theme_id, meeting_id
         )
         here = await people_queries.meeting_people(self.db, meeting_id)
+        if take_back := optional(TRACKED, "take_back"):
+            await take_back(self.db, meeting_id, "Its meeting was deleted")
         owner, link = meeting.owner_user_id, series_queries.series_link(meeting.url)
         await action_runs.forget(self.db, meeting_id)
         await self.db.delete(meeting)

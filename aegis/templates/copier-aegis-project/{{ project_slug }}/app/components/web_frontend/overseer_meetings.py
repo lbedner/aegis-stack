@@ -19,6 +19,7 @@ from typing import Any
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.db import get_async_session
+from app.core.discovery import present
 from app.core.formatting import format_relative_time
 from app.services.meetings.service import (
     LINE_PARAM,
@@ -169,8 +170,12 @@ async def _calendar(req: SectionRequest) -> dict[str, Any]:
 
 async def owner_context(svc: MeetingsService) -> dict[str, Any]:
     """Everyone the drawer's meeting can be given to while nobody owns it
-    (nobody without auth); its owner shows by their email."""
-    return {"owners": owner_options(await owners(svc.db))}
+    (nobody without auth); its owner shows by their email. What it proposed
+    to the tracker has a tab where the stack has one."""
+    return {
+        "owners": owner_options(await owners(svc.db)),
+        "with_tracked": present("app.services.meetings.domains.tracked"),
+    }
 
 
 def event_context(entry: CalendarEventDetail) -> dict[str, Any]:

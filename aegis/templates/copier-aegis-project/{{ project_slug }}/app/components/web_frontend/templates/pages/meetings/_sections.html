@@ -14,6 +14,8 @@
 {% set tabs = [] %}
 {% if has_notes %}{% set _ = tabs.append(("notes", "Notes")) %}{% endif %}
 {% if has_threads %}{% set _ = tabs.append(("threads", "Threads")) %}{% endif %}
+{% set has_tracked = with_tracked|default(false) and turns and not under_way %}
+{% if has_tracked %}{% set _ = tabs.append(("tracked", "Tracked")) %}{% endif %}
 {% for kind, title, _ in heard %}{% set _ = tabs.append(("heard-" ~ kind, title)) %}{% endfor %}
 {% set _ = tabs.append(("transcript", "Transcript")) %}
 {% if talk %}{% set _ = tabs.append(("talk", "Who talked")) %}{% endif %}
@@ -51,6 +53,12 @@
 {% if has_threads %}
 {% call tab_panel("threads", open) %}
 <div data-threads hx-get="{{ base }}/threads" hx-trigger="load" hx-swap="outerHTML"></div>
+{% endcall %}
+{% endif %}
+{# And what it proposed to the tracker, where the stack has one. #}
+{% if has_tracked %}
+{% call tab_panel("tracked", open) %}
+<div data-tracked hx-get="{{ base }}/tracked" hx-trigger="load" hx-swap="outerHTML"></div>
 {% endcall %}
 {% endif %}
 {% for kind, title, found in heard %}

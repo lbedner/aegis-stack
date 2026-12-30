@@ -97,6 +97,11 @@ def around(
     )
 
 
+def numbered(line_id: int | None, speaker: str, text: str) -> str:
+    """A line as the writers' prompts describe it, its id there to cite."""
+    return f"[{line_id}] {speaker}: {text}"
+
+
 def turns(lines: Iterable[tuple[str, int, str]]) -> str:
     """Lines as a framing quotes them, one per turn: ``Speaker: text``."""
     return "\n".join(f"{who}: {text}" for who, _, text in lines)

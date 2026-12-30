@@ -13,12 +13,14 @@ from app.core.db import get_async_session
 from app.core.formatting import counted, format_relative_time, refusals
 from app.services import change_queue
 from app.services.tracker.service import (
+    CLOSE_ITEM,
     COMMENT,
     EDIT_MILESTONE,
     ITEMS,
     MOST_ITEMS,
     MOVE_ITEM,
     NEW_ITEM,
+    NEW_MILESTONE,
     SourceConfiguredError,
     SourceNameError,
     SourceNotFoundError,
@@ -186,6 +188,7 @@ async def item(
 WHERE = typer.Argument(..., help="Where, e.g. owner/repo")
 NUMBER = typer.Argument(..., help="The item's number")
 TEXT = typer.Option(None, "--body", "-b", help="Its text, in Markdown")
+DUE = "YYYY-MM-DD"
 YES = typer.Option(False, "--yes", "-y", help="Make it without asking")
 
 
@@ -246,12 +249,37 @@ async def comment(
 
 
 @app.command()
+async def close(source: str = WHERE, item: str = NUMBER, yes: bool = YES) -> None:
+    """Close an item whose work is done."""
+    await _change(CLOSE_ITEM, yes, source=source, item=item)
+
+
+@app.command()
+async def new_milestone(
+    source: str = WHERE,
+    title: str = typer.Argument(..., help="Its title"),
+    description: str | None = typer.Option(None, "--description"),
+    due: str | None = typer.Option(None, "--due", help=DUE),
+    yes: bool = YES,
+) -> None:
+    """Open a milestone, for items to go under."""
+    await _change(
+        NEW_MILESTONE,
+        yes,
+        source=source,
+        title=title,
+        description=description,
+        due_on=due,
+    )
+
+
+@app.command()
 async def edit_milestone(
     source: str = WHERE,
     milestone: str = typer.Argument(..., help="Its number"),
     title: str | None = typer.Option(None, "--title"),
     description: str | None = typer.Option(None, "--description"),
-    due: str | None = typer.Option(None, "--due", help="YYYY-MM-DD, or '' for none"),
+    due: str | None = typer.Option(None, "--due", help=f"{DUE}, or '' for none"),
     yes: bool = YES,
 ) -> None:
     """Change a milestone's title, description or due date."""

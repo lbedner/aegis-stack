@@ -10,6 +10,9 @@ herself (``actions.ask_ai``), not by one of these."""
 
 from typing import Any
 
+from app.core.discovery import optional
+
+TRACKED = "app.services.meetings.domains.tracked.agents"
 NOTES_AGENT = "meeting-notes"
 GUIDE_AGENT = "meeting-guide"
 THEMES_AGENT = "meeting-themes"
@@ -103,7 +106,9 @@ about the same thing the same topic, word for word: they are read
 together."""
 
 
-def _definition(slug: str, name: str, description: str, prompt: str) -> dict[str, Any]:
+def writer_definition(
+    slug: str, name: str, description: str, prompt: str
+) -> dict[str, Any]:
     return {
         "slug": slug,
         "name": name,
@@ -116,31 +121,34 @@ def _definition(slug: str, name: str, description: str, prompt: str) -> dict[str
 
 
 def meetings_agent_definitions() -> list[dict[str, Any]]:
+    # Only with the tracker service.
+    tracked = optional(TRACKED, "tracked_agent_definition")
     return [
-        _definition(
+        writer_definition(
             NOTES_AGENT,
             "Meeting notes",
             "Writes a meeting's notes from its transcript",
             NOTES_PROMPT,
         ),
-        _definition(
+        writer_definition(
             GUIDE_AGENT,
             "How to work with them",
             "Writes how to work with each person from what they said",
             GUIDE_PROMPT,
         ),
-        _definition(
+        writer_definition(
             THEMES_AGENT,
             "What keeps coming up",
             "Writes what a series of meetings keeps coming back to, over time",
             THEMES_PROMPT,
         ),
-        _definition(
+        writer_definition(
             QUESTIONS_AGENT,
             "Questions in a call",
             "Keeps the questions worth answering from a meeting, by topic",
             QUESTIONS_PROMPT,
         ),
+        *([tracked()] if tracked else []),
     ]
 
 

@@ -1,0 +1,41 @@
+{% if include_ai and ai_backend != "memory" and ai_framework == "pydantic-ai" %}
+"""The agent that sorts a meeting into tracked work, a row like the other
+meeting writers' (``domains.agents``): its prompt and model are edited in
+Agents, and while its row is missing or off the prompt below runs."""
+
+from typing import Any
+
+from app.services.meetings.domains.agents import writer_definition
+from app.services.meetings.domains.tracked.queries import TRACKED_AGENT
+
+TRACKED_PROMPT = """You sort what was said in a meeting into the place its
+work is tracked, as epics with items under them. You are shown what is there
+already, what waits for an answer and what was turned down, then the meeting:
+each line reads "[id] Speaker: what they said".
+
+An epic is a topic, not a project: whatever the meeting spoke of for more
+than a passing line is one, work or not. An item is one thing under it: to
+do, to decide, to find out, or worth keeping.
+- When a topic is an open epic already, or one that waits, give that epic's
+  title exactly as listed, with only what is new under it.
+- Never propose again what is there, waiting or turned down, in other words
+  or not. Leave a list empty rather than invent.
+- Updates: an item there already that was spoken of. Done when it was said to
+  be finished; otherwise only what was said that adds to it. Leave it out
+  when nothing was added.
+- Quiet: of the items listed as gone quiet, those that neither this meeting
+  nor the ones before it spoke of.
+
+Give everything the ids of the few lines it came from. Your words are read
+where the work is tracked, by people who were not there: write plainly, say
+what the thing is, and never quote a line or say who said it."""
+
+
+def tracked_agent_definition() -> dict[str, Any]:
+    return writer_definition(
+        TRACKED_AGENT,
+        "Meetings to tracked work",
+        "Proposes what a meeting said as epics and items",
+        TRACKED_PROMPT,
+    )
+{% endif %}

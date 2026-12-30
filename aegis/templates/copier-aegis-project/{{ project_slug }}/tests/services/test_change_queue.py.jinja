@@ -23,7 +23,12 @@ from app.services import change_queue
 {%- if include_ai and ai_backend != "memory" %}
 from app.services.ai.domains.chat.user_memory import memory_user
 {%- endif %}
-from app.services.change_queue import ChangeDisplayRow, PendingChange, follow_ups
+from app.services.change_queue import (
+    ChangeDisplayRow,
+    PendingChange,
+    follow_ups,
+    registry,
+)
 from app.services.change_queue.schemas import WAITS
 {% if include_auth -%}
 from tests._bearer import bearer
@@ -67,6 +72,36 @@ async def test_a_registered_type_proposes_without_executing(
     assert row.status == "pending"
     assert executed == []
     assert NOTE in change_queue.registered_change_types()
+
+
+async def test_a_service_cites_what_a_card_came_from_before_and_after_it_is_decided(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``register_evidence``: lines under the change's own, by card id, on a
+    type that knows nothing of them."""
+    row, other = [
+        await change_queue.propose(
+            async_db_session, NOTE, {"text": text}, owner_user_id=None
+        )
+        for text in ("hello", "bye")
+    ]
+
+    async def said(
+        db: AsyncSession, change_ids: list[int]
+    ) -> dict[int, list[ChangeDisplayRow]]:
+        assert change_ids == [row.id, other.id]
+        return {row.id or 0: [ChangeDisplayRow(label="Said", value="Ada: hello")]}
+
+    monkeypatch.setattr(registry, "_EVIDENCE", [])
+    change_queue.register_evidence("test", said)
+    change_queue.register_evidence("other", said)  # not of this service's cards
+    shown, plain = await change_queue.describe_changes(async_db_session, [row, other])
+    assert [line.label for line in shown] == [*(p.label for p in plain), "Said"]
+
+    # Decided, it still cites; the words stay whose they are, to delete.
+    await change_queue.reject_rows(async_db_session, [row, other])
+    again, _ = await change_queue.describe_changes(async_db_session, [row, other])
+    assert again == shown and "Ada" not in str(row.result)
 
 
 async def test_the_changes_aggregate_counts_each_status_and_type(

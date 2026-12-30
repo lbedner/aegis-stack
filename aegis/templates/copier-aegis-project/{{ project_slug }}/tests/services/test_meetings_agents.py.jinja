@@ -9,6 +9,7 @@ import pytest
 from sqlmodel import Session, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.discovery import present
 from app.services.ai.domains.chat.agent_loader import AgentConfig
 from app.services.ai.fixtures import load_agent_registry_fixtures
 from app.services.ai.models.agents import Agent, ContextModule
@@ -16,6 +17,12 @@ from app.services.meetings.domains.notes import writer as notes
 from app.services.meetings.domains import agents
 from app.services.meetings.service import MeetingsService
 from tests._meetings import MEET, answering, metering, said
+
+
+# Seeded where what was said can be tracked.
+TRACKED = (
+    ["meeting-tracked"] if present("app.services.meetings.domains.tracked") else []
+)
 
 
 def _slugs(session: Session) -> list[str]:
@@ -38,6 +45,7 @@ def test_each_writer_is_seeded_once_and_an_edit_is_kept(db_session: Session) -> 
             agents.GUIDE_AGENT,
             agents.THEMES_AGENT,
             agents.QUESTIONS_AGENT,
+            *TRACKED,
         ]
     )
     db_session.refresh(guide)

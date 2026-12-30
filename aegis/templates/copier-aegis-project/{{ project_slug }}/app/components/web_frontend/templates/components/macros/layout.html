@@ -665,6 +665,14 @@
 {% call tab_bar(label, id=id) %}{% for t in tabs %}{{ tab_item(t.label, t.active, t.url, hx_replace(t.url, "#overseer-main")) }}{% endfor %}{% endcall %}
 {% endmacro %}
 
+{# One button of a ``data-tabs`` group (the same contract ``tabbed`` uses):
+   ``key`` names its panel, ``open`` is the key shown first, ``classes``
+   replaces the underline ``tab`` style so a page can lay tabs out its own way,
+   marking the one shown itself: aria-selected:border-aegis-teal aria-selected:bg-aegis-teal/5 #}
+{% macro tab_button(key, open, classes="tab") %}
+<button type="button" role="tab" data-tab="{{ key }}" aria-selected="{{ 'true' if key == open else 'false' }}" class="{{ classes }}">{{ caller() }}</button>
+{% endmacro %}
+
 {# Tabs within one view, switched in the browser (app.js's ``data-tabs``):
    ``tabs`` is each (key, label), ``open`` the key shown first (the first
    when none), and each panel a ``tab_panel(key, open)`` in the caller. The
@@ -675,15 +683,15 @@
 <div data-tabs="{{ name }}">
   {% call tab_bar(name) %}
   {% for key, label in tabs %}
-  <button type="button" role="tab" data-tab="{{ key }}" aria-selected="{{ 'true' if key == open else 'false' }}" class="tab">{{ label }}</button>
+  {% call tab_button(key, open) %}{{ label }}{% endcall %}
   {% endfor %}
   {% endcall %}
   {{ caller() }}
 </div>
 {% endmacro %}
 
-{% macro tab_panel(key, open) %}
-<div role="tabpanel" data-tab-panel="{{ key }}" class="space-y-6"{% if key != open %} hidden{% endif %}>{{ caller() }}</div>
+{% macro tab_panel(key, open, classes="space-y-6") %}
+<div role="tabpanel" data-tab-panel="{{ key }}" class="{{ classes }}"{% if key != open %} hidden{% endif %}>{{ caller() }}</div>
 {% endmacro %}
 
 {# A chip: one of a row of exclusive choices (a time window, a month, a

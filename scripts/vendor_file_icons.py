@@ -52,14 +52,29 @@ def vendor(version: str = VERSION, target: Path = TARGET) -> int:
     plain = stem[theme["file"]]
     names = {k: stem[v] for k, v in theme["fileNames"].items()}
     extensions = {k: stem[v] for k, v in theme["fileExtensions"].items()}
+    light_raw = theme.get("light", {})
+    light_names = {k: stem[v] for k, v in light_raw.get("fileNames", {}).items()}
+    light_extensions = {
+        k: stem[v] for k, v in light_raw.get("fileExtensions", {}).items()
+    }
+    light: dict[str, object] = {
+        "fileNames": light_names,
+        "fileExtensions": light_extensions,
+    }
+    light_icons: set[str] = {*light_names.values(), *light_extensions.values()}
+    if "file" in light_raw:
+        light_plain = stem[light_raw["file"]]
+        light["file"] = light_plain
+        light_icons.add(light_plain)
     mapped = {
         "version": version,
         "source": f"https://www.npmjs.com/package/{PACKAGE}",
         "file": plain,
         "fileNames": names,
         "fileExtensions": extensions,
+        "light": light,
     }
-    icons = {plain, *names.values(), *extensions.values()}
+    icons = {plain, *names.values(), *extensions.values(), *light_icons}
     shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True)
     for icon in icons:

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from app.components.web_frontend.assets import STATIC_DIR
+from app.components.web_frontend.file_icons import icon_for
 from app.components.web_frontend.rendering import templates
 from tests.web.dom import none, one, select, text
 
@@ -231,6 +232,38 @@ class TestCellKinds:
         # Each a file served with the app: the theme's icons are vendored.
         for icon in icons:
             assert (STATIC_DIR / icon.get("src").removeprefix("/static/")).is_file()
+
+    def test_a_file_with_a_light_variant_renders_both_theme_icons(self) -> None:
+        """File types with a light variant render both dark and light images,
+        switched by CSS on ``[data-theme$="-light"]``; others render one."""
+        assert icon_for("a.py").light_url is None
+        assert icon_for("pyproject.toml").kind == "python-misc"
+        assert icon_for("pyproject.toml").light_url is None
+        jinja_icon = icon_for("template.jinja")
+        assert jinja_icon.kind == "jinja"
+        assert jinja_icon.url == "/static/vendor/file-icons/jinja.svg"
+        assert jinja_icon.light_url == "/static/vendor/file-icons/jinja_light.svg"
+        assert icon_for("sconstruct").light_url == "/static/vendor/file-icons/scons_light.svg"
+
+        columns = [{"key": "file", "label": "File", "kind": "file"}]
+        html = render(
+            columns,
+            [{"file": {"path": "a.py"}}, {"file": {"path": "template.jinja"}}],
+        )
+        assert [i.get("data-file-type") for i in select(html, "img[data-file-type]")] == [
+            "python",
+            "jinja",
+        ]
+        dark = one(html, 'img[data-file-icon="dark"]')
+        light = one(html, 'img[data-file-icon="light"]')
+        assert dark.get("src") == "/static/vendor/file-icons/jinja.svg"
+        assert light.get("src") == "/static/vendor/file-icons/jinja_light.svg"
+        for img in (dark, light):
+            assert (STATIC_DIR / img.get("src").removeprefix("/static/")).is_file()
+
+        css = (STATIC_DIR / "css/app.css").read_text()
+        assert '[data-theme$="-light"] [data-file-icon="dark"]' in css
+        assert '[data-file-icon="light"]' in css
 
     def test_a_link_opens_its_item_in_the_target(self) -> None:
         columns = [

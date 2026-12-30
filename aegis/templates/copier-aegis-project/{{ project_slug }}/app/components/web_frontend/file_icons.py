@@ -16,11 +16,25 @@ FOLDER = "vendor/file-icons"
 class FileIcon(NamedTuple):
     kind: str  # the theme's name for it: python, docker, file
     url: str  # served as is: not fingerprinted, so no manifest to ask
+    light_url: str | None = None
 
 
 @cache
 def _theme() -> dict[str, Any]:
     return json.loads((STATIC_DIR / FOLDER / "icons.json").read_text())
+
+
+def _match(
+    theme: dict[str, Any], name: str, extensions: tuple[str, ...]
+) -> tuple[str, str | None]:
+    light = theme.get("light", {})
+    if kind := theme["fileNames"].get(name):
+        return str(kind), light.get("fileNames", {}).get(name)
+    file_extensions = theme["fileExtensions"]
+    for ext in extensions:
+        if kind := file_extensions.get(ext):
+            return str(kind), light.get("fileExtensions", {}).get(ext)
+    return str(theme["file"]), light.get("file")
 
 
 def icon_for(path: str) -> FileIcon:
@@ -30,9 +44,7 @@ def icon_for(path: str) -> FileIcon:
     theme = _theme()
     name = PurePosixPath(path).name.lower()
     parts = name.split(".")[1:]
-    extensions = (".".join(parts[n:]) for n in range(len(parts)))
-    known = (theme["fileExtensions"].get(e) for e in extensions)
-    kind = theme["fileNames"].get(name) or next(
-        (icon for icon in known if icon), theme["file"]
-    )
-    return FileIcon(kind, f"/static/{FOLDER}/{kind}.svg")
+    extensions = tuple(".".join(parts[n:]) for n in range(len(parts)))
+    kind, light_kind = _match(theme, name, extensions)
+    light_url = f"/static/{FOLDER}/{light_kind}.svg" if light_kind else None
+    return FileIcon(kind, f"/static/{FOLDER}/{kind}.svg", light_url)

@@ -15,7 +15,11 @@
    once however many files show it. #}
 {% macro file_icon(path, class="w-4 h-4") -%}
 {%- set found = icon_for(path) -%}
+{%- if found.light_url -%}
+<img src="{{ found.url }}" alt="" width="16" height="16" data-file-type="{{ found.kind }}" data-file-icon="dark" class="{{ class }} shrink-0"><img src="{{ found.light_url }}" alt="" width="16" height="16" data-file-icon="light" class="{{ class }} shrink-0">
+{%- else -%}
 <img src="{{ found.url }}" alt="" width="16" height="16" data-file-type="{{ found.kind }}" class="{{ class }} shrink-0">
+{%- endif -%}
 {%- endmacro %}
 
 {% macro sprite() %}

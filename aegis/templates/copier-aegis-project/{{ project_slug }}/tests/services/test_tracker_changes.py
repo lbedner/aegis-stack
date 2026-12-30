@@ -15,10 +15,12 @@ from app.services.change_queue import tools as queue_tools
 from app.services.tracker import tools
 from app.services.tracker.domains import changes
 from app.services.tracker.service import (
+    CLOSE_ITEM,
     COMMENT,
     EDIT_MILESTONE,
     MOVE_ITEM,
     NEW_ITEM,
+    NEW_MILESTONE,
     TrackerService,
 )
 from tests._change_queue import card_lines
@@ -97,6 +99,26 @@ async def _propose(
             },
         ),
         (
+            NEW_MILESTONE,
+            {"title": "Search", "description": "Find it", "due_on": "2031-03-10"},
+            (
+                "POST",
+                "/milestones",
+                {
+                    "title": "Search",
+                    "description": "Find it",
+                    "due_on": "2031-03-10T12:00:00Z",
+                },
+            ),
+            {"Title": "Search", "Description": "Find it", "Due": "Mar 10, 2031"},
+        ),
+        (
+            CLOSE_ITEM,
+            {"item": "1", "why": "it shipped"},
+            ("PATCH", "/issues/1", {"state": "closed", "state_reason": "completed"}),
+            {"Item": "#1 Login is broken", "Why": "it shipped"},
+        ),
+        (
             COMMENT,
             {"item": "1", "body": "Fixed in 2.0", "why": "it shipped"},
             ("POST", "/issues/1/comments", {"body": "Fixed in 2.0"}),
@@ -136,11 +158,131 @@ async def test_a_change_shows_here_without_another_sync(
         (NEW_ITEM, {"title": "Export invoices", "milestone": "8"}),
         (MOVE_ITEM, {"item": "1", "milestone": "8"}),
         (EDIT_MILESTONE, {"milestone": "8", "title": "Soon"}),
+        (NEW_MILESTONE, {"title": "Search"}),
+        (CLOSE_ITEM, {"item": "1"}),
     ):
         await change_queue.approve_row(svc.db, await _propose(svc, kind, **payload))
     found = await svc.items(milestone="8")
     assert {i.title for i in found} == {"Export invoices", "Login is broken"}
-    assert {m.title for m in await svc.milestones()} == {"Launch", "Soon"}
+    assert {i.title: i.state for i in found}["Login is broken"] == "closed"
+    assert {m.title for m in await svc.milestones()} == {"Launch", "Soon", "Search"}
+
+
+async def test_an_item_goes_in_a_milestone_that_waits_with_it(
+    svc: TrackerService, repo: FakeRepo
+) -> None:
+    """Proposed together, the milestone has no number to give until its own
+    card is approved: the item names it, and waits for it."""
+    under = await _propose(svc, NEW_MILESTONE, title="Search")
+    row = await _propose(svc, NEW_ITEM, title="Find by date", new_milestone="search")
+    assert (await card_lines(svc.db, row))["Milestone"] == "search (not made yet)"
+
+    with pytest.raises(ValueError, match="No milestone search .* approve its card"):
+        await change_queue.approve_row(svc.db, row)
+    assert repo.made == []
+
+    await change_queue.approve_row(svc.db, under)
+    ((_, _, made),) = [m for m in repo.made if m[1] == "/milestones"]
+    (kept,) = [m for m in await svc.milestones() if m.title == made["title"]]
+    assert (await card_lines(svc.db, row))["Milestone"] == f"#{kept.key} Search"
+    await change_queue.approve_row(svc.db, row)
+    (item,) = await svc.items(milestone=kept.key)
+    assert item.title == "Find by date"
+    assert (row.result or {})["key"] == item.key
+
+
+async def test_an_item_whose_new_milestone_was_turned_down_goes_in_none(
+    svc: TrackerService, repo: FakeRepo
+) -> None:
+    """No card is left to approve first, so waiting for one would keep the
+    item from ever being made."""
+    under = await _propose(svc, NEW_MILESTONE, title="Search")
+    row = await _propose(svc, NEW_ITEM, title="Find by date", new_milestone="Search")
+    await change_queue.reject_row(svc.db, under)
+    assert "Milestone" not in await card_lines(svc.db, row)
+    await change_queue.approve_row(svc.db, row)
+    assert repo.made == [("POST", "/issues", {"title": "Find by date"})]
+
+
+async def test_a_new_milestone_is_followed_by_its_card_not_its_title(
+    svc: TrackerService, repo: FakeRepo
+) -> None:
+    """Any letters, and wherever the milestone is by now: renamed there, or
+    never kept here."""
+    under = await _propose(svc, NEW_MILESTONE, title="École")
+    row = await _propose(svc, NEW_ITEM, title="Find a school", new_milestone="école")
+    await change_queue.approve_row(svc.db, under)
+    (made,) = [m for m in await svc.milestones() if m.title == "École"]
+    await svc.db.delete(made)
+    await svc.db.commit()
+
+    await change_queue.approve_row(svc.db, row)
+    assert repo.made[-1][2]["milestone"]["number"] == int(made.key)
+
+
+async def test_a_new_milestone_waits_though_a_closed_one_had_its_title(
+    svc: TrackerService, repo: FakeRepo
+) -> None:
+    (old,) = [m for m in await svc.milestones() if m.title == "Later"]
+    old.state = "closed"
+    svc.db.add(old)
+    await _propose(svc, NEW_MILESTONE, title="Later")
+    row = await _propose(svc, NEW_ITEM, title="Someday", new_milestone="Later")
+    assert (await card_lines(svc.db, row))["Milestone"] == "Later (not made yet)"
+
+
+async def test_a_new_milestone_nobody_proposed_is_refused(svc: TrackerService) -> None:
+    with pytest.raises(ValueError, match="No milestone Serach"):
+        await _propose(svc, NEW_ITEM, title="Find by date", new_milestone="Serach")
+
+
+async def test_a_new_milestone_turned_down_takes_no_more_items(
+    svc: TrackerService,
+) -> None:
+    under = await _propose(svc, NEW_MILESTONE, title="Search")
+    await change_queue.reject_row(svc.db, under)
+    with pytest.raises(ValueError, match="Search .* turned down"):
+        await _propose(svc, NEW_ITEM, title="Find by date", new_milestone="Search")
+
+
+async def test_a_new_milestone_made_but_not_read_back_is_found_once_synced(
+    svc: TrackerService, repo: FakeRepo
+) -> None:
+    """Approved, with no number in what came back: not a no either."""
+    under = await _propose(svc, NEW_MILESTONE, title="Search")
+    row = await _propose(svc, NEW_ITEM, title="Find by date", new_milestone="Search")
+    await change_queue.approve_row(svc.db, under)
+    under.result = {k: v for k, v in (under.result or {}).items() if k != "key"}
+    svc.db.add(under)
+    (made,) = [m for m in await svc.milestones() if m.title == "Search"]
+    made.title = "Not read yet"
+    await svc.db.flush()
+    with pytest.raises(ValueError, match="No milestone Search"):
+        await change_queue.approve_row(svc.db, row)
+    made.title = "Search"
+    await svc.db.flush()
+    assert (await card_lines(svc.db, row))["Milestone"] == f"#{made.key} Search"
+
+
+async def test_an_item_whose_milestone_was_taken_back_says_so(
+    svc: TrackerService, repo: FakeRepo
+) -> None:
+    """Withdrawn by who proposed it is not a no, though an earlier one of its
+    title was: the milestone is not dropped unsaid."""
+    before = await _propose(svc, NEW_MILESTONE, title="Search")
+    await change_queue.reject_row(svc.db, before)
+    under = await change_queue.propose(
+        svc.db,
+        NEW_MILESTONE,
+        {"source": REPO, "title": "Search"},
+        owner_user_id=None,
+        proposed_by_agent="helper",
+    )
+    row = await _propose(svc, NEW_ITEM, title="Find by date", new_milestone="Search")
+    await change_queue.withdraw_rows(svc.db, [under], agent_slug="helper")
+    with pytest.raises(ValueError, match="No milestone Search"):
+        await change_queue.approve_row(svc.db, row)
+    assert repo.made == []
 
 
 async def test_a_rejected_change_never_leaves_the_app(
@@ -218,6 +360,9 @@ async def test_only_a_number_reaches_the_address(
     ("kind", "payload"),
     [
         (NEW_ITEM, {"title": ""}),
+        (NEW_ITEM, {"title": "Both", "milestone": "7", "new_milestone": "Search"}),
+        (NEW_MILESTONE, {"title": ""}),
+        (CLOSE_ITEM, {}),
         (MOVE_ITEM, {"item": "1"}),
         (EDIT_MILESTONE, {"milestone": "7"}),
         (COMMENT, {"item": "1", "body": ""}),

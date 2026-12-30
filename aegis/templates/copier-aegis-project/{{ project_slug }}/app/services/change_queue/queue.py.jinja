@@ -388,6 +388,17 @@ async def withdraw_batch(
     one transaction: a commit each raced the chat run's own connection
     ("database is locked", on SQLite). Returns how many rows went."""
     rows = await batch_rows(db, batch_id, owner_user_id=owner_user_id)
+    return await withdraw_rows(db, rows, agent_slug=agent_slug, reason=reason)
+
+
+async def withdraw_rows(
+    db: AsyncSession,
+    rows: list[PendingChange],
+    *,
+    agent_slug: str | None,
+    reason: str | None = None,
+) -> int:
+    """Withdraw the still-pending of ``rows``, the agent's own; how many."""
     pending = _pending(await lock_rows(db, rows))
     for row in pending:
         _require_proposer(row, agent_slug)

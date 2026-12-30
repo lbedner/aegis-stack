@@ -177,6 +177,18 @@ class NewItem(Change):
     milestone: str | None = Holds(
         default=None, description="The milestone's number to put it in, if any."
     )
+    new_milestone: str | None = Holds(
+        default=None,
+        min_length=1,
+        description="Instead of a number, the title of a milestone proposed "
+        "with it, which has none until its own card is approved.",
+    )
+
+    @model_validator(mode="after")
+    def _in_one_milestone(self) -> Self:
+        if self.milestone is not None and self.new_milestone is not None:
+            raise ValueError("give milestone or new_milestone, not both")
+        return self
 
 
 class MoveItem(Change):
@@ -184,6 +196,16 @@ class MoveItem(Change):
     milestone: str | None = Holds(
         description="The milestone's number to move it to; null takes it out of any."
     )
+
+
+class CloseItem(Change):
+    item: str = Holds(description="The number of the item that is done.")
+
+
+class NewMilestone(Change):
+    title: str = Holds(min_length=1, max_length=256, description="Its title.")
+    description: str | None = Holds(default=None, description="What it is for.")
+    due_on: date | None = Holds(default=None, description="When it is due, if said.")
 
 
 class MilestoneEdit(Change):

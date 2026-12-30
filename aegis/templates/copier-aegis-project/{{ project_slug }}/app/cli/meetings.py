@@ -13,6 +13,7 @@ from app.cli import meeting_pages, theme
 from app.core import secrets
 from app.core.audit import cli_actor
 from app.core.db import get_async_session
+from app.core.discovery import optional
 from app.core.formatting import format_clock, format_relative_time
 from app.services.meetings.service import (
     DEFAULT_AGENT,
@@ -46,6 +47,9 @@ from app.services.meetings.service import (
 app = typer.Typer(help="Calls the meeting bot joins, and what was said in them.")
 app.add_typer(meeting_pages.app, name="pages")
 console = theme.console()
+# Only with the tracker service.
+if tracked := optional("app.cli.meeting_tracked", "tracked"):
+    app.command()(tracked)
 
 
 @app.command("list")

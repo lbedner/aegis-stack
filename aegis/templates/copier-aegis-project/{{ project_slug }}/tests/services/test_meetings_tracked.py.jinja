@@ -1,0 +1,492 @@
+{% if include_ai and ai_backend != "memory" and ai_framework == "pydantic-ai" %}
+"""What a meeting said, sorted into epics and items where work is tracked
+(``domains.tracked.sorter``): each a card citing its lines, and nothing sent
+until it is approved. The model is pydantic-ai's ``TestModel``: what is under
+test is what is made of its answer, not its read of the meeting."""
+
+from typing import Any
+from unittest.mock import AsyncMock
+
+from pydantic_ai import capture_run_messages
+import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.services import change_queue
+from app.services.change_queue.schemas import PendingChangeResponse
+from app.services.meetings.domains.tracked import board, sorter
+from app.services.meetings.domains.tracked.service import SORTING
+from app.services.meetings.service import (
+    MeetingsService,
+    TrackedRecord,
+    read_tracked,
+)
+from app.services.shared import deps
+from app.services.tracker.service import (
+    CLOSE_ITEM,
+    COMMENT,
+    NEW_ITEM,
+    NEW_MILESTONE,
+    TrackerService,
+)
+from tests._meetings import OTHER, answering, ended, metering, prompt_of
+from tests._meetings_tracked import Answer, synced_repo
+from tests._tracker import REPO, FakeRepo
+
+# A meeting's cards are read back after each step of a flow.
+pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
+
+metered = metering(sorter)
+
+
+@pytest.fixture
+async def repo(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> FakeRepo:
+    return await synced_repo(async_db_session, monkeypatch)
+
+
+class Room:
+    """Meetings on one link, each sorted as the model answers."""
+
+    def __init__(self, db: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.db, self.monkeypatch = db, monkeypatch
+        self.asked: list[str] = []
+
+    async def says(
+        self, answer: Answer | Exception, *said: str, **where: Any
+    ) -> tuple[int, list[int]]:
+        """A meeting where Ada said each of ``said``, sorted: its id and its
+        lines'."""
+        meeting, lines = await ended(
+            self.db, None, *(("Ada", line) for line in said or ("Hello.",)), **where
+        )
+        await self.sorts(meeting, answer, lines)
+        return meeting, lines
+
+    async def sorts(
+        self, meeting: int, answer: Answer | Exception, lines: list[int]
+    ) -> None:
+        given = answer if isinstance(answer, Exception) else answer(lines)
+        self.asked = answering(self.monkeypatch, given)
+        await sorter.sort_meeting(meeting)
+
+    async def read(self, meeting: int) -> TrackedRecord:
+        return await read_tracked(MeetingsService(self.db, None), meeting)
+
+    async def cards(self, meeting: int) -> dict[str, PendingChangeResponse]:
+        """The meeting's cards, each by what it is about."""
+        return {c.display[0].value: c for c in (await self.read(meeting)).cards}
+
+    async def decide(self, card: PendingChangeResponse, yes: bool = True) -> None:
+        act = change_queue.approve if yes else change_queue.reject
+        await act(self.db, card.id, owner_user_id=None)
+        await self.db.commit()
+
+
+@pytest.fixture
+def room(
+    async_db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    repo: FakeRepo,
+    metered: list[dict[str, Any]],
+) -> Room:
+    return Room(async_db_session, monkeypatch)
+
+
+def nothing(_: list[int]) -> dict[str, Any]:
+    return {}
+
+
+def cats(lines: list[int]) -> dict[str, Any]:
+    """An epic the repo lacks, an item under it."""
+    return {
+        "epics": [
+            {
+                "text": "Cats",
+                "body": "Who looks after them.",
+                "lines": lines[:1],
+                "items": [
+                    {"text": "Find a vet", "body": "Near the office.", "lines": lines}
+                ],
+            }
+        ]
+    }
+
+
+def under(title: str, item: str) -> Answer:
+    """An epic called ``title`` with one item, both from every line."""
+    return lambda lines: {
+        "epics": [
+            {
+                "text": title,
+                "lines": lines,
+                "items": [{"text": item, "lines": lines}],
+            }
+        ]
+    }
+
+
+def lines_of(card: PendingChangeResponse, label: str) -> list[tuple[str, str | None]]:
+    return [(row.value, row.url) for row in card.display if row.label == label]
+
+
+async def test_what_was_said_is_proposed_as_epics_and_items_citing_their_lines(
+    room: Room, repo: FakeRepo, metered: list[dict[str, Any]]
+) -> None:
+    meeting, (first, second) = await room.says(cats, "The cats!", "They need a vet.")
+
+    cards = await room.cards(meeting)
+    assert [(c.change_type, c.status) for c in cards.values()] == [
+        (NEW_MILESTONE, "pending"),
+        (NEW_ITEM, "pending"),
+    ]
+    at = f"/overseer/services/meetings?meeting={meeting}&line="
+    assert lines_of(cards["Cats"], "Said") == [("Ada: The cats!", f"{at}{first}")]
+    assert lines_of(cards["Find a vet"], "Said") == [
+        ("Ada: The cats!", f"{at}{first}"),
+        ("Ada: They need a vet.", f"{at}{second}"),
+    ]
+    assert lines_of(cards["Find a vet"], "Milestone") == [("Cats (not made yet)", None)]
+    assert repo.made == [] and not SORTING
+    assert [row["action"] for row in metered] == ["meetings:tracked"]
+
+    await room.decide(cards["Cats"])
+    await room.decide(cards["Find a vet"])
+    (_, _, epic), (_, _, item) = repo.made
+    assert epic == {"title": "Cats", "description": "Who looks after them."}
+    # What was said stays here: only the card's own words are sent.
+    assert (item["title"], item["body"]) == ("Find a vet", "Near the office.")
+    decided = (await room.cards(meeting))["Find a vet"]
+    assert decided.status == "approved" and len(lines_of(decided, "Said")) == 2
+
+
+async def test_the_model_is_shown_what_is_tracked_waiting_and_turned_down(
+    room: Room, repo: FakeRepo
+) -> None:
+    meeting, _ = await room.says(cats, "The cats!")
+    await room.decide((await room.cards(meeting))["Cats"], yes=False)
+    with capture_run_messages() as messages:
+        _, (line,) = await room.says(nothing, "About the launch.", url=OTHER)
+
+    prompt = prompt_of(messages)
+    assert "\n- Launch\n" in prompt
+    assert f"{REPO}#1 Login is broken (epic: Launch)" in prompt
+    waiting = prompt.index("Find a vet")
+    assert waiting < prompt.index("Turned down") < prompt.index("epic: Cats")
+    assert f"[{line}] Ada: About the launch." in prompt
+
+
+async def test_what_is_there_already_is_not_proposed_again(room: Room) -> None:
+    """A topic that is an epic takes the item; an item there, or on a card
+    from another meeting, gets no twin; an epic on a card is joined."""
+    first, _ = await room.says(under("launch", "Write the notes"), "The launch.")
+    (card,) = (await room.read(first)).cards
+    assert lines_of(card, "Milestone") == [("#7 Launch", None)]
+
+    twin, _ = await room.says(under("Launch", "login is BROKEN"), "Login.")
+    again, _ = await room.says(under("Launch", "Write the notes"), "The notes.")
+    assert (await room.read(twin)).cards == (await room.read(again)).cards == []
+
+    await room.says(cats, "The cats!")
+    joins, _ = await room.says(under("cats", "Buy food"), "Cat food.")
+    (card,) = (await room.read(joins)).cards
+    assert lines_of(card, "Milestone") == [("cats (not made yet)", None)]
+
+
+async def test_what_was_turned_down_stays_down(room: Room, repo: FakeRepo) -> None:
+    """The item beside a refused epic goes under none."""
+    meeting, _ = await room.says(cats, "The cats!")
+    cards = await room.cards(meeting)
+    await room.decide(cards["Cats"], yes=False)
+    await room.decide(cards["Find a vet"], yes=False)
+
+    later, _ = await room.says(cats, "The cats again.")
+    assert (await room.read(later)).cards == []
+    other, _ = await room.says(under("Cats", "Buy food"), "Cat food.")
+    (card,) = (await room.read(other)).cards
+    assert card.display[0].value == "Buy food" and not lines_of(card, "Milestone")
+
+
+async def test_an_item_there_is_commented_on_or_closed(
+    room: Room, repo: FakeRepo
+) -> None:
+    def answer(lines: list[int]) -> dict[str, Any]:
+        return {
+            "updates": [
+                {"item": f"{REPO}#1", "text": "x", "done": True, "lines": lines[:1]},
+                {"item": f"{REPO}#2", "text": "Only on Mondays.", "lines": lines[1:]},
+                {"item": f"{REPO}#99", "text": "Not there", "lines": lines},
+            ]
+        }
+
+    meeting, _ = await room.says(answer, "Login is fixed.", "Mondays are slow.")
+
+    comment, close = sorted(
+        (await room.read(meeting)).cards, key=lambda c: c.change_type != COMMENT
+    )
+    assert (comment.change_type, close.change_type) == (COMMENT, CLOSE_ITEM)
+    assert lines_of(close, "Said")[0][0] == "Ada: Login is fixed."
+    assert lines_of(comment, "Said")[0][0] == "Ada: Mondays are slow."
+    await room.decide(close)
+    assert repo.made[0][:2] == ("PATCH", "/issues/1")
+
+
+async def test_what_cites_no_line_said_is_dropped(room: Room) -> None:
+    def answer(lines: list[int]) -> dict[str, Any]:
+        made_up = {"text": "Made up", "lines": [99999]}
+        kept = {"text": "Kept", "lines": [99999, *lines]}
+        return {
+            "epics": [
+                {"text": "Topic", "lines": [], "items": [made_up, kept]},
+                {"text": "Nobody said", "lines": [99999]},
+            ],
+            "updates": [{"item": f"{REPO}#1", "text": "Made up", "lines": []}],
+        }
+
+    meeting, _ = await room.says(answer, "Something.")
+
+    cards = await room.cards(meeting)
+    assert list(cards) == ["Topic", "Kept"]
+    # An epic nobody named is there for its items, and cites what they do.
+    assert len(lines_of(cards["Topic"], "Said")) == 1
+
+
+async def test_sorted_again_replaces_only_what_waits(room: Room) -> None:
+    meeting, lines = await room.says(cats, "The cats!")
+    await room.decide((await room.cards(meeting))["Cats"])
+
+    await room.sorts(meeting, under("Cats", "Buy food"), lines)
+
+    cards = await room.cards(meeting)
+    assert {title: c.status for title, c in cards.items()} == {
+        "Cats": "approved",
+        "Buy food": "pending",
+    }
+
+
+async def test_an_item_gone_quiet_is_asked_about_once(
+    room: Room, repo: FakeRepo
+) -> None:
+    """After three meetings of its series without a word of it, where the
+    model agrees it was not spoken of."""
+    first, _ = await room.says(cats, "They need a vet.")
+    for title in ("Cats", "Find a vet"):
+        await room.decide((await room.cards(first))[title])
+    (made,) = [i for i in repo.issues if i["title"] == "Find a vet"]
+    ref = f"{REPO}#{made['number']}"
+
+    def quiet(_: list[int]) -> dict[str, Any]:
+        return {"quiet": [ref, f"{REPO}#1"]}
+
+    for _ in range(2):
+        meeting, _ = await room.says(quiet, "Nothing much.")
+        assert (await room.read(meeting)).cards == []
+    third, _ = await room.says(quiet, "Still nothing.")
+    (card,) = (await room.read(third)).cards
+    assert card.change_type == COMMENT
+    assert "last 3 meetings" in lines_of(card, "Comment")[0][0]
+    # It cites where it was first said.
+    ((said, url),) = lines_of(card, "Said")
+    assert said == "Ada: They need a vet." and f"meeting={first}&" in (url or "")
+    await room.decide(card, yes=False)
+
+    fourth, _ = await room.says(quiet, "Nothing again.")
+    assert (await room.read(fourth)).cards == []
+
+
+async def test_only_an_admins_meetings_are_sorted(
+    room: Room, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(deps, "owner_is_admin", AsyncMock(return_value=False))
+    meeting, _ = await room.says(cats, "The cats!")
+    record = await room.read(meeting)
+    assert room.asked == [] and record.cards == []
+    assert "admin" in (record.error or "")
+
+
+async def test_with_nothing_tracked_nothing_is_asked(room: Room) -> None:
+    svc = TrackerService(room.db)
+    (source,) = await svc.sources()
+    await svc.remove_source(source.id or 0)
+    meeting, _ = await room.says(cats, "The cats!")
+    record = await room.read(meeting)
+    assert room.asked == [] and record.error is None and not record.can_sort
+
+
+async def test_a_failed_pass_keeps_its_cards_and_says_why(room: Room) -> None:
+    meeting, lines = await room.says(cats, "The cats!")
+    await room.sorts(meeting, RuntimeError("model down"), lines)
+    record = await room.read(meeting)
+    assert record.error == "model down" and len(record.cards) == 2
+    await room.sorts(meeting, cats, lines)
+    assert (await room.read(meeting)).error is None
+
+
+async def test_a_deleted_meetings_waiting_cards_go_with_it(room: Room) -> None:
+    meeting, _ = await room.says(cats, "The cats!")
+    cards = await room.cards(meeting)
+    await room.decide(cards["Cats"])
+    await MeetingsService(room.db, None).delete(meeting)
+    left = await change_queue.list_changes(room.db, owner_user_id=None, status=None)
+    assert {r.id: change_queue.outcome_of(r) for r in left} == {
+        cards["Cats"].id: "approved",
+        cards["Find a vet"].id: "withdrawn",
+    }
+    # Nothing said in it is left on a card either.
+    shown = await change_queue.cards(room.db, left)
+    assert not any(lines_of(card, "Said") for card in shown)
+    assert not any("The cats!" in str(row.result) for row in left)
+
+
+async def test_an_epic_another_meetings_item_waits_with_stays(room: Room) -> None:
+    """Whether its own meeting is sorted again without it, or deleted."""
+    meeting, lines = await room.says(cats, "The cats!")
+    joins, _ = await room.says(under("Cats", "Buy food"), "Cat food.")
+
+    await room.sorts(meeting, nothing, lines)
+    assert list(await room.cards(meeting)) == ["Cats"]
+    await MeetingsService(room.db, None).delete(meeting)
+
+    (food,) = (await room.read(joins)).cards
+    assert lines_of(food, "Milestone") == [("Cats (not made yet)", None)]
+
+
+async def test_a_card_decided_while_the_model_answers_is_not_proposed_again(
+    room: Room, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    meeting, lines = await room.says(cats, "The cats!")
+    waiting = await room.cards(meeting)
+    asks = sorter.write
+
+    async def slow(*args: Any, **options: Any) -> Any:
+        answer = await asks(*args, **options)
+        for card in waiting.values():
+            await room.decide(card, yes=False)
+        return answer
+
+    monkeypatch.setattr(sorter, "write", slow)
+    await room.sorts(meeting, cats, lines)
+
+    assert {c.status for c in (await room.read(meeting)).cards} == {"rejected"}
+
+
+async def test_sorting_again_keeps_what_it_asked_of_an_item_gone_quiet(
+    room: Room, repo: FakeRepo
+) -> None:
+    """And the card stays its meeting's when the one it cites is deleted."""
+    first, _ = await room.says(cats, "They need a vet.")
+    for title in ("Cats", "Find a vet"):
+        await room.decide((await room.cards(first))[title])
+    (made,) = [i for i in repo.issues if i["title"] == "Find a vet"]
+
+    def quiet(_: list[int]) -> dict[str, Any]:
+        return {"quiet": [f"{REPO}#{made['number']}"]}
+
+    for _ in range(3):
+        meeting, lines = await room.says(quiet, "Nothing much.")
+    await room.sorts(meeting, quiet, lines)
+    (card,) = (await room.read(meeting)).cards
+    assert (card.change_type, card.status) == (COMMENT, "pending")
+
+    await MeetingsService(room.db, None).delete(first)
+    (left,) = (await room.read(meeting)).cards
+    assert left.id == card.id and not lines_of(left, "Said")
+
+
+async def test_a_topic_whose_epic_is_closed_goes_under_it(
+    room: Room, repo: FakeRepo
+) -> None:
+    """The system it is tracked in has one epic by a title, open or not."""
+    svc = TrackerService(room.db)
+    (epic,) = await svc.milestones()
+    epic.state = "closed"
+    room.db.add(epic)
+    await room.db.commit()
+
+    meeting, _ = await room.says(under("launch", "Write the notes"), "The launch.")
+    (card,) = (await room.read(meeting)).cards
+    assert lines_of(card, "Milestone") == [("#7 Launch", None)]
+
+
+@pytest.mark.parametrize("ref", [REPO.upper() + "#2", "#2"])
+async def test_an_item_is_found_however_the_model_names_it(
+    room: Room, ref: str
+) -> None:
+    def answer(lines: list[int]) -> dict[str, Any]:
+        return {
+            "updates": [
+                {"item": ref, "text": "Only on Mondays.", "lines": lines},
+                {"item": f"{REPO}#1", "text": "", "lines": lines},
+            ]
+        }
+
+    meeting, _ = await room.says(answer, "Mondays are slow.")
+    (card,) = (await room.read(meeting)).cards
+    assert lines_of(card, "Comment") == [("Only on Mondays.", None)]
+
+
+async def test_an_epic_waiting_again_after_a_no_is_joined(room: Room) -> None:
+    meeting, _ = await room.says(cats, "The cats!")
+    await room.decide((await room.cards(meeting))["Cats"], yes=False)
+    await change_queue.propose(
+        room.db, NEW_MILESTONE, {"source": REPO, "title": "Cats"}, owner_user_id=None
+    )
+    joins, _ = await room.says(under("Cats", "Buy food"), "Cat food.")
+    (card,) = (await room.read(joins)).cards
+    assert lines_of(card, "Milestone") == [("Cats (not made yet)", None)]
+
+
+async def test_one_thing_said_of_an_item_is_one_comment(room: Room) -> None:
+    """Said twice over, or of an item it also calls quiet."""
+    first, _ = await room.says(cats, "They need a vet.")
+    for title in ("Cats", "Find a vet"):
+        await room.decide((await room.cards(first))[title])
+    (item,) = await TrackerService(room.db).items(text="Find a vet")
+    ref = f"{REPO}#{item.key}"
+    for _ in range(2):
+        await room.says(nothing, "Nothing much.")
+
+    def twice(lines: list[int]) -> dict[str, Any]:
+        said = {"item": ref, "text": "Booked.", "lines": lines}
+        return {"updates": [said, said], "quiet": [ref]}
+
+    meeting, _ = await room.says(twice, "The vet is booked.")
+    (card,) = (await room.read(meeting)).cards
+    assert lines_of(card, "Comment") == [("Booked.", None)]
+
+
+async def test_two_meetings_may_each_add_to_one_item(room: Room) -> None:
+    def adds(text: str) -> Answer:
+        return lambda lines: {
+            "updates": [{"item": f"{REPO}#2", "text": text, "lines": lines}]
+        }
+
+    for text in ("Only on Mondays.", "Big files too."):
+        meeting, _ = await room.says(adds(text), text)
+        (card,) = (await room.read(meeting)).cards
+        assert lines_of(card, "Comment") == [(text, None)]
+
+
+async def test_more_than_a_batch_is_filed(room: Room) -> None:
+    def many(lines: list[int]) -> dict[str, Any]:
+        items = [{"text": f"Item {n}", "lines": lines} for n in range(101)]
+        return {"epics": [{"text": "Launch", "lines": lines, "items": items}]}
+
+    meeting, _ = await room.says(many, "So much.")
+    record = await room.read(meeting)
+    assert record.error is None and len(record.cards) == 101
+
+
+async def test_an_item_past_what_the_model_is_shown_gets_no_twin(
+    room: Room, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(board, "MOST_SHOWN", 1)
+    for title in ("Login is broken", "Export is slow"):
+        meeting, _ = await room.says(under("Launch", title), title)
+        assert (await room.read(meeting)).cards == []
+
+
+async def test_a_failure_with_nothing_to_say_is_still_one(room: Room) -> None:
+    meeting, _ = await room.says(TimeoutError(), "The cats!")
+    assert (await room.read(meeting)).error == "TimeoutError"
+{% endif %}

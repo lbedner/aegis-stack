@@ -16,6 +16,14 @@
 - **A guide to contributing, coding agents included.** `CONTRIBUTING.md` says
   how to pick an issue, set up, test a template change and open the pull
   request. `SECURITY.md` says how to report a security hole privately.
+- **What is said in a meeting goes where work is tracked.** With the meetings
+  and tracker services, each meeting is sorted into epics and items: new ones,
+  comments on those there, ones said to be finished, and ones nobody has
+  mentioned in three meetings. Each is a card that cites the lines it came
+  from, and nothing reaches GitHub until it is approved. In the meeting's
+  Tracked tab, over the API and with `meetings tracked`.
+- **Open a milestone, or close an item, from the app.** Two more changes the
+  tracker can propose, everywhere the others are.
 - **A change to tracked work is made where it is tracked.** Open an issue, move
   one to another milestone, edit a milestone or comment, from Overseer, the
   CLI, the API or by asking Illiana. Each is a card showing all of what will be

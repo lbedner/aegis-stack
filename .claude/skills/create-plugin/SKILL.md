@@ -37,7 +37,8 @@ In the plugin repository (created by `aegis plugins create <name>`):
     service's concern in the system model (`app.core.ontology`); App when
     left out. First-party parts declare it on their spec instead.
   - `models.py` (or `models/`): tables, picked up by the model registry.
-  - `change_types.py`: changes a model proposes and a user approves.
+  - `change_types.py`: changes a model proposes and a user approves; or, with
+    `register_evidence`, what a card for another service came from.
   - `scheduled_jobs.py`: `JOBS`, a tuple of `ServiceJob` (`app.core.schedule`).
   - `aggregates.py`: `AGGREGATES`, a tuple of `Aggregate` (`app.core.aggregates`):
     what the plugin's data holds, as figures an agent reads, never rows.

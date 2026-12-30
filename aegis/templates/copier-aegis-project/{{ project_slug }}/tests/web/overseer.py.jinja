@@ -128,6 +128,8 @@ ADMIN_ID = 1
 # Whose chats the viewer ``sign_in`` signs in holds: their own, by id.
 VIEWER = str(ADMIN_ID)
 {%- else %}
+# Nobody signs in.
+ADMIN_ID = None
 # Whose chats the viewer holds: nobody signs in, so the chat API's one user.
 VIEWER = "api-user"
 {%- endif %}

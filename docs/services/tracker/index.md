@@ -20,7 +20,7 @@ Work tracked elsewhere, kept in the app's own tables: each GitHub repo's milesto
 - **Milestones** - title, state, due date, and GitHub's own open and closed counts. One deleted on GitHub is removed here.
 - **Items** - each issue with its body, state, labels, assignees, milestone and parent. Pull requests are kept too, marked in `extra`, and listed only when asked for.
 - **Only what changed** - the first sync takes everything; after it, each asks only for what changed since, and an unchanged repo costs a call or two. A very large repo is taken in over several syncs, each carrying on from the last, and a read that fails partway keeps what it read.
-- **Changes, once approved** - an item opened, moved or commented on, or a milestone edited, made on GitHub itself and only after someone approves it ([below](#changing-whats-tracked)).
+- **Changes, once approved** - an item opened, moved, commented on or closed, or a milestone opened or edited, made on GitHub itself and only after someone approves it ([below](#changing-whats-tracked)).
 - **The last good copy** - a sync that fails loses nothing already kept, and says why in the source's `error`, which Overseer, `tracker sources`, the API and the service's health show.
 
 ## Reading GitHub
@@ -37,21 +37,26 @@ Disconnecting (`DELETE /api/v1/auth/oauth/github/connection`) goes back to the p
 
 ## Changing What's Tracked
 
-The tracker hooks into the system you already use, so a change is made there: a new item in a GitHub repo is a GitHub issue, never a copy kept here. Four changes can be proposed:
+The tracker hooks into the system you already use, so a change is made there: a new item in a GitHub repo is a GitHub issue, never a copy kept here. Six changes can be proposed:
 
 | Change type | What it does | On GitHub |
 |---|---|---|
 | `tracker.create_item` | Opens an item, in a milestone or none | A new issue |
+| `tracker.close_item` | Closes an item whose work is done | The issue closed as completed |
+| `tracker.create_milestone` | Opens a milestone, an epic for items to go under | A new milestone |
 | `tracker.move_item` | Puts an item in another milestone, or out of any | The issue's milestone |
 | `tracker.update_milestone` | Changes a milestone's title, description or due date | The milestone |
 | `tracker.comment` | Comments on an item | A comment on the issue |
 
 Each is a card on the approval queue, whoever proposed it, and shows all of what will be sent. Nothing leaves the app until it is approved: by an admin where people sign in, and only on the local dev build where no one does. Then it is made with the token the source is read with, the card says where it is, and the tracker shows it without waiting for the next sync. One GitHub refuses stays on its card, with why. Where GitHub never said whether a change was made, the card says to look there first, so nothing is made twice.
 
-- **In Overseer** - **New item** on the Items page (with several sources, pick one first), **Edit** on an opened milestone, **Comment** and **Move** on an opened item. Each shows its card to approve there and then; left alone, it waits on the Overview.
-- **In the terminal** - `tracker new`, `move`, `edit-milestone` and `comment` show the card and ask; `--yes` makes it without asking, and `--due ''` or `--description ''` takes one off a milestone. `changes list`, `show`, `approve` and `reject` are for cards someone else proposed.
+- **In Overseer** - **New item** on the Items page (with several sources, pick one first), **New milestone** on the Milestones page, **Edit** on an opened milestone, **Comment**, **Move** and **Close** on an opened item. Each shows its card to approve there and then; left alone, it waits on the Overview.
+- **In the terminal** - `tracker new`, `move`, `close`, `new-milestone`, `edit-milestone` and `comment` show the card and ask; `--yes` makes it without asking, and `--due ''` or `--description ''` takes one off a milestone. `changes list`, `show`, `approve` and `reject` are for cards someone else proposed.
 - **Over the API** - `POST /api/v1/changes` with the change type and its payload, then `POST /api/v1/changes/{id}/approve`.
 - **By an agent** - the default agent proposes with `tracker_change`, and cannot approve.
+- **By a meeting** - with the [meetings service](../meetings/notes.md#tracked-work), what was said in a call is proposed as milestones and items, each card with the lines it came from.
+
+An item can be proposed under a milestone that is itself waiting: it names it by title (`new_milestone`), and its card says to approve the milestone first. Where the milestone is turned down, the item goes under none. A title nobody proposed, and no milestone has, is refused.
 
 ## In Overseer
 

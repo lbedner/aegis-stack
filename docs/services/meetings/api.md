@@ -45,6 +45,8 @@ Across every owner. Reading them takes an admin where the stack has auth; a chan
 | `POST /api/v1/meetings/admin/{id}/leave` | Ask the bot to leave |
 | `POST /api/v1/meetings/admin/{id}/me` | `{"name": ...}`: which speaker the owner is (`null`: nobody); returns the meeting read in full |
 | `POST /api/v1/meetings/admin/{id}/notes` | Write the notes again, in the background; `409` while the bot is in, when nothing was said, or while a writer is at it |
+| `GET /api/v1/meetings/admin/{id}/tracked` | With the tracker service: the cards it proposed there, each with its lines, and why the last pass failed if it did |
+| `POST /api/v1/meetings/admin/{id}/tracked` | Sort it again, in the background, in place of its undecided cards; `409` without a model or a source, when nothing was said, or while it is being sorted |
 | `DELETE /api/v1/meetings/admin/{id}` | Delete the meeting with its transcript, notes and speakers; `409` while the bot is in it |
 
 ## People

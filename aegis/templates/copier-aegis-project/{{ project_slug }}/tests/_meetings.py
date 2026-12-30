@@ -16,8 +16,8 @@ from app.components.runner.models import RunnerRun
 from app.services.meetings import service as meetings_service
 from app.services.meetings.domains.actions import runs as action_runs
 from app.services.meetings.domains.actions.registry import ASK_ILLIANA
+from app.services.meetings.domains.bot import after, transcript
 from app.services.meetings.domains.bot import run as bot
-from app.services.meetings.domains.bot import transcript
 from app.services.meetings.domains.bot.audio import RATE
 from app.services.meetings.domains.bot.login import CALENDAR, LOGIN
 from app.services.meetings.domains.bot.meet import CallState, Look, Steps
@@ -90,6 +90,7 @@ def bot_on(
     notes: Callable[[int], Awaitable[None]] | None = None,
     guides: Callable[[int], Awaitable[None]] | None = None,
     themes: Callable[[int], Awaitable[None]] | None = None,
+    tracked: Callable[[int], Awaitable[None]] | None = None,
 ) -> None:
     """The bot runs on ``session`` and joins ``call`` instead of a browser,
     beating on every look, and she has no live voice in the call."""
@@ -106,9 +107,10 @@ def bot_on(
     monkeypatch.setattr(bot, "BEAT_SECONDS", 0)
     monkeypatch.setattr(transcript, "BEAT_SECONDS", 0)
     # No model writes the notes unless the test brings one.
-    monkeypatch.setattr(bot, "notes_writer", lambda: notes)
-    monkeypatch.setattr(bot, "guides_writer", lambda: guides)
-    monkeypatch.setattr(bot, "themes_writer", lambda: themes)
+    monkeypatch.setattr(after, "notes_writer", lambda: notes)
+    monkeypatch.setattr(after, "guides_writer", lambda: guides)
+    monkeypatch.setattr(after, "themes_writer", lambda: themes)
+    monkeypatch.setattr(after, "sorter", lambda: tracked)
 
     @asynccontextmanager
     async def open_meet(

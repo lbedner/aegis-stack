@@ -6,12 +6,12 @@
    seconds. #}
 {% from "components/macros/layout.html" import facts, fold_mark, tab_panel, tabbed %}
 {% from "components/macros/form.html" import action, textarea %}
-{% from "pages/meetings/_macros.html" import heading %}
+{% from "pages/meetings/_macros.html" import follow, heading %}
 {% from "pages/overseer/meetings/_threads.html" import quote_lines, thread_sections %}
 {% set guide = record.guide %}
 {% set hx_body = 'hx-target="#guide-body" hx-swap="outerHTML"' %}
 <div id="guide-body" class="space-y-6"
-     {% if record.writing %}hx-get="{{ base }}/body" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+     {% if record.writing %}{{ follow(base ~ "/body") }}{% endif %}>
   {{ facts([
     ("Owner", record.owner_user_id),
     ("Read from", guide.meetings ~ (" meeting" if guide.meetings == 1 else " meetings")),

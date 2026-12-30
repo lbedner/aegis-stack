@@ -30,12 +30,14 @@ from app.services.tracker.adapters.base import (
 )
 from app.services.tracker.models import (
     Change,
+    CloseItem,
     ItemFields,
     MilestoneEdit,
     MilestoneFields,
     MoveItem,
     NewComment,
     NewItem,
+    NewMilestone,
     TrackerSource,
 )
 
@@ -127,9 +129,9 @@ async def send(source: TrackerSource, change: Change) -> Sent:
 def _made(change: Change, row: dict[str, Any], repo: str) -> Sent:
     """What ``change`` left, as GitHub answered it."""
     match change:
-        case NewItem() | MoveItem():
+        case NewItem() | MoveItem() | CloseItem():
             return Sent(row["html_url"], items=[_item(row, repo)])
-        case MilestoneEdit():
+        case NewMilestone() | MilestoneEdit():
             return Sent(row["html_url"], milestones=[_milestone(row)])
     return Sent(row["html_url"])
 
@@ -152,19 +154,28 @@ def _request(change: Change) -> tuple[str, str, dict[str, Any]]:
         case MoveItem():
             to = None if change.milestone is None else _number(change.milestone)
             return "PATCH", f"/issues/{_number(change.item)}", {"milestone": to}
+        case CloseItem():
+            body = {"state": "closed", "state_reason": "completed"}
+            return "PATCH", f"/issues/{_number(change.item)}", body
+        case NewMilestone():
+            return "POST", "/milestones", _written(change)
         case MilestoneEdit():
-            body = change.model_dump(
-                include={"title", "description"}, exclude_none=True
-            )
-            if change.due_on is not None:
-                # Midday: GitHub keeps the day it is on its own coast.
-                due = change.due_on and f"{change.due_on.isoformat()}T12:00:00Z"
-                body["due_on"] = due or None
-            return "PATCH", f"/milestones/{_number(change.milestone)}", body
+            path = f"/milestones/{_number(change.milestone)}"
+            return "PATCH", path, _written(change)
         case NewComment():
             path = f"/issues/{_number(change.item)}/comments"
             return "POST", path, {"body": change.body}
     raise SendError(f"GitHub has no way to make a {type(change).__name__}")
+
+
+def _written(change: NewMilestone | MilestoneEdit) -> dict[str, Any]:
+    """A milestone as GitHub is told it: only what ``change`` says of it."""
+    body = change.model_dump(include={"title", "description"}, exclude_none=True)
+    if change.due_on is not None:
+        # Midday: GitHub keeps the day it is on its own coast.
+        due = change.due_on and f"{change.due_on.isoformat()}T12:00:00Z"
+        body["due_on"] = due or None
+    return body
 
 
 def _why_not(exc: httpx.HTTPError, repo: str) -> str:

@@ -574,7 +574,8 @@ async def test_after_the_notes_each_guide_and_the_series_are_written(
     async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """How to work with each person and what the series keeps coming back
-    to both read the meeting's notes, so they come after them."""
+    to both read the meeting's notes, so they come after them; what goes to
+    the tracker comes last."""
     order: list[str] = []
 
     def writes(what: str) -> Callable[[int], Any]:
@@ -590,12 +591,13 @@ async def test_after_the_notes_each_guide_and_the_series_are_written(
         notes=writes("notes"),
         guides=writes("guides"),
         themes=writes("themes"),
+        tracked=writes("tracked"),
     )
     meeting = await MeetingsService(async_db_session, None).request(MEET, "Notes")
 
     await bot.run_meeting(meeting.id)  # type: ignore[arg-type]
 
-    assert order == ["notes", "guides", "themes"]
+    assert order == ["notes", "guides", "themes", "tracked"]
 
 
 async def test_what_it_hears_goes_to_whoever_was_talking(

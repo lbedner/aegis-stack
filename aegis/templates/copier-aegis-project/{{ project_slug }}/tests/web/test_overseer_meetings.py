@@ -9,6 +9,7 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.web_frontend import overseer_meetings
+from app.core.discovery import present
 from app.services.meetings.domains.people.participants import keep_heard
 from app.services.meetings.models import MeetingStatus, Notes
 from app.services.meetings.service import MeetingsService, transition
@@ -109,6 +110,10 @@ def _tabs(html: str) -> tuple[list[str], list[str]]:
     )
 
 
+# What a call proposed has its own tab where the stack has the tracker.
+TRACKED = ["Tracked"] if present("app.services.meetings.domains.tracked") else []
+
+
 async def test_a_long_call_is_read_a_tab_at_a_time(
     overseer: TestClient, async_db_session: AsyncSession
 ) -> None:
@@ -125,7 +130,7 @@ async def test_a_long_call_is_read_a_tab_at_a_time(
     at_hit = page_html(overseer, f"{PARTIALS}/{meeting_id}/drawer?line={ids[0]}")
 
     assert _tabs(drawer) == (
-        ["Notes", "Threads", "Transcript", "Who talked"],
+        ["Notes", "Threads", *TRACKED, "Transcript", "Who talked"],
         ["notes"],
     )
     assert _tabs(at_hit)[1] == ["transcript"]

@@ -99,6 +99,11 @@ from app.components.backend.api.meetings.series import (
 from app.components.backend.api.meetings.series import (
     router as meetings_series_router,
 )
+{%- if include_tracker %}
+from app.components.backend.api.meetings.tracked import (
+    admin_router as meetings_tracked_admin_router,
+)
+{%- endif %}
 {%- endif %}
 {%- if include_finance %}
 from app.components.backend.api.finance.router import router as finance_router
@@ -212,6 +217,9 @@ def include_routers(app: FastAPI) -> None:
     app.include_router(meetings_series_router, prefix="/api/v1")
     app.include_router(meetings_people_admin_router, prefix="/api/v1")
     app.include_router(meetings_people_router, prefix="/api/v1")
+    {%- if include_tracker %}
+    app.include_router(meetings_tracked_admin_router, prefix="/api/v1")
+    {%- endif %}
     app.include_router(meetings_admin_router, prefix="/api/v1")
     app.include_router(meetings_router, prefix="/api/v1")
     {%- endif %}

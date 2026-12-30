@@ -9,6 +9,7 @@ that number, which ``cited`` turns back into its id.
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
+from app.services.meetings.domains.actions.prompt import numbered
 from app.services.meetings.models import (
     Commitment,
     FollowUp,
@@ -115,7 +116,7 @@ def earlier(
         said.append("Where people stood:")
         said += [f"{p.speaker} on {p.topic}: {p.text}" for p in positions]
     said.append("The lines they rest on:")
-    said += [f"[{q.id}] {q.speaker}: {q.text}" for q in quotes.values()]
+    said += [numbered(q.id, q.speaker, q.text) for q in quotes.values()]
     return Earlier(
         text="\n".join(said),
         lines=frozenset(quotes),

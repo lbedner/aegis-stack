@@ -86,11 +86,12 @@ async def items(
     assignee: str | None = None,
     text: str | None = None,
     pull_requests: bool = False,
-    limit: int,
+    limit: int | None,
     offset: int = 0,
     bodies: bool = True,
 ) -> list[TrackerItem]:
-    """Items, the last changed first, past the first ``offset``;
+    """Items, the last changed first, past the first ``offset`` (all of them
+    where ``limit`` is None);
     ``milestone`` by its key, ``text`` in a title or a body. Without
     ``bodies`` the long columns are left behind."""
     query = select(TrackerItem)

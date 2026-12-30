@@ -1,0 +1,23 @@
+{# What a meeting proposed to the tracker, in its drawer (the Tracked tab in
+   _sections.html): each card as the waiting list draws it, with the lines it
+   came from, decided in place; and the meeting sorted again. While it is
+   being sorted it re-reads itself every few seconds; once a card is decided
+   the rest are drawn again, since an item waits on its epic's. #}
+{% from "pages/meetings/_macros.html" import follow %}
+{% from "components/macros/changes.html" import card as change, redraws_on_decision %}
+{% from "components/macros/feedback.html" import empty_state %}
+{% from "components/macros/form.html" import action %}
+<div id="meeting-tracked" class="space-y-4"
+     {% if record.sorting %}{{ follow(url) }}{% endif %}>
+  {{ redraws_on_decision(url, "#meeting-tracked") }}
+  {% if record.error %}<p role="alert" class="text-sm text-error">Not sorted: {{ record.error }}</p>{% endif %}
+  {% if record.sorting %}
+  <p class="text-sm text-aegis-muted">Sorting what was said…</p>
+  {% else %}
+  {% if theirs %}<p class="text-sm text-aegis-muted">These wait for the meeting's owner to decide.</p>{% endif %}
+  {% for card in cards %}{{ change(card) }}{% else %}{{ empty_state("Nothing was proposed to the tracker.") }}{% endfor %}
+  {% endif %}
+  {% if record.can_sort %}
+  <div>{{ action("Sort it again" if cards or record.model_name else "Sort it", hx_swap(url, "#meeting-tracked", "post", "data-write")) }}</div>
+  {% endif %}
+</div>

@@ -87,6 +87,8 @@ class CardView:
     edit: str | None
     refresh: str | Markup
     pictures: list[str]
+    # Shown to someone who may not decide it (another admin's): no buttons.
+    theirs: bool = False
 
 
 PATH = "/partials/changes"
@@ -238,9 +240,12 @@ def redraws(url: str, on: str = "card") -> Markup:
     ).format(url, REVISED, on)
 
 
-async def card_views(db: AsyncSession, rows: list[PendingChange]) -> list[CardView]:
+async def card_views(
+    db: AsyncSession, rows: list[PendingChange], viewer: int | None = None
+) -> list[CardView]:
     """Rows as their cards show them, described together and faced
-    together."""
+    together; ``viewer`` where they may be someone else's than who reads
+    them (``CardView.theirs``)."""
     faces: dict[int, dict[str, Any]] = {}
     for provider in FACES:
         faces |= await provider(db, rows)
@@ -259,6 +264,7 @@ async def card_views(db: AsyncSession, rows: list[PendingChange]) -> list[CardVi
         url = change_url(card.id)
         views.append(
             CardView(
+                theirs=viewer is not None and row.owner_user_id != viewer,
                 id=card.id,
                 change_type=card.change_type,
                 title=card.title,

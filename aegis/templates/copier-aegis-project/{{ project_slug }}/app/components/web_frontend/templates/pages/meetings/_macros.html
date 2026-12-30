@@ -206,3 +206,6 @@
 <button type="button" class="ask-about" data-about="{{ line_id }}" hx-post="{{ url }}">What's this about?</button>
 {%- endif -%}
 {%- endmacro %}
+
+{# A block still being written re-reads itself until it comes back done. #}
+{% macro follow(url) %}hx-get="{{ url }}" hx-trigger="every 3s" hx-swap="outerHTML"{% endmacro %}

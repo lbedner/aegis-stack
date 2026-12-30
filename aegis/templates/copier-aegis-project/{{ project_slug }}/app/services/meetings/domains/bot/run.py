@@ -32,6 +32,7 @@ from app.services.meetings.domains.accounts.service import pick, sent_as
 from app.services.meetings.domains.actions.live import ASKED, MEETING
 from app.services.meetings.domains.actions.queries import answered_in, going_in
 from app.services.meetings.domains.bot import card
+from app.services.meetings.domains.bot.after import write_up
 from app.services.meetings.domains.bot.answers import Answers
 from app.services.meetings.domains.bot.audio import Hearing
 from app.services.meetings.domains.bot.dispatch import start_meeting
@@ -40,11 +41,8 @@ from app.services.meetings.domains.bot.pages import Turns, asker
 from app.services.meetings.domains.bot.row import heartbeat, keep_steps, transition
 from app.services.meetings.domains.bot.transcript import BEAT_SECONDS, Transcript
 from app.services.meetings.domains.bot.voice import live, live_engine_of, voice_of
-from app.services.meetings.domains.moments.tidy import cleaner
 from app.services.meetings.domains.pages.queries import shown as pages_shown
 from app.services.meetings.domains.people.participants import keep_heard
-from app.services.meetings.domains.people.service import guides_writer
-from app.services.meetings.domains.series.service import themes_writer
 from app.services.meetings.models import (
     LEFT,
     NOT_DONE,
@@ -58,7 +56,7 @@ from app.services.meetings.models import (
     Took,
 )
 from app.services.meetings.queries import status_of
-from app.services.meetings.service import JOINS, MeetingsService, notes_writer
+from app.services.meetings.service import JOINS, MeetingsService
 
 POLL_SECONDS = 2.0
 ALIVE_SECONDS = 10.0  # ``alive``'s beat, whatever the run is doing
@@ -408,19 +406,6 @@ async def _in_call(
     await call.leave()
 
 
-async def _after(meeting_id: int) -> None:
-    """Once the bot is out: the notes, the questions cleaned up, each
-    person's guide and the series, where the stack has a model for them."""
-    if (write := notes_writer()) is not None:
-        await write(meeting_id)
-    if (clean := cleaner()) is not None:
-        await clean(meeting_id)
-    if (guide := guides_writer()) is not None:
-        await guide(meeting_id)
-    if (themes := themes_writer()) is not None:
-        await themes(meeting_id)
-
-
 async def run_meeting(meeting_id: int) -> None:
     """Take the bot through one meeting, start to finish, then write what
     it came to. Stopped from outside, it writes nothing (the page can). A
@@ -464,7 +449,7 @@ async def run_meeting(meeting_id: int) -> None:
             if taken:
                 async with get_async_session() as session:
                     await keep_steps(session, meeting_id, taken)
-        await _after(meeting_id)
+        await write_up(meeting_id)
 
 
 async def send_bot(

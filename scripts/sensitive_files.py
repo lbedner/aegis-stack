@@ -179,13 +179,13 @@ ORDINARY = {
         "load_test": "",
         "mail": "",
         "meetings": "accounts actions agents bot calendar labels moments notes"
-        " pages people search series threads",
+        " pages people search series threads tracked",
         "rag": "",
         "research": "sources watches",
         "scheduler": "",
         "shared": "",
         "system": "",
-        "tracker": "agents changes sync",
+        "tracker": "about agents changes sync",
     }.items()
     for domain in ["", *domains.split()]
 } | {

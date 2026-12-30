@@ -15,9 +15,11 @@ from app.cli.ai import chat as chat  # noqa: F401
 from app.cli.ai import evals as evals  # noqa: F401
 {%- endif %}
 from app.cli.ai import providers as providers  # noqa: F401
+{%- if ai_voice %}
 from app.cli.ai import record as record  # noqa: F401
 from app.cli.ai import speech as speech  # noqa: F401
 from app.cli.ai import voice as voice  # noqa: F401
+{%- endif %}
 from app.cli.ai.shared import app
 
 __all__ = ["app"]

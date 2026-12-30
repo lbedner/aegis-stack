@@ -1,6 +1,6 @@
 """Service attribution works through the real logging and collection pipeline."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import UTC, datetime
 from io import StringIO
 import logging
@@ -49,8 +49,21 @@ def output(
     return stream
 
 
-def function_at(path: str, body: str) -> Callable[[], Any]:
-    return code.function_at(path, body, logger=log.logger)
+def function_at(path: str, body: str, **scope: Any) -> Callable[[], Any]:
+    return code.function_at(path, body, logger=log.logger, **scope)
+
+
+def fails_in(path: str) -> Callable[[], Any]:
+    return function_at(path, '    raise RuntimeError("failed")\n')
+
+
+def logged(output: StringIO, fails: Callable[[], Any]) -> Any:
+    """The occurrence kept of ``fails``' error, logged where it is caught."""
+    try:
+        fails()
+    except Exception:
+        log.logger.exception("Request failed")
+    return retained(output)
 
 
 def retained(output: StringIO) -> Any:
@@ -89,33 +102,20 @@ def test_registered_service_folders_are_attributed(
     assert occurrence.fields["emitting_service"] == service
 
 
-def test_outer_handler_retains_exception_origin(output: StringIO) -> None:
-    fails = function_at(
-        "/code/app/services/ai/service/chat.py",
-        '    raise RuntimeError("provider failed")\n',
-    )
-    try:
-        fails()
-    except RuntimeError:
-        log.logger.exception("HTTP request failed")
-    assert retained(output).app_service == "ai"
-
-
-def test_chained_exception_keeps_original_service(output: StringIO) -> None:
-    fails = function_at(
-        "/code/app/services/ai/provider.py",
-        '    raise RuntimeError("provider failed")\n',
-    )
-    wrapper = function_at(
-        "/code/app/services/comms/delivery.py",
-        '    try:\n        fails()\n    except RuntimeError as error:\n        raise ValueError("delivery failed") from error\n',
-    )
-    wrapper.__globals__["fails"] = fails
-    try:
-        wrapper()
-    except ValueError:
-        log.logger.exception("Request failed")
-    assert retained(output).app_service == "ai"
+@pytest.mark.parametrize("raised_again", [False, True])
+def test_an_error_keeps_the_service_it_started_in(
+    output: StringIO, raised_again: bool
+) -> None:
+    """Logged by an outer handler, and raised again by another service."""
+    fails = fails_in("/code/app/services/ai/provider.py")
+    if raised_again:
+        fails = function_at(
+            "/code/app/services/comms/delivery.py",
+            "    try:\n        fails()\n    except RuntimeError as error:\n"
+            '        raise ValueError("delivery failed") from error\n',
+            fails=fails,
+        )
+    assert logged(output, fails).app_service == "ai"
 
 
 def test_shared_helper_inherits_scoped_job_owner(output: StringIO) -> None:
@@ -129,9 +129,21 @@ def test_shared_helper_inherits_scoped_job_owner(output: StringIO) -> None:
     assert get_contextvars() == before
 
 
-def test_unrelated_runtime_error_remains_unattributed(output: StringIO) -> None:
-    log.logger.error("runtime failed")
-    assert retained(output).app_service is None
+@pytest.mark.parametrize(
+    "scope", [{}, {"app_service": None}, {"app_service": "system"}]
+)
+@pytest.mark.parametrize("folder", ["", "system", "change_queue", "random_helper"])
+def test_what_no_registered_service_logs_is_nobodys(
+    output: StringIO, scope: dict[str, str | None], folder: str
+) -> None:
+    """The runtime's own, a shared or an unregistered folder's; and a scope
+    naming none, or one that is not a service, does not make it one's."""
+    path = f"app/services/{folder}/helper.py" if folder else "app/core/helper.py"
+    with bound_contextvars(**scope):
+        function_at(f"/code/{path}", '    logger.error("failed")\n')()
+    event = retained(output)
+    assert event.app_service is None
+    assert "emitting_service" not in event.fields
 
 
 def test_standard_library_logging_is_also_attributed(output: StringIO) -> None:
@@ -170,15 +182,7 @@ def test_service_path_convention(path: str, expected: str | None) -> None:
 def test_a_component_frame_names_its_component(output: StringIO) -> None:
     """Kept apart from the service: a component's own error groups as it
     always did."""
-    fails = function_at(
-        "/code/app/components/worker/pools.py",
-        '    raise RuntimeError("enqueue failed")\n',
-    )
-    try:
-        fails()
-    except RuntimeError:
-        log.logger.exception("Enqueue failed")
-    occurrence = retained(output)
+    occurrence = logged(output, fails_in("/code/app/components/worker/pools.py"))
     assert occurrence.app_component == "worker"
     assert occurrence.app_service is None
 
@@ -190,16 +194,12 @@ def test_naming_the_component_leaves_a_services_grouping_alone(
     service alone, as it did before components were named."""
     from app.services.system.errors.fingerprint import fingerprint
 
-    fails = function_at(
-        "/code/app/services/ai/provider.py", '    raise RuntimeError("failed")\n'
+    caller = function_at(
+        "/code/app/components/worker/tasks.py",
+        "    fails()\n",
+        fails=fails_in("/code/app/services/ai/provider.py"),
     )
-    caller = function_at("/code/app/components/worker/tasks.py", "    fails()\n")
-    caller.__globals__["fails"] = fails
-    try:
-        caller()
-    except RuntimeError:
-        log.logger.exception("Task failed")
-    found = retained(output)
+    found = logged(output, caller)
     assert (found.app_service, found.app_component) == ("ai", "worker")
     assert found.fingerprint == fingerprint(
         found.service,
@@ -215,9 +215,7 @@ def test_naming_the_component_leaves_a_services_grouping_alone(
 def test_exception_tuple_and_suppressed_context() -> None:
     from app.core.log_attribution import add_service_attribution
 
-    fails = function_at(
-        "/code/app/services/ai/jobs.py", '    raise RuntimeError("failed")\n'
-    )
+    fails = fails_in("/code/app/services/ai/jobs.py")
     try:
         fails()
     except RuntimeError:
@@ -267,27 +265,17 @@ async def test_escaped_job_error_keeps_owner_after_context_cleanup() -> None:
     assert result["app_service"] == "ai"
 
 
-def test_empty_execution_owner_remains_unattributed(output: StringIO) -> None:
-    with bound_contextvars(app_service=None):
-        log.logger.error("unowned task failed")
-    assert retained(output).app_service is None
-
-
 async def test_streaming_exception_is_attributed_when_logged_after_iteration(
     output: StringIO,
 ) -> None:
-    namespace: dict[str, Any] = {}
-    exec(
-        compile(
-            'async def stream():\n    yield "chunk"\n    raise RuntimeError("stream failed")\n',
-            "/code/app/services/ai/service/streaming.py",
-            "exec",
-        ),
-        namespace,
+    stream = function_at(
+        "/code/app/services/ai/service/streaming.py",
+        '    yield "chunk"\n    raise RuntimeError("stream failed")\n',
+        define="async def",
     )
     chunks = []
     try:
-        async for chunk in namespace["stream"]():
+        async for chunk in stream():
             chunks.append(chunk)
     except RuntimeError:
         log.logger.exception("HTTP stream failed")
@@ -323,36 +311,12 @@ async def test_preserved_job_origin_survives_an_outer_service_frame() -> None:
         raise RuntimeError("shared operation failed")
 
     job = ServiceJob(shared_job, "sync", "Sync", {}, app_service="ai")
-    namespace: dict[str, Any] = {"job": job}
-    exec(
-        compile(
-            "async def caller():\n    await job.run()\n",
-            "/code/app/services/comms/dispatch.py",
-            "exec",
-        ),
-        namespace,
+    caller = function_at(
+        "/code/app/services/comms/dispatch.py",
+        "    await job.run()\n",
+        define="async def",
+        job=job,
     )
     with pytest.raises(RuntimeError) as caught:
-        await namespace["caller"]()
+        await caller()
     assert exception_origin(caught.value) == "ai"
-
-
-@pytest.mark.parametrize("folder", ["system", "change_queue", "random_helper"])
-def test_shared_and_unregistered_folders_are_not_application_services(
-    output: StringIO,
-    folder: str,
-) -> None:
-    function_at(
-        f"/code/app/services/{folder}/helper.py", '    logger.error("helper failed")\n'
-    )()
-    event = retained(output)
-    assert event.app_service is None
-    assert "emitting_service" not in event.fields
-
-
-def test_unregistered_context_cannot_assign_an_application_service(
-    output: StringIO,
-) -> None:
-    with bound_contextvars(app_service="system"):
-        log.logger.error("shared helper failed")
-    assert retained(output).app_service is None

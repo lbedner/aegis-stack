@@ -45,6 +45,8 @@ def test_voice_added_later_is_as_init_makes_it(
     assert "# kept by the project" in base.read_text()
     assert "speech" in (project / "app/components/backend/api/ai/router.py").read_text()
     assert "/transcribe" in (project / SPEECH).read_text()
+    assert "import speech" in (project / "app/cli/ai/__init__.py").read_text()
+    assert (project / "app/cli/ai/speech.py").exists()
     assert (project / f"{AI}/domains/voice/__init__.py").exists()
     # The voice tables' package arrives with the option.
     assert (project / f"{AI}/models/voice/profile.py").exists()

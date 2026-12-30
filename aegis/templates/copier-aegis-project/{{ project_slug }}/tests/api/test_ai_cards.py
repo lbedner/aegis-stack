@@ -10,7 +10,7 @@ import pytest
 from app.components.backend.api.ai.service import ai_service
 from app.integrations.main import create_integrated_app
 from app.services.ai.models import AIProvider
-from app.services.ai.models.chat_card import ChatCard
+from tests.services.ai._cards import kept_card
 
 pytestmark = pytest.mark.usefixtures("sign_in_off")
 
@@ -28,16 +28,11 @@ def client() -> TestClient:
 
 async def _drawn(kind: str = "trend", payload: dict[str, Any] = TREND) -> str:
     """A card ``kind`` drew in a conversation of ``owner``'s."""
-    from app.core.db import get_async_session
-
     conversation = await ai_service.conversation_manager.create_conversation(
         provider=AIProvider.OLLAMA, model="m", user_id="owner"
     )
     await ai_service.conversation_manager.save_conversation(conversation)
-    async with get_async_session() as session:
-        card = ChatCard(conversation_id=conversation.id, kind=kind, payload=payload)
-        session.add(card)
-    return card.id
+    return await kept_card(conversation.id, kind, payload)
 
 
 async def test_a_card_is_its_kind_and_payload(client: TestClient) -> None:

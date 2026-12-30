@@ -26,6 +26,7 @@ from app.components.deploy import history
 from app.components.deploy.models import Deployment
 from app.core.config import Settings, settings
 from app.core.db import get_async_session
+from app.core.discovery import present
 from tests._cli import printed
 from tests._deploy_events import no_deploy_events, no_deploys  # noqa: F401
 
@@ -215,6 +216,12 @@ def test_aegis_records_an_event_and_reads_them_back_newest_first() -> None:
     assert {key: older[key] for key in sent} == sent
     assert older["finished_at"] is not None
     assert [e["kind"] for e in _read("events", "--limit", "1")] == ["restore-drill"]
+
+
+def test_the_restore_drills_check_is_offered_where_it_can_run() -> None:
+    """It checks the nightly off-site copy, which takes a scheduler too."""
+    offered = "drill-check" in printed("deploy", "--help")
+    assert offered is present("app.components.deploy.drill")
 
 
 async def test_the_latest_of_a_kind() -> None:

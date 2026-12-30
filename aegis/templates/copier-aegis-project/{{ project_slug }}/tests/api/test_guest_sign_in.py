@@ -6,8 +6,11 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import status
+from fastapi.dependencies.utils import get_dependant
 from fastapi.testclient import TestClient
+from httpx import Response
 import pytest
+from sqlmodel import delete, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.backend.security import turnstile
@@ -15,24 +18,33 @@ from app.core.config import settings
 from app.core.security import SESSION_COOKIE
 from app.core.visitor import GUEST, GUEST_EMAIL, guest_visitor
 from app.models.refresh_token import RefreshToken
-from app.models.user import UserCreate
+from app.models.user import User, UserCreate
+from app.services.auth import deps
 from app.services.auth.domains.sessions.guest import guest_user, visitor
 from app.services.auth.domains.users.accounts import UserService
+from tests._audit import has_roles
 
 GUEST_SIGN_IN = "/api/v1/auth/guest"
 SESSIONS = "/api/v1/auth/sessions"
 
+pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)  # visitors in turn
+roles = pytest.mark.skipif(not has_roles(), reason="no roles on this stack")
+
+
+def _sign_in(client: TestClient, **form: Any) -> Response:
+    """A new browser clicks "Continue as guest"."""
+    client.cookies.clear()
+    return client.post(GUEST_SIGN_IN, **form)
+
 
 def _as_new_visitor(client: TestClient) -> str:
-    """A new browser clicks "Continue as guest": its session id."""
-    client.cookies.clear()
-    response = client.post(GUEST_SIGN_IN)
+    """One let in: its session id."""
+    response = _sign_in(client)
     assert response.status_code == status.HTTP_200_OK, response.text
     (mine,) = client.get(SESSIONS).json()
     return mine["id"]
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # each visitor lists its own
 async def test_two_visitors_are_two_sessions_on_one_user(
     async_client_with_db: TestClient, async_db_session: AsyncSession
 ) -> None:
@@ -43,9 +55,9 @@ async def test_two_visitors_are_two_sessions_on_one_user(
 
     guest = await UserService(async_db_session).get_user_by_email(GUEST_EMAIL)
     assert guest is not None
-    rows = (await async_db_session.exec(RefreshToken.__table__.select())).all()
-    assert {r.family_id for r in rows if r.user_id == guest.id} >= {first, second}
-    assert {r.source for r in rows if r.user_id == guest.id} == {GUEST}
+    theirs = select(RefreshToken).where(RefreshToken.user_id == guest.id)
+    rows = (await async_db_session.exec(theirs)).all()
+    assert {(r.family_id, r.source) for r in rows} == {(first, GUEST), (second, GUEST)}
 
     # The second signs out alone: the first is still signed in.
     assert async_client_with_db.post("/api/v1/auth/logout").status_code == 200
@@ -54,7 +66,6 @@ async def test_two_visitors_are_two_sessions_on_one_user(
     assert async_client_with_db.get("/api/v1/auth/me").status_code == 200
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # each visitor lists its own
 async def test_a_guest_sees_and_ends_only_its_own_session(
     async_client_with_db: TestClient, async_db_session: AsyncSession
 ) -> None:
@@ -68,7 +79,6 @@ async def test_a_guest_sees_and_ends_only_its_own_session(
     assert everyone.status_code == status.HTTP_403_FORBIDDEN
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # each visitor lists its own
 async def test_a_guest_session_is_short(
     async_client_with_db: TestClient, async_db_session: AsyncSession
 ) -> None:
@@ -88,8 +98,7 @@ async def test_an_address_may_start_only_so_many(
 ) -> None:
     monkeypatch.setattr(settings, "RATE_LIMIT_GUEST_MAX", 1)
     _as_new_visitor(async_client_with_db)
-    async_client_with_db.cookies.clear()
-    again = async_client_with_db.post(GUEST_SIGN_IN)
+    again = _sign_in(async_client_with_db)
     assert again.status_code == status.HTTP_429_TOO_MANY_REQUESTS
     # The reason, as every page that starts a guest words it.
     assert again.json()["detail"] == "guest_limited"
@@ -107,7 +116,7 @@ async def test_with_turnstile_on_a_failed_check_starts_nothing(
         return False
 
     monkeypatch.setattr(turnstile, "passed", refuse)
-    response = async_client_with_db.post(GUEST_SIGN_IN, data={turnstile.FIELD: "x"})
+    response = _sign_in(async_client_with_db, data={turnstile.FIELD: "x"})
     assert response.status_code == status.HTTP_403_FORBIDDEN
     assert await UserService(async_db_session).get_user_by_email(GUEST_EMAIL) is None
 
@@ -195,26 +204,17 @@ async def test_a_guest_is_signed_out_to_every_optional_user_route(
 ) -> None:
     """A page or a route that also serves anonymous callers sees no user in
     a guest (nothing keyed by the shared id), only its visitor."""
-    from app.services.auth.deps import (
-        get_optional_user,
-        get_session_user,
-        get_visitor,
-    )
-
     sid = _as_new_visitor(async_client_with_db)
     token = async_client_with_db.cookies.get(SESSION_COOKIE)
     users = UserService(async_db_session)
-    seen = await get_session_user(token, users)
-    assert await get_optional_user(seen) is None
-    assert await get_visitor(token, seen) == guest_visitor(sid)
+    seen = await deps.get_session_user(token, users)
+    assert await deps.get_optional_user(seen) is None
+    assert await deps.get_visitor(token, seen) == guest_visitor(sid)
 
 
 def test_a_request_reads_its_session_once_for_its_user_and_its_visitor() -> None:
     """A visitor's chat turn asks for both (its mount, its owner's id):
     they share one dependency, which FastAPI resolves once a request."""
-    from fastapi.dependencies.utils import get_dependant
-
-    from app.services.auth import deps
 
     def reads(call: Any) -> set[Any]:
         return {d.call for d in get_dependant(path="/", call=call).dependencies}
@@ -234,25 +234,21 @@ async def test_nobody_signs_up_as_the_guest(
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
 
 
+@roles
 async def test_a_guest_first_takes_no_admin_seat(
     async_db_session: AsyncSession,
 ) -> None:
-    from sqlmodel import delete
-
-    from app.models.user import User
-
     # A fresh deployment: none of the owners conftest seeds.
     await async_db_session.exec(delete(User))  # type: ignore[call-overload]
     users = UserService(async_db_session)
     guest = await guest_user(users)
-    if not hasattr(guest, "role"):
-        pytest.skip("no roles on this stack")
     operator = await users.create_user(
         UserCreate(email="op@example.com", full_name="Op", password="long-enough-1")
     )
     assert (guest.role, operator.role) == ("user", "admin")
 
 
+@roles
 async def test_the_guest_accounts_role_is_fixed(
     async_db_session: AsyncSession,
 ) -> None:
@@ -260,8 +256,6 @@ async def test_the_guest_accounts_role_is_fixed(
     wherever a role is set (the admin API, ``auth promote``)."""
     users = UserService(async_db_session)
     guest = await guest_user(users)
-    if not hasattr(guest, "role"):
-        pytest.skip("no roles on this stack")
     with pytest.raises(ValueError, match="fixed"):
         await users.update_user(guest.id, role="admin")
 
@@ -272,7 +266,6 @@ async def test_a_deactivated_guest_account_closes_guest_sign_in(
     users = UserService(async_db_session)
     guest = await guest_user(users)
     await users.update_user(guest.id, is_active=False)
-    async_client_with_db.cookies.clear()
-    response = async_client_with_db.post(GUEST_SIGN_IN)
+    response = _sign_in(async_client_with_db)
     assert response.status_code == status.HTTP_403_FORBIDDEN
     assert response.json()["detail"] == "guest_closed"

@@ -2,12 +2,13 @@
 process reaches it, and what it answers. The server is a stub; the real
 client's requests are answered in the test."""
 
+from types import ModuleType
 from typing import Any
 
 import httpx
 import pytest
 
-from app.core import speech_server
+from app.core import embeddings_server, mlx_audio_server, speech_server
 from tests._fake_dns import answering
 from tests._speech_server import Shell, serving
 
@@ -248,3 +249,22 @@ async def test_a_server_read_for_its_models_alone_says_why_it_cannot_be_read(
 
     assert not missing.available and "404" in (missing.error or "")
     assert not malformed.available and "Invalid port" in (malformed.error or "")
+
+
+@pytest.mark.parametrize(
+    ("server", "url"),
+    [(mlx_audio_server, URL), (embeddings_server, f"{LOOPBACK}:8081")],
+)
+async def test_a_server_with_no_voices_is_asked_for_its_models_alone(
+    monkeypatch: pytest.MonkeyPatch, server: ModuleType, url: str
+) -> None:
+    """mlx-audio refuses a voice listing that names no model (400), so read
+    as Kokoro-FastAPI is it was never up; the embeddings server's address
+    has no ``/v1`` of its own."""
+    held = {"object": "list", "data": [{"id": "a-model"}]}
+    sent = serving(monkeypatch, {"/v1/models": held, "/v1/audio/voices": 400})
+
+    reading = await server.read(url)
+
+    assert (reading.available, reading.models) == (True, ["a-model"])
+    assert [r.url.path for r in sent] == ["/v1/models"]

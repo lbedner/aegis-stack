@@ -1,9 +1,5 @@
-"""``ai conversations`` lists them (#1835).
-
-The asyncio.run -> await rewrite (#1821) left
-``await list_conversations(...)[:limit]``, which slices the coroutine
-before awaiting it, so the command died with a TypeError every time.
-"""
+"""``ai conversations`` lists them, and ``ai chat`` goes on in the right one,
+as the right user, on the model in force."""
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -12,149 +8,114 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tests._cli import invoke
+from app.cli.ai import chat
+from app.cli.ai.shared import cli_ai_service
+from app.core.config import settings
+from app.services.ai import service
+from app.services.ai.service import AIService
+from tests._cli import printed
+
+HEATER, TAXES = "a" * 32, "b" * 32
 
 
-def _conversation(id: str, title: str) -> SimpleNamespace:
-    return SimpleNamespace(
-        id=id,
-        title=title,
-        get_message_count=lambda: 2,
-        updated_at=datetime(2026, 10, 25, 9, 30, tzinfo=UTC),
-    )
-
-
-def test_it_lists_up_to_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.services.ai.service import AIService
-
+@pytest.fixture
+def conversations(monkeypatch: pytest.MonkeyPatch) -> None:
     async def listed(self: Any, user_id: str) -> list[SimpleNamespace]:
         return [
-            _conversation("a" * 32, "Water heater"),
-            _conversation("b" * 32, "Taxes"),
+            SimpleNamespace(
+                id=id,
+                title=title,
+                get_message_count=lambda: 2,
+                updated_at=datetime(2026, 10, 25, 9, 30, tzinfo=UTC),
+            )
+            for id, title in ((HEATER, "Water heater"), (TAXES, "Taxes"))
         ]
 
     monkeypatch.setattr(AIService, "list_conversations", listed)
 
-    result = invoke(["ai", "conversations", "--limit", "1"])
 
-    assert result.exit_code == 0, result.output
-    assert "Water heater" in result.output
-    assert "Taxes" not in result.output
+def test_it_lists_up_to_the_limit(conversations: None) -> None:
+    said = printed("ai", "conversations", "--limit", "1")
 
-
-def test_an_interactive_chat_is_the_named_users(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``-u`` picks the conversation resumed, so the session's turns are
-    that user's too: a turn under another name finds no conversation."""
-    from app.cli.ai import chat
-    from app.services.ai.service import AIService
-
-    async def listed(self: Any, user_id: str) -> list[SimpleNamespace]:
-        return [_conversation("a" * 32, "Water heater")]
-
-    seen: list[tuple[str | None, str]] = []
-
-    async def session(
-        _: Any, conversation_id: str | None, user_id: str, *, stream: bool = True
-    ) -> None:
-        seen.append((conversation_id, user_id))
-
-    monkeypatch.setattr(AIService, "list_conversations", listed)
-    monkeypatch.setattr(chat, "_interactive_chat_session", session)
-
-    result = invoke(["ai", "chat", "-u", "alice"])
-
-    assert result.exit_code == 0, result.output
-    assert seen == [("a" * 32, "alice")]
+    assert "Water heater" in said
+    assert "Taxes" not in said
 
 
 @pytest.mark.parametrize(
-    ("stored_model", "expected_model"),
-    [("selected-model", "selected-model"), (None, "dotenv-model")],
+    ("args", "opened"),
+    [
+        # That user's last one: a turn under another name would not find it.
+        (["-u", "alice"], (HEATER, "alice", True)),
+        (["-u", "alice", "--new", "--no-stream"], (None, "alice", False)),
+    ],
 )
-def test_chat_uses_the_saved_model(
+def test_an_interactive_chat_opens_as_it_was_asked_to(
     monkeypatch: pytest.MonkeyPatch,
-    stored_model: str | None,
-    expected_model: str,
+    conversations: None,
+    args: list[str],
+    opened: tuple[str | None, str, bool],
 ) -> None:
-    from app.cli.ai import chat
-    from app.core.config import settings
-    from app.services.ai import service
-
-    active_model = pytest.importorskip("app.services.ai.domains.llm.active_model")
-    selection = (
-        SimpleNamespace(model_id=stored_model, provider=None) if stored_model else None
-    )
-    resolved = AsyncMock(return_value=selection)
-    seen: list[str] = []
-
-    def create_service(config: Any) -> SimpleNamespace:
-        seen.append(config.AI_MODEL)
-        return SimpleNamespace()
-
-    monkeypatch.setattr(settings, "AI_MODEL", "dotenv-model")
-    monkeypatch.setattr(active_model, "resolve_override", resolved)
-    monkeypatch.setattr(service, "AIService", create_service)
-    monkeypatch.setattr(chat, "_send_message", AsyncMock())
-
-    result = invoke(["ai", "chat", "--new", "model check"])
-
-    assert result.exit_code == 0, result.output
-    assert seen == [expected_model]
-
-
-def test_interactive_chat_forwards_no_stream(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``ai chat --no-stream`` reaches the interactive session with streaming off."""
-    from app.cli.ai import chat
-    from app.services.ai.service import AIService
-
-    async def listed(self: Any, user_id: str) -> list[SimpleNamespace]:
-        return []
-
-    seen: list[bool] = []
+    seen: list[tuple[str | None, str, bool]] = []
 
     async def session(
         _: Any, conversation_id: str | None, user_id: str, *, stream: bool = True
     ) -> None:
-        seen.append(stream)
+        seen.append((conversation_id, user_id, stream))
 
-    monkeypatch.setattr(AIService, "list_conversations", listed)
     monkeypatch.setattr(chat, "_interactive_chat_session", session)
 
-    result = invoke(["ai", "chat", "--new", "--no-stream"])
+    printed("ai", "chat", *args)
 
-    assert result.exit_code == 0, result.output
-    assert seen == [False]
+    assert seen == [opened]
 
 
-@pytest.mark.asyncio
-async def test_cli_ai_service_syncs_model_onto_speaking_settings(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``cli_ai_service(speaking_settings)`` applies the stored chat model without
-    dropping the active voice profile's settings."""
-    from app.cli.ai.shared import cli_ai_service
-    from app.core.config import settings
-    from app.services.ai import service
-
-    active_model = pytest.importorskip("app.services.ai.domains.llm.active_model")
-    selection = SimpleNamespace(model_id="selected-model", provider=None)
-    resolved = AsyncMock(return_value=selection)
-    seen: list[tuple[str, str]] = []
+@pytest.fixture
+def configs(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The settings each AI service is made with, ``.env``'s model being
+    ``dotenv-model``; no model is called."""
+    made: list[Any] = []
 
     def create_service(config: Any) -> SimpleNamespace:
-        seen.append((config.AI_MODEL, config.TTS_PROVIDER))
+        made.append(config)
         return SimpleNamespace()
 
-    voice_settings = settings.model_copy(
-        update={"AI_MODEL": "dotenv-model", "TTS_PROVIDER": "local_server"}
-    )
-    monkeypatch.setattr(active_model, "resolve_override", resolved)
+    monkeypatch.setattr(settings, "AI_MODEL", "dotenv-model")
     monkeypatch.setattr(service, "AIService", create_service)
+    monkeypatch.setattr(chat, "_send_message", AsyncMock())
+    return made
 
-    await cli_ai_service(voice_settings)
 
-    assert seen == [("selected-model", "local_server")]
+def select(monkeypatch: pytest.MonkeyPatch, model: str | None) -> None:
+    """``model`` as the one chosen in the app, or none chosen."""
+    active_model = pytest.importorskip("app.services.ai.domains.llm.active_model")
+    chosen = SimpleNamespace(model_id=model, provider=None) if model else None
+    monkeypatch.setattr(
+        active_model, "resolve_override", AsyncMock(return_value=chosen)
+    )
+
+
+@pytest.mark.parametrize(
+    ("chosen", "used"),
+    [("selected-model", "selected-model"), (None, "dotenv-model")],
+)
+def test_chat_uses_the_saved_model(
+    monkeypatch: pytest.MonkeyPatch, configs: list[Any], chosen: str | None, used: str
+) -> None:
+    select(monkeypatch, chosen)
+
+    printed("ai", "chat", "--new", "model check")
+
+    assert [config.AI_MODEL for config in configs] == [used]
+
+
+async def test_the_saved_model_leaves_a_voices_settings_as_they_are(
+    monkeypatch: pytest.MonkeyPatch, configs: list[Any]
+) -> None:
+    select(monkeypatch, "selected-model")
+    speaking = settings.model_copy(update={"TTS_PROVIDER": "local_server"})
+
+    await cli_ai_service(speaking)
+
+    assert [(c.AI_MODEL, c.TTS_PROVIDER) for c in configs] == [
+        ("selected-model", "local_server")
+    ]

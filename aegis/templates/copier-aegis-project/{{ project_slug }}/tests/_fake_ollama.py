@@ -174,7 +174,7 @@ class FakeClient(OllamaEngine):
 
     status = SERVING
     loaded: bool = True
-    calls: list[tuple[str, str]] = []
+    calls: list[tuple[str, ...]] = []
 
     def __init__(self, base_url: str | None = None) -> None:
         self.base_url = base_url or "http://host.docker.internal:11434"
@@ -190,10 +190,10 @@ class FakeClient(OllamaEngine):
 
 def serve(
     monkeypatch: pytest.MonkeyPatch, client: type[FakeClient] = FakeClient
-) -> None:
+) -> list[tuple[str, ...]]:
     """Answer every caller of ``get_inference_engine`` with ``client``, the
     app's engine being the one it is (a llama.cpp stack's too), and start
-    the activity tracker afresh."""
+    the activity tracker afresh. Returns each action taken."""
     from app.components import inference
     from app.components.inference import activity
     from app.core.config import settings
@@ -208,6 +208,9 @@ def serve(
     from app.services.system import samplers
 
     monkeypatch.setitem(samplers.HOSTS, "inference", sampler.HOST)
+    done: list[tuple[str, ...]] = []
+    monkeypatch.setattr(FakeClient, "calls", done)
+    return done
 
 
 def engine(

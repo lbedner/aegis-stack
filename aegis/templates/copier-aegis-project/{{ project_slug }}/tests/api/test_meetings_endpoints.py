@@ -1,6 +1,7 @@
 """Meetings over HTTP: asking the bot into a call starts it in the
-background and answers at once; the meeting is then read back, and the bot
-asked to leave. Through ``authenticated_app_client`` so the suite runs with
+background and answers at once; the meeting is then read back, what it came
+to with it (its threads, each with the lines it cites), and the bot asked
+to leave. Through ``authenticated_app_client`` so the suite runs with
 and without the auth service."""
 
 from fastapi.testclient import TestClient
@@ -8,7 +9,7 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.meetings.domains.people.participants import keep_heard
-from app.services.meetings.models import MeetingStatus, Notes
+from app.services.meetings.models import Commitment, MeetingStatus, Notes
 from app.services.meetings.service import MeetingsService, transition
 from tests._audit import as_admin, let_into_overseer
 from tests._meetings import (
@@ -20,7 +21,8 @@ from tests._meetings import (
     someone_else,
 )
 
-ADMIN = "/api/v1/meetings/admin"
+MEETINGS = "/api/v1/meetings"
+ADMIN = f"{MEETINGS}/admin"
 
 
 @pytest.fixture
@@ -77,6 +79,49 @@ def test_an_unknown_meeting_is_not_found(
     assert authenticated_app_client.get("/api/v1/meetings/999").status_code == 404
 
 
+async def _promised(session: AsyncSession, owner: int | None) -> int:
+    """A meeting of ``owner``'s where Ada took something on."""
+    meeting_id, _ = await ended(
+        session,
+        owner,
+        ("Ada", "I'll send the deck."),
+        notes=lambda ids: Notes(
+            summary="-",
+            commitments=[Commitment(text="Send the deck", owner="Ada", lines=ids)],
+        ),
+    )
+    return meeting_id
+
+
+async def test_a_meetings_threads_are_read_with_their_lines(
+    authenticated_client: TestClient,
+    async_db_session: AsyncSession,
+    acting_owner_user_id: int | None,
+) -> None:
+    meeting_id = await _promised(async_db_session, acting_owner_user_id)
+    sections = authenticated_client.get(f"{MEETINGS}/{meeting_id}/threads").json()
+    (deck,) = next(s for s in sections if s["key"] == "commitments")["items"]
+    assert (deck["text"], deck["speaker"]) == ("Send the deck", "Ada")
+    assert deck["quotes"][0]["text"] == "I'll send the deck."
+
+
+@pytest.mark.parametrize(
+    ("method", "path"), [("GET", ""), ("GET", "/threads"), ("POST", "/leave")]
+)
+async def test_another_owners_meeting_is_not_found(
+    authenticated_client: TestClient,
+    async_db_session: AsyncSession,
+    acting_owner_user_id: int | None,
+    method: str,
+    path: str,
+) -> None:
+    if acting_owner_user_id is None:
+        pytest.skip("Without auth every meeting is the one owner's")
+    theirs = await _promised(async_db_session, await someone_else(async_db_session))
+    refused = authenticated_client.request(method, f"{MEETINGS}/{theirs}{path}")
+    assert refused.status_code == 404
+
+
 @pytest.fixture
 def admin(
     authenticated_client: TestClient, monkeypatch: pytest.MonkeyPatch
@@ -121,12 +166,14 @@ async def test_one_meeting_comes_with_its_notes_transcript_and_what_was_heard(
     meeting_id, lines = await _theirs(async_db_session)
 
     body = authenticated_client.get(f"{ADMIN}/{meeting_id}").json()
+    threads = authenticated_client.get(f"{ADMIN}/{meeting_id}/threads")
 
     assert body["heard_seconds"] == {"Ada": 42.0}
     assert body["notes"]["summary"] == "Ada said hi."
     assert body["transcript"] == [
         {"id": lines[0], "speaker": "Ada", "at": 0.0, "text": "Hi."}
     ]
+    assert "commitments" in [section["key"] for section in threads.json()]
 
 
 async def test_the_admin_deletes_a_meeting_but_not_one_the_bot_is_in(

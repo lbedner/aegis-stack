@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.core import runtime
-from tests._audit import ADMIN, Recorded, as_admin{% if not include_auth %}, at_localhost{% endif %}, recording
+from tests._audit import ADMIN, Recorded, as_admin, {% if include_auth %}as_stranger{% else %}at_localhost{% endif %}, recording
 from tests._fake_runtime import REDIS, SERVER, FakeRuntime, use_runtime
 
 URL = "/api/v1/runtime/containers/{name}/restart"
@@ -77,12 +77,13 @@ def test_restarting_the_server_that_answers_answers_first(
     assert fake.restarted == [SERVER.name]  # after the answer
 
 
-def test_a_runtime_that_cannot_restart_is_503(
-    admin: TestClient, monkeypatch: pytest.MonkeyPatch
+def test_a_runtime_that_cannot_restart_is_503_and_audited(
+    admin: TestClient, audit: Recorded, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     use_runtime(monkeypatch, FakeRuntime(REDIS, fail=True))
     response = admin.post(URL.format(name=REDIS.name))
     assert response.status_code == 503
+    assert [event["outcome"] for event in audit.events] == ["failed"]
 
 
 {%- if include_auth %}
@@ -90,8 +91,9 @@ def test_only_an_admin_can_restart(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = use_runtime(monkeypatch, FakeRuntime(REDIS))
-    response = client.post(URL.format(name=REDIS.name))
-    assert response.status_code == 401
+    assert client.post(URL.format(name=REDIS.name)).status_code == 401
+    as_stranger(client)  # signed in, and no admin
+    assert client.post(URL.format(name=REDIS.name)).status_code == 403
     assert fake.restarted == []
 {%- else %}
 def test_without_auth_another_host_is_refused(

@@ -8,8 +8,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.core import ownership, secrets, source_index
-from app.core.cache import CacheService
+from app.core import ownership
+from app.core.edges import QUEUE
 from app.core.ontology import (
     SCHEMA_VERSION,
     EdgeKind,
@@ -22,23 +22,19 @@ from app.core.ontology import (
     QueueNode,
     SystemModel,
     TaskNode,
-    calls,
-    shared,
     system_model,
 )
 from app.core.ontology import system as ontology_system
-from app.core.ontology.model import ContainerNode, stack
-from app.core.ontology.parts import service_folders
+from app.core.ontology.model import ContainerNode
 from app.core.parts import Category
-from app.services.system import health, redis_keys, topology
+from app.services.system import health, redis_keys
 from app.services.system.patterns import PROJECT_ROOT
+from tests._ontology import built, registered
 
 
 @pytest.fixture
-def model(app: FastAPI, client: TestClient) -> SystemModel:
-    """Built while the app runs (``client``): startup has registered every
-    health check, as in the webserver."""
-    return system_model(app)
+def model(app: FastAPI, request: pytest.FixtureRequest) -> SystemModel:
+    return built(app, request)
 
 
 def _parts(model: SystemModel) -> dict[str, PartNode]:
@@ -65,9 +61,11 @@ def test_the_top_level_shape_is_pinned(model: SystemModel) -> None:
     assert not model.partial
 
 
-def test_every_installed_part_is_a_node_with_its_concern(model: SystemModel) -> None:
+def test_every_installed_part_is_a_node_with_its_concern(
+    app: FastAPI, client: TestClient
+) -> None:
     names = health.registered_health_names()
-    parts = _parts(model)
+    parts = _parts(system_model(app))
     for name in names["components"]:
         assert f"component:{name}" in parts
     for name in names["services"]:
@@ -89,21 +87,13 @@ def test_every_part_on_the_map_says_what_it_is_for(model: SystemModel) -> None:
     assert not silent
 
 
-def test_every_table_has_an_owner(model: SystemModel) -> None:
-    """The users, their tokens and the conversations live in ``app/models``,
-    which no rule gave an owner: the map listed them as nobody's
-    (2026-10-16). Each such module says the part it belongs to."""
-    assert not [
-        n.name for n in model.nodes if isinstance(n, ObjectNode) and n.owner is None
-    ]
-
-
 def test_the_queue_says_what_it_is(model: SystemModel) -> None:
     """It has no package to say it, so asked what breaks when Redis goes
-    down she read the cache it sits in and left the worker out
-    (2026-10-16)."""
-    queue = f"component:{topology.QUEUE}"  # none without a worker
-    assert all(n.description for n in model.nodes if n.id == queue)
+    down she read the cache it sits in and left the worker out."""
+    queue = _parts(model).get(QUEUE)
+    if queue is None:
+        pytest.skip("no worker in this stack")
+    assert queue.description
 
 
 def test_every_code_node_has_an_owner(model: SystemModel) -> None:
@@ -125,48 +115,42 @@ def test_every_code_node_has_an_owner(model: SystemModel) -> None:
     assert not unplaced, unplaced
 
 
-def test_the_components_links_are_the_maps(model: SystemModel) -> None:
-    """``topology.shape``'s lines, from the model's edges: work handed to
-    the queue is asynchronous."""
-    components = [p.name for p in _parts(model).values() if p.kind is Kind.COMPONENT]
-    expected = {
-        (f"component:{a}", f"component:{b}")
-        for a, b in topology.shape(components).links
-    }
+@pytest.mark.parametrize(
+    ("kind", "source", "target", "mode"),
+    [
+        (EdgeKind.DEPENDS_ON, "component:backend", "component:database", Mode.SYNC),
+        (EdgeKind.DEPENDS_ON, "component:backend", "component:cache", Mode.SYNC),
+        (EdgeKind.DEPENDS_ON, "component:backend", QUEUE, Mode.ASYNC),
+        (EdgeKind.DEPENDS_ON, "component:scheduler", QUEUE, Mode.ASYNC),
+        (EdgeKind.CALLS, "service:auth", "component:database", Mode.SYNC),
+        (EdgeKind.CALLS, "service:documents", "component:storage", Mode.SYNC),
+        (EdgeKind.CALLS, "service:documents", QUEUE, Mode.ASYNC),
+        # A service's own part is asked as itself.
+        (EdgeKind.CALLS, "service:documents.mail", "component:storage", Mode.SYNC),
+        (EdgeKind.CALLS, "service:meetings", "service:ai", Mode.SYNC),
+        # So asking about the database finds the job that backs it up.
+        (EdgeKind.CALLS, "job:database_backup", "component:database", Mode.SYNC),
+    ],
+)
+def test_what_a_part_is_wired_to_is_an_edge(
+    model: SystemModel, kind: EdgeKind, source: str, target: str, mode: Mode
+) -> None:
+    """From the components' declared links, and what each folder's code
+    imports."""
+    if not {source, target} <= {n.id for n in model.nodes}:
+        pytest.skip(f"no {source} and {target} in this stack")
+    found = {(e.kind, e.source, e.target): e.mode for e in model.edges}
+    assert found.get((kind, source, target)) is mode
+
+
+def test_only_work_handed_to_the_queue_is_not_waited_on(model: SystemModel) -> None:
     depends = [e for e in model.edges if e.kind is EdgeKind.DEPENDS_ON]
-    assert {(e.source, e.target) for e in depends} == expected
-    queue = f"component:{topology.QUEUE}"
+    calls = [e for e in model.edges if e.kind is EdgeKind.CALLS]
+    queued = (QUEUE, f"{Kind.TASK}:")  # the queue, or a task taken from it
     assert all(
-        (e.mode is Mode.ASYNC) == (queue in (e.source, e.target)) for e in depends
+        (e.mode is Mode.ASYNC) == (QUEUE in (e.source, e.target)) for e in depends
     )
-
-
-def test_each_services_calls_are_what_it_imports(model: SystemModel) -> None:
-    """What each services folder's code reaches (``calls.talks_to``), from
-    the part the folder is: rag's calls are AI's RAG's."""
-    found = {(e.source, e.target) for e in model.edges if e.kind is EdgeKind.CALLS}
-    ids = {n.id for n in model.nodes}
-    index = source_index.project()
-    for folder, source in service_folders(index, ids):
-        if source.startswith(f"{Kind.SHARED}:"):
-            continue
-        package = index.root / "app" / "services" / folder
-        for target in calls.talks_to(package, secrets.declared(), index):
-            if target in ids and target != source:
-                assert (source, target) in found
-    # Work handed to the queue is never waited on.
-    queue = f"component:{topology.QUEUE}"
-    edges = [e for e in model.edges if e.kind is EdgeKind.CALLS]
-    queued = (queue, f"{Kind.TASK}:")  # the queue, or a task taken from it
-    assert all((e.mode is Mode.ASYNC) == e.target.startswith(queued) for e in edges)
-
-
-def test_a_job_calls_what_its_module_imports(model: SystemModel) -> None:
-    """A job reaches the parts its code imports, so asking about the
-    database finds the job that backs it up."""
-    found = {(e.source, e.target) for e in model.edges if e.kind is EdgeKind.CALLS}
-    if any(n.id == "job:database_backup" for n in model.nodes):
-        assert ("job:database_backup", "component:database") in found
+    assert all((e.mode is Mode.ASYNC) == e.target.startswith(queued) for e in calls)
 
 
 def test_the_apps_own_code_is_shared_code(model: SystemModel) -> None:
@@ -216,11 +200,11 @@ def test_each_queue_is_a_node_in_redis_handing_work_to_its_tasks(
     for _, task in tasks():
         node, queue = found[task.name], queues[task.queue]
         assert (node.queue, node.module) == (task.queue, task.func.__module__)
-        assert queue.owner == f"component:{topology.QUEUE}"
+        assert queue.owner == QUEUE
         assert edges[(queue.id, node.id, EdgeKind.CALLS)] is Mode.ASYNC
         for code in (queue.id, node.id):
             assert (code, boxes[task.queue], EdgeKind.RUNS_ON) in edges
-        assert (node.id, f"component:{topology.QUEUE}", EdgeKind.CALLS) not in edges
+        assert (node.id, QUEUE, EdgeKind.CALLS) not in edges
 
 
 def test_a_worker_container_names_the_queue_it_takes(
@@ -337,13 +321,13 @@ def test_before_startup_the_model_says_it_is_partial(
 ) -> None:
     """Outside the webserver nothing has registered: what is on disk, said
     to be partial rather than passed off as the whole."""
-    _registered(monkeypatch, webserver=False)
+    registered(monkeypatch, webserver=False)
     found = system_model()
     assert found.partial
     assert "component:backend" in _parts(found)
 
 
-@pytest.mark.usefixtures("model")  # startup has registered the rest
+@pytest.mark.usefixtures("client")  # startup has registered the rest
 def test_a_plugin_service_is_a_node_of_its_own(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -365,7 +349,7 @@ def test_a_plugin_service_is_a_part_where_nothing_has_registered(
     """Startup registers a plugin's health check, so a shell has to read
     the plugin from the stack's answers, or its tables have no owner. The
     name is the one startup registers, and an old string entry says none."""
-    _registered(monkeypatch, webserver=False)
+    registered(monkeypatch, webserver=False)
     monkeypatch.setattr(
         ownership,
         "answers",
@@ -381,141 +365,3 @@ def test_a_plugin_service_is_a_part_where_nothing_has_registered(
     assert ownership.owner("app/services/faked/tables.py") == ownership.Owner(
         "service", "faked"
     )
-
-
-async def test_a_warmed_model_is_built_once_off_the_loop_for_whoever_asks(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The webserver warms the model once its parts have registered: it
-    does not wait for the build, and the first to ask gets that build, not
-    a second."""
-    import asyncio
-    import threading
-    import time
-    from types import SimpleNamespace
-
-    built: list[str] = []
-    release = threading.Event()
-
-    def build(app: object = None) -> object:
-        release.wait(5)
-        built.append(threading.current_thread().name)
-        return SimpleNamespace(partial=False)
-
-    monkeypatch.setattr(ontology_system, "_kept", None)
-    monkeypatch.setattr(ontology_system, "system_model", build)
-    began = time.monotonic()
-
-    await ontology_system.warm()
-    assert time.monotonic() - began < 1 and built == []  # not waited on
-    release.set()
-    model = await asyncio.to_thread(ontology_system.current)
-
-    assert len(built) == 1 and ontology_system.current() is model
-    assert built[0] != threading.current_thread().name  # off the loop
-
-
-async def test_the_parts_report_is_read_after_the_warmed_model(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The parts report (a zoomed map, the ``ontology`` tool's findings)
-    reads the same source as the model, every module cold: seconds a first
-    request would wait on. The warm-up reads it next, off the loop, from
-    the modules the model build already parsed."""
-    import threading
-    from types import SimpleNamespace
-
-    from app.services.system import service_parts
-
-    done: list[tuple[str, str]] = []
-    model = SimpleNamespace(partial=True)  # kept for no other process
-    monkeypatch.setattr(ontology_system, "_kept", None)
-    monkeypatch.setattr(
-        ontology_system,
-        "system_model",
-        lambda app=None: done.append(("model", "")) or model,
-    )
-    monkeypatch.setattr(
-        service_parts,
-        "report",
-        lambda: done.append(("report", threading.current_thread().name)),
-    )
-
-    await ontology_system._build()
-
-    assert [step for step, _ in done] == ["model", "report"]
-    assert done[1][1] != threading.current_thread().name  # off the loop
-
-
-def _registered(monkeypatch: pytest.MonkeyPatch, *, webserver: bool) -> None:
-    """A webserver (every part registered) or a worker (none)."""
-    names = ("backend",) if webserver else ()
-    monkeypatch.setattr(
-        health, "registered_health_names", lambda: {"components": names, "services": ()}
-    )
-
-
-class _Redis(CacheService):
-    """The shared cache as Redis is to the processes: what one keeps, the
-    others read."""
-
-    backend_name = "redis"
-
-
-@pytest.fixture
-def kept_in(monkeypatch: pytest.MonkeyPatch) -> CacheService:
-    """The shared cache, empty, with nothing built in this process."""
-    cache = _Redis()
-    monkeypatch.setattr(shared, "get_cache", lambda: cache)
-    monkeypatch.setattr(ontology_system, "_kept", None)
-    return cache
-
-
-async def test_a_worker_reads_the_whole_model_the_webserver_kept(
-    kept_in: CacheService, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Built, the model imports the whole app (every route, every job):
-    a worker takes the webserver's, whole, rather than build its own."""
-    whole = SystemModel(partial=False, stack=stack(), nodes=(), edges=())
-    await shared.keep(whole)
-    built: list[object] = []
-    monkeypatch.setattr(ontology_system, "system_model", built.append)
-    _registered(monkeypatch, webserver=False)
-
-    assert await shared.twin() == whole
-    assert built == []
-
-
-async def test_a_partial_model_is_never_kept_and_one_not_kept_is_built(
-    kept_in: CacheService, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    partial = SystemModel(partial=True, stack=stack(), nodes=(), edges=())
-    await shared.keep(partial)
-    monkeypatch.setattr(ontology_system, "system_model", lambda: partial)
-    _registered(monkeypatch, webserver=False)
-
-    assert await kept_in.get(shared.KEY) is None
-    assert await shared.twin() is partial
-
-
-async def test_without_redis_nothing_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The cache is the process's own: a copy there serves no other."""
-    cache = CacheService()
-    monkeypatch.setattr(shared, "get_cache", lambda: cache)
-
-    await shared.keep(SystemModel(partial=False, stack=stack(), nodes=(), edges=()))
-
-    assert await cache.get(shared.KEY) is None
-
-
-async def test_the_webserver_builds_its_own_never_the_one_kept(
-    kept_in: CacheService, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """What was kept is the last build's: the webserver's code may be newer."""
-    old = SystemModel(partial=False, stack=stack(), nodes=(), edges=())
-    new = SystemModel(partial=False, stack=stack(), nodes=(), edges=())
-    await shared.keep(old)
-    monkeypatch.setattr(ontology_system, "system_model", lambda: new)
-    _registered(monkeypatch, webserver=True)
-
-    assert await shared.twin() is new

@@ -107,6 +107,7 @@ class ComponentSpec(PluginSpec):
 OFFSITE_FILES = [
     "app/services/system/offsite.py",
     "app/components/deploy/drill.py",
+    "app/cli/deploy_drill.py",
     "tests/services/test_offsite_backup.py",
     "tests/components/test_restore_drill_check.py",
 ]

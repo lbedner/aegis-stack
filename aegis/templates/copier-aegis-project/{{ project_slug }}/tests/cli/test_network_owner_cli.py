@@ -1,6 +1,8 @@
 """``network-owner``: ``lookup`` prints the owner on stdout, and ``refresh``
 fails naming what to set while the lookup is off."""
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from app.components.backend.security import network_owner
@@ -30,7 +32,17 @@ def test_lookup_fails_for_an_address_it_cannot_place(
     assert result.output == ""
 
 
-def test_refresh_fails_while_off(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_refresh_fails_while_off_naming_what_to_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(settings, "MAXMIND_ACCOUNT_ID", "")
     result = invoke(["network-owner", "refresh"])
     assert result.exit_code == 1
+    assert "MAXMIND_ACCOUNT_ID" in result.stderr
+
+
+def test_refresh_says_where_the_file_went(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(network_owner, "refresh", AsyncMock(return_value=True))
+    result = invoke(["network-owner", "refresh"])
+    assert result.exit_code == 0
+    assert str(network_owner.path()) in result.stderr

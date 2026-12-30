@@ -17,17 +17,18 @@ from ...core.log import suppress_logs
 
 
 async def speaking_settings() -> Any:
+{%- if ai_backend != "memory" %}
     """The settings in the active voice profile, which the app speaks and
-    hears with; ``.env``'s where the stack keeps no profiles."""
-    import app.services.ai.service as ai
-
-    profiles = getattr(ai, "profiles", None)
-    if profiles is None:
-        return settings
+    hears with."""
     from app.core.db import get_async_session
+    from app.services.ai.service import profiles
 
     async with get_async_session() as session:
         return await profiles.active_settings(session, settings)
+{%- else %}
+    """``.env``'s: no database, so no voice profiles."""
+    return settings
+{%- endif %}
 
 
 @app.command(help=lazy_t("ai.help_transcribe"))

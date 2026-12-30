@@ -74,6 +74,11 @@ def test_an_option_that_is_off_ships_none_of_its_files(
         ("mcp", "app/components/mcp/http.py", {"include_database": True}),
         ("deploy", "app/cli/deploy_cli.py", {"include_database": True}),
         ("deploy", "app/components/deploy/models.py", {"include_database": True}),
+        (
+            "deploy",
+            "app/cli/deploy_drill.py",
+            {"include_database": True, "include_scheduler": True},
+        ),
         ("scheduler", "app/cli/tasks.py", {"scheduler_backend": "sqlite"}),
         ("scheduler", "app/cli/tasks.py", {"scheduler_backend": "postgres"}),
         (

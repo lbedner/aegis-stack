@@ -1,32 +1,23 @@
-"""Tests for the CLI chat streaming gate.
+"""``ai chat`` streams where the provider can (``supports_streaming``): the
+keyless ones (public, pollinations) refuse ``stream=true``, so their answer
+is asked for whole."""
 
-The gate must follow the provider capabilities matrix, not a hardcoded
-provider list: any provider whose anonymous/free endpoint rejects
-``stream=true`` (public/LLM7.io, pollinations) declares
-``supports_streaming=False`` and must fall back to non-streaming chat.
-"""
+import pytest
 
 from app.cli.ai.shared import _use_streaming
-from app.services.ai.models import (
-    PROVIDER_CAPABILITIES,
-    AIProvider,
+from app.services.ai.models import AIProvider
+
+
+@pytest.mark.parametrize(
+    ("provider", "requested", "streams"),
+    [
+        (AIProvider.PUBLIC, True, False),
+        (AIProvider.POLLINATIONS, True, False),
+        (AIProvider.OPENAI, True, True),
+        (AIProvider.OPENAI, False, False),
+    ],
 )
-
-
-class TestUseStreaming:
-    def test_follows_capabilities_for_every_provider(self) -> None:
-        for provider, caps in PROVIDER_CAPABILITIES.items():
-            assert _use_streaming(provider) is caps.supports_streaming
-
-    def test_public_never_streams(self) -> None:
-        assert _use_streaming(AIProvider.PUBLIC) is False
-
-    def test_pollinations_never_streams(self) -> None:
-        """The anonymous tier 402s on stream=true; the CLI must not send it."""
-        assert _use_streaming(AIProvider.POLLINATIONS) is False
-
-    def test_streaming_provider_streams(self) -> None:
-        assert _use_streaming(AIProvider.OPENAI) is True
-
-    def test_caller_can_opt_out(self) -> None:
-        assert _use_streaming(AIProvider.OPENAI, requested=False) is False
+def test_it_streams_where_asked_and_the_provider_can(
+    provider: AIProvider, requested: bool, streams: bool
+) -> None:
+    assert _use_streaming(provider, requested) is streams

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import importlib
 
-
 # What `ai --help` must offer. Names, not function names: these are the
 # strings a user types, so renaming one is a user-visible change that
 # should fail here and be decided deliberately.
@@ -30,18 +29,22 @@ EXPECTED_COMMANDS = {
     "conversations",
     "history",
     "providers",
-    "record",
-    "speak",
     "status",
-    "stt-status",
-    "transcribe",
-    "tts-status",
     "use-provider",
-    "voice",
 }
 {%- if ai_backend != "memory" %}
 # Usage, costs and sentiment read tables, so they ship only with a database.
 EXPECTED_COMMANDS |= {"usage", "costs", "sentiment"}
+{%- endif %}
+{%- if ai_voice %}
+EXPECTED_COMMANDS |= {
+    "record",
+    "speak",
+    "stt-status",
+    "transcribe",
+    "tts-status",
+    "voice",
+}
 {%- endif %}
 
 

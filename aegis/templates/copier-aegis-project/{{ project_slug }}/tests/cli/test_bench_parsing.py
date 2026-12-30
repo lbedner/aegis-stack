@@ -7,7 +7,7 @@ like a real result.
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from pathlib import Path
 
 import pytest
 
@@ -80,39 +80,40 @@ async def test_the_route_asked_for_is_the_one_benchmarked() -> None:
         await target("/jobs/{job_id}")
 
 
-class TestDriverChoice:
-    def test_ab_drives_what_it_can(self) -> None:
-        assert choose_driver("auto", "GET")[0] == "ab"
-        assert choose_driver("auto", "POST")[0] == "ab"
-
-    def test_methods_ab_cannot_issue_fall_back_with_a_reason(self) -> None:
-        driver, reason = choose_driver("auto", "DELETE")
-
-        assert driver == "api-load-test"
-        assert reason is not None and "DELETE" in reason
-
-    def test_an_explicit_choice_is_honored(self) -> None:
-        assert choose_driver("api-load-test", "GET") == ("api-load-test", None)
-        assert choose_driver("ab-docker", "GET") == ("ab-docker", None)
-
-    def test_no_local_ab_falls_to_the_container_not_the_slow_client(self) -> None:
+@pytest.mark.parametrize(
+    ("asked", "ab", "docker", "driver", "why"),
+    [
+        (("auto", "GET"), True, True, "ab", None),
+        (("auto", "POST"), True, True, "ab", None),
+        # ab cannot issue it: the slow client, and it says so.
+        (("auto", "DELETE"), True, True, "api-load-test", "DELETE"),
+        (("api-load-test", "GET"), True, True, "api-load-test", None),
+        (("ab-docker", "GET"), True, True, "ab-docker", None),
         # Most Linux has no ab, which is CI and most containers. Docker is
         # already required for a generated project, so the fallback that
         # can still saturate beats the one that cannot.
-        with (
-            patch.object(bench_drivers, "AB", "/nonexistent/ab"),
-            patch.object(bench_drivers.shutil, "which", lambda name: "/usr/bin/docker"),
-        ):
-            driver, reason = choose_driver("auto", "GET")
-
-        assert driver == "ab-docker"
-        assert reason is not None
-
-    def test_no_ab_and_no_docker_is_the_last_resort(self) -> None:
-        with (
-            patch.object(bench_drivers, "AB", "/nonexistent/ab"),
-            patch.object(bench_drivers.shutil, "which", lambda name: None),
-        ):
-            driver, _ = choose_driver("auto", "GET")
-
-        assert driver == "api-load-test"
+        (("auto", "GET"), False, True, "ab-docker", ""),
+        (("auto", "GET"), False, False, "api-load-test", ""),
+    ],
+)
+def test_the_fastest_driver_the_host_has_is_picked(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    asked: tuple[str, str],
+    ab: bool,
+    docker: bool,
+    driver: str,
+    why: str | None,
+) -> None:
+    binary = tmp_path / "ab"
+    if ab:
+        binary.touch()
+    monkeypatch.setattr(bench_drivers, "AB", str(binary))
+    monkeypatch.setattr(
+        bench_drivers.shutil,
+        "which",
+        lambda name: "/usr/bin/docker" if docker else None,
+    )
+    picked, reason = choose_driver(*asked)
+    assert picked == driver
+    assert reason is None if why is None else reason and why in reason

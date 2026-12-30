@@ -22,23 +22,26 @@ class Runs(BaseModel):
     total: int
 
 
-def _part(name: str, *declared: Aggregate) -> types.SimpleNamespace:
-    return types.SimpleNamespace(
-        __name__=f"app.services.{name}.aggregates", AGGREGATES=declared
-    )
+class Reads(list[tuple[object, int | None]]):
+    """An aggregate's read: each ask's session and window, kept."""
+
+    async def __call__(self, session: object, days: int | None) -> Runs:
+        self.append((session, days))
+        return Runs(total=3)
+
+
+def _declares(monkeypatch: pytest.MonkeyPatch, part: str, *declared: Aggregate) -> None:
+    """``part`` is the app's one part, with these aggregates (or none said)."""
+    said = {"AGGREGATES": declared} if declared else {}
+    module = types.SimpleNamespace(__name__=f"app.services.{part}.aggregates", **said)
+    monkeypatch.setattr(discovery, "import_modules_named", lambda *_: [module])
 
 
 @pytest.fixture
-def asked(monkeypatch: pytest.MonkeyPatch) -> list[int | None]:
-    """The scheduler's job runs, declared; the windows each read was for."""
-    found: list[int | None] = []
-
-    async def runs(session: object, days: int | None) -> Runs:
-        found.append(days)
-        return Runs(total=3)
-
-    parts = [_part("scheduler", Aggregate("runs", "Job runs", runs))]
-    monkeypatch.setattr(discovery, "import_modules_named", lambda *_: parts)
+def asked(monkeypatch: pytest.MonkeyPatch) -> Reads:
+    """The scheduler's job runs, declared; the reads made of them."""
+    found = Reads()
+    _declares(monkeypatch, "scheduler", Aggregate("runs", "Job runs", found))
     cache = CacheService()
     monkeypatch.setattr(aggregates, "get_cache", lambda: cache)
     monkeypatch.setattr(aggregates, "_session", nullcontext)
@@ -46,42 +49,38 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[int | None]:
 
 
 def test_each_parts_aggregates_are_named_after_their_part(
-    asked: list[int | None],
+    asked: Reads,
 ) -> None:
     assert list(aggregates.declared()) == ["scheduler.runs"]
 
 
-def test_a_name_claimed_twice_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Not a silent winner: the second would hide the first."""
+@pytest.mark.parametrize(
+    ("declared", "said"),
+    [
+        # Not a silent winner: the second would hide the first.
+        ([Aggregate("runs", "", Reads()) for _ in range(2)], "scheduler.runs"),
+        ([], "declares no AGGREGATES"),
+    ],
+)
+def test_a_name_claimed_twice_or_a_module_declaring_none_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, declared: list[Aggregate], said: str
+) -> None:
+    _declares(monkeypatch, "scheduler", *declared)
 
-    async def runs(session: object, days: int | None) -> Runs:
-        return Runs(total=0)
-
-    twice = _part("scheduler", Aggregate("runs", "", runs), Aggregate("runs", "", runs))
-    monkeypatch.setattr(discovery, "import_modules_named", lambda *_: [twice])
-
-    with pytest.raises(ValueError, match="scheduler.runs"):
+    with pytest.raises(ValueError, match=said):
         aggregates.declared()
 
 
-def test_a_part_declaring_none_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
-    empty = types.SimpleNamespace(__name__="app.services.blog.aggregates")
-    monkeypatch.setattr(discovery, "import_modules_named", lambda *_: [empty])
-
-    with pytest.raises(ValueError, match="declares no AGGREGATES"):
-        aggregates.declared()
-
-
-async def test_two_asks_within_a_minute_read_once(asked: list[int | None]) -> None:
+async def test_two_asks_within_a_minute_read_once(asked: Reads) -> None:
     """A burst of questions costs one query."""
     first = await aggregates.read("scheduler.runs", 7)
     again = await aggregates.read("scheduler.runs", 7)
 
     assert first == again == Runs(total=3)
-    assert asked == [7]
+    assert [days for _, days in asked] == [7]
 
 
-async def test_a_window_is_one_of_the_apps(asked: list[int | None]) -> None:
+async def test_a_window_is_one_of_the_apps(asked: Reads) -> None:
     """The range chips' days, never their ``ALL`` stand-in; ``ALL``, or
     none, is all of it."""
     with pytest.raises(ValueError, match=r"1, 7, 14, 30, 90, 365, or none") as said:
@@ -91,56 +90,46 @@ async def test_a_window_is_one_of_the_apps(asked: list[int | None]) -> None:
     await aggregates.read("scheduler.runs", ranges.ALL)
     await aggregates.read("scheduler.runs")
 
-    assert asked == [None]  # the same window: read once
+    assert [days for _, days in asked] == [None]  # the same window: read once
 
 
 async def test_an_unknown_aggregate_names_the_known_ones(
-    asked: list[int | None],
+    asked: Reads,
 ) -> None:
     with pytest.raises(ValueError, match="scheduler.runs"):
         await aggregates.read("scheduler.run", 7)
 
 
 async def test_one_kept_outside_the_database_opens_no_session(
-    asked: list[int | None], monkeypatch: pytest.MonkeyPatch
+    asked: Reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A part whose data lives elsewhere (RAG's vector store) reads on a
     stack with no database."""
 
-    async def collections(session: object, days: int | None) -> Runs:
-        assert session is None
-        return Runs(total=2)
-
     def no_database() -> None:
         raise AssertionError("a session was opened")
 
-    parts = [_part("rag", Aggregate("collections", "", collections, database=False))]
-    monkeypatch.setattr(discovery, "import_modules_named", lambda *_: parts)
+    held = Aggregate("collections", "", asked, database=False)
+    _declares(monkeypatch, "rag", held)
     monkeypatch.setattr(aggregates, "_session", no_database)
 
-    assert await aggregates.read("rag.collections") == Runs(total=2)
+    await aggregates.read("rag.collections")
+
+    assert asked == [(None, None)]
 
 
 async def test_one_with_no_dates_reads_once_for_every_window(
-    asked: list[int | None], monkeypatch: pytest.MonkeyPatch
+    asked: Reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Its figures are all of it whatever window is asked: one query, one
     cached answer."""
-    seen: list[int | None] = []
-
-    async def collections(session: object, days: int | None) -> Runs:
-        seen.append(days)
-        return Runs(total=2)
-
-    undated = Aggregate("collections", "", collections, database=False, dated=False)
-    monkeypatch.setattr(
-        discovery, "import_modules_named", lambda *_: [_part("rag", undated)]
-    )
+    undated = Aggregate("collections", "", asked, database=False, dated=False)
+    _declares(monkeypatch, "rag", undated)
 
     await aggregates.read("rag.collections", 7)
     await aggregates.read("rag.collections", 30)
 
-    assert seen == [None]
+    assert [days for _, days in asked] == [None]
 
 
 def test_grouped_rows_tally_by_each_label() -> None:

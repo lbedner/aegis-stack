@@ -1,69 +1,39 @@
-"""
-A plugin's own page on the htmx Overseer (``PluginWiring.overseer_pages``).
-
-``overseer_sections.py`` registers the page at the plugin's entry in the
-rail, the way each in-tree page is; it re-renders when a plugin comes or
-goes.
-"""
-
-from __future__ import annotations
+"""A plugin's own page on the htmx Overseer (``PluginWiring.overseer_pages``),
+put at its entry in the rail as each in-tree page is."""
 
 import ast
+from typing import Any
 
-from jinja2 import Environment, FileSystemLoader
+import pytest
 
-from aegis.core.component_files import get_template_path
 from aegis.core.plugins.composer import PLUGINS_ANSWER_KEY, serialize_plugin_to_answer
-from aegis.core.plugins.spec import (
-    OverseerPageWiring,
-    PluginKind,
-    PluginSpec,
-    PluginWiring,
+from aegis.core.plugins.spec import OverseerPageWiring, PluginWiring
+from tests._plugins import plugin
+from tests.core._compose import render
+
+
+def _sections(*plugins: dict[str, Any]) -> str:
+    name = "app/components/web_frontend/overseer_sections.py.jinja"
+    text = render(name, **{PLUGINS_ANSWER_KEY: [*plugins]})
+    ast.parse(text)
+    return text
+
+
+@pytest.mark.parametrize(
+    ("group", "at"), [({}, "services"), ({"group": "components"}, "components")]
 )
-
-SECTIONS = "{{ project_slug }}/app/components/web_frontend/overseer_sections.py.jinja"
-
-CRAWLER = OverseerPageWiring(
-    name="crawler",
-    module="app.components.web_frontend.overseer_crawler",
-    folder="crawler",
-)
-
-
-def _render(plugins: list[dict]) -> str:
-    env = Environment(loader=FileSystemLoader(str(get_template_path())))
-    return env.get_template(SECTIONS).render({PLUGINS_ANSWER_KEY: plugins})
-
-
-def _plugin(*pages: OverseerPageWiring) -> dict:
-    spec = PluginSpec(
-        name="crawl4ai",
-        kind=PluginKind.SERVICE,
-        description="x",
-        verified=False,
-        wiring=PluginWiring(overseer_pages=list(pages)),
-    )
-    return serialize_plugin_to_answer(spec)
-
-
-def test_sections_register_the_plugin_page() -> None:
-    out = _render([_plugin(CRAWLER)])
-    ast.parse(out)
-    assert "import app.components.web_frontend.overseer_crawler as crawler_page" in out
-    assert 'pages[("services", "crawler")] = SectionedPage(' in out
-    assert '"crawler", crawler_page.SECTIONS, crawler_page.section_context' in out
-
-
-def test_a_component_plugin_page_lands_under_components() -> None:
+def test_it_is_in_the_rail_under_its_group(group: dict[str, Any], at: str) -> None:
     page = OverseerPageWiring(
-        name="vault", module="app.x.overseer_vault", folder="vault", group="components"
+        name="crawler", module="app.x.overseer_crawler", folder="pages", **group
     )
-    assert 'pages[("components", "vault")]' in _render([_plugin(page)])
+    spec = plugin("crawl4ai", wiring=PluginWiring(overseer_pages=[page]))
+    text = _sections(serialize_plugin_to_answer(spec))
+    assert "import app.x.overseer_crawler as pages_page" in text
+    assert f'pages[("{at}", "crawler")] = SectionedPage(' in text
+    assert '"pages", pages_page.SECTIONS, pages_page.section_context' in text
 
 
-def test_older_answers_render_as_no_plugins() -> None:
-    """An answers file written before the field has no ``overseer_pages``."""
-    older = _plugin()
+def test_one_added_before_there_were_pages_has_none() -> None:
+    older = serialize_plugin_to_answer(plugin("crawl4ai"))
     del older["wiring"]["overseer_pages"]
-    assert _render([older]) == _render([])
-    assert "_page." not in _render([])
+    assert _sections(older) == _sections()

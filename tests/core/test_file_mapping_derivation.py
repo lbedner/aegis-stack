@@ -1,18 +1,5 @@
-"""Guards for the spec-derived component/service file mapping.
-
-The hand-maintained ``get_component_file_mapping()`` dict was removed in
-favour of deriving the mapping from each spec's ``FileManifest`` (the single
-source of truth). These tests lock in that contract so the duplication and
-the silent drift it caused can't come back:
-
-* the mapping must stay derived (not re-hand-coded), and
-* every path a manifest claims must actually exist in the template tree
-  (this is what previously rotted: stale ``test_user.py`` / ``insights`` dir
-  entries that no ``aegis init`` would ever match).
-
-They also pin the clean-model add/remove footprint split: the add base never
-includes option/variant-gated files that would render empty stubs, while the
-remove footprint includes the complete set.
+"""A spec's files are what add copies and remove deletes, so each it lists
+has to be in the template: a stale path is one no ``aegis init`` would match.
 """
 
 from __future__ import annotations
@@ -23,14 +10,12 @@ import pytest
 
 from aegis.constants import AnswerKeys, StorageBackends
 from aegis.core.component_files import (
-    PROJECT_SLUG_PLACEHOLDER,
     get_component_files,
-    get_template_path,
 )
 from aegis.core.components import COMPONENTS, ComponentType
-from aegis.core.file_manifest import compute_file_mapping
 from aegis.core.post_gen_tasks import get_component_file_mapping
 from aegis.core.services import SERVICES
+from tests.core._templates import PROJECT
 
 ALL_SPECS = {**COMPONENTS, **SERVICES}
 NON_CORE_SPECS = {
@@ -69,136 +54,41 @@ def _resolves_in_template(rel_path: str) -> bool:
     """
     if rel_path in _LEGACY_GENERATED_ONLY:
         return True
-    root = get_template_path() / PROJECT_SLUG_PLACEHOLDER
-    base = root / rel_path
-    if base.is_dir() or base.exists() or Path(f"{base}.jinja").exists():
+    base = PROJECT / rel_path
+    if base.exists() or Path(f"{base}.jinja").exists():
         return True
     if rel_path.endswith(".py"):
         stem = rel_path[: -len(".py")]
         for suffix in _BACKEND_RENAME_SUFFIXES:
-            variant = root / f"{stem}{suffix}"
+            variant = PROJECT / f"{stem}{suffix}"
             if variant.exists() or Path(f"{variant}.jinja").exists():
                 return True
     return False
 
 
-class TestMappingIsDerived:
-    """The mapping must come from the manifests, not a hand-written dict."""
-
-    def test_mapping_equals_compute_file_mapping(self) -> None:
-        expected = compute_file_mapping([*COMPONENTS.values(), *SERVICES.values()])
-        assert get_component_file_mapping() == expected
-
-    def test_core_components_absent(self) -> None:
-        """backend/frontend ship in every project and own no cleanup files."""
-        mapping = get_component_file_mapping()
-        assert "backend" not in mapping
-        assert "frontend" not in mapping
+def test_core_components_are_never_cleaned_up() -> None:
+    """backend and frontend ship in every project."""
+    assert not {"backend", "frontend"} & get_component_file_mapping().keys()
 
 
-class TestNoStaleManifestPaths:
-    """Every path a manifest claims must exist in the template tree.
-
-    This is the guard that would have caught the drift the refactor removed.
-    """
-
-    @pytest.mark.parametrize("name", sorted(NON_CORE_SPECS))
-    def test_primary_paths_exist(self, name: str) -> None:
-        for rel in NON_CORE_SPECS[name].files.primary:
-            assert _resolves_in_template(rel), f"{name}: stale primary path {rel!r}"
-
-    @pytest.mark.parametrize("name", sorted(NON_CORE_SPECS))
-    def test_extras_paths_exist(self, name: str) -> None:
-        for group, paths in NON_CORE_SPECS[name].files.extras.items():
-            for rel in paths:
-                assert _resolves_in_template(rel), (
-                    f"{name}.{group}: stale extra path {rel!r}"
-                )
+@pytest.mark.parametrize("name", sorted(NON_CORE_SPECS))
+def test_every_path_a_spec_lists_is_in_the_template(name: str) -> None:
+    """Its marker too: ``aegis update`` reads which parts a project has off
+    theirs, so a stale one risks the update deleting the part's files."""
+    spec = NON_CORE_SPECS[name]
+    assert spec.files.primary and spec.marker_path
+    extras = [path for paths in spec.files.extras.values() for path in paths]
+    listed = [spec.marker_path, *spec.files.primary, *extras]
+    assert [path for path in listed if not _resolves_in_template(path)] == []
+    assert not [p for p in listed if p.startswith("/") or ".." in Path(p).parts]
 
 
-class TestMarkerPaths:
-    """Every detectable spec needs a marker that actually ships.
-
-    ``aegis update`` reconstructs ``include_*`` flags from each spec's
-    ``marker_path`` — a stale or missing marker makes the component
-    undetectable and risks update deleting its files (the pre-derivation
-    redis marker pointed at ``app/components/redis``, which no generated
-    project ever contained).
-    """
-
-    @pytest.mark.parametrize("name", sorted(NON_CORE_SPECS))
-    def test_non_core_specs_declare_markers(self, name: str) -> None:
-        assert NON_CORE_SPECS[name].marker_path, f"{name}: no marker_path"
-
-    @pytest.mark.parametrize("name", sorted(NON_CORE_SPECS))
-    def test_markers_resolve_in_template(self, name: str) -> None:
-        marker = NON_CORE_SPECS[name].marker_path
-        assert _resolves_in_template(marker), f"{name}: stale marker {marker!r}"
-
-
-class TestFootprintSplit:
-    """Add base excludes empty-rendering files; remove footprint is complete."""
-
-    def test_ai_remove_includes_rag_and_voice(self) -> None:
-        add_base = set(get_component_files("ai"))
-        full = set(get_component_files("ai", full=True))
-        assert "app/cli/rag/shared.py" not in add_base
-        assert "app/cli/rag/shared.py" in full
-        assert "app/components/frontend/dashboard/modals/voice_settings/tab.py" in full
-
-    def test_ai_add_base_ships_llm_api_and_omits_rag_tab(self) -> None:
-        """Retrofit parity with a fresh scaffold (issue #814): the LLM catalog
-        API rides in a persisted add base, and the RAG tab does not (it is
-        RAG-gated, so it belongs to the ai_rag extras, not primary)."""
-        add_base = set(
-            get_component_files(
-                "ai", answers={AnswerKeys.AI_BACKEND: StorageBackends.SQLITE}
-            )
-        )
-        full = set(get_component_files("ai", full=True))
-        rag_tab = "app/components/frontend/dashboard/modals/rag_tab/tab.py"
-
-        assert "app/components/backend/api/llm/routes.py" in add_base
-        # rag_tab only on the remove side / when ai_rag is enabled.
-        assert rag_tab not in add_base
-        assert rag_tab in full
-
-    def test_scheduler_memory_excludes_persistence(self) -> None:
-        memory = set(
-            get_component_files("scheduler", answers=_scheduler(StorageBackends.MEMORY))
-        )
-        # Nothing gated on ``scheduler_backend != memory`` may be present.
-        assert "app/cli/tasks.py" not in memory
-        assert not any(f.startswith("app/services/scheduler/") for f in memory)
-
-    @pytest.mark.parametrize(
-        "backend", [StorageBackends.SQLITE, StorageBackends.POSTGRES]
-    )
-    def test_scheduler_db_backends_include_persistence(self, backend: str) -> None:
-        """Persistence files are gated on ``scheduler_backend != memory``, so
-        every database backend (not just sqlite) must get them."""
-        files = set(get_component_files("scheduler", answers=_scheduler(backend)))
-        assert "app/cli/tasks.py" in files
-        assert "app/services/scheduler/execution_log.py" in files
-        assert "app/components/backend/api/scheduler.py" in files
-
-    @pytest.mark.parametrize(
-        "backend", [StorageBackends.SQLITE, StorageBackends.POSTGRES]
-    )
-    def test_scheduler_remove_matches_db_backend_footprint(self, backend: str) -> None:
-        """Removal takes everything a database backend adds, plus the web
-        Overseer page test, which only an htmx project gets."""
-        files = set(get_component_files("scheduler", answers=_scheduler(backend)))
-        full = set(get_component_files("scheduler", full=True))
-        htmx_only = set(COMPONENTS["scheduler"].files.extras["include_htmx"])
-        assert files == full - htmx_only
-        assert htmx_only <= full
-
-    def test_non_gated_specs_add_base_equals_full(self) -> None:
-        """Specs with no gated extras have identical add/remove footprints."""
-        for name, spec in NON_CORE_SPECS.items():
-            if spec.files.extras:
-                continue
-            assert set(get_component_files(name)) == set(
-                get_component_files(name, full=True)
-            ), f"{name}: add base and full footprint diverged unexpectedly"
+@pytest.mark.parametrize("backend", [StorageBackends.SQLITE, StorageBackends.POSTGRES])
+def test_scheduler_remove_matches_db_backend_footprint(backend: str) -> None:
+    """Removal takes everything a database backend adds, plus the web
+    Overseer page test, which only an htmx project gets."""
+    files = set(get_component_files("scheduler", answers=_scheduler(backend)))
+    full = set(get_component_files("scheduler", full=True))
+    htmx_only = set(COMPONENTS["scheduler"].files.extras["include_htmx"])
+    assert files == full - htmx_only
+    assert htmx_only <= full

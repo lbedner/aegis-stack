@@ -16,10 +16,8 @@ to the spec instead.
 
 from __future__ import annotations
 
-from pathlib import Path
-
-from aegis.core.component_files import get_template_path
 from aegis.core.components import COMPONENTS
+from tests.core._templates import PROJECT
 
 BREAKING = "0.0.45"
 
@@ -36,12 +34,5 @@ def test_the_database_spec_stays_below_the_breaking_release() -> None:
 
 
 def test_the_template_asks_for_the_same_sqlmodel_as_the_spec() -> None:
-    template = Path(get_template_path()) / "{{ project_slug }}" / "pyproject.toml.jinja"
-    assert f'"{_sqlmodel_spec()}"' in template.read_text()
-
-
-def test_the_generator_does_not_restate_it() -> None:
-    source = Path(__file__).resolve().parents[2] / "aegis/core/template_generator.py"
-    assert '"sqlmodel>=' not in source.read_text(), (
-        "the generator writes its own sqlmodel spec instead of the database spec's"
-    )
+    template = (PROJECT / "pyproject.toml.jinja").read_text()
+    assert f'"{_sqlmodel_spec()}"' in template

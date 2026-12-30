@@ -31,14 +31,13 @@ subclass that inherits it, since class attributes it declares for them
 from __future__ import annotations
 
 import ast
-import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-TEMPLATE_APP = (
-    Path(__file__).parent.parent.parent
-    / "aegis/templates/copier-aegis-project/{{ project_slug }}/app"
-)
+import pytest
+
+from tests.core._templates import modules
 
 # ``page`` and ``update`` come from Flet's ``Control``/``Container``,
 # which this scanner cannot see - it only parses files in this repo, so
@@ -48,13 +47,6 @@ TEMPLATE_APP = (
 # names actually proven necessary: a speculative entry silently turns
 # off the check for a name we do own.
 FLET_PROVIDED = {"page", "update"}
-
-
-def _neutralise(text: str) -> str:
-    """Blank Jinja constructs in place so a .py.jinja parses as Python."""
-    blank = lambda m: "\n" * m.group(0).count("\n")  # noqa: E731
-    text = re.sub(r"\{#.*?#\}", blank, text, flags=re.S)
-    return re.sub(r"\{%.*?%\}", blank, text, flags=re.S)
 
 
 def _self_assigned(node: ast.ClassDef) -> set[str]:
@@ -91,15 +83,9 @@ class _Class:
     concrete: bool = False
 
 
-def _scan() -> dict[str, _Class]:
+def _scan(trees: Iterable[tuple[Path, ast.Module]]) -> dict[str, _Class]:
     classes: dict[str, _Class] = {}
-    for path in TEMPLATE_APP.rglob("*"):
-        if path.suffix not in (".py", ".jinja") or "__pycache__" in str(path):
-            continue
-        try:
-            tree = ast.parse(_neutralise(path.read_text()))
-        except SyntaxError:
-            continue  # a template too tag-woven to parse; nothing to check
+    for path, tree in trees:
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef):
                 continue
@@ -129,7 +115,7 @@ def _scan() -> dict[str, _Class]:
             classes.setdefault(
                 node.name,
                 _Class(
-                    file=str(path.relative_to(TEMPLATE_APP)),
+                    file=path.name,
                     bases=[ast.unparse(b).split(".")[-1] for b in node.bases],
                     declared=declared,
                     defined=defined | assigned,
@@ -163,49 +149,48 @@ def _instantiated(name: str, classes: dict[str, _Class]) -> bool:
     )
 
 
-def test_every_declared_attribute_is_really_there() -> None:
-    classes = _scan()
-    broken: dict[str, tuple[str, list[str]]] = {}
+def _orphans(trees: Iterable[tuple[Path, ast.Module]]) -> dict[str, list[str]]:
+    """Each class (and its file) that inherits a declaration nothing assigns,
+    with the attributes it will not have."""
+    classes = _scan(trees)
+    found: dict[str, list[str]] = {}
     for name, info in classes.items():
         if not _instantiated(name, classes):
             continue
-        chain = _chain(name, classes)
-        declared: set[str] = set()
-        defined: set[str] = set()
-        for cls in chain:
-            declared |= classes[cls].declared
-            defined |= classes[cls].defined
-        orphan = sorted(declared - defined - FLET_PROVIDED)
-        if orphan:
-            broken[name] = (info.file, orphan)
-
-    assert not broken, (
-        "these classes inherit an attribute declaration that nothing "
-        "assigns - the declaration will keep the type checker quiet while "
-        "the attribute is missing at runtime: "
-        + "; ".join(f"{n} ({f}): {o}" for n, (f, o) in sorted(broken.items()))
-    )
+        chain = [classes[each] for each in _chain(name, classes)]
+        declared = set().union(*(each.declared for each in chain))
+        defined = set().union(*(each.defined for each in chain))
+        if orphan := sorted(declared - defined - FLET_PROVIDED):
+            found[f"{name} ({info.file})"] = orphan
+    return found
 
 
-def test_the_guard_can_see_a_broken_declaration() -> None:
-    """The check above is only worth having if it fails when it should.
+def test_every_declared_attribute_is_really_there() -> None:
+    assert _orphans(modules()) == {}
 
-    The shape is the real one: a mixin declares ``_selected``, the class
-    that owns the state renamed it to ``_selected_ids``, and nothing
-    else notices.
-    """
-    classes = {
-        "Mixin": _Class(file="x.py", bases=[], declared={"_selected"}),
-        "Table": _Class(
-            file="x.py",
-            bases=["Mixin"],
-            defined={"__init__", "_selected_ids"},
-            concrete=True,
-        ),
-    }
-    declared: set[str] = set()
-    defined: set[str] = set()
-    for cls in _chain("Table", classes):
-        declared |= classes[cls].declared
-        defined |= classes[cls].defined
-    assert sorted(declared - defined - FLET_PROVIDED) == ["_selected"]
+
+@pytest.mark.parametrize(
+    ("base", "state", "missing"),
+    [
+        ("Mixin", "_selected: set[int] = set()", []),
+        # The class that owns the state renamed it, and nothing else notices.
+        ("Mixin", "_selected_ids = set()", ["_selected"]),
+        ("Mixin", "_selected[1] = 2", ["_selected"]),  # reads it
+        ("Mixin, ABC", "_selected_ids = set()", []),  # each subclass is checked
+    ],
+)
+def test_the_guard_can_see_a_broken_declaration(
+    base: str, state: str, missing: list[str]
+) -> None:
+    source = f"""
+class Mixin:
+    if TYPE_CHECKING:
+        _selected: set[int]
+
+class Table({base}):
+    def __init__(self) -> None:
+        self.rows = []
+        self.{state}
+"""
+    found = _orphans([(Path("table.py"), ast.parse(source))])
+    assert found == ({"Table (table.py)": missing} if missing else {})

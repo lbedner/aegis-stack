@@ -1,72 +1,43 @@
-"""Render tests for blog service templates."""
-
-from __future__ import annotations
+"""Who may write to the blog, by how the app signs people in."""
 
 import ast
+from typing import Any
 
-from jinja2 import Environment, FileSystemLoader
+import pytest
 
-from aegis.core.component_files import get_copier_defaults, get_template_path
+from tests.core._compose import assigned, render
 
-PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
-
-
-def _render_blog_router(context: dict) -> str:
-    env = Environment(
-        loader=FileSystemLoader(str(get_template_path())),
-        trim_blocks=False,
-        lstrip_blocks=False,
-    )
-    template = env.get_template(
-        f"{PROJECT_SLUG_PLACEHOLDER}/app/components/backend/api/blog/router.py.jinja"
-    )
-    return template.render(context)
+ROUTER = "app/components/backend/api/blog/router.py.jinja"
+PUBLIC = {("get", "/posts"), ("get", "/posts/{slug}"), ("get", "/tags")}
 
 
-def test_blog_router_no_auth_leaves_writes_unprotected() -> None:
-    context = {
-        **get_copier_defaults(),
-        "include_blog": True,
-        "include_auth": False,
-        "include_auth_rbac": False,
-    }
+@pytest.mark.parametrize(
+    ("answers", "writer"),
+    [
+        ({}, None),
+        ({"include_auth": True}, "get_current_active_user"),
+        (
+            {"include_auth": True, "include_auth_rbac": True},
+            "require_role('admin', 'moderator')",
+        ),
+    ],
+)
+def test_every_route_but_the_public_reads_takes_a_writer(
+    answers: dict[str, Any], writer: str | None
+) -> None:
+    source = render(ROUTER, include_blog=True, **answers)
+    taken: dict[tuple[str, str], bool] = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.AsyncFunctionDef | ast.FunctionDef):
+            for route in node.decorator_list:
+                assert isinstance(route, ast.Call)
+                assert isinstance(route.func, ast.Attribute)
+                path = ast.literal_eval(route.args[0])
+                asks = [ast.unparse(each) for each in node.args.defaults]
+                taken[route.func.attr, path] = "Depends(require_blog_writer)" in asks
 
-    rendered = _render_blog_router(context)
+    assert taken.keys() > PUBLIC
+    assert taken == {route: bool(writer) and route not in PUBLIC for route in taken}
 
-    ast.parse(rendered)
-    assert "require_blog_writer" not in rendered
-    assert "current_user" not in rendered
-    assert '@router.post("/posts"' in rendered
-
-
-def test_blog_router_basic_auth_requires_active_user() -> None:
-    context = {
-        **get_copier_defaults(),
-        "include_blog": True,
-        "include_auth": True,
-        "include_auth_rbac": False,
-    }
-
-    rendered = _render_blog_router(context)
-
-    ast.parse(rendered)
-    assert "from app.services.auth.deps import get_current_active_user" in rendered
-    assert "require_blog_writer = get_current_active_user" in rendered
-    assert "require_role" not in rendered
-    assert "current_user: User = Depends(require_blog_writer)" in rendered
-
-
-def test_blog_router_rbac_requires_admin_or_moderator() -> None:
-    context = {
-        **get_copier_defaults(),
-        "include_blog": True,
-        "include_auth": True,
-        "include_auth_rbac": True,
-    }
-
-    rendered = _render_blog_router(context)
-
-    ast.parse(rendered)
-    assert "from app.services.auth.service import require_role" in rendered
-    assert 'require_blog_writer = require_role("admin", "moderator")' in rendered
-    assert "get_current_active_user" not in rendered
+    named = assigned(source, "require_blog_writer")
+    assert (named and ast.unparse(named)) == writer

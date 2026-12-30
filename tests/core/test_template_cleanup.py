@@ -643,10 +643,19 @@ def test_the_projects_own_ruff_formats_it(tmp_path: Path) -> None:
     assert ruff_executable(tmp_path) == str(tmp_path / ".venv/bin/ruff")
 
 
-CONFIG = '''
+BASE = """
 from pydantic_settings import BaseSettings
 
-class Settings(BaseSettings):
+class ErrorSettings(BaseSettings):
+    ERROR_LIMIT: int = 10
+
+class SettingsBase(ErrorSettings):
+    BROWSER_URL: str = ""
+"""
+CONFIG = '''
+from app.core.base import SettingsBase
+
+class Settings(SettingsBase):
     """Docs."""
     PROJECT_NAME: str = "x"
     DATABASE_URL_LOCAL: str | None = None
@@ -669,11 +678,14 @@ def test_env_keys_the_settings_no_longer_have(tmp_path: Path) -> None:
         "# COMMENTED_OUT=1\n"
         "\n"
         "derived=1\n"
+        # Declared by a class that ``Settings`` inherits, or one of its own.
+        "BROWSER_URL=ws://browser:3000/\n"
+        "ERROR_LIMIT=5\n"
     )
     assert removed_env_keys(tmp_path) == []
     write_tree(tmp_path, {".env": env})
     assert removed_env_keys(tmp_path) == []  # nothing to compare with
-    write_tree(tmp_path, {"app/core/config.py": CONFIG})
+    write_tree(tmp_path, {"app/core/config.py": CONFIG, "app/core/base.py": BASE})
     renamed = "set DOCS_USERNAME and DOCS_PASSWORD instead"
     assert removed_env_keys(tmp_path) == [
         RemovedEnvKey("DOCS_AUTH_ENABLED", renamed),
@@ -681,6 +693,18 @@ def test_env_keys_the_settings_no_longer_have(tmp_path: Path) -> None:
         RemovedEnvKey("derived", None),
     ]
     assert (tmp_path / ".env").read_text() == env
+
+
+def test_a_settings_class_may_share_the_name_of_the_one_it_inherits(
+    tmp_path: Path,
+) -> None:
+    config = (
+        "from app.core.base import Settings\n\nclass Settings(Settings):\n    A: int\n"
+    )
+    base = "class Settings:\n    B: int\n"
+    files = {"app/core/config.py": config, "app/core/base/__init__.py": base}
+    write_tree(tmp_path, {**files, ".env": "A=1\nB=2\nC=3\n"})
+    assert [each.key for each in removed_env_keys(tmp_path)] == ["C"]
 
 
 @pytest.mark.parametrize(

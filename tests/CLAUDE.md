@@ -13,8 +13,8 @@ The test infrastructure uses a two-tier caching system in `tests/cli/conftest.py
 
 This avoids regenerating the same project configuration for every test that needs it.
 
-There is a SECOND generation lane: `generated_stacks` builds the
-`STACK_COMBINATIONS` matrix (test_stack_generation / test_stack_validation)
+There is a SECOND generation lane: `generated_stack` builds the
+`STACK_COMBINATIONS` matrix in `tests/cli/_stacks.py` (test_stack_generation / test_stack_validation)
 via full `aegis init` runs. It is **lazy + session-memoized**: a stack is
 generated on first request and reused, so scoped runs only pay for the stacks
 their tests touch. Two rules when adding a matrix row:
@@ -54,7 +54,6 @@ NAMED_PROJECT_SPECS: dict[str, ProjectTemplateSpec] = {
         components=("database", "scheduler"), scheduler_backend="sqlite"
     ),
     "base_with_worker": ProjectTemplateSpec(components=("worker",)),
-    "base_with_redis": ProjectTemplateSpec(components=("redis",)),
     "scheduler_and_database": ProjectTemplateSpec(components=("database", "scheduler")),
     # Service-based
     "base_with_auth_service": ProjectTemplateSpec(services=("auth",)),

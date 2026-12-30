@@ -75,6 +75,11 @@ class TestWhatAMessageCarries:
         again = parse.messages(eml_bytes(one), "x.eml")[0].message_id
         assert first == again and first
 
+        other = message(subject="Your claim has been denied")
+        del other["Message-ID"]
+        second = parse.messages(eml_bytes(other), "x.eml")[0].message_id
+        assert second and second != first
+
     def test_the_date_is_when_it_was_sent_as_stored(self) -> None:
         """Naive UTC, the timestamp columns' clock: Postgres refuses an
         aware value for them (a real import, 2026-11-20)."""

@@ -14,11 +14,22 @@ def _make_event(control: ft.Control) -> MagicMock:
     return event
 
 
+def _backdrop_wrapper(popup: BasePopup) -> ft.Container:
+    """Return the centering Container around ``popup.panel``."""
+    assert isinstance(popup.content, ft.Stack)
+    wrapper = popup.content.controls[1]
+    assert isinstance(wrapper, ft.Container)
+    assert wrapper.content is popup.panel
+    return wrapper
+
+
 def test_backdrop_click_closes_by_default() -> None:
     popup = BasePopup(page=MagicMock(), content=ft.Text("hi"))
     popup.show()
 
-    popup._handle_backdrop_click(_make_event(popup))
+    wrapper = _backdrop_wrapper(popup)
+    assert wrapper.on_click is not None
+    wrapper.on_click(_make_event(wrapper))
 
     assert popup.visible is False
     assert popup.panel.visible is False
@@ -30,7 +41,9 @@ def test_backdrop_click_can_be_opted_out() -> None:
     )
     popup.show()
 
-    popup._handle_backdrop_click(_make_event(popup))
+    wrapper = _backdrop_wrapper(popup)
+    assert wrapper.on_click is not None
+    wrapper.on_click(_make_event(wrapper))
 
     assert popup.visible is True
 
@@ -39,7 +52,8 @@ def test_click_on_panel_never_closes() -> None:
     popup = BasePopup(page=MagicMock(), content=ft.Text("hi"))
     popup.show()
 
-    popup._handle_backdrop_click(_make_event(popup.panel))
+    assert popup.panel.on_click is not None
+    popup.panel.on_click(_make_event(popup.panel))
 
     assert popup.visible is True
 

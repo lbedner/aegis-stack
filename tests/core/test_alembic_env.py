@@ -1,4 +1,6 @@
-"""Revisions written under sqlmodel 0.0.45+ must still load below it.
+"""What ``alembic/env.py`` does for every revision that runs through it.
+
+Revisions written under sqlmodel 0.0.45+ must still load below it.
 
 sqlmodel 0.0.45 added ``UTCDateTime`` and autogenerate names it in every
 revision it renders for a ``datetime`` column. The template then pinned
@@ -11,6 +13,7 @@ no longer has the type its own revisions call, and every migration fails.
 from __future__ import annotations
 
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -21,25 +24,14 @@ import pytest
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
-from jinja2 import Environment, FileSystemLoader
+from alembic.runtime.environment import EnvironmentContext
 
-from aegis.core.component_files import get_copier_defaults, get_template_path
-from tests.core._data_after import stub_module
-
-PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
+from tests.core._compose import render
+from tests.core._data_after import rows, stub_module
 
 
 def _env_py(**answers: object) -> str:
-    env = Environment(loader=FileSystemLoader(str(get_template_path())))
-    context = {
-        **get_copier_defaults(),
-        "project_slug": "demo",
-        "include_database": True,
-        **answers,
-    }
-    return env.get_template(f"{PROJECT_SLUG_PLACEHOLDER}/alembic/env.py.jinja").render(
-        context
-    )
+    return render("alembic/env.py.jinja", include_database=True, **answers)
 
 
 def _stub_app(
@@ -96,6 +88,22 @@ def test_a_real_utc_datetime_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> N
     assert sqltypes.UTCDateTime is real
 
 
+def _config(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    url: str = "sqlite://",
+    **answers: object,
+) -> Config:
+    """The project at ``root``, with its ``env.py`` and no revision yet."""
+    _stub_app(monkeypatch, stub_module("sqlmodel.sql.sqltypes"), url)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    (root / "versions").mkdir()
+    (root / "env.py").write_text(_env_py(**answers))
+    config = Config()
+    config.set_main_option("script_location", str(root))
+    return config
+
+
 @pytest.mark.parametrize("offline", [True, False], ids=["offline", "online"])
 @pytest.mark.parametrize(
     "answers",
@@ -121,15 +129,60 @@ def test_a_percent_encoded_password_reaches_the_engine_as_it_was_set(
         connected.append(section["sqlalchemy.url"])
         return sa.create_engine("sqlite://")
 
-    _stub_app(monkeypatch, stub_module("sqlmodel.sql.sqltypes"), url)
+    config = _config(monkeypatch, tmp_path, url, **answers)
     monkeypatch.setattr(sa, "engine_from_config", engine_from_config)
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    (tmp_path / "versions").mkdir()
-    (tmp_path / "env.py").write_text(_env_py(**answers))
-    config = Config()
-    config.set_main_option("script_location", str(tmp_path))
 
     command.upgrade(config, "head", sql=offline)
 
     assert config.get_main_option("sqlalchemy.url") == url
     assert connected == ([] if offline else [url])
+
+
+def test_a_callers_option_wins_over_every_one_env_sets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``migrate_gen`` hands its own options in. One that ``env.py`` also
+    gave as a keyword raised ``configure() got multiple values``."""
+    given: list[dict[str, Any]] = []
+
+    def configure(_: EnvironmentContext, connection: Any = None, **said: Any) -> None:
+        given.append(said)
+
+    config = _config(monkeypatch, tmp_path)
+    monkeypatch.setattr(EnvironmentContext, "configure", configure)
+    monkeypatch.setattr(EnvironmentContext, "run_migrations", lambda _: None)
+    monkeypatch.setattr(
+        EnvironmentContext, "begin_transaction", lambda _: nullcontext()
+    )
+    config.attributes["connection"] = object()
+
+    command.upgrade(config, "head")
+    mine = dict.fromkeys(given[0], "mine") | {"compare_type": "mine"}
+    config.attributes["configure"] = mine
+    command.upgrade(config, "head")
+
+    assert "include_schemas" in given[0]
+    assert given[1] == mine
+
+
+def test_a_failed_revision_leaves_the_ones_before_it_done(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Every revision ran in one transaction, so a late failure took back the
+    earlier ones: no ``alembic_version`` row and no tables, which surfaced
+    as missing tables at runtime, nowhere near the migration that failed."""
+    config = _config(monkeypatch, tmp_path)
+    for revision, before, does in (("001", None, "pass"), ("002", "001", "1 / 0")):
+        (tmp_path / "versions" / f"{revision}.py").write_text(
+            f"revision = {revision!r}\ndown_revision = {before!r}\n\n\n"
+            f"def upgrade() -> None:\n    {does}\n"
+        )
+    # As on Postgres, whose DDL a transaction holds.
+    config.attributes["configure"] = {"transactional_ddl": True}
+
+    with sa.create_engine("sqlite://").connect() as connection:
+        config.attributes["connection"] = connection
+        with pytest.raises(ZeroDivisionError):
+            command.upgrade(config, "head")
+        connection.rollback()
+        assert rows(connection, "SELECT version_num FROM alembic_version") == [("001",)]

@@ -6,27 +6,19 @@ parses, the fixture just stops being a fixture. The system-status cache
 then leaked between tests and six stacks failed their health tests.
 """
 
-from __future__ import annotations
-
 import ast
 import itertools
 from typing import Any
 
 import pytest
-from jinja2 import Environment, FileSystemLoader
 
-from aegis.core.component_files import get_copier_defaults, get_template_path
+from tests.core._compose import render
 
 ALWAYS = {"_fresh_system_status_cache", "_clear_dependency_overrides"}
 
 
-def _autouse(**overrides: Any) -> set[str]:
-    env = Environment(
-        loader=FileSystemLoader(str(get_template_path())), keep_trailing_newline=True
-    )
-    rendered = env.get_template("{{ project_slug }}/tests/conftest.py.jinja").render(
-        {**get_copier_defaults(), "project_slug": "demo", **overrides}
-    )
+def _autouse(**answers: Any) -> set[str]:
+    rendered = render("tests/conftest.py.jinja", **answers)
     return {
         node.name
         for node in ast.parse(rendered).body

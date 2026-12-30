@@ -8,29 +8,20 @@ keys and lets the Overseer list every bucket. With auth on, ``/`` answers
 403, so the healthcheck probes ``/healthz``.
 """
 
-import re
-from pathlib import Path
-
-ROOT = Path(__file__).parents[2]
-COMPOSE = (
-    ROOT
-    / "aegis/templates/copier-aegis-project/{{ project_slug }}/docker-compose.yml.jinja"
-)
-
-
-def _service(name: str) -> str:
-    text = COMPOSE.read_text()
-    match = re.search(rf"^  {name}:\n(.*?)(?=^  \S|\Z)", text, re.M | re.S)
-    assert match, f"no {name} service in {COMPOSE.name}"
-    return match.group(1)
+from tests.core._compose import compose
 
 
 def test_seaweedfs_takes_the_apps_credentials_as_its_identity() -> None:
-    service = _service("seaweedfs")
-    assert "AWS_ACCESS_KEY_ID=${S3_ACCESS_KEY" in service
-    assert "AWS_SECRET_ACCESS_KEY=${S3_SECRET_KEY" in service
-
-
-def test_the_healthcheck_survives_auth() -> None:
-    probe = re.search(r"test: \[(.*)\]", _service("seaweedfs"))
-    assert probe and "/healthz" in probe.group(1)
+    services = compose(include_storage=True)["services"]
+    app, store = (
+        dict(
+            entry.split("=", 1)
+            for entry in services[name]["environment"]
+            if "=" in entry
+        )
+        for name in ("webserver", "seaweedfs")
+    )
+    assert store["AWS_ACCESS_KEY_ID"] == app["S3_ACCESS_KEY"]
+    assert store["AWS_SECRET_ACCESS_KEY"] == app["S3_SECRET_KEY"]
+    assert "S3_ACCESS_KEY" in store["AWS_ACCESS_KEY_ID"]
+    assert "/healthz" in " ".join(services["seaweedfs"]["healthcheck"]["test"])

@@ -30,21 +30,11 @@ first``, and the modal did not open.
 from __future__ import annotations
 
 import ast
-import re
 from pathlib import Path
 
-FRONTEND = (
-    Path(__file__).parent.parent.parent
-    / "aegis/templates/copier-aegis-project/{{ project_slug }}/app/components/frontend"
-)
+from tests.core._templates import APP, modules
 
-
-def _neutralise(text: str) -> str:
-    """Blank the Jinja so a ``.jinja`` template parses as Python."""
-    blank = lambda m: "\n" * m.group(0).count("\n")  # noqa: E731
-    text = re.sub(r"\{#.*?#\}", blank, text, flags=re.S)
-    text = re.sub(r"\{%.*?%\}", blank, text, flags=re.S)
-    return re.sub(r"\{\{.*?\}\}", "JINJA_EXPR", text, flags=re.S)
+FRONTEND = APP / "components/frontend"
 
 
 def _dotted(node: ast.AST) -> str | None:
@@ -72,13 +62,7 @@ def _overwrites_page(cls: ast.ClassDef) -> bool:
 
 def _vacuous_guards() -> list[str]:
     found: list[str] = []
-    for path in sorted(FRONTEND.rglob("*")):
-        if path.suffix not in (".py", ".jinja") or "__pycache__" in str(path):
-            continue
-        try:
-            tree = ast.parse(_neutralise(path.read_text(errors="replace")))
-        except SyntaxError:
-            continue
+    for path, tree in modules(FRONTEND):
         for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
             if not _overwrites_page(cls):
                 continue

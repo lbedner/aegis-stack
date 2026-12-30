@@ -1,4 +1,4 @@
-"""An index on a column is not a foreign key on it.
+"""What a generated revision keeps of the difference, and what signs it.
 
 ``_additive`` drops a constraint the database already has under another
 name, and decided "already has" by column set alone - indexes, unique
@@ -8,28 +8,25 @@ same column read as present and was dropped: adding auth to an existing
 finance project left all of its owner columns without a key (#1217).
 """
 
-from __future__ import annotations
-
 import os
 from typing import Any
 
+import pytest
 import sqlalchemy as sa
 from alembic.operations import ops
-from jinja2 import Environment, FileSystemLoader
 
-from aegis.core.component_files import get_copier_defaults, get_template_path
+from tests.core._compose import render
 
-PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
+OWNER_KEY = ops.CreateForeignKeyOp(
+    "fk_ledger_owner_user_id_user", "ledger", "user", ["owner_user_id"], ["id"]
+)
 
 
-def _generator() -> dict[str, Any]:
-    """``migrate_gen``'s constraint logic, rendered and run in isolation."""
-    env = Environment(loader=FileSystemLoader(str(get_template_path())))
-    source = env.get_template(
-        f"{PROJECT_SLUG_PLACEHOLDER}/app/cli/migrate_gen.py.jinja"
-    ).render({**get_copier_defaults(), "include_database": True})
+@pytest.fixture(scope="module")
+def generator() -> dict[str, Any]:
+    """``migrate_gen``'s own functions, rendered and run in isolation."""
+    source = render("app/cli/migrate_gen.py.jinja", include_database=True)
     start = source.index("def _reflected_column_sets(")
-    end = source.index("def _qualified(")
     namespace: dict[str, Any] = {
         "Any": Any,
         "inspect": sa.inspect,
@@ -43,83 +40,74 @@ def _generator() -> dict[str, Any]:
         "kept_by_a_revision": lambda _op, _versions: False,
         "VERSIONS": None,
     }
-    exec(source[start:end], namespace)  # noqa: S102
+    exec(source[start : source.index("def _prune(")], namespace)  # noqa: S102
     return namespace
 
 
-def _conn_with_indexed_owner() -> sa.Connection:
-    engine = sa.create_engine("sqlite://")
-    conn = engine.connect()
-    conn.execute(sa.text("CREATE TABLE user (id INTEGER PRIMARY KEY)"))
-    conn.execute(
-        sa.text("CREATE TABLE ledger (id INTEGER PRIMARY KEY, owner_user_id INTEGER)")
-    )
-    conn.execute(sa.text("CREATE INDEX ix_ledger_owner ON ledger (owner_user_id)"))
-    return conn
+@pytest.mark.parametrize(
+    ("owner", "also", "op", "kept"),
+    [
+        # An index on the column is not a key on it.
+        ("INTEGER", "CREATE INDEX ix ON ledger (owner_user_id)", OWNER_KEY, True),
+        ("INTEGER REFERENCES user (id)", None, OWNER_KEY, False),
+        (
+            "INTEGER",
+            "CREATE INDEX ix ON ledger (owner_user_id)",
+            ops.CreateIndexOp("ix_again", "ledger", ["owner_user_id"]),
+            False,
+        ),
+        ("INTEGER", None, ops.DropColumnOp("ledger", "owner_user_id"), False),
+    ],
+)
+def test_only_what_the_database_lacks_of_that_kind_is_kept(
+    generator: dict[str, Any],
+    conn: sa.Connection,
+    owner: str,
+    also: str | None,
+    op: ops.MigrateOperation,
+    kept: bool,
+) -> None:
+    conn.exec_driver_sql("CREATE TABLE user (id INTEGER PRIMARY KEY)")
+    conn.exec_driver_sql(f"CREATE TABLE ledger (id INTEGER, owner_user_id {owner})")
+    if also:
+        conn.exec_driver_sql(also)
+
+    assert generator["_additive"](op, conn) is kept
 
 
-def _owner_fk() -> ops.CreateForeignKeyOp:
-    return ops.CreateForeignKeyOp(
-        "fk_ledger_owner_user_id_user",
-        "ledger",
-        "user",
-        ["owner_user_id"],
-        ["id"],
-    )
+def test_a_new_table_and_its_indexes_tolerate_ones_already_there(
+    generator: dict[str, Any], conn: sa.Connection
+) -> None:
+    """Startup may have built the table already (schema recovery, a plugin's
+    ``create_all``), or a Postgres volume outlived the project: created again
+    it killed the revision before it was stamped (#1902). Under
+    ``render_as_batch`` the new table's indexes sit in a batch of their own.
 
-
-def test_a_foreign_key_is_kept_when_only_an_index_covers_its_column() -> None:
-    gen = _generator()
-    conn = _conn_with_indexed_owner()
-
-    assert gen["_additive"](_owner_fk(), conn) is True
-
-
-def test_a_foreign_key_the_database_already_has_is_still_dropped() -> None:
-    """The dedup the check exists for still holds - for the same KIND."""
-    gen = _generator()
-    engine = sa.create_engine("sqlite://")
-    conn = engine.connect()
-    conn.execute(sa.text("CREATE TABLE user (id INTEGER PRIMARY KEY)"))
-    conn.execute(
-        sa.text(
-            "CREATE TABLE ledger (id INTEGER PRIMARY KEY,"
-            " owner_user_id INTEGER REFERENCES user (id))"
-        )
-    )
-
-    assert gen["_additive"](_owner_fk(), conn) is False
-
-
-def test_an_index_the_database_already_has_is_still_dropped() -> None:
-    gen = _generator()
-    conn = _conn_with_indexed_owner()
-    op = ops.CreateIndexOp("ix_ledger_owner_again", "ledger", ["owner_user_id"])
-
-    assert gen["_additive"](op, conn) is False
-
-
-def test_a_new_tables_indexes_tolerate_ones_already_there() -> None:
-    """The revision's ``create_table`` is ``if_not_exists`` because startup
-    may have built the table already (schema recovery, a plugin's
-    ``create_all``), indexes and all: an index created again killed the
-    revision before it was stamped (#1902). Under ``render_as_batch`` the
-    new table's indexes sit in a batch of their own."""
-    gen = _generator()
+    An index on a table that was there stays plain: its batch may rebuild the
+    table, and the rebuild's ``create_index`` takes no ``if_not_exists``."""
     table = ops.CreateTableOp("shelf", [sa.Column("name", sa.String())])
-    index = ops.CreateIndexOp("ix_shelf_name", "shelf", ["name"])
+    new = ops.CreateIndexOp("ix_shelf_name", "shelf", ["name"])
+    old = ops.CreateIndexOp("ix_ledger_id", "ledger", ["id"])
 
-    gen["_tolerate_built_indexes"]([table, ops.ModifyTableOps("shelf", [index])])
+    assert generator["_additive"](table, conn) is True
+    generator["_tolerate_built_indexes"](
+        [table, ops.ModifyTableOps("shelf", [new]), ops.ModifyTableOps("ledger", [old])]
+    )
 
-    assert index.if_not_exists is True
+    assert [op.if_not_exists for op in (table, new, old)] == [True, True, None]
 
 
-def test_an_index_added_to_an_existing_table_stays_plain() -> None:
-    """Its batch may rebuild the table, and the rebuild's ``create_index``
-    takes no ``if_not_exists``."""
-    gen = _generator()
-    index = ops.CreateIndexOp("ix_ledger_id", "ledger", ["id"])
-
-    gen["_tolerate_built_indexes"]([ops.ModifyTableOps("ledger", [index])])
-
-    assert index.if_not_exists is None
+@pytest.mark.parametrize(
+    ("schema", "table"),
+    [({}, "child"), ({"source_schema": "finance"}, "finance.child")],
+)
+def test_a_new_foreign_key_signs_its_revision(
+    generator: dict[str, Any], schema: dict[str, str], table: str
+) -> None:
+    """Startup stamps a database that has the object a revision is signed by.
+    Alembic keeps a key's schema in ``kw``; read as an attribute, the revision
+    was never written."""
+    key = ops.CreateForeignKeyOp(
+        "fk", "child", "parent", ["parent_id"], ["id"], **schema
+    )
+    assert generator["_signature"]([key]) == ("foreign_key", table, "parent_id")

@@ -49,12 +49,12 @@ def _run_layer(starts: str, tmp_path: Path) -> list[str]:
 @pytest.mark.parametrize(
     ("packages", "sections"),
     [
-        ({"media": ["ffmpeg"]}, "\n\n# media\nffmpeg"),
+        ({"media": ["ffmpeg"]}, "\n# media\nffmpeg\n"),
         # A package two plugins need is listed once, a plugin with none not
         # at all.
         (
             {"media": ["ffmpeg", "libpq-dev"], "blog": [], "video": ["ffmpeg", "sox"]},
-            "\n\n# media\nffmpeg\nlibpq-dev\n\n# video\nsox",
+            "\n# media\nffmpeg\nlibpq-dev\n\n# video\nsox\n",
         ),
     ],
 )

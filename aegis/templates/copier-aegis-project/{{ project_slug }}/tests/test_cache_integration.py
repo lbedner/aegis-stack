@@ -1,43 +1,41 @@
-"""
-Tests for cache integration with insights API.
-"""
+"""The dashboard's cached payload (``/insights/all``)."""
+
+from typing import Any
 
 import pytest
-from app.core.cache import CacheService
+
+from app.core.cache import get_cache
+from app.core.config import settings
+from app.services.insights.constants import all_insights_key, project_insights_key
 
 
-class TestCacheIntegration:
-    @pytest.mark.asyncio
-    async def test_insights_endpoint_caches(
-        self, async_client_with_db: object, auth_headers: dict[str, str]
-    ) -> None:
-        """Second call to /insights/all returns cached data."""
-        from app.core.cache import cache
-
-        await cache.clear()
-
-        resp1 = async_client_with_db.get(  # type: ignore[union-attr]
+async def test_the_endpoint_keeps_what_it_read(
+    async_client_with_db: Any, auth_headers: dict[str, str]
+) -> None:
+    def read() -> Any:
+        response = async_client_with_db.get(
             "/api/v1/insights/all", headers=auth_headers
         )
-        assert resp1.status_code == 200
+        assert response.status_code == 200
+        return response.json()
 
-        # Cache should now have the data, under the build's namespace.
-        from app.services.insights.constants import all_insights_key
+    cache = get_cache()
+    await cache.clear()
+    first = read()
+    assert await cache.get(all_insights_key()) is not None
 
-        cached = await cache.get(all_insights_key())
-        assert cached is not None
+    await cache.set(all_insights_key(), {**first, "sources": []})
+    assert read()["sources"] == []
+    await cache.clear()
 
-        resp2 = async_client_with_db.get(  # type: ignore[union-attr]
-            "/api/v1/insights/all", headers=auth_headers
-        )
-        assert resp2.status_code == 200
 
-    @pytest.mark.asyncio
-    async def test_cache_invalidation(self) -> None:
-        """Invalidating cache key removes cached data."""
-        c = CacheService()
-        await c.set("insights:all", {"test": True})
-        assert await c.get("insights:all") is not None
+def test_a_payload_is_the_builds_that_made_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deploy changes what a payload holds, and the old one is served until
+    it expires: new code must not read what old code wrote."""
 
-        await c.invalidate("insights:all")
-        assert await c.get("insights:all") is None
+    def keys(build: str) -> set[str]:
+        monkeypatch.setattr(settings, "BUILD_ID", build)
+        return {all_insights_key(), project_insights_key(1), project_insights_key(2)}
+
+    assert len(keys("one")) == 3
+    assert not keys("one") & keys("two")

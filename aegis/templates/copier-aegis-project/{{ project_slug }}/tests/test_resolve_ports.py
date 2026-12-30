@@ -5,10 +5,8 @@ host ports so a busy default (another stack, a local Postgres on 5432, etc.)
 doesn't kill the run with "bind: address already in use". These tests pin
 the port-scan logic and the ``.env.ports`` write contract that
 ``app/core/config.py``'s ``Settings`` depends on (see
-``tests/test_host_port_resolution.py``): only ``POSTGRES_HOST_PORT``,
-``REDIS_HOST_PORT``, ``OLLAMA_HOST_PORT`` and ``INGRESS_DASHBOARD_PORT`` may
-ever be persisted, because ``Settings`` has no field for the others and
-rejects unknown keys.
+``tests/test_host_port_resolution.py``): a port it has no field for is never
+persisted, because ``Settings`` rejects unknown keys.
 """
 
 from __future__ import annotations
@@ -180,6 +178,8 @@ class TestResolvePorts:
             ((), "WEBSERVER_PORT_BASE", "WEBSERVER_HOST_PORT", True),
             (("postgres",), "POSTGRES_PORT_BASE", "POSTGRES_HOST_PORT", True),
             (("redis",), "REDIS_PORT_BASE", "REDIS_HOST_PORT", True),
+            (("ollama",), "OLLAMA_PORT_BASE", "OLLAMA_HOST_PORT", True),
+            (("browser",), "BROWSER_PORT_BASE", "BROWSER_HOST_PORT", True),
             (("ingress",), "INGRESS_DASHBOARD_BASE", "INGRESS_DASHBOARD_PORT", True),
             # A shell on the host reaches both at the port compose published.
             (("hearing",), "HEARING_PORT_BASE", "HEARING_HOST_PORT", True),

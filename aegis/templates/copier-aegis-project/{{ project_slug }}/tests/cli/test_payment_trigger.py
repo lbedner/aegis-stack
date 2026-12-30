@@ -1,5 +1,5 @@
 """
-Tests for the ``my-app payment trigger`` wrapper.
+Tests for the ``payment trigger`` wrapper.
 
 The wrapper's job is pytest-style setup/teardown around ``stripe trigger``:
 it shells out to stripe-cli, lets the event fire, then sweeps any

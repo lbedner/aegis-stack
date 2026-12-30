@@ -14,11 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from aegis.commands import deploy as deploy_mod
 from aegis.commands import deploy_backup
 from aegis.commands.deploy import _create_backup, _rollback_to_backup
 from aegis.i18n import t
 
+from ._remote import bash, on_server
 from .conftest import POSTGRES_TEST_PASSWORD, fresh_postgres
 
 DB = "aegis-rollback-test"
@@ -51,10 +51,6 @@ CREATE TABLE finance.added (note_id int REFERENCES public.note (id));
 """
 
 
-def _bash(host: str, user: str, command: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["bash", "-c", command], capture_output=True, text=True)
-
-
 @pytest.fixture
 def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The deploy directory of a server whose commands run on this machine."""
@@ -66,8 +62,7 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("DOCKER_LOG", str(tmp_path / "docker.log"))
     monkeypatch.setenv("POSTGRES_USER", "postgres")
     monkeypatch.setenv("POSTGRES_DB", DB)
-    monkeypatch.setattr(deploy_mod, "_run_remote", _bash)
-    monkeypatch.setattr(deploy_mod, "_run_remote_capture", _bash)
+    on_server(monkeypatch, bash)
     store = tmp_path / "store"
     store.mkdir()
     (store / "upload.txt").write_text("OLD\n")

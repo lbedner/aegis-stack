@@ -89,6 +89,34 @@ class TestCache:
         assert cache.metadata["connected_clients"] == 2
         assert redis.strings == {}  # its probe is cleaned up
 
+    async def test_each_check_probes_with_a_key_of_its_own(self) -> None:
+        """Every replica, the scheduler, the workers and the dashboard check
+        one shared database: on one key they delete each other's probe."""
+        redis = Redis()
+        with _served_by(redis), patch.object(redis, "set", wraps=redis.set) as wrote:
+            await check_cache_health()
+            await check_cache_health()
+
+        assert len({call.args[0] for call in wrote.await_args_list}) == 2
+
+    @pytest.mark.parametrize(
+        ("read_as", "healthy"),
+        [(str, True), (str.encode, True), (lambda _value: None, False)],
+    )
+    async def test_the_probe_is_compared_however_it_comes_back(
+        self, read_as: Any, healthy: bool
+    ) -> None:
+        redis = Redis()
+
+        async def get(key: str) -> Any:
+            return read_as(redis.strings[key])
+
+        with _served_by(redis), patch.object(redis, "get", get):
+            cache = await check_cache_health()
+
+        assert cache.healthy is healthy
+        assert healthy or "read back None" in cache.metadata["error"]
+
     async def test_a_slow_command_keeps_its_arguments_whole(self) -> None:
         """The slow log's raw reply keeps each argument apart, so a Lua
         script with spaces in it still names its keys, and each key says

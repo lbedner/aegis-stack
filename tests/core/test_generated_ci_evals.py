@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from tests.core.test_generated_ci_parallel import _ci
+from tests.core._compose import generated_ci
 
 ROOT = Path(__file__).parents[2]
 
@@ -19,7 +19,7 @@ EVALS = {"include_ai": True, "ai_evals": True, "ai_backend": "sqlite"}
 
 
 def _jobs(**overrides: object) -> dict:
-    return _ci(**overrides)["jobs"]
+    return generated_ci(**overrides)["jobs"]
 
 
 def test_the_evals_run_once_a_model_is_named() -> None:

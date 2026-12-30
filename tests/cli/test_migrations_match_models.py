@@ -16,19 +16,25 @@ from pathlib import Path
 
 import pytest
 
+from aegis.core.migration_generator import (
+    MIGRATION_SPECS,
+    get_services_needing_migrations,
+)
+from aegis.core.selection import check_components
+from aegis.core.template_generator import TemplateGenerator
+
 from .conftest import fresh_postgres
 from .test_utils import run_project_command
 
-pytestmark = [
-    pytest.mark.slow,
-    pytest.mark.postgres,
-    pytest.mark.xdist_group("generated_stacks"),
-]
-
+# Between them, every table there is (the test below).
 STACKS = {
     "everything": (
-        ["database[postgres]", "scheduler", "worker", "redis"],
-        ["auth[org]", "ai[sqlite]", "insights", "payment", "blog", "comms"],
+        ["database[postgres]", "scheduler[postgres]", "worker", "secrets", "mcp"]
+        + ["deploy"],
+        # Embedding on Ollama: in process it would install torch.
+        ["auth[org]", "ai[ollama,postgres,voice,rag,embed_server,evals]"]
+        + ["insights", "payment", "blog", "comms", "documents", "research"]
+        + ["tracker"],
     ),
     "finance_auth": (["database[postgres]", "scheduler"], ["auth", "finance"]),
     # Search's full-text index is the revision's own (no model declares it).
@@ -36,6 +42,21 @@ STACKS = {
 }
 
 
+def test_every_migration_is_in_a_stack() -> None:
+    made: set[str] = set()
+    for components, services in STACKS.values():
+        project = TemplateGenerator(
+            project_name="demo",
+            selected_components=check_components(",".join(components)),
+            selected_services=services,
+        )
+        made |= set(get_services_needing_migrations(project.get_template_context()))
+    assert set(MIGRATION_SPECS) - made == set()
+
+
+@pytest.mark.slow
+@pytest.mark.postgres
+@pytest.mark.xdist_group("generated_stacks")
 @pytest.mark.parametrize("stack", sorted(STACKS))
 def test_generated_revisions_rebuild_the_models_schema(
     project_factory, stack: str

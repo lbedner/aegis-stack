@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from app.core.time import utcnow
+from app.core.time import short_date, utcnow
 from app.services.insights.schemas import BulkInsightsResponse
 from app.services.insights.schemas.views import (
     BreakdownItem,
@@ -16,7 +16,7 @@ from app.services.insights.schemas.views import (
 )
 from app.services.insights.utils import range_cutoffs
 from app.services.insights.domains.views.events import all_events, event_type_options
-from app.services.insights.domains.views.formatting import day_str, short_date
+from app.services.insights.domains.views.formatting import day_str
 
 
 def cumulative_stars(star_events: list[Any], cutoff: datetime) -> list[DailyValuePoint]:

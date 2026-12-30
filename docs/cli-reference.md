@@ -1298,8 +1298,8 @@ Background task processing with Redis-backed queues. Commands depend on your sel
 
 **arq (default):**
 ```bash
-arq my_project.components.worker.queues.system.WorkerSettings   # Start worker
-arq --watch my_project.components.worker.queues.system.WorkerSettings  # Auto-reload
+uv run python -m app.entrypoints.worker system  # Start worker
+uv run python -m app.entrypoints.reloading app python -m app.entrypoints.worker system  # Auto-reload
 ```
 
 **Dramatiq:**

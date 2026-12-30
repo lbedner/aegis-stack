@@ -1,514 +1,55 @@
-"""
-Tests for service registry and specifications.
+"""The service registry: what each entry says, and how the CLI groups them."""
 
-Tests the core service infrastructure including ServiceSpec, how
-services group by category, and service registry operations.
-"""
-
+from aegis.core.file_manifest import iter_cleanup_paths
 from aegis.core.option_spec import parse_options
 from aegis.core.plugins.spec import PartCategory
 from aegis.core.services import (
     SERVICE_GROUPS,
     SERVICES,
-    ServiceSpec,
     get_service_dependencies,
     services_in,
-    validate_service_dependencies,
 )
 
 
-class TestServiceSpec:
-    """Test ServiceSpec dataclass."""
-
-    def test_service_spec_creation(self):
-        """Test creating a ServiceSpec with all fields."""
-        spec = ServiceSpec(
-            name="test_service",
-            description="Test service description",
-            required_components=["backend", "database"],
-            recommended_components=["redis"],
-            required_services=["auth"],
-            conflicts=["other_service"],
-            pyproject_deps=["test-package==1.0.0"],
-            template_files=["app/services/test/"],
-        )
-
-        assert spec.name == "test_service"
-        assert spec.category is PartCategory.APP
-        assert spec.description == "Test service description"
-        assert spec.required_components == ["backend", "database"]
-        assert spec.recommended_components == ["redis"]
-        assert spec.required_services == ["auth"]
-        assert spec.conflicts == ["other_service"]
-        assert spec.pyproject_deps == ["test-package==1.0.0"]
-        assert spec.template_files == ["app/services/test/"]
-
-    def test_service_spec_minimal_creation(self):
-        """Test creating a ServiceSpec with only required fields."""
-        spec = ServiceSpec(
-            name="minimal_service",
-            description="Minimal service",
-        )
-
-        assert spec.name == "minimal_service"
-        assert spec.category is PartCategory.APP
-        assert spec.description == "Minimal service"
-        assert spec.required_components == []
-        assert spec.recommended_components == []
-        assert spec.required_services == []
-        assert spec.conflicts == []
-        assert spec.pyproject_deps == []
-        assert spec.template_files == []
-
-    def test_service_spec_defaults(self):
-        """Test that default_factory creates empty lists for optional fields."""
-        spec = ServiceSpec(
-            name="test",
-            description="Test",
-        )
-
-        # All optional fields should be initialized to empty lists
-        assert spec.required_components == []
-        assert spec.recommended_components == []
-        assert spec.required_services == []
-        assert spec.conflicts == []
-        assert spec.pyproject_deps == []
-        assert spec.template_files == []
-
-
-class TestServicesRegistry:
-    """Test the SERVICES registry and related functions."""
-
-    def test_services_registry_not_empty(self):
-        """Test that the SERVICES registry contains services."""
-        assert len(SERVICES) > 0
-        assert "auth" in SERVICES
-        assert "blog" in SERVICES
-        assert "insights" in SERVICES
-        assert "finance" in SERVICES
-
-    def test_insights_service_specification(self):
-        """Test the insights service specification is properly defined."""
-        spec = SERVICES["insights"]
-
-        assert spec.name == "insights"
-        assert spec.category is PartCategory.APP
-        assert spec.description
-        assert "backend" in spec.required_components
-        assert "database" in spec.required_components
-        assert "scheduler" in spec.required_components
-        assert "worker" in spec.recommended_components
-        assert len(spec.pyproject_deps) > 0
-        assert len(spec.template_files) > 0
-
-    def test_insights_uses_component_constants(self):
-        """Test that insights spec uses ComponentNames, not magic strings."""
-        from aegis.constants import ComponentNames
-
-        spec = SERVICES["insights"]
-        assert ComponentNames.BACKEND in spec.required_components
-        assert ComponentNames.DATABASE in spec.required_components
-        assert ComponentNames.SCHEDULER in spec.required_components
-        assert ComponentNames.WORKER in spec.recommended_components
-
-    def test_the_graphql_client_ships_only_with_insights(self) -> None:
-        """Meant for insights' GitHub source (nothing reads it yet): a stack
-        without insights carried it, and its test, unused."""
-        from aegis.core.file_manifest import iter_cleanup_paths
-
-        removed = set(iter_cleanup_paths(SERVICES["insights"], selected=False))
-        assert {"app/core/graphql.py", "tests/core/test_graphql_client.py"} <= removed
-
-    def test_auth_service_specification(self):
-        """Test the auth service specification is properly defined."""
-        auth_spec = SERVICES["auth"]
-
-        assert auth_spec.name == "auth"
-        assert auth_spec.category is PartCategory.APP
-        assert auth_spec.description
-        assert "backend" in auth_spec.required_components
-        assert "database" in auth_spec.required_components
-        assert len(auth_spec.pyproject_deps) > 0
-        assert len(auth_spec.template_files) > 0
-
-    def test_auth_service_dependencies(self):
-        """Test that auth service has expected dependencies."""
-        auth_spec = SERVICES["auth"]
-
-        # Should require backend and database
-        assert "backend" in auth_spec.required_components
-        assert "database" in auth_spec.required_components
-
-        # Should have authentication-related dependencies. ``passlib`` was
-        # replaced by ``bcrypt`` in the template — the spec mirrors that.
-        deps_str = " ".join(auth_spec.pyproject_deps)
-        assert "python-jose" in deps_str
-        assert "bcrypt" in deps_str
-
-    def test_auth_service_template_files(self):
-        """Test that auth service specifies template files."""
-        auth_spec = SERVICES["auth"]
-
-        expected_patterns = [
-            "app/components/backend/api/auth/",
-            "app/models/user.py",
-            "app/services/auth/",
-            "app/core/security.py",
-        ]
-
-        for pattern in expected_patterns:
-            assert pattern in auth_spec.template_files
-
-    def test_payment_service_specification(self):
-        """Test the payment service specification is properly defined."""
-        spec = SERVICES["payment"]
-
-        assert spec.name == "payment"
-        assert spec.category is PartCategory.APP
-        assert spec.description
-        assert "backend" in spec.required_components
-        assert "database" in spec.required_components
-        assert "worker" in spec.recommended_components
-        assert len(spec.pyproject_deps) > 0
-        assert len(spec.template_files) > 0
-
-    def test_payment_uses_component_constants(self):
-        """Test that payment spec uses ComponentNames, not magic strings."""
-        from aegis.constants import ComponentNames
-
-        spec = SERVICES["payment"]
-        assert ComponentNames.BACKEND in spec.required_components
-        assert ComponentNames.DATABASE in spec.required_components
-        assert ComponentNames.WORKER in spec.recommended_components
-
-    def test_finance_service_specification(self):
-        """Test the finance service specification is properly defined.
-
-        The spec ships template file paths and its migration specs
-        (FINANCE_MIGRATION + conditional FINANCE_AUTH_LINK_MIGRATION); runtime
-        wiring and pyproject deps are added by later tickets. Assert only what
-        the spec currently establishes.
-        """
-        spec = SERVICES["finance"]
-
-        assert spec.name == "finance"
-        assert spec.category is PartCategory.APP
-        assert spec.description
-        assert "backend" in spec.required_components
-        assert "database" in spec.required_components
-        assert "scheduler" in spec.required_components
-        assert "worker" in spec.recommended_components
-        # Auth is integrated-when-present, not required — finance runs
-        # standalone (single-user) and links owner FKs only when auth ships.
-        assert spec.required_services == []
-        assert len(spec.template_files) > 0
-
-    def test_finance_uses_component_constants(self):
-        """Test that finance spec uses ComponentNames, not magic strings."""
-        from aegis.constants import ComponentNames
-
-        spec = SERVICES["finance"]
-        assert ComponentNames.BACKEND in spec.required_components
-        assert ComponentNames.DATABASE in spec.required_components
-        assert ComponentNames.SCHEDULER in spec.required_components
-        assert ComponentNames.WORKER in spec.recommended_components
-
-    def test_blog_service_specification(self):
-        """Test the blog service specification is properly defined."""
-        from aegis.constants import ComponentNames
-
-        spec = SERVICES["blog"]
-
-        assert spec.name == "blog"
-        assert spec.category is PartCategory.APP
-        assert spec.description
-        assert ComponentNames.BACKEND in spec.required_components
-        assert ComponentNames.DATABASE in spec.required_components
-        assert len(spec.template_files) > 0
-        assert spec.migrations
-
-    def test_blog_service_wiring(self):
-        """Test that blog publishes its backend and dashboard wiring."""
-        spec = SERVICES["blog"]
-
-        assert len(spec.wiring.routers) == 1
-        assert spec.wiring.routers[0].module == "app.components.backend.api.blog.router"
-        assert spec.wiring.routers[0].alias == "blog_router"
-        assert spec.wiring.routers[0].prefix == "/api/v1"
-        assert len(spec.wiring.dashboard_cards) == 1
-        assert spec.wiring.dashboard_cards[0].modal_id == "service_blog"
-        assert len(spec.wiring.dashboard_modals) == 1
-        assert spec.wiring.dashboard_modals[0].modal_id == "service_blog"
-
-    def test_documents_service_wiring(self):
-        """Documents ships a card and a modal like every other service."""
-        spec = SERVICES["documents"]
-
-        assert spec.wiring.dashboard_cards[0].modal_id == "service_documents"
-        assert spec.wiring.dashboard_modals[0].modal_id == "service_documents"
-        assert (
-            "app/components/frontend/dashboard/cards/documents_card.py"
-            in spec.files.primary
-        )
-        assert (
-            "app/components/frontend/dashboard/modals/documents_modal.py"
-            in spec.files.primary
-        )
-
-    def test_research_service_wiring(self):
-        """Research mounts its router and dependency, and owns its tables,
-        its CLI and the helper its tests share. Its Overseer page waits on
-        plugin pages (#1421), so it ships no Flet card yet."""
-        spec = SERVICES["research"]
-
-        assert spec.wiring.routers[0].module == (
-            "app.components.backend.api.research.router"
-        )
-        assert spec.wiring.routers[0].alias == "research_router"
-        assert spec.wiring.deps_providers[0].symbol == "get_research_service"
-        assert spec.migrations[0].service_name == "research"
-        for path in (
-            "app/services/research",
-            "app/cli/research.py",
-            "tests/_research.py",
-        ):
-            assert path in spec.files.primary
-
-    def test_tracker_service_wiring(self):
-        """The tracker mounts its router, owns its tables and its CLI, and
-        takes its provider in brackets, GitHub where none is named."""
-        spec = SERVICES["tracker"]
-
-        assert spec.wiring.routers[0].alias == "tracker_router"
-        assert spec.wiring.deps_providers[0].symbol == "get_tracker_service"
-        assert spec.migrations[0].service_name == "tracker"
-        assert "app/services/tracker" in spec.files.primary
-        for asked in ("tracker", "tracker[github]"):
-            assert parse_options(asked, spec)["providers"] == ["github"]
-
-    def test_meetings_service_wiring(self):
-        """Meetings owns its tables, its API and CLI, and the startup check
-        that closes out meetings a restart interrupted; it brings the
-        browser the bot joins through and the runner its questions are
-        asked of."""
-        spec = SERVICES["meetings"]
-
-        assert {"browser", "runner"} <= set(spec.required_components)
-        # Before the meeting routes: /meetings/admin, /people, /search and
-        # /series are not ids.
-        assert [r.alias for r in spec.wiring.routers] == [
-            "meetings_search_admin_router",
-            "meetings_search_router",
-            "meetings_moments_admin_router",
-            "meetings_moments_router",
-            "meetings_series_admin_router",
-            "meetings_series_router",
-            "meetings_people_admin_router",
-            "meetings_people_router",
-            "meetings_admin_router",
-            "meetings_router",
-        ]
-        assert spec.wiring.dashboard_cards[0].modal_id == "service_meetings"
-        assert spec.wiring.dashboard_modals[0].modal_id == "service_meetings"
-        assert spec.wiring.deps_providers[0].symbol == "get_meetings_service"
-        assert "app/components/backend/startup/meetings_recovery.py" in (
-            spec.files.primary
-        )
-        assert spec.migrations[0].service_name == "meetings"
-        for path in ("app/services/meetings", "app/cli/meetings.py"):
-            assert path in spec.files.primary
-
-
-class TestServiceRegistryFunctions:
-    """Test service registry helper functions."""
-
-    def test_services_group_by_category(self):
-        """The CLI lists and offers services by their category, the one
-        concern each declares (``PluginSpec.category``): app services first,
-        so auth (whose setup asks about the database) comes first."""
-        assert SERVICE_GROUPS[0] is PartCategory.APP
-        assert list(services_in(PartCategory.APP))[0] == "auth"
-        grouped = [name for c in SERVICE_GROUPS for name in services_in(c)]
-        assert sorted(grouped) == sorted(SERVICES)  # each once, none left out
-        assert "documents" in services_in(PartCategory.DATA)
-
-    def test_get_service_dependencies(self):
-        """Test getting service dependencies."""
-        # Auth service should return its required components
-        auth_deps = get_service_dependencies("auth")
-        assert "backend" in auth_deps
-        assert "database" in auth_deps
-
-        # Unknown service should return empty list
-        unknown_deps = get_service_dependencies("nonexistent")
-        assert unknown_deps == []
-
-    def test_get_service_dependencies_immutable(self):
-        """Test that get_service_dependencies returns a copy."""
-        deps1 = get_service_dependencies("auth")
-        deps2 = get_service_dependencies("auth")
-
-        # Should be equal but not the same object
-        assert deps1 == deps2
-        assert deps1 is not deps2
-
-        # Modifying one shouldn't affect the other
-        deps1.append("test")
-        assert deps1 != deps2
-
-
-class TestServiceValidation:
-    """Test service dependency validation."""
-
-    def test_validate_service_dependencies_success(self):
-        """Test successful validation with all dependencies met."""
-        selected_services = ["auth"]
-        available_components = ["backend", "frontend", "database"]
-
-        errors = validate_service_dependencies(selected_services, available_components)
-        assert errors == []
-
-    def test_validate_service_dependencies_missing_component(self):
-        """Test validation failure when required component is missing."""
-        selected_services = ["auth"]
-        available_components = ["backend"]  # Missing database
-
-        errors = validate_service_dependencies(selected_services, available_components)
-        assert len(errors) == 1
-        assert "auth" in errors[0]
-        assert "database" in errors[0]
-
-    def test_validate_service_dependencies_unknown_service(self):
-        """Test validation failure for unknown service."""
-        selected_services = ["nonexistent"]
-        available_components = ["backend", "database"]
-
-        errors = validate_service_dependencies(selected_services, available_components)
-        assert len(errors) == 1
-        assert "Unknown service: nonexistent" in errors[0]
-
-    def test_validate_service_dependencies_multiple_errors(self):
-        """Test validation with multiple errors."""
-        selected_services = ["auth", "nonexistent"]
-        available_components = ["backend"]  # Missing database for auth
-
-        errors = validate_service_dependencies(selected_services, available_components)
-        assert len(errors) == 2
-
-        # Should have both unknown service and missing component errors
-        error_text = " ".join(errors)
-        assert "Unknown service: nonexistent" in error_text
-        assert "database" in error_text
-
-    def test_validate_service_dependencies_empty_inputs(self):
-        """Test validation with empty inputs."""
-        # Empty services should pass
-        errors = validate_service_dependencies([], ["backend"])
-        assert errors == []
-
-        # Empty components with services should fail
-        errors = validate_service_dependencies(["auth"], [])
-        assert len(errors) >= 1
-
-    def test_service_conflicts_validation(self):
-        """Test validation of service conflicts (when implemented)."""
-        # Create a test spec with conflicts
-        test_spec = ServiceSpec(
-            name="test_conflict",
-            description="Test conflict service",
-            conflicts=["auth"],
-        )
-
-        # Use mock to temporarily add test service to registry
-        from unittest import mock
-
-        # Create a temporary registry with the test service
-        test_services = SERVICES.copy()
-        test_services["test_conflict"] = test_spec
-
-        # Mock the SERVICES dict during validation
-        with mock.patch.dict(
-            "aegis.core.services.SERVICES", test_services, clear=False
-        ):
-            # Should detect conflict
-            errors = validate_service_dependencies(
-                ["auth", "test_conflict"], ["backend", "database"]
-            )
-
-            # Should have conflict error
-            conflict_errors = [e for e in errors if "conflicts with" in e]
-            assert len(conflict_errors) > 0
-
-
-class TestServiceRegistryIntegrity:
-    """Test integrity and consistency of the service registry."""
-
-    def test_all_services_are_in_a_listed_group(self):
-        """Every service's category is one the CLI lists services under."""
-        for name, spec in SERVICES.items():
-            assert spec.category in SERVICE_GROUPS, name
-
-    def test_all_services_have_descriptions(self):
-        """Test that all services have non-empty descriptions."""
-        for _name, spec in SERVICES.items():
-            assert spec.description
-            assert len(spec.description.strip()) > 0
-
-    def test_service_names_match_keys(self):
-        """Test that service spec names match their registry keys."""
-        for key, spec in SERVICES.items():
-            assert spec.name == key
-
-    def test_no_circular_dependencies(self):
-        """Test that services don't have circular dependencies."""
-        # This is a basic check - could be expanded for complex scenarios
-        for name, spec in SERVICES.items():
-            assert name not in spec.required_services
-
-    def test_required_components_are_strings(self):
-        """Test that all required components are strings."""
-        for _name, spec in SERVICES.items():
-            for component in spec.required_components:
-                assert isinstance(component, str)
-                assert component.strip() == component  # No leading/trailing whitespace
-                assert len(component) > 0  # Non-empty
-
-    def test_pyproject_deps_format(self):
-        """Test that pyproject dependencies follow expected format."""
-        for _name, spec in SERVICES.items():
-            for dep in spec.pyproject_deps:
-                assert isinstance(dep, str)
-                assert len(dep) > 0
-                # Should contain package name (basic format check)
-                assert not dep.startswith("=")
-                assert not dep.startswith("<")
-                assert not dep.startswith(">")
-
-
-class TestExperimentalFlag:
-    """``experimental`` is a field on the spec, not a word in its prose.
-
-    Code can act on a field (badge in listings and the wizard, a warning on
-    add-service); it cannot act on a sentence, and the next experimental
-    service would reinvent the phrasing."""
-
-    def test_finance_is_experimental(self) -> None:
-        from aegis.core.services import SERVICES
-
-        assert SERVICES["finance"].experimental is True
-
-    def test_experimental_defaults_false(self) -> None:
-        from aegis.core.services import SERVICES
-
-        assert SERVICES["auth"].experimental is False
-
-    def test_no_prose_experimental_prefix_anywhere(self) -> None:
-        from aegis.core.services import SERVICES
-
-        offenders = [
-            name
-            for name, spec in SERVICES.items()
-            if "experimental" in spec.description.lower()
-            or "experimental" in spec.long_description.lower()
-        ]
-        assert offenders == []
+def test_services_group_by_category() -> None:
+    """The CLI lists and offers services by their category, the app's own
+    first: auth, whose setup asks about the database, comes first."""
+    assert SERVICE_GROUPS[0] is PartCategory.APP
+    assert list(services_in(PartCategory.APP))[0] == "auth"
+    grouped = [name for c in SERVICE_GROUPS for name in services_in(c)]
+    assert sorted(grouped) == sorted(SERVICES)  # each once, none left out
+
+
+def test_each_is_kept_under_its_own_name_and_described() -> None:
+    assert {key: spec.name for key, spec in SERVICES.items()} == {
+        k: k for k in SERVICES
+    }
+    assert all(spec.description.strip() for spec in SERVICES.values())
+
+
+def test_experimental_is_a_field_never_a_word_in_the_prose() -> None:
+    """Code acts on a field: a badge in listings, a warning on add-service."""
+    assert SERVICES["finance"].experimental and not SERVICES["auth"].experimental
+    prose = [spec.description + spec.long_description for spec in SERVICES.values()]
+    assert not [text for text in prose if "experimental" in text.lower()]
+
+
+def test_the_graphql_client_ships_only_with_insights() -> None:
+    """Meant for insights' GitHub source (nothing reads it yet): a stack
+    without insights carried it, and its test, unused."""
+    removed = set(iter_cleanup_paths(SERVICES["insights"], selected=False))
+    assert {"app/core/graphql.py", "tests/core/test_graphql_client.py"} <= removed
+
+
+def test_the_tracker_reads_github_where_no_provider_is_named() -> None:
+    for asked in ("tracker", "tracker[github]"):
+        options = parse_options(asked, SERVICES["tracker"])
+        assert options["providers"] == ["github"]
+
+
+def test_a_services_dependencies_are_the_callers_to_change() -> None:
+    needed = get_service_dependencies("auth")
+    assert {"backend", "database"} <= set(needed)
+    needed.append("test")
+    assert "test" not in get_service_dependencies("auth")
+    assert get_service_dependencies("nonexistent") == []

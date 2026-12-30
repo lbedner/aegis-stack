@@ -2,6 +2,7 @@
 """Tests for scheduler execution-history logging (execution_log.py)."""
 
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -9,6 +10,7 @@ from sqlmodel import Session, select
 
 import app.services.scheduler.execution_log as execution_log
 from app.services.scheduler.execution_log import (
+    cancel_stale_running_rows,
     prune_executions,
     record_job_finished,
     record_job_missed,
@@ -107,14 +109,63 @@ def test_record_job_missed_inserts_missed_row(db_session: Session) -> None:
     assert rows[0].status == "missed"
 
 
-def test_prune_keeps_most_recent(db_session: Session) -> None:
-    for _ in range(5):
-        record_job_started("job1", "Job One")
+def test_prune_keeps_most_recent(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = datetime(2026, 1, 1, 12, 0, 0)
+    timestamps = iter(
+        [
+            base + timedelta(minutes=0),
+            base + timedelta(minutes=1),
+            base + timedelta(minutes=2),
+            base + timedelta(minutes=3),
+            base + timedelta(minutes=4),
+            base - timedelta(minutes=1),
+            base + timedelta(minutes=5),
+        ]
+    )
+    monkeypatch.setattr(execution_log, "utcnow", lambda: next(timestamps))
+
+    job1_ids = [record_job_started("job1", "Job One") for _ in range(5)]
+    job2_ids = [record_job_started("job2", "Job Two") for _ in range(2)]
 
     removed = prune_executions("job1", keep=2)
 
     assert removed == 3
-    assert len(_rows(db_session)) == 2
+    rows = _rows(db_session)
+    assert {row.id for row in rows if row.job_id == "job1"} == set(job1_ids[-2:])
+    assert {row.id for row in rows if row.job_id == "job2"} == set(job2_ids)
+
+
+def test_cancel_stale_running_rows_marks_only_running_failed(
+    db_session: Session,
+) -> None:
+    running_id = record_job_started("job1", "Job One")
+    finished_id = record_job_started("job2", "Job Two")
+    record_job_finished(finished_id, "job2", success=True)
+
+    finished_before = db_session.get(JobExecution, finished_id)
+    assert finished_before is not None
+    finished_at_before = finished_before.finished_at
+    duration_before = finished_before.duration_ms
+
+    cancelled = cancel_stale_running_rows()
+
+    assert cancelled == 1
+
+    running_row = db_session.get(JobExecution, running_id)
+    assert running_row is not None
+    assert running_row.status == "failed"
+    assert running_row.finished_at is not None
+    assert running_row.duration_ms is not None and running_row.duration_ms >= 0
+    assert running_row.error_message is not None
+
+    finished_row = db_session.get(JobExecution, finished_id)
+    assert finished_row is not None
+    assert finished_row.status == "success"
+    assert finished_row.finished_at == finished_at_before
+    assert finished_row.duration_ms == duration_before
+    assert finished_row.error_message is None
 
 
 def test_the_listeners_writes_run_off_its_loop_in_order(

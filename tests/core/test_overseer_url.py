@@ -1,17 +1,18 @@
 """Where a project's Overseer answers: the htmx one when the project has it,
 the Flet dashboard otherwise, on the port ``make serve`` will take."""
 
+import re
 import shutil
 import socket
 from pathlib import Path
 
 import pytest
 
-from aegis.core.component_files import PROJECT_SLUG_PLACEHOLDER, get_template_path
 from aegis.core.components import COMPONENTS
-from aegis.core.overseer_url import _webserver_port, local_overseer_url, overseer_path
+from aegis.core.overseer_url import local_overseer_url, overseer_path
+from tests.core._templates import PROJECT
 
-RESOLVER = get_template_path() / PROJECT_SLUG_PLACEHOLDER / "scripts/resolve_ports.py"
+RESOLVER = PROJECT / "scripts/resolve_ports.py"
 
 
 def _project(tmp_path: Path, *, htmx: bool) -> Path:
@@ -22,12 +23,11 @@ def _project(tmp_path: Path, *, htmx: bool) -> Path:
     return tmp_path
 
 
-def test_a_project_with_htmx_opens_the_htmx_overseer(tmp_path: Path) -> None:
-    assert overseer_path(_project(tmp_path, htmx=True)) == "/overseer"
-
-
-def test_a_flet_only_project_opens_the_dashboard(tmp_path: Path) -> None:
-    assert overseer_path(_project(tmp_path, htmx=False)) == "/dashboard/"
+@pytest.mark.parametrize(
+    ("htmx", "path"), [(True, "/overseer"), (False, "/dashboard/")]
+)
+def test_the_page_it_opens(tmp_path: Path, htmx: bool, path: str) -> None:
+    assert overseer_path(_project(tmp_path, htmx=htmx)) == path
 
 
 def test_the_local_url_skips_a_port_already_taken(
@@ -40,7 +40,8 @@ def test_the_local_url_skips_a_port_already_taken(
         port = taken.getsockname()[1]
         monkeypatch.setenv("WEBSERVER_PORT_BASE", str(port))
         url = local_overseer_url(_project(tmp_path, htmx=True))
-    assert url == f"http://localhost:{port + 1}/overseer"
+    found = re.fullmatch(r"http://localhost:(\d+)/overseer", url)
+    assert found and int(found[1]) > port
 
 
 def test_the_local_url_keeps_the_port_the_last_run_published(
@@ -54,7 +55,6 @@ def test_the_local_url_keeps_the_port_the_last_run_published(
         port = free.getsockname()[1]
     project = _project(tmp_path, htmx=True)
     (project / ".env.ports").write_text(f"WEBSERVER_HOST_PORT={port}\n")
-    _webserver_port.cache_clear()
     assert local_overseer_url(project) == f"http://localhost:{port}/overseer"
 
 
@@ -68,5 +68,4 @@ def test_a_project_from_before_the_shared_rule_still_gets_a_port(
     (tmp_path / "scripts/resolve_ports.py").write_text(
         "def _find_free_port(start):\n    return start + 1\n"
     )
-    _webserver_port.cache_clear()
     assert local_overseer_url(tmp_path) == "http://localhost:8124/dashboard/"

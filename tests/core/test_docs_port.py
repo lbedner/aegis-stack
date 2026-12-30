@@ -75,6 +75,14 @@ def test_the_scan_stops_at_the_top_of_the_range(
 ) -> None:
     """65536 is not a port. A base near the top must give up cleanly, not
     hand the socket a number it raises on."""
-    monkeypatch.setattr(docs_port_module, "_is_free", lambda port: False)
+    tried: list[int] = []
+
+    def record_busy(port: int) -> bool:
+        tried.append(port)
+        return False
+
+    monkeypatch.setattr(docs_port_module, "_is_free", record_busy)
     with pytest.raises(RuntimeError):
         docs_port(65530, max_attempts=20)
+    assert tried
+    assert all(port <= 65535 for port in tried)

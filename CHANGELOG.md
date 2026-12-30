@@ -92,6 +92,9 @@
 
 ### Changed
 
+- **Insights dates name the year when it is not this one.** The stars and
+  activity views use the shared `short_date`, so a date reads "Apr 5", or
+  "Apr 5, 2025" for an earlier year (#1597).
 - **`change_queue.list_changes` takes `change_type` and `unbatched` instead of
   `kind`.** Callers can filter by `change_type` alone or combine it with
   `unbatched=True` (as `waiting_cards` / `_waiting_of` do) (#2438).
@@ -106,6 +109,23 @@
 
 ### Fixed
 
+- **`aegis update` no longer calls settings removed that are still there**
+  (#2523). It read only the fields written in `Settings` itself, so a key it
+  inherits, such as `BROWSER_URL`, was reported as one that stops the app at
+  its next start.
+- **`.env.example` names `REDIS_URL` only in a project with Redis** (#2523).
+  One with the cache in memory was given it too, and an app refuses a setting
+  it does not declare. `.env.deploy.example` left it out of a project that has
+  Redis.
+- **A generated README says what to do first with each service** (#2523). The
+  services had the steps, and nothing printed them.
+- **The API load testing page names your project's own command** (#2523), not
+  `my-app`.
+- **A corrupt `.copier-answers.yml` no longer turns off the version check without a word** (#2545). `aegis add` and its siblings now warn that the version could not be checked, and still go on. A missing answers file, or one with no recorded version, stays quiet.
+- **`make worker-test` works on Python 3.14 in an arq project.** It ran arq's
+  own CLI, which finds no event loop there and exits with an error, the job
+  left in the queue. It runs the entrypoint the containers use, which takes
+  `--burst`.
 - **Overseer > Code highlights files off the event loop and shows huge or
   minified files plain** (#1899). Opening a source file now runs Pygments in a
   worker thread so concurrent requests never stall behind it. Files past 2,500

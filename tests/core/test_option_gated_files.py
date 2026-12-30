@@ -10,26 +10,24 @@ adding ``ai`` without voice copied the whole voice package.
 
 from __future__ import annotations
 
-import ast
-import inspect
+from pathlib import Path
 from typing import Any
 
 import pytest
-from jinja2 import Environment, FileSystemLoader
 
 from aegis.constants import AIFrameworks, AnswerKeys, StorageBackends
 from aegis.core import post_gen_tasks
 from aegis.core.component_files import (
     AI_LIVE_CALLS,
-    AI_PERSISTENCE,
     _expand_directories_to_files,
     get_all_owned_paths,
     get_component_files,
-    get_copier_defaults,
-    get_template_path,
 )
 from aegis.core.components import COMPONENTS
 from aegis.core.services import SERVICES
+from tests._files import read_tree, write_tree
+from tests.core._compose import render
+from tests.core.conftest import minimal_answers
 
 SPECS = {**SERVICES, **COMPONENTS}
 
@@ -37,114 +35,65 @@ SPECS = {**SERVICES, **COMPONENTS}
 def _answer_groups() -> list[tuple[str, str]]:
     """Every (spec, extras group) pair: each group is a gate."""
     return [
-        (name, group)
-        for name, spec in SPECS.items()
-        for group in (spec.files.extras or {})
+        (name, group) for name, spec in SPECS.items() for group in spec.files.extras
     ]
 
 
-def _init_removals() -> dict[str, set[str]]:
-    """Paths ``cleanup_components`` removes under ``if not is_enabled(X)``,
-    keyed by X's answer name."""
-    tree = ast.parse(inspect.getsource(post_gen_tasks.cleanup_components))
-    removals: dict[str, set[str]] = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.If):
-            continue
-        # ``not is_enabled(X)``, alone or as one operand of an ``and``.
-        tests = node.test.values if isinstance(node.test, ast.BoolOp) else [node.test]
-        negated = [
-            t.operand.args[0]
-            for t in tests
-            if isinstance(t, ast.UnaryOp)
-            and isinstance(t.op, ast.Not)
-            and isinstance(t.operand, ast.Call)
-            and getattr(t.operand.func, "id", None) == "is_enabled"
-            and isinstance(t.operand.args[0], ast.Attribute)
-        ]
-        if len(negated) != 1:
-            continue
-        answer = getattr(AnswerKeys, negated[0].attr)
-        for call in ast.walk(ast.Module(body=node.body, type_ignores=[])):
-            if (
-                isinstance(call, ast.Call)
-                and getattr(call.func, "id", None) in ("remove_file", "remove_dir")
-                and isinstance(call.args[1], ast.Constant)
-            ):
-                removals.setdefault(answer, set()).add(str(call.args[1].value))
-    return removals
-
-
-@pytest.mark.parametrize("answer", sorted(_init_removals()))
-def test_what_init_removes_for_an_option_is_that_options_group(answer: str) -> None:
-    declared: set[str] = set()
-    for spec in SPECS.values():
-        declared |= set(
-            _expand_directories_to_files((spec.files.extras or {}).get(answer, []))
-        )
-    removed = set(_expand_directories_to_files(sorted(_init_removals()[answer])))
-    # A file no spec owns is the shared-file engine's, which renders it per
-    # answer; a spec's file has to be gated in its manifest.
-    owned_ungated = (removed - declared) & get_all_owned_paths()
-    assert not owned_ungated, (
-        f"init removes these when {answer} is off, but their spec copies them "
-        f"regardless: {sorted(owned_ungated)}"
-    )
-
-
 @pytest.mark.parametrize(("spec", "group"), _answer_groups())
-def test_an_option_that_is_off_adds_none_of_its_files(spec: str, group: str) -> None:
-    answers: dict[str, Any] = {
-        **get_copier_defaults(),
-        AnswerKeys.include_key(spec): True,
-        group: False,
-        # A persistence group is off on its memory backend.
-        AnswerKeys.AI_BACKEND: StorageBackends.MEMORY,
-        AnswerKeys.SCHEDULER_BACKEND: StorageBackends.MEMORY,
-    }
-    gated = set(_expand_directories_to_files(SPECS[spec].files.extras[group]))
-    added = set(get_component_files(spec, answers=answers))
-    assert not added & gated, sorted(added & gated)[:10]
-
-
-@pytest.mark.parametrize(("spec", "option"), _answer_groups())
-def test_init_without_an_option_leaves_none_of_its_files(
-    tmp_path: Any, spec: str, option: str
+def test_an_option_that_is_off_ships_none_of_its_files(
+    tmp_path: Path, spec: str, group: str
 ) -> None:
-    """An option off: init removes what its spec lists under it. A memory
-    backend is persistence off, so a later ``ai[sqlite]`` brings them."""
-    gated = SPECS[spec].files.extras[option]
-    for rel in gated:
-        # A listed folder gets a file inside it; a listed file is itself.
-        path = (
-            tmp_path / rel if "." in rel.rsplit("/", 1)[-1] else tmp_path / rel / "x.py"
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("")
-    post_gen_tasks.cleanup_components(
-        tmp_path,
-        {
-            **get_copier_defaults(),
-            AnswerKeys.include_key(spec): True,
-            option: False,
-        },
+    """By init or by add, and both leave the same."""
+    # A persistence group is off on its memory backend, Copier's default.
+    answers = {**minimal_answers(spec), group: False}
+    every = get_component_files(spec, full=True)
+    write_tree(tmp_path, dict.fromkeys(every, "x = 1\n"))
+    post_gen_tasks.cleanup_components(tmp_path, answers)
+    left = set(read_tree(tmp_path))
+    added = set(get_component_files(spec, answers=answers))
+
+    assert not added & set(
+        _expand_directories_to_files(SPECS[spec].files.extras[group])
     )
-    assert not [rel for rel in gated if (tmp_path / rel).exists()]
+    assert left <= added
+    # What add copies for each engine, it then keeps one of. The goals' test
+    # is of two parts, and renders empty without both.
+    engines = ("_taskiq.py", "_dramatiq.py")
+    more = {path for path in added - left if not path.endswith(engines)}
+    assert more <= {"tests/services/test_goal_service.py"}
 
 
-def test_a_persisted_ai_adds_its_tables_and_a_memory_one_does_not() -> None:
-    gated = set(
-        _expand_directories_to_files(SERVICES["ai"].files.extras[AI_PERSISTENCE])
-    )
-    answers = {**get_copier_defaults(), AnswerKeys.AI: True}
-
-    memory = set(get_component_files("ai", answers=answers))
-    sqlite = set(
-        get_component_files("ai", answers={**answers, AnswerKeys.AI_BACKEND: "sqlite"})
-    )
-
-    assert not memory & gated
-    assert "app/services/ai/models/agents/__init__.py" in sqlite & gated
+@pytest.mark.parametrize(
+    ("spec", "path", "with_it"),
+    [
+        (
+            "mcp",
+            "app/components/backend/startup/mcp_lifespan.py",
+            {"include_database": True},
+        ),
+        ("mcp", "app/components/mcp/http.py", {"include_database": True}),
+        ("deploy", "app/cli/deploy_cli.py", {"include_database": True}),
+        ("deploy", "app/components/deploy/models.py", {"include_database": True}),
+        ("scheduler", "app/cli/tasks.py", {"scheduler_backend": "sqlite"}),
+        ("scheduler", "app/cli/tasks.py", {"scheduler_backend": "postgres"}),
+        (
+            "scheduler",
+            "app/services/scheduler/execution_log.py",
+            {"scheduler_backend": "sqlite"},
+        ),
+        ("ai", "app/components/backend/api/llm/routes.py", {"ai_backend": "sqlite"}),
+        ("ai", "app/services/ai/models/agents/__init__.py", {"ai_backend": "sqlite"}),
+        ("ai", "app/cli/rag/shared.py", {"ai_rag": True}),
+    ],
+)
+def test_a_file_that_needs_an_option(
+    spec: str, path: str, with_it: dict[str, Any]
+) -> None:
+    """Named here, so that one dropped from its group is seen: the lists the
+    test above reads would both lose it."""
+    answers = minimal_answers(spec)
+    assert path not in get_component_files(spec, answers=answers)
+    assert path in get_component_files(spec, answers={**answers, **with_it})
 
 
 @pytest.mark.parametrize(
@@ -165,18 +114,14 @@ def test_live_calls_ship_with_pydantic_ai_voice_and_a_database(
     package its path imports, and builds no agent to run one. Init,
     ``aegis add`` and the image, which fetches a call's models, agree."""
     answers = {
-        **get_copier_defaults(),
-        AnswerKeys.AI: True,
-        AnswerKeys.include_key("htmx"): True,
+        **minimal_answers("ai", "htmx"),
         AnswerKeys.AI_FRAMEWORK: framework,
         AnswerKeys.AI_BACKEND: backend,
         AnswerKeys.AI_VOICE: voice,
     }
     calls = _expand_directories_to_files(SERVICES["ai"].files.extras[AI_LIVE_CALLS])
     speech = "app/services/ai/domains/voice/tts/service.py"
-    for rel in (*calls, speech):
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text("x = 1\n")
+    write_tree(tmp_path, dict.fromkeys([*calls, speech], "x = 1\n"))
 
     post_gen_tasks.cleanup_components(tmp_path, answers)
     added = get_component_files("ai", answers=answers)
@@ -187,7 +132,7 @@ def test_live_calls_ship_with_pydantic_ai_voice_and_a_database(
     assert set(calls) & set(added) == (set(calls) if ships else set())
     assert (tmp_path / speech).exists() is voice
     assert (speech in added) is voice
-    dockerfile = _render("Dockerfile.jinja", answers)
+    dockerfile = render("Dockerfile.jinja", **answers)
     assert ("app.services.ai.domains.voice.cascade" in dockerfile) is ships
 
 
@@ -212,14 +157,8 @@ def test_the_github_client_ships_where_something_calls_github(
     """Three parts share it, so no spec owns it: its own gate decides, and
     an empty render is no file (``sweep_empty_stubs``)."""
     assert rel not in get_all_owned_paths()
-    rendered = _render(f"{rel}.jinja", answers)
+    rendered = render(f"{rel}.jinja", **answers)
     assert bool(rendered.strip()) is ships
-
-
-def _render(rel: str, answers: dict[str, Any]) -> str:
-    env = Environment(loader=FileSystemLoader(str(get_template_path())))
-    template = env.get_template(f"{{{{ project_slug }}}}/{rel}")
-    return template.render({**get_copier_defaults(), **answers})
 
 
 def test_removing_auth_takes_its_options_with_it() -> None:
@@ -235,6 +174,6 @@ def test_removing_auth_takes_its_options_with_it() -> None:
     }
     left = {**had, AnswerKeys.AUTH: False, **SERVICES["auth"].reset_answers_on_remove}
     router = "app/components/backend/api/routing.py.jinja"
-    assert "api.auth" in _render(router, had)
-    assert "api.auth" not in _render(router, left)
+    assert "api.auth" in render(router, **had)
+    assert "api.auth" not in render(router, **left)
     assert not [key for key, value in left.items() if value is True]

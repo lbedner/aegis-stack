@@ -85,11 +85,12 @@ Passing checks aren't enough for these:
 
 - The checks themselves: CI workflows, baselines, and the tests that guard the rest
 - Scripts, and what an agent reads: `.claude/` and `CLAUDE.md`
-- Login, secrets, payments, and deploys
+- Code that decides who gets in and what they can see: sign-in, admins, and what an outside agent can reach
+- Code that holds keys, moves money, sends messages, or deploys
 - New dependencies
 - Database migrations
 
-If you touch one of them, a check called **Sensitive files** goes red and stays red until I've read it. You didn't break anything. It looks again each time you push. New code in a template that runs a command or calls the network gets the same treatment.
+If you touch one of them, a check called **Sensitive files** goes red and stays red until I've read it. Open it to see which part of the code it is and why I read it. You didn't break anything. It looks again each time you push. New code in a template that runs a command or calls the network gets the same treatment.
 
 Please don't edit a baseline or loosen a check just to get to green. If a check looks wrong, tell me.
 

@@ -65,6 +65,20 @@ class TestSlots:
         await slots.release("guests")
         assert await slots.take("guests") is True
 
+    async def test_releasing_an_empty_key_never_counts_below_zero(
+        self, cache: CacheService
+    ) -> None:
+        slots = limits.Slots("calls", CAP)
+        await slots.release("guests")
+        assert [await slots.take("guests") for _ in range(3)] == [True, True, False]
+
+    async def test_a_cap_of_zero_is_off(
+        self, cache: CacheService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings, CAP, 0)
+        slots = limits.Slots("calls", CAP)
+        assert all([await slots.take("guests") for _ in range(5)])
+
 
 class _Down:
     """A cache whose Redis is unreachable."""

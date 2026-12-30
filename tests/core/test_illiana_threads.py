@@ -1,6 +1,7 @@
 """Illiana's review threads (``scripts/illiana_threads.py``)."""
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -85,27 +86,34 @@ def test_advice_on_a_test_opens_no_thread() -> None:
     assert threads.plan([advice, held], {STORE: {1, 2}}, []).post == [held]
 
 
-def test_every_reply_resolve_and_reopen_is_one_request_in_order() -> None:
-    todo = threads.Plan(
-        post=[],
-        resolve=[threads.Thread("T2", "gone", False)],
-        reopen=[threads.Thread("T3", "again", True)],
+def test_reply_resolve_and_reopen_are_separate_requests() -> None:
+    gone = threads.Thread("T2", "gone", False)
+    again = threads.Thread("T3", "again", True)
+
+    reply_q, reply_vars = threads._reply_batch(
+        [gone], "fixed", "Fixed in `abc1234`.", "r"
+    )
+    resolve_q, resolve_vars = threads._resolve_batch([gone], True)
+    reopen_q, reopen_vars = threads._resolve_batch([again], False)
+    still_q, still_vars = threads._reply_batch(
+        [again], "still", "Still here at `abc1234`.", "q"
     )
 
-    query, variables = threads.mutations(todo, "abc1234567")
+    assert "r0: addPullRequestReviewThreadReply" in reply_q
+    assert "resolveReviewThread" not in reply_q
+    assert reply_vars == {"fixed": "Fixed in `abc1234`.", "t0": "T2"}
 
-    reply, resolve = query.index("r0: addPull"), query.index("s0: resolveReview")
-    reopen, again = query.index("u0: unresolveReview"), query.index("q0: addPull")
-    assert reply < resolve and reopen < again
-    assert variables == {
-        "fixed": "Fixed in `abc1234`.",
-        "still": "Still here at `abc1234`.",
-        "t0": "T2",
-        "o0": "T3",
-    }
-    # GitHub refuses a variable the request declares but never uses.
-    only_fixed, used = threads.mutations(todo._replace(reopen=[]), "abc1234567")
-    assert "$still" not in only_fixed and "still" not in used
+    assert "s0: resolveReviewThread" in resolve_q
+    assert "addPullRequestReviewThreadReply" not in resolve_q
+    assert resolve_vars == {"t0": "T2"}
+
+    assert "u0: unresolveReviewThread" in reopen_q
+    assert "addPullRequestReviewThreadReply" not in reopen_q
+    assert reopen_vars == {"t0": "T3"}
+
+    assert "q0: addPullRequestReviewThreadReply" in still_q
+    assert "unresolveReviewThread" not in still_q
+    assert still_vars == {"still": "Still here at `abc1234`.", "t0": "T3"}
 
 
 def test_a_thread_says_the_rule_and_carries_its_key() -> None:
@@ -119,7 +127,7 @@ def test_a_thread_says_the_rule_and_carries_its_key() -> None:
     assert bare.split("\n\n")[1] == "A second session waits."
 
 
-def test_a_push_is_sent_as_one_review_and_one_change_to_the_threads(
+def test_a_push_replies_resolves_and_posts_in_separate_requests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The base moved the place down a line: CI has it on 2, the head on 1."""
@@ -148,11 +156,190 @@ def test_a_push_is_sent_as_one_review_and_one_change_to_the_threads(
     spot = _spot(2, "new")
     threads.sync([spot], "owner/repo", 7, "abc1234567")
 
-    (asked, _), (changed, resolve), (reviewed, review) = sent
-    assert asked == changed == "graphql"
-    assert resolve["variables"] == {"fixed": "Fixed in `abc1234`.", "t0": "T1"}
+    (asked, _), (replied, reply), (resolved, resolve), (reviewed, review) = sent
+    assert asked == replied == resolved == "graphql"
+    assert "addPullRequestReviewThreadReply" in reply["query"]
+    assert reply["variables"] == {"fixed": "Fixed in `abc1234`.", "t0": "T1"}
+    assert "resolveReviewThread" in resolve["query"]
+    assert resolve["variables"] == {"t0": "T1"}
     assert reviewed == "repos/owner/repo/pulls/7/reviews"
     assert (review["commit_id"], review["event"]) == ("abc1234567", "COMMENT")
     assert review["comments"] == [
         {"path": STORE, "line": 1, "side": "RIGHT", "body": threads.body(spot)}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "expected"),
+    [
+        (
+            "",
+            "gh: Resource not accessible by integration",
+            ("Resource not accessible",),
+        ),
+        ('{"errors":[{"message":"forbidden"}]}', "", ("forbidden",)),
+        ('{"errors":[{"message":"forbidden"}]}', "\n", ("forbidden",)),
+        (
+            '{"errors":[{"message":"Resource not accessible"}]}',
+            "gh: HTTP 403",
+            ("gh: HTTP 403", "Resource not accessible"),
+        ),
+    ],
+)
+def test_a_gh_failure_prints_what_github_answered(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stdout: str,
+    stderr: str,
+    expected: tuple[str, ...],
+) -> None:
+    def fake_run(*_args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        result = subprocess.CompletedProcess(
+            ["gh", "api", "graphql"], 1, stdout=stdout, stderr=stderr
+        )
+        if kwargs.get("check"):
+            result.check_returncode()
+        return result
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        threads._gh("graphql", payload={"query": "mutation { x }"})
+
+    err = capsys.readouterr().err
+    for part in expected:
+        assert part in err
+
+
+def test_new_findings_are_still_posted_when_resolving_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        threads, "_lines", lambda _path, sha="": ("open()",) if sha else ("open()",)
+    )
+    node = {
+        "id": "T1",
+        "isResolved": False,
+        "comments": {"nodes": [{"body": threads.body(_spot(1, "gone"))}]},
+    }
+    held = {"repository": {"pullRequest": {"reviewThreads": {"nodes": [node]}}}}
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def gh(path: str, *_: str, payload: dict[str, Any] | None = None) -> Any:
+        if path.endswith("/files?per_page=100"):
+            return [{"filename": STORE, "patch": "@@ -0,0 +1 @@\n+open()"}]
+        assert payload is not None
+        sent.append((path, payload))
+        if path == "graphql" and "resolveReviewThread" in payload["query"]:
+            raise subprocess.CalledProcessError(1, ["gh", "api", "graphql"])
+        return {"data": held}
+
+    monkeypatch.setattr(threads, "_gh", gh)
+
+    spot = _spot(1, "new")
+    with pytest.raises(subprocess.CalledProcessError):
+        threads.sync([spot], "owner/repo", 7, "abc1234567")
+
+    mutations = [
+        p["query"] for path, p in sent if path == "graphql" and "mutation" in p["query"]
+    ]
+    assert any(
+        "addPullRequestReviewThreadReply" in q and "resolveReviewThread" not in q
+        for q in mutations
+    )
+    assert any(
+        "resolveReviewThread" in q and "addPullRequestReviewThreadReply" not in q
+        for q in mutations
+    )
+    reviews = [p for path, p in sent if path == "repos/owner/repo/pulls/7/reviews"]
+    assert len(reviews) == 1
+    assert reviews[0]["comments"] == [
+        {"path": STORE, "line": 1, "side": "RIGHT", "body": threads.body(spot)}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("replies", "should_reply"),
+    [
+        (["Fixed in `1111111`."], False),
+        (["Fixed in `1111111`.", "Thanks, will merge."], False),
+        (["Fixed in `1111111`.", "Still here at `2222222`."], True),
+        (["Is this fixed?"], True),
+    ],
+)
+def test_a_thread_already_answered_fixed_is_not_answered_again(
+    monkeypatch: pytest.MonkeyPatch,
+    replies: list[str],
+    should_reply: bool,
+) -> None:
+    node = {
+        "id": "T1",
+        "isResolved": False,
+        "comments": {
+            "nodes": [
+                {"body": threads.body(_spot(1, "gone"))},
+                *[{"body": r} for r in replies],
+            ]
+        },
+    }
+    held = {"repository": {"pullRequest": {"reviewThreads": {"nodes": [node]}}}}
+    mutations: list[str] = []
+
+    def gh(path: str, *_: str, payload: dict[str, Any] | None = None) -> Any:
+        if path.endswith("/files?per_page=100"):
+            return []
+        assert payload is not None
+        if "mutation" in payload["query"]:
+            mutations.append(payload["query"])
+        return {"data": held}
+
+    monkeypatch.setattr(threads, "_gh", gh)
+
+    threads.sync([], "owner/repo", 7, "abc1234567")
+
+    replied = any("addPullRequestReviewThreadReply" in q for q in mutations)
+    resolved = any("resolveReviewThread" in q for q in mutations)
+    assert replied is should_reply
+    assert resolved is True
+
+
+def test_new_findings_are_still_posted_when_reopening_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        threads,
+        "_lines",
+        lambda _path, sha="": ("open()", "new()") if sha else ("open()", "new()"),
+    )
+    node = {
+        "id": "T1",
+        "isResolved": True,
+        "comments": {"nodes": [{"body": threads.body(_spot(1, "still"))}]},
+    }
+    held = {"repository": {"pullRequest": {"reviewThreads": {"nodes": [node]}}}}
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def gh(path: str, *_: str, payload: dict[str, Any] | None = None) -> Any:
+        if path.endswith("/files?per_page=100"):
+            return [{"filename": STORE, "patch": "@@ -0,0 +1,2 @@\n+open()\n+new()"}]
+        assert payload is not None
+        sent.append((path, payload))
+        if path == "graphql" and "unresolveReviewThread" in payload["query"]:
+            raise subprocess.CalledProcessError(1, ["gh", "api", "graphql"])
+        return {"data": held}
+
+    monkeypatch.setattr(threads, "_gh", gh)
+
+    still, new = _spot(1, "still"), _spot(2, "new")
+    with pytest.raises(subprocess.CalledProcessError):
+        threads.sync([still, new], "owner/repo", 7, "abc1234567")
+
+    mutations = [
+        p["query"] for path, p in sent if path == "graphql" and "mutation" in p["query"]
+    ]
+    assert not any("addPullRequestReviewThreadReply" in q for q in mutations)
+    reviews = [p for path, p in sent if path == "repos/owner/repo/pulls/7/reviews"]
+    assert len(reviews) == 1
+    assert reviews[0]["comments"] == [
+        {"path": STORE, "line": 2, "side": "RIGHT", "body": threads.body(new)}
     ]

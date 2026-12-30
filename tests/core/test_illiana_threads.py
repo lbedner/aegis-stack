@@ -172,8 +172,18 @@ def test_a_push_replies_resolves_and_posts_in_separate_requests(
 @pytest.mark.parametrize(
     ("stdout", "stderr", "expected"),
     [
-        ("", "gh: Resource not accessible by integration", "Resource not accessible"),
-        ('{"errors":[{"message":"forbidden"}]}', "", "forbidden"),
+        (
+            "",
+            "gh: Resource not accessible by integration",
+            ("Resource not accessible",),
+        ),
+        ('{"errors":[{"message":"forbidden"}]}', "", ("forbidden",)),
+        ('{"errors":[{"message":"forbidden"}]}', "\n", ("forbidden",)),
+        (
+            '{"errors":[{"message":"Resource not accessible"}]}',
+            "gh: HTTP 403",
+            ("gh: HTTP 403", "Resource not accessible"),
+        ),
     ],
 )
 def test_a_gh_failure_prints_what_github_answered(
@@ -181,7 +191,7 @@ def test_a_gh_failure_prints_what_github_answered(
     capsys: pytest.CaptureFixture[str],
     stdout: str,
     stderr: str,
-    expected: str,
+    expected: tuple[str, ...],
 ) -> None:
     def fake_run(*_args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         result = subprocess.CompletedProcess(
@@ -196,7 +206,9 @@ def test_a_gh_failure_prints_what_github_answered(
     with pytest.raises(subprocess.CalledProcessError):
         threads._gh("graphql", payload={"query": "mutation { x }"})
 
-    assert expected in capsys.readouterr().err
+    err = capsys.readouterr().err
+    for part in expected:
+        assert part in err
 
 
 def test_new_findings_are_still_posted_when_resolving_fails(

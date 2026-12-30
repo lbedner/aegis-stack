@@ -190,8 +190,9 @@ def _gh(*args: str, payload: dict[str, Any] | None = None) -> Any:
         text=True,
     )
     if run.returncode != 0:
-        if detail := (run.stderr or run.stdout).strip():
-            print(detail, file=sys.stderr)
+        for stream in (run.stderr, run.stdout):
+            if detail := stream.strip():
+                print(detail, file=sys.stderr)
         run.check_returncode()
     return json.loads(run.stdout) if run.stdout.strip() else None
 

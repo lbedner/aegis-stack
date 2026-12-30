@@ -4,9 +4,9 @@
 wrote (``PATTERNS_FOUND``), pointed at the templates by
 ``scripts/template_annotations.py --found``, each with the key the gate's
 baseline knows it by, and brings her threads up to them: one per new place
-the diff shows, posted as one review; fixed ones resolved, a blocking one
-resolved while it stands reopened, all in one request. No file (the check
-did not finish) and nothing is touched.
+the diff shows, posted as one review; fixed ones replied to once and
+resolved separately, a blocking one resolved while it stands reopened then
+replied to. No file (the check did not finish) and nothing is touched.
 
     python scripts/illiana_threads.py <found.json>
 
@@ -30,6 +30,10 @@ MARKED = re.compile(r"<!-- illiana-spot: (.+?) -->")
 
 # The rules on a project's own tests (``testing_patterns``, in the template).
 TESTS = "test."
+FIXED = "Fixed in `{}`."
+STILL = "Still here at `{}`."
+FIXED_PREFIX = "Fixed in `"
+STILL_PREFIX = "Still here at `"
 
 
 class Spot(NamedTuple):
@@ -51,6 +55,7 @@ class Thread(NamedTuple):
     id: str
     key: str
     resolved: bool
+    answered: bool = False
 
 
 class Plan(NamedTuple):
@@ -125,25 +130,41 @@ def key_of(text: str) -> str | None:
     return m.group(1) if (m := MARKED.search(text)) else None
 
 
-def mutations(todo: Plan, sha: str) -> tuple[str, dict[str, Any]]:
-    """Every reply, resolve and reopen as one GraphQL request (aliased
-    mutations run in order): a fixed thread replied to, then resolved; a
-    standing one reopened, then replied to."""
+def _answered(bodies: Sequence[str]) -> bool:
+    """Whether the thread's latest status reply already says it was fixed."""
+    for text in reversed(bodies):
+        if text.startswith(STILL_PREFIX):
+            return False
+        if text.startswith(FIXED_PREFIX):
+            return True
+    return False
+
+
+def _reply_batch(
+    threads: Sequence[Thread], var_name: str, text: str, prefix: str
+) -> tuple[str, dict[str, Any]]:
+    """One GraphQL request adding the same reply to each thread."""
     # GitHub refuses a declared variable the request does not use.
-    variables: dict[str, Any] = {}
-    if todo.resolve:
-        variables["fixed"] = f"Fixed in `{sha[:7]}`."
-    if todo.reopen:
-        variables["still"] = f"Still here at `{sha[:7]}`."
+    variables: dict[str, Any] = {var_name: text}
     steps = []
-    for n, thread in enumerate(todo.resolve):
-        variables[f"t{n}"] = thread.id
-        steps += [_reply(f"r{n}", f"t{n}", "fixed"), _resolve(f"s{n}", f"t{n}", True)]
-    for n, thread in enumerate(todo.reopen):
-        variables[f"o{n}"] = thread.id
-        steps += [_resolve(f"u{n}", f"o{n}", False), _reply(f"q{n}", f"o{n}", "still")]
-    typed = {"fixed": "String!", "still": "String!"}
-    params = ", ".join(f"${k}: {typed.get(k, 'ID!')}" for k in variables)
+    for n, thread in enumerate(threads):
+        key = f"t{n}"
+        variables[key] = thread.id
+        steps.append(_reply(f"{prefix}{n}", key, var_name))
+    params = ", ".join(
+        f"${k}: {'String!' if k == var_name else 'ID!'}" for k in variables
+    )
+    return f"mutation({params}) {{\n" + "\n".join(steps) + "\n}", variables
+
+
+def _resolve_batch(
+    threads: Sequence[Thread], resolve: bool
+) -> tuple[str, dict[str, Any]]:
+    """One GraphQL request resolving or reopening each thread."""
+    prefix = "s" if resolve else "u"
+    variables = {f"t{n}": thread.id for n, thread in enumerate(threads)}
+    steps = [_resolve(f"{prefix}{n}", f"t{n}", resolve) for n in range(len(threads))]
+    params = ", ".join(f"${k}: ID!" for k in variables)
     return f"mutation({params}) {{\n" + "\n".join(steps) + "\n}", variables
 
 
@@ -167,8 +188,11 @@ def _gh(*args: str, payload: dict[str, Any] | None = None) -> Any:
         input=json.dumps(payload) if payload is not None else None,
         capture_output=True,
         text=True,
-        check=True,
     )
+    if run.returncode != 0:
+        if detail := (run.stderr or run.stdout).strip():
+            print(detail, file=sys.stderr)
+        run.check_returncode()
     return json.loads(run.stdout) if run.stdout.strip() else None
 
 
@@ -179,7 +203,7 @@ def _graphql(query: str, variables: dict[str, Any]) -> Any:
 THREADS = """query($owner: String!, $name: String!, $pr: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
     reviewThreads(first: 100) { nodes {
-      id isResolved comments(first: 1) { nodes { body } } } } } } }"""
+      id isResolved comments(first: 100) { nodes { body } } } } } } }"""
 
 
 def _threads(repo: str, pr: int) -> list[Thread]:
@@ -189,9 +213,16 @@ def _threads(repo: str, pr: int) -> list[Thread]:
     data = _graphql(THREADS, {"owner": owner, "name": name, "pr": pr})
     found = []
     for node in data["repository"]["pullRequest"]["reviewThreads"]["nodes"]:
-        first = node["comments"]["nodes"]
-        if first and (key := key_of(first[0]["body"])):
-            found.append(Thread(node["id"], key, node["isResolved"]))
+        comments = node["comments"]["nodes"]
+        if comments and (key := key_of(comments[0]["body"])):
+            found.append(
+                Thread(
+                    node["id"],
+                    key,
+                    node["isResolved"],
+                    _answered([c["body"] for c in comments[1:]]),
+                )
+            )
     return found
 
 
@@ -227,8 +258,24 @@ def sync(found: list[Spot], repo: str, pr: int, sha: str) -> Plan:
     """The pull request's threads brought up to ``found`` at ``sha``."""
     on_head = [_on_head(s, sha) for s in found]
     todo = plan(on_head, _shown(repo, pr), _threads(repo, pr))
-    if todo.resolve or todo.reopen:
-        _graphql(*mutations(todo, sha))
+    failed: subprocess.CalledProcessError | None = None
+
+    def attempt(query: str, variables: dict[str, Any]) -> bool:
+        nonlocal failed
+        try:
+            _graphql(query, variables)
+            return True
+        except subprocess.CalledProcessError as err:
+            if failed is None:
+                failed = err
+            return False
+
+    if unanswered := [t for t in todo.resolve if not t.answered]:
+        attempt(*_reply_batch(unanswered, "fixed", FIXED.format(sha[:7]), "r"))
+    if todo.resolve:
+        attempt(*_resolve_batch(todo.resolve, True))
+    if todo.reopen and attempt(*_resolve_batch(todo.reopen, False)):
+        attempt(*_reply_batch(todo.reopen, "still", STILL.format(sha[:7]), "q"))
     if todo.post:
         review = {
             "commit_id": sha,
@@ -240,6 +287,8 @@ def sync(found: list[Spot], repo: str, pr: int, sha: str) -> Plan:
             ],
         }
         _gh(f"repos/{repo}/pulls/{pr}/reviews", "--method", "POST", payload=review)
+    if failed is not None:
+        raise failed
     return todo
 
 

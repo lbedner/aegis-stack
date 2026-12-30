@@ -42,6 +42,9 @@ In the plugin repository (created by `aegis plugins create <name>`):
   - `scheduled_jobs.py`: `JOBS`, a tuple of `ServiceJob` (`app.core.schedule`).
   - `aggregates.py`: `AGGREGATES`, a tuple of `Aggregate` (`app.core.aggregates`):
     what the plugin's data holds, as figures an agent reads, never rows.
+  - `event_hooks.py`: `LISTENERS`, a tuple of `Listener` (`app.core.webhooks`):
+    what it does when an outside system says something happened; a `Source` of
+    its own, with its `SECRETS`, needs no route.
   - `tools.py`: `register_tool(...)` calls (`app.core.tools`), for agents and
     MCP clients.
   - `sources.py`: `register_source(...)` (`app.services.research.service`),

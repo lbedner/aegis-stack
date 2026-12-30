@@ -9,9 +9,9 @@ A value set in ``.env`` wins over a stored one and is read-only elsewhere.
 Names are the settings' own (``RESEND_API_KEY``), so one name works in
 ``.env``, in ``Settings`` and in the store. The code that reads a credential
 with ``get`` declares it beside itself, as ``SECRETS = (Secret(...), ...)``
-in a module listed in ``OWNERS``, like ``REDIS_KEYS``. Reading ``settings``
-as usual is fine too: type the field ``Credential`` and it is listed,
-read-only (``app.core.credential``).
+in a module listed in ``OWNERS``, or in a part's ``event_hooks.py``. Reading
+``settings`` as usual is fine too: type the field ``Credential`` and it is
+listed, read-only (``app.core.credential``).
 
 Values are write-only from the outside: ``get`` hands one to the code that
 uses it, and everything else (``status``, the Overseer page) sees where it is
@@ -35,6 +35,7 @@ import httpx
 
 from app.core.config import settings
 from app.core.credential import CREDENTIAL
+from app.core.discovery import modules_of_parts
 from app.core.log import logger
 
 # Modules that declare ``SECRETS``; ones this stack does not have are skipped.
@@ -249,11 +250,10 @@ def store_name() -> str | None:
 
 
 def collect() -> tuple[Secret, ...]:
-    """Every secret the installed owners declare, in ``OWNERS`` order (the
-    first declaration of a name wins), then every ``Credential`` setting
-    nothing declared."""
+    """Every secret the installed owners declare, in order (the first of a name
+    wins), then every ``Credential`` setting nothing declared."""
     found: dict[str, Secret] = {}
-    for path in OWNERS:
+    for path in (*OWNERS, *modules_of_parts("event_hooks")):
         try:
             module = import_module(path)
         except ImportError:

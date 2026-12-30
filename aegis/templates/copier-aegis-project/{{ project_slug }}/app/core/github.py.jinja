@@ -9,6 +9,7 @@ caller; a GitHub account someone connected to the app is one it may use
 
 from asyncio import sleep
 from collections.abc import AsyncIterator
+import json
 from math import ceil
 import time
 from typing import Any
@@ -18,6 +19,7 @@ import httpx
 from app.core import secrets
 from app.core.log import logger
 from app.core.secrets import Secret
+from app.core.webhooks import Event, Headers, Source, signed, source_named
 
 API = "https://api.github.com"
 ACCEPT = "application/vnd.github+json"
@@ -29,6 +31,8 @@ UNSAID_SECONDS = 60.0
 TRANSPORT: httpx.AsyncBaseTransport | None = None
 # A connected account's token, one a person: ``<this>__<user id>``.
 CONNECTED = "GITHUB_CONNECTED_TOKEN"
+# What GitHub signs the events it sends with (``EVENTS``).
+WEBHOOK = "GITHUB_WEBHOOK_SECRET"
 SECRETS = (
     Secret(
         CONNECTED,
@@ -37,6 +41,13 @@ SECRETS = (
         family=True,
         # Connected, never typed: no row of its own.
         offered=lambda: False,
+    ),
+    Secret(
+        WEBHOOK,
+        owner="GitHub",
+        label="Webhook secret",
+        # Only where something here listens for what GitHub sends.
+        offered=lambda: source_named("github") is not None,
     ),
 )
 
@@ -136,6 +147,25 @@ class GitHub(httpx.AsyncClient):
         while following := page.links.get("next", {}).get("url"):
             page = await self.read(following)
             yield page
+
+
+def _event(headers: Headers, body: bytes) -> Event:
+    """A webhook's event and the repo it is about, in lower case (none for an
+    organization's)."""
+    name, sent = headers.get("x-github-event"), headers.get("x-github-delivery")
+    if not name or not sent:
+        raise ValueError("No x-github-event and x-github-delivery: not from GitHub")
+    try:
+        said = json.loads(body)
+    except ValueError:
+        said = None
+    if not isinstance(said, dict):
+        raise ValueError("Set the webhook's content type to application/json")
+    repo = (said.get("repository") or {}).get("full_name", "")
+    return Event(sent, name, repo.lower())
+
+
+EVENTS = Source("github", WEBHOOK, signed("x-hub-signature-256"), _event)
 
 
 async def verify_token(token: str) -> None:

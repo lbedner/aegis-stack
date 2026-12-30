@@ -12,7 +12,7 @@ Work tracked elsewhere, kept in the app's own tables: each GitHub repo's milesto
     my-app tracker items --state open --label bug
     ```
 
-    The tracker requires the `database` component. With the `scheduler`, every source is read again every 15 minutes; without it, a source syncs when you ask.
+    The tracker requires the `database` component. With the `scheduler`, every source is read again every 15 minutes; without it, a source syncs when you ask. Add a [webhook](#as-it-happens) and it is read as soon as something changes, with either.
 
 ## What You Get
 
@@ -34,6 +34,14 @@ Disconnecting (`DELETE /api/v1/auth/oauth/github/connection`) goes back to the p
 
 !!! warning "Private repos through a connected account"
     Connecting asks for no more than sign-in does, which reads public repos. For private ones add `?private=1`: GitHub's only scope that reads them, `repo`, can also write to them. The tracker writes only what someone approves. A fine-grained token is the narrower choice.
+
+## As It Happens
+
+A repo's webhook has it read again within seconds of an issue, milestone or pull request changing there. [Set one up](../../components/backend/webhooks.md#github), with those three events ticked. The event only says something changed: what is kept is read from GitHub, as in any other sync.
+
+- A source is never read twice at once. Asked while it is being read, by an event, the schedule or a person, it is read once more after.
+- An open Tracker page in Overseer shows a sync as it lands.
+- The 15-minute sync stays, for an event that never came.
 
 ## Changing What's Tracked
 

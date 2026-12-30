@@ -334,8 +334,8 @@ def safe_filename(name: str, fallback: str = "document") -> str:
 
 
 def with_query(path: str, **params: str | list[str] | None) -> str:
-    """``path`` with the given query parameters, leaving out empty ones; a
-    list (a multi-select's picks) repeats its key once per value."""
+    """``path`` with the given query parameters after any it has, leaving out
+    empty ones; a list (a multi-select's picks) repeats its key once per value."""
     pairs = [
         (key, value)
         for key, given in params.items()
@@ -343,7 +343,7 @@ def with_query(path: str, **params: str | list[str] | None) -> str:
         if value
     ]
     query = urlencode(pairs)
-    return f"{path}?{query}" if query else path
+    return f"{path}{'&' if '?' in path else '?'}{query}" if query else path
 
 
 def site_path(target: str | None, home: str = "/") -> str:

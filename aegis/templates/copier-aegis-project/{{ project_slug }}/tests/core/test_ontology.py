@@ -275,6 +275,20 @@ def test_a_scheduled_job_hands_its_task_to_the_queue(model: SystemModel) -> None
         assert handed[(f"job:{job.id}", f"task:{job.handed_to}")] is Mode.ASYNC
 
 
+def test_what_an_outside_event_starts_is_the_webhooks_doing(
+    model: SystemModel,
+) -> None:
+    """The path runs webhook, task, what the task touches; never waited on."""
+    from app.core.webhooks import listeners
+
+    started = {x.handed_to for x in listeners()}
+    if "component:worker" not in _parts(model) or not started:
+        pytest.skip("no worker, or nothing listens, in this stack")
+    route = "route:POST /api/v1/webhooks/{source}"
+    modes = {e.target: e.mode for e in model.edges if e.source == route}
+    assert {modes[f"task:{name}"] for name in started} == {Mode.ASYNC}
+
+
 def test_each_redis_key_family_is_a_node(model: SystemModel) -> None:
     """What the app keeps in Redis, in its owners' words, and held by the
     part declaring it (else by Redis, the cache component)."""

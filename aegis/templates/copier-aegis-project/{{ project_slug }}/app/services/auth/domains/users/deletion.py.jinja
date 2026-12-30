@@ -4,12 +4,10 @@ from collections.abc import Awaitable, Callable
 
 from sqlmodel import delete, update
 
-import app.components as components
-import app.services as services
 {% if include_oauth %}
 from app.core import github
 {% endif %}
-from app.core.discovery import declared_by
+from app.core.discovery import declared_by_parts
 from app.core.time import utcnow
 {% if include_auth_org %}
 from app.models.org import (
@@ -41,12 +39,9 @@ class DeletionMixin(UserServiceBase):
         Each service or component answers for itself with
         ``keeps_user(db, user_id)`` in its ``user_hooks.py``, found on disk.
         """
-        for package in (services, components):
-            for _, keeps_user in declared_by(
-                package, "user_hooks", "keeps_user", required=False
-            ):
-                if why := await keeps_user(self.db, user_id):
-                    return why
+        for _, keeps_user in declared_by_parts("user_hooks", "keeps_user", False):
+            if why := await keeps_user(self.db, user_id):
+                return why
         return None
 
     async def _refuse_if_kept(self, user_id: int) -> None:
@@ -185,11 +180,8 @@ class DeletionMixin(UserServiceBase):
             return False
         await self._refuse_if_kept(user_id)
         after_commit: list[Callable[[], Awaitable[None]]] = []
-        for package in (services, components):
-            for _, forget_user in declared_by(
-                package, "user_hooks", "forget_user", required=False
-            ):
-                after_commit += await forget_user(self.db, user_id) or []
+        for _, forget_user in declared_by_parts("user_hooks", "forget_user", False):
+            after_commit += await forget_user(self.db, user_id) or []
 {%- if include_auth_org %}
 
         # Capture solo-owned orgs before their membership rows are deleted

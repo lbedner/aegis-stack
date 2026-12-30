@@ -101,6 +101,7 @@ PLACES = {
     "app/core/tools": "what a model may call, and what each call may do",
     "app/core/untrusted": "keeps an uploaded file from running as the app",
     "app/core/visitor": "whose conversations a visitor sees",
+    "app/core/webhooks": "what is done when an outside system says something",
     "app/components/backend/api/auth": "the routes people sign in through",
     "app/components/backend/api/changes": "where a person says yes to a change",
     "app/components/backend/api/comms": "takes what Resend and Twilio send in",
@@ -115,6 +116,7 @@ PLACES = {
     "app/components/backend/api/runner": "hands work to a machine that runs it",
     "app/components/backend/api/secrets": "saves the app's keys",
     "app/components/backend/api/utils": "writes down what an admin did",
+    "app/components/backend/api/webhooks": "takes what outside systems send in",
     "app/components/backend/middleware": "runs on every request",
     "app/components/backend/security": "keeps outsiders out: rate limits, human "
     "checks, the operator's pages",

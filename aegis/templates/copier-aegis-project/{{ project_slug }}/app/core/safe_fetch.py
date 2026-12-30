@@ -23,7 +23,7 @@ again. The body is the caller's to judge, and is never read past a cap:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
 import ipaddress
 import socket
@@ -159,7 +159,7 @@ async def fetch_image(
     async with guarded_follow(client, url, redirects=redirects) as response:
         if response.status_code != 200:
             return None
-        body = await _read_bytes(response, MAX_IMAGE_BYTES + 1)
+        body = await read_bytes(response.aiter_bytes(), MAX_IMAGE_BYTES + 1)
     return body if len(body) <= MAX_IMAGE_BYTES else None
 
 
@@ -192,11 +192,11 @@ async def fetch_text(
         return content_type, await read_capped(response)
 
 
-async def _read_bytes(response: httpx.Response, limit: int) -> bytes:
-    """A streamed body, read no further than ``limit`` bytes. Counted
-    after content-decoding, so a small gzip bomb is cut off too."""
+async def read_bytes(chunks: AsyncIterable[bytes], limit: int) -> bytes:
+    """A streamed body, read no further than ``limit`` bytes. A response's is
+    counted after content-decoding, so a small gzip bomb is cut off too."""
     body = bytearray()
-    async for chunk in response.aiter_bytes():
+    async for chunk in chunks:
         body += chunk
         if len(body) >= limit:
             break
@@ -205,6 +205,6 @@ async def _read_bytes(response: httpx.Response, limit: int) -> bytes:
 
 async def read_capped(response: httpx.Response, limit: int = MAX_BODY_BYTES) -> str:
     """The text of a streamed body, read no further than ``limit`` bytes."""
-    return (await _read_bytes(response, limit)).decode(
+    return (await read_bytes(response.aiter_bytes(), limit)).decode(
         response.charset_encoding or "utf-8", errors="replace"
     )

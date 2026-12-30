@@ -9,6 +9,8 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
+from starlette.datastructures import QueryParams
 
 pytest.importorskip("app.services.tracker", reason="no tracker in this stack")
 
@@ -16,9 +18,12 @@ from app.components.web_frontend import overseer_tracker  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.core.time import today  # noqa: E402
 from app.services.system.models import ComponentStatus  # noqa: E402
+from app.services.tracker.service import TrackerService  # noqa: E402
+from tests._session import in_turn, opens  # noqa: E402
 from tests._tracker import (  # noqa: E402
     REPO,
     FakeRepo,
+    being_read,
     issue,
     milestone,
     run_by_admins,
@@ -36,7 +41,12 @@ from tests.web.dom import (  # noqa: E402
     text,
     triggers,
 )
-from tests.web.overseer import overseer_with, page_html  # noqa: E402
+from tests.web.overseer import (  # noqa: E402
+    frame_html,
+    overseer_with,
+    page_html,
+    sent_events,
+)
 
 PAGE = "/overseer/services/tracker"
 SOURCES = "/partials/overseer/tracker/sources"
@@ -381,3 +391,61 @@ def test_with_several_sources_a_new_item_asks_for_one(synced: TestClient) -> Non
 )
 def test_there_is_no_form_for_what_is_not_there(synced: TestClient, form: str) -> None:
     assert synced.get(f"/partials/overseer/tracker/changes/{form}").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("section", "query", "event", "now"),
+    [
+        ("overview", "", "tracker-figures", "Open items 41"),
+        ("milestones", "", "tracker-milestones", "Launch it"),
+        ("items", "state=open&q=broken", "tracker-items", "Still broken"),
+    ],
+)
+@in_turn
+async def test_an_open_page_shows_a_sync_as_it_lands(
+    synced: TestClient,
+    repo: FakeRepo,
+    async_db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    section: str,
+    query: str,
+    event: str,
+    now: str,
+) -> None:
+    """What changed on GitHub is on the page once its source is read again,
+    in the list as it is filtered."""
+
+    def said(sent: str) -> str:
+        return text(select(frame_html(sent), "*")[0])
+
+    page = _get(synced, section.replace("overview", ""), query)
+    address = one(page, "#overseer-main [sse-connect]")
+    path, _, asked_for = address.get("sse-connect").partition("?")
+    assert path.endswith(f"/{section}/events")
+    monkeypatch.setattr(overseer_tracker, "get_async_session", opens(async_db_session))
+    monkeypatch.setattr(overseer_tracker, "LIVE_SECONDS", 0.0)
+    parts = len(overseer_tracker.LIVE[section])
+    stream = overseer_tracker.events(section, QueryParams(asked_for), parts + 1)
+    before = [await anext(stream) for _ in range(parts)]
+    assert not any(now in said(sent) for sent in before)
+
+    repo.milestones[1] |= {"title": "Launch it"}
+    repo.issues += [issue(n, "Still broken", day=5) for n in range(10, 50)]
+    repo.issues.append(issue(50, "Closed", day=6, state="closed"))
+    service = TrackerService(async_db_session)
+    (source,) = await service.sources()
+    await service.sync(source.id or 0)
+
+    (sent,) = await sent_events(stream)
+    assert f"event: {event}" in sent and now in said(sent)
+    assert section != "items" or "Closed" not in said(sent)
+
+
+async def test_a_source_being_read_is_not_read_twice(
+    overseer: TestClient, repo: FakeRepo, async_db_session: AsyncSession
+) -> None:
+    sync = _verb(_add(overseer), "Sync now").get("hx-post")
+    await being_read(async_db_session)
+
+    toast = triggers(overseer.post(sync))["toast"]
+    assert toast["tone"] == "ok" and "being read now" in toast["text"]

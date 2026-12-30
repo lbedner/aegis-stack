@@ -2,6 +2,7 @@
 as GitHub answers (oldest change first, a page at a time, a 304 for a page
 that has not changed)."""
 
+from datetime import timedelta
 import hashlib
 import json
 from typing import Any
@@ -9,10 +10,13 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.config import settings
+from app.core.time import utcnow
 from app.services.change_queue import deps as change_deps
 from app.services.shared import deps
+from app.services.tracker.service import TrackerService
 from tests._github import answering
 from tests._secret_settings import use_store
 
@@ -149,3 +153,10 @@ def run_by_admins(monkeypatch: pytest.MonkeyPatch) -> None:
     where no one signs in, at the dev build itself."""
     monkeypatch.setattr(deps, "owner_is_admin", AsyncMock(return_value=True))
     monkeypatch.setattr(change_deps, "operator_refusal", lambda _: None)
+
+
+async def being_read(db: AsyncSession) -> None:
+    """The one source is held by a sync, another process's."""
+    (source,) = await TrackerService(db).sources()
+    source.syncing_until = utcnow() + timedelta(minutes=1)
+    await db.commit()

@@ -18,6 +18,7 @@ from app.services.tracker.service import (
     SourceRow,
     State,
     SyncFailedError,
+    SyncUnderWayError,
     TrackerCounts,
     TrackerItem,
     TrackerMilestone,
@@ -66,6 +67,8 @@ async def sync_source(source_id: int, svc: Tracker) -> TrackerSource:
         return await svc.sync(source_id)
     except SourceNotFoundError as e:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from e
+    except SyncUnderWayError as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
     except SyncFailedError as e:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from e
 

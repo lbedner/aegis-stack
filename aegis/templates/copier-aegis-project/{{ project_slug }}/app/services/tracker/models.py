@@ -44,6 +44,10 @@ class TrackerSource(SQLModel, table=True):
     synced_at: datetime | None = None
     # Why the last sync failed; None once one works.
     error: str | None = None
+    # A sync holds it until then, renewed as it reads; past it, that sync died.
+    syncing_until: datetime | None = None
+    # Asked to be read while it was being read: once more, then.
+    sync_again: bool = False
     created_at: datetime = Field(default_factory=utcnow)
 
 

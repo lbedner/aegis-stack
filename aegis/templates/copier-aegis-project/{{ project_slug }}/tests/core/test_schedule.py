@@ -184,3 +184,18 @@ async def test_without_a_worker_one_failing_item_costs_none_of_the_rest(
         await _sweep(done, items=("u1", "broken", "u2"), broken="broken").fire()
 
     assert done == ["u1", "u2"]
+
+
+def test_a_task_is_one_functions_whoever_starts_it() -> None:
+    """Listeners may share one; two functions of a name would leave the
+    worker running the last for both."""
+
+    def named() -> ServiceJob:
+        async def done() -> None: ...
+
+        return ServiceJob(done, "done", "Done", {})
+
+    one = named()
+    assert schedule.by_name(one, one) == {"done": one}
+    with pytest.raises(ValueError, match="done"):
+        schedule.by_name(one, named())

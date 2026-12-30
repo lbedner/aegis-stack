@@ -221,6 +221,8 @@ def test_a_link_carries_only_the_filters_that_are_set() -> None:
     assert with_query("/logs", q="a b", level="", kind=None) == "/logs?q=a+b"
     assert with_query("/logs", kind=["x", "", "y"]) == "/logs?kind=x&kind=y"
     assert with_query("/logs", kind=[]) == "/logs"
+    # An address that is filtered already: a list with one of its rows open.
+    assert with_query("/logs?q=a", row="1-2") == "/logs?q=a&row=1-2"
 
 
 @pytest.mark.parametrize(

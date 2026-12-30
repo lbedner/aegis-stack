@@ -63,6 +63,7 @@ nav:
           - Performance: components/backend/middleware/performance.md
         - Lifecycle: components/backend/lifecycle.md
         - Routes: components/backend/routes.md
+        - Webhooks: components/backend/webhooks.md
         - Cache: components/backend/cache.md
         - Secrets: components/backend/secrets.md
         - ASGI Server: components/backend/serving.md

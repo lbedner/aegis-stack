@@ -4,13 +4,16 @@ Overview is what the tracker holds and each source it reads: when it last
 synced and, where that failed, why. Milestones come down whole and are
 filtered in the browser; items are too many for that, so they are filtered
 and paged on the server, and an item opens in the drawer. Everything reads
-through ``TrackerService`` on the request's session. Registered only in
+through ``TrackerService`` on the request's session. A source read again while
+one of them is open is on it as that sync lands (``events``). Registered only in
 projects with the tracker service (see ``overseer_sections``).
 """
 
+from collections.abc import AsyncIterator
 from typing import Any, get_args
 
 from app.components.web_frontend.routes.partials.changes import waiting_url
+from app.core.db import get_async_session
 from app.core.formatting import format_relative_time, page_number
 from app.core.time import short_date, today
 from app.services import change_queue
@@ -22,6 +25,7 @@ from app.services.tracker.service import (
     MOVE_ITEM,
     NEW_ITEM,
     NEW_MILESTONE,
+    SYNCED,
     State,
     TrackerItem,
     TrackerMilestone,
@@ -29,8 +33,9 @@ from app.services.tracker.service import (
     TrackerSource,
 )
 
+from .overseer_live import followed
 from .overseer_nav import SectionRequest, page_url
-from .rendering import drawer_state, status_cell, with_query
+from .rendering import drawer_state, fragment, status_cell, with_query
 
 SECTIONS = (
     (None, {"overview": "Overview"}),
@@ -42,6 +47,16 @@ PARTIALS = "/partials/overseer/tracker"
 SOURCES = f"{PARTIALS}/sources"
 CHANGES = f"{PARTIALS}/changes"
 PAGE_SIZE = 50
+# What each section keeps up while it is open, by the event it comes as.
+LIVE = {
+    "overview": {
+        "tracker-figures": "_figures.html",
+        "tracker-sources": "_sources.html",
+    },
+    "milestones": {"tracker-milestones": "_milestones_table.html"},
+    "items": {"tracker-items": "_items_table.html"},
+}
+LIVE_SECONDS = 2.0  # at most this often
 # Which item is open in the drawer, as ``<source>-<number>``.
 DRAWER_PARAM = "item"
 STATES = tuple((state, state.title()) for state in get_args(State))
@@ -85,6 +100,7 @@ async def overview(service: TrackerService) -> dict[str, Any]:
     counts = await service.counts(sources)
     return {
         "overview_url": PAGE,
+        "events": f"{PARTIALS}/overview/events",
         "waiting_url": waiting_url("tracker"),
         "add_url": SOURCES,
         "sources": [_source_row(source) for source in sources],
@@ -135,9 +151,7 @@ def _only(places: dict[int, str]) -> int | None:
     return next(iter(places)) if len(places) == 1 else None
 
 
-async def _milestones(
-    service: TrackerService, query: Any, path: str
-) -> dict[str, Any]:
+async def _milestones(service: TrackerService, query: Any, path: str) -> dict[str, Any]:
     places = _places(await service.sources())
     found = await service.milestones()
     ticked = query.getlist("source")
@@ -429,9 +443,33 @@ async def confirm_context(
 async def section_context(
     section: str, tracker: ComponentStatus, req: SectionRequest
 ) -> dict[str, Any]:
-    service = TrackerService(req.db)
+    return await _shown(TrackerService(req.db), section, req.query)
+
+
+async def _shown(service: TrackerService, section: str, query: Any) -> dict[str, Any]:
+    path = f"{PAGE}/{section}"
     if section == "milestones":
-        return await _milestones(service, req.query, req.path)
-    if section == "items":
-        return await _items(service, req.query, req.path)
-    return await overview(service)
+        context = await _milestones(service, query, path)
+    elif section == "items":
+        context = await _items(service, query, path)
+    else:
+        return await overview(service)
+    events = context["here"].replace(path, f"{PARTIALS}/{section}/events", 1)
+    return context | {"events": events}
+
+
+def events(
+    section: str, query: Any, max_frames: int | None = None
+) -> AsyncIterator[str]:
+    """What ``section`` shows, filtered as ``query`` has it, over SSE: read
+    again once a source has been, and sent when it changed."""
+
+    async def render() -> dict[str, str]:
+        async with get_async_session(read_only=True) as db:
+            shown = await _shown(TrackerService(db), section, query)
+        return {
+            event: fragment(f"pages/overseer/tracker/{name}", **shown)
+            for event, name in LIVE[section].items()
+        }
+
+    return followed(render, {SYNCED}, max_frames, rest=LIVE_SECONDS)

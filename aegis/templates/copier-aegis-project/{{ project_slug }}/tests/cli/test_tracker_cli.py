@@ -8,7 +8,7 @@ from app.cli import changes_cli, tracker
 from app.services import change_queue
 from app.services.tracker.service import TrackerService
 from tests._session import opens
-from tests._tracker import REPO, FakeRepo, issue, milestone
+from tests._tracker import REPO, FakeRepo, being_read, issue, milestone
 
 # Each test syncs and reads back.
 pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
@@ -167,3 +167,13 @@ async def test_a_waiting_card_is_listed_and_decided(
         with pytest.raises(typer.Exit):
             await act(change_id)
     assert len(repo.made) == 1
+
+
+async def test_a_repo_being_read_is_said_to_be(
+    repo: FakeRepo, async_db_session: AsyncSession, capsys: pytest.CaptureFixture[str]
+) -> None:
+    await being_read(async_db_session)
+
+    await tracker.sync(None)
+    said = capsys.readouterr().out
+    assert "being read now" in said and "up to date" not in said

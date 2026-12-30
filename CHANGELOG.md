@@ -9,6 +9,18 @@
 
 ### Added
 
+- **GitHub says when something changes, in place of being asked.** Add a webhook
+  to a repo and the tracker reads it within seconds of an issue, milestone or
+  pull request changing there, and an open Tracker page shows it. One route,
+  `POST /api/v1/webhooks/<source>`, takes events from any source: signed or
+  refused, repeats dropped, the work queued. A service or plugin listens, or
+  brings a source of its own, from an `event_hooks.py`. Set
+  `GITHUB_WEBHOOK_SECRET`; see [Webhooks](https://docs.aegis-stack.io/components/backend/webhooks/).
+  The tracker's sources gain two columns: on an existing project, run
+  `make migrate-fix`.
+- **A tracked repo is never read twice at once.** Asked while it is being read,
+  it is read once more after, whichever process asks: the schedule, a webhook,
+  Overseer, the CLI or the API (which answers 409).
 - **Asked to leave a meeting, she leaves it.** Someone in the call says
   "Illiana, you can leave now", and she says goodbye and goes. She has the
   tool (`leave_meeting`) only when answering someone in a call; any tool can
@@ -127,6 +139,8 @@
 - **A TaskIQ or Dramatiq worker sends its traces to Logfire** (#2574). Only
   arq's did. All three now start through `app/entrypoints/worker.py`, which
   sets up tracing in each worker process before the queue is imported.
+- **An item opens from a filtered list in Overseer.** On Tracker's Items, with a
+  search or a filter set, the address got a second `?` and the item never opened.
 - **A scheduled job whose code is gone is written to a file before it is
   deleted** (#2524). The scheduler promises that at start, but an earlier step
   had already deleted the ones it could not load, so those were never in the

@@ -65,6 +65,7 @@ PIECES = {
     "change_types": ("Change types", "entry"),
     "mail_hooks": ("Mail hooks", "entry"),  # what it does as mail is filed
     "user_hooks": ("User hooks", "entry"),  # what it says as a user is deleted
+    "event_hooks": ("Event hooks", "entry"),  # what it does as a webhook comes
     "sources": ("Sources", "entry"),  # research sources a plugin registers
     "overseer": ("Overseer", "entry"),  # its own page (app.core.overseer_pages)
     # What it talks to (providers, formats): logic, kept in its own package.

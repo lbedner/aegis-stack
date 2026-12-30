@@ -54,6 +54,8 @@ from app.core.parts import PARTS
 COMPOSE = source_index.ROOT / "docker-compose.yml"
 QUEUE_TYPE = "WORKER_QUEUE_TYPE"  # the queue a worker's container takes
 QUEUE_ID = node_id(Kind.COMPONENT, QUEUE)
+# Where outside systems say something happened (``app.core.webhooks``).
+WEBHOOKS = "POST /api/v1/webhooks/{source}"
 WORKER = ComponentName.WORKER
 # Where code is: the part it belongs to and the module defining it.
 Placed = Callable[[Callable[..., Any]], dict[str, str | None]]
@@ -408,17 +410,27 @@ def _queued(
     queues: list[QueueNode], tasks: list[TaskNode], taking: dict[str, str]
 ) -> list[Edge]:
     """Each queue handing its work to its tasks, both in the container
-    taking that queue (``taking``); and a scheduled job to the task the
+    taking that queue (``taking``); a scheduled job to the task the
     scheduler hands the worker for it (``ServiceJob.handed_to``: its own,
-    or a sweep's one per item)."""
+    or a sweep's one per item); and the webhooks' route to what an outside
+    event starts."""
     from app.core.schedule import service_jobs
+    from app.core.webhooks import listeners
 
     by_name = {task.name: task.id for task in tasks}
-    handed = [
-        (node_id(Kind.JOB, job.id), by_name[job.handed_to])
-        for job in service_jobs()
-        if job.handed_to in by_name
-    ] + [(node_id(Kind.QUEUE, task.queue), task.id) for task in tasks]
+    handed = (
+        [
+            (node_id(Kind.JOB, job.id), by_name[job.handed_to])
+            for job in service_jobs()
+            if job.handed_to in by_name
+        ]
+        + [
+            (node_id(Kind.ROUTE, WEBHOOKS), by_name[name])
+            for name in sorted({listener.handed_to for listener in listeners()})
+            if name in by_name
+        ]
+        + [(node_id(Kind.QUEUE, task.queue), task.id) for task in tasks]
+    )
     placed = [(q.id, q.name) for q in queues] + [(t.id, t.queue) for t in tasks]
     run = [
         (code, node_id(Kind.CONTAINER, taking[queue]))

@@ -11,6 +11,8 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from app import services
+from app.core import discovery
 from app.core import db
 from app.core.config import settings
 from app.core.security import create_access_token, verify_password
@@ -23,7 +25,6 @@ from app.models.user import (
     UserCreate,
 )
 from app.services.auth.domains.sessions.tokens import RefreshService
-from app.services.auth.domains.users import deletion
 from app.services.auth.domains.users.accounts import (
     RestoreConflictError,
     UserKeptError,
@@ -195,11 +196,11 @@ class TestAccounts:
 
         hooks = {"keeps_user": keeps, "forget_user": forgets}
 
-        def declared(_package: Any, module: str, attr: str, required: bool) -> Any:
+        def declared(package: Any, module: str, attr: str, required: bool) -> Any:
             assert (module, required) == ("user_hooks", False)
-            return [("vault", hooks[attr])]
+            return [("vault", hooks[attr])] if package is services else []
 
-        monkeypatch.setattr(deletion, "declared_by", declared)
+        monkeypatch.setattr(discovery, "declared_by", declared)
 
         with pytest.raises(UserKeptError, match="They hold the keys"):
             await getattr(users, delete)(user.id)

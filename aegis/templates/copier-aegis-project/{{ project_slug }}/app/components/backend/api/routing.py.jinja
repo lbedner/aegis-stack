@@ -9,6 +9,7 @@ from app.components.backend.api import ontology
 from app.components.backend.api import pastebox
 from app.components.backend.api import stack_menu
 from app.components.backend.api import traffic
+from app.components.backend.api import webhooks
 {%- if include_worker %}
 from app.components.backend.api import events as worker_events
 from app.components.backend.api import task_history
@@ -144,6 +145,7 @@ def include_routers(app: FastAPI) -> None:
     app.include_router(pastebox.router, prefix="/api/v1")
     app.include_router(stack_menu.router, prefix="/api/v1")
     app.include_router(traffic.router, prefix="/api/v1")
+    app.include_router(webhooks.router, prefix="/api/v1")
     app.include_router(load_test_api.router, prefix="/api/v1")
     {%- if include_worker %}
     app.include_router(worker.router, prefix="/api/v1")

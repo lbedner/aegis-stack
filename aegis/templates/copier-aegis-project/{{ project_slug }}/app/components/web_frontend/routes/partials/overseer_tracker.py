@@ -8,10 +8,11 @@ shown to approve: nothing is sent before that.
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 from app.components.web_frontend import overseer_tracker
 from app.components.web_frontend.overseer_access import overseer_actor
+from app.components.web_frontend.overseer_live import event_stream
 from app.components.web_frontend.rendering import (
     dialog,
     form_fields,
@@ -28,6 +29,7 @@ from app.services.tracker.service import (
     SourceNameError,
     SourceNotFoundError,
     SyncFailedError,
+    SyncUnderWayError,
     TrackerService,
 )
 
@@ -65,6 +67,8 @@ async def sync_source(request: Request, source_id: int, service: Tracker) -> Res
     """Read a source again now. One that could not be read is drawn with why."""
     try:
         source = await service.sync(source_id)
+    except SyncUnderWayError as exc:
+        return await _overview(request, service, str(exc))
     except (SourceNotFoundError, SyncFailedError) as exc:
         return await _overview(request, service, str(exc), "error")
     return await _overview(request, service, f"{source.location} is up to date")
@@ -87,6 +91,14 @@ async def remove_source(source_id: int, service: Tracker) -> Response:
     except SourceConfiguredError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
     return Response(status_code=204)
+
+
+@router.get("/{section}/events", include_in_schema=False)
+async def section_events(section: str, request: Request) -> StreamingResponse:
+    """What a section shows, while it is open."""
+    if section not in overseer_tracker.LIVE:
+        raise HTTPException(status_code=404)
+    return event_stream(overseer_tracker.events(section, request.query_params))
 
 
 @router.get("/items/{source_id}/{number}/drawer", response_class=HTMLResponse)

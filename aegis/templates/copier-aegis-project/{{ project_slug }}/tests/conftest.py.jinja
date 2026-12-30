@@ -228,6 +228,21 @@ def fake_service(
 
 
 @pytest.fixture
+def handed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
+    """The work outside events came to (``app.core.webhooks``), none of it
+    done: each task's name and what it is for."""
+    from app.core import webhooks
+
+    found: list[tuple[str, Any]] = []
+
+    async def hand(listener: webhooks.Listener, item: Any) -> None:
+        found.append((listener.handed_to, item))
+
+    monkeypatch.setattr(webhooks, "_hand", hand)
+    return found
+
+
+@pytest.fixture
 def clean_registry() -> Generator[None, None, None]:
     """Unregister the tools a test registered, so cases stay independent.
 
@@ -345,7 +360,7 @@ def _no_background_sampling(monkeypatch: pytest.MonkeyPatch) -> None:
     """The live charts' samplers (``app.core.series``) poll Docker and
     Ollama: an app started in a test samples nothing, and each test's
     sampled history starts empty."""
-    from app.core import limits, series
+    from app.core import limits, series, webhooks
     from app.core.cache import CacheService
     from app.core.series_store import SeriesStore
 
@@ -360,6 +375,8 @@ def _no_background_sampling(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(series, "get_cache", lambda: cache)
     # Caps (``app.core.limits``) count from zero in every test too.
     monkeypatch.setattr(limits, "get_cache", lambda: cache)
+    # And an outside event is no repeat of another test's.
+    monkeypatch.setattr(webhooks, "get_cache", lambda: cache)
     monkeypatch.setattr(series, "get_store", lambda: history)
 
 

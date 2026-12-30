@@ -54,6 +54,28 @@ def declared_by(
     return found
 
 
+def _packages() -> tuple[ModuleType, ModuleType]:
+    from app import components, services
+
+    return services, components
+
+
+def modules_of_parts(name: str) -> list[str]:
+    """``modules_named`` in the services, then the components."""
+    return [found for package in _packages() for found in modules_named(package, name)]
+
+
+def declared_by_parts(
+    name: str, attr: str, required: bool = True
+) -> list[tuple[str, Any]]:
+    """``declared_by`` the services, then the components."""
+    return [
+        found
+        for package in _packages()
+        for found in declared_by(package, name, attr, required)
+    ]
+
+
 def present(module: str) -> bool:
     """Whether the stack has ``module``, without importing it. A missing
     package above it (a service the stack lacks) is "not here" too."""

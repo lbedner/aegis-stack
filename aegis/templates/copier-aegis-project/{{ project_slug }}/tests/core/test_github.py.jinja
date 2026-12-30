@@ -2,6 +2,7 @@
 """The app's one connection to GitHub (``app.core.github``), against a
 GitHub that answers from the test."""
 
+import json
 import time
 
 import httpx
@@ -9,6 +10,7 @@ import pytest
 
 from app.core import github
 from tests._github import answering
+from tests._webhooks import SECRET, signature
 
 
 @pytest.fixture
@@ -147,4 +149,37 @@ async def test_a_refusal_is_no_rate_limit(
             await api.read("/user")
     assert not isinstance(refused.value, github.RateLimitedError)
     assert slept == []
+
+
+def test_a_webhook_is_its_secrets_own() -> None:
+    body = b"{}"
+    genuine = github.EVENTS.genuine
+    assert genuine(SECRET, {"x-hub-signature-256": signature(body)}, body)
+    assert not genuine(SECRET, {"x-hub-signature-256": signature(body)}, b"{ }")
+    assert not genuine(SECRET, {}, body)
+
+
+def test_a_webhook_says_what_happened_and_where_and_no_more() -> None:
+    headers = {"x-github-event": "issues", "x-github-delivery": "d1"}
+    body = {"action": "closed", "repository": {"full_name": "Acme/App"}}
+    event = github.EVENTS.read(headers, json.dumps(body).encode())
+    assert (event.id, event.name, event.place) == ("d1", "issues", "acme/app")
+    # An organization's event is about no repo.
+    assert github.EVENTS.read(headers, b"{}").place == ""
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"),
+    [
+        ({"x-github-event": "issues", "x-github-delivery": "d1"}, b"payload=%7B%7D"),
+        ({"x-github-event": "issues", "x-github-delivery": "d1"}, b"[]"),
+        ({"x-github-event": "issues"}, b"{}"),
+    ],
+)
+def test_a_webhook_that_is_not_one_of_githubs_says_why(
+    headers: dict[str, str], body: bytes
+) -> None:
+    """Its form is what GitHub sends unless told ``application/json``."""
+    with pytest.raises(ValueError, match="application/json|x-github"):
+        github.EVENTS.read(headers, body)
 {%- endif %}

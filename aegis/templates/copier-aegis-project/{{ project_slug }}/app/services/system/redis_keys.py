@@ -55,6 +55,7 @@ OWNERS = (
     "app.core.ontology.shared",
     "app.services.rag.embedding",
     "app.core.limits",
+    "app.core.webhooks",
     "app.services.rag.collections",
     # Last: the shared cache claims whatever is left in its database.
     "app.services.system.ui_cache",

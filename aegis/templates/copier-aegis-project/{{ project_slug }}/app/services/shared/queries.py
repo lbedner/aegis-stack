@@ -121,6 +121,19 @@ async def live_row(
     return row if owner_user_id is None or row.owner_user_id == owner_user_id else None
 
 
+async def set_where(
+    db: AsyncSession, model: Any, row_id: int, *where: Any, **values: Any
+) -> bool:
+    """Set ``values`` on one row only while ``where`` holds, in one statement:
+    whether it did. The caller commits."""
+    from sqlalchemy import update
+
+    done: Any = await db.execute(
+        update(model).where(model.id == row_id, *where).values(**values)
+    )
+    return done.rowcount == 1
+
+
 # Rows per statement: far under the ~32k bind parameters Postgres and
 # SQLite allow, at fifteen parameters a row.
 BATCH = 1_000

@@ -1,0 +1,12 @@
+{# The items shown, pushed again as a source is read. #}
+{% from "components/macros/layout.html" import card %}
+{% from "components/macros/table.html" import data_table, pager as page_links %}
+{% call card(None, id="tracker-items") %}
+  {{ data_table([
+    {"key": "title", "label": "Title", "kind": "link", "target": "#overseer-main", "wrap": True},
+    {"key": "state", "label": "State", "kind": "status"},
+    {"key": "assignees", "label": "Assignees", "wrap": True},
+  ] + ([] if milestone else [{"key": "milestone", "label": "Milestone", "kind": "link", "target": "#overseer-main", "wrap": True}])
+    + [{"key": "updated", "label": "Changed"}], rows, empty="No items here") }}
+  {{ page_links(pager, "#overseer-main") }}
+{% endcall %}

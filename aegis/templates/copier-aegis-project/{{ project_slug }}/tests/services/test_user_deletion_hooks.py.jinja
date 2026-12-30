@@ -30,6 +30,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 import app.components as components
+from app.core import discovery
 {%- if include_mcp_tokens %}
 from app.components.mcp import tokens as mcp_tokens
 from app.components.mcp.models.tokens import McpToken
@@ -43,7 +44,6 @@ from app.models.org import Organization, OrganizationMember
 {%- endif %}
 from app.models.user import User
 import app.services as services
-from app.services.auth.domains.users import deletion
 from app.services.auth.domains.users.accounts import UserKeptError, UserService
 {%- if include_change_queue %}
 from app.services.change_queue.models import PendingChange
@@ -143,7 +143,7 @@ async def test_component_user_hooks_are_discovered(
             return [("demo", forgets)]
         return []
 
-    monkeypatch.setattr(deletion, "declared_by", fake_declared)
+    monkeypatch.setattr(discovery, "declared_by", fake_declared)
 
     with pytest.raises(UserKeptError, match="Component holds a lease"):
         await users.hard_delete_user(user.id)
@@ -164,7 +164,7 @@ async def test_component_user_hooks_are_discovered(
             return [("demo", forgets)]
         return []
 
-    monkeypatch.setattr(deletion, "declared_by", allow_declared)
+    monkeypatch.setattr(discovery, "declared_by", allow_declared)
 
     assert await users.hard_delete_user(user.id) is True
     assert forgotten == [user.id]

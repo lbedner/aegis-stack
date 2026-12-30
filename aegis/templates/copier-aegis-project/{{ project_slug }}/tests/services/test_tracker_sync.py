@@ -1,22 +1,34 @@
 """GitHub kept in the tracker's tables: all of it once, then only
 what changed, never losing what a cut-short or failed read did not see."""
 
-from datetime import date, datetime
+import asyncio
+from datetime import date, datetime, timedelta
 
 import pytest
+from sqlalchemy import update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core import github
 from app.core.config import settings
+from app.core.time import utcnow
+from app.core.webhooks import Event
 from app.services.system.models import ComponentStatusType
 from app.services.tracker import jobs
 from app.services.tracker.adapters import github as adapter
+from app.services.tracker.domains import sync as syncing
+from app.services.tracker.event_hooks import LISTENERS
 from app.services.tracker.health import check_tracker_service_health
 from app.services.tracker.models import TrackerItem, TrackerMilestone, TrackerSource
-from app.services.tracker.service import SyncFailedError, TrackerService
+from app.services.tracker.service import (
+    SYNCED,
+    SyncFailedError,
+    SyncUnderWayError,
+    TrackerService,
+)
+from tests._changes import announced
 from tests._services import Reruns
 from tests._session import opens
-from tests._tracker import REPO, STAMP, FakeRepo, issue, milestone
+from tests._tracker import REPO, STAMP, FakeRepo, being_read, issue, milestone
 
 # Each test syncs more than once to see what changes between runs.
 pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
@@ -260,3 +272,117 @@ async def test_health_says_what_is_kept_and_what_fails(
         await _sync(svc, source)
     failing = await check_tracker_service_health()
     assert failing.status is ComponentStatusType.WARNING and REPO in failing.message
+
+
+def _event(place: str) -> Event:
+    return Event("d1", "issues", place, source="github")
+
+
+async def test_an_event_is_for_the_source_at_its_repo(
+    svc: TrackerService, source: TrackerSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(jobs, "get_async_session", opens(svc.db))
+    (listener,) = LISTENERS
+
+    assert await listener.find(_event(REPO)) == [source.id]
+    assert await listener.find(_event("acme/other")) == []
+
+
+async def test_an_event_during_a_sync_causes_one_more_after_it(
+    svc: TrackerService,
+    source: TrackerSource,
+    repo: FakeRepo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Never two at once, and what the first had already read past is not
+    left for the scheduled sync: however many events, one more."""
+    repo.issues = [issue(1, "Before")]
+    rounds = 0
+
+    async def during(db: AsyncSession, kept: TrackerSource) -> None:
+        nonlocal rounds
+        rounds += 1
+        await read(db, kept)
+        if rounds == 1:
+            repo.issues = [issue(1, "After", day=2)]
+            for _ in range(3):
+                with pytest.raises(SyncUnderWayError, match=REPO):
+                    await _sync(svc, source)
+
+    read = syncing._read
+    monkeypatch.setattr(syncing, "_read", during)
+    await _sync(svc, source)
+
+    assert rounds == 2
+    assert await _titles(svc) == {"1": "After"}
+    await _sync(svc, source)  # and it is free again
+    assert rounds == 3
+
+
+async def test_a_sync_that_fails_lets_go_of_its_source(
+    svc: TrackerService, source: TrackerSource, repo: FakeRepo
+) -> None:
+    repo.refuse = 401
+    for _ in range(2):
+        with pytest.raises(SyncFailedError):
+            await _sync(svc, source)
+
+
+async def test_a_sync_stopped_midway_leaves_its_source_to_the_next(
+    svc: TrackerService,
+    source: TrackerSource,
+    repo: FakeRepo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deploy cancels it, and the run that takes over is not refused."""
+
+    async def stopped(*_: object) -> None:
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as during:
+        during.setattr(syncing, "_read", stopped)
+        with pytest.raises(asyncio.CancelledError):
+            await _sync(svc, source)
+    await _sync(svc, source)
+    assert source.synced_at
+
+
+async def test_a_source_is_read_as_it_is_now(
+    svc: TrackerService, source: TrackerSource, repo: FakeRepo
+) -> None:
+    """Changed by another process since it was loaded, as by a sync that
+    failed just before: its error does not outlive one that worked."""
+    await svc.db.execute(
+        update(TrackerSource).values(error="refused"),
+        execution_options={"synchronize_session": False},
+    )
+    await svc.db.commit()
+    assert source.error is None
+    await _sync(svc, source)
+    await svc.db.refresh(source)
+    assert source.error is None
+
+
+async def test_a_sync_that_was_killed_holds_its_source_a_few_minutes(
+    svc: TrackerService, source: TrackerSource, repo: FakeRepo
+) -> None:
+    await being_read(svc.db)
+    with pytest.raises(SyncUnderWayError):
+        await _sync(svc, source)
+    source.syncing_until = utcnow() - timedelta(seconds=1)
+    await svc.db.commit()
+    await _sync(svc, source)
+    assert source.synced_at
+
+
+async def test_a_sync_is_announced_so_an_open_page_reads_it(
+    svc: TrackerService, source: TrackerSource, repo: FakeRepo
+) -> None:
+    assert SYNCED in await announced(_sync(svc, source))
+    repo.refuse = 401
+
+    async def fails() -> None:
+        with pytest.raises(SyncFailedError):
+            await _sync(svc, source)
+
+    assert SYNCED in await announced(fails())

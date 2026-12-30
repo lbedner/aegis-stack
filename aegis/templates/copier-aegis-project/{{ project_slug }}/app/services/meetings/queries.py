@@ -21,7 +21,7 @@ from app.services.meetings.models import (
     MeetingStatus,
     TranscriptLine,
 )
-from app.services.shared.queries import owner_filters, within
+from app.services.shared.queries import owner_filters, set_where, within
 
 
 async def meetings_of(
@@ -118,12 +118,9 @@ async def move(
 ) -> bool:
     """Set ``values`` on a meeting only while its status is one of
     ``from_``, in one statement; whether it moved."""
-    result = await db.exec(  # type: ignore[call-overload]
-        update(Meeting)
-        .where(col(Meeting.id) == meeting_id, col(Meeting.status).in_(from_))
-        .values(**values)
+    return await set_where(
+        db, Meeting, meeting_id, col(Meeting.status).in_(from_), **values
     )
-    return result.rowcount == 1
 
 
 async def beat(db: AsyncSession, meeting_id: int, at: datetime) -> str | None:

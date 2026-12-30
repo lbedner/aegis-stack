@@ -98,6 +98,7 @@ disk, and picks up a plugin's the same way as its own.
 | `aggregates.py` | `AGGREGATES`, what the plugin's data says about itself (`Aggregate` from `app.core.aggregates`): counts and sums an agent reads with `aggregate`, never rows |
 | `overseer.py` | `OVERSEER`, an `OverseerPage` (`app.core.overseer_pages`): a page of its own in Overseer, see [Services](../services/index.md) (or the spec's `overseer_pages`) |
 | `user_hooks.py` | `keeps_user(db, user_id)`, why a user cannot be deleted yet, or `None`; `forget_user(db, user_id)`, which lets go of the plugin's rows before a permanent delete, and may return a list of what to await once it is committed. Either or both |
+| `event_hooks.py` | `LISTENERS`, what the plugin does when an outside system says something happened (`Listener` from `app.core.webhooks`), a source of its own included, see [Webhooks](../components/backend/webhooks.md) |
 | `tools.py` | tools an agent or an MCP client can be granted (`register_tool`) — declaring one in the spec's `agent_tools` is what grants it |
 
 A tool is only usable once it is **declared**, with the effect it has:

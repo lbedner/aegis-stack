@@ -1,0 +1,17 @@
+{# Each source: its last sync, why it failed where it did, and its verbs.
+   Pushed again as one is read (``overseer_tracker.events``). #}
+{% from "components/macros/layout.html" import card, dropdown, menu_item %}
+{% from "components/macros/table.html" import data_table %}
+{% macro source_actions(row) -%}
+{% call dropdown(options=True) %}
+  {{ menu_item("Sync now", hx_swap(row.sync_url, "#tracker-overview", "post", 'hx-indicator="#tracker-reading" data-write')) }}
+  {{ menu_item("Remove", hx_dialog(row.remove_url, "data-write"), danger=True) }}
+{% endcall %}
+{%- endmacro %}
+{% call card("Sources", id="tracker-sources") %}
+  {{ data_table([
+    {"key": "source", "label": "Source", "kind": "link", "target": "#overseer-main"},
+    {"key": "status", "label": "Status", "kind": "status", "wrap": True},
+    {"key": "synced", "label": "Last sync"},
+  ], sources, actions=source_actions, empty="No sources yet. Add a GitHub repo to keep its milestones and issues here.") }}
+{% endcall %}

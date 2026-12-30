@@ -34,7 +34,9 @@ from app.services.tracker.domains.changes import (
     source_called,
 )
 from app.services.tracker.domains.sync import (
+    SYNCED,
     SyncFailedError,
+    SyncUnderWayError,
     sync_source,
 )
 from app.services.tracker.models import (
@@ -67,12 +69,14 @@ __all__ = [
     "MOVE_ITEM",
     "NEW_ITEM",
     "NEW_MILESTONE",
+    "SYNCED",
     "SourceConfiguredError",
     "SourceNameError",
     "SourceNotFoundError",
     "SourceRow",
     "State",
     "SyncFailedError",
+    "SyncUnderWayError",
     "TrackerCounts",
     "TrackerItem",
     "TrackerMilestone",
@@ -166,7 +170,8 @@ class TrackerService:
         await self.db.commit()
 
     async def sync(self, source_id: int) -> TrackerSource:
-        """Read one source again now; ``SyncFailedError`` says why not."""
+        """Read one source again now; ``SyncFailedError`` says why not, and
+        ``SyncUnderWayError`` that one under way reads it once more."""
         return await sync_source(self.db, await self._source(source_id))
 
     async def milestones(

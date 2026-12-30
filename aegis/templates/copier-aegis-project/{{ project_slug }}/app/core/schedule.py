@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from structlog.contextvars import bound_contextvars
 
@@ -41,6 +41,44 @@ _UNITS = ("weeks", "days", "hours", "minutes", "seconds")
 class SweepFailedError(Exception):
     """Items of a sweep done in the sweep failed (each logged), so its run
     is recorded as failed though the rest were done."""
+
+
+async def as_service(owner: str | None, work: Awaitable[Any]) -> Any:
+    """``work`` done as the service ``owner``: what it logs, and an error it
+    raises, are that service's."""
+    with bound_contextvars(app_service=owner):
+        try:
+            return await work
+        except Exception as error:
+            remember_exception_origin(error, owner)
+            raise
+
+
+class Task(Protocol):
+    """What the worker registers a task from: a ``ServiceJob``, or what an
+    outside event starts (``webhooks.Listener``)."""
+
+    @property
+    def handed_to(self) -> str: ...
+
+    @property
+    def timeout(self) -> int | None: ...
+
+    @property
+    def work(
+        self,
+    ) -> tuple[Callable[..., Awaitable[Any]], Callable[..., Awaitable[Any]]]: ...
+
+
+def by_name(*found: Task) -> dict[str, Task]:
+    """The worker's tasks by name. Two may be one function (listeners share
+    one); a name two functions claim is an error, not a silent winner."""
+    tasks: dict[str, Task] = {}
+    for task in found:
+        first = tasks.setdefault(task.handed_to, task)
+        if (first.work[0], first.timeout) != (task.work[0], task.timeout):
+            raise ValueError(f"two tasks claim '{task.handed_to}'")
+    return tasks
 
 
 async def read_items(
@@ -93,7 +131,9 @@ class ServiceJob:
     async def run(self) -> Any:
         """Execute with the discovered owner, restoring context even on
         failure: the job, or, for a sweep, its items handed out (how many)."""
-        return await self._as_service(self._sweep() if self.each else self.func())
+        return await as_service(
+            self.app_service, self._sweep() if self.each else self.func()
+        )
 
     async def fire(self) -> Any:
         """One scheduled run: the job's task queued for the worker, which
@@ -109,7 +149,7 @@ class ServiceJob:
     async def run_each(self, item: Any) -> Any:
         """A sweep's one item, as its owning service (the worker's task)."""
         assert self.each is not None, f"{self.id} is not a sweep"
-        return await self._as_service(self.each(item))
+        return await as_service(self.app_service, self.each(item))
 
     async def _each_here(self, item: Any) -> bool:
         """One item done in the sweep (a stack with no worker), its failure
@@ -120,14 +160,6 @@ class ServiceJob:
             logger.exception("Scheduled job item failed", job=self.id, item=str(item))
             return False
         return True
-
-    async def _as_service(self, work: Awaitable[Any]) -> Any:
-        with bound_contextvars(app_service=self.app_service):
-            try:
-                return await work
-            except Exception as error:
-                remember_exception_origin(error, self.app_service)
-                raise
 
     async def _sweep(self) -> int:
         """Each item queued once for the worker, or, with none, done here:

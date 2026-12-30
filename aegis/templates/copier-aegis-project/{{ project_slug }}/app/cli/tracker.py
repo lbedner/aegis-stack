@@ -26,6 +26,7 @@ from app.services.tracker.service import (
     SourceNotFoundError,
     State,
     SyncFailedError,
+    SyncUnderWayError,
     TrackerService,
 )
 
@@ -107,6 +108,8 @@ async def sync(
         for each in found:
             try:
                 source = await svc.sync(each)  # type: ignore[arg-type]
+            except SyncUnderWayError as error:
+                console.print(str(error))
             except (SourceNotFoundError, SyncFailedError) as error:
                 failed = True
                 theme.bad(str(error))

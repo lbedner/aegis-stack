@@ -175,6 +175,7 @@ async def test_a_sweeps_item_is_a_task_of_its_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(job_tasks, "service_jobs", lambda: (_SWEEP,))
+    monkeypatch.setattr(job_tasks, "listeners", tuple)
     _RAN.clear()
     tasks = _item_tasks()
 

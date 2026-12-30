@@ -1,53 +1,60 @@
-"""Scheduled service jobs, run as worker tasks on the system queue.
+"""What the app's services have the worker do, as tasks on the system queue:
 {%- if include_scheduler %}
+their scheduled jobs and what an outside event starts.
 
-The scheduler enqueues each job by its function's name; this is where the
-worker learns those names. Both read ``app.core.schedule.service_jobs``,
-so the two cannot drift apart.
+Whoever hands one over does so by its function's name; this is where the
+worker learns those names. Both sides read ``app.core.schedule.service_jobs``
+and ``app.core.webhooks.listeners``, so they cannot drift apart.
 {%- else %}
+what an outside event starts. This stack has no scheduler, so no jobs.
 
-This stack has no scheduler, so there are none.
+Whoever hands one over does so by its function's name; this is where the
+worker learns those names. Both sides read ``app.core.webhooks.listeners``,
+so they cannot drift apart.
 {%- endif %}
 """
+
+import functools
+from typing import Any
 {%- if worker_backend == "arq" %}
 
-import functools
-from typing import Any
-
 from arq.worker import Function, func
-{%- elif worker_backend == "taskiq" %}
-{% if include_scheduler %}
-import functools
-{%- endif %}
-from typing import Any
-{%- else %}
-{% if include_scheduler %}
-import functools
-{%- endif %}
-from typing import Any
+{%- elif worker_backend == "dramatiq" %}
 
 import dramatiq
 {%- endif %}
-{%- if include_scheduler %}
 
 {%- if worker_backend == "dramatiq" %}
+
 from app.core.constants import QueueName
+{%- else %}
+{% endif %}
+{%- if include_scheduler %}
+from app.core.schedule import Task, by_name, service_jobs
+{%- else %}
+from app.core.schedule import Task, by_name
 {%- endif %}
-from app.core.schedule import ServiceJob, service_jobs
-{%- endif %}
+from app.core.webhooks import listeners
 {%- if worker_backend == "dramatiq" %}
 
 # The project's broker must exist before an actor is declared, or the actor
 # lands on dramatiq's default broker, which has no results middleware.
 import app.components.worker.broker  # noqa: F401
 {%- endif %}
-{%- if worker_backend == "arq" %}
+
+
+def _declared() -> tuple[Task, ...]:
 {%- if include_scheduler %}
+    return tuple(by_name(*service_jobs(), *listeners()).values())
+{%- else %}
+    return tuple(by_name(*listeners()).values())
+{%- endif %}
+{%- if worker_backend == "arq" %}
 
 
-def as_task(job: ServiceJob) -> Function:
-    """The job's task (``ServiceJob.handed_to``) as an arq task under its
-    timeout: the job itself, or, for a sweep, one of its items."""
+def as_task(job: Task) -> Function:
+    """The job's task (``Task.handed_to``) as an arq task under its
+    timeout: the job itself, or one of the items it is done for."""
     code, call = job.work
 
     @functools.wraps(code)
@@ -55,27 +62,21 @@ def as_task(job: ServiceJob) -> Function:
         return await call(*args)
 
     return func(run, name=job.handed_to, timeout=job.timeout)
-{%- endif %}
 
 
 def service_job_tasks() -> list[Function]:
-    """Every scheduled job's task, for ``WorkerSettings.functions``."""
-{%- if include_scheduler %}
-    return [as_task(job) for job in service_jobs()]
-{%- else %}
-    return []
-{%- endif %}
+    """Every one's task, for ``WorkerSettings.functions``."""
+    return [as_task(job) for job in _declared()]
 {%- elif worker_backend == "taskiq" %}
-{%- if include_scheduler %}
 
 
-def as_task(job: ServiceJob, broker: Any) -> Any:
-    """The job's task (``ServiceJob.handed_to``) as a TaskIQ task under its
-    timeout: the job itself, or, for a sweep, one of its items.
+def as_task(job: Task, broker: Any) -> Any:
+    """The job's task (``Task.handed_to``) as a TaskIQ task under its
+    timeout: the job itself, or one of the items it is done for.
 
     TaskIQ renames the function it decorates (``__name__`` gains
     ``__taskiq_original``), so it decorates a wrapper of our own: the job's
-    function is shared with the scheduler, which enqueues by its name.
+    function is shared with whoever enqueues it, by its name.
     """
     code, call = job.work
 
@@ -87,28 +88,22 @@ def as_task(job: ServiceJob, broker: Any) -> Any:
     run.__doc__ = code.__doc__
     labels = {"timeout": job.timeout} if job.timeout else {}
     return broker.task(task_name=job.handed_to, **labels)(run)
-{%- endif %}
 
 
 def service_job_tasks(broker: Any) -> dict[str, Any]:
-    """Every scheduled job's task, keyed by name, registered on ``broker``.
+    """Every one's task, keyed by name, registered on ``broker``.
 
     The registry reads a queue's tasks off its module, so the queue binds
     these as module attributes.
     """
-{%- if include_scheduler %}
-    return {job.handed_to: as_task(job, broker) for job in service_jobs()}
+    return {job.handed_to: as_task(job, broker) for job in _declared()}
 {%- else %}
-    return {}
-{%- endif %}
-{%- else %}
-{%- if include_scheduler %}
 
 
-def as_task(job: ServiceJob) -> Any:
-    """The job's task (``ServiceJob.handed_to``) as a Dramatiq actor on the
-    system queue under its time limit: the job itself, or, for a sweep, one
-    of its items."""
+def as_task(job: Task) -> Any:
+    """The job's task (``Task.handed_to``) as a Dramatiq actor on the
+    system queue under its time limit: the job itself, or one of the items
+    it is done for."""
     code, call = job.work
 
     @functools.wraps(code)  # the job's own code: what it goes into
@@ -124,18 +119,13 @@ def as_task(job: ServiceJob) -> Any:
         store_results=True,
         **limits,
     )
-{%- endif %}
 
 
 def service_job_tasks() -> dict[str, Any]:
-    """Every scheduled job's task, keyed by name, as a registered actor.
+    """Every one's task, keyed by name, as a registered actor.
 
     The registry reads a queue's actors off its module, so the queue binds
     these as module attributes.
     """
-{%- if include_scheduler %}
-    return {job.handed_to: as_task(job) for job in service_jobs()}
-{%- else %}
-    return {}
-{%- endif %}
+    return {job.handed_to: as_task(job) for job in _declared()}
 {%- endif %}

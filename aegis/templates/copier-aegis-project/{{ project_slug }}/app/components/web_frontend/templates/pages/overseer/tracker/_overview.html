@@ -1,19 +1,13 @@
 {# What the tracker holds, and each source: its last sync, why it failed
    where it did, and its verbs. Adding or syncing one answers with this
-   whole block, so the figures move with it; so does deciding a change. #}
+   whole block, so the figures move with it; so does deciding a change. Both
+   are kept up over SSE while the page is open. #}
 {% from "components/macros/changes.html" import redraws_on_decision %}
-{% from "components/macros/layout.html" import card, dropdown, lazy, menu_item, stats_strip %}
-{% from "components/macros/table.html" import data_table %}
+{% from "components/macros/layout.html" import card, lazy %}
 {% from "components/macros/form.html" import primary_button, text_input %}
-{% macro source_actions(row) -%}
-{% call dropdown(options=True) %}
-  {{ menu_item("Sync now", hx_swap(row.sync_url, "#tracker-overview", "post", 'hx-indicator="#tracker-reading" data-write')) }}
-  {{ menu_item("Remove", hx_dialog(row.remove_url, "data-write"), danger=True) }}
-{% endcall %}
-{%- endmacro %}
-<div id="tracker-overview" class="space-y-4">
+<div id="tracker-overview" class="space-y-4" hx-ext="sse" sse-connect="{{ events }}">
   {{ redraws_on_decision(overview_url, "#tracker-overview") }}
-  {{ stats_strip(figures, id="tracker-figures") }}
+  <div sse-swap="tracker-figures" hx-target="this">{% include "pages/overseer/tracker/_figures.html" %}</div>
   <div class="flex flex-wrap items-center gap-3">
     <form data-write {{ hx_swap(add_url, "#tracker-overview", "post") }} class="flex flex-wrap items-center gap-3">
       {{ text_input("location", placeholder="owner/repo", required=True, attrs='aria-label="GitHub repo"', block=False) }}
@@ -21,12 +15,6 @@
     </form>
     <span id="tracker-reading" class="htmx-indicator text-xs text-aegis-muted">Reading GitHub. A first sync can take a while.</span>
   </div>
-  {% call card("Sources", id="tracker-sources") %}
-    {{ data_table([
-      {"key": "source", "label": "Source", "kind": "link", "target": "#overseer-main"},
-      {"key": "status", "label": "Status", "kind": "status", "wrap": True},
-      {"key": "synced", "label": "Last sync"},
-    ], sources, actions=source_actions, empty="No sources yet. Add a GitHub repo to keep its milestones and issues here.") }}
-  {% endcall %}
+  <div sse-swap="tracker-sources" hx-target="this">{% include "pages/overseer/tracker/_sources.html" %}</div>
   {% call card("Waiting for your approval", id="tracker-waiting") %}{{ lazy(waiting_url) }}{% endcall %}
 </div>

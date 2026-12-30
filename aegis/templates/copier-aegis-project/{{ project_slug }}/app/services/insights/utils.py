@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 import re
 
+from app.core import ranges
+
 
 def day_start(day: date | None) -> datetime | None:
     """Midnight opening ``day``; None passes through as "no bound"."""
@@ -25,9 +27,9 @@ def today() -> datetime:
 def range_cutoffs(days: int) -> tuple[datetime, datetime]:
     """(cutoff, prev_cutoff) for a trailing window: ``cutoff`` opens the
     current period, ``prev_cutoff`` the equal-length period before it.
-    ``days >= 9999`` means all time."""
+    ``days >= ranges.ALL`` means all time."""
     now = today()
-    if days >= 9999:
+    if days >= ranges.ALL:
         return datetime(2000, 1, 1), datetime(2000, 1, 1)
     cutoff = now - timedelta(days=days)
     return cutoff, cutoff - timedelta(days=days)

@@ -43,6 +43,7 @@ from app.components.frontend.dashboard.modals.modal_sections import (
     DateRangeChips,
 )
 from app.components.frontend.theme import AegisTheme as Theme
+from app.core import ranges
 
 
 class OverviewTab(OverviewLoadMixin, OverviewDrilldownMixin, FinancePanel):
@@ -122,7 +123,7 @@ class OverviewTab(OverviewLoadMixin, OverviewDrilldownMixin, FinancePanel):
                                 ("3m", 90),
                                 ("6m", 180),
                                 ("1y", 365),
-                                ("All", 9999),
+                                ("All", ranges.ALL),
                             ],
                             selected_days=self._days,
                             on_change=self._on_range,

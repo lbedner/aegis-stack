@@ -28,6 +28,7 @@ from app.components.frontend.dashboard.modals.modal_sections import (
     ledger_amount_color,
 )
 from app.components.frontend.theme import AegisTheme as Theme
+from app.core import ranges
 
 _CATEGORIES_URL = "/api/v1/finance/categories"
 _UNGROUPED = "Ungrouped"
@@ -71,7 +72,7 @@ class CategoriesTab(ft.Container):
         ("3m", 90),
         ("6m", 180),
         ("1y", 365),
-        ("All", 9999),
+        ("All", ranges.ALL),
     ]
 
     def __init__(self, page: ft.Page) -> None:
@@ -135,7 +136,7 @@ class CategoriesTab(ft.Container):
         from app.components.frontend.state.session_state import get_session_state
 
         api = get_session_state(self.page).api_client
-        # 9999 is the chips' "All" sentinel: send no window at all rather
+        # ranges.ALL is the chips' "All" sentinel: send no window at all rather
         # than a 27-year one.
         params = {} if self._days >= 9000 else {"days": self._days}
         data = await api.get(_CATEGORIES_URL, params=params)

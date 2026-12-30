@@ -187,7 +187,7 @@ class DateRangeChips(ft.Container):
 
     Example:
         chips = DateRangeChips(
-            options=[("7d", 7), ("14d", 14), ("1m", 30), ("All", 9999)],
+            options=[("7d", 7), ("14d", 14), ("1m", 30), ("All", ranges.ALL)],
             selected_days=14,
             on_change=lambda d: tab._on_range_change(d),
         )

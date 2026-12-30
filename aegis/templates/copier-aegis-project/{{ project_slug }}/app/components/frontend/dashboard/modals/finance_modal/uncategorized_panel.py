@@ -53,6 +53,7 @@ from app.components.frontend.dashboard.modals.modal_sections import (
     DateRangeChips,
 )
 from app.components.frontend.theme import AegisTheme as Theme
+from app.core import ranges
 
 
 class UncategorizedPanel(
@@ -224,7 +225,7 @@ class UncategorizedPanel(
         # work queue, not a historical register, and a narrower default
         # would silently hide backlog rows the same way the old 100-row
         # cap used to (see _UNCATEGORIZED_LOAD_LIMIT above).
-        self._range_days = 9999
+        self._range_days = ranges.ALL
         self._range = DateRangeChips(
             options=[
                 ("1d", 1),
@@ -233,7 +234,7 @@ class UncategorizedPanel(
                 ("1m", 30),
                 ("3m", 90),
                 ("1y", 365),
-                ("All", 9999),
+                ("All", ranges.ALL),
             ],
             selected_days=self._range_days,
             on_change=self._on_range_change,

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
+import pytest
 
 from app.components.worker import registry
 from app.components.worker.patterns import TASK, Task
@@ -122,32 +123,28 @@ def test_the_canonical_example_follows_every_rule_and_step() -> None:
     assert report.canonical.findings == []
 
 
-def test_a_job_over_many_items_queues_a_task_each() -> None:
+@pytest.mark.parametrize(
+    ("job", "serial"),
+    [
+        (loops_itself, True),
+        (hands_a_loop_on, True),
+        (awaits_in_a_comprehension, True),
+        (answers_behind_a_bust_name, True),  # a name is not what it does
+        (fans_out, False),
+        (over_a_written_pair, False),  # a handful in the code, not many items
+        (busts_each_cache, False),
+    ],
+)
+def test_a_job_over_many_items_queues_a_task_each(job: Any, serial: bool) -> None:
     """Serial work in a job, or in what it calls, waits item by item where
-    the queue would run them at once."""
-    assert "fan-out" in _findings(loops_itself)
-    assert "fan-out" in _findings(hands_a_loop_on)
-    assert "fan-out" in _findings(awaits_in_a_comprehension)
-    assert "fan-out" not in _findings(fans_out)
-
-
-def test_a_loop_over_a_written_handful_is_not_many_items() -> None:
-    assert "fan-out" not in _findings(over_a_written_pair)
-
-
-def test_a_wrapper_named_for_a_bust_that_does_work_is_serial() -> None:
-    assert "fan-out" in _findings(answers_behind_a_bust_name)
-
-
-def test_busting_each_items_cache_is_bookkeeping() -> None:
-    """A cache bust per item (``cache.invalidate``, or a project's own
-    ``invalidate_*``) costs less than the task queued to do it, and the
-    view must not read stale between the refresh and that task."""
-    assert "fan-out" not in _findings(busts_each_cache)
+    the queue would run them at once. A cache bust per item costs less than
+    the task queued to do it, and the view must not read stale until then."""
+    assert ("fan-out" in _findings(job)) is serial
 
 
 def test_fan_out_points_at_the_loop() -> None:
     rule = next(r for r in TASK.rules if r.key == "fan-out")
+    assert rule.gate
     task = Task("q", "hands_a_loop_on", hands_a_loop_on)
 
     (where,) = rule.evidence(task) if rule.evidence else []
@@ -155,9 +152,3 @@ def test_fan_out_points_at_the_loop() -> None:
     path, line = where.rsplit(":", 1)
     assert path.endswith("tests/components/_jobs_over_items.py")
     assert "await _answer(item)" in Path(path).read_text().splitlines()[int(line) - 1]
-
-
-def test_a_new_serial_job_holds_the_change() -> None:
-    """Gated: a new place blocks ``patterns check --strict``; the known ones
-    stand as debt."""
-    assert next(r for r in TASK.rules if r.key == "fan-out").gate

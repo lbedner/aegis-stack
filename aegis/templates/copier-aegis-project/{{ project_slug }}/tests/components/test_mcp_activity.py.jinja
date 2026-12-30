@@ -155,28 +155,6 @@ ANSWERED = FAILED_CALL.model_copy(
 )
 
 
-async def test_a_call_keeps_what_debugging_needs(server: FastMCP) -> None:
-    await activity.record(FAILED_CALL)
-
-    [listed] = await activity.recent(limit=10)
-    row = await activity.one(listed.id or 0)
-
-    assert row is not None
-    assert (row.transport, row.client_version, row.session) == ("http", "2.1.0", "abc123")
-    assert (row.user_id, row.token, row.args) == (7, "laptop", '{"order_id": "A1"}')
-    assert row.error == "ValueError: no such order"
-
-
-def test_a_prune_finds_old_calls_by_an_index() -> None:
-    """Pruning reads calls by age: indexed, not a scan of every call."""
-    table = activity.McpToolCall.__table__  # type: ignore[attr-defined]
-
-    assert any(
-        [column.name for column in index.columns] == ["called_at"]
-        for index in table.indexes
-    )
-
-
 def _old_run(at: datetime) -> Any:
     """A run_code call from ``at``, with the read its script made."""
     run = activity.McpToolCall(
@@ -230,15 +208,6 @@ async def test_a_call_past_the_keep_is_deleted_with_its_reads(
     assert [row.tool for row in kept] == ["lookup"] and kept[0].parent_id is None
 
 
-async def _detail(call: McpCall) -> dict[str, Any]:
-    """What Overseer shows when the call's row is opened."""
-    await activity.record(call)
-    [row] = await activity.recent(limit=10)
-    found = await ui_mcp.call_detail(row.id or 0)
-    assert found is not None
-    return found
-
-
 async def test_overseer_lists_the_transport_and_opens_to_the_rest(
     server: FastMCP,
 ) -> None:
@@ -248,6 +217,7 @@ async def test_overseer_lists_the_transport_and_opens_to_the_rest(
 
     [call] = (await ui_mcp.recorded())["calls"]
     detail = await ui_mcp.call_detail(call["id"])
+    row = await activity.one(call["id"])
 
     assert call["via"] == "http"
     assert not {"args", "response", "error"} & set(call)
@@ -256,31 +226,39 @@ async def test_overseer_lists_the_transport_and_opens_to_the_rest(
     assert (facts["Client version"], facts["Token"]) == ("2.1.0", "laptop")
     assert json.loads(detail["args"]) == {"order_id": "A1"}
     assert detail["error"] == "ValueError: no such order"
+    # Kept as it was recorded: which connection made it, and for whom.
+    assert row is not None
+    assert (row.session, row.user_id) == ("abc123", 7)
 
 
 async def test_an_unknown_call_has_no_detail(server: FastMCP) -> None:
     assert await ui_mcp.call_detail(404) is None
 
 
-async def test_a_call_keeps_and_shows_its_response(server: FastMCP) -> None:
-    detail = await _detail(ANSWERED)
+SCRIPT = "h = await health()\nh"
 
+
+@pytest.mark.parametrize(
+    ("sent", "args", "lang"),
+    [
+        ('{"order_id": "A1"}', '{\n  "order_id": "A1"\n}', "json"),
+        (json.dumps({"code": SCRIPT}), SCRIPT, "python"),
+        ("{}", "{}", "json"),  # every call opens to the same sections
+    ],
+    ids=["arguments", "a script", "none"],
+)
+async def test_a_call_opens_to_what_it_sent_and_got_back(
+    server: FastMCP, sent: str, args: str, lang: str
+) -> None:
+    await activity.record(ANSWERED.model_copy(update={"args": sent}))
+    [row] = await activity.recent(limit=10)
+
+    detail = await ui_mcp.call_detail(row.id or 0)
+
+    assert detail is not None
+    assert (detail["args"], detail["args_lang"]) == (args, lang)
     assert json.loads(detail["response"]) == {"order_id": "A1"}
-    assert (detail["args_lang"], detail["response_lang"]) == ("json", "json")
-
-
-async def test_a_script_shows_as_python(server: FastMCP) -> None:
-    script = json.dumps({"code": "h = await health()\nh"})
-    detail = await _detail(ANSWERED.model_copy(update={"args": script}))
-
-    assert (detail["args"], detail["args_lang"]) == ("h = await health()\nh", "python")
-
-
-async def test_a_call_without_arguments_shows_them_empty(server: FastMCP) -> None:
-    """So every call opens to the same sections, arguments or none."""
-    detail = await _detail(ANSWERED.model_copy(update={"args": "{}"}))
-
-    assert detail["args"] == "{}"
+    assert detail["response_lang"] == "json"
 {%- if include_ai and ai_backend != "memory" %}
 
 

@@ -3,11 +3,18 @@
 Two writers fill the same row, keyed by the build id. The app records a new
 build when it starts, which covers every way code reaches the server; the
 deployer adds what only it knows (who, from where, health, the backup, a
-rollback) through ``deploy record``. Tests run on the app-owned database the
-suite redirects ``get_async_session`` to.
+rollback) through ``deploy record``.
+
+``deploy_event`` keeps everything else done to the server: each backup,
+rollback, upload, off-site copy and restore drill, who did it, from where, and
+how it went. ``aegis`` writes them through ``deploy event`` (over SSH, as it
+writes ``deploy record``); jobs in the app call ``record_event`` directly.
+Tests run on the app-owned database the suite redirects ``get_async_session``
+to.
 """
 
-from collections.abc import AsyncIterator
+import asyncio
+from datetime import datetime
 import json
 from typing import Any
 
@@ -19,22 +26,23 @@ from app.components.deploy import history
 from app.components.deploy.models import Deployment
 from app.core.config import Settings, settings
 from app.core.db import get_async_session
-from tests._cli import invoke
+from tests._cli import printed
+from tests._deploy_events import no_deploy_events, no_deploys  # noqa: F401
 
 # Each test writes a row and reads it back; the repeats are the scenario.
-pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
+pytestmark = [
+    pytest.mark.queryspy(allow_n_plus_one=True),
+    pytest.mark.usefixtures("no_deploys", "no_deploy_events"),
+]
 
 BUILD = "a1b2c3d"
+ADA = "Ada <ada@example.org>"
 
 
-@pytest.fixture(autouse=True)
-async def _empty_history() -> AsyncIterator[None]:
-    """The suite's database outlives a test; each one starts with no rows."""
-    yield
-    async with get_async_session() as db:
-        for row in (await db.exec(select(Deployment))).all():
-            await db.delete(row)
-        await db.commit()
+def _read(*args: str) -> list[dict[str, Any]]:
+    """The rows it printed, as the protocol reads them over SSH: its last
+    line, whatever the app logged before it."""
+    return json.loads(printed("deploy", *args).strip().splitlines()[-1])
 
 
 async def _rows() -> list[Deployment]:
@@ -56,25 +64,30 @@ async def test_a_dev_build_is_not_recorded() -> None:
     assert await _rows() == []
 
 
-async def test_the_deployer_fills_in_what_only_it_knows() -> None:
-    await history.record_start(BUILD)
-    started = (await _rows())[0].started_at
+def test_the_deployer_fills_in_what_only_it_knows() -> None:
+    """``aegis deploy`` runs ``deploy record``, and the protocol reads
+    ``deploy history`` back."""
+    asyncio.run(history.record_start(BUILD))
+    (started,) = [row.started_at for row in asyncio.run(_rows())]
 
-    await history.record_deploy(
-        BUILD,
-        deployed_by="Ada <ada@example.org>",
-        deployed_from="ada-laptop",
-        health="passed",
-        backup="20261003_220000",
+    printed(
+        "deploy",
+        "record",
+        *("--build", BUILD, "--by", ADA, "--from", "ada-laptop"),
+        *("--health", "passed", "--backup", "20261003_220000", "--rolled-back"),
     )
 
-    (row,) = await _rows()
-    assert row.deployed_by == "Ada <ada@example.org>"
-    assert row.deployed_from == "ada-laptop"
-    assert row.health == "passed"
-    assert row.backup == "20261003_220000"
-    assert row.started_at == started
-    assert row.finished_at is not None
+    (row,) = _read("history")
+    assert row.pop("finished_at") is not None
+    assert datetime.fromisoformat(row.pop("started_at")) == started
+    assert row == {
+        "build_id": BUILD,
+        "deployed_by": ADA,
+        "deployed_from": "ada-laptop",
+        "health": "passed",
+        "backup": "20261003_220000",
+        "rolled_back_to": settings.BUILD_ID,
+    }
 
 
 async def test_a_deploy_the_app_never_saw_start_still_gets_a_row() -> None:
@@ -108,49 +121,10 @@ async def test_the_webserver_records_its_own_build_as_it_starts(
     assert [row.build_id for row in await _rows()] == [BUILD]
 
 
-def test_deploy_record_passes_what_the_deployer_knows(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    seen: dict[str, Any] = {}
-
-    async def capture(build_id: str, **fields: Any) -> None:
-        seen.update(build_id=build_id, **fields)
-
-    monkeypatch.setattr(history, "record_deploy", capture)
-
-    result = invoke(
-        [
-            "deploy",
-            "record",
-            "--build",
-            BUILD,
-            "--by",
-            "Ada <ada@example.org>",
-            "--from",
-            "ada-laptop",
-            "--health",
-            "passed",
-            "--backup",
-            "20261003_220000",
-            "--rolled-back",
-        ]
-    )
-
-    assert result.exit_code == 0, result.output
-    assert seen == {
-        "build_id": BUILD,
-        "deployed_by": "Ada <ada@example.org>",
-        "deployed_from": "ada-laptop",
-        "health": "passed",
-        "backup": "20261003_220000",
-        "rolled_back": True,
-    }
-
-
-async def test_the_history_reads_newest_first() -> None:
+def test_the_history_reads_newest_first() -> None:
     for build in ("aaa1111", "bbb2222", "ccc3333"):
-        await history.record_start(build)
-    assert [row.build_id for row in await history.recent(limit=2)] == [
+        asyncio.run(history.record_start(build))
+    assert [row["build_id"] for row in _read("history", "--limit", "2")] == [
         "ccc3333",
         "bbb2222",
     ]
@@ -166,7 +140,7 @@ async def test_overseer_shows_each_deploy_and_who_made_the_live_one(
     await history.record_start("aaa1111")
     await history.record_deploy(
         "aaa1111",
-        deployed_by="Ada <ada@example.org>",
+        deployed_by=ADA,
         deployed_from="ada-laptop",
         health="passed",
         backup="20261003_020000",
@@ -186,12 +160,12 @@ async def test_overseer_shows_each_deploy_and_who_made_the_live_one(
         "Back to aaa1111",
     )
     assert (second["by"], second["from"], second["backup"]) == (
-        "Ada <ada@example.org>",
+        ADA,
         "ada-laptop",
         "20261003_020000",
     )
     now = dict(await ui_deployments.now())
-    assert now["Deployed by"] == "Ada <ada@example.org> from ada-laptop"
+    assert now["Deployed by"] == f"{ADA} from ada-laptop"
 
 
 async def test_a_history_it_cannot_read_says_why(
@@ -213,18 +187,40 @@ async def test_a_history_it_cannot_read_says_why(
     assert "Deployed by" not in dict(await ui_deployments.now())
 
 
-def test_deploy_history_prints_the_recent_deploys_as_json(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def recent(limit: int = 50) -> list[Deployment]:
-        return [Deployment(build_id=BUILD, deployed_by="Ada", health="passed")]
-
-    monkeypatch.setattr(history, "recent", recent)
-    result = invoke(["deploy", "history"])
-    assert result.exit_code == 0, result.output
-    (row,) = json.loads(result.output.strip().splitlines()[-1])
-    assert (row["build_id"], row["deployed_by"], row["health"]) == (
-        BUILD,
-        "Ada",
-        "passed",
+def test_aegis_records_an_event_and_reads_them_back_newest_first() -> None:
+    """What ``aegis`` sends, as one JSON argument (it quotes each); what it
+    leaves out is empty."""
+    sent = {
+        "kind": "upload-storage",
+        "outcome": "ok",
+        "summary": "Brought 317 files",
+        "actor": ADA,
+        "origin": "ada-laptop",
+        "started_at": "2026-10-16T21:40:00+00:00",
+        "detail": {"files": 317},
+    }
+    printed("deploy", "event", json.dumps(sent))
+    printed(
+        "deploy", "event", json.dumps({"kind": "restore-drill", "outcome": "failed"})
     )
+
+    newest, older = _read("events")
+
+    assert (newest["kind"], newest["outcome"]) == ("restore-drill", "failed")
+    assert (newest["summary"], newest["detail"]) == ("", {})
+    assert newest["started_at"] == newest["finished_at"]
+    started = datetime.fromisoformat(older.pop("started_at"))
+    assert started.replace(tzinfo=None) == datetime(2026, 10, 16, 21, 40)
+    del sent["started_at"]
+    assert {key: older[key] for key in sent} == sent
+    assert older["finished_at"] is not None
+    assert [e["kind"] for e in _read("events", "--limit", "1")] == ["restore-drill"]
+
+
+async def test_the_latest_of_a_kind() -> None:
+    await history.record_event("offsite", "ok", summary="first")
+    await history.record_event("backup", "ok", summary="other")
+    await history.record_event("offsite", "failed", summary="second")
+    latest = await history.latest_event("offsite")
+    assert latest is not None and latest.summary == "second"
+    assert await history.latest_event("restore-drill") is None

@@ -8,7 +8,7 @@ the app-owned database the suite redirects ``get_async_session`` to, and on
 the dict-backed cache the suite installs.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -222,3 +222,22 @@ async def test_with_no_cache_a_secret_is_still_written_and_read(
     assert await secrets.get("TEST_API_KEY") == KEY
     await secrets.delete("TEST_API_KEY", actor="ops")
     assert await secrets.get("TEST_API_KEY") is None
+
+
+@pytest.mark.usefixtures("holder")
+@pytest.mark.parametrize(
+    ("read", "found"),
+    [
+        (lambda kept: kept.get_many(["TEST_API_KEY"]), {"TEST_API_KEY": None}),
+        (lambda kept: kept.stored(), {}),  # Overseer's list
+    ],
+    ids=["one key", "the list"],
+)
+async def test_a_read_inside_an_open_session_does_not_wait(
+    read: Callable[[store_module.DatabaseStore], Awaitable[Any]], found: Any
+) -> None:
+    """An open session holds the app's one write lock from its first
+    statement (``app.core.db``), a SELECT included. A read here opens its
+    own, and waited the whole busy timeout behind the page that asked for
+    it; it takes no write lock (``read_only``), so it cannot wait."""
+    assert await read(store_module.DatabaseStore()) == found

@@ -29,7 +29,7 @@ from app.components.inference.library import (
 from app.components.inference.ollama import OllamaEngine
 from app.components.inference.splash import SplashEngine
 from app.components.inference.splash_library import SplashLibrary
-from tests._fake_ollama import GB
+from tests._fake_ollama import GB, Answer, recording
 
 SERVING, HERE, WANTED = "owner/Serving-4bit", "owner/Here-4bit", "owner/Wanted-4bit"
 NEXT = "owner/Next-4bit"  # selected, and not started yet
@@ -114,6 +114,19 @@ async def _until(said: Callable[[Shelf], bool]) -> Shelf:
             await asyncio.sleep(0.005)
 
 
+async def _downloading(model: str = WANTED) -> Shelf:
+    """``model`` asked for, and on its way."""
+    await library.ask(SplashEngine, "fetch", model)
+    return await _until(lambda shelf: shelf.fetching is not None)
+
+
+async def _taken(ask: Path) -> None:
+    """The host side has done with what was asked."""
+    async with asyncio.timeout(5):
+        while ask.exists():
+            await asyncio.sleep(0.005)
+
+
 async def test_it_says_what_it_has_offers_and_serves(host: FakeLibrary) -> None:
     shelf = await _until(lambda s: True)
 
@@ -126,8 +139,7 @@ async def test_a_download_says_how_far_it_is_then_the_model_is_there(
     host: FakeLibrary,
 ) -> None:
     """The model serving is never touched: a download only adds one."""
-    await library.ask(SplashEngine, "fetch", WANTED)
-    shelf = await _until(lambda s: s.fetching is not None)
+    shelf = await _downloading()
     assert shelf.fetching is not None
     assert (shelf.fetching.model, shelf.fetching.arrived) == (WANTED, 5 * GB)
     assert shelf.serving == SERVING
@@ -141,8 +153,7 @@ async def test_a_download_says_how_far_it_is_then_the_model_is_there(
 
 
 async def test_a_download_can_be_cancelled(host: FakeLibrary) -> None:
-    await library.ask(SplashEngine, "fetch", WANTED)
-    await _until(lambda s: s.fetching is not None)
+    await _downloading()
 
     await library.ask(SplashEngine, "cancel", WANTED)
     shelf = await _until(lambda s: s.fetching is None)
@@ -154,13 +165,11 @@ async def test_a_download_can_be_cancelled(host: FakeLibrary) -> None:
 async def test_a_cancel_late_for_its_download_leaves_the_next(
     host: FakeLibrary,
 ) -> None:
-    await library.ask(SplashEngine, "fetch", WANTED)
-    await _until(lambda s: s.fetching is not None)
+    await _downloading()
     late = library.Ask(action="cancel", model="owner/Before-4bit")
-    host_file(SplashEngine.NAME, "ask").write_text(late.model_dump_json())
-    async with asyncio.timeout(5):
-        while host_file(SplashEngine.NAME, "ask").exists():
-            await asyncio.sleep(0.005)
+    ask = host_file(SplashEngine.NAME, "ask")
+    ask.write_text(late.model_dump_json())
+    await _taken(ask)
 
     assert not host.stopped
 
@@ -264,9 +273,7 @@ async def test_an_ask_never_written_does_not_block_the_next(
     monkeypatch.setattr("app.components.inference.librarian.WRITE_SECONDS", 0.02)
     empty = host_file(SplashEngine.NAME, "ask")
     empty.touch()
-    async with asyncio.timeout(5):
-        while empty.exists():
-            await asyncio.sleep(0.01)
+    await _taken(empty)
     await library.ask(SplashEngine, "remove", HERE)
 
 
@@ -311,13 +318,28 @@ def test_an_engine_without_a_library_has_none() -> None:
     assert OllamaEngine.library() is None
 
 
-async def test_the_hub_is_searched_for_what_the_engine_reads(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    asked: list[httpx.Request] = []
+Hub = Callable[[Answer], list[httpx.Request]]
 
-    def hub(request: httpx.Request) -> httpx.Response:
-        asked.append(request)
+
+@pytest.fixture
+def hub(monkeypatch: pytest.MonkeyPatch) -> Hub:
+    """Hugging Face answering as it is told, no lab known yet: what it is
+    asked."""
+
+    def stands(answer: Answer) -> list[httpx.Request]:
+        recorded, asked = recording(answer)
+        monkeypatch.setattr(library, "_transport", httpx.MockTransport(recorded))
+        monkeypatch.setattr(library, "_labs", {})
+        monkeypatch.setattr(library, "_labs_after", 0.0)
+        return asked
+
+    return stands
+
+
+async def test_the_hub_is_searched_for_what_the_engine_reads(
+    hub: Hub,
+) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
         found: list[dict[str, Any]] = [
             {
                 "id": "owner/Found-4bit",
@@ -331,7 +353,7 @@ async def test_the_hub_is_searched_for_what_the_engine_reads(
         ]
         return httpx.Response(200, json=found)
 
-    monkeypatch.setattr(library, "_transport", httpx.MockTransport(hub))
+    asked = hub(answer)
 
     found = await library.search(SplashEngine, "glimmer 1.5")
 
@@ -348,10 +370,9 @@ async def test_the_hub_is_searched_for_what_the_engine_reads(
 
 
 async def test_a_hub_that_does_not_answer_says_so(
-    monkeypatch: pytest.MonkeyPatch,
+    hub: Hub,
 ) -> None:
-    down = httpx.MockTransport(lambda request: httpx.Response(503))
-    monkeypatch.setattr(library, "_transport", down)
+    hub(lambda request: httpx.Response(503))
     with pytest.raises(LibraryError, match="Hugging Face"):
         await library.search(SplashEngine, "glimmer")
 
@@ -443,23 +464,19 @@ async def test_splashs_refusal_is_its_own_words(splash: SplashLibrary) -> None:
 
 
 async def test_a_builds_lab_is_who_made_the_model_it_was_built_from(
-    monkeypatch: pytest.MonkeyPatch,
+    hub: Hub,
 ) -> None:
     """Not who uploaded the build. Asked once a repository, its variants
     sharing the answer; one the Hub does not know is its owner's."""
-    asked: list[str] = []
 
-    def hub(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx.Request) -> httpx.Response:
         repo = request.url.path.removeprefix("/api/models/")
-        asked.append(repo)
         if repo == "owner/Gone":
             return httpx.Response(404)
         base = {"models": [{"id": "lab/Model"}]} if repo == "owner/Built" else None
         return httpx.Response(200, json={"id": repo, "baseModels": base})
 
-    monkeypatch.setattr(library, "_transport", httpx.MockTransport(hub))
-    monkeypatch.setattr(library, "_labs", {})
-    monkeypatch.setattr(library, "_labs_after", 0.0)
+    asked = hub(answer)
     wanted = ["owner/Built:Q4", "owner/Built:Q8", "lab/Own", "owner/Gone", "qwen:7b"]
 
     for _ in range(2):
@@ -469,21 +486,17 @@ async def test_a_builds_lab_is_who_made_the_model_it_was_built_from(
             "lab/Own": "lab",
             "owner/Gone": "owner",
         }
-    assert sorted(asked) == ["lab/Own", "owner/Built", "owner/Gone"]
+    assert sorted(request.url.path for request in asked) == [
+        "/api/models/lab/Own",
+        "/api/models/owner/Built",
+        "/api/models/owner/Gone",
+    ]
 
 
 async def test_a_hub_that_is_down_is_not_asked_again_at_once(
-    monkeypatch: pytest.MonkeyPatch,
+    hub: Hub,
 ) -> None:
-    asked: list[str] = []
-
-    def down(request: httpx.Request) -> httpx.Response:
-        asked.append(request.url.path)
-        return httpx.Response(503)
-
-    monkeypatch.setattr(library, "_transport", httpx.MockTransport(down))
-    monkeypatch.setattr(library, "_labs", {})
-    monkeypatch.setattr(library, "_labs_after", 0.0)
+    asked = hub(lambda request: httpx.Response(503))
 
     # Two pages at once, then one more: one of them asks.
     pages = await asyncio.gather(library.labs(["a/B"]), library.labs(["a/B"]))

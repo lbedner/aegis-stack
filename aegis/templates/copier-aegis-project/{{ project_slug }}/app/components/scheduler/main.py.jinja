@@ -29,7 +29,7 @@ from apscheduler.job import Job
 from apscheduler.jobstores.base import ConflictingIdError
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from sqlalchemy import select
-from app.core.db import engine, init_database, db_session
+from app.core.db import engine, init_database
 from app.services.scheduler.orphans import drop_unknown_persisted_jobs
 from app.services.scheduler.execution_log import (
     cancel_stale_running_rows,
@@ -44,53 +44,6 @@ from app.core.schedule import fire_service_job, service_jobs
 from app.services.system import activity
 from .heartbeat import is_heartbeat_event, register_heartbeat_job
 from .resilient import ResilientScheduler
-
-{% if scheduler_backend != "memory" %}
-
-def _cleanup_stale_jobs() -> None:
-    """Remove persisted jobs whose func_ref can no longer be imported.
-
-    This handles Docker volumes persisting jobs from a previous project
-    configuration (e.g., AI service was enabled before but isn't now).
-    """
-    import pickle
-
-    from sqlmodel import text
-
-    try:
-        with db_session() as session:
-            rows = session.exec(
-                text("SELECT id, job_state FROM apscheduler_jobs")
-            ).fetchall()
-
-        stale_ids: list[str] = []
-        for job_id, job_state_bytes in rows:
-            try:
-                state = pickle.loads(job_state_bytes)
-                func_ref = state.get("func", "")
-                if ":" in func_ref:
-                    module_name = func_ref.split(":")[0]
-                    __import__(module_name)
-            except (ImportError, ModuleNotFoundError):
-                stale_ids.append(job_id)
-            except Exception:
-                pass
-
-        if stale_ids:
-            with db_session(autocommit=True) as session:
-                for job_id in stale_ids:
-                    session.exec(
-                        text("DELETE FROM apscheduler_jobs WHERE id = :id"),
-                        params={"id": job_id},
-                    )
-            logger.warning(
-                f"Removed {len(stale_ids)} stale scheduled job(s) "
-                f"from persistent store: {stale_ids}"
-            )
-    except Exception as e:
-        logger.debug(f"Stale job cleanup skipped: {e}")
-
-{% endif %}
 
 
 # Interval jobs count from this fixed start, not from when the process
@@ -194,10 +147,6 @@ def create_scheduler() -> AsyncIOScheduler:
 {% if scheduler_backend != "memory" %}
     # Ensure database is initialized before creating jobstore
     init_database()
-
-    # Clean up stale jobs from persistent store before loading
-    # (handles Docker volume persisting jobs from a previous project config)
-    _cleanup_stale_jobs()
 
     # Configure SQLAlchemy jobstore for persistence
     jobstore = StoredJobs(engine=engine, tablename='apscheduler_jobs')

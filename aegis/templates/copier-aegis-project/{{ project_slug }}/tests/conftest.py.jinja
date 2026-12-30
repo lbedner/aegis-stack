@@ -19,6 +19,10 @@ from tests._provider_keys import PROVIDER_KEY_ENV_VARS
 # LOGFIRE_TOKEN must never arm instrumentation (or ship test spans).
 os.environ["LOGFIRE_TOKEN"] = ""
 
+# A test that makes a git repository makes the same one everywhere: a
+# developer's own settings (signed commits, hooks) stay out of it.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+
 # Same window, same reason: ``app.core.db`` builds its engine at import
 # from ``DATABASE_URL``, and DDL goes through that engine rather than
 # through the session factories the fixtures redirect. Point it at a

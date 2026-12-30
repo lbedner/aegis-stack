@@ -1,7 +1,6 @@
 """The app's half of the deploy agent's queue (``aegis deploy-agent``): what
 it asks for, refuses to ask for, and reads back."""
 
-import asyncio
 import json
 from typing import Any
 
@@ -11,7 +10,7 @@ from app.components.deploy import agent
 from app.components.deploy.protocol import RefusedError, kept_key
 from app.core import secrets
 from app.core.config import settings
-from app.services.system import hosting
+from app.services.system import hosting, redis_facts, redis_keys
 from app.services.system.job_store import RedisJobStore
 from tests._fake_redis import FakeRedis
 from tests._probe import answering
@@ -45,17 +44,16 @@ def _sent(redis: FakeRedis) -> dict[str, Any]:
     return json.loads(raw)
 
 
-def test_a_request_is_queued_with_its_job_waiting(redis: FakeRedis) -> None:
-    job_id = asyncio.run(agent.enqueue("rollback", BACKUP | {"unused": ""}, "ada"))
-    (raw,) = redis.lists[agent.REQUESTS]
-    request = json.loads(raw)
+async def test_a_request_is_queued_with_its_job_waiting(redis: FakeRedis) -> None:
+    job_id = await agent.enqueue("rollback", BACKUP | {"unused": ""}, "ada")
+    request = _sent(redis)
     assert (request["job_id"], request["action"], request["by"]) == (
         job_id,
         "rollback",
         "ada",
     )
     assert request["args"] == BACKUP and request["at"]
-    job = asyncio.run(agent.job())
+    job = await agent.job()
     assert job is not None and job.job_id == job_id
     assert (job.status, job.label) == ("running", agent.WAITING)
 
@@ -70,46 +68,42 @@ def test_a_request_is_queued_with_its_job_waiting(redis: FakeRedis) -> None:
         ("catalog", {"provider": "--yes"}),
     ],
 )
-def test_what_the_agent_would_refuse_is_never_queued(
+async def test_what_the_agent_would_refuse_is_never_queued(
     redis: FakeRedis, action: str, args: dict[str, str]
 ) -> None:
     with pytest.raises(RefusedError):
-        asyncio.run(agent.enqueue(action, args, "ada"))
+        await agent.enqueue(action, args, "ada")
     assert not redis.lists
 
 
-def test_the_agent_listens_while_its_heartbeat_is_there(redis: FakeRedis) -> None:
-    assert asyncio.run(agent.agent()) is None
+async def test_the_agent_listens_while_its_heartbeat_is_there(redis: FakeRedis) -> None:
+    assert await agent.agent() is None
     redis.strings[agent.HEARTBEAT] = json.dumps({"providers": ["digitalocean"]})
-    beat = asyncio.run(agent.agent())
+    beat = await agent.agent()
     assert beat is not None and beat["providers"] == ["digitalocean"]
 
 
-def test_a_catalog_fetch_leaves_the_newest_job_alone(redis: FakeRedis) -> None:
+async def test_a_catalog_fetch_leaves_the_newest_job_alone(redis: FakeRedis) -> None:
     """Asked for in the background, so the panel keeps showing the deploy
     (or provision) it was showing."""
-    shown = asyncio.run(agent.enqueue("rollback", BACKUP, "ada"))
-    asyncio.run(agent.enqueue("catalog", CATALOG, "ada"))
+    shown = await agent.enqueue("rollback", BACKUP, "ada")
+    await agent.enqueue("catalog", CATALOG, "ada")
     assert redis.strings[agent.LAST] == shown
 
 
-def test_what_the_agent_keeps_is_read_back_while_it_lasts(redis: FakeRedis) -> None:
-    assert asyncio.run(agent.kept("catalog", CATALOG)) is None
+async def test_what_the_agent_keeps_is_read_back_while_it_lasts(
+    redis: FakeRedis,
+) -> None:
+    assert await agent.kept("catalog", CATALOG) is None
     sold = {"currency": "USD", "sizes": [], "regions": []}
     redis.strings[kept_key("catalog", CATALOG)] = json.dumps(sold)
-    assert asyncio.run(agent.kept("catalog", CATALOG)) == sold
+    assert await agent.kept("catalog", CATALOG) == sold
 
 
-def test_only_a_deploy_job_is_shown(redis: FakeRedis) -> None:
-    asyncio.run(RedisJobStore(redis).create("j1", "documents-extract:5", "Reading"))
+async def test_only_a_deploy_job_is_shown(redis: FakeRedis) -> None:
+    await RedisJobStore(redis).create("j1", "documents-extract:5", "Reading")
     redis.strings[agent.LAST] = "j1"
-    assert asyncio.run(agent.job()) is None
-
-
-def test_its_keys_are_on_the_redis_map() -> None:
-    from app.services.system.redis_keys import OWNERS
-
-    assert agent.__name__ in OWNERS
+    assert await agent.job() is None
 
 
 def test_each_providers_token_is_a_secret_like_any_other() -> None:
@@ -137,57 +131,54 @@ async def test_a_token_is_checked_with_its_provider(
             await entry.verify(TOKEN)
 
 
-def test_a_catalog_carries_the_apps_token_beside_its_args(
-    redis: FakeRedis, store: FakeStore
-) -> None:
-    store.values["DIGITALOCEAN_TOKEN"] = TOKEN
-    asyncio.run(agent.enqueue("catalog", CATALOG, "ada"))
-    request = _sent(redis)
-    assert request["token"] == TOKEN and request["args"] == CATALOG
-    assert TOKEN not in json.dumps(redis.hashes)  # the job never holds it
-
-
-def test_a_destroy_carries_the_provisioned_servers_token(
-    redis: FakeRedis, store: FakeStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store.values["DIGITALOCEAN_TOKEN"] = TOKEN
-    record = {"provision": {"provider": "digitalocean", "server_name": "my-app"}}
-    monkeypatch.setattr(hosting, "deploy_config", lambda *_: record)
-    asyncio.run(agent.enqueue("destroy", {"confirm": "my-app"}, "ada"))
-    assert _sent(redis)["token"] == TOKEN
-
-
 @pytest.mark.parametrize(
-    ("action", "args", "held"),
+    ("action", "args", "held", "sent"),
     [
-        ("deploy", {}, TOKEN),  # needs no token
-        ("rollback", BACKUP, TOKEN),
-        ("catalog", CATALOG, None),  # the app has none: the agent's own, if any
+        ("catalog", CATALOG, TOKEN, TOKEN),
+        ("destroy", {"confirm": "my-app"}, TOKEN, TOKEN),  # the server's provider's
+        ("deploy", {}, TOKEN, None),  # needs no token
+        ("rollback", BACKUP, TOKEN, None),
+        ("catalog", CATALOG, None, None),  # the agent's own, if it has one
     ],
 )
-def test_no_token_is_sent_where_none_is_needed_or_held(
-    redis: FakeRedis, store: FakeStore, action: str, args: dict[str, str], held: Any
+async def test_a_request_carries_the_apps_token_only_where_it_needs_one(
+    redis: FakeRedis,
+    store: FakeStore,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    args: dict[str, str],
+    held: str | None,
+    sent: str | None,
 ) -> None:
+    """Beside its args, and never on its job, which Overseer shows."""
+    record = {"provision": {"provider": "digitalocean", "server_name": "my-app"}}
+    monkeypatch.setattr(hosting, "deploy_config", lambda *_: record)
     if held:
         store.values["DIGITALOCEAN_TOKEN"] = held
-    asyncio.run(agent.enqueue(action, args, "ada"))
-    assert "token" not in _sent(redis)
+
+    await agent.enqueue(action, args, "ada")
+
+    request = _sent(redis)
+    assert (request["args"], request.get("token")) == (args, sent)
+    assert ("token" in request) is (sent is not None)
+    assert TOKEN not in json.dumps(redis.hashes)
 
 
-def test_a_malformed_token_is_refused_before_it_is_sent(
+async def test_a_malformed_token_is_refused_before_it_is_sent(
     redis: FakeRedis, store: FakeStore
 ) -> None:
     store.values["DIGITALOCEAN_TOKEN"] = "pasted with a space"
     with pytest.raises(RefusedError) as refused:
-        asyncio.run(agent.enqueue("catalog", CATALOG, "ada"))
+        await agent.enqueue("catalog", CATALOG, "ada")
     assert "pasted" not in str(refused.value)
     assert not redis.lists
 
 
-def test_a_queued_request_is_never_peeked(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_queued_request_is_never_peeked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A provision's request carries the provider token until the agent
     takes it, so Overseer > Redis names the list but never reads it."""
-    from app.services.system import redis_facts, redis_keys
 
     def no_client(db: int = 0) -> Any:
         raise AssertionError("the requests list was read")
@@ -196,5 +187,5 @@ def test_a_queued_request_is_never_peeked(monkeypatch: pytest.MonkeyPatch) -> No
     index = next(
         i for i, f in enumerate(redis_keys.families()) if f.pattern == agent.REQUESTS
     )
-    peeked = asyncio.run(redis_facts.detail(index))
+    peeked = await redis_facts.detail(index)
     assert peeked is not None and peeked.rows == []

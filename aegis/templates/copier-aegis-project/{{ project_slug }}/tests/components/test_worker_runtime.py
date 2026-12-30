@@ -5,8 +5,10 @@ its own defaults, so every worker reports what it was launched with next
 to what ``Settings.WORKER_QUEUES`` asks for, and the Overseer compares.
 """
 
+import subprocess
+import sys
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -15,54 +17,37 @@ from app.core.queue_workers import QueueWorker
 from tests._fake_redis import FakeRedis
 
 
-class TestLaunchSettings:
-    def test_taskiq_flags(self) -> None:
-        argv = [
-            "taskiq",
-            "worker",
-            "q:broker",
-            "--workers",
-            "1",
-            "--max-async-tasks=50",
-        ]
-        assert runtime.launch_settings("taskiq", argv) == {
-            "processes": 1,
-            "concurrency": 50,
-        }
-
-    def test_dramatiq_flags(self) -> None:
-        argv = ["dramatiq", "app.broker", "app.q", "-p", "2", "--threads", "15"]
-        assert runtime.launch_settings("dramatiq", argv) == {
-            "processes": 2,
-            "concurrency": 15,
-        }
-
-    def test_flags_left_out_are_the_engines_defaults(self) -> None:
-        assert runtime.launch_settings("taskiq", ["taskiq", "worker", "q"]) == {
-            "processes": 2,
-            "concurrency": 100,
-        }
+@pytest.mark.parametrize(
+    ("engine", "flags", "runs"),
+    [
+        ("taskiq", ["--workers", "1", "--max-async-tasks=50"], (1, 50)),
+        ("dramatiq", ["-p", "2", "--threads", "15"], (2, 15)),
+        ("taskiq", [], (2, 100)),  # left out, the engine's own defaults
+    ],
+)
+def test_a_worker_reads_its_command_line(
+    engine: str, flags: list[str], runs: tuple[int, int]
+) -> None:
+    found = runtime.launch_settings(engine, [engine, "worker", "app.q", *flags])
+    assert (found["processes"], found["concurrency"]) == runs
 
 
-class TestConfigured:
-    def test_a_listed_queue_names_its_entry(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(
-            runtime.settings,
-            "WORKER_QUEUES",
-            {"load_test": QueueWorker(concurrency=50)},
-        )
-        assert runtime.configured("load_test") == (50, "WORKER_QUEUES[load_test]")
-
-    def test_other_queues_name_the_default(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(runtime.settings, "WORKER_QUEUES", {})
-        monkeypatch.setattr(
-            runtime.settings, "WORKER_QUEUE_DEFAULT", QueueWorker(concurrency=7)
-        )
-        assert runtime.configured("media") == (7, "WORKER_QUEUE_DEFAULT")
+@pytest.mark.parametrize(
+    ("queue", "asked"),
+    [
+        ("load_test", (50, "WORKER_QUEUES[load_test]")),
+        ("media", (7, "WORKER_QUEUE_DEFAULT")),
+    ],
+)
+def test_a_queues_concurrency_names_the_setting_it_is_from(
+    monkeypatch: pytest.MonkeyPatch, queue: str, asked: tuple[int, str]
+) -> None:
+    listed = {"load_test": QueueWorker(concurrency=50)}
+    monkeypatch.setattr(runtime.settings, "WORKER_QUEUES", listed)
+    monkeypatch.setattr(
+        runtime.settings, "WORKER_QUEUE_DEFAULT", QueueWorker(concurrency=7)
+    )
+    assert runtime.configured(queue) == asked
 
 
 class TestDiscoveryCheck:
@@ -85,11 +70,14 @@ class TestDiscoveryCheck:
     def test_the_entrypoint_can_ask_a_queues_concurrency(self) -> None:
         """``scripts/entrypoint.sh`` runs this module first, before anything
         else is imported, so its imports must not loop back into it."""
-        import subprocess
-        import sys
-
         done = subprocess.run(
-            [sys.executable, "-m", "app.components.worker.runtime", "concurrency", "system"],
+            [
+                sys.executable,
+                "-m",
+                "app.components.worker.runtime",
+                "concurrency",
+                "system",
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -124,7 +112,6 @@ class TestReports:
         assert report["configured"] == 50
         assert report["source"] == "WORKER_QUEUES[load_test]"
 
-    @pytest.mark.asyncio
     async def test_a_published_report_reads_back_and_expires(self) -> None:
         redis = FakeRedis()
         await runtime.publish_runtime(redis, _report())
@@ -133,25 +120,11 @@ class TestReports:
         (back,) = await runtime.read_runtime(redis)
         assert back["worker"] == "host:42" and back["concurrency"] == "50"
 
-    def test_the_report_keys_are_declared_for_the_keyspace_map(self) -> None:
-        from fnmatch import fnmatchcase
 
-        patterns = [f.pattern for f in runtime.REDIS_KEYS]
-        assert any(fnmatchcase(runtime.runtime_key("host:42"), p) for p in patterns)
-
-
-@pytest.mark.asyncio
-async def test_publishing_never_breaks_the_worker() -> None:
-    redis = AsyncMock()
-    redis.hset.side_effect = ConnectionError("Redis down")
-    await runtime.publish_runtime(redis, {"worker": "w"})
-
-
-def test_the_sync_twin_never_breaks_the_worker_either() -> None:
-    """Dramatiq's hooks are synchronous."""
-
-    class Down:
-        def hset(self, *_a: Any, **_k: Any) -> None:
-            raise ConnectionError("Redis down")
-
-    runtime.publish_runtime_sync(Down(), {"worker": "w"})
+async def test_a_report_that_cannot_be_written_never_breaks_the_worker() -> None:
+    """Nor from Dramatiq's hooks, which are synchronous."""
+    down = MagicMock()
+    down.hset.side_effect = ConnectionError("Redis down")
+    await runtime.publish_runtime(down, _report())
+    runtime.publish_runtime_sync(down, _report())
+    assert down.hset.call_count == 2

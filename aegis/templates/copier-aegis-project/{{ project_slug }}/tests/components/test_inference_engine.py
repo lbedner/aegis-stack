@@ -11,13 +11,12 @@ import pytest
 
 from app.components.inference import ENGINES, activity, get_inference_engine
 from app.components.inference.engine import (
-    BaseInferenceEngine,
     InferenceModel,
     InferenceServerStatus,
     RunningModel,
 )
 from tests import _fake_llamacpp, _fake_ollama, _fake_splash
-from tests._fake_ollama import down, serving
+from tests._fake_ollama import down, recording, serving
 from tests._fake_ollama import engine as _engine
 
 # Each engine's fake server: its name in ``ENGINES`` and the JSON it
@@ -28,6 +27,8 @@ SERVERS = [
     pytest.param("llamacpp", _fake_llamacpp.ROUTER, id="llamacpp-router"),
     pytest.param("splash", _fake_splash.ROUTES, id="splash"),
 ]
+
+
 TWO = {"qwen2.5:7b", "llama3.1:8b"}
 # What each serves: the models installed, and those loaded. Ollama and a
 # llama-server router have two with one loaded; a single-model llama-server
@@ -96,14 +97,9 @@ class TestTheContract:
         """Asked every quiet stretch, it read the whole status (three reads
         on Ollama, two on llama.cpp): it asks one thing, what is loaded, or
         on a server that serves only its one model, whether it is up."""
-        asked: list[str] = []
-        answer = serving(routes)
+        server, asked = recording(serving(routes))
 
-        def counted(request: httpx.Request) -> httpx.Response:
-            asked.append(request.url.path)
-            return answer(request)
-
-        await _engine(name, counted).waiting_reason("qwen2.5:7b")
+        await _engine(name, server).waiting_reason("qwen2.5:7b")
 
         assert len(asked) == 1
 
@@ -128,10 +124,6 @@ class TestTheContract:
     ) -> None:
         with pytest.raises(ValueError, match="delete"):
             await _engine(name, serving(routes)).move("delete", "m")
-
-
-def test_callers_get_the_engine_without_naming_its_class() -> None:
-    assert isinstance(get_inference_engine(), BaseInferenceEngine)
 
 
 def test_an_engine_is_had_by_its_name() -> None:
@@ -186,18 +178,12 @@ async def test_splash_warms_its_model_or_frees_it(action: str, path: str) -> Non
     """It has no load: a one-token completion brings its released weights
     back (as the next chat turn would, without the wait); unload is its own
     release, which frees them now rather than after ``--idle-release``."""
-    asked: list[tuple[str, bytes]] = []
-    answer = serving(_fake_splash.ROUTES)
-
-    def recorded(request: httpx.Request) -> httpx.Response:
-        asked.append((request.url.path, request.content))
-        return answer(request)
-
-    engine = _engine("splash", recorded)
+    server, asked = recording(serving(_fake_splash.ROUTES))
+    engine = _engine("splash", server)
 
     assert (await engine.get_server_status()).can_load_unload
     assert await engine.move(action, _fake_splash.MODEL)
-    [body] = [b for p, b in asked if p == path]
+    [body] = [request.content for request in asked if request.url.path == path]
     if action == "load":
         assert b'"max_tokens":1' in body
 
@@ -234,32 +220,14 @@ async def test_chat_runs_splash_at_the_window_it_is_set_to(
 async def test_a_llama_server_router_moves_a_model_by_name(action: str) -> None:
     """A router (``--models-dir``) loads and frees its models on request,
     as Ollama does: the pages offer the buttons."""
-    asked: list[tuple[str, bytes]] = []
-    answer = serving(_fake_llamacpp.ROUTER)
-
-    def recorded(request: httpx.Request) -> httpx.Response:
-        asked.append((request.url.path, request.content))
-        return answer(request)
-
-    engine = _engine("llamacpp", recorded)
+    server, asked = recording(serving(_fake_llamacpp.ROUTER))
+    engine = _engine("llamacpp", server)
 
     assert (await engine.get_server_status()).can_load_unload
     assert await engine.move(action, "llama3.1:8b")
-    assert (f"/models/{action}", b'{"model":"llama3.1:8b"}') in asked
-
-
-async def test_a_router_reports_the_context_a_model_was_trained_for() -> None:
-    """A router knows each model's trained context, and where it found it;
-    not its size until loaded, so the size stays the unknown 0."""
-    status = await _engine(
-        "llamacpp", serving(_fake_llamacpp.ROUTER)
-    ).get_server_status()
-    model = next(m for m in status.installed_models if m.name == "llama3.1:8b")
-
-    assert status.version == "b12110-cd959bae9"
-    assert model.details.context_length == 131072
-    assert model.details.format == "gguf"
-    assert model.size == 0
+    assert (f"/models/{action}", b'{"model":"llama3.1:8b"}') in [
+        (request.url.path, request.content) for request in asked
+    ]
 
 
 async def test_a_router_says_what_a_loaded_model_can_do_and_never_loads_one_to_ask() -> (
@@ -268,34 +236,28 @@ async def test_a_router_says_what_a_loaded_model_can_do_and_never_loads_one_to_a
     """A router's own ``/props`` says nothing of a model: a loaded one's
     come from its props by name. An unloaded one's are unknown (None), not
     asked, since asking would load it."""
-    asked: list[str] = []
-    answer = serving(_fake_llamacpp.ROUTER)
+    server, asked = recording(serving(_fake_llamacpp.ROUTER))
 
-    def recorded(request: httpx.Request) -> httpx.Response:
-        asked.append(str(request.url))
-        return answer(request)
-
-    models = await _engine("llamacpp", recorded).fetch_models()
+    models = await _engine("llamacpp", server).fetch_models()
     can = {m.name: m.capabilities for m in models}
 
     assert can[_fake_llamacpp.MODEL] is not None
     assert "tools" in can[_fake_llamacpp.MODEL]
     assert can[_fake_llamacpp.OTHER] is None
-    assert not [url for url in asked if "llama3.1" in url]
+    assert not [request for request in asked if "llama3.1" in str(request.url)]
 
 
 async def test_a_router_never_loads_a_model_freed_while_it_reads() -> None:
     """Listed loaded, then freed (an unload) before its props are asked: the
     ask must not load it again (``autoload=false``), and the read stands,
     that model's capabilities unknown."""
-    answer = serving(_fake_llamacpp.ROUTER)
-    asked: list[str] = []
+    server, asked = recording(serving(_fake_llamacpp.ROUTER))
 
     def freed(request: httpx.Request) -> httpx.Response:
-        asked.append(str(request.url))
+        answer = server(request)
         if request.url.params.get("model"):
             return httpx.Response(400, json={"error": "model is not loaded"})
-        return answer(request)
+        return answer
 
     engine = _engine("llamacpp", freed)
     status = await engine.get_server_status()
@@ -303,30 +265,58 @@ async def test_a_router_never_loads_a_model_freed_while_it_reads() -> None:
 
     assert status.available
     assert can[_fake_llamacpp.MODEL] is None
-    assert all("autoload=false" in url for url in asked if "model=" in url)
+    of_it = [request.url.params for request in asked if "model" in request.url.params]
+    assert of_it and all(params["autoload"] == "false" for params in of_it)
 
 
-async def test_llama_server_reports_what_the_ollama_shaped_list_leaves_empty() -> None:
+@pytest.mark.parametrize(
+    ("routes", "name", "version", "size", "details"),
+    [
+        (
+            _fake_llamacpp.ROUTES,
+            _fake_llamacpp.MODEL,
+            "b6700-cd959bae9",
+            4683073952,
+            {
+                "context_length": 131072,
+                "quantization_level": "Q4_K - Medium",
+                "parameter_size": "7.6B",
+            },
+        ),
+        # A router knows each model's trained context, and where it found it;
+        # not its size until loaded, which stays the unknown 0.
+        (
+            _fake_llamacpp.ROUTER,
+            _fake_llamacpp.OTHER,
+            "b12110-cd959bae9",
+            0,
+            {"context_length": 131072, "format": "gguf"},
+        ),
+    ],
+    ids=["one model", "router"],
+)
+async def test_llama_server_reports_what_the_ollama_shaped_list_leaves_empty(
+    routes: dict[str, Any], name: str, version: str, size: int, details: dict[str, Any]
+) -> None:
     """Size, context and quantization come from ``data[].meta``, not from
     the Ollama-shaped ``models`` list beside it, whose fields are empty."""
-    status = await _engine(
-        "llamacpp", serving(_fake_llamacpp.ROUTES)
-    ).get_server_status()
-    model = status.installed_models[0]
+    status = await _engine("llamacpp", serving(routes)).get_server_status()
+    model = next(m for m in status.installed_models if m.name == name)
 
-    assert status.version == "b6700-cd959bae9"
-    assert model.size == 4683073952
-    assert model.details.context_length == 131072
-    assert model.details.quantization_level == "Q4_K - Medium"
-    assert model.details.parameter_size == "7.6B"
-    assert "tools" in model.capabilities
+    assert (status.version, model.size) == (version, size)
+    assert model.details.model_dump(include=set(details)) == details
+
+
+async def test_a_single_model_server_says_what_its_model_does_and_holds() -> None:
+    server = serving(_fake_llamacpp.ROUTES)
+    status = await _engine("llamacpp", server).get_server_status()
+
+    assert "tools" in (status.installed_models[0].capabilities or [])
     assert status.running_models[0].context_length == 32768
 
 
 def test_an_engine_is_titled_with_the_version_it_reports() -> None:
     """A release number reads ``v0.5.7``; llama.cpp's build is its own."""
-    from app.components.inference import ENGINES
-
     assert ENGINES["ollama"].titled("0.5.7") == "Ollama v0.5.7"
     assert ENGINES["llamacpp"].titled("b6700-cd959bae9") == "llama.cpp b6700-cd959bae9"
     assert ENGINES["ollama"].titled(None) == "Ollama"

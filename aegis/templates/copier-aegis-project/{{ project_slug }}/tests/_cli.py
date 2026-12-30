@@ -33,3 +33,10 @@ def invoke(args: list[str], input: str | None = None) -> SimpleNamespace:
         sys.stdout.flush()
         output = stdout.getvalue().decode()
     return SimpleNamespace(exit_code=code, output=output)
+
+
+def printed(*args: str) -> str:
+    """What the command printed, having succeeded."""
+    result = invoke(list(args))
+    assert result.exit_code == 0, result.output
+    return result.output

@@ -20,7 +20,7 @@ from app.services.load_test.api.models import (
     ErrorSample,
     RouteInfo,
 )
-from tests._cli import invoke
+from tests._cli import invoke, printed
 
 CLI = "app.cli.api_load_test"
 
@@ -97,15 +97,8 @@ def _accounts(monkeypatch: pytest.MonkeyPatch, has: str) -> None:
     monkeypatch.setattr(f"{CLI}_auth.email_for", str)
 
 
-def _printed(*args: str) -> str:
-    """What ``api-load-test <args>`` printed, having succeeded."""
-    result = invoke(["api-load-test", *args])
-    assert result.exit_code == 0, result.output
-    return result.output
-
-
 def _run(*args: str) -> str:
-    return _printed("run", *args, "-n", "10", "-c", "2", "--in-process")
+    return printed("api-load-test", "run", *args, "-n", "10", "-c", "2", "--in-process")
 
 
 def _config(service: MagicMock) -> APILoadTestConfiguration:
@@ -128,7 +121,7 @@ def _config(service: MagicMock) -> APILoadTestConfiguration:
 def test_help_says_what_each_command_takes(
     command: tuple[str, ...], says: tuple[str, ...]
 ) -> None:
-    said = _printed(*command, "--help")
+    said = printed("api-load-test", *command, "--help")
     assert [word for word in says if word not in said] == []
 
 
@@ -147,11 +140,11 @@ class TestListCommand:
             path_params=["user_id"],
         )
         routes.return_value = [health]
-        said = _printed("list")
+        said = printed("api-load-test", "list")
         assert "GET" in said and "/health" in said and "PARAMS" not in said
 
         routes.return_value = [health, user]
-        said = _printed("list")
+        said = printed("api-load-test", "list")
         assert "POST" in said and "/users/{user_id}" in said and "PARAMS" in said
 
     def test_list_passes_auth_dependency_when_available(
@@ -162,14 +155,14 @@ class TestListCommand:
         ``no`` and the table lies."""
         dependency = object()
         monkeypatch.setattr(f"{CLI}._get_auth_dependency", lambda: dependency)
-        assert "No routes discovered" in _printed("list")
+        assert "No routes discovered" in printed("api-load-test", "list")
         assert routes.call_args.kwargs["auth_dependency"] is dependency
 
     def test_list_json_output(self, routes: MagicMock) -> None:
         routes.return_value = [
             RouteInfo(method="GET", path="/health", requires_auth=False, tags=[]),
         ]
-        (route,) = json.loads(_printed("list", "--json"))
+        (route,) = json.loads(printed("api-load-test", "list", "--json"))
         assert (route["method"], route["path"]) == ("GET", "/health")
 
 
@@ -310,13 +303,13 @@ class TestKeptRuns:
         self, service: MagicMock
     ) -> None:
         service.get_result = AsyncMock(side_effect=[_make_result("found"), None])
-        assert "found" in _printed("results", "found")
+        assert "found" in printed("api-load-test", "results", "found")
         assert invoke(["api-load-test", "results", "missing"]).exit_code == 1
 
     def test_recent_lists_runs_up_to_its_limit(self, service: MagicMock) -> None:
         runs = [_make_result("r1"), _make_result("r2")]
         service.list_recent = AsyncMock(side_effect=[runs, []])
-        said = _printed("recent", "--limit", "3")
+        said = printed("api-load-test", "recent", "--limit", "3")
         assert "r1" in said and "r2" in said
         service.list_recent.assert_awaited_once_with(3)
-        assert "No recent test runs" in _printed("recent")
+        assert "No recent test runs" in printed("api-load-test", "recent")

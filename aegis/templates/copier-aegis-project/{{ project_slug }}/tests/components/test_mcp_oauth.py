@@ -49,11 +49,11 @@ def client(
     return async_client_with_db
 
 
-def _register(client: TestClient) -> str:
+def _register(client: TestClient, callback: str = CALLBACK) -> str:
     response = client.post(
         f"{http.PATH}/register",
         json={
-            "redirect_uris": [CALLBACK],
+            "redirect_uris": [callback],
             "client_name": "Claude Code",
             "token_endpoint_auth_method": "none",
             "grant_types": ["authorization_code", "refresh_token"],
@@ -66,14 +66,19 @@ def _register(client: TestClient) -> str:
     return response.json()["client_id"]
 
 
-def _ask(client: TestClient, client_id: str, scope: str = "read propose") -> str:
+def _ask(
+    client: TestClient,
+    client_id: str,
+    scope: str = "read propose",
+    callback: str = CALLBACK,
+) -> str:
     """Where the client's authorize request sends the browser."""
     response = client.get(
         f"{http.PATH}/authorize",
         params={
             "response_type": "code",
             "client_id": client_id,
-            "redirect_uri": CALLBACK,
+            "redirect_uri": callback,
             "code_challenge": CHALLENGE,
             "code_challenge_method": "S256",
             "state": "kept",
@@ -113,6 +118,11 @@ def _token(client: TestClient, client_id: str, code: str) -> str:
     return exchanged.json()["access_token"]
 
 
+def _signed_in(client: TestClient, client_id: str, headers: dict[str, str]) -> str:
+    """The token of a client whose person signed in and allowed it."""
+    return _token(client, client_id, _allowed(client, client_id, headers))
+
+
 def _offered(html: str) -> list[str | None]:
     """The scopes the Allow page offers, in order."""
     return [b.get("value") for b in select(html, "button[name=scope]")]
@@ -142,13 +152,16 @@ def test_the_url_alone_says_how_to_sign_in(client: TestClient) -> None:
     assert set(found.json()["scopes_supported"]) == set(tokens.SCOPES)
 
 
-def test_signed_out_the_allow_page_goes_to_sign_in_first(client: TestClient) -> None:
+def test_signed_out_nobody_sees_the_allow_page_or_answers_it(
+    client: TestClient,
+) -> None:
     page = _ask(client, _register(client))
 
     response = client.get(page, headers={"accept": "text/html"})
 
     assert response.status_code == 303
     assert response.headers["location"].startswith("/login?next=")
+    assert client.post(page, data={"scope": "read"}).status_code == 401
 
 
 async def test_allowed_the_client_gets_a_token_of_the_persons(
@@ -180,7 +193,11 @@ async def test_allowed_the_client_gets_a_token_of_the_persons(
 
     row = await tokens.resolve(async_db_session, value)
     assert row is not None
-    assert (row.user_id, row.scope, row.name) == (acting_owner_user_id, "read", "Claude Code")
+    assert (row.user_id, row.scope, row.name) == (
+        acting_owner_user_id,
+        "read",
+        "Claude Code",
+    )
     access = await oauth.McpAuth().verify_token(value)
     assert access is not None
     assert access.claims and access.claims["user_id"] == acting_owner_user_id
@@ -194,24 +211,7 @@ def test_a_callback_elsewhere_is_named(
     """Sent somewhere off this computer, the page names where, to deny a
     sign-in the person did not start."""
     far = "https://agent.example.com/callback"
-    response = client.post(
-        f"{http.PATH}/register",
-        json={
-            "redirect_uris": [far],
-            "client_name": "Far",
-            "token_endpoint_auth_method": "none",
-        },
-    )
-    page = client.get(
-        f"{http.PATH}/authorize",
-        params={
-            "response_type": "code",
-            "client_id": response.json()["client_id"],
-            "redirect_uri": far,
-            "code_challenge": CHALLENGE,
-            "code_challenge_method": "S256",
-        },
-    ).headers["location"]
+    page = _ask(client, _register(client, far), callback=far)
 
     html = client.get(page, headers=auth_headers).text
 
@@ -228,12 +228,6 @@ def test_no_other_site_may_frame_the_allow_page(
     headers = client.get(page, headers=auth_headers).headers
 
     assert "frame-ancestors 'none'" in headers["content-security-policy"]
-
-
-def test_signed_out_nobody_answers_the_allow_page(client: TestClient) -> None:
-    page = _ask(client, _register(client))
-
-    assert client.post(page, data={"scope": "read"}).status_code == 401
 
 
 @pytest.mark.parametrize(
@@ -288,9 +282,9 @@ async def test_signing_in_again_retires_the_last_token(
     """A client signed in again (a reconnect) leaves one live token, not one
     per sign-in."""
     client_id = _register(client)
-    first = _token(client, client_id, _allowed(client, client_id, auth_headers))
+    first = _signed_in(client, client_id, auth_headers)
 
-    second = _token(client, client_id, _allowed(client, client_id, auth_headers))
+    second = _signed_in(client, client_id, auth_headers)
 
     assert await tokens.resolve(async_db_session, first) is None
     assert await tokens.resolve(async_db_session, second) is not None
@@ -301,7 +295,7 @@ async def test_the_client_can_revoke_its_token(
 ) -> None:
     """Signing out of a client (the standard revoke) ends its token."""
     client_id = _register(client)
-    value = _token(client, client_id, _allowed(client, client_id, auth_headers))
+    value = _signed_in(client, client_id, auth_headers)
 
     revoked = client.post(
         f"{http.PATH}/revoke",

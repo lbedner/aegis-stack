@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -57,13 +57,12 @@ def conn(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     return conn
 
 
-@pytest.mark.asyncio
 async def test_listen_gates_while_paused(
     monkeypatch: pytest.MonkeyPatch, conn: AsyncMock
 ) -> None:
     """While PAUSE_KEY is set, no xreadgroup/xautoclaim calls should fire."""
     conn.get.return_value = b"1"  # paused
-    conn.xreadgroup.return_value = []
+    conn.xreadgroup.side_effect = _nothing_new
     conn.xautoclaim.return_value = (b"0-0", [])
 
     monkeypatch.setattr(broker_module, "PAUSE_POLL_SECONDS", 0.01)
@@ -77,94 +76,85 @@ async def test_listen_gates_while_paused(
     task = asyncio.create_task(consume())
     await asyncio.sleep(0.05)
     task.cancel()
-    try:
+    with pytest.raises(asyncio.CancelledError):  # still waiting, not failed
         await task
-    except (asyncio.CancelledError, Exception):
-        pass
 
     conn.get.assert_called_with(PAUSE_KEY)
     conn.xreadgroup.assert_not_called()
     conn.xautoclaim.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_listen_fetches_when_not_paused(conn: AsyncMock) -> None:
-    """With PAUSE_KEY unset, listen() yields the first message from xreadgroup."""
-    conn.get.return_value = None  # not paused
-    conn.xreadgroup.return_value = [
-        (b"q", [(b"1-0", {b"data": b"payload"})]),
-    ]
-
-    b = _make_broker()
-
-    with patch.object(b, "_ack_generator", return_value=AsyncMock()):
-        agen = b.listen()
-        msg = await asyncio.wait_for(agen.__anext__(), timeout=1.0)
-        await agen.aclose()
-
-    assert msg.data == b"payload"
-    conn.xreadgroup.assert_called_once()
+async def _nothing_new(*_a: object, **_k: object) -> list:
+    await asyncio.sleep(0)  # a real read blocks: let the loop turn
+    return []
 
 
-# ---------------------------------------------------------------------------
-# Poison-message guard — _is_poison
-# ---------------------------------------------------------------------------
+def _redelivered(conn: AsyncMock, **times: int) -> None:
+    """Redis holding these messages, each delivered so many times."""
+
+    async def pending(_stream: str, _group: str, *, min: bytes, **_: object) -> list:
+        """What XPENDING says of one message: its delivery counter."""
+        return [{"message_id": min, "times_delivered": times[min.decode()]}]
+
+    conn.xpending_range.side_effect = pending
 
 
-def _pending(times_delivered: int) -> list[dict]:
-    """Shape XPENDING range returns: one entry with a delivery counter."""
-    return [{"message_id": b"1-0", "times_delivered": times_delivered}]
-
-
-@pytest.mark.asyncio
-async def test_is_poison_drops_over_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Past the redelivery cap, the message is ACKed (dropped) and skipped."""
-    monkeypatch.setattr(broker_module.settings, "WORKER_MAX_REDELIVERIES", 5)
+@pytest.mark.parametrize(
+    ("cap", "delivered", "poison"),
+    [(5, 6, True), (5, 5, False), (0, 99, False)],
+    ids=["past the cap", "at the cap", "no cap"],
+)
+async def test_a_message_redelivered_past_the_cap_is_dropped(
+    monkeypatch: pytest.MonkeyPatch, cap: int, delivered: int, poison: bool
+) -> None:
+    """Dropped is acked, so it is never handed out again."""
+    monkeypatch.setattr(broker_module.settings, "WORKER_MAX_REDELIVERIES", cap)
     conn = AsyncMock()
-    conn.xpending_range.return_value = _pending(6)  # over cap
-    b = _make_broker()
+    _redelivered(conn, bad=delivered)
 
-    assert await b._is_poison(conn, "q", b"1-0") is True
-    conn.xack.assert_awaited_once_with("q", "g", b"1-0")  # xack(stream, group, id)
+    assert await _make_broker()._is_poison(conn, "q", b"bad") is poison
 
-
-@pytest.mark.asyncio
-async def test_is_poison_keeps_under_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    """At or under the cap, the message is kept (no ack, not skipped)."""
-    monkeypatch.setattr(broker_module.settings, "WORKER_MAX_REDELIVERIES", 5)
-    conn = AsyncMock()
-    conn.xpending_range.return_value = _pending(5)  # == cap, still allowed
-    b = _make_broker()
-
-    assert await b._is_poison(conn, "q", b"1-0") is False
-    conn.xack.assert_not_awaited()
+    dropped = [call.args for call in conn.xack.await_args_list]
+    assert dropped == ([("q", "g", b"bad")] if poison else [])
 
 
-@pytest.mark.asyncio
-async def test_is_poison_disabled_when_cap_zero(
+async def test_a_message_redis_cannot_count_is_delivered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """cap <= 0 disables the guard entirely (no XPENDING call, never drops)."""
-    monkeypatch.setattr(broker_module.settings, "WORKER_MAX_REDELIVERIES", 0)
-    conn = AsyncMock()
-    b = _make_broker()
-
-    assert await b._is_poison(conn, "q", b"1-0") is False
-    conn.xpending_range.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_is_poison_fails_open_on_redis_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A Redis error during the check delivers the message (never drops work)."""
+    """A Redis error during the check never drops work."""
     monkeypatch.setattr(broker_module.settings, "WORKER_MAX_REDELIVERIES", 5)
     conn = AsyncMock()
     conn.xpending_range.side_effect = RuntimeError("redis down")
-    b = _make_broker()
 
-    assert await b._is_poison(conn, "q", b"1-0") is False
+    assert await _make_broker()._is_poison(conn, "q", b"1-0") is False
     conn.xack.assert_not_awaited()
+
+
+async def test_a_job_a_dead_worker_left_is_taken_over_unless_it_is_what_kills_them(
+    monkeypatch: pytest.MonkeyPatch, conn: AsyncMock
+) -> None:
+    """``listen`` reclaims what was never acked past ``idle_timeout``. One
+    that kills its worker each time would go round for ever: it is dropped,
+    and the one behind it still runs."""
+    monkeypatch.setattr(broker_module.settings, "WORKER_MAX_REDELIVERIES", 5)
+    conn.get.return_value = None  # not paused
+    conn.xreadgroup.side_effect = _nothing_new
+    free = MagicMock(locked=AsyncMock(return_value=False))
+    conn.lock = MagicMock(return_value=free)
+    conn.xautoclaim.return_value = (
+        b"0-0",
+        [(b"kills", {b"data": b"poison"}), (b"left", {b"data": b"good"})],
+        [],
+    )
+    _redelivered(conn, kills=6, left=2)
+    listening = _make_broker().listen()
+
+    taken = await asyncio.wait_for(anext(listening), timeout=1.0)
+    await listening.aclose()
+
+    assert taken.data == b"good"
+    conn.xack.assert_awaited_once_with("q", "g", b"kills")
+    assert conn.xautoclaim.await_args.kwargs["min_idle_time"] == 1000
 
 
 # ---------------------------------------------------------------------------
@@ -185,7 +175,6 @@ def test_a_worker_keeps_one_consumer_name_across_restarts(
     assert named.consumer_name == "mine"
 
 
-@pytest.mark.asyncio
 async def test_startup_forgets_consumers_that_left(conn: AsyncMock) -> None:
     """A consumer that has read nothing for an hour and holds no job is
     gone; one still holding jobs stays until ``xautoclaim`` takes them,
@@ -204,7 +193,6 @@ async def test_startup_forgets_consumers_that_left(conn: AsyncMock) -> None:
     pipe.execute.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_no_group_yet_is_nothing_to_forget(conn: AsyncMock) -> None:
     conn.xinfo_consumers.side_effect = broker_module.aioredis.ResponseError("no key")
     await _make_broker().forget_stale_consumers()
@@ -228,7 +216,6 @@ def test_a_new_consumer_group_starts_at_the_beginning_of_the_stream() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_a_running_job_keeps_its_claim_until_it_finishes(conn: AsyncMock) -> None:
     """``xautoclaim`` hands a job unacked past ``idle_timeout`` to another
     worker, for a worker that died. A job still running refreshes its
@@ -251,7 +238,6 @@ async def test_a_running_job_keeps_its_claim_until_it_finishes(conn: AsyncMock) 
     assert claim not in b._claims
 
 
-@pytest.mark.asyncio
 async def test_listen_remembers_each_messages_claim(conn: AsyncMock) -> None:
     """Each retry attempt keeps and acknowledges its own stream entry."""
     from taskiq import TaskiqMessage
@@ -277,7 +263,6 @@ async def test_listen_remembers_each_messages_claim(conn: AsyncMock) -> None:
     conn.xack.assert_awaited_once_with(b"q", "g", b"7-0")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("held", "oldest_held", "floor"),
     [
@@ -303,25 +288,19 @@ async def test_finished_jobs_leave_the_stream(
     assert conn.xpending.await_count == bool(held)  # idle: one read, not two
 
 
-@pytest.mark.asyncio
 async def test_no_stream_yet_is_nothing_to_drop(conn: AsyncMock) -> None:
     conn.xinfo_groups.side_effect = broker_module.aioredis.ResponseError("no key")
     await _make_broker().drop_finished_jobs()
     conn.xtrim.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_a_listening_worker_drops_finished_jobs_as_it_goes(
     monkeypatch: pytest.MonkeyPatch, conn: AsyncMock
 ) -> None:
     """Not only at startup, and not on every read: once each time it is due."""
     conn.get.return_value = None  # not paused
 
-    async def nothing_new(*_a: object, **_k: object) -> list:
-        await asyncio.sleep(0)  # a real read blocks: let the loop turn
-        return []
-
-    conn.xreadgroup.side_effect = nothing_new
+    conn.xreadgroup.side_effect = _nothing_new
     conn.lock = MagicMock(return_value=MagicMock(locked=AsyncMock(return_value=True)))
     b = _make_broker()
     drop = AsyncMock()

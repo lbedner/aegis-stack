@@ -137,6 +137,9 @@ async def reload_if_server_restarted(page: Any) -> bool:
     update, so it still answers on a stale session; that is the same
     property ``launch_url`` relies on to steer the reload.
 
+    The tab is stamped with this process's id before it is sent off: left
+    with the old one, every reconnect after it would reload it again.
+
     Returns True when the page was sent to reload, so the caller can stop
     setting up a session that is about to be replaced. Any failure here
     returns False: a connect must never be blocked by this check, and the
@@ -144,7 +147,10 @@ async def reload_if_server_restarted(page: Any) -> bool:
     """
     try:
         seen = await page.client_storage.get_async(BOOT_ID_KEY)
-        if seen is not None and seen != BOOT_ID:
+        if seen == BOOT_ID:
+            return False
+        await page.client_storage.set_async(BOOT_ID_KEY, BOOT_ID)
+        if seen is not None:
             logger.warning(
                 "Tab predates this webserver process; reloading before it renders",
                 seen_boot_id=seen,
@@ -152,8 +158,6 @@ async def reload_if_server_restarted(page: Any) -> bool:
             )
             await handle_corrupt_session(page)
             return True
-        if seen != BOOT_ID:
-            await page.client_storage.set_async(BOOT_ID_KEY, BOOT_ID)
     except Exception as e:
         logger.debug(f"Boot-id check unavailable ({e}); relying on loop detection")
     return False

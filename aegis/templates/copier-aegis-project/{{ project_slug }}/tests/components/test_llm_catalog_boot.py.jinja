@@ -1,37 +1,61 @@
 {%- if include_ai and ai_backend != "memory" and include_inference %}
-"""The boot sync of the catalog (``startup/llm_catalog.py``): it asks about
-the picked model's engine, not ``.env``'s."""
+"""The boot sync of the catalog (``startup/llm_catalog.py``): whether the
+picked model's engine has its models in it, not ``.env``'s, and the sync
+that follows."""
 
 from contextlib import nullcontext
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from app.components.backend.startup import llm_catalog
+from app.components.inference.engine import NoEngine
+from app.core.config import settings
+from app.services.ai.service import active_model
 
-async def test_boot_asks_about_the_engine_of_the_model_picked(
+
+@pytest.mark.parametrize(
+    ("engine", "held", "asked", "synced"),
+    [
+        ("llamacpp", True, "splash", False),
+        ("llamacpp", False, "splash", True),  # a fresh picker is empty
+        (NoEngine.NAME, True, None, True),  # a former engine's, to turn off
+        (NoEngine.NAME, False, None, False),
+    ],
+    ids=["present", "absent", "no chat server, old models", "no chat server"],
+)
+async def test_boot_syncs_what_the_picked_models_engine_lacks(
     monkeypatch: pytest.MonkeyPatch,
+    engine: str,
+    held: bool,
+    asked: str | None,
+    synced: bool,
 ) -> None:
     """Startup hooks run in no set order: read before the pick was applied,
-    it asked about .env's engine on every boot, whatever was picked."""
-    from app.components.backend.startup import llm_catalog
-    from app.core.config import settings
-    from app.services.ai.service import active_model
-
-    monkeypatch.setattr(settings, "INFERENCE_ENGINE", "llamacpp")
+    it asked about .env's engine on every boot, whatever was picked. With no
+    chat model server there is none to register."""
+    monkeypatch.setattr(settings, "INFERENCE_ENGINE", engine)
     monkeypatch.setattr(settings, "AI_PROVIDER", "openai")
 
-    async def picked(live: Any) -> bool:
+    async def pick(live: Any) -> bool:
         monkeypatch.setattr(live, "AI_PROVIDER", "splash")
         return True
 
-    asked: list[str | None] = []
+    looked: list[str | None] = []
+    syncs: list[dict[str, Any]] = []
 
     def present(session: Any, engine: str | None = None) -> bool:
-        asked.append(engine)
-        return True
+        looked.append(engine)
+        return held
 
-    monkeypatch.setattr(active_model, "sync_from_db", picked)
+    async def sync(session: Any, **how: Any) -> SimpleNamespace:
+        syncs.append(how)
+        return SimpleNamespace(models_added=1)
+
+    monkeypatch.setattr(active_model, "sync_from_db", pick)
     monkeypatch.setattr(llm_catalog, "local_models_present", present)
+    monkeypatch.setattr(llm_catalog, "sync_llm_catalog", sync)
 {%- if database_engine == "postgres" %}
     # On Postgres the boot also fills an empty catalog: not this test's.
     monkeypatch.setattr(llm_catalog, "catalog_is_populated", lambda session: True)
@@ -40,6 +64,7 @@ async def test_boot_asks_about_the_engine_of_the_model_picked(
 
     await llm_catalog.seed_llm_catalog()
 
-    assert asked == ["splash"]
+    assert looked == [asked]
+    assert syncs == [{"mode": "chat", "source": "local"}] * synced
 
 {%- endif %}

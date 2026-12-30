@@ -6,12 +6,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import subprocess
 
 import pytest
 
 from app.components.runner.client import Runner
 from scripts import runner_folders
+from tests._runner import a_repository, git
 
 
 @pytest.fixture(autouse=True)
@@ -28,19 +28,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    return _repository(tmp_path / "service")
-
-
-def _git(repo: Path, *args: str) -> None:
-    who = ["-c", "user.name=a", "-c", "user.email=a@example.com"]
-    subprocess.run(["git", "-C", str(repo), *who, *args], check=True)
-
-
-def _repository(folder: Path) -> Path:
-    folder.mkdir()
-    _git(folder, "init", "-q")
-    _git(folder, "commit", "-q", "--allow-empty", "-m", "first")
-    return folder
+    return a_repository(tmp_path / "service")
 
 
 def _set_up(**env: object) -> None:
@@ -91,7 +79,7 @@ def test_a_folder_that_is_a_worktree_brings_the_history_it_is_of(
     name: str, repo: Path, tmp_path: Path
 ) -> None:
     linked = tmp_path / "linked"
-    _git(repo, "worktree", "add", "-q", str(linked))
+    git(repo, "worktree", "add", "-q", str(linked))
     _set_up(**{name: linked})
 
     assert {str(linked), str(repo / ".git")} <= set(_mounted())

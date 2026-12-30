@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import sqlalchemy as sa
 
 from aegis.core import migration_generator
 from aegis.core.component_files import get_template_path
@@ -20,6 +21,7 @@ from aegis.core.migration_spec import collect_migrations
 from aegis.core.render_diff import build_template_env
 from aegis.core.services import SERVICES
 from tests.core._compose import render
+from tests.core._data_after import run_data_after
 
 AUTH = {"include_auth": True}
 BLOG = {"include_blog": True}
@@ -101,8 +103,11 @@ NEEDED: list[tuple[dict[str, Any], list[str]]] = [
     ({"include_research": True}, ["research"]),
     ({"include_meetings": True}, ["meetings"]),
     ({"include_insights": True}, ["insights"]),
-    (PAYMENT, ["payment"]),
-    (AUTH | PAYMENT, [*AUTH_TABLES, "payment", "payment_auth_link"]),
+    (PAYMENT, ["payment", "payment_every_plan"]),
+    (
+        AUTH | PAYMENT,
+        [*AUTH_TABLES, "payment", "payment_auth_link", "payment_every_plan"],
+    ),
     (SCHEDULER | {"scheduler_backend": "postgres"}, ["scheduler"]),
     (SCHEDULER | {"scheduler_backend": "sqlite"}, ["scheduler"]),
     (SCHEDULER | {"scheduler_backend": "memory"}, []),
@@ -149,6 +154,26 @@ def test_so_do_a_components(part: str, model: str) -> None:
     text = render(name, database_engine="postgres")
     assert text.count(named) == text.count("table=True") > 0
     assert named not in render(name, database_engine="sqlite")
+
+
+def test_a_customer_can_have_a_second_plan_once_it_has_run(conn: sa.Connection) -> None:
+    """The index that refused one is gone, and a project made without it
+    runs the same revision. Undone, there is one for the revision that made
+    it to drop, and it refuses nobody."""
+    conn.exec_driver_sql("CREATE TABLE payment_subscription (customer_id INTEGER)")
+    conn.exec_driver_sql(
+        "CREATE UNIQUE INDEX uq_payment_subscription_active_per_customer "
+        "ON payment_subscription (customer_id)"
+    )
+    spec = MIGRATION_SPECS["payment_every_plan"]
+    up, down = map(migration_generator._data_lines, (spec.data_sql, spec.undo_sql))
+
+    for _ in range(2):
+        run_data_after(conn, up)
+
+    conn.exec_driver_sql("INSERT INTO payment_subscription VALUES (1), (1)")
+    run_data_after(conn, down)
+    conn.exec_driver_sql("DROP INDEX uq_payment_subscription_active_per_customer")
 
 
 def _project(root: Path, revisions: list[str] | None) -> Path:

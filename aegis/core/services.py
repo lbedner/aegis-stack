@@ -40,6 +40,7 @@ from .migration_generator import (
     MEETINGS_MIGRATION,
     ORG_MIGRATION,
     PAYMENT_AUTH_LINK_MIGRATION,
+    PAYMENT_EVERY_PLAN_MIGRATION,
     PAYMENT_MIGRATION,
     RESEARCH_MIGRATION,
     SENTIMENT_MIGRATION,
@@ -1285,7 +1286,11 @@ SERVICES: dict[str, ServiceSpec] = {
             ],
         ),
         # R4-A: migrations declared on the spec.
-        migrations=[PAYMENT_MIGRATION, PAYMENT_AUTH_LINK_MIGRATION],
+        migrations=[
+            PAYMENT_MIGRATION,
+            PAYMENT_AUTH_LINK_MIGRATION,
+            PAYMENT_EVERY_PLAN_MIGRATION,
+        ],
         pyproject_deps=[
             "alembic==1.16.5",
             "stripe>=11.0.0,<16",

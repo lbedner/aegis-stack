@@ -134,6 +134,20 @@
   dropped and came back.
 - **A meeting's notes appear by themselves when the bot runs on the worker.**
   Its page stopped following the moment the bot left, before they were written.
+- **Every subscription Stripe charges for is listed, and can be canceled**
+  (#2503). One bought by a guest or from an Overseer checkout link was dropped,
+  as was a customer's second active plan, though Stripe charged for both. Each
+  is kept now, so deleting a user waits for every plan of theirs that renews.
+  A plan that starts after its user deleted their account says so in the list,
+  for an admin to cancel. `payment subscriptions` and `payment cancel` do the
+  same in the terminal. News of a new plan that Stripe delivers late no longer
+  overwrites what it said since. One dropped before is picked up the next time
+  Stripe sends news of it, such as its renewal. The index that allowed one
+  active plan per customer is gone (revision `payment_every_plan`): run
+  `make migrate` after `aegis update`.
+- **`payment e2e` runs.** It called a method the service does not have, and
+  stopped before its first step. `--skip-existing` is gone with that step: the
+  test no longer needs a user with no plan.
 - **`aegis update` no longer calls settings removed that are still there**
   (#2523). It read only the fields written in `Settings` itself, so a key it
   inherits, such as `BROWSER_URL`, was reported as one that stops the app at

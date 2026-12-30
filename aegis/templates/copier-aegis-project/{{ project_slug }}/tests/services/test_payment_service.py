@@ -91,8 +91,7 @@ class TestATransactionByItsId(TestTheirTransactions):
 
 class TestTheirSubscriptions(OfACustomer):
     async def put(self, db: AsyncSession, place: Any) -> Any:
-        # A customer has one active at most, and these are put twice.
-        return await self.shop.subscription(place, status=SubscriptionStatus.CANCELED)
+        return await self.shop.subscription(place)
 
     async def find(self, db: AsyncSession, place: Any, row: Any) -> Collection[int]:
         found = await self.shop.service.get_subscriptions(user_id=place.user_id)
@@ -188,8 +187,9 @@ async def test_the_summary_of_an_empty_shop(shop: Shop) -> None:
 
 
 async def test_the_summary_names_who_each_subscription_is_for(shop: Shop) -> None:
-    ours = await shop.customer(1, email="one@example.com", metadata_={"name": "One"})
-    for customer in (ours, await shop.customer(2)):
+    said = {"email": "one@example.com", "metadata_": {"name": "One"}}
+    ours = await shop.customer(None, provider_customer_id="cus_1", **said)
+    for customer in (ours, await shop.customer(None, provider_customer_id="cus_2")):
         await shop.subscription(customer)
     await shop.subscription(ours, status=SubscriptionStatus.PAST_DUE)
     await shop.charge(amount=700)
@@ -199,10 +199,7 @@ async def test_the_summary_names_who_each_subscription_is_for(shop: Shop) -> Non
 
     summary = await shop.service.get_status_summary()
 
-    assert {
-        s["customer_id"]: (s["customer_name"], s["customer_email"])
-        for s in summary.recent_subscriptions
-    } == {ours.id: ("One", "one@example.com"), (ours.id or 0) + 1: (None, None)}
+    assert {s["customer"] for s in summary.recent_subscriptions} == {"One", "cus_2"}
     assert (summary.active_subscriptions, len(owed)) == (2, 1)
     assert (summary.total_transactions, summary.total_revenue_cents) == (3, 700)
 
@@ -705,6 +702,12 @@ INVOICE = {
     "subscription": "sub_1",
     "payment_intent": "pi_9",
 }
+NEW_PLAN = {
+    "id": "sub_new",
+    "customer": "cus_1",
+    "status": "active",
+    "items": {"data": [PERIOD]},
+}
 CHECKOUT = {"id": "cs_1", "payment_intent": "pi_wh", "amount_total": 7500}
 WARNING = {"id": "issfr_1", "charge": "ch_1", "fraud_type": "fraudulent"}
 DISPUTE = {"id": "dp_1", "charge": "ch_1", "reason": "fraudulent", "amount": 5000}
@@ -730,13 +733,7 @@ class TestStripeSendsItAgain(Reruns):
         await hears("checkout.session.completed", **CHECKOUT)
         await hears("radar.early_fraud_warning.created", **WARNING)
         await hears("charge.dispute.created", **DISPUTE, status="needs_response")
-        await hears(
-            "customer.subscription.created",
-            id="sub_1",
-            customer="cus_1",
-            status="active",
-            items={"data": [PERIOD]},
-        )
+        await hears("customer.subscription.created", **NEW_PLAN)
 
 
 @pytest.mark.parametrize(
@@ -862,9 +859,8 @@ async def test_a_paid_invoice_can_be_refunded_here_and_at_stripe(
         (PERIOD | {"items": {"data": [{"price": {"id": "price_1"}}]}}, "price_1"),
         ({"items": {"data": [{"price": PRICE}]}}, None),  # of no period
         ({"items": {"data": [HALF | {"price": PRICE}]}}, None),
-        ({"customer": "cus_9", "items": {"data": [PERIOD]}}, None),
     ],
-    ids=["item-period", "older", "no-period", "no-start", "unknown-customer"],
+    ids=["item-period", "older", "no-period", "no-start"],
 )
 async def test_a_new_subscription_is_kept_for_its_customer(
     shop: Shop, said: dict[str, Any], kept: str | None
@@ -911,23 +907,82 @@ async def test_an_event_nobody_handles_is_acknowledged(shop: Shop) -> None:
     assert result["event_type"] == "some.event.we.dont.handle"
 
 
+async def test_a_plan_is_listed_and_canceled_whoever_bought_it(shop: Shop) -> None:
+    """A guest's, or one from a checkout link: Stripe made the customer, and
+    charges them whether or not we know them."""
+    await shop.hears("customer.subscription.created", **NEW_PLAN)
+    await shop.hears("customer.subscription.updated", **NEW_PLAN)
+
+    [guest] = await shop.rows(PaymentCustomer)
+    assert (guest.user_id, guest.provider_customer_id) == (None, "cus_1")
+    [sub] = await shop.service.get_subscriptions()
+    assert (sub.customer_id, sub.renews) == (guest.id, True)
+    shop.service.provider.cancel_subscription = AsyncMock(return_value="active")
+    await shop.service.cancel_subscription(sub.id or 0)
+    assert sub.renews is False
+
+
+async def test_news_of_a_new_plan_that_comes_late_changes_nothing(shop: Shop) -> None:
+    """Stripe sends one it failed to deliver again, after newer news: a plan
+    it charges for would read as never paid, with nothing to cancel."""
+    await shop.hears("customer.subscription.updated", **NEW_PLAN)
+
+    late = NEW_PLAN | {"status": "incomplete"}
+    await shop.hears("customer.subscription.created", **late)
+
+    [sub] = await shop.service.get_subscriptions()
+    assert (sub.status, sub.renews) == ("active", True)
+
+
 @pytest.mark.parametrize("status", ["active", "", None])
-async def test_a_second_active_subscription_is_not_kept(
+async def test_every_plan_a_customer_pays_for_is_kept(
     shop: Shop, status: str | None
 ) -> None:
-    """One with no status is kept as active, so it is checked as active: the
-    unique index would refuse it, with nothing there to catch that."""
-    first = await shop.subscription(await shop.customer(1))
+    """Stripe charges for both, so both are listed, and their user is kept
+    until neither renews."""
+    first = await shop.subscription(await shop.customer(1), plan_name="First")
+    price = {"price": PRICE}
 
     await shop.hears(
         "customer.subscription.created",
-        id="sub_new",
-        customer="cus_1",
-        status=status,
-        items={"data": [PERIOD]},
+        **NEW_PLAN | {"status": status, "items": {"data": [PERIOD | price]}},
     )
 
-    assert await shop.rows(PaymentSubscription) == [first]
+    plans = await shop.service.get_subscriptions(user_id=1)
+    assert sorted(p.plan_name for p in plans) == ["First", "Team"]
+    assert {p.status for p in plans} == {"active"}
+    why = await user_hooks.keeps_user(shop.db, 1) or ""
+    assert "First" in why and "Team" in why
+    first.cancel_at_period_end = True
+    why = await user_hooks.keeps_user(shop.db, 1) or ""
+    assert "First" not in why and "Team" in why
+
+
+@pytest.mark.parametrize(
+    ("delete", "who"),
+    [
+        ("delete_user", "buyer@example.com (account deleted)"),
+        ("hard_delete_user", "cus_1"),
+    ],
+)
+async def test_a_plan_started_once_its_user_is_gone_is_an_admins_to_cancel(
+    shop: Shop, delete: str, who: str
+) -> None:
+    """They opened the checkout, deleted their account, then paid: they
+    cannot sign in to stop it, so the list says whose it is."""
+    auth = pytest.importorskip("app.services.auth.service")
+    user_id = await shop.user(email="buyer@example.com")
+    await shop.customer(
+        user_id, provider_customer_id="cus_1", email="buyer@example.com"
+    )
+    assert await getattr(auth.UserService(shop.db), delete)(user_id) is True
+
+    await shop.hears("customer.subscription.created", **NEW_PLAN)
+
+    [sub] = await shop.service.get_subscriptions()
+    assert sub.renews is True
+    names = await shop.service.get_customer_names([sub.customer_id])
+    assert names == {sub.customer_id: who}
 
 
 async def test_a_subscriptions_row_is_read_once_to_change_it(shop: Shop) -> None:

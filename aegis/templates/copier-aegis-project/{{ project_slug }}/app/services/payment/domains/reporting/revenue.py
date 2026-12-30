@@ -15,6 +15,7 @@ from app.services.payment.constants import (
     TransactionStatus,
     TransactionType,
 )
+from app.services.payment import queries
 from app.services.payment.domains.base import PaymentServiceBase
 from app.services.payment.models import (
     PaymentCustomer,
@@ -83,6 +84,21 @@ class ReportingMixin(PaymentServiceBase):
         )
         return {c.id: c for c in result.all() if c.id is not None}
 
+    async def get_customer_names(self, ids: Iterable[int | None]) -> dict[int, str]:
+        """What to call the customers behind a list of rows, by id. One whose
+        user deleted their account is said to have: a plan of theirs that
+        renews is an admin's to cancel, as they cannot sign in to."""
+        customers = await self.get_customers(ids)
+        gone = await queries.deleted_users(
+            self.db, {c.user_id for c in customers.values() if c.user_id is not None}
+        )
+        return {
+            id_: f"{c.display_name} (account deleted)"
+            if c.user_id in gone
+            else c.display_name
+            for id_, c in customers.items()
+        }
+
     async def get_status_summary(
         self, provider_health: ProviderHealth | None = None
     ) -> PaymentStatusSummary:
@@ -141,27 +157,23 @@ class ReportingMixin(PaymentServiceBase):
 
         # Recent lists for the dashboard tabs
         recent_transactions, _ = await self.get_transactions(page=1, page_size=10)
-        recent_subscriptions_raw = await self.get_subscriptions()
+        recent_subscriptions_raw = await self.get_subscriptions(limit=10)
         recent_disputes = await self.get_disputes()
 
-        # Enrich each subscription row with its customer's display name /
-        # email so the Subscriptions tab can render a "Customer" column
-        # without a per-row round-trip. Batch-fetch the customers once.
-        customers_by_id = await self.get_customers(
+        # Enrich each subscription row with what to call its customer so the
+        # Subscriptions tab can render a "Customer" column without a per-row
+        # round-trip. Batch-fetch the names once.
+        names = await self.get_customer_names(
             s.customer_id for s in recent_subscriptions_raw
         )
 
         recent_subscriptions: list[dict[str, Any]] = []
-        for s in recent_subscriptions_raw[:10]:
-            cust = customers_by_id.get(s.customer_id) if s.customer_id else None
+        for s in recent_subscriptions_raw:
             recent_subscriptions.append(
                 {
                     "id": s.id,
                     "customer_id": s.customer_id,
-                    "customer_name": (cust.metadata_ or {}).get("name")
-                    if cust
-                    else None,
-                    "customer_email": cust.email if cust else None,
+                    "customer": names.get(s.customer_id),
                     "provider_subscription_id": s.provider_subscription_id,
                     "plan_name": s.plan_name,
                     "status": s.status,
@@ -186,6 +198,6 @@ class ReportingMixin(PaymentServiceBase):
             active_subscriptions=active_subs,
             open_disputes=open_disputes,
             recent_transactions=list(recent_transactions),
-            recent_subscriptions=list(recent_subscriptions[:10]),
+            recent_subscriptions=recent_subscriptions,
             recent_disputes=list(recent_disputes[:10]),
         )

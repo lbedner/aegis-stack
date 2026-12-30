@@ -17,11 +17,17 @@ class SubscriptionsMixin(PaymentServiceBase):
     """
 
     async def get_subscriptions(
-        self, status: str | None = None, user_id: int | None = None
+        self,
+        status: str | None = None,
+        user_id: int | None = None,
+        limit: int | None = None,
     ) -> list[PaymentSubscription]:
-        """Get subscriptions, optionally filtered by status and/or user_id."""
-        query = select(PaymentSubscription).order_by(
-            PaymentSubscription.created_at.desc()
+        """Get subscriptions, newest first, optionally filtered by status
+        and/or user_id."""
+        query = (
+            select(PaymentSubscription)
+            .order_by(PaymentSubscription.created_at.desc())
+            .limit(limit)
         )
         if status:
             query = query.where(PaymentSubscription.status == status)

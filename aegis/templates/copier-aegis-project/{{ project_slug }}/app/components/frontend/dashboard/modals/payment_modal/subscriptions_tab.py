@@ -51,14 +51,10 @@ class SubscriptionsTab(ft.Container):
             cancel_note = ""
             if s.get("cancel_at_period_end"):
                 cancel_note = " (cancels at period end)"
-            # Prefer the customer's name; fall back to their email; and
-            # only show an em-dash when neither is present (e.g. the sub
-            # predates customer linking).
-            customer_display = s.get("customer_name") or s.get("customer_email") or "—"
             rows.append(
                 [
                     TableNameText(str(s.get("id", ""))),
-                    TableCellText(customer_display),
+                    TableCellText(s.get("customer", "")),
                     TableNameText(f"{s.get('plan_name', '')}{cancel_note}"),
                     ft.Row(
                         [Tag(status, color=status_color)],

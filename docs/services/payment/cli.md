@@ -14,6 +14,8 @@ Available subcommands:
 |---------|---------|
 | `status` | Show provider connectivity and a transaction/revenue summary |
 | `transactions` | List recent transactions, optionally filtered by status |
+| `subscriptions` | List subscriptions, whose each is, and when it renews or ends |
+| `cancel` | Stop a subscription renewing |
 | `disputes` | List chargebacks and early fraud warnings, with deadlines |
 | `webhook` | Forward live Stripe webhook events to the local server |
 | `seed` | Populate the database with fake data for dashboard testing |
@@ -74,6 +76,26 @@ my-app payment transactions -s succeeded # filter by status
 ```
 
 Transactions come from the local `payment_transaction` table, populated by webhook events from Stripe.
+
+## subscriptions
+
+List every subscription, whose it is, and when it renews or ends.
+
+```bash
+my-app payment subscriptions            # all of them
+my-app payment subscriptions -s active  # filter by status
+```
+
+A customer Stripe made for a guest is shown by Stripe's id (`cus_...`), and one whose user deleted their account as "(account deleted)".
+
+## cancel
+
+Stop a subscription renewing, by its ID in the list. The customer keeps the period they paid for.
+
+```bash
+my-app payment cancel 7       # asks first
+my-app payment cancel 7 --yes
+```
 
 ## disputes
 

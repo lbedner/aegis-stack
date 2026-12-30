@@ -24,7 +24,6 @@ async def _e2e(
     primary_price: str,
     secondary_price: str,
     cleanup: bool,
-    skip_existing: bool,
 ) -> None:
     """Async implementation of the e2e command - orchestrates the full
     lifecycle and writes a per-leg pass/fail summary to stdout."""
@@ -112,35 +111,6 @@ async def _e2e(
             f"[bold]e2e money[/bold] user={user_email} customer={provider_customer_id}"
         )
         console.print()
-
-        # ---- Pre-flight: clear any existing active subscription ----
-        existing_active = await service.get_active_subscription_for_user(
-            user.id  # type: ignore[arg-type]
-        )
-        if existing_active is not None:
-            if skip_existing:
-                _step(
-                    "preflight: existing active sub blocks test",
-                    False,
-                    f"sub_id={existing_active.id} provider_sub_id="
-                    f"{existing_active.provider_subscription_id}. "
-                    "Re-run without --skip-existing to auto-cancel.",
-                )
-                _summarize(results)
-                raise typer.Exit(1)
-            try:
-                stripe.Subscription.delete(
-                    existing_active.provider_subscription_id,
-                    invoice_now=False,
-                    prorate=False,
-                )
-                # Webhook needs a beat to flip the local row.
-                await _asyncio.sleep(2)
-                _step("preflight: canceled prior active sub", True)
-            except Exception as exc:
-                _step("preflight: cancel prior sub", False, str(exc))
-                _summarize(results)
-                raise typer.Exit(1)
 
         # ---- 1. Subscribe (primary price) ----
         try:

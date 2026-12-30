@@ -12,7 +12,14 @@ import typer
 
 from app.cli import theme
 from app.cli.payment_e2e import _e2e
-from app.cli.payment_views import _disputes, _seed, _status, _transactions
+from app.cli.payment_views import (
+    _cancel,
+    _disputes,
+    _seed,
+    _status,
+    _subscriptions,
+    _transactions,
+)
 from app.i18n import lazy_t, t
 
 if TYPE_CHECKING:
@@ -37,6 +44,27 @@ async def transactions(
 ) -> None:
     """Display recent transactions."""
     await _transactions(limit, status_filter)
+
+
+@app.command(help=lazy_t("payment.help_subscriptions"))
+async def subscriptions(
+    status_filter: str | None = typer.Option(
+        None, "--status", "-s", help=lazy_t("payment.opt_status")
+    ),
+) -> None:
+    """Display every subscription, and whose each is."""
+    await _subscriptions(status_filter)
+
+
+@app.command(help=lazy_t("payment.help_cancel"))
+async def cancel(
+    subscription_id: int = typer.Argument(
+        ..., help=lazy_t("payment.arg_subscription")
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help=lazy_t("payment.opt_yes")),
+) -> None:
+    """Stop a subscription renewing."""
+    await _cancel(subscription_id, yes)
 
 
 @app.command(help=lazy_t("payment.help_disputes"))
@@ -289,15 +317,6 @@ async def e2e(
             "by hand."
         ),
     ),
-    skip_existing: bool = typer.Option(
-        False,
-        "--skip-existing",
-        help=(
-            "If the user already has an active subscription, normally we "
-            "cancel it first to start clean. Pass this to bail instead "
-            "(safer in shared dev environments)."
-        ),
-    ),
 ) -> None:
     """Drive a live end-to-end test of the money flow against real Stripe.
 
@@ -327,5 +346,4 @@ async def e2e(
             primary_price=primary_price,
             secondary_price=secondary_price,
             cleanup=cleanup,
-            skip_existing=skip_existing,
         )

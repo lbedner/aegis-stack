@@ -210,19 +210,12 @@ async def _transactions(
     }
 
 
-def _subscription_row(
-    s: PaymentSubscription, customers: dict[int, Any]
-) -> dict[str, Any]:
-    customer = customers.get(s.customer_id)
+def _subscription_row(s: PaymentSubscription, names: dict[int, str]) -> dict[str, Any]:
     return {
-        "customer": ((customer.metadata_ or {}).get("name") or customer.email)
-        if customer
-        else None,
+        "customer": names.get(s.customer_id),
         "plan": s.plan_name,
         "status": status(s.status),
-        "ends": ("Renews " if s.renews else "Ends ") + format_date(s.current_period_end)
-        if s.status not in SubscriptionStatus.STOPPED
-        else None,
+        "ends": s.period,
         "updated": format_relative_time(s.updated_at),
         "cancel_url": f"{PARTIALS}/subscriptions/{s.id}/confirm-cancel"
         if s.renews
@@ -235,10 +228,10 @@ async def _subscriptions(
 ) -> dict[str, Any]:
     chosen = _chosen(query, SUBSCRIPTION_CHIPS)
     subs = await service.get_subscriptions(status=chosen)
-    customers = await service.get_customers(s.customer_id for s in subs)
+    names = await service.get_customer_names(s.customer_id for s in subs)
     return {
         "chips": chips(path, "status", SUBSCRIPTION_CHIPS, chosen),
-        "rows": [_subscription_row(s, customers) for s in subs],
+        "rows": [_subscription_row(s, names) for s in subs],
     }
 
 
@@ -301,12 +294,7 @@ async def transaction_context(
         "facts": [
             ("Type", t.type.capitalize()),
             ("Amount", money(t.amount, t.currency)),
-            (
-                "Customer",
-                ((customer.metadata_ or {}).get("name") or customer.email)
-                if customer
-                else None,
-            ),
+            ("Customer", customer.display_name if customer else None),
             ("Email", customer.email if customer else None),
             ("Description", t.description),
             ("Provider ID", t.provider_transaction_id),

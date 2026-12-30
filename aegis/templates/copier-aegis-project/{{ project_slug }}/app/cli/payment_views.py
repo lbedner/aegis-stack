@@ -1,7 +1,8 @@
-"""What each read-only payment command prints."""
+"""What each payment command prints."""
 
 from typing import TYPE_CHECKING
 
+from rich.markup import escape
 from rich.table import Table
 import typer
 
@@ -114,6 +115,55 @@ async def _transactions(limit: int, status_filter: str | None) -> None:
         )
 
     console.print(table)
+
+
+async def _subscriptions(status_filter: str | None) -> None:
+    """Async implementation of subscriptions command."""
+    from app.core.db import get_async_session
+    from app.services.payment.service import PaymentService
+
+    async with get_async_session(read_only=True) as session:
+        service = PaymentService(session)
+        subs = await service.get_subscriptions(status=status_filter)
+        names = await service.get_customer_names(s.customer_id for s in subs)
+
+    if not subs:
+        console.print(f"[dim]{t('payment.no_subscriptions')}[/dim]")
+        return
+
+    table = Table(title=t("payment.subscriptions_title", total=len(subs)))
+    table.add_column(t("payment.col_id"), style="dim")
+    for column in ("customer", "plan", "status", "period"):
+        table.add_column(t(f"payment.col_{column}"))
+    for s in subs:
+        table.add_row(
+            str(s.id),
+            escape(names[s.customer_id]),
+            escape(s.plan_name),
+            s.status,
+            s.period or "-",
+        )
+
+    console.print(table)
+
+
+async def _cancel(subscription_id: int, yes: bool) -> None:
+    """Async implementation of cancel command."""
+    import stripe
+
+    from app.core.db import get_async_session
+    from app.services.payment.service import PaymentService
+
+    if not yes and not typer.confirm(t("payment.confirm_cancel", id=subscription_id)):
+        raise typer.Exit(0)
+    async with get_async_session() as session:
+        try:
+            sub = await PaymentService(session).cancel_subscription(subscription_id)
+        except stripe.StripeError as exc:
+            theme.fail(exc.user_message or str(exc))
+    if sub is None:
+        theme.fail(t("payment.no_subscription", id=subscription_id))
+    theme.good(t("payment.canceled", id=subscription_id))
 
 
 async def _disputes(status_filter: str | None) -> None:

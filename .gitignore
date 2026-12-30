@@ -133,6 +133,14 @@ Thumbs.db
 # Data and test artifacts
 data/
 
+# Personal exports and screenshots left at the repo root
+/investments/
+/*.csv
+/*.tsv
+/*.ofx
+/*.qfx
+/Screenshot*
+
 # Demos
 demos/recordings
 

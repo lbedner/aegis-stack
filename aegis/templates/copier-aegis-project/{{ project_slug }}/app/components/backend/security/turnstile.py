@@ -32,6 +32,7 @@ async def passed(token: str | None, ip: str | None) -> bool:
     if not enabled():
         return True
     if not token:
+        logger.warning("turnstile check failed; refusing", reason="no token sent")
         return False
     data = {"secret": settings.TURNSTILE_SECRET_KEY, "response": token}
     if ip:
@@ -40,7 +41,14 @@ async def passed(token: str | None, ip: str | None) -> bool:
         async with httpx.AsyncClient(timeout=5) as client:
             reply = await client.post(VERIFY_URL, data=data)
         reply.raise_for_status()
-        return bool(reply.json().get("success"))
+        body = reply.json()
+        if not body.get("success"):
+            logger.warning(
+                "turnstile check failed; refusing",
+                error_codes=body.get("error-codes", []),
+            )
+            return False
+        return True
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("turnstile check failed; refusing", error=str(exc))
         return False

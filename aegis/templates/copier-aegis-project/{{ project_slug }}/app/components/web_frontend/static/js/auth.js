@@ -178,7 +178,7 @@ const SIGN_IN_ERRORS = {
   invalid: 'Incorrect email or password.',
   disabled: 'This account has been disabled. Contact an administrator to restore access.',
   guest_limited: 'Too many guest sessions from here. Try again later.',
-  guest_human: 'We could not confirm you are human. Try again.',
+  guest_human: 'Could not start a guest session. Try again.',
   guest_closed: 'Guest sign-in is closed.',
 };
 
@@ -186,15 +186,52 @@ document.addEventListener('alpine:init', () => {
   // Cloudflare Turnstile in front of guest sign-in, fetched only on a page
   // that carries the widget. Cloudflare serves it unversioned and asks it
   // never be hashed, so it is the one remote script without integrity.
+  // Explicit mode lets htmx-swapped forms render a fresh widget from the same
+  // load promise.
   const TURNSTILE_JS = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+  let _turnstileReady = null;
+  function _loadTurnstile() {
+    if (window.turnstile) return Promise.resolve(window.turnstile);
+    if (!_turnstileReady) {
+      _turnstileReady = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = `${TURNSTILE_JS}?render=explicit`;
+        script.async = true;
+        script.dataset.turnstile = '';
+        const fail = (message) => {
+          _turnstileReady = null;
+          script.remove();
+          reject(new Error(message));
+        };
+        script.onload = () => (window.turnstile ? resolve(window.turnstile) : fail('turnstile missing'));
+        script.onerror = () => fail('turnstile failed to load');
+        document.head.appendChild(script);
+      });
+    }
+    return _turnstileReady;
+  }
+
   Alpine.data('humanCheck', () => ({
     init() {
-      if (document.querySelector('script[data-turnstile]')) return;
-      const script = document.createElement('script');
-      script.src = TURNSTILE_JS;
-      script.async = true;
-      script.dataset.turnstile = '';
-      document.head.appendChild(script);
+      const el = this.$el;
+      const buttons = el.closest('form')?.querySelectorAll('button[type="submit"], button:not([type])') || [];
+      const setEnabled = (on) => {
+        buttons.forEach((button) => { button.disabled = !on; });
+      };
+      setEnabled(false);
+      _loadTurnstile()
+        .then((turnstile) => {
+          if (el.isConnected === false) return;
+          turnstile.render(el, {
+            sitekey: el.dataset.sitekey,
+            theme: el.dataset.theme,
+            appearance: el.dataset.appearance,
+            callback: () => setEnabled(true),
+            'expired-callback': () => setEnabled(false),
+            'error-callback': () => setEnabled(false),
+          });
+        })
+        .catch(() => setEnabled(true));
     },
   }));
 

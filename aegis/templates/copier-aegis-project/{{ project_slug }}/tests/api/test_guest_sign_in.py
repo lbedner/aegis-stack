@@ -117,6 +117,55 @@ async def test_turnstile_is_off_without_its_keys() -> None:
     assert await turnstile.passed(None, None) is True
 
 
+@pytest.mark.parametrize("token", [None, ""])
+async def test_turnstile_warns_when_no_token_is_sent(
+    monkeypatch: pytest.MonkeyPatch, token: str | None
+) -> None:
+    warnings: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(settings, "TURNSTILE_SITE_KEY", "site")
+    monkeypatch.setattr(settings, "TURNSTILE_SECRET_KEY", "secret")
+    monkeypatch.setattr(
+        turnstile.logger, "warning", lambda *a, **kw: warnings.append((a, kw))
+    )
+    assert await turnstile.passed(token, "1.2.3.4") is False
+    assert len(warnings) == 1
+    assert warnings[0][1]["reason"] == "no token sent"
+
+
+async def test_turnstile_warns_with_cloudflare_error_codes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    warnings: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(settings, "TURNSTILE_SITE_KEY", "site")
+    monkeypatch.setattr(settings, "TURNSTILE_SECRET_KEY", "secret")
+    monkeypatch.setattr(
+        turnstile.logger, "warning", lambda *a, **kw: warnings.append((a, kw))
+    )
+
+    class _Reply:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "success": False,
+                "error-codes": ["invalid-input-response", "timeout-or-duplicate"],
+            }
+
+    async def fake_post(self: httpx.AsyncClient, url: str, **_: Any) -> _Reply:
+        return _Reply()
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    assert await turnstile.passed("bad-token", "1.2.3.4") is False
+    assert len(warnings) == 1
+    assert warnings[0][1]["error_codes"] == [
+        "invalid-input-response",
+        "timeout-or-duplicate",
+    ]
+
+
 async def test_a_guest_owns_by_its_session_and_a_user_by_id(
     async_db_session: AsyncSession, user_factory
 ) -> None:

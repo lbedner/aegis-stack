@@ -4994,6 +4994,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#subscriptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        subscriptions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cancel" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        cancel
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#disputes" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7331,6 +7353,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#subscriptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        subscriptions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cancel" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        cancel
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#disputes" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7446,6 +7490,14 @@
 <td>List recent transactions, optionally filtered by status</td>
 </tr>
 <tr>
+<td><code>subscriptions</code></td>
+<td>List subscriptions, whose each is, and when it renews or ends</td>
+</tr>
+<tr>
+<td><code>cancel</code></td>
+<td>Stop a subscription renewing</td>
+</tr>
+<tr>
 <td><code>disputes</code></td>
 <td>List chargebacks and early fraud warnings, with deadlines</td>
 </tr>
@@ -7518,11 +7570,22 @@
 </span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>+------+-----------+-----------+----------+----------+------------------+
 </span></code></pre></div>
 <p>Transactions come from the local <code>payment_transaction</code> table, populated by webhook events from Stripe.</p>
+<h2 id="subscriptions">subscriptions</h2>
+<p>List every subscription, whose it is, and when it renews or ends.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>my-app<span class="w"> </span>payment<span class="w"> </span>subscriptions<span class="w">            </span><span class="c1"># all of them</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>my-app<span class="w"> </span>payment<span class="w"> </span>subscriptions<span class="w"> </span>-s<span class="w"> </span>active<span class="w">  </span><span class="c1"># filter by status</span>
+</span></code></pre></div>
+<p>A customer Stripe made for a guest is shown by Stripe's id (<code>cus_...</code>), and one whose user deleted their account as "(account deleted)".</p>
+<h2 id="cancel">cancel</h2>
+<p>Stop a subscription renewing, by its ID in the list. The customer keeps the period they paid for.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>my-app<span class="w"> </span>payment<span class="w"> </span>cancel<span class="w"> </span><span class="m">7</span><span class="w">       </span><span class="c1"># asks first</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>my-app<span class="w"> </span>payment<span class="w"> </span>cancel<span class="w"> </span><span class="m">7</span><span class="w"> </span>--yes
+</span></code></pre></div>
 <h2 id="disputes">disputes</h2>
 <p>List chargebacks and early fraud warnings recorded by the webhook handler. Each row includes its status (warning_issued → needs_response → under_review → won/lost/charge_refunded), reason code, amount, and the evidence-submission deadline when one applies.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>my-app<span class="w"> </span>payment<span class="w"> </span>disputes<span class="w">                     </span><span class="c1"># all disputes</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>my-app<span class="w"> </span>payment<span class="w"> </span>disputes<span class="w"> </span>-s<span class="w"> </span>open<span class="w">             </span><span class="c1"># warning_issued, needs_response, under_review</span>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>my-app<span class="w"> </span>payment<span class="w"> </span>disputes<span class="w"> </span>-s<span class="w"> </span>needs_response<span class="w">   </span><span class="c1"># any specific status</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>my-app<span class="w"> </span>payment<span class="w"> </span>disputes<span class="w">                     </span><span class="c1"># all disputes</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>my-app<span class="w"> </span>payment<span class="w"> </span>disputes<span class="w"> </span>-s<span class="w"> </span>open<span class="w">             </span><span class="c1"># warning_issued, needs_response, under_review</span>
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>my-app<span class="w"> </span>payment<span class="w"> </span>disputes<span class="w"> </span>-s<span class="w"> </span>needs_response<span class="w">   </span><span class="c1"># any specific status</span>
 </span></code></pre></div>
 <p><strong>Flags</strong></p>
 <table>
@@ -7545,9 +7608,9 @@
 </table>
 <h2 id="seed">seed</h2>
 <p>Populate the payment database with fake data across every UI state, useful for eyeballing the dashboard's Payment card and tabs without running real Stripe charges. Creates transactions (succeeded, pending, failed, refunded, partially refunded, canceled, subscription-type), subscriptions (active, trialing, past due, canceled, cancelling-at-period-end), and disputes (every lifecycle status plus different reason codes).</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>my-app<span class="w"> </span>payment<span class="w"> </span>seed<span class="w">            </span><span class="c1"># add fake rows to existing data</span>
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>my-app<span class="w"> </span>payment<span class="w"> </span>seed<span class="w"> </span>--reset<span class="w">    </span><span class="c1"># wipe then re-seed (idempotent re-run)</span>
-</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>my-app<span class="w"> </span>payment<span class="w"> </span>seed<span class="w"> </span>--clear<span class="w">    </span><span class="c1"># wipe only, no seed</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>my-app<span class="w"> </span>payment<span class="w"> </span>seed<span class="w">            </span><span class="c1"># add fake rows to existing data</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>my-app<span class="w"> </span>payment<span class="w"> </span>seed<span class="w"> </span>--reset<span class="w">    </span><span class="c1"># wipe then re-seed (idempotent re-run)</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>my-app<span class="w"> </span>payment<span class="w"> </span>seed<span class="w"> </span>--clear<span class="w">    </span><span class="c1"># wipe only, no seed</span>
 </span></code></pre></div>
 <p><strong>Flags</strong></p>
 <table>
@@ -7575,11 +7638,11 @@
 </div>
 <h2 id="webhook">webhook</h2>
 <p>Forward live Stripe webhook events from your Stripe account to your local webserver. Essential for testing webhook-driven flows (subscription renewals, refund confirmations, etc.) during development.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>my-app<span class="w"> </span>payment<span class="w"> </span>webhook<span class="w">          </span><span class="c1"># defaults to port 8000</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>my-app<span class="w"> </span>payment<span class="w"> </span>webhook<span class="w"> </span>-p<span class="w"> </span><span class="m">8080</span><span class="w">  </span><span class="c1"># custom port</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>my-app<span class="w"> </span>payment<span class="w"> </span>webhook<span class="w">          </span><span class="c1"># defaults to port 8000</span>
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>my-app<span class="w"> </span>payment<span class="w"> </span>webhook<span class="w"> </span>-p<span class="w"> </span><span class="m">8080</span><span class="w">  </span><span class="c1"># custom port</span>
 </span></code></pre></div>
 <p>Under the hood this wraps:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>stripe<span class="w"> </span>listen<span class="w"> </span>--forward-to<span class="w"> </span>localhost:8000/api/v1/payment/webhook
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>stripe<span class="w"> </span>listen<span class="w"> </span>--forward-to<span class="w"> </span>localhost:8000/api/v1/payment/webhook
 </span></code></pre></div>
 <p><strong>Flags</strong></p>
 <table>
@@ -7605,11 +7668,11 @@
 <div class="tabbed-set tabbed-alternate" data-tabs="1:3"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">macOS</label><label for="__tabbed_1_2">Windows</label><label for="__tabbed_1_3">Linux</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>brew<span class="w"> </span>install<span class="w"> </span>stripe/stripe-cli/stripe
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>brew<span class="w"> </span>install<span class="w"> </span>stripe/stripe-cli/stripe
 </span></code></pre></div>
 </div>
 <div class="tabbed-block">
-<div class="language-powershell highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="n">scoop</span> <span class="n">install</span> <span class="n">stripe</span>
+<div class="language-powershell highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="n">scoop</span> <span class="n">install</span> <span class="n">stripe</span>
 </span></code></pre></div>
 </div>
 <div class="tabbed-block">
@@ -7618,12 +7681,12 @@
 </div>
 </div>
 <p>After install, authenticate the CLI once with your Stripe account:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>stripe<span class="w"> </span>login
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>stripe<span class="w"> </span>login
 </span></code></pre></div>
 <p>This opens a browser to pair the CLI with your dashboard. Subsequent <code>my-app payment webhook</code> runs will just work.</p>
 <h3 id="getting-the-webhook-signing-secret">Getting the webhook signing secret</h3>
 <p>When <code>stripe listen</code> starts, it prints a line like:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>&gt; Ready! Your webhook signing secret is whsec_...
+<div class="language-text highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>&gt; Ready! Your webhook signing secret is whsec_...
 </span></code></pre></div>
 <p>Copy that <code>whsec_...</code> value and set it as <code>STRIPE_WEBHOOK_SECRET</code> in <code>.env</code>, then restart the webserver so the new value is picked up.</p>
 <div class="admonition note">
@@ -7632,10 +7695,10 @@
 </div>
 <h3 id="triggering-test-events">Triggering test events</h3>
 <p>While <code>my-app payment webhook</code> is running, you can fire synthetic events from another terminal using the Stripe CLI directly:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>stripe<span class="w"> </span>trigger<span class="w"> </span>checkout.session.completed
-</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>stripe<span class="w"> </span>trigger<span class="w"> </span>payment_intent.succeeded
-</span><span id="__span-13-3"><a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>stripe<span class="w"> </span>trigger<span class="w"> </span>invoice.payment_failed
-</span><span id="__span-13-4"><a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a>stripe<span class="w"> </span>trigger<span class="w"> </span>customer.subscription.deleted
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>stripe<span class="w"> </span>trigger<span class="w"> </span>checkout.session.completed
+</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>stripe<span class="w"> </span>trigger<span class="w"> </span>payment_intent.succeeded
+</span><span id="__span-15-3"><a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>stripe<span class="w"> </span>trigger<span class="w"> </span>invoice.payment_failed
+</span><span id="__span-15-4"><a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a>stripe<span class="w"> </span>trigger<span class="w"> </span>customer.subscription.deleted
 </span></code></pre></div>
 <p>This is the fastest way to test webhook-handler code paths without running a real checkout.</p>
 

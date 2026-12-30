@@ -7433,7 +7433,7 @@
 <h2 id="next-steps">Next Steps</h2>
 <ul>
 <li><strong><a href="setup/">Setup Guide</a></strong>: create a Stripe account, get your keys, run your first checkout</li>
-<li><strong><a href="cli/">CLI Commands</a></strong>: <code>payment status</code>, <code>transactions</code>, <code>disputes</code>, <code>webhook</code> forwarding, <code>seed</code> (fake data for UI testing)</li>
+<li><strong><a href="cli/">CLI Commands</a></strong>: <code>payment status</code>, <code>transactions</code>, <code>subscriptions</code>, <code>cancel</code>, <code>disputes</code>, <code>webhook</code> forwarding, <code>seed</code> (fake data for UI testing)</li>
 <li><strong><a href="api/">API Reference</a></strong>: full REST endpoint documentation</li>
 <li><strong><a href="examples/">Examples</a></strong>: one-time payments, subscriptions, refunds, webhook handlers</li>
 </ul>
@@ -7484,7 +7484,7 @@
 </tr>
 <tr>
 <td><code>payment_customer</code></td>
-<td>Links app users to provider customer IDs</td>
+<td>The provider's customers, and the app user each is for, if any</td>
 </tr>
 <tr>
 <td><code>payment_transaction</code></td>
@@ -7492,7 +7492,7 @@
 </tr>
 <tr>
 <td><code>payment_subscription</code></td>
-<td>Active subscription tracking</td>
+<td>Every plan a customer has or had</td>
 </tr>
 <tr>
 <td><code>payment_dispute</code></td>

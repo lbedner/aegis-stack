@@ -7849,8 +7849,9 @@
 <h3 id="whose-a-purchase-is">Whose a purchase is</h3>
 <ul>
 <li><strong>Signed in</strong> (auth service included): <code>POST /checkout</code> makes a <code>PaymentCustomer</code> for the user on first use, then reuses it, so Stripe sees one customer per user. Their plans and payments are linked to them, and <a href="../../auth/api/">the user cannot be deleted</a> while a plan of theirs renews.</li>
-<li><strong>A guest, or no auth service</strong>: Stripe makes a new customer from the email typed on its page. The payment is recorded here with no customer. A subscription is not recorded: manage it in Stripe.</li>
+<li><strong>A guest, or no auth service</strong>: Stripe makes a new customer from the email typed on its page. The payment is recorded here with no customer. A subscription is recorded for a customer with no user, listed by Stripe's id for them (<code>cus_...</code>), and an admin cancels it.</li>
 </ul>
+<p>Every subscription Stripe charges for is listed, a customer's second one included: cancel the one they did not mean to buy. One that starts after its user deleted their account is listed too, as an admin's to cancel, since they can no longer sign in: Overseer and the CLI show the customer as "(account deleted)", or by Stripe's id once the user was deleted for good.</p>
 <h2 id="endpoint-summary">Endpoint Summary</h2>
 <table>
 <thead>

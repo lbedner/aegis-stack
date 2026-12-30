@@ -26,7 +26,9 @@ Someone else's row answers `404`, as one that does not exist does. Changing a pl
 ### Whose a purchase is
 
 - **Signed in** (auth service included): `POST /checkout` makes a `PaymentCustomer` for the user on first use, then reuses it, so Stripe sees one customer per user. Their plans and payments are linked to them, and [the user cannot be deleted](../auth/api.md) while a plan of theirs renews.
-- **A guest, or no auth service**: Stripe makes a new customer from the email typed on its page. The payment is recorded here with no customer. A subscription is not recorded: manage it in Stripe.
+- **A guest, or no auth service**: Stripe makes a new customer from the email typed on its page. The payment is recorded here with no customer. A subscription is recorded for a customer with no user, listed by Stripe's id for them (`cus_...`), and an admin cancels it.
+
+Every subscription Stripe charges for is listed, a customer's second one included: cancel the one they did not mean to buy. One that starts after its user deleted their account is listed too, as an admin's to cancel, since they can no longer sign in: Overseer and the CLI show the customer as "(account deleted)", or by Stripe's id once the user was deleted for good.
 
 ## Endpoint Summary
 

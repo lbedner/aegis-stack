@@ -3,9 +3,9 @@ Payment service database models.
 
 Five tables:
 - PaymentProvider: Configured payment providers (Stripe, etc.)
-- PaymentCustomer: Links app users to provider customer IDs
+- PaymentCustomer: The provider's customers, and the app user each is for, if any
 - PaymentTransaction: All payment events (charges, refunds)
-- PaymentSubscription: Active subscription tracking
+- PaymentSubscription: Every plan a customer has or had
 - PaymentDispute: Chargebacks, early fraud warnings, and their lifecycle
 
 Plus one non-table value type:
@@ -16,10 +16,11 @@ from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import JSON, Column, Index, UniqueConstraint, text
+from sqlalchemy import JSON, Column, Index, UniqueConstraint
 from sqlmodel import Field, Relationship, SQLModel
 
 
+from app.core.formatting import format_date
 from app.core.time import utcnow
 from app.services.payment.constants import SubscriptionStatus
 
@@ -61,7 +62,7 @@ class PaymentProvider(SQLModel, table=True):
 
 
 class PaymentCustomer(SQLModel, table=True):
-    """Links an app user to a payment provider customer."""
+    """A payment provider's customer, and the app user they are, if any."""
 
     __tablename__ = "payment_customer"
     __table_args__ = (
@@ -89,6 +90,13 @@ class PaymentCustomer(SQLModel, table=True):
     provider: PaymentProvider = Relationship(back_populates="customers")
     transactions: list["PaymentTransaction"] = Relationship(back_populates="customer")
     subscriptions: list["PaymentSubscription"] = Relationship(back_populates="customer")
+
+    @property
+    def display_name(self) -> str:
+        """What a list calls them; Stripe's own id for them where that is
+        all we have (a guest's, or one whose user was deleted)."""
+        name = (self.metadata_ or {}).get("name")
+        return name or self.email or self.provider_customer_id
 
 
 # ---------------------------------------------------------------------------
@@ -138,43 +146,10 @@ class PaymentTransaction(SQLModel, table=True):
 
 
 class PaymentSubscription(SQLModel, table=True):
-    """Active subscription tracking.
-
-    Invariant: at most one currently-active subscription per customer.
-    ``active`` and ``trialing`` are functionally the same for access-
-    gating purposes - both grant the user paid features, whether or
-    not Stripe is currently charging. ``past_due``, ``incomplete``,
-    ``canceled``, etc. are NOT part of the active set; they're
-    historical and may exist alongside a fresh active row.
-
-    The partial unique index below enforces this at the database
-    layer. Postgres only - SQLite supports partial indexes but
-    SQLAlchemy's reflection of ``postgresql_where`` doesn't translate
-    cleanly, so on SQLite this index degenerates to a non-partial
-    unique on ``customer_id`` and would over-constrain (canceled +
-    active couldn't coexist for the same customer). Most production
-    deployments are Postgres so this is the right default; drop the
-    declaration here if you ship on SQLite and rely on the app-layer
-    gate alone.
-    """
+    """A plan Stripe charges a customer for. They can have several: each is
+    its own row, since Stripe charges for each."""
 
     __tablename__ = "payment_subscription"
-    __table_args__ = (
-        Index(
-            "uq_payment_subscription_active_per_customer",
-            "customer_id",
-            unique=True,
-            # Both dialects need the filter declared explicitly -
-            # SQLAlchemy doesn't broadcast ``postgresql_where`` to
-            # other backends. Without ``sqlite_where`` SQLite would
-            # build a plain ``UNIQUE (customer_id)`` (no WHERE),
-            # over-constraining the table by also forbidding a
-            # canceled-row + active-row coexistence for the same
-            # customer.
-            postgresql_where=text("status IN ('active', 'trialing')"),
-            sqlite_where=text("status IN ('active', 'trialing')"),
-        ),
-    )
 
     id: int | None = Field(default=None, primary_key=True)
     customer_id: int = Field(foreign_key="payment_customer.id", index=True)
@@ -203,6 +178,15 @@ class PaymentSubscription(SQLModel, table=True):
         and a failing card's next included."""
         return self.status not in SubscriptionStatus.STOPPED and not (
             self.cancel_at_period_end
+        )
+
+    @property
+    def period(self) -> str | None:
+        """What comes at the period's end, for a list; None once it is over."""
+        if self.status in SubscriptionStatus.STOPPED:
+            return None
+        return ("Renews " if self.renews else "Ends ") + format_date(
+            self.current_period_end
         )
 
 
@@ -298,7 +282,7 @@ class PaymentStatusSummary(BaseModel):
     open_disputes: int
     recent_transactions: list[PaymentTransaction]
     # Enriched subscription dicts: each carries the raw PaymentSubscription
-    # columns plus ``customer_name`` / ``customer_email`` so the dashboard
-    # can render a meaningful "who" column without a second round-trip.
+    # columns plus ``customer`` (what to call them) so the dashboard can
+    # render a meaningful "who" column without a second round-trip.
     recent_subscriptions: list[dict[str, Any]]
     recent_disputes: list[PaymentDispute]

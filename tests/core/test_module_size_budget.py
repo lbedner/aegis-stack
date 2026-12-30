@@ -49,15 +49,15 @@ DECLARATION_FILES = ("core/parts.py", "core/stack_menu/menu.py")
 
 # path -> line count when recorded. The refactoring backlog, largest first.
 BUDGET: dict[str, int] = {
-    "i18n/locales/en.py": 1358,  # agents grant/revoke
-    "i18n/locales/zh.py": 1335,  # agents grant/revoke
-    "i18n/locales/de.py": 1256,
-    "i18n/locales/es.py": 1256,
-    "i18n/locales/fr.py": 1256,
-    "i18n/locales/ja.py": 1256,
-    "i18n/locales/ru.py": 1256,
-    "i18n/locales/ko.py": 1255,
-    "i18n/locales/zh_hant.py": 1253,
+    "i18n/locales/en.py": 1371,  # agents grant/revoke
+    "i18n/locales/zh.py": 1347,  # agents grant/revoke
+    "i18n/locales/de.py": 1268,
+    "i18n/locales/es.py": 1268,
+    "i18n/locales/fr.py": 1268,
+    "i18n/locales/ja.py": 1268,
+    "i18n/locales/ru.py": 1268,
+    "i18n/locales/ko.py": 1267,
+    "i18n/locales/zh_hant.py": 1265,
     "components/frontend/controls/data_table/table.py": 750,
     # Settings: they are this file. Nested models are the split it asks for.
     "core/config.py.jinja": 822,

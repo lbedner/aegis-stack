@@ -12,13 +12,20 @@ from __future__ import annotations
 
 import sys
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
+import typer
 
+from app.cli import payment
 from app.cli.payment import _CLI_FIXTURE_DESCRIPTION, _archive_fixtures
+from app.core import db
+from app.services.payment.adapters.providers.stripe import StripeProvider
 from tests._cli import invoke
+from tests._payment import Shop
 from tests._secret_settings import secret_settings
+from tests._session import in_turn, opens
 
 
 def _fake_product(
@@ -203,3 +210,31 @@ class TestE2eCommand:
 
         assert result.exit_code == 1
         assert "auth service" in result.output
+
+
+@in_turn
+async def test_every_plan_is_listed_and_can_be_canceled(
+    async_db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The second of a customer's plans too, by the number the list gives it."""
+    monkeypatch.setattr(db, "get_async_session", opens(async_db_session))
+    asked = AsyncMock(return_value="active")
+    monkeypatch.setattr(StripeProvider, "cancel_subscription", asked)
+    shop = Shop(async_db_session)
+    await payment.subscriptions(None)
+    assert "No subscriptions" in capsys.readouterr().out
+    guest = await shop.customer(None, provider_customer_id="cus_9")
+    await shop.subscription(guest, plan_name="Basic")
+    second = await shop.subscription(guest, plan_name="Team")
+
+    await payment.cancel(second.id, yes=True)
+    await payment.subscriptions(None)
+
+    said = capsys.readouterr().out
+    assert "cus_9" in said and "Basic" in said and "Team" in said
+    assert "Renews" in said and "Ends" in said
+    asked.assert_awaited_once_with(second.provider_subscription_id)
+    with pytest.raises(typer.Exit):
+        await payment.cancel(second.id + 1, yes=True)

@@ -77,7 +77,7 @@ Currently supported: **Stripe**. Future candidates: Paddle, PayPal.
 ## Next Steps
 
 - **[Setup Guide](setup.md)**: create a Stripe account, get your keys, run your first checkout
-- **[CLI Commands](cli.md)**: `payment status`, `transactions`, `disputes`, `webhook` forwarding, `seed` (fake data for UI testing)
+- **[CLI Commands](cli.md)**: `payment status`, `transactions`, `subscriptions`, `cancel`, `disputes`, `webhook` forwarding, `seed` (fake data for UI testing)
 - **[API Reference](api.md)**: full REST endpoint documentation
 - **[Examples](examples.md)**: one-time payments, subscriptions, refunds, webhook handlers
 
@@ -95,9 +95,9 @@ Currently supported: **Stripe**. Future candidates: Paddle, PayPal.
 | Table | Purpose |
 |-------|---------|
 | `payment_provider` | Configured providers (Stripe, etc.) |
-| `payment_customer` | Links app users to provider customer IDs |
+| `payment_customer` | The provider's customers, and the app user each is for, if any |
 | `payment_transaction` | All charges, refunds, subscription payments |
-| `payment_subscription` | Active subscription tracking |
+| `payment_subscription` | Every plan a customer has or had |
 | `payment_dispute` | Chargebacks and early fraud warnings with their lifecycle |
 
 ## Dashboard

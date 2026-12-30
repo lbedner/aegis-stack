@@ -1,0 +1,34 @@
+"""Payment's reads. Those older than this module are still beside the writes
+they serve."""
+
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.services.payment.models import PaymentCustomer
+{%- if include_auth %}
+from app.services.shared.queries import live_filters
+{%- endif %}
+
+
+async def customer_at_stripe(db: AsyncSession, stripe_id: str) -> PaymentCustomer | None:
+    """Our row for a customer of Stripe's."""
+    query = select(PaymentCustomer).where(
+        PaymentCustomer.provider_customer_id == stripe_id
+    )
+    return (await db.exec(query)).first()
+
+
+async def deleted_users(db: AsyncSession, user_ids: set[int]) -> set[int]:
+    """Which of these users deleted their account{% if not include_auth %}: none, with no accounts{% endif %}."""
+{%- if include_auth %}
+    from app.models.user import User
+
+    if not user_ids:
+        return set()
+    there = await db.exec(
+        select(User.id).where(User.id.in_(user_ids), *live_filters(User, None))  # type: ignore[union-attr]
+    )
+    return user_ids - set(there.all())
+{%- else %}
+    return set()
+{%- endif %}

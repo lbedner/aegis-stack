@@ -69,8 +69,12 @@ class ServiceMigrationSpec:
     # Raw statements run after the DDL in ``upgrade()``, for the rare data
     # a schema change makes mandatory (a row a new FK points at). Each
     # must be idempotent: ``aegis update`` can deliver a migration to a
-    # database that already holds the row. Not reversed in ``downgrade``.
+    # database that already holds the row. Not reversed in ``downgrade``,
+    # except by ``undo_sql``.
     data_sql: list[str] = field(default_factory=list)
+    # What ``downgrade()`` runs in a revision of only ``data_sql``: for one
+    # that takes away something an earlier revision's downgrade drops.
+    undo_sql: list[str] = field(default_factory=list)
     # Same job as ``data_sql`` but written as the body of ``upgrade()``
     # instead of one statement, for data whose SHAPE depends on the
     # database it lands in. The sentinel owner row is the case: the
@@ -781,6 +785,19 @@ PAYMENT_AUTH_LINK_MIGRATION = ServiceMigrationSpec(
     description="Link payment_customer.user_id to user.id (auth + payment)",
 )
 
+# A customer had one active plan at most, so a second one Stripe charges for
+# was not kept, and could not be canceled here.
+PAYMENT_EVERY_PLAN_MIGRATION = ServiceMigrationSpec(
+    service_name="payment_every_plan",
+    description="A customer can have more than one active plan",
+    data_sql=["DROP INDEX IF EXISTS uq_payment_subscription_active_per_customer"],
+    # Not unique: there may be second plans by then.
+    undo_sql=[
+        "CREATE INDEX IF NOT EXISTS uq_payment_subscription_active_per_customer "
+        "ON payment_subscription (customer_id)"
+    ],
+)
+
 DOCUMENTS_MIGRATION = ServiceMigrationSpec(
     service_name="documents",
     description="Document store: the paper, addressed by its own content",
@@ -1351,7 +1368,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    pass
+{undo}
 '''
 
 
@@ -1534,6 +1551,7 @@ def _place_data_statements(
                     down_revision=get_previous_revision(project_path),
                     create_date=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f"),
                     body=_upgrade_body(spec),
+                    undo=_data_lines(spec.undo_sql) or "    pass",
                 )
             )
             created.append(path)
@@ -1664,6 +1682,8 @@ def get_services_needing_migrations(context: dict[str, Any]) -> list[str]:
     # base migrations so the `user` table exists when the FK is created.
     if include_payment_on and include_auth_on:
         services.append("payment_auth_link")
+    if include_payment_on:
+        services.append("payment_every_plan")
 
     # Blog, documents, research, meetings and tracker (always need database)
     for key, name in (

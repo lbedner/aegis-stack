@@ -51,7 +51,7 @@ class Shop:
             return 1
         return (await self._add(User(hashed_password="-", **said))).id
 
-    async def customer(self, user_id: int, **said: Any) -> PaymentCustomer:
+    async def customer(self, user_id: int | None, **said: Any) -> PaymentCustomer:
         facts = {
             "provider_customer_id": f"cus_{user_id}",
             "provider_id": await self._stripe(),

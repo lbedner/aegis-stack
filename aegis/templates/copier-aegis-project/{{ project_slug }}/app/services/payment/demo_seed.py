@@ -322,8 +322,6 @@ async def seed_fake_data(
         current_period_start=_ago(days=20),
         current_period_end=_ahead(days=10),
     )
-    # Diana, not Alice: one active-or-trialing subscription per customer
-    # (``uq_payment_subscription_active_per_customer``).
     add_sub(
         "diana_enterprise_trial",
         customer_id=diana.id,

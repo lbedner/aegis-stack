@@ -180,7 +180,10 @@ async def test_a_step_of_another_run_is_not_her_looking_it_up(
 
 @pytest.mark.parametrize("live", [False, True])
 async def test_she_is_saying_her_answer_until_it_has_played(
-    async_db_session: AsyncSession, voiced: None, live: bool
+    async_db_session: AsyncSession,
+    voiced: None,
+    live: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Her answer is back before it is heard: she is saying it until the
     last of it has played, made into speech or said live."""
@@ -191,13 +194,15 @@ async def test_she_is_saying_her_answer_until_it_has_played(
     answering = answers.Answers(call, voice="hers", live=her_voice)
     await answering.heard(async_db_session, [(moment_id, "addressed")])
     await her_answer(async_db_session, "done", "Sam owns billing.")
-    call.until = asyncio.get_running_loop().time() + 0.2  # what plays
+    loop = asyncio.get_running_loop()
+    call.until = loop.time() + 60  # what plays
     await answering.answer(async_db_session)
     await answering.said()
 
     assert answering.saying() == {moment_id}
-    await asyncio.sleep(0.25)
-    assert answering.saying() == set()
+    with monkeypatch.context() as later:
+        later.setattr(loop, "time", lambda: call.until)
+        assert answering.saying() == set()
     answering.close()
 
 

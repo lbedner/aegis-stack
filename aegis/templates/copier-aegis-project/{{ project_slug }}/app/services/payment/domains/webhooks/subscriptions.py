@@ -5,9 +5,11 @@ import logging
 from sqlmodel import select
 
 from app.core.time import utcnow
+from app.services.payment import queries
 from app.services.payment.adapters.providers.base import WebhookEvent
 from app.services.payment.constants import (
     SubscriptionStatus,
+    WebhookEventType,
 )
 from app.services.payment.domains.base import (
     PaymentServiceBase,
@@ -40,6 +42,8 @@ class SubscriptionWebhookMixin(PaymentServiceBase):
             )
         )
         existing = result.first()
+        if existing and event.event_type == WebhookEventType.SUBSCRIPTION_CREATED:
+            return  # sent again: what we hold is as new, or newer
 
         # Subscription items carry a full ``price`` dict (nickname,
         # unit_amount, etc.) - unlike invoice lines, which carry only
@@ -74,7 +78,6 @@ class SubscriptionWebhookMixin(PaymentServiceBase):
         # drives whether we email. Pure status / period rolls don't
         # need a "your plan changed" notification.
         plan_name_changed = False
-        is_new = existing is None
 
         if existing:
             plan_name_changed = bool(plan_name and plan_name != existing.plan_name)
@@ -91,92 +94,29 @@ class SubscriptionWebhookMixin(PaymentServiceBase):
             existing.updated_at = utcnow()
             self.db.add(existing)
         else:
-            customer_id: int | None = None
-            if sub.customer:
-                cust_result = await self.db.exec(
-                    select(PaymentCustomer).where(
-                        PaymentCustomer.provider_customer_id == sub.customer
-                    )
-                )
-                customer = cust_result.first()
-                if customer:
-                    customer_id = customer.id
-
-            # Symmetry with the invoice handlers: make the dropped
-            # subscription observable instead of silent.
-            if not customer_id:
-                logger.warning(
-                    "subscription_event: subscription %s for unknown "
-                    "customer %s; dropping row insert",
-                    sub.id,
-                    sub.customer,
-                )
-
             # Never insert a sub without a billing period -
             # ``current_period_*`` are NOT NULL on the schema, and a
             # 1970 placeholder is worse than skipping. Webhooks that
-            # lack a period for new subs are malformed.
-            elif period_start is None or period_end is None:
+            # lack a period (or whose it is) for new subs are malformed.
+            if not sub.customer or period_start is None or period_end is None:
                 logger.warning(
-                    "subscription_event: subscription %s missing period "
-                    "(start=%s end=%s); dropping row insert",
+                    "subscription_event: subscription %s missing customer or "
+                    "period (customer=%s start=%s end=%s); dropping row insert",
                     sub.id,
+                    sub.customer,
                     period_start,
                     period_end,
                 )
             else:
-                # Normalize once so the pre-check and the insert below
-                # agree on the row's effective status. Webhooks rarely
-                # ship an empty ``status``, but Stripe's schema allows
-                # it - and without this, a falsy status would skip the
-                # pre-check while the insert silently defaulted to
-                # ACTIVE, tripping the partial unique index with no
-                # try/except to catch it.
-                effective_status = sub.status or SubscriptionStatus.ACTIVE
-
-                # Pre-check against the partial unique index on
-                # ``payment_subscription (customer_id) WHERE status IN
-                # ('active', 'trialing')``. If another active sub
-                # already exists for this customer (operator-side
-                # mistake, direct API create, replay race), skip the
-                # insert before flushing - SQLAlchemy treats a failed
-                # ``session.flush()`` as a session-poisoning event
-                # even inside ``begin_nested``, so we can't rely on a
-                # SAVEPOINT to scope the rollback cleanly. The DB
-                # index stays as the race-condition backstop: if a
-                # concurrent webhook commits the duplicate between our
-                # pre-check and our flush, the index will fire, the
-                # webhook route catches it and returns 400. Stripe
-                # does not retry 4xx, but that is acceptable here -
-                # the competing insert already committed the row we
-                # would have created.
-                if effective_status in ("active", "trialing"):
-                    existing_active = (
-                        await self.db.exec(
-                            select(PaymentSubscription).where(
-                                PaymentSubscription.customer_id == customer_id,
-                                PaymentSubscription.status.in_(  # type: ignore[attr-defined]
-                                    ["active", "trialing"]
-                                ),
-                            )
-                        )
-                    ).first()
-                    if existing_active is not None:
-                        logger.warning(
-                            "subscription_event: refused duplicate active "
-                            "sub for customer=%s provider_sub=%s "
-                            "(existing active row id=%s wins).",
-                            sub.customer,
-                            sub.id,
-                            existing_active.id,
-                        )
-                        return
-
+                # Every one Stripe charges for, whoever bought it and
+                # whatever else they have: one not kept is one nobody can
+                # find here to cancel.
+                customer = await self._customer_at_stripe(sub.customer)
                 existing = PaymentSubscription(
-                    customer_id=customer_id,
+                    customer_id=customer.id,  # type: ignore[arg-type]
                     provider_subscription_id=sub.id,
                     plan_name=plan_name,
-                    status=effective_status,
+                    status=sub.status or SubscriptionStatus.ACTIVE,
                     current_period_start=period_start,
                     current_period_end=period_end,
                     cancel_at_period_end=sub.cancel_at_period_end,
@@ -189,9 +129,7 @@ class SubscriptionWebhookMixin(PaymentServiceBase):
         #   - SUBSCRIPTION_CREATED: always, when the row was new
         #   - SUBSCRIPTION_UPDATED: only when plan_name actually changed
         # Pure status flips / period rolls don't email - too noisy.
-        from app.services.payment.constants import WebhookEventType
-
-        if event.event_type == WebhookEventType.SUBSCRIPTION_CREATED and is_new:
+        if event.event_type == WebhookEventType.SUBSCRIPTION_CREATED:
             from app.services.payment.domains.notifications.emails import (
                 send_subscription_started,
             )
@@ -226,6 +164,20 @@ class SubscriptionWebhookMixin(PaymentServiceBase):
                 currency=currency,
             )
             await self._tag_with_email_result(existing, email_result)
+
+    async def _customer_at_stripe(self, stripe_id: str) -> PaymentCustomer:
+        """Our row for a customer of Stripe's, made with no user where a guest
+        bought it: Stripe made that customer, from its own page."""
+        customer = await queries.customer_at_stripe(self.db, stripe_id)
+        if customer is None:
+            provider = await self.get_or_create_provider()
+            customer = PaymentCustomer(
+                provider_id=provider.id,  # type: ignore[arg-type]
+                provider_customer_id=stripe_id,
+            )
+            self.db.add(customer)
+            await self.db.flush()
+        return customer
 
     async def _handle_subscription_deleted(self, event: WebhookEvent) -> None:
         """Handle subscription deleted - mark as canceled."""

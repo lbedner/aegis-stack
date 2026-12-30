@@ -43,6 +43,7 @@ from app.components.frontend.dashboard.modals.finance_recurring_tab.shared impor
 )
 from app.components.frontend.dashboard.modals.modal_sections import DateRangeChips
 from app.components.frontend.theme import AegisTheme as Theme
+from app.core import ranges
 from app.services.finance.utils import current_date
 
 
@@ -123,7 +124,7 @@ class RecurringTab(
                 ("1m", 30),
                 ("3m", 90),
                 ("1y", 365),
-                ("All", 9999),
+                ("All", ranges.ALL),
             ],
             selected_days=self._range_days,
             on_change=self._on_range_change,

@@ -11,6 +11,7 @@ from app.components.frontend.controls import (
     SecondaryText,
 )
 from app.components.frontend.theme import AegisTheme as Theme
+from app.core import ranges
 from app.services.insights.service import (
     GITHUB_EVENT_TYPES,
 )
@@ -172,7 +173,7 @@ class StarsTab(InsightsTab):
 
         self._content_column.controls = content
 
-    def _load_data(self, days: int = 9999) -> dict[str, Any]:
+    def _load_data(self, days: int = ranges.ALL) -> dict[str, Any]:
         """Load star data from bulk pre-loaded data with date cutoff."""
         from app.services.insights.service import InsightQueryService
 

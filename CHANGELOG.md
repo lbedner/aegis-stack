@@ -136,6 +136,9 @@
 
 ### Fixed
 
+- **File icons are easy to see in Overseer's light theme** (#1900). Icons drawn
+  for a dark background, such as Jinja's and Vercel's, were pale on a light
+  page. Where the icon set has a light version, it is shown.
 - **A TaskIQ or Dramatiq worker sends its traces to Logfire** (#2574). Only
   arq's did. All three now start through `app/entrypoints/worker.py`, which
   sets up tracing in each worker process before the queue is imported.

@@ -140,3 +140,10 @@
     width: min(64rem, 90vw);
   }
 }
+
+/* A file's icon when the theme has a light variant: dark by default,
+   light when ``theme.js`` sets ``[data-theme$="-light"]`` on ``<html>``. */
+html:not([data-theme$="-light"]) [data-file-icon="light"],
+[data-theme$="-light"] [data-file-icon="dark"] {
+  display: none;
+}

@@ -8,25 +8,34 @@ heartbeat stays in the scheduler, since it proves the scheduler's own loop
 is alive. Without a worker, the scheduler runs each job itself.
 """
 
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 import logging
 from typing import Any
 
-import pytest
 from apscheduler.job import Job
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+import pytest
+{%- if include_worker %}
+from structlog.contextvars import get_contextvars
+{%- endif %}
 
-from app.core.schedule import service_jobs{% if include_worker %}, ServiceJob{% endif %}
-from app.components.scheduler.main import _quiet_successful_runs, register_service_jobs
+from app.components.scheduler import main as scheduler_main
+{%- if include_worker %}
+{%- if worker_backend == "taskiq" %}
+from app.components.worker.queues.system import broker
+{%- endif %}
+from app.components.worker.registry import queue_tasks
+from app.components.worker.tasks import service_jobs as job_tasks
+{%- endif %}
+from app.core.config import settings
+from app.core.schedule import ServiceJob, service_jobs
 
 
 def _scheduled() -> dict[str, Job]:
     scheduler = AsyncIOScheduler()
-    register_service_jobs(scheduler)
+    scheduler_main.register_service_jobs(scheduler)
     return {job.id: job for job in scheduler.get_jobs()}
-
-
-def test_every_service_job_is_scheduled() -> None:
-    assert set(_scheduled()) == {job.id for job in service_jobs()}
 
 
 def test_a_run_that_succeeds_logs_nothing() -> None:
@@ -36,7 +45,7 @@ def test_a_run_that_succeeds_logs_nothing() -> None:
     previous = root.level
     root.setLevel(logging.INFO)
     try:
-        _quiet_successful_runs()
+        scheduler_main._quiet_successful_runs()
         executor = logging.getLogger("apscheduler.executors.default")
         assert not executor.isEnabledFor(logging.INFO)
         assert executor.isEnabledFor(logging.ERROR)
@@ -47,17 +56,14 @@ def test_a_run_that_succeeds_logs_nothing() -> None:
 def test_every_job_is_stored_as_its_id() -> None:
     """Where a run goes (queued for a worker, or run here) is the job's to
     decide when it fires (``ServiceJob.fire``), not the stored row's."""
-    from app.components.scheduler.main import scheduled_run
-
     scheduled = _scheduled()
+    assert set(scheduled) == {job.id for job in service_jobs()}
     for job in service_jobs():
-        assert scheduled[job.id].func is scheduled_run, job.id
+        assert scheduled[job.id].func is scheduler_main.scheduled_run, job.id
         assert list(scheduled[job.id].args) == [job.id]
 
 
 async def test_a_run_fires_its_job(monkeypatch: pytest.MonkeyPatch) -> None:
-    import app.components.scheduler.main as scheduler_main
-
     fired: list[str] = []
 
     async def fire_service_job(job_id: str) -> None:
@@ -73,8 +79,6 @@ async def test_a_run_fires_its_job(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_every_enqueued_name_is_a_system_task() -> None:
     """Pins the scheduler's list to the worker's: a name the worker does not
     register would be enqueued forever and run never."""
-    from app.components.worker.registry import queue_tasks
-
     names = {job.handed_to for job in service_jobs()}
     missing = names - set(queue_tasks("system"))
     assert not missing, f"scheduled but not registered on the worker: {missing}"
@@ -82,8 +86,6 @@ def test_every_enqueued_name_is_a_system_task() -> None:
 
 async def _fake_job() -> None:
     """A job that records that it ran."""
-    from structlog.contextvars import get_contextvars
-
     _RAN.append(get_contextvars().get("app_service"))
 
 
@@ -93,8 +95,6 @@ _FAKE = ServiceJob(_fake_job, "fake", "Fake", {"trigger": "interval", "hours": 1
 
 async def _fake_each(item: str) -> None:
     """One of a sweep's items, recorded with the service it ran as."""
-    from structlog.contextvars import get_contextvars
-
     _RAN.append(f"{get_contextvars().get('app_service')}:{item}")
 
 
@@ -109,104 +109,89 @@ _SWEEP = ServiceJob(
 {%- if worker_backend == "arq" %}
 
 
-async def test_a_worker_task_runs_its_job_under_its_own_name() -> None:
-    from app.components.worker.tasks.service_jobs import as_task
-
-    _RAN.clear()
-    task = as_task(_FAKE)
-
-    assert task.name == "_fake_job"
-    assert task.timeout_s == 123
-    await task.coroutine({})
-    assert _RAN == ["demo"]
+def _task(job: ServiceJob) -> Any:
+    return job_tasks.as_task(job)
 
 
-async def test_a_sweeps_item_is_a_task_of_its_own(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.components.worker.tasks import service_jobs as job_tasks
+def _item_tasks() -> dict[str, Any]:
+    return {task.name: task for task in job_tasks.service_job_tasks()}
 
-    monkeypatch.setattr(job_tasks, "service_jobs", lambda: (_SWEEP,))
-    _RAN.clear()
-    tasks = {task.name: task for task in job_tasks.service_job_tasks()}
 
-    assert set(tasks) == {"_fake_job_each"}  # the sweep itself runs here
-    await tasks["_fake_job_each"].coroutine({}, "u1")
-    assert _RAN == ["demo:u1"]
+def _named(task: Any) -> tuple[str, float]:
+    return task.name, task.timeout_s
+
+
+async def _worked(task: Any, *args: str) -> None:
+    await task.coroutine({}, *args)
 {%- elif worker_backend == "taskiq" %}
 
 
+def _task(job: ServiceJob) -> Any:
+    return job_tasks.as_task(job, broker)
+
+
+def _item_tasks() -> dict[str, Any]:
+    return job_tasks.service_job_tasks(broker)
+
+
+def _named(task: Any) -> tuple[str, float]:
+    return task.task_name, task.labels["timeout"]
+
+
+async def _worked(task: Any, *args: str) -> None:
+    await task.original_func(*args)
+{%- else %}
+
+
+def _task(job: ServiceJob) -> Any:
+    return job_tasks.as_task(job)
+
+
+def _item_tasks() -> dict[str, Any]:
+    return job_tasks.service_job_tasks()
+
+
+def _named(task: Any) -> tuple[str, float]:
+    assert task.queue_name == "system"
+    return task.actor_name, task.options["time_limit"] / 1000
+
+
+async def _worked(task: Any, *args: str) -> None:
+    # Dramatiq wraps an async function to run it on its event loop thread.
+    await getattr(task.fn, "__wrapped__", task.fn)(*args)
+{%- endif %}
+
+
 async def test_a_worker_task_runs_its_job_under_its_own_name() -> None:
-    from app.components.worker.queues.system import broker
-    from app.components.worker.tasks.service_jobs import as_task
-
     _RAN.clear()
-    task = as_task(_FAKE, broker)
+    task = _task(_FAKE)
 
-    assert task.task_name == "_fake_job"
-    assert task.labels["timeout"] == 123
-    await task.original_func()
+    assert _named(task) == ("_fake_job", 123)
+    await _worked(task)
     assert _RAN == ["demo"]
 
 
 async def test_a_sweeps_item_is_a_task_of_its_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.components.worker.queues.system import broker
-    from app.components.worker.tasks import service_jobs as job_tasks
-
     monkeypatch.setattr(job_tasks, "service_jobs", lambda: (_SWEEP,))
     _RAN.clear()
-    tasks = job_tasks.service_job_tasks(broker)
+    tasks = _item_tasks()
 
     assert set(tasks) == {"_fake_job_each"}  # the sweep itself runs here
-    await tasks["_fake_job_each"].original_func("u1")
+    await _worked(tasks["_fake_job_each"], "u1")
     assert _RAN == ["demo:u1"]
+{%- if worker_backend == "taskiq" %}
 
 
 def test_registering_leaves_the_job_function_alone() -> None:
     """TaskIQ renames the function it decorates (``__name__`` gains
     ``__taskiq_original``). The job's function is the scheduler's too, and
     its name is the task name, so it must never be the one decorated."""
-    from app.components.worker.queues.system import broker
-    from app.components.worker.tasks.service_jobs import as_task
-
-    as_task(_FAKE, broker)
+    _task(_FAKE)
 
     assert _fake_job.__name__ == "_fake_job"
     assert _FAKE.task_name == "_fake_job"
-{%- else %}
-
-
-def test_a_worker_task_runs_its_job_under_its_own_name() -> None:
-    from app.components.worker.tasks.service_jobs import as_task
-
-    actor = as_task(_FAKE)
-
-    assert actor.actor_name == "_fake_job"
-    assert actor.queue_name == "system"
-    assert actor.options["time_limit"] == 123_000
-    # Dramatiq wraps an async function to run it on its event loop thread.
-    import asyncio
-
-    _RAN.clear()
-    asyncio.run(getattr(actor.fn, "__wrapped__", actor.fn)())
-    assert _RAN == ["demo"]
-
-
-def test_a_sweeps_item_is_a_task_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
-    import asyncio
-
-    from app.components.worker.tasks import service_jobs as job_tasks
-
-    monkeypatch.setattr(job_tasks, "service_jobs", lambda: (_SWEEP,))
-    _RAN.clear()
-    actors = job_tasks.service_job_tasks()
-
-    assert set(actors) == {"_fake_job_each"}  # the sweep itself runs here
-    actor = actors["_fake_job_each"]
-    asyncio.run(getattr(actor.fn, "__wrapped__", actor.fn)("u1"))
-    assert _RAN == ["demo:u1"]
 {%- endif %}
 {%- endif %}
 {%- if scheduler_backend != "memory" %}
@@ -217,9 +202,9 @@ async def test_running_a_job_by_hand_passes_its_stored_args(
 ) -> None:
     """A scheduled enqueue is stored with the task name as its argument;
     "Run Now" calling it bare would fail every time."""
-    from app.services.scheduler import trigger
-
     import structlog
+
+    from app.services.scheduler import trigger
 
     monkeypatch.setattr(trigger, "record_job_started", lambda *_: 1)
     monkeypatch.setattr(trigger, "record_job_finished", lambda *_, **__: None)
@@ -260,72 +245,60 @@ async def test_a_job_kept_already_is_updated_without_a_failed_insert() -> None:
     scheduler.shutdown(wait=False)
 {%- endif %}
 
+
+async def _chore() -> None:
+    """A chore."""
+
+
+@pytest.fixture
+def only(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Job | None]:
+    """The scheduler's own row for the one job there is, on ``trigger``;
+    None where it schedules none."""
+
+    def scheduled(trigger: dict[str, Any], **fields: Any) -> Job | None:
+        job = ServiceJob(_chore, "chore", "Chore", trigger, **fields)
+        monkeypatch.setattr(scheduler_main, "service_jobs", lambda: (job,))
+        return _scheduled().get("chore")
+
+    return scheduled
+
+
 def test_interval_jobs_keep_their_times_across_restarts(
-    monkeypatch: pytest.MonkeyPatch,
+    only: Callable[..., Any],
 ) -> None:
     """Every startup re-adds each job. An interval trigger with no start
     date counts from that moment, so each restart pushed every interval job
     back a full interval (in dev, a daily job restarted hourly never ran).
     Anchored to a fixed start, the next run is the same whenever it starts."""
-    from datetime import UTC, datetime, timedelta
-
-    from app.core.schedule import ServiceJob
-    import app.components.scheduler.main as scheduler_main
-
-    async def daily() -> None:
-        """A daily chore."""
-
-    job = ServiceJob(daily, "daily", "Daily", {"trigger": "interval", "hours": 24})
-    monkeypatch.setattr(scheduler_main, "service_jobs", lambda: (job,))
-    trigger = _scheduled()["daily"].trigger
+    trigger = only({"trigger": "interval", "hours": 24}).trigger
     started = [
         datetime(2026, 9, 26, 22, 0, tzinfo=UTC),
         datetime(2026, 9, 26, 23, 54, tzinfo=UTC),
     ]
-    next_runs = {trigger.get_next_fire_time(None, now) for now in started}
-    assert len(next_runs) == 1
-    (next_run,) = next_runs
+    (next_run,) = {trigger.get_next_fire_time(None, now) for now in started}
     assert next_run - min(started) < timedelta(hours=24, seconds=1)
 
+
 def test_a_job_that_runs_at_start_runs_as_the_scheduler_starts(
-    monkeypatch: pytest.MonkeyPatch,
+    only: Callable[..., Any],
 ) -> None:
     """A deploy's change shows at once, not at the job's next hour: the
     job runs as the scheduler starts, then on its own schedule."""
-    from datetime import UTC, datetime, timedelta
-
-    import app.components.scheduler.main as scheduler_main
-    from app.core.schedule import ServiceJob
-
-    async def nightly() -> None:
-        """A nightly chore."""
-
-    job = ServiceJob(
-        nightly, "nightly", "Nightly", {"trigger": "cron", "hour": 1}, at_start=True
-    )
-    monkeypatch.setattr(scheduler_main, "service_jobs", lambda: (job,))
-    next_run = _scheduled()["nightly"].next_run_time
+    next_run = only({"trigger": "cron", "hour": 1}, at_start=True).next_run_time
     assert next_run - datetime.now(UTC) < timedelta(seconds=5)
 
 
 @pytest.mark.parametrize(("env", "scheduled"), [("dev", False), ("prod", True)])
 def test_a_dev_stack_never_reaches_real_data(
-    monkeypatch: pytest.MonkeyPatch, env: str, scheduled: bool
+    monkeypatch: pytest.MonkeyPatch,
+    only: Callable[..., Any],
+    env: str,
+    scheduled: bool,
 ) -> None:
     """A job that reaches real banks, inboxes or storage is the server's:
     a laptop and a server syncing one bank access at the same minute froze
     the server's ledger for days. A dev stack never schedules it."""
-    import app.components.scheduler.main as scheduler_main
-    from app.core.config import settings
-    from app.core.schedule import ServiceJob
-
-    async def sync() -> None:
-        """A sync with a real bank."""
-
-    job = ServiceJob(
-        sync, "sync", "Sync", {"trigger": "cron", "hour": 1}, server_only=True
-    )
     monkeypatch.setattr(settings, "APP_ENV", env)
-    monkeypatch.setattr(scheduler_main, "service_jobs", lambda: (job,))
-    assert ("sync" in _scheduled()) is scheduled
+    job = only({"trigger": "cron", "hour": 1}, server_only=True)
+    assert (job is not None) is scheduled
 {%- endif %}

@@ -8,7 +8,8 @@ runtime (UI/CLI, persisted only in the jobstore) are orphans by the same
 definition - on the first boot after the update that introduced the sweep,
 all of them. sector-7g lost 26 that way with one INFO line as the only
 trace (aegis-stack#1026). Rows are exported before deletion so the sweep is
-recoverable, and nothing is deleted if the export cannot be written.
+recoverable, and it deletes nothing if the export cannot be written: it logs
+the rows whole, since APScheduler deletes one whose code is gone as it starts.
 """
 
 import json
@@ -18,11 +19,28 @@ from pathlib import Path
 from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from pydantic import BaseModel
 from sqlmodel import text
 
 from app.core.config import settings
 from app.core.db import db_session
+from app.core.figures import FIGURES, absent
 from app.core.log import logger
+
+
+class OrphanJob(BaseModel):
+    """A stored job no longer in code: what it takes to add it again, or its
+    stored bytes where they cannot be read."""
+
+    model_config = FIGURES
+
+    id: str
+    next_run_time: float | None
+    func: str | None = absent()
+    trigger: Any = absent()
+    args: Any = absent()
+    kwargs: Any = absent()
+    job_state_hex: str | None = absent()
 
 
 def drop_unknown_persisted_jobs(scheduler: AsyncIOScheduler) -> None:
@@ -55,7 +73,18 @@ def drop_unknown_persisted_jobs(scheduler: AsyncIOScheduler) -> None:
         # the jobstore) is an "orphan" by this definition, and one INFO
         # line was the only trace of 26 of them going. The file makes the
         # sweep recoverable; nothing is deleted if it cannot be written.
-        export_path = _export_orphan_jobs(sorted(orphans))
+        jobs = _orphan_jobs(sorted(orphans))
+        try:
+            export_path = _export(jobs)
+        except OSError as e:
+            logger.error(
+                f"{len(jobs)} scheduled job(s) no longer in code could not be "
+                "exported, so none was removed here. APScheduler removes those "
+                "whose code is gone: re-add from this line any that were wanted.",
+                error=str(e),
+                jobs=[job.model_dump() for job in jobs],
+            )
+            return
 
         with db_session(autocommit=True) as session:
             for job_id in orphans:
@@ -72,29 +101,34 @@ def drop_unknown_persisted_jobs(scheduler: AsyncIOScheduler) -> None:
         logger.debug(f"Orphan job sweep skipped: {e}")
 
 
-def _export_orphan_jobs(job_ids: list[str]) -> Path:
-    """Write the rows the sweep is about to delete to a timestamped JSON file.
+def _orphan_jobs(job_ids: list[str]) -> list[OrphanJob]:
+    """The rows the sweep is about to delete.
 
     APScheduler stores each job as a pickle in ``job_state``; the fields an
     operator needs to re-add it (func, trigger, args, kwargs) are pulled out
     when it unpickles, and the raw hex kept otherwise so nothing is lost.
     """
-    rows: list[dict[str, Any]] = []
+    jobs: list[OrphanJob] = []
     with db_session() as session:
         for job_id in job_ids:
             row = session.exec(
                 text("SELECT next_run_time, job_state FROM apscheduler_jobs WHERE id = :id"),
                 params={"id": job_id},
             ).one()
-            entry: dict[str, Any] = {"id": job_id, "next_run_time": row[0]}
+            kept = {"id": job_id, "next_run_time": row[0]}
             try:
                 state = pickle.loads(row[1])
-                for key in ("func", "trigger", "args", "kwargs"):
-                    entry[key] = state.get(key) if isinstance(state, dict) else None
+                fields = ("func", "trigger", "args", "kwargs")
+                job = OrphanJob(**kept, **{key: state.get(key) for key in fields})
             except Exception:
-                entry["job_state_hex"] = bytes(row[1]).hex()
-            rows.append(entry)
+                job = OrphanJob(**kept, job_state_hex=bytes(row[1]).hex())
+            jobs.append(job)
+    return jobs
 
+
+def _export(jobs: list[OrphanJob]) -> Path:
+    """``jobs`` in a timestamped JSON file."""
+    rows = [job.model_dump() for job in jobs]
     export_dir = Path(settings.DATABASE_BACKUP_DIR)
     export_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")

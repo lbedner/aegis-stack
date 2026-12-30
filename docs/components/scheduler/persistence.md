@@ -116,11 +116,10 @@ my-app health check --detailed
 
 ## Keeping the Jobstore in Sync With Code
 
-Each service's `JOBS`, in `app/services/<service>/scheduled_jobs.py`, is the source of truth for its jobs. On each start, `create_scheduler()` re-registers them all, and with a persistent jobstore the stored rows are reconciled against code three ways:
+Each service's `JOBS`, in `app/services/<service>/scheduled_jobs.py`, is the source of truth for its jobs. On each start, `create_scheduler()` re-registers them all, and with a persistent jobstore the stored rows are reconciled against code two ways:
 
 - **Changed schedule** - every entry is scheduled with `replace_existing=True`, so an edited trigger overwrites the persisted row on the next restart.
-- **Removed job** - `_drop_unknown_persisted_jobs()` deletes persisted rows whose ID is no longer registered in code, so a job you delete stops firing instead of running forever from its stored row.
-- **Un-importable job** - `_cleanup_stale_jobs()` drops persisted jobs whose function can no longer be imported, which handles a Docker volume carrying jobs from a previous project configuration.
+- **Removed job** - `drop_unknown_persisted_jobs()` deletes persisted rows whose ID is no longer registered in code, so a job you delete stops firing instead of running forever from its stored row. Each is written to a JSON file in `DATABASE_BACKUP_DIR` first, whether or not its code can still be imported, and the sweep deletes nothing if that file cannot be written: it logs the jobs whole instead, because APScheduler itself deletes a job it cannot import as it starts.
 
 To change a schedule, edit the entry's trigger in its service's `scheduled_jobs.py`, commit, and redeploy:
 

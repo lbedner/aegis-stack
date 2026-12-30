@@ -256,7 +256,11 @@ ROUTES = {
 }
 
 
-def serving(routes: dict[str, Any]) -> Callable[[httpx.Request], httpx.Response]:
+# A stand-in server: a ``MockTransport`` handler.
+Answer = Callable[[httpx.Request], httpx.Response]
+
+
+def serving(routes: dict[str, Any]) -> Answer:
     """A ``MockTransport`` handler answering each path from ``routes``, a
     path with its query first where ``routes`` has it."""
 
@@ -268,6 +272,17 @@ def serving(routes: dict[str, Any]) -> Callable[[httpx.Request], httpx.Response]
         return httpx.Response(200, json=found)
 
     return answer
+
+
+def recording(answer: Answer) -> tuple[Answer, list[httpx.Request]]:
+    """``answer``, and what it is asked."""
+    asked: list[httpx.Request] = []
+
+    def recorded(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return answer(request)
+
+    return recorded, asked
 
 
 def down(request: httpx.Request) -> httpx.Response:

@@ -1,7 +1,15 @@
 """Background collection and failover with real Redis and deterministic input."""
 
 import asyncio
+from collections.abc import Callable, Iterator
+import contextlib
 from datetime import UTC, datetime
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+from uuid import uuid4
 
 import pytest
 
@@ -12,10 +20,37 @@ from app.services.system.errors.store import ErrorStore
 from tests._fake_runtime import FakeRuntime
 
 
-async def wait_count(repository: ErrorStore, count: int) -> None:
-    async with asyncio.timeout(5):
-        while await repository.client.hlen(repository.key("records")) != count:
+async def wait_count(repository: ErrorStore, count: int, seconds: float = 5) -> None:
+    """Until ``count`` are kept. A Redis still starting does not answer yet."""
+    from redis.exceptions import RedisError  # not every stack installs it
+
+    async with asyncio.timeout(seconds):
+        while True:
+            with contextlib.suppress(RedisError):
+                if await repository.client.hlen(repository.key("records")) == count:
+                    return
             await asyncio.sleep(0.02)
+
+
+def _docker(*args: str) -> str:
+    return subprocess.check_output(["docker", *args], text=True).strip()
+
+
+@pytest.fixture
+def containers() -> Iterator[Callable[..., str]]:
+    """Starts a container of the test's own (its id), removed after: never
+    one of the user's. Opt-in, since it needs Docker."""
+    if os.environ.get("AEGIS_ERROR_TRACKING_DOCKER_TEST") != "1":
+        pytest.skip("Set AEGIS_ERROR_TRACKING_DOCKER_TEST=1 to run it on Docker")
+    started: list[str] = []
+
+    def run(*args: str) -> str:
+        started.append(_docker("run", "-d", "--pull=never", *args))
+        return started[-1]
+
+    yield run
+    if started:
+        _docker("rm", "-f", *started)
 
 
 async def test_closed_browser_collection_and_fenced_failover(
@@ -73,30 +108,17 @@ async def test_closed_browser_collection_and_fenced_failover(
 
 
 async def test_real_docker_history_live_replay_and_replacement(
+    containers: Callable[..., str],
     store: ErrorStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Opt-in: disposable containers only; never restart the user's services."""
-    import json
-    import os
-    from pathlib import Path
-    import subprocess
-    from uuid import uuid4
-
-    if os.environ.get("AEGIS_ERROR_TRACKING_DOCKER_TEST") != "1":
-        pytest.skip(
-            "Set AEGIS_ERROR_TRACKING_DOCKER_TEST=1 for real Docker integration"
-        )
     docker = pytest.importorskip("app.components.deploy.docker")
     project = "errors-test-" + uuid4().hex[:10]
-    host = subprocess.check_output(
-        ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
-        text=True,
-    ).strip()
-    socket = host.removeprefix("unix://")
-    if not Path(socket).exists():
+    host = _docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+    listens = host.removeprefix("unix://")
+    if not Path(listens).exists():
         pytest.skip("Docker Unix socket is unavailable")
-    backend = docker.DockerRuntime(socket_path=socket, project=project)
+    backend = docker.DockerRuntime(socket_path=listens, project=project)
     monkeypatch.setattr(runtime, "_runtime", backend)
     monkeypatch.setattr(collector, "TICK", 0.1)
     store.max_occurrences = 20
@@ -113,30 +135,12 @@ async def test_real_docker_history_live_replay_and_replacement(
         + repr(trace)
         + "); print('ERROR: integration message only'); time.sleep(120)"
     )
-    containers: list[str] = []
     tasks: list[asyncio.Task[None]] = []
 
     def launch(service: str) -> str:
-        identity = subprocess.check_output(
-            [
-                "docker",
-                "run",
-                "-d",
-                "--pull=never",
-                "--label",
-                "com.docker.compose.project=" + project,
-                "--label",
-                "com.docker.compose.service=" + service,
-                "python:3.14-slim",
-                "python",
-                "-u",
-                "-c",
-                script,
-            ],
-            text=True,
-        ).strip()
-        containers.append(identity)
-        return identity
+        labels = {"project": project, "service": service}
+        said = [f"--label=com.docker.compose.{k}={v}" for k, v in labels.items()]
+        return containers(*said, "python:3.14-slim", "python", "-u", "-c", script)
 
     try:
         launch("webserver")
@@ -159,8 +163,7 @@ async def test_real_docker_history_live_replay_and_replacement(
         tasks.append(asyncio.create_task(second.run()))
         await asyncio.sleep(1)
         assert await store.client.hlen(store.key("records")) == 8
-        subprocess.run(["docker", "rm", "-f", worker], check=True, capture_output=True)
-        containers.remove(worker)
+        _docker("rm", "-f", worker)
         launch("worker-system")
         await wait_count(store, 12)
         assert max(issue.count for issue in await store.issues()) == 6
@@ -169,61 +172,27 @@ async def test_real_docker_history_live_replay_and_replacement(
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await backend.aclose()
-        for identity in containers:
-            subprocess.run(
-                ["docker", "rm", "-f", identity], check=False, capture_output=True
-            )
 
 
 async def test_real_redis_outage_and_recovery(
+    containers: Callable[..., str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import os
-    import subprocess
-    from uuid import uuid4
-
-    if os.environ.get("AEGIS_ERROR_TRACKING_DOCKER_TEST") != "1":
-        pytest.skip(
-            "Set AEGIS_ERROR_TRACKING_DOCKER_TEST=1 for isolated Redis outage test"
-        )
     redis = pytest.importorskip("redis.asyncio")
-    import socket
-
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         fixed_port = reservation.getsockname()[1]
-    identity = subprocess.check_output(
-        [
-            "docker",
-            "run",
-            "-d",
-            "--pull=never",
-            "-p",
-            f"127.0.0.1:{fixed_port}:6379",
-            "redis:7-alpine",
-            "redis-server",
-            "--save",
-            "",
-            "--appendonly",
-            "no",
-        ],
-        text=True,
-    ).strip()
+    identity = containers(
+        *("-p", f"127.0.0.1:{fixed_port}:6379", "redis:7-alpine"),
+        *("redis-server", "--save", "", "--appendonly", "no"),
+    )
     client = None
     task = None
     try:
-        port = subprocess.check_output(
-            [
-                "docker",
-                "inspect",
-                "--format",
-                '{{(index (index .NetworkSettings.Ports "6379/tcp") 0).HostPort}}',
-                identity,
-            ],
-            text=True,
-        ).strip()
         client = redis.from_url(
-            "redis://127.0.0.1:" + port, socket_connect_timeout=0.2, socket_timeout=0.2
+            f"redis://127.0.0.1:{fixed_port}",
+            socket_connect_timeout=0.2,
+            socket_timeout=0.2,
         )
         repository = ErrorStore(
             client,
@@ -241,22 +210,13 @@ async def test_real_redis_outage_and_recovery(
         monkeypatch.setattr(collector, "TICK", 0.05)
         owner = collector.Collector(repository)
         task = asyncio.create_task(owner.run())
-        await wait_count(repository, 1)
-        subprocess.run(
-            ["docker", "stop", "-t", "1", identity], check=True, capture_output=True
-        )
+        await wait_count(repository, 1, seconds=12)
+        _docker("stop", "-t", "1", identity)
         async with asyncio.timeout(4):
             while owner.pumps:
                 await asyncio.sleep(0.05)
-        subprocess.run(["docker", "start", identity], check=True, capture_output=True)
-        async with asyncio.timeout(12):
-            while True:
-                try:
-                    if await repository.client.hlen(repository.key("records")) == 1:
-                        break
-                except redis.ConnectionError:
-                    pass
-                await asyncio.sleep(0.05)
+        _docker("start", identity)
+        await wait_count(repository, 1, seconds=12)
         assert (await repository.issues())[0].count == 1
     finally:
         if task:
@@ -264,6 +224,3 @@ async def test_real_redis_outage_and_recovery(
             await asyncio.gather(task, return_exceptions=True)
         if client:
             await client.aclose()
-        subprocess.run(
-            ["docker", "rm", "-f", identity], check=False, capture_output=True
-        )

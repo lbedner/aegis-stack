@@ -8,10 +8,36 @@ import httpx
 import pytest
 
 from app.components.inference import ENGINES, sampler
-from app.components.inference.metrics import EngineMetrics, parse, state
+from app.components.inference.metrics import (
+    EngineMetrics,
+    every,
+    glance,
+    headline,
+    over,
+    parse,
+    state,
+)
+from app.components.inference.splash import SplashEngine
+from app.core import series
 from tests import _fake_llamacpp, _fake_ollama, _fake_splash
 from tests._fake_ollama import down, metered, serving
 from tests._fake_ollama import engine as _engine
+
+
+@pytest.fixture
+def last_reading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[[EngineMetrics | None], None]:
+    """Splash metered, and what the sampler kept of it a tick ago."""
+    metered(monkeypatch, "splash", _fake_splash.ROUTES)
+
+    def was(reading: EngineMetrics | None) -> None:
+        async def latest(name: str) -> EngineMetrics | None:
+            return reading
+
+        monkeypatch.setattr(series, "latest", latest)
+
+    return was
 
 
 def test_each_series_is_kept_by_its_name_as_written() -> None:
@@ -78,18 +104,11 @@ async def test_an_engine_without_metrics_has_none(
 
 
 async def test_the_sampler_charts_its_gauges_and_keeps_the_reading(
-    monkeypatch: pytest.MonkeyPatch,
+    last_reading: Callable[[EngineMetrics | None], None],
 ) -> None:
     """Once a tick: its counters and the gauges the Text tab charts, as
     ``<engine>:<figure>``; the reading whole for the page."""
-    from app.core import series
-
-    metered(monkeypatch, "splash", _fake_splash.ROUTES)
-
-    async def first(name: str) -> None:
-        return None
-
-    monkeypatch.setattr(series, "latest", first)
+    last_reading(None)
 
     found = await sampler.read_metrics()
 
@@ -112,9 +131,6 @@ async def test_an_engine_without_metrics_samples_nothing(
 
 def test_every_series_reads_as_written_counts_in_full() -> None:
     """A count is a whole number with commas, never 3.86181e+06."""
-    from app.components.inference.metrics import EngineMetrics, every
-    from app.components.inference.splash import SplashEngine
-
     said = dict(every(EngineMetrics.read(_fake_splash.METRICS, SplashEngine.METRICS)))
 
     assert said["splash_cache_prompt_tokens_total"] == "3,861,807"
@@ -123,8 +139,6 @@ def test_every_series_reads_as_written_counts_in_full() -> None:
 
 def _splash(**counts: object) -> EngineMetrics:
     """Splash's reading, its counters moved to ``counts``."""
-    from app.components.inference.splash import SplashEngine
-
     found = EngineMetrics.read(_fake_splash.METRICS, SplashEngine.METRICS)
     return found.model_copy(update=counts)
 
@@ -143,8 +157,6 @@ def test_its_counters_are_read_in_seconds() -> None:
 def test_recent_figures_are_what_moved_between_two_readings() -> None:
     """How fast it wrote between them, not since it started; nothing ran
     (or it restarted) is no figure, not its lifetime average."""
-    from app.components.inference.metrics import over
-
     first = _splash()
     later = _splash(decode_tokens=1465 + 500, decode_seconds=11.152 + 2.5)
 
@@ -155,8 +167,6 @@ def test_recent_figures_are_what_moved_between_two_readings() -> None:
 
 
 def test_the_headline_says_recent_or_idle_and_since_start_otherwise() -> None:
-    from app.components.inference.metrics import headline
-
     def said(found: EngineMetrics) -> dict[str, tuple[str | None, str | None]]:
         return {f["label"] or "": (f["value"], f["caption"]) for f in headline(found)}
 
@@ -176,19 +186,11 @@ def test_the_headline_says_recent_or_idle_and_since_start_otherwise() -> None:
 
 
 async def test_the_sampler_charts_the_speed_since_its_last_reading(
-    monkeypatch: pytest.MonkeyPatch,
+    last_reading: Callable[[EngineMetrics | None], None],
 ) -> None:
     """Each tick's chart point is what moved since the tick before; a tick
     where nothing ran charts no speed."""
-    from app.core import series
-
-    metered(monkeypatch, "splash", _fake_splash.ROUTES)
-    before = _splash(decode_tokens=1465 - 262, decode_seconds=11.152 - 1.0)
-
-    async def last(name: str) -> object:
-        return before
-
-    monkeypatch.setattr(series, "latest", last)
+    last_reading(_splash(decode_tokens=1465 - 262, decode_seconds=11.152 - 1.0))
 
     found = await sampler.read_metrics()
 
@@ -213,8 +215,6 @@ def test_the_glance_says_whether_it_is_ok(
     change: dict[str, object], recent: dict[str, float], tone: str, says: str
 ) -> None:
     """One verdict first: healthy, or what is wrong, at its worst tone."""
-    from app.components.inference.metrics import glance
-
     verdict, _ = glance(_splash(**change, lately=recent))
 
     assert verdict == (tone, says)
@@ -223,8 +223,6 @@ def test_the_glance_says_whether_it_is_ok(
 def test_the_glance_flags_slow_writing_and_a_cache_that_misses() -> None:
     """Writing lately against its usual (since it started); cache hits
     lately; memory against its limit."""
-    from app.components.inference.metrics import glance
-
     _, fast = glance(
         _splash(lately={"writing_tokens_per_second": 200.0, "cache_hit_ratio": 0.9})
     )
@@ -246,12 +244,11 @@ def test_the_glance_flags_slow_writing_and_a_cache_that_misses() -> None:
 
 async def test_the_reading_carries_its_rates_over_the_last_few_minutes(
     monkeypatch: pytest.MonkeyPatch,
+    last_reading: Callable[[EngineMetrics | None], None],
 ) -> None:
     """Worked out once a tick from the counters kept at the window's start,
     so every viewer reads them with the reading; failures counted too."""
-    from app.core import series
-
-    metered(monkeypatch, "splash", _fake_splash.ROUTES)
+    last_reading(None)
     kept = {
         "decode_tokens": [(0.0, 965.0), (1.0, 1200.0)],
         "decode_seconds": [(0.0, 11.152 - 2.5), (1.0, 10.0)],
@@ -262,11 +259,7 @@ async def test_the_reading_carries_its_rates_over_the_last_few_minutes(
         assert prefix == f"{sampler.METRICS}:Splash:"
         return kept
 
-    async def none(name: str) -> None:
-        return None
-
     monkeypatch.setattr(series, "read", read)
-    monkeypatch.setattr(series, "latest", none)
 
     found = await sampler.read_metrics()
 

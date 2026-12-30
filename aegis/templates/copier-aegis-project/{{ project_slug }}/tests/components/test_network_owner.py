@@ -3,8 +3,10 @@ hosting network told apart by number, and the file downloaded with the
 account ID and key as a login, never in the URL."""
 
 import io
+import os
 from pathlib import Path
 import tarfile
+import time
 from typing import Any
 
 import httpx
@@ -33,6 +35,7 @@ class _File:
         return self.rows.get(ip)
 
 
+COMCAST = "Comcast Cable Communications, LLC"
 ROWS = {
     "34.31.203.120": {
         "autonomous_system_number": 396982,
@@ -44,7 +47,7 @@ ROWS = {
     },
     "73.111.155.14": {
         "autonomous_system_number": 7922,
-        "autonomous_system_organization": "Comcast Cable Communications, LLC",
+        "autonomous_system_organization": COMCAST,
     },
 }
 
@@ -54,22 +57,22 @@ def known(configured: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(network_owner, "_reader", lambda: _File(ROWS))
 
 
-def test_a_cloud_server_is_hosting_by_number_not_name(known: None) -> None:
-    cloud = network_owner.lookup("34.31.203.120")
-    assert cloud == network_owner.NetworkOwner(396982, "Google LLC", True)
-    assert cloud is not None
-    assert cloud.label == "Google LLC (hosting)"
-    # Same name, Google's own network: not a rented server.
-    own = network_owner.lookup("8.8.8.8")
-    assert own is not None
-    assert own.label == "Google LLC"
-
-
-def test_a_home_connection_is_not_hosting(known: None) -> None:
-    owner = network_owner.lookup("73.111.155.14")
-    assert owner is not None
-    assert owner.name.startswith("Comcast")
-    assert owner.hosting is False
+@pytest.mark.parametrize(
+    ("ip", "owner", "label"),
+    [
+        ("34.31.203.120", (396982, "Google LLC", True), "Google LLC (hosting)"),
+        # Same name, Google's own network: not a rented server.
+        ("8.8.8.8", (15169, "Google LLC", False), "Google LLC"),
+        ("73.111.155.14", (7922, COMCAST, False), COMCAST),
+    ],
+    ids=["a rented server", "the same company's own", "a home"],
+)
+def test_a_cloud_server_is_hosting_by_number_not_name(
+    known: None, ip: str, owner: tuple[int, str, bool], label: str
+) -> None:
+    found = network_owner.lookup(ip)
+    assert found == network_owner.NetworkOwner(*owner)
+    assert found is not None and found.label == label
 
 
 @pytest.mark.parametrize("ip", ["", "10.0.0.1", "not-an-ip"])
@@ -138,19 +141,31 @@ async def test_an_archive_without_the_file_is_refused(configured: None) -> None:
     assert not network_owner.path().parent.exists()
 
 
-async def test_the_job_fetches_a_missing_file_and_skips_a_fresh_one(
-    configured: None, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("age", "fetched"),
+    [(None, True), (-60, False), (60, True)],
+    ids=["none yet", "fresh", "old"],
+)
+async def test_the_job_fetches_a_file_that_is_missing_or_old(
+    configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    age: int | None,
+    fetched: bool,
 ) -> None:
-    fetched: list[bool] = []
+    """``age`` is in seconds past the ``FRESH_SECONDS`` a file is kept."""
+    asked: list[bool] = []
 
     async def refresh() -> bool:
-        fetched.append(True)
+        asked.append(True)
         return True
 
     monkeypatch.setattr(network_owner, "refresh", refresh)
-    assert await network_owner.refresh_job() is True
+    if age is not None:
+        file = network_owner.path()
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"MMDB")
+        written = time.time() - network_owner.FRESH_SECONDS - age
+        os.utime(file, (written, written))
 
-    network_owner.path().parent.mkdir(parents=True)
-    network_owner.path().write_bytes(b"MMDB")
-    assert await network_owner.refresh_job() is False
-    assert fetched == [True]
+    assert await network_owner.refresh_job() is fetched
+    assert asked == [True] * fetched

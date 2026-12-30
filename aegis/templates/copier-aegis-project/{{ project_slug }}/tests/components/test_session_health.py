@@ -1,189 +1,139 @@
-"""The corruption detector matches Flet's desynced-tree signature and
-nothing else - background loops key their terminate-vs-retry decision on it."""
+"""A dashboard page's background loops, and what ends them: the control tree
+they share gone out of step (Flet's own message is what says so), the tab
+closed, or the server process behind it replaced."""
 
+import asyncio
 from typing import Any
+from unittest.mock import MagicMock
 
+import flet as ft
 import pytest
 
 from app.components.frontend.core.session_health import (
     BOOT_ID,
+    BOOT_ID_KEY,
     SessionLoops,
     is_tree_corruption,
     page_is_connected,
     reload_if_server_restarted,
 )
+from tests.components.frontend._fakes import FakeStorage
 
-pytestmark = pytest.mark.asyncio
-
-
-def test_matches_flet_tree_desync_signature() -> None:
-    exc = AssertionError("_process_remove_command: control with ID 'None' not found.")
-    assert is_tree_corruption(exc) is True
+CORRUPT = AssertionError("_process_remove_command: control with ID 'None' not found.")
 
 
-def test_ignores_other_errors() -> None:
-    assert is_tree_corruption(AssertionError("something else")) is False
-    assert is_tree_corruption(RuntimeError("_process_remove_command")) is False
-    assert is_tree_corruption(ValueError("boom")) is False
+class Storage(FakeStorage):
+    """A tab's client storage, holding the boot id it was stamped with, and
+    what is written to it."""
+
+    def __init__(self, boot_id: str | None) -> None:
+        super().__init__({BOOT_ID_KEY: boot_id} if boot_id else None)
+        self.writes: list[tuple[str, str]] = []
+
+    async def set_async(self, key: str, value: str) -> bool:
+        self.writes.append((key, value))
+        return await super().set_async(key, value)
 
 
-class TestOneCorruptTreeStopsEveryLoop:
-    """A page runs several loops; the tree they share is what breaks.
-
-    The corruption handling lived in the dashboard refresh only. The
-    worker-modal flush caught ``Exception`` and logged at debug - ten
-    times a second - and the SSE listener reconnected every five seconds,
-    both forever, because the liveness check could not save them: a
-    session that reconnected across a webserver restart IS connected. Its
-    control tree is the broken part.
-    """
-
-    def _loops(self, connected: bool = True) -> tuple[SessionLoops, list[str]]:
-        nudges: list[str] = []
-
-        class FakePage:
-            def launch_url(self, url: str, **kwargs: object) -> None:
-                nudges.append(url)
-
-        return SessionLoops(FakePage(), lambda: connected), nudges
-
-    async def test_corruption_is_fatal(self) -> None:
-        loops, _ = self._loops()
-
-        assert await loops.fatal(_corrupt()) is True
-
-    async def test_an_ordinary_error_is_not(self) -> None:
-        loops, _ = self._loops()
-
-        assert await loops.fatal(RuntimeError("timeout")) is False
-
-    async def test_the_other_loops_stop_even_though_the_page_reads_connected(
-        self,
-    ) -> None:
-        """The exact incident: connected socket, unusable tree."""
-        loops, _ = self._loops(connected=True)
-        assert loops.alive() is True
-
-        await loops.fatal(_corrupt())
-
-        assert loops.alive() is False
-
-    async def test_the_client_is_nudged_once_not_once_per_loop(self) -> None:
-        loops, nudges = self._loops()
-
-        await loops.fatal(_corrupt())
-        await loops.fatal(_corrupt())
-        await loops.fatal(_corrupt())
-
-        assert nudges == ["/dashboard/"]
+class Broken(Storage):
+    async def get_async(self, key: str) -> str | None:
+        raise RuntimeError("client storage unavailable")
 
 
-def _corrupt() -> AssertionError:
-    return AssertionError("_process_remove_command: control with ID 'None' not found.")
+class Tab:
+    """A page as far as its health goes: its storage, and the reloads it
+    was told."""
+
+    def __init__(self, storage: Storage | None = None) -> None:
+        self.client_storage = storage
+        self.reloaded: list[str] = []
+
+    def launch_url(self, url: str, **_: object) -> None:
+        self.reloaded.append(url)
 
 
-class TestTheDisconnectGraceIsMeasuredInTime:
-    """A grace counted in loop iterations means different things per loop:
-    thirty checks was three seconds for the 0.1s flush and fifteen minutes
-    for the 30s refresh, so the expensive loop bought the longest stay."""
-
-    def _loops(self, connected: list[bool]) -> SessionLoops:
-        state = {"connected": connected}
-
-        def is_connected() -> bool:
-            return state["connected"][0]
-
-        return SessionLoops(object(), is_connected)
-
-    def test_a_connected_page_is_alive(self) -> None:
-        assert self._loops([True]).alive(now=0) is True
-
-    def test_a_disconnect_is_tolerated_inside_the_window(self) -> None:
-        loops = self._loops([False])
-
-        assert loops.alive(now=0) is True
-        assert loops.alive(now=29) is True
-
-    def test_the_window_ends_on_time_not_on_iterations(self) -> None:
-        loops = self._loops([False])
-        loops.alive(now=0)
-
-        assert loops.alive(now=31) is False
-
-    def test_reconnecting_clears_the_window(self) -> None:
-        flag = [False]
-        loops = SessionLoops(object(), lambda: flag[0])
-        loops.alive(now=0)
-
-        flag[0] = True
-        assert loops.alive(now=10) is True
-
-        flag[0] = False
-        assert loops.alive(now=35) is True
+@pytest.mark.parametrize(
+    ("error", "corrupt"),
+    [
+        (CORRUPT, True),
+        (AssertionError("something else"), False),
+        (RuntimeError("_process_remove_command"), False),
+        (RuntimeError("timeout"), False),
+    ],
+    ids=["desynced tree", "another assertion", "another type", "ordinary"],
+)
+async def test_only_a_desynced_tree_ends_a_loop(
+    error: Exception, corrupt: bool
+) -> None:
+    assert is_tree_corruption(error) is corrupt
+    assert await SessionLoops(Tab(), lambda: True).fatal(error) is corrupt
 
 
-class TestATabThatPredatesThisProcess:
-    """Catch the restart at connect, before anything touches the tree.
+async def test_one_corrupt_tree_stops_every_loop_and_reloads_the_tab_once() -> None:
+    """A page runs several loops on one tree. Each caught the corruption for
+    itself: the worker modal's flush logged it ten times a second and the SSE
+    listener reconnected every five, both forever, since a session that came
+    back across a webserver restart IS connected. Its tree is what broke."""
+    page = Tab()
+    loops = SessionLoops(page, lambda: True)
+    assert loops.alive() is True
 
-    The corruption is only detectable by provoking it: some later
-    ``update()`` raises and the loops stop. A tab carrying a different
-    boot id is the same condition one step earlier, where the cure is
-    identical and nothing has failed yet.
-    """
+    for _ in range(3):
+        await loops.fatal(CORRUPT)
 
-    class _Storage:
-        def __init__(self, stored: str | None) -> None:
-            self.stored = stored
-            self.writes: list[str] = []
+    assert loops.alive() is False
+    assert page.reloaded == ["/dashboard/"]
 
-        async def get_async(self, key: str) -> str | None:
-            return self.stored
 
-        async def set_async(self, key: str, value: str) -> None:
-            self.writes.append(value)
-            self.stored = value
+@pytest.mark.parametrize(
+    "seen",
+    [
+        [(True, 0, True)],
+        [(False, 0, True), (False, 29, True), (False, 31, False)],
+        # Back in between: the window starts again.
+        [(False, 0, True), (True, 10, True), (False, 35, True)],
+    ],
+    ids=["connected", "gone", "back in between"],
+)
+def test_a_disconnect_is_tolerated_for_a_time_not_a_number_of_looks(
+    seen: list[tuple[bool, int, bool]],
+) -> None:
+    """Counted in looks, thirty were three seconds for the 0.1s flush and
+    fifteen minutes for the 30s refresh. Each is whether the page is
+    connected, when it is asked, and whether it is still alive."""
+    connected = [True]
+    loops = SessionLoops(object(), lambda: connected[0])
 
-    class _Page:
-        def __init__(self, stored: str | None) -> None:
-            self.client_storage = TestATabThatPredatesThisProcess._Storage(stored)
-            self.reloaded: list[str] = []
+    for up, now, alive in seen:
+        connected[0] = up
+        assert loops.alive(now=now) is alive, now
 
-        def launch_url(self, url: str, **kwargs: object) -> None:
-            self.reloaded.append(url)
 
-    async def test_a_tab_from_a_previous_process_is_reloaded(self) -> None:
-        page = self._Page(stored="a-boot-id-from-a-webserver-that-is-gone")
+@pytest.mark.parametrize(
+    ("storage", "stamped", "reloaded", "writes"),
+    [
+        # Stamped as it is sent off, or each reconnect after it reloads again.
+        (Storage, "a-webserver-that-is-gone", True, [(BOOT_ID_KEY, BOOT_ID)]),
+        (Storage, None, False, [(BOOT_ID_KEY, BOOT_ID)]),  # a fresh tab is stamped
+        (Storage, BOOT_ID, False, []),  # every reconnect to one process
+        (Broken, None, False, []),  # it never blocks a connect
+    ],
+    ids=["from another process", "fresh", "from this process", "unreadable"],
+)
+async def test_a_tab_that_predates_this_process_is_reloaded_as_it_connects(
+    storage: type[Storage],
+    stamped: str | None,
+    reloaded: bool,
+    writes: list[tuple[str, str]],
+) -> None:
+    """Its tree is out of step already, before some later ``update()``
+    raises and says so."""
+    kept = storage(stamped)
+    page = Tab(kept)
 
-        assert await reload_if_server_restarted(page) is True
-        assert page.reloaded == ["/dashboard/"]
-
-    async def test_a_fresh_tab_is_stamped_and_left_alone(self) -> None:
-        page = self._Page(stored=None)
-
-        assert await reload_if_server_restarted(page) is False
-        assert page.client_storage.writes == [BOOT_ID]
-        assert page.reloaded == []
-
-    async def test_a_tab_from_this_process_is_not_touched(self) -> None:
-        """The common case: every reconnect within one process's lifetime."""
-        page = self._Page(stored=BOOT_ID)
-
-        assert await reload_if_server_restarted(page) is False
-        assert page.client_storage.writes == []
-        assert page.reloaded == []
-
-    async def test_storage_failure_never_blocks_a_connect(self) -> None:
-        """A check that cannot run degrades to the reactive path."""
-
-        class Broken:
-            async def get_async(self, key: str) -> str | None:
-                raise RuntimeError("client storage unavailable")
-
-        page = self._Page(stored=None)
-        page.client_storage = Broken()
-
-        assert await reload_if_server_restarted(page) is False
-        assert page.reloaded == []
+    assert await reload_if_server_restarted(page) is reloaded
+    assert page.reloaded == ["/dashboard/"] * reloaded
+    assert kept.writes == writes
 
 
 class TestAClosedTabReadsDisconnected:
@@ -198,35 +148,23 @@ class TestAClosedTabReadsDisconnected:
     own lifecycle rather than a stand-in, so the check cannot drift from it.
     """
 
-    @staticmethod
-    def _page() -> Any:
-        import asyncio
-        from unittest.mock import MagicMock
-
-        import flet as ft
-
+    @pytest.fixture
+    async def page(self) -> Any:
         return ft.Page(MagicMock(), "session", asyncio.get_running_loop())
 
-    async def test_an_open_tab_is_connected(self) -> None:
-        assert page_is_connected(self._page()) is True
-
-    async def test_a_closed_tab_is_disconnected_immediately(self) -> None:
-        page = self._page()
-        await page._disconnect(3600)
-
-        assert page_is_connected(page) is False
-
-    async def test_a_reconnect_reads_connected_again(self) -> None:
-        from unittest.mock import MagicMock
-
-        page = self._page()
-        await page._disconnect(3600)
-        await page._connect(MagicMock())
-
+    async def test_an_open_tab_is_connected(self, page: Any) -> None:
         assert page_is_connected(page) is True
 
-    async def test_a_deleted_session_is_disconnected(self) -> None:
-        page = self._page()
+    async def test_a_closed_tab_is_disconnected_until_it_comes_back(
+        self, page: Any
+    ) -> None:
+        await page._disconnect(3600)
+        assert page_is_connected(page) is False
+
+        await page._connect(MagicMock())
+        assert page_is_connected(page) is True
+
+    async def test_a_deleted_session_is_disconnected(self, page: Any) -> None:
         await page._disconnect(0)
         page._close()
 

@@ -2,7 +2,9 @@
 namespace (``logfire_tracing.configure_logfire``): the webserver, the
 worker and the scheduler of one stack are told apart and kept together."""
 
+from importlib.util import find_spec
 import os
+import runpy
 from typing import Any
 
 import logfire
@@ -42,9 +44,9 @@ def configured(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         lambda: None,
         raising=False,
     )
-    for name in ("OTEL_RESOURCE_ATTRIBUTES", *CAPS):
-        monkeypatch.setenv(name, "")  # so that what is set is taken back
-        monkeypatch.delenv(name)
+    # A copy, so that what is set is taken back.
+    kept = {k: v for k, v in os.environ.items() if not k.startswith("OTEL_")}
+    monkeypatch.setattr(os, "environ", kept)
     return seen
 
 
@@ -58,6 +60,26 @@ def test_a_process_reports_its_own_name_in_the_stacks_namespace(
     assert configured["environment"] == settings.APP_ENV
     attributes = os.environ["OTEL_RESOURCE_ATTRIBUTES"]
     assert f"service.namespace={settings.PROJECT_NAME}" in attributes
+
+
+# Those of this stack with an entrypoint of their own.
+UNITS = [u for u in ("worker", "scheduler") if find_spec(f"app.entrypoints.{u}")]
+
+
+@pytest.mark.parametrize("unit", UNITS)
+def test_an_entrypoint_names_its_own_process(
+    monkeypatch: pytest.MonkeyPatch, unit: str
+) -> None:
+    named: list[str | None] = []
+    monkeypatch.setattr(
+        logfire_tracing,
+        "install_auto_tracing",
+        lambda *_, unit=None: named.append(unit),
+    )
+
+    runpy.run_module(f"app.entrypoints.{unit}")
+
+    assert named == [unit]
 
 
 def test_it_is_handed_the_token_and_what_it_may_hold(

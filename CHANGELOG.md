@@ -109,6 +109,14 @@
 
 ### Fixed
 
+- **A scheduled job whose code is gone is written to a file before it is
+  deleted** (#2524). The scheduler promises that at start, but an earlier step
+  had already deleted the ones it could not load, so those were never in the
+  file. That step is gone. Where the file cannot be written the jobs are logged
+  whole, as an error; that was a debug line.
+- **A tab open across a webserver restart reloads once** (#2524). It kept the
+  old process's id, so Overseer reloaded it again each time its connection
+  dropped and came back.
 - **`aegis update` no longer calls settings removed that are still there**
   (#2523). It read only the fields written in `Settings` itself, so a key it
   inherits, such as `BROWSER_URL`, was reported as one that stops the app at

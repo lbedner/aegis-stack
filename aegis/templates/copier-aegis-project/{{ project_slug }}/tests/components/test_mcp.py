@@ -14,10 +14,13 @@ from mcp.types import Implementation
 from pydantic import BaseModel
 import pytest
 
+from app.components.mcp.health import check_mcp_health
 from app.components.mcp.server import build_server, served_effects
 from app.core.config import settings
 from app.core.figures import FIGURES
 from app.core.tools import load_tools, register_tool
+from app.services.system import ui_mcp
+from app.services.system.models import ComponentStatusType
 from tests.components.mcp_calls import Recorder
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -104,24 +107,7 @@ async def test_a_typed_answer_carries_its_dollars_past_its_schema() -> None:
 
 
 @pytest.mark.usefixtures("tools")
-async def test_every_call_is_recorded_with_its_client() -> None:
-    calls = Recorder()
-    server = build_server(["lookup", "broken"], record=calls)
-    claude = Implementation(name="claude-code", version="1.0")
-
-    async with Client(server, client_info=claude) as client:
-        await client.call_tool("lookup", {"order_id": "A1"})
-        await client.call_tool("broken", {}, raise_on_error=False)
-
-    assert [(c.tool, c.client, c.ok) for c in calls] == [
-        ("lookup", "claude-code", True),
-        ("broken", "claude-code", False),
-    ]
-    assert calls[0].result_bytes > 0
-
-
-@pytest.mark.usefixtures("tools")
-async def test_a_record_carries_what_debugging_needs() -> None:
+async def test_every_call_is_recorded_with_what_debugging_needs() -> None:
     """Enough to tell what a client asked, what it got and why it failed:
     the arguments it sent, the response, its version and session, and the
     error it got back."""
@@ -134,6 +120,11 @@ async def test_a_record_carries_what_debugging_needs() -> None:
         await client.call_tool("broken", {}, raise_on_error=False)
 
     looked, broke = calls
+    assert [(c.tool, c.client, c.ok) for c in calls] == [
+        ("lookup", "claude-code", True),
+        ("broken", "claude-code", False),
+    ]
+    assert looked.result_bytes > 0
     assert looked.args == '{"order_id": "A1"}'
     assert looked.client_version == "1.0"
     assert looked.session and looked.session == broke.session
@@ -160,8 +151,6 @@ def test_the_grant_view_says_what_is_served_and_why_the_rest_is_not(
 ) -> None:
     """What the Overseer shows: served tools with their effect, and each
     granted name a client will never see, with the reason."""
-    from app.services.system import ui_mcp
-
     monkeypatch.setattr(settings, "MCP_TOOLS", ["lookup", "save", "gone"])
 
     view = ui_mcp.grant()
@@ -185,8 +174,6 @@ def test_a_tool_is_described_by_its_whole_first_sentence(
 ) -> None:
     """A docstring wraps mid-sentence; the Overseer shows the sentence, not
     the first line it happens to wrap at."""
-    from app.services.system import ui_mcp
-
     register_tool("wrapped", wrapped, effect="read")
     monkeypatch.setattr(settings, "MCP_TOOLS", ["wrapped"])
 
@@ -198,44 +185,33 @@ def test_a_tool_is_described_by_its_whole_first_sentence(
 
 
 @pytest.mark.usefixtures("tools")
-async def test_health_counts_the_served_tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.components.mcp.health import check_mcp_health
-    from app.services.system.models import ComponentStatusType
-
-    monkeypatch.setattr(settings, "MCP_TOOLS", ["lookup", "save"])
-
-    status = await check_mcp_health()
-
-    assert status.status == ComponentStatusType.HEALTHY
-    assert (status.metadata["served"], status.metadata["dropped"]) == (1, 1)
-
-
-@pytest.mark.parametrize(("tokens", "transport"), [(False, "stdio"), (True, "stdio, http")])
-async def test_health_names_the_transports_served(
-    monkeypatch: pytest.MonkeyPatch, tokens: bool, transport: str
+@pytest.mark.parametrize(
+    ("granted", "tokens", "status", "served", "transport"),
+    [
+        (["lookup", "save"], False, ComponentStatusType.HEALTHY, (1, 1), "stdio"),
+        (["lookup"], True, ComponentStatusType.HEALTHY, (1, 0), "stdio, http"),
+        ([], False, ComponentStatusType.WARNING, (0, 0), "stdio"),
+    ],
+    ids=["one of two servable", "with a token", "nothing served"],
+)
+async def test_health_says_what_is_served_and_how(
+    monkeypatch: pytest.MonkeyPatch,
+    granted: list[str],
+    tokens: bool,
+    status: ComponentStatusType,
+    served: tuple[int, int],
+    transport: str,
 ) -> None:
-    from app.components.mcp.health import check_mcp_health
-    from app.services.system import ui_mcp
-
+    monkeypatch.setattr(settings, "MCP_TOOLS", granted)
     monkeypatch.setattr(ui_mcp, "has_tokens", lambda: tokens)
 
-    status = await check_mcp_health()
+    found = await check_mcp_health()
 
-    assert status.metadata["transport"] == transport
-
-
-async def test_health_warns_when_nothing_is_served(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.components.mcp.health import check_mcp_health
-    from app.services.system.models import ComponentStatusType
-
-    monkeypatch.setattr(settings, "MCP_TOOLS", [])
-
-    status = await check_mcp_health()
-
-    assert status.status == ComponentStatusType.WARNING
-    assert "MCP_TOOLS" in status.message
+    said = found.metadata
+    assert (found.status, said["transport"]) == (status, transport)
+    assert (said["served"], said["dropped"]) == served
+    # Nothing served: it names the setting to change.
+    assert ("MCP_TOOLS" in found.message) is (not granted)
 
 
 def test_stdout_carries_only_the_protocol() -> None:

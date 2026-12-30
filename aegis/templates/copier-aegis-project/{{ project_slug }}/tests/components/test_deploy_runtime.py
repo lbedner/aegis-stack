@@ -6,7 +6,8 @@ label: another project's containers on the same host are never listed.
 """
 
 import asyncio
-from datetime import UTC, datetime
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta, timezone
 import json
 import os
 import re
@@ -49,10 +50,6 @@ def _container(cid: str, service: str, project: str = PROJECT) -> dict[str, Any]
     }
 
 
-# Every path the backend asked for, so a test can prove inspect is never one.
-REQUESTED: list[str] = []
-STATS_ASKED: list[dict[str, str]] = []
-EVENTS_ASKED: list[dict[str, str]] = []
 # What Docker says when a container of this project runs out of memory.
 OOM = {
     "Type": "container",
@@ -67,8 +64,6 @@ OOM = {
         },
     },
 }
-# One-shot samples to answer with, in order (STATS once they run out).
-SAMPLES: list[dict[str, Any]] = []
 INSPECT = re.compile(r"^(/v[\d.]+)?/containers/(?!json$)[^/]+/json$")
 
 
@@ -106,56 +101,77 @@ STATS = {
 }
 
 
-def _handler(request: httpx.Request) -> httpx.Response:
-    path = request.url.path
-    REQUESTED.append(path)
-    if path == "/containers/json":
-        filters = json.loads(request.url.params["filters"])
-        if "id" in filters:
-            return httpx.Response(200, json=[_container("a", "webserver")])
-        assert filters == {"label": [f"com.docker.compose.project={PROJECT}"]}
-        return httpx.Response(
-            200,
-            json=[_container("a", "webserver"), _container("b", "worker-system")],
-        )
-    if path.endswith("/stats"):
-        STATS_ASKED.append(dict(request.url.params))
-        return httpx.Response(200, json=SAMPLES.pop(0) if SAMPLES else STATS)
-    if path.endswith("/logs"):
-        body = _frame(
-            1, '2026-10-02T20:45:39.5Z {"level": "error", "event": "boom"}\n'
-        ) + _frame(2, "2026-10-02T20:45:40Z \x1b[31mred\x1b[0m\n")
-        return httpx.Response(200, content=body)
-    if path == "/system/df":
-        return httpx.Response(
-            200,
-            json={
-                "Containers": [
-                    {**_container("a", "webserver"), "SizeRw": 10},
-                    {**_container("c", "web", project="other"), "SizeRw": 99},
-                ],
-                "Volumes": [
-                    {
-                        "Name": f"{PROJECT}_storage-data",
-                        "Labels": {"com.docker.compose.project": PROJECT},
-                        "UsageData": {"Size": 2048},
-                    },
-                    {"Name": "stranger", "Labels": None, "UsageData": {"Size": 1}},
-                ],
-            },
-        )
-    if path == "/events":
-        EVENTS_ASKED.append(dict(request.url.params))
-        return httpx.Response(200, content=(json.dumps(OOM) + "\n").encode())
-    if path == "/info":
-        return httpx.Response(
-            200, json={"NCPU": 4, "MemTotal": 8_000_000_000, "ServerVersion": "28.3.0"}
-        )
-    return httpx.Response(403, text="forbidden")
+class Docker:
+    """The Engine API's answers, and what it was asked for them."""
+
+    def __init__(self) -> None:
+        self.asked: list[httpx.Request] = []
+        # One-shot samples to answer with, in order (STATS once they run out).
+        self.samples: list[dict[str, Any]] = []
+
+    def params(self, path: str) -> dict[str, str]:
+        """The query of the last request for a path ending so."""
+        asked = [r for r in self.asked if r.url.path.endswith(path)]
+        return dict(asked[-1].url.params)
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        self.asked.append(request)
+        if path == "/containers/json":
+            filters = json.loads(request.url.params["filters"])
+            if "id" in filters:
+                return httpx.Response(200, json=[_container("a", "webserver")])
+            assert filters == {"label": [f"com.docker.compose.project={PROJECT}"]}
+            return httpx.Response(
+                200,
+                json=[_container("a", "webserver"), _container("b", "worker-system")],
+            )
+        if path.endswith("/stats"):
+            return httpx.Response(
+                200, json=self.samples.pop(0) if self.samples else STATS
+            )
+        if path.endswith("/logs"):
+            body = _frame(
+                1, '2026-10-02T20:45:39.5Z {"level": "error", "event": "boom"}\n'
+            ) + _frame(2, "2026-10-02T20:45:40Z \x1b[31mred\x1b[0m\n")
+            return httpx.Response(200, content=body)
+        if path == "/system/df":
+            return httpx.Response(
+                200,
+                json={
+                    "Containers": [
+                        {**_container("a", "webserver"), "SizeRw": 10},
+                        {**_container("c", "web", project="other"), "SizeRw": 99},
+                    ],
+                    "Volumes": [
+                        {
+                            "Name": f"{PROJECT}_storage-data",
+                            "Labels": {"com.docker.compose.project": PROJECT},
+                            "UsageData": {"Size": 2048},
+                        },
+                        {"Name": "stranger", "Labels": None, "UsageData": {"Size": 1}},
+                    ],
+                },
+            )
+        if path == "/events":
+            return httpx.Response(200, content=(json.dumps(OOM) + "\n").encode())
+        if path == "/info":
+            return httpx.Response(
+                200,
+                json={"NCPU": 4, "MemTotal": 8_000_000_000, "ServerVersion": "28.3.0"},
+            )
+        return httpx.Response(403, text="forbidden")
 
 
-def _runtime() -> DockerRuntime:
-    return DockerRuntime(project=PROJECT, transport=httpx.MockTransport(_handler))
+@pytest.fixture
+def engine() -> Docker:
+    return Docker()
+
+
+def _runtime(
+    answer: Callable[[httpx.Request], httpx.Response], project: str | None = PROJECT
+) -> DockerRuntime:
+    return DockerRuntime(project=project, transport=httpx.MockTransport(answer))
 
 
 def test_frames_split_by_stream() -> None:
@@ -164,8 +180,8 @@ def test_frames_split_by_stream() -> None:
     assert rest == b"\x01\x00"
 
 
-async def test_services_group_this_projects_containers() -> None:
-    services = await _runtime().services()
+async def test_services_group_this_projects_containers(engine: Docker) -> None:
+    services = await _runtime(engine).services()
     assert [s.name for s in services] == ["webserver", "worker-system"]
     assert [s.page for s in services] == ["server", "worker"]
     instance = services[0].instances[0]
@@ -198,34 +214,35 @@ def test_status_gives_coarse_uptime_and_health(
 
 
 async def test_no_code_path_inspects_a_container(
-    monkeypatch: pytest.MonkeyPatch,
+    engine: Docker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Inspect returns a container's whole Env and the proxy refuses it;
     discovery, listing, stats, logs, disk and host all do without it."""
     monkeypatch.setattr("socket.gethostname", lambda: "aaaaaaaaaaaa")
-    REQUESTED.clear()
-    backend = DockerRuntime(transport=httpx.MockTransport(_handler))
+    monkeypatch.delenv("COMPOSE_PROJECT_NAME", raising=False)
+    backend = _runtime(engine, project=None)
     await backend.services()
     await backend.stats("a")
     await backend.logs("a")
     _ = [line async for line in backend.follow("a")]
     await backend.disk()
     await backend.host()
-    assert REQUESTED
-    assert not [p for p in REQUESTED if INSPECT.match(p)], REQUESTED
+    asked = [request.url.path for request in engine.asked]
+    assert asked
+    assert not [path for path in asked if INSPECT.match(path)], asked
 
 
 async def test_the_project_comes_from_this_containers_own_listing(
-    monkeypatch: pytest.MonkeyPatch,
+    engine: Docker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("COMPOSE_PROJECT_NAME", raising=False)
     monkeypatch.setattr("socket.gethostname", lambda: "aaaaaaaaaaaa")
-    backend = DockerRuntime(transport=httpx.MockTransport(_handler))
+    backend = _runtime(engine, project=None)
     assert [s.name for s in await backend.services()] == ["webserver", "worker-system"]
 
 
-async def test_stats_compute_cpu_and_memory_like_docker_stats() -> None:
-    stats = await _runtime().stats("a")
+async def test_stats_compute_cpu_and_memory_like_docker_stats(engine: Docker) -> None:
+    stats = await _runtime(engine).stats("a")
     assert stats.cpu_percent == pytest.approx(40.0)
     assert stats.memory_used == 100_000_000
     assert stats.memory_limit == 805_306_368
@@ -265,7 +282,7 @@ def _one_shot(total: int, system: int) -> dict[str, Any]:
 
 
 async def test_stats_take_one_sample_and_cpu_from_the_last_read(
-    monkeypatch: pytest.MonkeyPatch,
+    engine: Docker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Docker's default stats call waits a second for a second sample; a
     one-shot read is immediate, so CPU comes from this read against the
@@ -274,26 +291,27 @@ async def test_stats_take_one_sample_and_cpu_from_the_last_read(
     in step) gets the last share rather than a fraction of a second's."""
     clock = [0.0]
     monkeypatch.setattr(docker.time, "monotonic", lambda: clock[0])
-    STATS_ASKED.clear()
-    SAMPLES[:] = [
+    engine.samples = [
         _one_shot(1_000_000, 10_000_000),
         _one_shot(3_000_000, 20_000_000),
         _one_shot(3_000_100, 20_000_100),
     ]
-    runtime = _runtime()
+    runtime = _runtime(engine)
     first = await runtime.stats("a")
     clock[0] = 5.0
     second = await runtime.stats("a")
     clock[0] = 5.5
     soon_after = await runtime.stats("a")
-    assert STATS_ASKED[0]["one-shot"] == "true"
+    assert engine.params("/stats") == {"stream": "false", "one-shot": "true"}
     assert first.cpu_percent is None
     assert second.cpu_percent == pytest.approx(40.0)
     assert soon_after.cpu_percent == pytest.approx(40.0)
     assert first.memory_used == 100_000_000
 
 
-async def test_the_backend_keeps_one_client(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_backend_keeps_one_client(
+    engine: Docker, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """One connection pool to the proxy for every call, not a client (and a
     socket connection) per call; closed when the app shuts down."""
     made: list[int] = []
@@ -304,7 +322,7 @@ async def test_the_backend_keeps_one_client(monkeypatch: pytest.MonkeyPatch) -> 
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(docker.httpx, "AsyncClient", Counted)
-    runtime = _runtime()
+    runtime = _runtime(engine)
     await runtime.services()
     await runtime.stats("a")
     await runtime.logs("a")
@@ -312,35 +330,60 @@ async def test_the_backend_keeps_one_client(monkeypatch: pytest.MonkeyPatch) -> 
     await runtime.aclose()
 
 
-async def test_logs_parse_both_streams() -> None:
-    first, second = await _runtime().logs("a", tail=10)
+async def test_logs_parse_both_streams(engine: Docker) -> None:
+    first, second = await _runtime(engine).logs("a", tail=10)
     assert (first.stream, first.level, first.event) == ("stdout", "error", "boom")
     assert (second.stream, second.text) == ("stderr", "red")
 
 
-async def test_follow_yields_the_same_lines() -> None:
-    lines = [line async for line in _runtime().follow("a")]
+async def test_follow_yields_the_same_lines(engine: Docker) -> None:
+    lines = [line async for line in _runtime(engine).follow("a")]
     assert [line.stream for line in lines] == ["stdout", "stderr"]
+
+
+BOTH = {"stdout": "1", "stderr": "1", "timestamps": "1"}
+# 1_790_960_104 seconds after the epoch, with a zone and as the app stores it.
+SINCE = datetime(2026, 10, 2, 16, 55, 4)
+SINCE_ELSEWHERE = datetime(2026, 10, 2, 9, 55, 4, tzinfo=timezone(-timedelta(hours=7)))
+
+
+@pytest.mark.parametrize("since", [SINCE, SINCE_ELSEWHERE], ids=["naive", "zoned"])
+async def test_logs_are_asked_for_by_how_many_and_since_when(
+    since: datetime, engine: Docker
+) -> None:
+    """The newest ``tail`` lines, or every line from a moment on; following
+    starts at the end unless it is given one. A naive moment is UTC."""
+    runtime = _runtime(engine)
+
+    await runtime.logs("a", tail=10)
+    assert engine.params("/logs") == {**BOTH, "tail": "10"}
+    await runtime.logs("a", since=since)
+    assert engine.params("/logs") == {**BOTH, "tail": "200", "since": "1790960104"}
+    _ = [line async for line in runtime.follow("a")]
+    assert engine.params("/logs") == {**BOTH, "tail": "0", "follow": "1"}
+    _ = [line async for line in runtime.follow("a", since=since)]
+    asked = {**BOTH, "tail": "all", "since": "1790960104", "follow": "1"}
+    assert engine.params("/logs") == asked
 
 
 async def test_tty_logs_are_raw_text() -> None:
     def tty(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"2026-10-02T20:45:39Z one\ntwo")
 
-    backend = DockerRuntime(project=PROJECT, transport=httpx.MockTransport(tty))
-    assert [line.text for line in await backend.logs("a")] == ["one", "two"]
+    assert [line.text for line in await _runtime(tty).logs("a")] == ["one", "two"]
 
 
-async def test_out_of_memory_is_this_projects_containers_alone() -> None:
+async def test_out_of_memory_is_this_projects_containers_alone(engine: Docker) -> None:
     """Docker's events stream, asked for this project's ``oom`` alone: its
     memory flag is inspect's, which the proxy refuses."""
-    found = [event async for event in _runtime().out_of_memory(since=None)]
+    found = [event async for event in _runtime(engine).out_of_memory(since=SINCE)]
 
     assert [(e.id, e.name, e.service) for e in found] == [
         ("a" * 12, f"{PROJECT}-webserver-1", "webserver")
     ]
     assert found[0].at == datetime(2026, 10, 2, 16, 55, 4, 500000, tzinfo=UTC)
-    asked = EVENTS_ASKED[-1]
+    asked = engine.params("/events")
+    assert asked["since"] == "1790960104"
     assert json.loads(asked["filters"]) == {
         "type": ["container"],
         "event": ["oom"],
@@ -348,24 +391,32 @@ async def test_out_of_memory_is_this_projects_containers_alone() -> None:
     }
 
 
-async def test_disk_is_scoped_to_the_project() -> None:
-    disk = await _runtime().disk()
+async def test_disk_is_scoped_to_the_project(engine: Docker) -> None:
+    disk = await _runtime(engine).disk()
     assert disk.containers == {"demo-webserver-1": 10}
     assert disk.volumes == {f"{PROJECT}_storage-data": 2048}
 
 
-async def test_host_comes_from_the_engine() -> None:
-    host = await _runtime().host()
+async def test_host_comes_from_the_engine(engine: Docker) -> None:
+    host = await _runtime(engine).host()
     assert (host.cpus, host.memory, host.docker_version) == (4, 8_000_000_000, "28.3.0")
 
 
-async def test_a_refused_path_raises() -> None:
-    def refuse(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(403, text="forbidden")
-
-    backend = DockerRuntime(project=PROJECT, transport=httpx.MockTransport(refuse))
-    with pytest.raises(RuntimeUnavailableError):
-        await backend.host()
+@pytest.mark.parametrize(
+    "ask",
+    [
+        lambda runtime: runtime.host(),
+        lambda runtime: runtime.restart("demo-redis-1"),
+        lambda runtime: anext(runtime.follow("a")),
+    ],
+    ids=["read", "restart", "follow"],
+)
+async def test_a_refusal_says_what_was_refused(
+    ask: Callable[[DockerRuntime], Awaitable[Any]],
+) -> None:
+    runtime = _runtime(lambda _: httpx.Response(403, text="forbidden by the proxy"))
+    with pytest.raises(RuntimeUnavailableError, match="/(info|restart|logs).* 403"):
+        await ask(runtime)
 
 
 async def test_a_missing_socket_is_unavailable_not_a_crash(tmp_path: Any) -> None:
@@ -389,18 +440,8 @@ async def test_restart_asks_the_proxy_to_restart_that_container() -> None:
         asked.append((request.method, request.url.path))
         return httpx.Response(204)
 
-    backend = DockerRuntime(project=PROJECT, transport=httpx.MockTransport(handle))
-    await backend.restart("demo-redis-1")
+    await _runtime(handle).restart("demo-redis-1")
     assert asked == [("POST", "/containers/demo-redis-1/restart")]
-
-
-async def test_a_refused_restart_says_why() -> None:
-    def refuse(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(403, text="forbidden by the proxy")
-
-    backend = DockerRuntime(project=PROJECT, transport=httpx.MockTransport(refuse))
-    with pytest.raises(RuntimeUnavailableError):
-        await backend.restart("demo-redis-1")
 
 
 def test_log_decoder_joins_fragments_per_stream_and_bounds_pending() -> None:

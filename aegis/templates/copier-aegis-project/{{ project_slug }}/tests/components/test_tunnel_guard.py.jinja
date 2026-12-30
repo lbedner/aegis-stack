@@ -43,22 +43,29 @@ def client() -> TestClient:
     return TestClient(app)
 
 
-def test_a_page_through_the_tunnel_is_not_found(client: TestClient) -> None:
-    assert client.get("/overview", headers=THROUGH_THE_TUNNEL).status_code == 404
+@pytest.mark.parametrize(
+    ("method", "path", "headers", "answer"),
+    [
+        ("GET", "/overview", THROUGH_THE_TUNNEL, None),
+        ("GET", PLAID_WEBHOOK_PATH, THROUGH_THE_TUNNEL, None),
+        ("POST", PLAID_WEBHOOK_PATH, THROUGH_THE_TUNNEL, {"webhook": "received"}),
+        ("GET", "/overview", {}, {"page": "overview"}),
+    ],
+    ids=["a page", "a read of the webhook", "the webhook", "a local page"],
+)
+def test_only_a_post_to_the_webhook_comes_through_the_tunnel(
+    client: TestClient,
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    answer: dict[str, str] | None,
+) -> None:
+    response = client.request(method, path, headers=headers)
 
-
-def test_the_webhook_through_the_tunnel_gets_through(client: TestClient) -> None:
-    response = client.post(PLAID_WEBHOOK_PATH, headers=THROUGH_THE_TUNNEL)
-
-    assert response.json() == {"webhook": "received"}
-
-
-def test_only_a_post_to_the_webhook_gets_through(client: TestClient) -> None:
-    assert client.get(PLAID_WEBHOOK_PATH, headers=THROUGH_THE_TUNNEL).status_code == 404
-
-
-def test_local_requests_are_untouched(client: TestClient) -> None:
-    assert client.get("/overview").json() == {"page": "overview"}
+    if answer is None:
+        assert response.status_code == 404
+    else:
+        assert response.json() == answer
 
 
 def test_a_websocket_through_the_tunnel_is_refused(client: TestClient) -> None:
@@ -67,42 +74,28 @@ def test_a_websocket_through_the_tunnel_is_refused(client: TestClient) -> None:
             socket.receive_text()
 
 
-class TestRegistration:
-    def test_the_dev_overlay_installs_the_guard(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(
-            settings, "PLAID_TUNNEL_METRICS_URL", "http://plaid-tunnel:20241"
-        )
-        app = FastAPI()
-
-        tunnel_guard.register_middleware(app)
-
-        assert [m.cls for m in app.user_middleware] == [
-            tunnel_guard.TunnelGuardMiddleware
-        ]
-
-    def test_without_the_overlay_there_is_nothing_to_guard(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(settings, "PLAID_TUNNEL_METRICS_URL", None)
-        app = FastAPI()
-
-        tunnel_guard.register_middleware(app)
-
-        assert app.user_middleware == []
-
-    def test_a_stack_without_plaid_settings_has_nothing_to_guard(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Finance without Plaid has no PLAID_TUNNEL_METRICS_URL setting at
-        all, and registering must not raise on every startup."""
+@pytest.mark.parametrize(
+    ("metrics_url", "guards"),
+    [
+        ("http://plaid-tunnel:20241", [tunnel_guard.TunnelGuardMiddleware]),
+        (None, []),
+        # Finance without Plaid has no such setting at all, and registering
+        # must not raise on every startup.
+        ("absent", []),
+    ],
+)
+def test_only_the_dev_overlay_installs_the_guard(
+    monkeypatch: pytest.MonkeyPatch, metrics_url: str | None, guards: list[type]
+) -> None:
+    if metrics_url == "absent":
         monkeypatch.delattr(settings, "PLAID_TUNNEL_METRICS_URL")
-        app = FastAPI()
+    else:
+        monkeypatch.setattr(settings, "PLAID_TUNNEL_METRICS_URL", metrics_url)
+    app = FastAPI()
 
-        tunnel_guard.register_middleware(app)
+    tunnel_guard.register_middleware(app)
 
-        assert app.user_middleware == []
+    assert [m.cls for m in app.user_middleware] == guards
 
 
 def test_the_guarded_path_is_the_real_webhook_route() -> None:

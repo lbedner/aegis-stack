@@ -4,13 +4,20 @@ runs of it."""
 from datetime import timedelta
 from importlib.util import find_spec
 from itertools import count
+import json
+from pathlib import Path
+import subprocess
+import sys
 from typing import Any
 from uuid import uuid4
 
+import httpx
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.components.runner import hooks, runs, tokens
+from app.components.runner import hooks, protocol, runs, tokens
+from app.components.runner.client import Runner, run_once
 from app.components.runner.models import RunnerRun
+from app.components.runner.protocol import CLAIM, Answer, ClaimedRun
 
 # What a test's runs are about: an issue, by where it is filed.
 ISSUE = "issue"
@@ -115,3 +122,120 @@ async def someone_else(session: AsyncSession) -> int:
     session.add(user)
     await session.flush()
     return user.id  # type: ignore[return-value]
+
+
+# What drives the runner's own process: a fake API, real git repositories
+# and stand-in commands.
+PROMPT = "Then Dana asked:\n\nCan the CSV export ship this week?"
+
+
+def on_branch(prompt: str) -> str:
+    """What an agent is asked for work on a branch: the prompt, then to
+    commit it (``COMMIT_ASKED``)."""
+    return f"{prompt}\n\n{protocol.COMMIT_ASKED}"
+
+
+def python(code: str, *args: str) -> list[str]:
+    """A command that runs ``code`` with ``args``."""
+    return [sys.executable, "-c", code, *args]
+
+
+def agent(said: dict[str, Any], *before: str, code: int = 0) -> list[str]:
+    """A command that answers as a coding agent does: the lines ``before``
+    it, then ``said`` as one JSON object, exiting ``code``."""
+    lines = [*before, json.dumps(said)]
+    return python(f"import sys; print({chr(10).join(lines)!r}); sys.exit({code})")
+
+
+def handed(**fields: Any) -> dict[str, Any]:
+    """A run as the app hands it to a runner, but for ``fields``."""
+    asked = {"id": 7, "action": "agent", "prompt": PROMPT, **fields}
+    return ClaimedRun(**asked).model_dump()
+
+
+def git(repo: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+def a_repository(path: Path) -> Path:
+    """A repository with one commit, for the runner's worktrees."""
+    path.mkdir()
+    git(path, "init", "-q")
+    (path / "README.md").write_text("The export ships on Thursdays.\n")
+    git(path, "add", ".")
+    git(path, "commit", "-qm", "first")
+    return path
+
+
+def cloned(origin: Path, path: Path, *how: str) -> Path:
+    subprocess.run(["git", "clone", "-q", *how, str(origin), str(path)], check=True)
+    return path
+
+
+def a_runner(repo: Path | None, command: list[str], **more: Any) -> Runner:
+    return Runner(
+        url="http://app",
+        token="rnr_test",
+        actions=["agent"],
+        command=command,
+        repo=repo,
+        ref="HEAD",
+        **more,
+    )
+
+
+async def posted(
+    runner: Runner,
+    *runs: dict[str, Any],
+    asked: list[dict[str, Any]] | None = None,
+    heard: list[dict[str, Any]] | None = None,
+    hears: int = 204,
+) -> list[Answer]:
+    """What ``runner`` posts back for ``runs``, claimed one at a time until
+    none waits; what it sent to claim each goes in ``asked``, the lines of
+    its agent's session it posted as they came in ``heard``, each answered
+    ``hears``."""
+    waiting, back = list(runs), []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer rnr_test"
+        body = json.loads(request.content)
+        if request.url.path.endswith("/lines"):
+            assert request.url.path == protocol.LINES.format(run_id=7)
+            if heard is not None:
+                heard.extend(body["lines"])
+            return httpx.Response(hears)
+        if request.url.path == CLAIM:
+            if asked is not None:
+                asked.append(body)
+            return (
+                httpx.Response(200, json=waiting.pop(0))
+                if waiting
+                else httpx.Response(204)
+            )
+        back.append(Answer(**body))
+        return httpx.Response(200, json={"id": 7, "action": "agent", "status": "done"})
+
+    while await run_once(runner, transport=httpx.MockTransport(handle)):
+        pass
+    return back
+
+
+# Writes its first argument into NOTES.md where it runs, and answers as a
+# coding agent does, saying its session.
+WORK = python(
+    "import json, sys; open('NOTES.md', 'a').write(sys.argv[1] + chr(10));"
+    " print(json.dumps({'result': 'Noted ' + sys.argv[2], 'total_cost_usd': 0.25}))",
+    "{prompt}",
+    "{session}",
+)
+
+
+# Answers with its first argument, as a coding agent does.
+SAYS = "import json, sys; print(json.dumps({'result': sys.argv[1], 'total_cost_usd': 0.1}))"

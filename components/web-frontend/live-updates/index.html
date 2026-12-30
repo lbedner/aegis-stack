@@ -7153,6 +7153,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#following-something-saved" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Following something saved
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#time-series-and-live-charts" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7240,17 +7251,57 @@ Redis Streams and SSE when the worker component is installed.</p>
 CPU, and similar values still need a bounded server-side sampling cadence.
 Jobs and worker lifecycle events can publish immediately because those changes
 already originate inside the application.</p>
+<h2 id="following-something-saved">Following something saved</h2>
+<p>A page that shows a row somebody else changes (a run, a meeting under way) is
+told when it does. Nothing asks on a timer, from the browser or the server.</p>
+<p>Whatever saves the row announces it once it has committed:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">app.core.series_changes</span><span class="w"> </span><span class="kn">import</span> <span class="n">announce</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="k">await</span> <span class="n">db</span><span class="o">.</span><span class="n">commit</span><span class="p">()</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="k">await</span> <span class="n">announce</span><span class="p">(</span><span class="s2">&quot;runs&quot;</span><span class="p">)</span>
+</span></code></pre></div>
+<p>Only the name is announced, never what changed: what hears it reads again. It
+goes over a Redis stream where the stack has Redis, so the webserver hears the
+worker; without it, only the same process does. Redis not answering is logged
+and never fails the save.</p>
+<p>An open page follows names in one of two ways, both in <code>overseer_live</code>:</p>
+<ul>
+<li><strong><code>followed(render, names, rest=...)</code></strong> sends the page its HTML, read again
+  each time one of <code>names</code> is announced and sent when it changed. Overseer's
+  meetings list is one. <strong><code>until_done</code></strong> is the same for something that ends,
+  and closes the stream when it does: a runner run's drawer.</li>
+<li><strong><code>rings(names, since)</code></strong> sends no HTML, only a <code>changed</code> event, for a part
+  of a page that already has a route of its own to read itself from:</li>
+</ul>
+<div class="language-html highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="p">&lt;</span><span class="nt">div</span> <span class="na">id</span><span class="o">=</span><span class="s">&quot;note&quot;</span><span class="p">&gt;</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>  <span class="p">&lt;</span><span class="nt">div</span> <span class="na">id</span><span class="o">=</span><span class="s">&quot;note-changes&quot;</span> <span class="na">hx-preserve</span> <span class="na">hidden</span> <span class="na">hx-ext</span><span class="o">=</span><span class="s">&quot;sse&quot;</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>       <span class="na">sse-connect</span><span class="o">=</span><span class="s">&quot;/notes/7/events?since={{ since }}&quot;</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>       <span class="na">hx-get</span><span class="o">=</span><span class="s">&quot;/notes/7/body&quot;</span> <span class="na">hx-trigger</span><span class="o">=</span><span class="s">&quot;sse:changed&quot;</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>       <span class="na">hx-target</span><span class="o">=</span><span class="s">&quot;#note&quot;</span> <span class="na">hx-swap</span><span class="o">=</span><span class="s">&quot;outerHTML&quot;</span><span class="p">&gt;&lt;/</span><span class="nt">div</span><span class="p">&gt;</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>  ...
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="p">&lt;/</span><span class="nt">div</span><span class="p">&gt;</span>
+</span></code></pre></div>
+<p><code>hx-preserve</code> keeps the one stream over each swap, and a body that comes back
+  without it closes it. <code>since</code> is where the changes stood before the page was
+  read (<code>series_changes.mark()</code>, or <code>since: Marked</code> on a route), so a change
+  made before the stream opens still rings. The meeting pages do this through
+  their <code>follow</code> macro.</p>
+<p>Each reads at most once per <code>rest</code> seconds, however much is announced, and once
+every 15 seconds with nothing heard (<code>RECHECK_SECONDS</code>), for a stack without
+Redis whose change was made in another process.</p>
+<p>A browser on HTTP/1.1 opens six connections to a server at most, over all its
+tabs, and every open stream is one: close it once there is nothing to follow.</p>
 <h2 id="time-series-and-live-charts">Time series and live charts</h2>
 <p>Anything the app polls or counts can be kept as a time series and charted
 live. A sampler names what it reads; <code>read</code> returns a <code>Sample</code>: numbers by
 series name, and the reading as a whole for the views that show it:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">app.core.series</span><span class="w"> </span><span class="kn">import</span> <span class="n">Sample</span><span class="p">,</span> <span class="n">Sampler</span>
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">queue_depths</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">Sample</span><span class="p">:</span>
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    <span class="n">depths</span> <span class="o">=</span> <span class="p">{</span><span class="s2">&quot;system&quot;</span><span class="p">:</span> <span class="mi">12</span><span class="p">,</span> <span class="s2">&quot;media&quot;</span><span class="p">:</span> <span class="mi">0</span><span class="p">}</span>
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    <span class="k">return</span> <span class="n">Sample</span><span class="p">({</span><span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">q</span><span class="si">}</span><span class="s2">:depth&quot;</span><span class="p">:</span> <span class="n">n</span> <span class="k">for</span> <span class="n">q</span><span class="p">,</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">depths</span><span class="o">.</span><span class="n">items</span><span class="p">()},</span> <span class="n">latest</span><span class="o">=</span><span class="n">depths</span><span class="p">)</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="n">SAMPLERS</span> <span class="o">=</span> <span class="p">[</span><span class="n">Sampler</span><span class="p">(</span><span class="s2">&quot;containers&quot;</span><span class="p">,</span> <span class="n">ui_runtime</span><span class="o">.</span><span class="n">sample</span><span class="p">),</span> <span class="n">Sampler</span><span class="p">(</span><span class="s2">&quot;queues&quot;</span><span class="p">,</span> <span class="n">queue_depths</span><span class="p">)]</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">app.core.series</span><span class="w"> </span><span class="kn">import</span> <span class="n">Sample</span><span class="p">,</span> <span class="n">Sampler</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">queue_depths</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">Sample</span><span class="p">:</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>    <span class="n">depths</span> <span class="o">=</span> <span class="p">{</span><span class="s2">&quot;system&quot;</span><span class="p">:</span> <span class="mi">12</span><span class="p">,</span> <span class="s2">&quot;media&quot;</span><span class="p">:</span> <span class="mi">0</span><span class="p">}</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>    <span class="k">return</span> <span class="n">Sample</span><span class="p">({</span><span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">q</span><span class="si">}</span><span class="s2">:depth&quot;</span><span class="p">:</span> <span class="n">n</span> <span class="k">for</span> <span class="n">q</span><span class="p">,</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">depths</span><span class="o">.</span><span class="n">items</span><span class="p">()},</span> <span class="n">latest</span><span class="o">=</span><span class="n">depths</span><span class="p">)</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="n">SAMPLERS</span> <span class="o">=</span> <span class="p">[</span><span class="n">Sampler</span><span class="p">(</span><span class="s2">&quot;containers&quot;</span><span class="p">,</span> <span class="n">ui_runtime</span><span class="o">.</span><span class="n">sample</span><span class="p">),</span> <span class="n">Sampler</span><span class="p">(</span><span class="s2">&quot;queues&quot;</span><span class="p">,</span> <span class="n">queue_depths</span><span class="p">)]</span>
 </span></code></pre></div>
 <p>Samplers are listed in <code>app/services/system/samplers.py</code> and run in the
 webserver from startup. Each tick's numbers are kept for an hour under

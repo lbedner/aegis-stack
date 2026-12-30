@@ -237,7 +237,7 @@ async def test_a_call_the_provider_ends_is_opened_again_for_the_next_question(
         assert voice.open  # still hers to ask
         assert await voice.ask("Who owns billing?") == "Sam owns billing."
         assert again.live.sent == ["Who owns billing?"]
-        assert built["conversation"] is first
+        assert built["conversation"].id == first.id
         assert voice.told == set()  # the new call has heard nothing yet
 
 
@@ -341,3 +341,167 @@ async def test_a_call_that_cannot_come_up_is_given_up_at_once(
         assert voice is None
 
     assert time.monotonic() - began < 5
+
+
+async def test_a_session_past_its_time_limit_is_reopened_automatically(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenAI ends a realtime session at 60 minutes with ``session_expired``
+    and closes the socket: her live voice reopens into the same conversation
+    with the same instructions before the next question arrives."""
+    from pydantic_ai.messages import RealtimeSessionErrorEvent
+
+    expire = asyncio.Event()
+
+    async def wait_then_drop() -> None:
+        await expire.wait()
+        raise ConnectionError("socket closed after limit")
+
+    # Emit session_expired right before raising once the call is live.
+    async def wait_for_limit() -> None:
+        await expire.wait()
+
+    expired = FakeRealtime(
+        [
+            wait_for_limit,
+            RealtimeSessionErrorEvent(
+                message="Your session hit the maximum duration of 60 minutes.",
+                code="session_expired",
+            ),
+            wait_then_drop,
+        ],
+        ends=True,
+    )
+    again = FakeRealtime(ANSWER, after_text=True)
+    calls: list[dict[str, Any]] = []
+    pool = [expired, again]
+
+    async def realtime_for(*args: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return pool.pop(0), "assistant"
+
+    async def play(chunk: bytes, rate: int) -> None:
+        pass
+
+    monkeypatch.setattr(usage_recording, "get_async_session", opens(async_db_session))
+    monkeypatch.setattr(realtime_calls, "realtime_for", realtime_for)
+
+    async with live_voice(
+        ai_service,
+        ledger=async_db_session,
+        engine=ENGINE,
+        play=play,
+        surface="meetings",
+        user_id="7",
+        instructions="## A MEETING",
+    ) as voice:
+        assert voice is not None
+        first_conversation = calls[0]["conversation"]
+        expire.set()
+        # Wait until the replacement session is already up without asking.
+        await asyncio.wait_for(
+            _wait_until(lambda: len(calls) == 2 and voice._session is again.live),
+            5,
+        )
+        assert calls[1]["conversation"].id == first_conversation.id
+        assert calls[1]["instructions"] == "## A MEETING"
+        assert await voice.ask("Who owns billing?") == "Sam owns billing."
+
+
+async def test_a_call_opened_again_knows_what_was_said_on_the_last(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """She is built again from the conversation as it now stands, not as it
+    was when the first call opened."""
+    from pydantic_ai.messages import RealtimeSessionErrorEvent
+
+    limit = asyncio.Event()
+    expired = RealtimeSessionErrorEvent(message="60 minutes", code="session_expired")
+    first = FakeRealtime([*ANSWER, limit.wait, expired], after_text=True, ends=True)
+    built: dict[str, Any] = {}
+    calls = [first, FakeRealtime(ANSWER, after_text=True)]
+
+    async with _her(async_db_session, monkeypatch, calls, [], built) as voice:
+        assert voice is not None
+        await voice.ask("Who owns billing?")
+        assert built["conversation"].messages == []
+        limit.set()
+        await asyncio.wait_for(_wait_until(lambda: not calls), 5)
+
+    said = [m.content for m in built["conversation"].messages]
+    assert said == ["Sam owns billing."]
+
+
+async def test_a_call_closed_on_a_late_answer_is_heard_to_end(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``on_end`` closes the mic she held in a meeting: it hears a call we
+    close as it hears one the provider ends."""
+    ended = asyncio.Event()
+    monkeypatch.setattr(module, "ANSWER_SECONDS", 0.05)
+
+    async with _her(
+        async_db_session, monkeypatch, FakeRealtime([]), [], ended=ended
+    ) as voice:
+        assert voice is not None
+        with pytest.raises(TimeoutError):
+            await voice.ask("Who owns billing?")
+        await asyncio.wait_for(ended.wait(), 2)
+
+
+async def test_repeated_instant_expiries_do_not_spin_forever(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A misbehaving server returning ``session_expired`` immediately must
+    not reopen in an endless loop."""
+    from pydantic_ai.messages import RealtimeSessionErrorEvent
+
+    opened = 0
+    started = asyncio.Event()
+
+    async def wait_if_first() -> None:
+        if opened == 1:
+            await started.wait()
+
+    def expiring() -> FakeRealtime:
+        return FakeRealtime(
+            [
+                wait_if_first,
+                RealtimeSessionErrorEvent(
+                    message="session expired",
+                    code="session_expired",
+                ),
+            ],
+            ends=True,
+        )
+
+    async def realtime_for(*args: Any, **kwargs: Any) -> Any:
+        nonlocal opened
+        opened += 1
+        return expiring(), "assistant"
+
+    async def play(chunk: bytes, rate: int) -> None:
+        pass
+
+    monkeypatch.setattr(realtime_calls, "HANG_UP_GRACE", 0.01)
+    monkeypatch.setattr(usage_recording, "get_async_session", opens(async_db_session))
+    monkeypatch.setattr(realtime_calls, "realtime_for", realtime_for)
+
+    async with live_voice(
+        ai_service,
+        ledger=async_db_session,
+        engine=ENGINE,
+        play=play,
+        surface="meetings",
+        user_id="7",
+    ) as voice:
+        assert voice is not None
+        started.set()
+        await asyncio.wait_for(_wait_until(lambda: voice.dial is None), 5)
+
+    assert opened == 1 + realtime_calls.MAX_FAST_REOPENS
+
+
+async def _wait_until(check: Any) -> None:
+    while not check():
+        await asyncio.sleep(0.01)

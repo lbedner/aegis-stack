@@ -47,8 +47,15 @@ from app.services.ai.service.prompt import today_line
 # this is only its age.
 RESUME_WINDOW = timedelta(minutes=15)
 # Who ended a call: the person (the page hung up), the provider (it closed
-# the session, the page still on), or an error.
-CallEnd = Literal["page", "provider", "error"]
+# the session, the page still on), the provider's session time limit (open
+# a new session on the same conversation), or an error.
+CallEnd = Literal["page", "provider", "expired", "error"]
+# Provider error codes saying the session hit its time limit (OpenAI Realtime
+# sends ``session_expired`` at 60 minutes; GPT-Live sends ``live_session_expired``).
+SESSION_EXPIRED_CODES = frozenset({"session_expired", "live_session_expired"})
+# Bounds reopening when a provider expires sessions back to back.
+FAST_EXPIRE_SECONDS = 60.0
+MAX_FAST_REOPENS = 3
 # How long a call whose events stopped waits for the page to have hung up
 # before it reads as the provider's end.
 HANG_UP_GRACE = 0.5
@@ -312,6 +319,8 @@ async def drive(
     started = datetime.now(UTC)
     usage = None
     ended: CallEnd = "provider"
+    expired = reading = False
+    beside: asyncio.Task[None] | None = None
     log = TurnLog()
     provider, bare = live_engines.split_model(model)
     # The call so far, at the last saved turn: each turn keeps its share.
@@ -400,20 +409,36 @@ async def drive(
                 handing = calls.handing_off.set(opening)
                 beside = asyncio.create_task(alongside(session)) if alongside else None
                 try:
-                    async for event in session:
+                    events = session.__aiter__()
+                    while True:
+                        reading = True
+                        try:
+                            event = await anext(events)
+                        except StopAsyncIteration:
+                            break
+                        reading = False
                         if on_event:
                             await on_event(event)
                         if isinstance(event, RealtimeSessionErrorEvent):
-                            # Work the session lost (GPT-Live's backend
-                            # failing or stopping short): the call carries
-                            # on, but it went quiet with no word of why
-                            # (2026-11-22).
-                            logger.warning(
-                                "A live call lost work",
-                                error=event.message,
-                                code=event.code,
-                                model=model,
-                            )
+                            if event.code in SESSION_EXPIRED_CODES:
+                                expired = True
+                                logger.info(
+                                    "A live call reached its time limit",
+                                    error=event.message,
+                                    code=event.code,
+                                    model=model,
+                                )
+                            else:
+                                # Work the session lost (GPT-Live's backend
+                                # failing or stopping short): the call carries
+                                # on, but it went quiet with no word of why
+                                # (2026-11-22).
+                                logger.warning(
+                                    "A live call lost work",
+                                    error=event.message,
+                                    code=event.code,
+                                    model=model,
+                                )
                         if log.observe(event) and (turn := log.take()):
                             if on_turn:
                                 await on_turn(turn)
@@ -426,6 +451,9 @@ async def drive(
                         done, _ = await asyncio.wait({beside}, timeout=HANG_UP_GRACE)
                         if done:
                             ended = "page"
+                    reading = False
+                    if expired and ended != "page":
+                        ended = "expired"
                 finally:
                     # A dropped call still used what it used, and still
                     # said and ran what it did: the turn it cut is kept.
@@ -440,8 +468,12 @@ async def drive(
                         beside.cancel()
                     calls.handing_off.reset(handing)
     except Exception:
-        ended = "error"
-        logger.exception("A live call ended with an error")
+        if expired and reading and (beside is None or not beside.done()):
+            ended = "expired"
+            logger.info("A live call ended at its time limit", model=model)
+        else:
+            ended = "error"
+            logger.exception("A live call ended with an error")
     finally:
         seconds, row_id = _elapsed(started), await row()  # billed or not
         if usage is not None:

@@ -25,7 +25,12 @@ from typing import TYPE_CHECKING, Any
 from app.core.config import settings
 from app.core.log import logger
 from app.services.ai.domains.voice import live_engines
-from app.services.ai.domains.voice.realtime_calls import drive, open_call
+from app.services.ai.domains.voice.realtime_calls import (
+    FAST_EXPIRE_SECONDS,
+    MAX_FAST_REOPENS,
+    drive,
+    open_call,
+)
 
 if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession
@@ -123,11 +128,12 @@ class LiveVoice:
             async for chunk in session.stream_audio():
                 await self.play(chunk, rate)
         finally:
-            self._session = None
-            if self._reply is not None and not self._reply.done():
-                self._reply.set_exception(RuntimeError("Her live call ended"))
-            if self.on_end is not None:
-                await self.on_end()
+            if self._session in (session, None):  # not a newer call's
+                self._session = None
+                if self._reply is not None and not self._reply.done():
+                    self._reply.set_exception(RuntimeError("Her live call ended"))
+                if self.on_end is not None:
+                    await self.on_end()
 
     async def close(self, *, for_good: bool = False) -> None:
         """The call ended, where it is still up; ``for_good``, none opened
@@ -197,19 +203,33 @@ async def live_voice(
     calls: list[asyncio.Task[str]] = []
     # Every call's, not that of the question that opens one again.
     opened_in = contextvars.copy_context()
+    fast_expires = 0
 
     async def dial(realtime: Any = None) -> bool:
         """A call up into the conversation (built afresh, but for the
         first), or over (refused as it opened): whichever comes first."""
         if realtime is None:
             try:
-                _, realtime, _ = await build(conversation)
+                # Read again: what the last call said is in it.
+                now = await ai.get_conversation(conversation.id)
+                _, realtime, _ = await build(now or conversation)
             except Exception:
                 logger.exception("Her live call could not be opened again")
                 return False
+            if spoken.dial is None:  # closed for good while building
+                return False
         spoken.ready.clear()
-        call = asyncio.create_task(
-            drive(
+        carried: asyncio.Task[None] | None = None
+        started = asyncio.get_running_loop().time()
+
+        async def carry(session: Any) -> None:
+            nonlocal carried
+            carried = asyncio.current_task()
+            await spoken.carry(session)
+
+        async def run() -> str:
+            nonlocal fast_expires
+            how = await drive(
                 ai,
                 realtime,
                 ledger=ledger,
@@ -218,11 +238,27 @@ async def live_voice(
                 agent_slug=answers,
                 user_id=user_id,
                 owner_user_id=owner_user_id,
-                alongside=spoken.carry,
+                alongside=carry,
                 on_turn=spoken.turned,
-            ),
-            context=opened_in.copy(),
-        )
+            )
+            if how == "expired" and spoken.dial is not None:
+                if asyncio.get_running_loop().time() - started < FAST_EXPIRE_SECONDS:
+                    fast_expires += 1
+                else:
+                    fast_expires = 0
+                if fast_expires > MAX_FAST_REOPENS:
+                    logger.warning("Her live call kept expiring; she answers as before")
+                    spoken.dial = None
+                else:
+                    if carried is not None:
+                        await asyncio.gather(carried, return_exceptions=True)
+                    if spoken.dial is None:  # closed for good while cleaning up
+                        return how
+                    with suppress(RuntimeError):  # dial() already logs why
+                        await spoken.up()
+            return how
+
+        call = asyncio.create_task(run(), context=opened_in.copy())
         calls.append(call)
         up = asyncio.create_task(spoken.ready.wait())
         await asyncio.wait(
@@ -245,4 +281,6 @@ async def live_voice(
         yield spoken
     finally:
         await spoken.close(for_good=True)
-        await asyncio.gather(*calls, return_exceptions=True)
+        while calls:
+            batch, calls[:] = calls[:], []
+            await asyncio.gather(*batch, return_exceptions=True)

@@ -4,14 +4,14 @@ before building. The same report Overseer's Patterns and Tests pages render."""
 import asyncio
 from functools import cache
 import json
-import subprocess
-import sys
 from typing import Any
 
+import pytest
 from typer.testing import CliRunner
 
 from app.cli.patterns import app
 from app.services.system import patterns
+from tests._cli import alone, invoke
 
 
 def _run(*args: str) -> str:
@@ -58,44 +58,43 @@ def test_macros_come_with_the_web_frontend() -> None:
 
 def test_the_real_command_prints_nothing_but_the_report() -> None:
     """Run as a program would: startup logging must not reach stdout."""
-    run = subprocess.run(
-        [sys.executable, "-m", "app.cli.main", "patterns", "--format", "json"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert json.loads(run.stdout)["patterns"]
+    assert json.loads(alone("patterns", "--format", "json"))["patterns"]
 
 
 def test_touches_says_what_a_change_reaches() -> None:
     """``patterns touches``: the parts a change's files are, as JSON alone
     (the brief is not printed with it)."""
-    run = subprocess.run(
-        [
-            *(sys.executable, "-m", "app.cli.main", "patterns", "touches"),
-            *("app/components/backend/main.py", "README.md", "--format", "json"),
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    found = json.loads(run.stdout)
+    files = ("app/components/backend/main.py", "README.md")
+    found = json.loads(alone("patterns", "touches", *files, "--format", "json"))
     assert "component:backend" in found["parts"]
     assert found["elsewhere"] == ["README.md"]
 
 
-def test_check_is_advisory_and_says_what_is_new() -> None:
-    """``patterns check``: whatever the app's debt, it exits 0 unless
-    ``--strict``, and ends with Illiana's verdict, the known debt beside
-    it."""
-    run = subprocess.run(
-        [sys.executable, "-m", "app.cli.main", "patterns", "check"],
-        capture_output=True,
-        text=True,
-        check=True,
+@pytest.mark.parametrize(("args", "code"), [((), 0), (("--strict",), 1)])
+def test_check_is_advisory_unless_strict(
+    monkeypatch: pytest.MonkeyPatch, args: tuple[str, ...], code: int
+) -> None:
+    """``patterns check`` on one new place that breaks a gated rule: told
+    either way, with Illiana's verdict last, the known debt beside it."""
+    from app.cli import patterns as cli
+    from app.services.system.pattern_findings import Finding
+
+    finding = Finding(
+        check="service.takes-session",
+        subject="service:app",
+        severity="error",
+        title="Takes its session",
+        why="A session is opened here",
+        evidence=("app/core/ranges.py:1",),
+        action="Take it as a parameter",
+        fingerprint="new",
     )
-    last = run.stdout.splitlines()[-1]
-    assert last.startswith(("Illiana: blocked.", "Illiana: clear."))
+    monkeypatch.setattr(cli, "_findings", lambda: [finding])
+    monkeypatch.delenv("PATTERNS_FOUND", raising=False)
+    result = invoke(["patterns", "check", *args])
+    assert result.exit_code == code, result.output
+    last = result.output.splitlines()[-1]
+    assert last.startswith("Illiana: blocked.")
     assert " known in .patterns-baseline.json" in last
 
 

@@ -26,8 +26,10 @@ from app.core.route_auth import route_uses_dependency
 from app.services.shared.deps import (
     NO_AUTH_REFUSAL,
     get_admin_actor,
+    get_admin_reader,
     refusal_at,
 )
+from tests._conformance import CONFORMANCE
 from tests._routes import filled_path
 
 NO_AUTH = find_spec("app.services.auth") is None
@@ -86,6 +88,31 @@ def test_the_walk_finds_the_write_actions(app: FastAPI) -> None:
         assert any(path.startswith(OVERSEER) for _, path in calls)
 
 
+# Its own gate: who writes the blog, a moderator too.
+BLOG = "/api/v1/blog/"
+
+
+@CONFORMANCE
+def test_every_admin_route_is_behind_the_admins_gate(app: FastAPI) -> None:
+    """By its path, so a route that lost its gate is found: the walk above
+    looks for the gate, and no longer sees it."""
+    routes = [
+        route
+        for route in api_routes(app.routes)
+        if "/admin" in route.path and not route.path.startswith(BLOG)
+    ]
+    ungated = [
+        (sorted(route.methods), route.path)
+        for route in routes
+        if not route_uses_dependency(route, get_admin_actor)
+        and (
+            set(route.methods) - READS
+            or not route_uses_dependency(route, get_admin_reader)
+        )
+    ]
+    assert not ungated
+
+
 def test_anonymous_on_another_host_is_refused_every_action(app: FastAPI) -> None:
     """``testserver`` is not a loopback address: refused, each one (with
     auth, signed out: 401 or 403 before the change is looked at)."""
@@ -112,50 +139,41 @@ def test_the_refusal_says_why(app: FastAPI) -> None:
     assert response.json()["detail"] == NO_AUTH_REFUSAL
 
 
-@without_auth
-@pytest.mark.parametrize(
-    "url",
-    ["http://localhost:8000/x", "http://127.0.0.1:8000/x", "http://[::1]:8000/x"],
-)
-def test_the_local_dev_build_at_a_loopback_address_may(url: str) -> None:
-    assert refusal_at(url) is None
+LOCALHOST = "http://localhost:8000/x"
 
 
 @without_auth
 @pytest.mark.parametrize(
-    "url",
+    ("url", "origin", "build", "may"),
     [
-        "http://192.168.1.20:8000/x",  # the laptop's address, from the LAN
-        "http://app.example.com/x",  # a name, which may resolve anywhere
-        "http://localhost.example.com/x",
-        "http://testserver/x",
+        (LOCALHOST, None, None, True),
+        ("http://127.0.0.1:8000/x", None, None, True),
+        ("http://[::1]:8000/x", None, None, True),
+        (LOCALHOST, "http://localhost:8000", None, True),  # the app's own page
+        # Any other address: the laptop's from the LAN, or a name, which may
+        # resolve anywhere.
+        ("http://192.168.1.20:8000/x", None, None, False),
+        ("http://app.example.com/x", None, None, False),
+        ("http://localhost.example.com/x", None, None, False),
+        ("http://testserver/x", None, None, False),
+        # A page elsewhere posting to localhost from the developer's browser.
+        (LOCALHOST, "https://evil.example", None, False),
+        (LOCALHOST, "null", None, False),
+        # ``aegis deploy`` stamps BUILD_ID; an SSH tunnel to the server's
+        # localhost is still the server.
+        (LOCALHOST, None, "abc1234", False),
     ],
 )
-def test_any_other_address_is_refused(url: str) -> None:
-    assert refusal_at(url) == NO_AUTH_REFUSAL
-
-
-@without_auth
-def test_a_deployed_build_is_refused_even_at_localhost(
+def test_only_the_local_dev_build_asked_at_a_loopback_address_may(
     monkeypatch: pytest.MonkeyPatch,
+    url: str,
+    origin: str | None,
+    build: str | None,
+    may: bool,
 ) -> None:
-    """``aegis deploy`` stamps BUILD_ID; an SSH tunnel to the server's
-    localhost is still the server."""
-    monkeypatch.setattr(settings, "BUILD_ID", "abc1234")
-    assert refusal_at("http://localhost:8000/x") == NO_AUTH_REFUSAL
-
-
-@without_auth
-@pytest.mark.parametrize("origin", ["https://evil.example", "null"])
-def test_another_sites_page_is_refused_even_at_localhost(origin: str) -> None:
-    """A page elsewhere posting to localhost from the developer's own
-    browser: its ``Origin`` is not loopback."""
-    assert refusal_at("http://localhost:8000/x", origin) == NO_AUTH_REFUSAL
-
-
-@without_auth
-def test_the_apps_own_page_at_localhost_may() -> None:
-    assert refusal_at("http://localhost:8000/x", "http://localhost:8000") is None
+    if build:
+        monkeypatch.setattr(settings, "BUILD_ID", build)
+    assert refusal_at(url, origin) == (None if may else NO_AUTH_REFUSAL)
 
 
 def test_with_auth_nothing_is_refused_here() -> None:

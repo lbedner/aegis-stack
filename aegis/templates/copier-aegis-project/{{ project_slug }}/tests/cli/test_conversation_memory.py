@@ -1,16 +1,17 @@
-"""
-Test conversation memory and persistence across chat modes.
-
-Tests ensure that both streaming and non-streaming modes maintain
-conversation context properly for multi-turn conversations.
-"""
+"""One turn of ``ai chat`` (``app/cli/ai/streaming.py``): the conversation
+the next turn goes on in, and what is printed of the answer, streamed or
+whole. The AI service is a stand-in."""
 
 import asyncio
-from io import StringIO
-from unittest.mock import AsyncMock, MagicMock, patch
+from collections.abc import AsyncIterator, Callable
+import signal
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
-from app.cli.ai.streaming import _stream_chat_response
+
+from app.cli.ai import streaming
+from app.core.config import settings
 from app.services.ai.models import (
     AIProvider,
     Conversation,
@@ -18,448 +19,128 @@ from app.services.ai.models import (
     MessageRole,
     StreamingMessage,
 )
-from app.services.ai.service import AIService
+
+CONVERSATION = "conversation-1"
 
 
-@pytest.fixture
-def mock_ai_service():
-    """Create a mock AI service for testing."""
-    service = MagicMock(spec=AIService)
-    service.config = MagicMock()
-    service.config.provider = AIProvider.OPENAI
-    service.config.enabled = True
-
-    # Mock conversation creation
-    conversation = Conversation(
-        id="test-conversation-123",
-        provider=AIProvider.OPENAI,
-        model="gpt-4",
+def chunk(content: str, **given: Any) -> StreamingMessage:
+    values = {"is_final": False, "is_delta": True, "conversation_id": CONVERSATION}
+    return StreamingMessage(
+        content=content, message_id="m", metadata={}, **{**values, **given}
     )
 
-    service.conversation_manager = AsyncMock()
-    service.conversation_manager.create_conversation.return_value = conversation
-    service.conversation_manager.get_conversation.return_value = conversation
 
-    return service
+def service(
+    answer: Callable[[], AsyncIterator[StreamingMessage]] | None = None,
+    provider: AIProvider = AIProvider.OPENAI,
+) -> SimpleNamespace:
+    """An AI service streaming ``answer``, or answering whole; ``asked`` is
+    what each turn was given."""
+    asked: list[dict[str, Any]] = []
 
+    def stream_chat(**given: Any) -> AsyncIterator[StreamingMessage]:
+        assert answer is not None
+        asked.append(given)
+        return answer()
 
-@pytest.fixture
-def mock_console():
-    """Create a mock console for testing."""
-    from rich.console import Console
-
-    output = StringIO()
-    console = Console(file=output, force_terminal=False, width=80)
-    return console
-
-
-class TestConversationMemory:
-    """Test conversation memory across different chat modes."""
-
-    @pytest.mark.asyncio
-    async def test_streaming_returns_conversation_id(
-        self, mock_ai_service, mock_console
-    ):
-        """Test that streaming mode returns conversation_id for memory continuity."""
-
-        # Mock streaming chunks
-        chunks = [
-            StreamingMessage(
-                content="Hello",
-                is_final=False,
-                is_delta=True,
-                message_id="msg-1",
-                conversation_id="test-conversation-123",
-                metadata={"provider": "openai", "model": "gpt-4", "stream_delta": True},
-            ),
-            StreamingMessage(
-                content=" world!",
-                is_final=True,
-                is_delta=True,
-                message_id="msg-1",
-                conversation_id="test-conversation-123",
-                metadata={
-                    "provider": "openai",
-                    "model": "gpt-4",
-                    "response_time_ms": 1500.0,
-                    "stream_complete": True,
-                },
-            ),
-        ]
-
-        async def mock_stream_chat(*args, **kwargs):
-            for chunk in chunks:
-                yield chunk
-
-        mock_ai_service.stream_chat = mock_stream_chat
-
-        # Patch console to use our mock
-        with patch("app.cli.ai.streaming.console", mock_console):
-            conversation_id = await _stream_chat_response(
-                ai_service=mock_ai_service,
-                message="Hello AI",
-                conversation_id=None,
-                user_id="test-user",
-            )
-
-        # Verify conversation_id is returned for memory continuity
-        assert conversation_id == "test-conversation-123"
-
-    @pytest.mark.asyncio
-    async def test_streaming_with_existing_conversation(
-        self, mock_ai_service, mock_console
-    ):
-        """Test streaming mode continues existing conversation."""
-
-        existing_conversation_id = "existing-conversation-456"
-
-        # Mock streaming chunks with existing conversation
-        chunks = [
-            StreamingMessage(
-                content="Response text",
-                is_final=True,
-                is_delta=True,
-                message_id="msg-2",
-                conversation_id=existing_conversation_id,
-                metadata={"response_time_ms": 1200.0, "stream_complete": True},
-            ),
-        ]
-
-        async def mock_stream_chat(*args, **kwargs):
-            # Verify that existing conversation_id was passed
-            assert kwargs.get("conversation_id") == existing_conversation_id
-            for chunk in chunks:
-                yield chunk
-
-        mock_ai_service.stream_chat = mock_stream_chat
-
-        with patch("app.cli.ai.streaming.console", mock_console):
-            returned_id = await _stream_chat_response(
-                ai_service=mock_ai_service,
-                message="Continue conversation",
-                conversation_id=existing_conversation_id,
-                user_id="test-user",
-            )
-
-        assert returned_id == existing_conversation_id
-
-    @pytest.mark.asyncio
-    async def test_streaming_interrupted_returns_none(
-        self, mock_ai_service, mock_console
-    ):
-        """Test that interrupted streaming returns None."""
-
-        async def mock_stream_chat_interrupted(*args, **kwargs):
-            # Simulate a few chunks then interruption
-            yield StreamingMessage(
-                content="Start",
-                is_final=False,
-                is_delta=True,
-                message_id="msg-3",
-                conversation_id="test-conversation-789",
-                metadata={"provider": "openai"},
-            )
-            # Simulate interruption by not yielding final chunk
-
-        mock_ai_service.stream_chat = mock_stream_chat_interrupted
-
-        # Mock signal handling to simulate interruption
-        with (
-            patch("app.cli.ai.streaming.console", mock_console),
-            patch("signal.signal"),
-            patch("signal.SIGINT"),
-        ):
-            # Create a mock that simulates interruption
-            interrupted = False
-
-            async def interrupted_stream(*args, **kwargs):
-                nonlocal interrupted
-                async for chunk in mock_stream_chat_interrupted(*args, **kwargs):
-                    if not interrupted:
-                        yield chunk
-                    interrupted = True  # Simulate interruption after first chunk
-                    break
-
-            mock_ai_service.stream_chat = interrupted_stream
-
-            conversation_id = await _stream_chat_response(
-                ai_service=mock_ai_service,
-                message="Test message",
-                conversation_id=None,
-                user_id="test-user",
-            )
-
-        # Interrupted streaming should return None to avoid corrupted state
-        assert conversation_id is None
-
-    @pytest.mark.asyncio
-    async def test_streaming_timeout_returns_none(self, mock_ai_service, mock_console):
-        """Test that streaming timeout returns None."""
-
-        async def mock_stream_chat_slow(*args, **kwargs):
-            # Simulate slow response that times out (2s delay, 1s timeout)
-            await asyncio.sleep(2.0)  # Longer than timeout
-            yield StreamingMessage(
-                content="Too late",
-                is_final=True,
-                is_delta=True,
-                message_id="msg-4",
-                conversation_id="test-conversation-timeout",
-                metadata={},
-            )
-
-        mock_ai_service.stream_chat = mock_stream_chat_slow
-
-        # Mock the timeout duration to be much shorter for testing
-        with (
-            patch("app.cli.ai.streaming.console", mock_console),
-            patch("asyncio.timeout", return_value=asyncio.timeout(1.0)),
-        ):
-            # Should timeout and return None
-            conversation_id = await _stream_chat_response(
-                ai_service=mock_ai_service,
-                message="Slow message",
-                conversation_id=None,
-                user_id="test-user",
-            )
-
-        assert conversation_id is None
-
-    def test_non_streaming_preserves_conversation_id(self, mock_ai_service):
-        """Test that non-streaming mode preserves conversation_id in metadata."""
-
-        # Create mock response with conversation_id in metadata
-        mock_response = ConversationMessage(
-            id="msg-5",
+    async def chat(**given: Any) -> ConversationMessage:
+        asked.append(given)
+        return ConversationMessage(
+            id="m",
             role=MessageRole.ASSISTANT,
-            content="Non-streaming response",
-            metadata={"conversation_id": "non-stream-conversation-123"},
+            content="Said whole.",
+            metadata={"conversation_id": CONVERSATION},
         )
 
-        mock_ai_service.chat = AsyncMock(return_value=mock_response)
+    async def get_conversation(conversation_id: str) -> Conversation:
+        return Conversation(id=conversation_id, provider=provider, model="a-model")
 
-        # The conversation_id should be available in response.metadata
-        conversation_id = mock_response.metadata.get("conversation_id")
-        assert conversation_id == "non-stream-conversation-123"
-
-    @pytest.mark.asyncio
-    async def test_conversation_context_building(self, mock_ai_service):
-        """Test that conversation context is built correctly from message history."""
-
-        # Create conversation with message history
-        conversation = Conversation(
-            id="context-test-conversation", provider=AIProvider.OPENAI, model="gpt-4"
-        )
-
-        # Add some message history
-        conversation.add_message(MessageRole.USER, "First question")
-        conversation.add_message(MessageRole.ASSISTANT, "First answer")
-        conversation.add_message(MessageRole.USER, "Second question")
-
-        mock_ai_service.get_conversation.return_value = conversation
-
-        # Mock the _build_conversation_context method to verify it's called
-        mock_ai_service._build_conversation_context = MagicMock(
-            return_value=(
-                "User: First question\nAssistant: First answer\n\nUser: Second question"
-            )
-        )
-
-        # Test that context building includes message history
-        context = mock_ai_service._build_conversation_context(conversation)
-
-        assert "First question" in context
-        assert "First answer" in context
-        assert "Second question" in context
+    return SimpleNamespace(
+        config=SimpleNamespace(provider=provider),
+        asked=asked,
+        stream_chat=stream_chat,
+        chat=chat,
+        get_conversation=get_conversation,
+    )
 
 
-class TestConversationPersistence:
-    """Test conversation persistence across multiple interactions."""
-
-    @pytest.mark.asyncio
-    async def test_multi_turn_streaming_conversation(
-        self, mock_ai_service, mock_console
-    ):
-        """Test multi-turn conversation maintains context in streaming mode."""
-
-        conversation_id = "multi-turn-test-123"
-
-        # First turn
-        first_chunks = [
-            StreamingMessage(
-                content="Hello! How can I help?",
-                is_final=True,
-                is_delta=True,
-                message_id="msg-1",
-                conversation_id=conversation_id,
-                metadata={"stream_complete": True},
-            )
-        ]
-
-        # Second turn
-        second_chunks = [
-            StreamingMessage(
-                content="I can help with that!",
-                is_final=True,
-                is_delta=True,
-                message_id="msg-2",
-                conversation_id=conversation_id,
-                metadata={"stream_complete": True},
-            )
-        ]
-
-        # Mock streaming to return different chunks on each call
-        call_count = 0
-
-        async def mock_multi_turn_stream(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                for chunk in first_chunks:
-                    yield chunk
-            else:
-                for chunk in second_chunks:
-                    yield chunk
-
-        mock_ai_service.stream_chat = mock_multi_turn_stream
-
-        with patch("app.cli.ai.streaming.console", mock_console):
-            # First interaction
-            first_conversation_id = await _stream_chat_response(
-                ai_service=mock_ai_service,
-                message="Hello",
-                conversation_id=None,  # New conversation
-                user_id="test-user",
-            )
-
-            # Second interaction should continue same conversation
-            second_conversation_id = await _stream_chat_response(
-                ai_service=mock_ai_service,
-                message="Can you help me?",
-                conversation_id=first_conversation_id,  # Continue conversation
-                user_id="test-user",
-            )
-
-        # Both interactions should return same conversation_id
-        assert first_conversation_id == conversation_id
-        assert second_conversation_id == conversation_id
-        assert first_conversation_id == second_conversation_id
-
-    @pytest.mark.asyncio
-    async def test_mixed_streaming_non_streaming_persistence(self, mock_ai_service):
-        """Test conversation persists when mixing streaming and non-streaming modes."""
-
-        conversation_id = "mixed-mode-test-456"
-
-        # Mock streaming response
-        streaming_chunks = [
-            StreamingMessage(
-                content="Streaming response",
-                is_final=True,
-                is_delta=True,
-                message_id="stream-msg",
-                conversation_id=conversation_id,
-                metadata={"stream_complete": True},
-            )
-        ]
-
-        async def mock_stream(*args, **kwargs):
-            for chunk in streaming_chunks:
-                yield chunk
-
-        # Mock non-streaming response
-        non_streaming_response = ConversationMessage(
-            id="non-stream-msg",
-            role=MessageRole.ASSISTANT,
-            content="Non-streaming response",
-            metadata={"conversation_id": conversation_id},
-        )
-
-        mock_ai_service.stream_chat = mock_stream
-        mock_ai_service.chat = AsyncMock(return_value=non_streaming_response)
-
-        # Both modes should maintain same conversation_id
-        streaming_conv_id = conversation_id  # Would come from streaming response
-        non_streaming_conv_id = non_streaming_response.metadata.get("conversation_id")
-
-        assert streaming_conv_id == conversation_id
-        assert non_streaming_conv_id == conversation_id
-        assert streaming_conv_id == non_streaming_conv_id
+async def turn(ai: SimpleNamespace, conversation_id: str | None = None) -> str | None:
+    return await streaming._stream_chat_response(ai, "Hi", conversation_id, "test-user")
 
 
-class TestConversationMemoryEdgeCases:
-    """Test edge cases for conversation memory."""
+@pytest.mark.parametrize("asked_in", [None, CONVERSATION])
+@pytest.mark.parametrize("answered_in", [None, CONVERSATION])
+async def test_a_turn_hands_back_the_conversation_it_was_answered_in(
+    asked_in: str | None, answered_in: str | None
+) -> None:
+    """So the next turn goes on in it; the turn itself is asked in the one
+    it was given."""
 
-    @pytest.mark.asyncio
-    async def test_duplicate_content_handling(self, mock_ai_service, mock_console):
-        """Test that duplicate content from fake streaming providers is handled."""
+    async def answer() -> AsyncIterator[StreamingMessage]:
+        yield chunk("Hello.", is_final=True, conversation_id=answered_in)
 
-        # Mock duplicate chunks (fake streaming providers send full content repeatedly)
-        duplicate_chunks = [
-            StreamingMessage(
-                content="Full response text",
-                is_final=False,
-                is_delta=False,  # Fake streaming sends full content
-                message_id="dup-msg",
-                conversation_id="dup-conversation-123",
-                metadata={"provider": "public"},
-            ),
-            StreamingMessage(
-                content="Full response text",  # Duplicate content
-                is_final=True,
-                is_delta=False,
-                message_id="dup-msg",
-                conversation_id="dup-conversation-123",
-                metadata={"response_time_ms": 1000.0, "stream_complete": True},
-            ),
-        ]
+    ai = service(answer)
 
-        async def mock_duplicate_stream(*args, **kwargs):
-            for chunk in duplicate_chunks:
-                yield chunk
+    assert await turn(ai, asked_in) == answered_in
+    assert ai.asked[0]["conversation_id"] == asked_in
 
-        mock_ai_service.stream_chat = mock_duplicate_stream
 
-        with patch("app.cli.ai.streaming.console", mock_console):
-            conversation_id = await _stream_chat_response(
-                ai_service=mock_ai_service,
-                message="Test duplicates",
-                conversation_id=None,
-                user_id="test-user",
-            )
+async def test_the_whole_answer_at_the_end_is_not_printed_again(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The last chunk carries all of it, for a client that read no deltas."""
 
-        # Should still return conversation_id despite duplicate content
-        assert conversation_id == "dup-conversation-123"
+    async def answer() -> AsyncIterator[StreamingMessage]:
+        yield chunk("All ")
+        yield chunk("of it.")
+        yield chunk("All of it.", is_final=True, is_delta=False)
 
-    @pytest.mark.asyncio
-    async def test_empty_conversation_id_handling(self, mock_ai_service, mock_console):
-        """Test handling when conversation_id is missing from response."""
+    assert await turn(service(answer)) == CONVERSATION
+    assert capsys.readouterr().out.count("All of it.") == 1
 
-        # Mock chunk without conversation_id
-        empty_chunks = [
-            StreamingMessage(
-                content="Response without conversation_id",
-                is_final=True,
-                is_delta=True,
-                message_id="empty-msg",
-                conversation_id=None,  # Missing conversation_id
-                metadata={"stream_complete": True},
-            )
-        ]
 
-        async def mock_empty_stream(*args, **kwargs):
-            for chunk in empty_chunks:
-                yield chunk
+async def test_an_interrupted_turn_stops_and_hands_back_no_conversation(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    async def answer() -> AsyncIterator[StreamingMessage]:
+        yield chunk("Started.\n")
+        signal.raise_signal(signal.SIGINT)  # Ctrl-C
+        yield chunk("Never said.\n", is_final=True)
 
-        mock_ai_service.stream_chat = mock_empty_stream
+    before = signal.getsignal(signal.SIGINT)
 
-        with patch("app.cli.ai.streaming.console", mock_console):
-            conversation_id = await _stream_chat_response(
-                ai_service=mock_ai_service,
-                message="Test empty conversation_id",
-                conversation_id=None,
-                user_id="test-user",
-            )
+    assert await turn(service(answer)) is None
+    printed = capsys.readouterr().out
+    assert "Started." in printed and "Never said." not in printed
+    assert signal.getsignal(signal.SIGINT) is before
 
-        # Should return None when conversation_id is missing
-        assert conversation_id is None
+
+async def test_an_answer_that_never_comes_times_out(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def answer() -> AsyncIterator[StreamingMessage]:
+        await asyncio.Event().wait()
+        yield chunk("Never said.")
+
+    monkeypatch.setattr(settings, "AI_TIMEOUT_SECONDS", 0)
+
+    async with asyncio.timeout(5):
+        assert await turn(service(answer)) is None
+    assert capsys.readouterr().out.strip()  # it says so
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+async def test_a_provider_that_cannot_stream_is_answered_whole(
+    capsys: pytest.CaptureFixture[str], verbose: bool
+) -> None:
+    ai = service(provider=AIProvider.PUBLIC)
+
+    await streaming._send_message(
+        ai, "Hi", CONVERSATION, "test-user", stream=True, verbose=verbose
+    )
+
+    (asked,) = ai.asked
+    assert (asked["message"], asked["conversation_id"]) == ("Hi", CONVERSATION)
+    printed = capsys.readouterr().out
+    assert printed.count("Said whole.") == 1
+    assert (CONVERSATION in printed) is verbose

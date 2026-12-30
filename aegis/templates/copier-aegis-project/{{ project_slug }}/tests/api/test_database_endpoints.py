@@ -4,11 +4,11 @@ audited. SQLite has nothing to end: its holder's container restarts."""
 
 from unittest.mock import AsyncMock
 
-import pytest
 from fastapi.testclient import TestClient
+import pytest
 
 from app.services.system import db_transactions
-from tests._audit import ADMIN, Recorded, as_admin, recording
+from tests._audit import ADMIN, Recorded, as_admin, as_stranger, recording
 
 URL = "/api/v1/database/connections/{pid}/end"
 
@@ -83,3 +83,13 @@ def test_the_audit_log_is_read_newest_first_by_kind_and_actor(
     [row] = response.json()
     assert (row["event_type"], row["actor_email"]) == ("auth.login", "a@example.com")
     recent.assert_awaited_once_with(200, kind="auth.", actor="a@example.com")
+
+
+def test_anyone_else_neither_reads_who_did_what_nor_ends_anything(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ended = _postgres(monkeypatch, {41})
+    as_stranger(client)
+    assert client.get("/api/v1/database/audit").status_code == 403
+    assert client.post(URL.format(pid=41)).status_code == 403
+    assert ended == []

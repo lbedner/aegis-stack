@@ -1,7 +1,9 @@
 """What runs laid over what is declared (``ontology.observed``): each edge
 seen or not, and each seen but never declared, by state."""
 
-from app.core.edges import Seen
+import pytest
+
+from app.core.edges import QUEUE, Seen
 from app.core.ontology.model import (
     Edge,
     EdgeKind,
@@ -14,7 +16,7 @@ from app.core.ontology.model import (
 )
 from app.core.ontology.observed import DEAD_AFTER, State, overlaid
 from app.core.parts import Category
-from tests._ontology import model_of
+from tests._ontology import edge_of, model_of, node_of
 
 NOW = 1_000_000.0
 
@@ -109,17 +111,37 @@ def test_a_table_the_model_has_no_node_for_is_no_edge() -> None:
     assert all(e.source in ids and e.target in ids for e in found.edges)
 
 
-def test_a_declared_edge_never_seen_is_dead_only_after_a_day_of_traffic() -> None:
-    young = {("service:ai", "component:database"): _seen()}
-    old = {("service:ai", "component:database"): _seen(first=NOW - DEAD_AFTER - 1)}
-    assert (
-        _states(overlaid(_model(), young, NOW))[("service:ai", "external:OpenAI")]
-        is None
-    )
-    assert (
-        _states(overlaid(_model(), old, NOW))[("service:ai", "external:OpenAI")]
-        is State.DECLARED_ONLY
-    )
+def test_only_a_call_never_seen_in_a_day_of_traffic_is_dead() -> None:
+    """The code's own call (AI to OpenAI) and nothing else: a table its part
+    holds and a link between processes carry others' traffic."""
+    model = _model()
+    linked = edge_of("component:backend", "component:database", EdgeKind.DEPENDS_ON)
+    model = model_of(model.nodes, (*model.edges, linked))
+
+    def dead(first: float) -> set[str]:
+        seen = {("service:ai", "component:database"): _seen(first=first)}
+        return {
+            f"{e.source} {e.target}"
+            for e in overlaid(model, seen, NOW).edges
+            if e.state is State.DECLARED_ONLY
+        }
+
+    assert dead(NOW - 10) == set()
+    assert dead(NOW - DEAD_AFTER - 1) == {"service:ai external:OpenAI"}
+
+
+@pytest.mark.parametrize(
+    ("handed", "state"), [(True, State.BOTH), (False, State.OBSERVED_ONLY)]
+)
+def test_the_queue_hands_on_the_work_it_was_handed(handed: bool, state: State) -> None:
+    """No code declares it: it is the other half of work handed to it. A
+    queue nothing handed work to is around the plan."""
+    model = _model()
+    seen = {(QUEUE, "service:finance"): _seen()}
+    if handed:
+        seen[("service:ai", QUEUE)] = _seen()
+    found = overlaid(model_of((*model.nodes, node_of(QUEUE)), model.edges), seen, NOW)
+    assert _states(found)[(QUEUE, "service:finance")] is state
 
 
 def test_a_sub_part_without_a_node_is_counted_as_its_part() -> None:

@@ -4,8 +4,10 @@ edge from its ids; a route's dry path, walked by hand."""
 from collections.abc import Iterable
 from types import ModuleType
 
+from fastapi import FastAPI
 import pytest
 
+from app.core.ontology import system_model
 from app.core.ontology.model import (
     Edge,
     EdgeKind,
@@ -20,8 +22,20 @@ from app.core.ontology.model import (
     parse_node_id,
 )
 from app.core.parts import Category
+from app.services.system import health
 from app.services.system.dry_path import DryPath, Step
 from app.services.system.dry_walk import Hop, HopKind
+
+_built: list[SystemModel] = []
+
+
+def built(app: FastAPI, request: pytest.FixtureRequest) -> SystemModel:
+    """``app``'s model, built once, while it runs (``client``): startup has
+    registered every health check, as in the webserver."""
+    if not _built:
+        request.getfixturevalue("client")
+        _built.append(system_model(app))
+    return _built[0]
 
 
 def model_of(nodes: Iterable[Node] = (), edges: Iterable[Edge] = ()) -> SystemModel:
@@ -30,6 +44,14 @@ def model_of(nodes: Iterable[Node] = (), edges: Iterable[Edge] = ()) -> SystemMo
         stack=Stack(name="app", env="dev", build="dev", aegis_version="dev"),
         nodes=tuple(nodes),
         edges=tuple(edges),
+    )
+
+
+def registered(monkeypatch: pytest.MonkeyPatch, *, webserver: bool) -> None:
+    """This process a webserver (its parts registered) or a worker (none)."""
+    names = ("backend",) if webserver else ()
+    monkeypatch.setattr(
+        health, "registered_health_names", lambda: {"components": names, "services": ()}
     )
 
 

@@ -17,7 +17,7 @@ import pytest
 from app.components.backend.api.ai.service import ai_service
 from app.components.web_frontend.overseer_ai_chat import OVERSEER
 from app.services.ai.models import AIProvider, MessageRole
-from app.services.ai.models.chat_card import ChatCard
+from tests.services.ai._cards import kept_card
 from tests.web.cards import CARDS
 from tests.web.dom import chart_data, none, one, select, text
 from tests.web.overseer import AI, VIEWER, sign_in, status_with
@@ -77,16 +77,6 @@ PAYLOADS: dict[str, dict[str, Any]] = {
 }
 
 
-async def _store(conversation: str, kind: str, payload: dict[str, Any]) -> str:
-    """One more card on ``conversation``, stored as the app stores them."""
-    from app.core.db import get_async_session
-
-    async with get_async_session() as session:
-        card = ChatCard(conversation_id=conversation, kind=kind, payload=payload)
-        session.add(card)
-    return card.id
-
-
 @pytest.fixture
 async def drawn() -> dict[str, str]:
     """A conversation whose answer drew one card of each kind."""
@@ -97,7 +87,7 @@ async def drawn() -> dict[str, str]:
         surface=OVERSEER.surface,
     )
     ids = {
-        kind: await _store(conversation.id, kind, payload)
+        kind: await kept_card(conversation.id, kind, payload)
         for kind, payload in PAYLOADS.items()
     }
     conversation.add_message(MessageRole.USER, "Show me")
@@ -188,7 +178,7 @@ class TestTheCards:
             {"label": "Checking", "value": 544_558},
         ]
         payload = {"title": "Where we stand", "measure": "Balance", "rows": rows}
-        card = await _store(drawn["conversation"], "bar", payload)
+        card = await kept_card(drawn["conversation"], "bar", payload)
 
         html = hx.get(f"{CARDS}/{card}").text
         data = chart_data(one(html, "[data-card=bar]"), "bar")
@@ -205,7 +195,7 @@ class TestTheCards:
         months = {"2026-09": 90_000, "2026-10": 100, "2026-11": 80_000}
         rows = [{"label": month, "value": value} for month, value in months.items()]
         payload = {"title": "Travel by month", "measure": "Spent", "rows": rows}
-        card = await _store(drawn["conversation"], "bar", payload)
+        card = await kept_card(drawn["conversation"], "bar", payload)
 
         html = one(hx.get(f"{CARDS}/{card}").text, "[data-card=bar]")
 
@@ -240,7 +230,7 @@ class TestTheCards:
             "unit": "percent",
             "rows": rows,
         }
-        card = await _store(drawn["conversation"], "trend", trend)
+        card = await kept_card(drawn["conversation"], "trend", trend)
         html = hx.get(f"{CARDS}/{card}").text
         data = chart_data(one(html, "[data-card=trend]"), "line")
         assert data["format"] == "percent"
@@ -250,7 +240,7 @@ class TestTheCards:
         self, hx: TestClient, drawn: dict[str, str]
     ) -> None:
         shares = {"unit": "percent", "before": 55.1, "after": 29.3}
-        card = await _store(
+        card = await kept_card(
             drawn["conversation"], "compare", PAYLOADS["compare"] | shares
         )
         html = hx.get(f"{CARDS}/{card}").text

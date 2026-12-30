@@ -8,7 +8,6 @@ them on demand, and inspecting their execution history and statistics.
 
 from typing import Any
 
-from rich import print as rprint
 from rich.console import Console
 from rich.table import Table
 import typer
@@ -33,13 +32,13 @@ console = theme.console()
 
 @app.command("list", help=lazy_t("tasks.help_list"))
 async def list_jobs() -> None:
-    rprint(f"[bold]{t('tasks.listing_jobs')}[/bold]")
+    console.print(f"[bold]{t('tasks.listing_jobs')}[/bold]")
 
     try:
         tasks = await _get_scheduled_tasks()
 
         if not tasks:
-            rprint(f"[{theme.WARNING}]{t('tasks.no_jobs_found')}[/]")
+            console.print(f"[{theme.WARNING}]{t('tasks.no_jobs_found')}[/]")
             return
 
         table = Table(
@@ -76,10 +75,10 @@ async def list_jobs() -> None:
             )
 
         console.print(table)
-        rprint(f"\n[dim]{t('tasks.total_jobs')}[/dim] {len(tasks)}")
+        console.print(f"\n[dim]{t('tasks.total_jobs')}[/dim] {len(tasks)}")
 
     except Exception as e:
-        rprint(f"[{theme.ERROR}]{t('tasks.list_failed')}[/] {e}")
+        console.print(f"[{theme.ERROR}]{t('tasks.list_failed')}[/] {e}")
         raise typer.Exit(1)
 
 
@@ -112,29 +111,29 @@ async def _trigger_job(job_id: str, force: bool) -> bool:
 
     task = await manager.get_task(job_id)
     if task is None:
-        rprint(f"[{theme.ERROR}]{t('tasks.job_not_found')}[/] {job_id}")
+        console.print(f"[{theme.ERROR}]{t('tasks.job_not_found')}[/] {job_id}")
         return False
 
     if not force and await manager.is_job_running(job_id):
-        rprint(f"[{theme.WARNING}]{t('tasks.job_already_running')}[/] {job_id}")
+        console.print(f"[{theme.WARNING}]{t('tasks.job_already_running')}[/] {job_id}")
         return False
 
     func = import_job_function(task.function)
     if func is None:
-        rprint(f"[{theme.ERROR}]{t('tasks.job_not_runnable')}[/] {task.function}")
+        console.print(f"[{theme.ERROR}]{t('tasks.job_not_runnable')}[/] {task.function}")
         return False
 
     name = task.name or job_id
-    rprint(f"[dim]{t('tasks.triggering')}[/dim] {name}")
+    console.print(f"[dim]{t('tasks.triggering')}[/dim] {name}")
     succeeded = await run_triggered_job(func, job_id, name, task.args)
     if succeeded:
 {%- if include_worker %}
-        rprint(f"[{theme.ACCENT}]{t('tasks.trigger_queued')}[/] {name}")
+        console.print(f"[{theme.ACCENT}]{t('tasks.trigger_queued')}[/] {name}")
 {%- else %}
-        rprint(f"[{theme.ACCENT}]{t('tasks.trigger_success')}[/] {name}")
+        console.print(f"[{theme.ACCENT}]{t('tasks.trigger_success')}[/] {name}")
 {%- endif %}
     else:
-        rprint(f"[{theme.ERROR}]{t('tasks.trigger_failed')}[/] {name}")
+        console.print(f"[{theme.ERROR}]{t('tasks.trigger_failed')}[/] {name}")
     return succeeded
 
 
@@ -145,11 +144,11 @@ async def job_stats(
     try:
         stats = await _get_job_stats(job_id)
     except Exception as e:
-        rprint(f"[{theme.ERROR}]{t('tasks.stats_failed')}[/] {e}")
+        console.print(f"[{theme.ERROR}]{t('tasks.stats_failed')}[/] {e}")
         raise typer.Exit(1)
 
     if stats["total_runs"] == 0:
-        rprint(f"[{theme.WARNING}]{t('tasks.no_executions')}[/] {job_id}")
+        console.print(f"[{theme.WARNING}]{t('tasks.no_executions')}[/] {job_id}")
         return
 
     table = Table(
@@ -199,11 +198,11 @@ async def job_history(
     try:
         records, total = await _get_history(job, limit)
     except Exception as e:
-        rprint(f"[{theme.ERROR}]{t('tasks.history_failed')}[/] {e}")
+        console.print(f"[{theme.ERROR}]{t('tasks.history_failed')}[/] {e}")
         raise typer.Exit(1)
 
     if not records:
-        rprint(f"[{theme.WARNING}]{t('tasks.no_history')}[/]")
+        console.print(f"[{theme.WARNING}]{t('tasks.no_history')}[/]")
         return
 
     table = Table(
@@ -239,7 +238,7 @@ async def job_history(
         )
 
     console.print(table)
-    rprint(f"\n[dim]{t('tasks.total_executions')}[/dim] {total}")
+    console.print(f"\n[dim]{t('tasks.total_executions')}[/dim] {total}")
 
 
 async def _get_history(
@@ -255,7 +254,7 @@ async def scheduler_statistics() -> None:
     try:
         stats = await _get_statistics()
     except Exception as e:
-        rprint(f"[{theme.ERROR}]{t('tasks.statistics_failed')}[/] {e}")
+        console.print(f"[{theme.ERROR}]{t('tasks.statistics_failed')}[/] {e}")
         raise typer.Exit(1)
 
     theme.title(t("tasks.statistics_title"))

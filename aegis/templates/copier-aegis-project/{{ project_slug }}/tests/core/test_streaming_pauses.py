@@ -9,10 +9,12 @@ while it lasts: a stream that is answering has nothing to explain.
 import asyncio
 from collections.abc import AsyncIterator
 import contextvars
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from app.core import concurrency
 from app.core.concurrency import Waiting, announce_waiting, interleave
 
 
@@ -58,18 +60,31 @@ class TestASilentStreamSaysSo:
             "b",
         ]
 
-    async def test_the_wait_is_measured_from_the_last_item(self) -> None:
-        """A mid-stream pause reports its own length, not the stream's age."""
+    async def test_the_wait_is_measured_from_the_last_item(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A mid-stream pause reports its own length, not the stream's age:
+        after a first item that took two seconds, it starts again at 0."""
+        clock = SimpleNamespace(now=0.0)
+        monkeypatch.setattr(
+            concurrency, "time", SimpleNamespace(monotonic=lambda: clock.now)
+        )
+        paused = asyncio.Event()
 
-        async def pause_in_the_middle() -> AsyncIterator[str]:
+        async def slow_then_a_pause() -> AsyncIterator[str]:
+            clock.now += 2
             yield "a"
-            await asyncio.sleep(0.25)
+            await paused.wait()
             yield "b"
 
-        out = await _all(announce_waiting(pause_in_the_middle(), every=0.05))
+        out: list[object] = []
+        async for item in announce_waiting(slow_then_a_pause(), every=0.05):
+            out.append(item)
+            if isinstance(item, Waiting):
+                paused.set()
 
-        waits = [f for f in out if isinstance(f, Waiting)]
-        assert waits and max(w.seconds for w in waits) < 1
+        assert out[0] == "a" and out[-1] == "b"
+        assert isinstance(out[1], Waiting) and out[1].seconds == 0
 
     async def test_an_empty_stream_ends(self) -> None:
         async def nothing() -> AsyncIterator[str]:

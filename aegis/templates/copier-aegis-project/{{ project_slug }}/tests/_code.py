@@ -6,9 +6,12 @@ from collections.abc import Callable
 from typing import Any
 
 
-def function_at(path: str, source: str, **scope: Any) -> Callable[..., Any]:
+def function_at(
+    path: str, source: str, *, define: str = "def", **scope: Any
+) -> Callable[..., Any]:
     """``def run(): <source>``, compiled as though from ``path``; ``scope``
-    is what its source may name."""
+    is what its source may name, ``define`` an ``async def`` where it
+    awaits or yields to one that does."""
     namespace: dict[str, Any] = dict(scope)
-    exec(compile("def run():\n" + source, path, "exec"), namespace)
+    exec(compile(f"{define} run():\n{source}", path, "exec"), namespace)
     return namespace["run"]

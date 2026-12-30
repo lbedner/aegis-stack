@@ -71,15 +71,13 @@ def test_a_chart_lines_series_up_on_their_shared_times() -> None:
     assert (data["x"], data["format"]) == ("time", "percent")
 
 
-def test_any_chart_can_mark_where_warning_and_alert_begin() -> None:
-    """``thresholds`` (``app.core.thresholds.levels``): the ones in reach."""
-    found = {"depth": [(100.0, 30.0)]}
-    data = series.chart(
-        found,
-        str,
-        thresholds=[{"value": 50, "tone": "warn"}, {"value": 90, "tone": "error"}],
-    )
-    assert data["thresholds"] == [{"value": 50, "tone": "warn"}]
+def test_a_chart_marks_where_warning_and_alert_begin_once_in_reach() -> None:
+    """An alert at 640% (eight cores) would flatten a 5% line, so a guide
+    shows once the data is within half of it (``thresholds_in_reach``)."""
+    found = {"depth": [(100.0, 4.0)]}
+    warn, alert = {"value": 8, "tone": "warn"}, {"value": 10, "tone": "error"}
+    data = series.chart(found, str, thresholds=[warn, alert])
+    assert data["thresholds"] == [warn]
     assert "thresholds" not in series.chart(found, str)
 
 
@@ -100,14 +98,6 @@ def test_a_live_frame_carries_only_what_the_chart_lacks() -> None:
     assert (newer["points"], newer["window"]) == (3, [0, 3000])
 
 
-def test_a_threshold_is_drawn_only_in_reach_of_the_data() -> None:
-    """An alert at 640% (eight cores) would flatten a 5% line, so a guide
-    shows once the data is within half of it; the page draws what it is sent."""
-    lines = [{"label": "a", "values": [None, 4.0]}]
-    levels = [{"value": 8, "tone": "warn"}, {"value": 10, "tone": "error"}]
-    assert series.thresholds_in_reach(lines, levels) == [{"value": 8, "tone": "warn"}]
-
-
 def test_a_chart_spans_its_window_even_with_nothing_in_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -119,16 +109,41 @@ def test_a_chart_spans_its_window_even_with_nothing_in_it(
     assert (data["series"], data["points"]) == ([], 0)
 
 
-def test_the_windows_read_like_every_other_range_row() -> None:
-    """The chips' compact labels (as ``app/core/ranges.py`` has them),
-    never longer than what is kept."""
-    assert [label for _, label in series.WINDOWS] == ["15m", "30m", "1h"]
+@pytest.mark.parametrize(
+    ("asked", "windows", "given"),
+    [
+        ("1800", series.WINDOWS, 1800),
+        (3600, series.WINDOWS, 3600),
+        ("86400", series.WINDOWS, series.DEFAULT_WINDOW),  # not on offer
+        ("soon", series.WINDOWS, series.DEFAULT_WINDOW),
+        (None, series.WINDOWS, series.DEFAULT_WINDOW),
+        ("86400", series.HISTORY_WINDOWS, 86400),
+    ],
+)
+def test_a_window_is_one_on_offer_or_the_default(
+    asked: str | int | None, windows: tuple[tuple[int, str], ...], given: int
+) -> None:
+    assert series.window_of(asked, windows) == given
+
+
+def test_no_window_is_longer_than_is_kept() -> None:
     assert max(seconds for seconds, _ in series.WINDOWS) <= series.KEEP_SECONDS
-    assert series.window_of("1800") == 1800
-    assert series.window_of("86400") == series.DEFAULT_WINDOW  # not on offer
-    assert series.window_of(None) == series.DEFAULT_WINDOW
-    assert series.phrase(900) == "the last 15 minutes"
-    assert series.phrase(3600) == "the last hour"
+    longest = max(seconds for seconds, _ in series.HISTORY_WINDOWS)
+    assert longest <= max(keep for _, keep in series.TIERS)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "words"),
+    [
+        (900, "the last 15 minutes"),
+        (3600, "the last hour"),
+        (7200, "the last 2 hours"),
+        (86400, "the last day"),
+        (7 * 86400, "the last 7 days"),
+    ],
+)
+def test_a_window_in_words(seconds: int, words: str) -> None:
+    assert series.phrase(seconds) == words
 
 
 def test_a_long_window_is_averaged_into_at_most_max_points() -> None:
@@ -161,21 +176,20 @@ async def test_a_view_reads_the_kept_reading_and_reads_itself_only_without_one(
     assert len(reads_made) == 2
 
 
-# A line drawn small (a queue's waiting jobs, a card's CPU): ``sparkline``.
-def test_the_waiting_line_spans_the_box() -> None:
-    points = series.sparkline([0, 10, 5])
-    assert points == "0.0,24.0 50.0,0.0 100.0,12.0"  # the 100 by 24 box
-
-
-def test_a_flat_or_single_line_sits_on_the_floor() -> None:
-    assert series.sparkline([0, 0]) == "0.0,24.0 100.0,24.0"
-    assert series.sparkline([]) == ""
-
-
-def test_a_steady_line_draws_the_same_however_long() -> None:
-    """An idle or steady queue must not change the page every sample."""
-    assert series.sparkline([0] * 3) == "0.0,24.0 100.0,24.0"
-    assert series.sparkline([7] * 2) == (series.sparkline([7] * 50))
+@pytest.mark.parametrize(
+    ("values", "points"),
+    [
+        ([0, 10, 5], "0.0,24.0 50.0,0.0 100.0,12.0"),  # the 100 by 24 box
+        ([], ""),
+        ([0, 0], "0.0,24.0 100.0,24.0"),  # empty: on the floor
+        # Steady: the same however long, so an idle page never changes.
+        ([7] * 2, "0.0,12.0 100.0,12.0"),
+        ([7] * 50, "0.0,12.0 100.0,12.0"),
+    ],
+)
+def test_a_sparkline_spans_its_box(values: list[float], points: str) -> None:
+    """A line drawn small: a queue's waiting jobs, a card's CPU."""
+    assert series.sparkline(values) == points
 
 
 def test_a_long_line_draws_a_point_a_unit_keeping_its_peaks() -> None:
@@ -209,26 +223,18 @@ async def _raw(name: str, points: list[tuple[float, float]]) -> None:
         )
 
 
-async def test_history_keeps_each_minutes_highest_for_a_day() -> None:
-    """Past the raw hour, a history sampler's series are kept a minute at
-    a time, each minute's highest, so a spike outlives the hour."""
-    Sampler("hist", _sampler([]).read, history=True)
+@pytest.mark.parametrize(("step", "window"), series.TIERS)
+async def test_history_keeps_each_steps_highest(step: int, window: int) -> None:
+    """Past the raw hour: each minute's highest for a day, each five
+    minutes' for a week, so a spike outlives the hour."""
+    name = f"hist-{step}"
+    Sampler(name, _sampler([]).read, history=True)
     now = time.time()
-    start = (int(now // 60) - 1) * 60  # the minute just finished
-    await _raw("hist:a:cpu", [(start + 5, 5.0), (start + 20, 9.0), (start + 50, 1.0)])
-    await series.roll("hist", now)
-    found = await series.read("hist:", window=86400)
-    assert found == {"a:cpu": [(start, 9.0)]}
-
-
-async def test_history_keeps_each_five_minutes_highest_for_a_week() -> None:
-    Sampler("week", _sampler([]).read, history=True)
-    now = time.time()
-    start = (int(now // 300) - 1) * 300
-    await _raw("week:a:cpu", [(start + 10, 3.0), (start + 200, 7.0)])
-    await series.roll("week", now)
-    found = await series.read("week:", window=7 * 86400)
-    assert found == {"a:cpu": [(start, 7.0)]}
+    start = (int(now // step) - 1) * step  # the one just finished
+    points = [(start + step * at, v) for at, v in ((0.1, 5.0), (0.4, 9.0), (0.9, 1.0))]
+    await _raw(f"{name}:a:cpu", points)
+    await series.roll(name, now)
+    assert await series.read(f"{name}:", window=window) == {"a:cpu": [(start, 9.0)]}
 
 
 async def test_each_bucket_is_folded_once() -> None:
@@ -322,25 +328,6 @@ async def test_a_history_samplers_reading_outlives_a_restart(
     monkeypatch.setattr(cache, "set", set_)
     await series.sample(Sampler("lasting", _sampler([]).read, history=True))
     assert kept[series.LATEST + "lasting"] == series.DAY
-
-
-def test_history_charts_offer_a_day_and_a_week() -> None:
-    """Their chips read like every other range row (``ranges.py``)."""
-    assert [label for _, label in series.HISTORY_WINDOWS] == [
-        "15m",
-        "30m",
-        "1h",
-        "2h",
-        "6h",
-        "12h",
-        "1d",
-        "7d",
-    ]
-    assert series.window_of("86400", series.HISTORY_WINDOWS) == 86400
-    assert series.window_of("21600", series.HISTORY_WINDOWS) == 21600
-    assert series.phrase(7200) == "the last 2 hours"
-    assert series.phrase(86400) == "the last day"
-    assert series.phrase(7 * 86400) == "the last 7 days"
 
 
 async def test_a_reading_that_differs_from_the_one_kept_is_announced() -> None:

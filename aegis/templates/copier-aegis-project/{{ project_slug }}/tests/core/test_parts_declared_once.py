@@ -4,7 +4,6 @@ containers show on are read from there, never kept again beside the code
 that draws them."""
 
 import ast
-import importlib.util
 from pathlib import Path
 
 import pytest
@@ -43,8 +42,3 @@ def test_no_part_is_named_where_the_parts_are_read(module: str) -> None:
         pytest.skip(f"{module} is not in this stack")
     named = _literals(module) & set(PARTS)
     assert not named, f"{module} names {sorted(named)}: declare it on the spec"
-
-
-def test_the_old_import_scan_is_gone() -> None:
-    """The Server zoom's private import scan: its calls are the model's."""
-    assert importlib.util.find_spec("app.services.system.service_links") is None

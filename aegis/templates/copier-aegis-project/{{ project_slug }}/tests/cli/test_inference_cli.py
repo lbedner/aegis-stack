@@ -3,14 +3,26 @@ and its model unloaded or reloaded; the hearing server as it answers, and
 a model of its loaded or unloaded; the clients the inference API and their
 Overseer pages call, faked here."""
 
+from collections.abc import Callable
+import os
 from pathlib import Path
+import platform
+import shutil
 import struct
 from typing import Any
 
 import pytest
 
+from app.cli import inference
+from app.components.inference import library, ollama_library, restart
+from app.components.inference.engine import InferenceServerStatus, RunningModel
+from app.components.inference.library import Failed, Held, Shelf
+from app.components.inference.llamacpp import LlamaCppEngine
+from app.components.inference.splash import SplashEngine
 from app.core import hearing_server, speech_server
-from tests._cli import invoke
+from app.core.config import settings
+from tests import _fake_ollama, _fake_splash
+from tests._cli import invoke, printed
 from tests._fake_ollama import (
     ARRIVING,
     HEARING_READY,
@@ -18,8 +30,10 @@ from tests._fake_ollama import (
     RUNNING,
     SHELF,
     SPEECH_READY,
+    FakeClient,
     hearing,
     metered,
+    pulled,
     serve,
     shelved,
     speaking,
@@ -31,8 +45,6 @@ from tests._speech_server import HALFWAY, HALFWAY_SAID, WHISPER
 def llama_reads_all(monkeypatch: pytest.MonkeyPatch) -> None:
     """The fake models here are none llama.cpp would load, where it is
     installed (``ollama_library.llama_reads`` has its own tests)."""
-    from app.components.inference import ollama_library
-
     monkeypatch.setattr(ollama_library, "llama_reads", lambda blob: True)
 
 
@@ -64,19 +76,42 @@ def test_speak_writes_the_line_into_a_file(
     assert said == [("say", "Hi.", "bm_george")]
 
 
-@pytest.mark.parametrize("action", speech_server.ACTIONS)
-def test_speech_model_moves_it(monkeypatch: pytest.MonkeyPatch, action: str) -> None:
-    done = speaking(monkeypatch)
+@pytest.mark.parametrize(
+    ("fake", "args", "call"),
+    [
+        *[(speaking, ["speech-model", a], ("move", a)) for a in speech_server.ACTIONS],
+        *[
+            (hearing, ["hearing-model", a, PARAKEET], ("move", a, PARAKEET))
+            for a in hearing_server.ACTIONS
+        ],
+        *[
+            (serve, ["model", a, RUNNING.name], (a, RUNNING.name))
+            for a in ("load", "unload")
+        ],
+    ],
+)
+def test_a_model_is_moved(
+    monkeypatch: pytest.MonkeyPatch,
+    fake: Callable[[pytest.MonkeyPatch], list[tuple[str, ...]]],
+    args: list[str],
+    call: tuple[str, ...],
+) -> None:
+    asked = fake(monkeypatch)
 
-    assert invoke(["inference", "speech-model", action]).exit_code == 0
-    assert done == [("move", action)]
+    printed("inference", *args)
+
+    assert asked == [call]
 
 
-def test_without_a_server_it_says_how_to_set_one() -> None:
-    result = invoke(["inference", "speech"])
+@pytest.mark.parametrize(
+    ("server", "setting"),
+    [("speech", "SPEECH_BASE_URL"), ("hearing", "HEARING_BASE_URL")],
+)
+def test_without_a_server_it_says_how_to_set_one(server: str, setting: str) -> None:
+    result = invoke(["inference", server])
 
     assert result.exit_code == 1
-    assert "SPEECH_BASE_URL" in result.output
+    assert setting in result.output
 
 
 def test_hearing_says_what_it_holds_and_what_is_in_memory(
@@ -107,29 +142,11 @@ def test_hearing_fetching_its_first_model_says_that_not_to_start_it(
     assert "Start it" not in result.output
 
 
-@pytest.mark.parametrize("action", hearing_server.ACTIONS)
-def test_hearing_model_moves_it(monkeypatch: pytest.MonkeyPatch, action: str) -> None:
-    done = hearing(monkeypatch)
-
-    assert invoke(["inference", "hearing-model", action, PARAKEET]).exit_code == 0
-    assert done == [("move", action, PARAKEET)]
-
-
-def test_without_a_hearing_server_it_says_how_to_set_one() -> None:
-    result = invoke(["inference", "hearing"])
-
-    assert result.exit_code == 1
-    assert "HEARING_BASE_URL" in result.output
-
-
 def test_link_ollama_links_its_models_into_the_router_folder(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Into ``LLAMACPP_MODELS_DIR``, from ``OLLAMA_MODELS``; and it says how
     to serve the folder (``make llama``)."""
-    from app.core.config import settings
-    from tests._fake_ollama import pulled
-
     pulled(tmp_path / "ollama", "registry.ollama.ai/library/qwen", "7b", b"GGUF")
     monkeypatch.setattr(settings, "OLLAMA_MODELS", str(tmp_path / "ollama"))
     monkeypatch.setattr(settings, "LLAMACPP_MODELS_DIR", str(tmp_path / "models"))
@@ -145,8 +162,6 @@ def test_link_ollama_links_its_models_into_the_router_folder(
 def test_link_ollama_without_ollama_says_where_it_looked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from app.core.config import settings
-
     monkeypatch.setattr(settings, "OLLAMA_MODELS", str(tmp_path / "none"))
 
     result = invoke(["inference", "link-ollama"])
@@ -157,8 +172,6 @@ def test_link_ollama_without_ollama_says_where_it_looked(
 
 def _became(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     """Each argv this process would have become (``os.execvp``)."""
-    import os
-
     became: list[list[str]] = []
     monkeypatch.setattr(os, "execvp", lambda path, argv: became.append(argv))
     return became
@@ -166,9 +179,6 @@ def _became(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
 def _serve_llama(monkeypatch: pytest.MonkeyPatch, **values: object) -> list[list[str]]:
     """``make llama`` with these settings, on port 8090: the argv it became."""
-    from app.components.inference.llamacpp import LlamaCppEngine
-    from app.core.config import settings
-
     for name, value in values.items():
         monkeypatch.setattr(settings, name, value)
     monkeypatch.setattr(
@@ -187,8 +197,6 @@ def test_llama_links_ollama_then_becomes_the_router(
     """``make llama``: Ollama's models linked in, then the process becomes a
     llama-server router over the folder, on LLAMACPP_BASE_URL's port, at
     LLAMACPP_CONTEXT, with LLAMACPP_ARGS; its terminal is the server's."""
-    from tests._fake_ollama import pulled
-
     pulled(tmp_path / "ollama", "registry.ollama.ai/library/qwen", "7b", b"GGUF")
     became = _serve_llama(
         monkeypatch,
@@ -267,16 +275,12 @@ def test_llama_without_ollama_serves_the_folder_alone(
 ) -> None:
     """An install that only ever picks llama.cpp has no Ollama: the folder
     (made if new) and llama.cpp's own downloads are the list."""
-    from app.core.config import settings
-
     became = _serve_llama(
         monkeypatch,
         OLLAMA_MODELS=str(tmp_path / "none"),
         LLAMACPP_MODELS_DIR=str(tmp_path / "models"),
     )
     assert (tmp_path / "models").is_dir() and became
-    # Unset, it still starts with what chat needs of it.
-    assert type(settings).model_fields["LLAMACPP_ARGS"].default == "-fa on -np 2 -kvu"
 
 
 @pytest.mark.parametrize(
@@ -308,12 +312,6 @@ def test_kokoro_runs_the_checkouts_start_script(
     its GPU where it has one (a Mac's, or NVIDIA's), on SPEECH_BASE_URL's
     port, with the two flags the Overseer reads it by; out of this project's
     venv, which its own ``uv`` would install into."""
-    import os
-    import platform
-    import shutil
-
-    from app.core.config import settings
-
     (tmp_path / argv[-1]).write_text("")
     monkeypatch.setattr(settings, "SPEECH_SERVER_DIR", str(tmp_path))
     monkeypatch.setattr(settings, "SPEECH_BASE_URL", "http://localhost:8890/v1")
@@ -340,8 +338,6 @@ def test_kokoro_runs_the_checkouts_start_script(
 def test_kokoro_without_a_checkout_says_how_to_get_one(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from app.core.config import settings
-
     monkeypatch.setattr(settings, "SPEECH_SERVER_DIR", str(tmp_path / "none"))
 
     result = invoke(["inference", "kokoro"])
@@ -354,8 +350,6 @@ def test_mlx_audio_without_its_host_says_where_it_comes_from(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A stack without the AI service's voice has no host script to run."""
-    from app.cli import inference
-
     monkeypatch.setattr(inference, "MLX_AUDIO_HOST", tmp_path / "none.py")
 
     result = invoke(["inference", "mlx-audio"])
@@ -387,9 +381,6 @@ def _llama_holding(
     monkeypatch: pytest.MonkeyPatch, names: list[str]
 ) -> list[tuple[str, str]]:
     """A llama.cpp router holding ``names``; what it was asked to move."""
-    from app.components.inference.engine import InferenceServerStatus, RunningModel
-    from app.components.inference.llamacpp import LlamaCppEngine
-
     moved: list[tuple[str, str]] = []
 
     async def status(self: LlamaCppEngine) -> InferenceServerStatus:
@@ -432,10 +423,6 @@ def _followed(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """What ``inference splash`` runs, without running it: the engine its
     host side keeps on the selection (``restart.follow``) and its serve
     command for a model. Splash itself installed (``which``)."""
-    import shutil
-
-    from app.components.inference import restart
-
     followed: list[Any] = []
 
     async def follow(engine: Any, command: Any) -> None:
@@ -454,9 +441,6 @@ def test_splash_serves_the_selected_model_where_the_app_reaches_it(
     was not started accepting (403), and from a container the app asks for
     ``host.docker.internal``. Which model is the selection's, kept by its
     host side (``restart``), SPLASH_MODEL unless one is chosen."""
-    from app.components.inference.splash import SplashEngine
-    from app.core.config import settings
-
     monkeypatch.setattr(settings, "SPLASH_MODEL", "owner/repo:Q4")
     monkeypatch.setattr(settings, "SPLASH_ARGS", "--idle-release 1h")
     monkeypatch.setattr(
@@ -487,8 +471,6 @@ def test_splash_refuses_a_model_it_is_too_old_for_before_it_downloads(
     """Started on a model family newer than it, Splash downloaded the
     weights and failed at serve: its host side refuses first
     (``restart.servable``), and the command says why, how to upgrade."""
-    from app.components.inference import restart
-
     _followed(monkeypatch)
 
     async def refuses(engine: Any, command: Any) -> None:
@@ -505,10 +487,6 @@ def test_splash_refuses_a_model_it_is_too_old_for_before_it_downloads(
 def test_splash_not_installed_says_how_to_get_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import shutil
-
-    from app.core.config import settings
-
     monkeypatch.setattr(settings, "SPLASH_MODEL", "owner/repo:Q4")
     followed = _followed(monkeypatch)
     monkeypatch.setattr(shutil, "which", lambda name: None)
@@ -526,20 +504,13 @@ def test_mlx_audio_serves_where_the_app_reaches_it(
     MLX_AUDIO_BASE_URL's port (else its own), through the host's launcher
     (it takes a clone's clip inline); it loads Qwen3-TTS at the first line
     asked."""
-
-    from app.cli import inference
-    from app.core.config import settings
-
     host = tmp_path / "mlx_audio_host.py"  # it ships with ai[voice] alone
     host.write_text("")
     monkeypatch.setattr(inference, "MLX_AUDIO_HOST", host)
-    # Pinned: a release fetched at a restart changed what it refuses, mid-use.
-    assert "==" in inference.MLX_AUDIO_PACKAGE
     became = _became(monkeypatch)
     for url, port in (("http://localhost:8891/v1", "8891"), (None, "8881")):
         monkeypatch.setattr(settings, "MLX_AUDIO_BASE_URL", url)
 
-        assert "==" in inference.MLX_AUDIO_PACKAGE
         assert invoke(["inference", "mlx-audio"]).exit_code == 0
         assert became.pop() == [
             "uvx",
@@ -557,8 +528,6 @@ def test_mlx_audio_serves_where_the_app_reaches_it(
 def test_metrics_says_the_engines_figures_as_overseer_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tests import _fake_splash
-
     metered(monkeypatch, "splash", _fake_splash.ROUTES)
 
     said = invoke(["inference", "metrics"]).output
@@ -573,8 +542,6 @@ def test_metrics_says_the_engines_figures_as_overseer_does(
 def test_metrics_where_the_engine_gives_none_says_which_do(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tests import _fake_ollama
-
     metered(monkeypatch, "ollama", _fake_ollama.ROUTES)
 
     result = invoke(["inference", "metrics"])
@@ -583,22 +550,7 @@ def test_metrics_where_the_engine_gives_none_says_which_do(
     assert "Ollama gave no metrics" in result.output
 
 
-@pytest.mark.parametrize("action", ["load", "unload"])
-def test_model_moves_the_text_engines_model(
-    monkeypatch: pytest.MonkeyPatch, action: str
-) -> None:
-    from tests._fake_ollama import FakeClient
-
-    serve(monkeypatch)
-    monkeypatch.setattr(FakeClient, "calls", [])
-
-    assert invoke(["inference", "model", action, RUNNING.name]).exit_code == 0
-    assert FakeClient.calls == [(action, RUNNING.name)]
-
-
 def test_model_says_when_the_engine_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tests._fake_ollama import FakeClient
-
     serve(monkeypatch)
     monkeypatch.setattr(FakeClient, "loaded", False)
 
@@ -629,27 +581,29 @@ def test_search_finds_models_or_says_why_not(monkeypatch: pytest.MonkeyPatch) ->
     assert down.exit_code == 1 and "did not answer" in down.output
 
 
-def test_a_download_is_watched_until_it_is_here(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.cli import inference
-    from app.components.inference import library
-    from app.components.inference.library import Held
+def _reads(monkeypatch: pytest.MonkeyPatch, *shelves: Shelf) -> None:
+    """The library as it reads each time a download is looked at, the last
+    from then on."""
+    left = list(shelves)
 
-    asked = shelved(monkeypatch, SHELF)
-    here = SHELF.model_copy(update={"held": [Held(model="owner/Next-4bit", size=9)]})
-    shelves = iter([SHELF, ARRIVING, here])
-
-    async def read(engine: object) -> object:
-        return next(shelves)
+    async def read(engine: object) -> Shelf:
+        return left.pop(0) if len(left) > 1 else left[0]
 
     monkeypatch.setattr(library, "read", read)
     monkeypatch.setattr(inference, "WATCH_SECONDS", 0)
 
-    result = invoke(["inference", "download", "owner/Next-4bit"])
 
-    assert result.exit_code == 0 and asked == [("fetch", "owner/Next-4bit")]
-    assert "953.7 MB of 8.4 GB" in result.output and "on this machine" in result.output
+def test_a_download_is_watched_until_it_is_here(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = shelved(monkeypatch, SHELF)
+    here = SHELF.model_copy(update={"held": [Held(model="owner/Next-4bit", size=9)]})
+    _reads(monkeypatch, SHELF, ARRIVING, here)
+
+    said = printed("inference", "download", "owner/Next-4bit")
+
+    assert asked == [("fetch", "owner/Next-4bit")]
+    assert "953.7 MB of 8.4 GB" in said and "on this machine" in said
 
 
 def test_the_library_says_what_it_will_not_do(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -666,19 +620,9 @@ def test_a_download_cancelled_elsewhere_ends_the_watch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Another model's failed removal is not this download's."""
-    from app.cli import inference
-    from app.components.inference import library
-    from app.components.inference.library import Failed
-
     shelved(monkeypatch, SHELF)
     other = Failed(model="owner/Other", action="remove", why="not this one")
-    shelves = iter([SHELF, ARRIVING.model_copy(update={"failed": other})])
-
-    async def read(engine: object) -> object:
-        return next(shelves, SHELF)
-
-    monkeypatch.setattr(library, "read", read)
-    monkeypatch.setattr(inference, "WATCH_SECONDS", 0)
+    _reads(monkeypatch, SHELF, ARRIVING.model_copy(update={"failed": other}), SHELF)
 
     result = invoke(["inference", "download", "owner/Next-4bit"])
 

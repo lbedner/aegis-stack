@@ -18,6 +18,7 @@ def _progress_console() -> Any:
 
     return Console(
         highlight=False,
+        emoji=False,
         theme=Theme(
             {
                 "bar.complete": theme.ACCENT,

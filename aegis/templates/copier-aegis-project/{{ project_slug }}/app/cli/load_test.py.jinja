@@ -10,7 +10,6 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from rich import print as rprint
 from rich.console import Console
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
@@ -96,33 +95,33 @@ async def run_load_test(
     _display_test_configuration(config, task_type.value)
 
     # Enqueue the load test
-    rprint(f"[bold]{t('loadtest.starting')}[/bold]")
+    console.print(f"[bold]{t('loadtest.starting')}[/bold]")
 
     try:
         task_id, result = await _start_and_wait(lambda: LoadTestService.enqueue_load_test(config), timeout, wait)
 
-        rprint(f"[{theme.ACCENT}]{t('loadtest.enqueued')}[/{theme.ACCENT}]")
-        rprint(f"[dim]{t('loadtest.task_id_label')}[/dim] {task_id}")
+        console.print(f"[{theme.ACCENT}]{t('loadtest.enqueued')}[/{theme.ACCENT}]")
+        console.print(f"[dim]{t('loadtest.task_id_label')}[/dim] {task_id}")
 
         if wait:
             if result is None:
-                rprint(f"\n[{theme.ERROR}]{t('loadtest.timeout_reached', timeout=timeout)}[/{theme.ERROR}]")
-                rprint(
+                console.print(f"\n[{theme.ERROR}]{t('loadtest.timeout_reached', timeout=timeout)}[/{theme.ERROR}]")
+                console.print(
                     f"[dim]{t('loadtest.check_results_manual')}[/dim] "
                     f"{{ project_slug }} load-test results {task_id}"
                 )
             else:
-                rprint(f"\n [bold {theme.ACCENT}]{t('loadtest.completed')}[/bold {theme.ACCENT}]")
+                console.print(f"\n [bold {theme.ACCENT}]{t('loadtest.completed')}[/bold {theme.ACCENT}]")
                 _display_load_test_results(result, detailed=True)
         else:
-            rprint(f"\n[dim]{t('loadtest.check_results_later')}[/dim]")
-            rprint(
+            console.print(f"\n[dim]{t('loadtest.check_results_later')}[/dim]")
+            console.print(
                 f"   [bold]{{ project_slug }} load-test results "
                 f"{task_id}[/bold]"
             )
 
     except Exception as e:
-        rprint(f"[{theme.ERROR}]{t('loadtest.start_failed')}[/{theme.ERROR}] {e}")
+        console.print(f"[{theme.ERROR}]{t('loadtest.start_failed')}[/{theme.ERROR}] {e}")
         raise typer.Exit(1)
 
 
@@ -133,38 +132,38 @@ async def quick_cpu_test_cmd(
     ),
     wait: bool = typer.Option(True, "--wait/--no-wait", help=lazy_t("loadtest.opt_wait_short")),
 ) -> None:
-    rprint(f"[bold]{t('loadtest.quick_cpu_title')}[/bold]")
+    console.print(f"[bold]{t('loadtest.quick_cpu_title')}[/bold]")
     tasks_label = t("loadtest.tasks_label")
     tasks_msg = t("loadtest.quick_cpu_tasks", count=num_tasks)
     work_label = t("loadtest.work_type_label")
     work_msg = t("loadtest.quick_cpu_work")
-    rprint(f"[dim]{tasks_label}[/dim] {tasks_msg}")
-    rprint(f"[dim]{work_label}[/dim] {work_msg}")
+    console.print(f"[dim]{tasks_label}[/dim] {tasks_msg}")
+    console.print(f"[dim]{work_label}[/dim] {work_msg}")
 
     try:
         task_id, result = await _start_and_wait(lambda: quick_cpu_test(num_tasks), 600, wait)
         started_msg = t("loadtest.cpu_started")
         id_label = t("loadtest.task_id_label")
-        rprint(f"[{theme.ACCENT}]{started_msg}[/{theme.ACCENT}] [dim]{id_label}[/dim] {task_id}")
+        console.print(f"[{theme.ACCENT}]{started_msg}[/{theme.ACCENT}] [dim]{id_label}[/dim] {task_id}")
 
         if wait:
             if result is None:
-                rprint(f"\n[{theme.ERROR}]{t('loadtest.timeout_progress')}[/{theme.ERROR}]")
-                rprint(
+                console.print(f"\n[{theme.ERROR}]{t('loadtest.timeout_progress')}[/{theme.ERROR}]")
+                console.print(
                     f"[dim]{t('loadtest.check_results')}[/dim] "
                     f"{{ project_slug }} load-test results {task_id}"
                 )
             else:
-                rprint(f"\n [bold {theme.ACCENT}]{t('loadtest.completed')}[/bold {theme.ACCENT}]")
+                console.print(f"\n [bold {theme.ACCENT}]{t('loadtest.completed')}[/bold {theme.ACCENT}]")
                 _display_load_test_results(result, detailed=True)
         else:
-            rprint(
+            console.print(
                 f"[dim]{t('loadtest.check_results')}[/dim] "
                 f"{{ project_slug }} load-test results {task_id}"
             )
 
     except Exception as e:
-        rprint(f"[{theme.ERROR}]{t('loadtest.cpu_failed')}[/{theme.ERROR}] {e}")
+        console.print(f"[{theme.ERROR}]{t('loadtest.cpu_failed')}[/{theme.ERROR}] {e}")
         raise typer.Exit(1)
 
 
@@ -175,38 +174,38 @@ async def quick_io_test_cmd(
     ),
     wait: bool = typer.Option(True, "--wait/--no-wait", help=lazy_t("loadtest.opt_wait_short")),
 ) -> None:
-    rprint(f"[bold]{t('loadtest.quick_io_title')}[/bold]")
+    console.print(f"[bold]{t('loadtest.quick_io_title')}[/bold]")
     tasks_label = t("loadtest.tasks_label")
     tasks_msg = t("loadtest.quick_io_tasks", count=num_tasks)
     work_label = t("loadtest.work_type_label")
     work_msg = t("loadtest.quick_io_work")
-    rprint(f"[dim]{tasks_label}[/dim] {tasks_msg}")
-    rprint(f"[dim]{work_label}[/dim] {work_msg}")
+    console.print(f"[dim]{tasks_label}[/dim] {tasks_msg}")
+    console.print(f"[dim]{work_label}[/dim] {work_msg}")
 
     try:
         task_id, result = await _start_and_wait(lambda: quick_io_test(num_tasks), 600, wait)
         started_msg = t("loadtest.io_started")
         id_label = t("loadtest.task_id_label")
-        rprint(f"[{theme.ACCENT}]{started_msg}[/{theme.ACCENT}] [dim]{id_label}[/dim] {task_id}")
+        console.print(f"[{theme.ACCENT}]{started_msg}[/{theme.ACCENT}] [dim]{id_label}[/dim] {task_id}")
 
         if wait:
             if result is None:
-                rprint(f"\n[{theme.ERROR}]{t('loadtest.timeout_progress')}[/{theme.ERROR}]")
-                rprint(
+                console.print(f"\n[{theme.ERROR}]{t('loadtest.timeout_progress')}[/{theme.ERROR}]")
+                console.print(
                     f"[dim]{t('loadtest.check_results')}[/dim] "
                     f"{{ project_slug }} load-test results {task_id}"
                 )
             else:
-                rprint(f"\n [bold {theme.ACCENT}]{t('loadtest.completed')}[/bold {theme.ACCENT}]")
+                console.print(f"\n [bold {theme.ACCENT}]{t('loadtest.completed')}[/bold {theme.ACCENT}]")
                 _display_load_test_results(result, detailed=True)
         else:
-            rprint(
+            console.print(
                 f"[dim]{t('loadtest.check_results')}[/dim] "
                 f"{{ project_slug }} load-test results {task_id}"
             )
 
     except Exception as e:
-        rprint(f"[{theme.ERROR}]{t('loadtest.io_failed')}[/{theme.ERROR}] {e}")
+        console.print(f"[{theme.ERROR}]{t('loadtest.io_failed')}[/{theme.ERROR}] {e}")
         raise typer.Exit(1)
 
 
@@ -217,38 +216,38 @@ async def quick_memory_test_cmd(
     ),
     wait: bool = typer.Option(True, "--wait/--no-wait", help=lazy_t("loadtest.opt_wait_short")),
 ) -> None:
-    rprint(f"[bold]{t('loadtest.quick_memory_title')}[/bold]")
+    console.print(f"[bold]{t('loadtest.quick_memory_title')}[/bold]")
     tasks_label = t("loadtest.tasks_label")
     tasks_msg = t("loadtest.quick_memory_tasks", count=num_tasks)
     work_label = t("loadtest.work_type_label")
     work_msg = t("loadtest.quick_memory_work")
-    rprint(f"[dim]{tasks_label}[/dim] {tasks_msg}")
-    rprint(f"[dim]{work_label}[/dim] {work_msg}")
+    console.print(f"[dim]{tasks_label}[/dim] {tasks_msg}")
+    console.print(f"[dim]{work_label}[/dim] {work_msg}")
 
     try:
         task_id, result = await _start_and_wait(lambda: quick_memory_test(num_tasks), 600, wait)
         started_msg = t("loadtest.memory_started")
         id_label = t("loadtest.task_id_label")
-        rprint(f"[{theme.ACCENT}]{started_msg}[/{theme.ACCENT}] [dim]{id_label}[/dim] {task_id}")
+        console.print(f"[{theme.ACCENT}]{started_msg}[/{theme.ACCENT}] [dim]{id_label}[/dim] {task_id}")
 
         if wait:
             if result is None:
-                rprint(f"\n[{theme.ERROR}]{t('loadtest.timeout_progress')}[/{theme.ERROR}]")
-                rprint(
+                console.print(f"\n[{theme.ERROR}]{t('loadtest.timeout_progress')}[/{theme.ERROR}]")
+                console.print(
                     f"[dim]{t('loadtest.check_results')}[/dim] "
                     f"{{ project_slug }} load-test results {task_id}"
                 )
             else:
-                rprint(f"\n [bold {theme.ACCENT}]{t('loadtest.completed')}[/bold {theme.ACCENT}]")
+                console.print(f"\n [bold {theme.ACCENT}]{t('loadtest.completed')}[/bold {theme.ACCENT}]")
                 _display_load_test_results(result, detailed=True)
         else:
-            rprint(
+            console.print(
                 f"[dim]{t('loadtest.check_results')}[/dim] "
                 f"{{ project_slug }} load-test results {task_id}"
             )
 
     except Exception as e:
-        rprint(f"[{theme.ERROR}]{t('loadtest.memory_failed')}[/{theme.ERROR}] {e}")
+        console.print(f"[{theme.ERROR}]{t('loadtest.memory_failed')}[/{theme.ERROR}] {e}")
         raise typer.Exit(1)
 
 
@@ -269,8 +268,8 @@ async def show_results(
         result = await _read_result(task_id)
 
         if not result:
-            rprint(f"[{theme.ERROR}]{t('loadtest.no_results')}[/{theme.ERROR}] {task_id}")
-            rprint(f"[dim]{t('loadtest.check_task_hint')}[/dim]")
+            console.print(f"[{theme.ERROR}]{t('loadtest.no_results')}[/{theme.ERROR}] {task_id}")
+            console.print(f"[dim]{t('loadtest.check_task_hint')}[/dim]")
             raise typer.Exit(1)
 
         if json_output:
@@ -282,7 +281,7 @@ async def show_results(
     except typer.Exit:
         raise
     except Exception as e:
-        rprint(f"[{theme.ERROR}]{t('loadtest.results_failed')}[/{theme.ERROR}] {e}")
+        console.print(f"[{theme.ERROR}]{t('loadtest.results_failed')}[/{theme.ERROR}] {e}")
         raise typer.Exit(1)
 
 
@@ -299,9 +298,9 @@ def show_test_type_info(
             info = _get_test_type_info_i18n(test_type_enum)
             _display_test_type_info(test_type, info)
         except ValueError:
-            rprint(f"[{theme.ERROR}]{t('loadtest.unknown_type')}[/{theme.ERROR}] {test_type}")
+            console.print(f"[{theme.ERROR}]{t('loadtest.unknown_type')}[/{theme.ERROR}] {test_type}")
             types_label = t("loadtest.available_types_list")
-            rprint(
+            console.print(
                 f"[dim]{types_label}[/dim] "
                 "cpu_intensive, io_simulation, "
                 "memory_operations, failure_testing"
@@ -309,7 +308,7 @@ def show_test_type_info(
             raise typer.Exit(1)
     else:
         # Show overview of all test types
-        rprint(f"[bold]{t('loadtest.available_types')}[/bold]\n")
+        console.print(f"[bold]{t('loadtest.available_types')}[/bold]\n")
 
         for load_test_type in [
             LoadTestTypes.CPU_INTENSIVE,
@@ -318,21 +317,21 @@ def show_test_type_info(
             LoadTestTypes.FAILURE_TESTING,
         ]:
             info = _get_test_type_info_i18n(load_test_type)
-            rprint(
+            console.print(
                 f"  [bold {theme.ACCENT}]{load_test_type}[/bold {theme.ACCENT}] - "
                 f"{info.get('name', '')}"
             )
-            rprint(f"   {info.get('description', '')}")
-            rprint(
+            console.print(f"   {info.get('description', '')}")
+            console.print(
                 f"   [dim]{t('loadtest.typical_duration')} "
                 f"{info.get('typical_duration_ms', '')}[/dim]\n"
             )
 
-        rprint(f"[dim]{t('loadtest.use_help_hint')}[/dim]")
-        rprint(f"[dim]{t('loadtest.examples_label')}[/dim]")
-        rprint("   {{ project_slug }} load-test info cpu_intensive")
-        rprint("   {{ project_slug }} load-test info io_simulation")
-        rprint("   {{ project_slug }} load-test info memory_operations")
+        console.print(f"[dim]{t('loadtest.use_help_hint')}[/dim]")
+        console.print(f"[dim]{t('loadtest.examples_label')}[/dim]")
+        console.print("   {{ project_slug }} load-test info cpu_intensive")
+        console.print("   {{ project_slug }} load-test info io_simulation")
+        console.print("   {{ project_slug }} load-test info memory_operations")
 
 
 
@@ -352,7 +351,7 @@ async def _start_and_wait(
         test_id = await start()
         if not wait:
             return test_id, None
-        rprint(f"\n[dim]{t('loadtest.waiting', timeout=timeout)}[/dim]")
+        console.print(f"\n[dim]{t('loadtest.waiting', timeout=timeout)}[/dim]")
         return test_id, await _poll_for_result_with_progress(test_id, timeout)
     finally:
         await shutdown_brokers()

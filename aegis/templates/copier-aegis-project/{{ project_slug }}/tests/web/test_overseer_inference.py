@@ -58,7 +58,6 @@ def signed_in(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestCl
     sign_in(app, monkeypatch, status_with(OLLAMA))
     monkeypatch.setattr(FakeClient, "status", SERVING)
     monkeypatch.setattr(FakeClient, "loaded", True)
-    monkeypatch.setattr(FakeClient, "calls", [])
     serve(monkeypatch)
     monkeypatch.setattr(text_page, "_moving", {})
     monkeypatch.setattr(text_page, "_failed", {})
@@ -410,7 +409,6 @@ def test_a_model_already_moving_is_not_asked_twice(signed_in: TestClient) -> Non
 async def test_a_row_shows_the_load_in_flight_then_its_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(FakeClient, "calls", [])
     serve(monkeypatch)
     monkeypatch.setattr(text_page, "_moving", {})
     monkeypatch.setattr(text_page, "_failed", {})

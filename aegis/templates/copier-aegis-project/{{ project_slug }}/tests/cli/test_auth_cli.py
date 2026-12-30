@@ -1,145 +1,131 @@
-"""``auth create-user``: a real account, its password asked (hidden, twice),
-never an option and never printed."""
-
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from typing import Any
+"""``auth``: real accounts, made and promoted by whoever has the server's
+shell. A password is asked (hidden, twice), never an option and never
+printed, but for a test user's."""
 
 import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.cli import auth as auth_cli
 from app.core.config import settings
-from app.models.user import User, UserCreate
+from app.core.security import verify_password
+from app.models.user import User
 from app.services.auth.deps import is_admin
+from app.services.auth.service import UserService
 from tests._audit import has_roles
-from tests._cli import invoke
+from tests._cli import said
+from tests._session import opens
 
 PASSWORD = "a-long-passphrase"
+ME = "me@example.org"
 
-
-class Users:
-    """The ``UserService`` the command uses, holding what it creates."""
-
-    made: dict[str, Any]
-
-    def __init__(self, session: Any) -> None:
-        pass
-
-    async def get_user_by_email(self, email: str) -> Any:
-        return self.made.get(email)
-
-    async def create_user(self, data: UserCreate) -> Any:
-        self.made[data.email] = data
-        # The real model: a stand-in lacks fields a stack adds (``role``).
-        self.user = User(id=1, email=data.email, hashed_password="!")
-        return self.user
-
-    async def update_user(self, user_id: int, **said: Any) -> Any:
-        return self.user.sqlmodel_update(said)
+# Accounts made in turn, each looked up first.
+pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
 
 
 @pytest.fixture
-def made(monkeypatch: pytest.MonkeyPatch) -> dict[str, UserCreate]:
-    @asynccontextmanager
-    async def session() -> AsyncIterator[None]:
-        yield None
-
-    Users.made = {}
-    monkeypatch.setattr(auth_cli, "UserService", Users)
-    monkeypatch.setattr(auth_cli, "get_async_session", session)
+def users(
+    monkeypatch: pytest.MonkeyPatch, async_db_session: AsyncSession
+) -> UserService:
+    monkeypatch.setattr(auth_cli, "get_async_session", opens(async_db_session))
     monkeypatch.setattr(settings, "AUTH_ENABLED", True)
-    monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", ["me@example.com"])
-    return Users.made
+    monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", [ME])
+    return UserService(async_db_session)
 
 
-def test_create_user_asks_the_password_twice_and_never_prints_it(
-    made: dict[str, UserCreate],
+async def _create(
+    email: str, password: str = PASSWORD, *args: str, code: int = 0
+) -> str:
+    """``auth create-user``, the password typed twice."""
+    command = ("auth", "create-user", "--email", email, *args)
+    return await said(*command, input=f"{password}\n{password}\n", code=code)
+
+
+async def test_create_user_asks_the_password_twice_and_never_prints_it(
+    users: UserService,
 ) -> None:
-    result = invoke(
-        ["auth", "create-user", "--email", "me@example.com"],
-        input=f"{PASSWORD}\n{PASSWORD}\n",
-    )
-    assert result.exit_code == 0, result.output
-    assert made["me@example.com"].password == PASSWORD
-    assert PASSWORD not in result.output
-    assert "me@example.com" in result.output
-    assert "ADMIN_USER_EMAILS" not in result.output  # already an admin
+    out = await _create(ME, PASSWORD, "--full-name", "Me")
+    user = await users.get_user_by_email(ME)
+    assert user is not None
+    assert verify_password(PASSWORD, user.hashed_password)
+    assert user.is_verified and user.full_name == "Me"
+    assert ME in out and PASSWORD not in out
+    assert "ADMIN_USER_EMAILS" not in out  # already an admin
+
+    assert "already exists" in await _create(ME, code=1)
 
 
-def test_create_user_says_how_to_make_it_an_admin(
-    made: dict[str, UserCreate],
-) -> None:
-    result = invoke(
-        ["auth", "create-user", "--email", "other@example.com"],
-        input=f"{PASSWORD}\n{PASSWORD}\n",
+async def test_create_user_says_how_to_make_it_an_admin(users: UserService) -> None:
+    assert "ADMIN_USER_EMAILS" in await _create("other@example.org")
+
+
+async def test_create_user_refuses_a_short_password(users: UserService) -> None:
+    await _create(ME, "short", code=1)
+    assert await users.get_user_by_email(ME) is None
+
+
+async def test_a_test_users_taken_email_is_said_once(users: UserService) -> None:
+    await _create(ME)
+    out = await said("auth", "create-test-user", "--email", ME, code=1)
+    assert "already exists" in out
+    assert len(out.strip().splitlines()) == 1
+
+
+async def test_test_users_take_the_next_free_addresses(users: UserService) -> None:
+    """One, then several: each numbered after those there are, on the
+    password that is printed; and all of them listed."""
+    asked = ("--prefix", "qa", "--domain", "example.org")
+    await said("auth", "create-test-user", *asked, "--password", PASSWORD)
+    more = await said("auth", "create-test-users", *asked, "--count", "2")
+
+    made = {user.email: user for user in await users.list_users()}
+    assert {"qa@example.org", "qa1@example.org", "qa2@example.org"} <= set(made)
+    assert verify_password(PASSWORD, made["qa@example.org"].hashed_password)
+    assert any(
+        verify_password(word, made["qa2@example.org"].hashed_password)
+        for word in more.split()
     )
-    assert result.exit_code == 0, result.output
-    assert "ADMIN_USER_EMAILS" in result.output
+    everyone = await said("auth", "list-users")
+    assert all(email in everyone for email in made)
+
+    await said("auth", "create-test-users", *asked, "--count", "0", code=1)
 
 
 @pytest.fixture
-def signed_up(made: dict[str, UserCreate], monkeypatch: pytest.MonkeyPatch) -> User:
+async def signed_up(users: UserService, user_factory) -> User:
     """Someone who signed up on the site with the address on the list."""
-    account = User(id=1, email="me@example.com", hashed_password="!")
-    monkeypatch.setattr(Users, "user", account, raising=False)
-    monkeypatch.setitem(Users.made, account.email, account)
-    return account
+    return await user_factory(email=ME)
 
 
-def test_promote_user_makes_whoever_signed_up_the_admin(signed_up: User) -> None:
+async def test_promote_user_makes_whoever_signed_up_the_admin(signed_up: User) -> None:
     """Whoever has the server's shell vouches for them: no email is sent. It
     says whose password goes on working."""
     assert not is_admin(signed_up)
-
-    result = invoke(["auth", "promote-user", "--email", signed_up.email])
-
-    assert result.exit_code == 0, result.output
+    out = await said("auth", "promote-user", "--email", ME)
     assert is_admin(signed_up) and signed_up.is_verified
-    assert "keeps their password" in result.output
+    assert "keeps their password" in out
+
+
+async def test_promote_user_refuses_an_address_nobody_has(users: UserService) -> None:
+    ghost = "ghost@example.org"
+    assert ghost in await said("auth", "promote-user", "--email", ghost, code=1)
 
 
 @pytest.mark.skipif(has_roles(), reason="the role makes them one")
-def test_promote_user_says_when_the_list_lacks_them(
+async def test_promote_user_says_when_the_list_lacks_them(
     signed_up: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", [])
-
-    result = invoke(["auth", "promote-user", "--email", signed_up.email])
-
-    assert "ADMIN_USER_EMAILS" in result.output
+    out = await said("auth", "promote-user", "--email", ME)
+    assert "ADMIN_USER_EMAILS" in out
 
 
 @pytest.mark.skipif(not has_roles(), reason="no roles to give")
-def test_a_lesser_role_vouches_for_nobody(signed_up: User) -> None:
-    asked = ["auth", "promote-user", "--email", signed_up.email, "--role", "user"]
-
-    assert invoke(asked).exit_code == 0
-    assert not signed_up.is_verified
-
-
-def test_create_user_refuses_an_email_already_taken(
-    made: dict[str, UserCreate],
+@pytest.mark.parametrize(
+    ("role", "code", "left"), [("moderator", 0, "moderator"), ("king", 1, "user")]
+)
+async def test_a_lesser_role_vouches_for_nobody(
+    signed_up: User, role: str, code: int, left: str
 ) -> None:
-    made["me@example.com"] = UserCreate(email="me@example.com", password=PASSWORD)
-    result = invoke(
-        ["auth", "create-user", "--email", "me@example.com"],
-        input=f"{PASSWORD}\n{PASSWORD}\n",
-    )
-    assert result.exit_code == 1
-    assert "already exists" in result.output
-
-
-def test_a_test_users_taken_email_is_said_once(made: dict[str, UserCreate]) -> None:
-    made["me@example.com"] = UserCreate(email="me@example.com", password=PASSWORD)
-    result = invoke(["auth", "create-test-user", "--email", "me@example.com"])
-    assert result.exit_code == 1
-    assert "already exists" in result.output
-    assert len(result.output.strip().splitlines()) == 1
-
-
-def test_create_user_refuses_a_short_password(made: dict[str, UserCreate]) -> None:
-    result = invoke(
-        ["auth", "create-user", "--email", "me@example.com"], input="short\nshort\n"
-    )
-    assert result.exit_code == 1
-    assert not made
+    await said("auth", "promote-user", "--email", ME, "--role", role, code=code)
+    assert getattr(signed_up, "role") == left  # noqa: B009 - no such column on basic auth
+    assert not signed_up.is_verified

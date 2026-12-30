@@ -139,6 +139,15 @@
 - **File icons are easy to see in Overseer's light theme** (#1900). Icons drawn
   for a dark background, such as Jinja's and Vercel's, were pale on a light
   page. Where the icon set has a light version, it is shown.
+- **An AI project without voice no longer lists commands that crash** (#2525).
+  `ai speak`, `record`, `transcribe`, `voice`, `stt-status` and `tts-status`
+  were in its `ai --help`, and each stopped on an import. They come with
+  `ai[voice]` now, and every name a command imports is checked.
+- **`deploy drill-check` is listed only where it can run** (#2525). A project
+  with deploy and a database but no scheduler has no off-site copy to check,
+  and the command stopped on an import.
+- **The terminal prints what was stored, `:x:` included** (#2525). A name or a
+  message holding such a code came out as an emoji.
 - **A TaskIQ or Dramatiq worker sends its traces to Logfire** (#2574). Only
   arq's did. All three now start through `app/entrypoints/worker.py`, which
   sets up tracing in each worker process before the queue is imported.

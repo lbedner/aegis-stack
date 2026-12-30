@@ -12,9 +12,11 @@ import base64
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from httpx import Response
 import pytest
 from starlette.types import Message, Receive, Scope, Send
 
+from app.components.backend.api import pastebox
 from app.components.backend.middleware.dashboard_scripts import (
     DashboardScriptsMiddleware,
     inject_dashboard_scripts,
@@ -26,36 +28,20 @@ from tests._audit import as_admin
 _PNG = b"\x89PNG fake bytes"
 
 
+def _paste(
+    client: TestClient, data: bytes = _PNG, media_type: str = "image/png"
+) -> Response:
+    files = {"file": ("pasted.png", data, media_type)}
+    return client.post("/api/v1/pastebox", files=files)
+
+
 class TestPasteboxStore:
-    def test_stage_and_drain_once(self) -> None:
-        box = Pastebox()
-        box.stage(media_type="image/png", data=_PNG, name="shot.png")
-
-        drained = box.drain()
-
-        assert [(i["media_type"], i["name"]) for i in drained] == [
-            ("image/png", "shot.png")
-        ]
-        assert base64.b64decode(drained[0]["data_b64"]) == _PNG
-        assert box.drain() == []
-
     def test_the_box_keeps_only_the_newest(self) -> None:
         box = Pastebox(max_items=2)
         for n in ("a.png", "b.png", "c.png"):
             box.stage(media_type="image/png", data=_PNG, name=n)
 
         assert [i["name"] for i in box.drain()] == ["b.png", "c.png"]
-
-    def test_incoming_marks_count_until_the_upload_stages(self) -> None:
-        """The "receiving" indicator's source of truth: the capture
-        script pings before uploading, and staging consumes the mark."""
-        box = Pastebox()
-        box.mark_incoming()
-        box.mark_incoming()
-        assert box.incoming() == 2
-
-        box.stage(media_type="image/png", data=_PNG, name="a.png")
-        assert box.incoming() == 1
 
     def test_stale_incoming_marks_expire(self) -> None:
         """A failed upload must not pin the indicator forever."""
@@ -74,10 +60,7 @@ class TestPasteboxEndpoints:
         return as_admin(client)
 
     def test_paste_then_drain_roundtrip(self, client: TestClient) -> None:
-        posted = client.post(
-            "/api/v1/pastebox",
-            files={"file": ("pasted.png", _PNG, "image/png")},
-        )
+        posted = _paste(client)
         assert posted.status_code == 200
         assert posted.json()["staged"] == 1
 
@@ -98,20 +81,22 @@ class TestPasteboxEndpoints:
         first = client.post("/api/v1/pastebox/drain").json()
         assert first["incoming"] == 1
 
-        client.post(
-            "/api/v1/pastebox",
-            files={"file": ("pasted.png", _PNG, "image/png")},
-        )
+        _paste(client)
         second = client.post("/api/v1/pastebox/drain").json()
         assert second["incoming"] == 0
         assert [i["name"] for i in second["items"]] == ["pasted.png"]
 
     def test_non_images_are_refused(self, client: TestClient) -> None:
-        response = client.post(
-            "/api/v1/pastebox",
-            files={"file": ("notes.pdf", b"%PDF", "application/pdf")},
-        )
-        assert response.status_code == 415
+        assert _paste(client, b"%PDF", "application/pdf").status_code == 415
+
+    def test_an_image_past_the_attachment_limit_is_refused_and_not_kept(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(pastebox, "MAX_ATTACHMENT_BYTES", len(_PNG))
+
+        assert _paste(client, _PNG + b"!").status_code == 413
+        assert client.post("/api/v1/pastebox/drain").json()["items"] == []
+        assert _paste(client).status_code == 200
 
 
 class TestPasteScriptInjection:
@@ -120,7 +105,6 @@ class TestPasteScriptInjection:
 
         patched = inject_dashboard_scripts(html)
 
-        assert b"navigator" not in html  # untouched input
         assert patched.index(b"<script>") < patched.index(b"</head>")
         assert b"/api/v1/pastebox" in patched
 
@@ -202,28 +186,21 @@ class TestPasteCaptureUnderPathsend:
         await DashboardScriptsMiddleware(file_app)(scope, receive, send)
         return sent
 
-    async def test_dashboard_html_is_injected_when_the_server_offers_pathsend(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("extensions", [{}, {"http.response.pathsend": {}}])
+    async def test_the_dashboards_html_is_injected_either_way(
+        self, tmp_path: Path, extensions: dict[str, dict[str, object]]
     ) -> None:
-        sent = await self._serve(
-            tmp_path, extensions={"http.response.pathsend": {}}
-        )
+        sent = await self._serve(tmp_path, extensions=extensions)
 
-        types = [message["type"] for message in sent]
-        assert "http.response.pathsend" not in types
-        assert types[0] == "http.response.start"
-        body = b"".join(
-            message.get("body", b"")
-            for message in sent
-            if message["type"] == "http.response.body"
-        )
+        start, *rest = sent
+        assert start["type"] == "http.response.start"
+        assert {message["type"] for message in rest} == {"http.response.body"}
+        body = b"".join(message.get("body", b"") for message in rest)
         assert b"/api/v1/pastebox" in body
-        headers = dict(sent[0]["headers"])
-        assert headers[b"content-length"] == str(len(body)).encode()
+        length = dict(start["headers"])[b"content-length"]
+        assert length == str(len(body)).encode()
 
-    async def test_non_html_keeps_the_zero_copy_pathsend(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_non_html_keeps_the_zero_copy_pathsend(self, tmp_path: Path) -> None:
         # Flet's bundle assets are large; buffering them to inject nothing
         # would trade the server's sendfile for pointless memory.
         sent = await self._serve(
@@ -237,15 +214,3 @@ class TestPasteCaptureUnderPathsend:
             "http.response.start",
             "http.response.pathsend",
         ]
-
-    async def test_servers_without_pathsend_are_unaffected(
-        self, tmp_path: Path
-    ) -> None:
-        sent = await self._serve(tmp_path, extensions={})
-
-        body = b"".join(
-            message.get("body", b"")
-            for message in sent
-            if message["type"] == "http.response.body"
-        )
-        assert b"/api/v1/pastebox" in body

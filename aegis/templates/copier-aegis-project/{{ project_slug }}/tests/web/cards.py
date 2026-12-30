@@ -6,9 +6,8 @@ from pydantic import BaseModel
 
 from app.components.backend.api.ai.service import ai_service
 from app.components.web_frontend.overseer_ai_chat import OVERSEER
-from app.core.db import get_async_session
 from app.services.ai.models import AIProvider
-from app.services.ai.models.chat_card import ChatCard
+from tests.services.ai._cards import kept_card
 from tests.web.overseer import VIEWER
 
 CARDS = f"{OVERSEER.path}/cards"
@@ -23,14 +22,7 @@ async def stored(kind: str, card: BaseModel) -> str:
         surface=OVERSEER.surface,
     )
     await ai_service.conversation_manager.save_conversation(conversation)
-    async with get_async_session() as session:
-        row = ChatCard(
-            conversation_id=conversation.id,
-            kind=kind,
-            payload=card.model_dump(mode="json"),
-        )
-        session.add(row)
-        return row.id
+    return await kept_card(conversation.id, kind, card.model_dump(mode="json"))
 
 
 def opened(client: TestClient, card_id: str) -> str:

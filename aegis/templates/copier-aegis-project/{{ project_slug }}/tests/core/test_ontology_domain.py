@@ -6,12 +6,12 @@ type registry, never a database."""
 import importlib.util
 
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 import pytest
 
-from app.core.ontology import EdgeKind, Kind, SystemModel, domain, system_model
+from app.core.ontology import EdgeKind, Kind, SystemModel, domain
 from app.core.ontology.model import ChangeNode, ObjectNode
 from app.services.system.patterns import PROJECT_ROOT
+from tests._ontology import built
 
 pytestmark = pytest.mark.skipif(
     importlib.util.find_spec("sqlmodel") is None,
@@ -20,8 +20,8 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture
-def model(app: FastAPI, client: TestClient) -> SystemModel:
-    return system_model(app)
+def model(app: FastAPI, request: pytest.FixtureRequest) -> SystemModel:
+    return built(app, request)
 
 
 def _objects(model: SystemModel) -> dict[str, ObjectNode]:
@@ -29,19 +29,16 @@ def _objects(model: SystemModel) -> dict[str, ObjectNode]:
 
 
 def test_every_table_is_an_object_its_part_owns(model: SystemModel) -> None:
-    """Owned by the part whose folder its model is in; the shared core
-    tables (``app/models``) by none. (Building the model imported them all.)"""
+    """The part whose folder its model is in, or, in ``app/models``, the one
+    its module says: the users and the conversations were nobody's on the
+    map. (Building the model imported them all.)"""
     from sqlmodel import SQLModel
 
     objects = _objects(model)
     ids = {n.id for n in model.nodes}
-    modules = {
-        m.local_table.name: m.class_.__module__ for m in SQLModel._sa_registry.mappers
-    }
     for table in SQLModel.metadata.tables.values():
         found = objects[table.name]  # its name, never ``schema.name``
-        core = modules.get(table.name, "").startswith("app.models.")
-        assert found.owner in ids or (core and found.owner is None), table.name
+        assert found.owner in ids, table.name
         assert found.description, table.name
         assert {f.column or f.name for f in found.fields} == set(table.columns.keys())
 

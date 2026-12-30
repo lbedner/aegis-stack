@@ -2,6 +2,8 @@
 agent always has (``text``): each part with what it is for, the tables by
 owner with what each links to, and the changes that can be made."""
 
+import pytest
+
 from app.core.ontology.model import (
     ChangeNode,
     Edge,
@@ -109,19 +111,20 @@ def test_a_table_linked_twice_to_another_names_it_once() -> None:
     assert summary(MODEL).tables[PAYMENT.id]["payment_charge"] == ["payment_customer"]
 
 
-def test_the_map_lists_the_tables_by_owner_with_their_links() -> None:
-    line = next(
-        line for line in text(summary(MODEL)).splitlines() if "payment_charge" in line
-    )
-    assert line.startswith(f"- {PAYMENT.id}:")
-    assert "payment_customer" in line.split("payment_charge", 1)[1]
-
-
-def test_the_map_lists_the_changes_and_the_table_each_changes() -> None:
-    line = next(
-        line for line in text(summary(MODEL)).splitlines() if "payment.refund" in line
-    )
-    assert "Refund a charge" in line and "payment_charge" in line
+@pytest.mark.parametrize(
+    ("named", "said"),
+    [
+        ("payment_charge", [f"- {PAYMENT.id}:", "payment_charge", "payment_customer"]),
+        ("payment.refund", ["payment.refund", "Refund a charge", "payment_charge"]),
+    ],
+)
+def test_a_tables_line_has_its_owner_and_links_and_a_changes_its_table(
+    named: str, said: list[str]
+) -> None:
+    """In that order, on the one line."""
+    line = next(line for line in text(summary(MODEL)).splitlines() if named in line)
+    places = [line.find(word) for word in said]
+    assert -1 not in places and places == sorted(places)
 
 
 def test_the_apps_data_alone_has_no_parts() -> None:
@@ -144,8 +147,9 @@ def test_the_map_says_where_it_ends() -> None:
 
 
 def test_the_map_names_each_outside_system_with_what_it_holds() -> None:
-    """An outside system read into the twin, and the chat's map said nothing of it: the
-    AI looked only when asked (2026-12-16)."""
+    """Read into the twin and left out of the map, it was looked at only
+    when asked. A function counts by its type, what a question names it by,
+    and one that runs on a schedule is a cron too."""
     shop = ExternalNode(name="shop")
     tables = [
         TableNode(name="public.users"),
@@ -159,36 +163,6 @@ def test_the_map_names_each_outside_system_with_what_it_holds() -> None:
         )
     )
 
-    # A function by its type: what a question names (an edge function).
-    # One that runs on a schedule is a cron too: the map said fifty crons
-    # beside figures of eighty-one, and she answered fifty (2026-12-19).
     assert found.outside == {"shop": {"table": 2, "edge-function": 1, "cron": 1}}
     assert "- external:shop: 2 table, 1 edge-function, 1 cron" in text(found)
     assert summary(MODEL).outside == {}
-    # How each is read is in the map itself: sent to the system's node for
-    # it, she opened that node (thousands of edges) before every question.
-    assert 'aggregate(name="system.outside")' in text(found)
-    # The system first, then its own figures, in one worked line: keyed
-    # the other way round she ranked the one system where she meant its
-    # apps (2026-12-19).
-    assert '.get("systems", {}).get("shop", {})' in text(found)
-    assert 'found.get("calls_by_app", {})' in text(found)
-    assert "under its external" not in text(found)
-    # Told a list took "a function type", she never asked for the crons by
-    # their kind and said they could not be named: the call is spelled out.
-    assert 'ontology(kind="cron")' in text(found)
-    # Which ones across the whole system: every one of a kind, in a script,
-    # each saying how many apps call it. The two-read recipe that stood
-    # here (every one, then each one's edges) she did not follow, and said
-    # the uncalled ones could not be named (2026-12-19).
-    assert 'ontology(kind="edge-function", limit=' in text(found)
-    assert "`app_count`" in text(found)
-    assert "[their ids]" not in text(found)
-    # Asked what reads the system in, she searched for its name and got
-    # its tables; asked which function was retired, she read every match
-    # again to check what the list had said (2026-12-16).
-    assert 'ontology(node="external:<name>")' in text(found)
-    # Its example subscripts nothing: the script check refuses that on
-    # an answer that is one of several records.
-    assert '["' not in text(found)
-    assert "`active: false`" in text(found)

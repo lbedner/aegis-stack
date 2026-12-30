@@ -1,5 +1,9 @@
 """Run a project CLI command the way ``main()`` does, output captured."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+import inspect
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -11,32 +15,73 @@ from app.cli.main import app, exit_code_of
 runner = CliRunner()
 
 
+@contextmanager
+def _isolated(input: str | None) -> Iterator[SimpleNamespace]:
+    """What the command run inside prints (``output``, and ``stderr``) and
+    the ``exit_code`` it set, or left with."""
+    said = SimpleNamespace(exit_code=0, output="", stderr="")
+    with runner.isolation(input=input) as (stdout, stderr, _output):
+        try:
+            yield said
+        except click.exceptions.Exit as exc:
+            said.exit_code = exc.exit_code
+        except click.exceptions.ClickException as exc:
+            exc.show()
+            said.exit_code = exc.exit_code
+        except SystemExit as exc:
+            # main() lets a command's sys.exit end the process with its code.
+            said.exit_code = (
+                exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+            )
+        # print() is buffered in the runner's wrapper; the runner's own
+        # invoke flushes it before reading, so this does too.
+        sys.stdout.flush()
+        said.output = stdout.getvalue().decode()
+        said.stderr = stderr.getvalue().decode() if stderr else ""
+
+
 def invoke(args: list[str], input: str | None = None) -> SimpleNamespace:
     """The runner's own ``invoke`` never awaits an async command, and
     awaiting it after the runner returns would print past the capture; so
     the command is parsed and its coroutine run by the harness, all inside
     one isolation. ``input`` is what the command reads from stdin."""
-    code = 0
-    with runner.isolation(input=input) as (stdout, _stderr, _output):
-        try:
-            code = exit_code_of(app(args, standalone_mode=False))
-        except click.exceptions.Exit as exc:
-            code = exc.exit_code
-        except click.exceptions.ClickException as exc:
-            exc.show()
-            code = exc.exit_code
-        except SystemExit as exc:
-            # main() lets a command's sys.exit end the process with its code.
-            code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
-        # print() is buffered in the runner's wrapper; the runner's own
-        # invoke flushes it before reading, so this does too.
-        sys.stdout.flush()
-        output = stdout.getvalue().decode()
-    return SimpleNamespace(exit_code=code, output=output)
+    with _isolated(input) as said:
+        said.exit_code = exit_code_of(app(args, standalone_mode=False))
+    return said
 
 
-def printed(*args: str) -> str:
-    """What the command printed, having succeeded."""
-    result = invoke(list(args))
-    assert result.exit_code == 0, result.output
-    return result.output
+async def invoked(*args: str, input: str | None = None) -> SimpleNamespace:
+    """``invoke`` in the test's own loop, for a command that reads and writes
+    the test's session (``tests._session.opens``)."""
+    with _isolated(input) as said:
+        result = app(list(args), standalone_mode=False)
+        if inspect.iscoroutine(result):
+            await result
+        else:
+            said.exit_code = exit_code_of(result)
+    return said
+
+
+def _told(ran: SimpleNamespace, code: int) -> str:
+    assert ran.exit_code == code, ran.output
+    return ran.output
+
+
+def printed(*args: str, code: int = 0) -> str:
+    """What the command printed, having left with ``code``."""
+    return _told(invoke(list(args)), code)
+
+
+async def said(*args: str, code: int = 0, input: str | None = None) -> str:
+    """``printed`` in the test's own loop (``invoked``)."""
+    return _told(await invoked(*args, input=input), code)
+
+
+def alone(*args: str) -> str:
+    """What the command prints on stdout in a fresh process, as a program
+    reads it: what the app logs as it is built goes to stderr."""
+    command = [sys.executable, "-m", "app.cli.main", *args]
+    run = subprocess.run(command, capture_output=True, text=True)
+    # What the command said on stderr, in the failure: CI keeps nothing else.
+    assert run.returncode == 0, run.stderr[-4000:]
+    return run.stdout

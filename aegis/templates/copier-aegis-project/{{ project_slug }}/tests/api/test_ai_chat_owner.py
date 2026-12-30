@@ -13,12 +13,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.components.backend.api.ai.service import ai_service
-from app.services.ai.models import (
-    AIProvider,
-    Conversation,
-    ConversationMessage,
-    MessageRole,
-)
+from app.services.ai.models import AIProvider, MessageRole
 
 # Without auth there is no session to read a user from: one user without sign-in.
 bearer = pytest.importorskip("tests._bearer").bearer
@@ -27,49 +22,32 @@ HAS_VOICE = find_spec("app.components.backend.api.ai.speech") is not None
 HAS_CARDS = find_spec("app.services.ai.domains.chat.cards") is not None
 
 
-def _theirs() -> Conversation:
-    return Conversation(
-        id="theirs",
-        provider=AIProvider.OLLAMA,
-        model="m",
-        metadata={"user_id": "7"},
-        messages=[ConversationMessage(id="q", role=MessageRole.USER, content="mine")],
+async def _kept(user_id: str, said: str) -> str:
+    """A conversation ``user_id`` said ``said`` in, kept: its id."""
+    conversation = await ai_service.conversation_manager.create_conversation(
+        provider=AIProvider.OLLAMA, model="m", user_id=user_id
     )
+    conversation.add_message(MessageRole.USER, said)
+    await ai_service.conversation_manager.save_conversation(conversation)
+    return conversation.id
 
 
-def test_a_list_is_the_callers_own(
-    async_client_with_db: TestClient, monkeypatch: pytest.MonkeyPatch
+async def test_a_member_reads_their_own_conversations_and_nobody_elses(
+    async_client_with_db: TestClient,
 ) -> None:
-    asked: list[str | None] = []
+    """Listed or asked for by id, whoever the client says they are."""
+    mine, theirs = await _kept("2", "my question"), await _kept("7", "their question")
+    url = "/api/v1/ai/conversations"
 
-    async def list_conversations(user_id: str | None = None, **_: Any) -> list[Any]:
-        asked.append(user_id)
-        return []
+    def read(path: str) -> Any:
+        return async_client_with_db.get(path, params={"user_id": "7"}, headers=MEMBER)
 
-    monkeypatch.setattr(ai_service, "list_conversations", list_conversations)
-    response = async_client_with_db.get(
-        "/api/v1/ai/conversations", params={"user_id": "7"}, headers=MEMBER
-    )
-    assert response.status_code == 200, response.text
-    assert asked == ["2"]
-
-
-def test_another_users_conversation_is_not_read(
-    async_client_with_db: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def get_conversation(
-        conversation_id: str, user_id: str | None = None
-    ) -> Conversation | None:
-        found = _theirs() if conversation_id == "theirs" else None
-        owned = found and user_id in (None, found.metadata["user_id"])
-        return found if owned else None
-
-    monkeypatch.setattr(ai_service, "get_conversation", get_conversation)
-    response = async_client_with_db.get(
-        "/api/v1/ai/conversations/theirs", params={"user_id": "7"}, headers=MEMBER
-    )
-    assert response.status_code == 404
-    assert "mine" not in response.text
+    listed = [row["id"] for row in read(url).json()]
+    assert mine in listed and theirs not in listed
+    assert "my question" in read(f"{url}/{mine}").text
+    refused = read(f"{url}/{theirs}")
+    assert refused.status_code == 404
+    assert "their question" not in refused.text
 
 
 TURNS: list[tuple[str, dict[str, Any]]] = [
@@ -116,62 +94,52 @@ def test_a_turn_is_the_callers_own(
 
 
 @pytest.mark.skipif(not HAS_CARDS, reason="cards are rows")
-def test_another_users_card_is_not_read(
-    async_client_with_db: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("owner", "status"), [("2", 200), ("7", 404)])
+async def test_a_card_is_read_by_whoever_it_was_drawn_for(
+    async_client_with_db: TestClient, owner: str, status: int
 ) -> None:
-    from types import SimpleNamespace
+    from tests.services.ai._cards import kept_card
 
-    from app.components.backend.api.ai import cards as card_routes
-
-    async def stored_card(card_id: str) -> Any:
-        return SimpleNamespace(conversation_id="theirs")
-
-    async def get_conversation(
-        conversation_id: str, user_id: str | None = None
-    ) -> Conversation | None:
-        return _theirs() if user_id in (None, "7") else None
-
-    monkeypatch.setattr(card_routes.cards, "stored_card", stored_card)
-    monkeypatch.setattr(card_routes.cards, "kept", lambda row: ("kind", "card"))
-    monkeypatch.setattr(ai_service, "get_conversation", get_conversation)
+    payload = {"title": "T", "measure": "M", "rows": []}
+    card_id = await kept_card(await _kept(owner, "draw it"), "trend", payload)
     response = async_client_with_db.get(
-        "/api/v1/ai/cards/c1", params={"user_id": "7"}, headers=MEMBER
+        f"/api/v1/ai/cards/{card_id}", params={"user_id": "7"}, headers=MEMBER
     )
-    assert response.status_code == 404
+    assert response.status_code == status, response.text
 
 
-@pytest.mark.parametrize(("turn", "request_kwargs"), TURNS)
-def test_nobody_signed_in_takes_a_turn(
-    async_client_with_db: TestClient, turn: str, request_kwargs: dict[str, Any]
-) -> None:
-    """No session, no turn: a model's answer is paid for, and a turn is
-    some member's."""
-    response = async_client_with_db.post(**request_kwargs)
-    assert response.status_code == 401, response.text
+# Hearing and speech are paid per use, as a model's answer is.
+PAID = [request for _, request in TURNS]
+if HAS_VOICE:
+    PAID += [
+        {"url": "/api/v1/ai/transcribe", "json": {}},
+        {"url": "/api/v1/ai/synthesize", "json": {}},
+    ]
 
 
-@pytest.mark.skipif(
-    find_spec("app.services.auth.domains.sessions.guest") is None,
-    reason="guest sign-in is auth[guest]",
+@pytest.mark.parametrize(
+    "guest",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                find_spec("app.services.auth.domains.sessions.guest") is None,
+                reason="guest sign-in is auth[guest]",
+            ),
+        ),
+    ],
 )
-@pytest.mark.parametrize(("turn", "request_kwargs"), TURNS)
-def test_a_guest_takes_no_turn_here(
-    async_client_with_db: TestClient, turn: str, request_kwargs: dict[str, Any]
+@pytest.mark.parametrize("request_kwargs", PAID, ids=lambda request: request["url"])
+def test_nobody_signed_in_and_no_guest_is_answered_here(
+    async_client_with_db: TestClient, guest: bool, request_kwargs: dict[str, Any]
 ) -> None:
-    """A guest is a visitor of the chat mounts that take guests
-    (``guest_chat.for_visitors``), with their budget: never of this API,
-    where it would name any agent and spend from no budget."""
+    """No session, no turn: it is paid for, and some member's. A guest is a
+    visitor of the chat mounts that take guests (``guest_chat.for_visitors``),
+    with their budget: never of this API, where it would name any agent and
+    spend from no budget."""
     from app.core.visitor import GUEST_EMAIL
 
-    response = async_client_with_db.post(headers=bearer(GUEST_EMAIL), **request_kwargs)
-    assert response.status_code == 401, response.text
-
-
-@pytest.mark.skipif(not HAS_VOICE, reason="speech is ai[voice]")
-@pytest.mark.parametrize("path", ["/api/v1/ai/transcribe", "/api/v1/ai/synthesize"])
-def test_nobody_signed_in_is_heard_or_spoken_to(
-    async_client_with_db: TestClient, path: str
-) -> None:
-    """Hearing and speech are paid per use: a member's."""
-    response = async_client_with_db.post(path, json={})
+    headers = bearer(GUEST_EMAIL) if guest else {}
+    response = async_client_with_db.post(headers=headers, **request_kwargs)
     assert response.status_code == 401, response.text

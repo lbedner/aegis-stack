@@ -1,424 +1,236 @@
-"""Tests for the agent registry CLI commands."""
+"""The agent registry in the terminal (``agents``, ``context-modules``), on
+the test's own rows: what a command says, and what it leaves behind."""
 {% if ai_backend != "memory" %}
 
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.services.ai.domains.chat.agent_loader import (
-    AgentConfig,
-    default_agent_config,
-)
+from app.core import db as app_db
+from app.services.ai.domains.chat import agent_loader, agent_registry
 from app.services.ai.models.agents import (
     Agent,
     AgentPromptChange,
     ContextModule,
     Tool,
 )
-from app.services.ai.models.llm.large_language_model import LargeLanguageModel
-from tests._cli import invoke
+from tests._cli import said
+from tests._session import opens, rows_of
+from tests.services.ai._agents import add_agent, agent_config
+from tests.services.ai._catalog import listed
 
-
-def _agent(**overrides: object) -> Agent:
-    data: dict[str, object] = {
-        "slug": "assistant",
-        "name": "Assistant",
-        "system_prompt": "You are helpful.",
-        "temperature": 0.7,
-        "max_tokens": 1000,
-    }
-    data.update(overrides)
-    return Agent(**data)  # type: ignore[arg-type]
-
-
-class TestAgentsList:
-    def test_help(self) -> None:
-        result = invoke(["agents", "--help"])
-        assert result.exit_code == 0
-
-    @patch("app.cli.agents._load_agents")
-    def test_lists_seeded_agents(self, mock_load) -> None:
-        support = _agent(
-            slug="support",
-            name="Support",
-            llm=LargeLanguageModel(model_id="gpt-4o", title="GPT-4o"),
-        )
-        support.tools = [Tool(name="lookup")]
-        assistant = _agent()
-        assistant.tools = []
-        mock_load.return_value = [assistant, support]
-
-        result = invoke(["agents", "list"])
-
-        assert result.exit_code == 0
-        assert "assistant" in result.output
-        assert "support" in result.output
-        assert "gpt-4o" in result.output
-
-    @patch("app.cli.agents._load_agents")
-    def test_empty_registry(self, mock_load) -> None:
-        mock_load.return_value = []
-
-        result = invoke(["agents", "list"])
-
-        assert result.exit_code == 0
-        assert "No agents" in result.output
-
-
-class TestAgentsShow:
-    @patch("app.cli.agents._load_agent")
-    def test_shows_agent_definition(self, mock_load) -> None:
-        agent = _agent(context_modules=["diet"], knowledge_base_ids=["kb-food"])
-        agent.tools = [Tool(name="save_memory")]
-        mock_load.return_value = agent
-
-        result = invoke(["agents", "show", "assistant"])
-
-        assert result.exit_code == 0
-        assert "You are helpful." in result.output
-        assert "save_memory" in result.output
-        assert "diet" in result.output
-        assert "kb-food" in result.output
-
-    @patch("app.cli.agents._load_agent")
-    def test_unknown_slug_exits_nonzero(self, mock_load) -> None:
-        mock_load.return_value = None
-
-        result = invoke(["agents", "show", "ghost"])
-
-        assert result.exit_code == 1
-        assert "ghost" in result.output
-
-
-class TestAgentsTest:
-    @patch("app.cli.agents._run_test_turn")
-    def test_prints_model_reply(self, mock_turn) -> None:
-        config = AgentConfig(
-            slug="assistant",
-            name="Assistant",
-            system_prompt="You are helpful.",
-            model_id=None,
-            temperature=0.7,
-            max_tokens=1000,
-        )
-        mock_turn.return_value = (config, "PONG - online and ready.")
-
-        result = invoke(["agents", "test", "assistant"])
-
-        assert result.exit_code == 0
-        assert "PONG" in result.output
-
-    @patch("app.cli.agents._run_test_turn")
-    def test_provider_failure_exits_nonzero(self, mock_turn) -> None:
-        mock_turn.side_effect = RuntimeError("no provider")
-
-        result = invoke(["agents", "test", "assistant"])
-
-        assert result.exit_code == 1
-
-
-class TestATestTurnIsAChatTurn:
-    """A bare model call on the prompt alone tested another agent: none of
-    its tools, memory or code mode. The test turn is a chat turn, in a
-    conversation of its own, deleted after."""
-
-    async def test_it_runs_the_agent_the_way_chat_does(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from types import SimpleNamespace
-
-        from app.cli import agents as agents_cli
-        from app.services.ai.domains.chat import agent_loader
-        import app.services.ai.service as ai_service_module
-
-        config = agent_loader.default_agent_config()
-        asked: dict[str, Any] = {}
-        deleted: list[str] = []
-
-        class _Service:
-            def __init__(self, settings: Any) -> None:
-                pass
-
-            async def delete_conversation(self, conversation_id: str) -> bool:
-                deleted.append(conversation_id)
-                return True
-
-            async def chat(self, message: str, **kwargs: Any) -> Any:
-                asked.update(kwargs, message=message)
-                return SimpleNamespace(
-                    content="PONG", metadata={"conversation_id": "c1"}
-                )
-
-        async def resolve(*_: Any) -> Any:
-            return config
-
-        monkeypatch.setattr(agent_loader, "resolve_agent", resolve)
-        monkeypatch.setattr(ai_service_module, "AIService", _Service)
-
-        found, reply = await agents_cli._run_test_turn("assistant", "ping")
-
-        assert (found, reply) == (config, "PONG")
-        assert (asked["message"], asked["agent_slug"]) == ("ping", "assistant")
-        assert deleted == ["c1"]
-
+# A command, then what it left: the same rows read again.
+pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
 
 # Square brackets are Rich's markup, and ":x:" its emoji.
 AS_IS = "[diagram] [/x] :x:"
-NAMED = "Hal [/x]"
+NAMED = "Hal [/x] :x:"
 
 
-def _module(**fields: Any) -> ContextModule:
-    return ContextModule(
-        **{"slug": "diet", "name": "Diet", "context_key": "diet"} | fields
+@pytest.fixture
+def session(
+    monkeypatch: pytest.MonkeyPatch, async_db_session: AsyncSession
+) -> AsyncSession:
+    """The test's session, where every command opens its own."""
+    for module in (app_db, agent_registry):
+        monkeypatch.setattr(module, "get_async_session", opens(async_db_session))
+    return async_db_session
+
+
+@pytest.fixture
+async def helper(session: AsyncSession) -> Agent:
+    """An agent with a model, a tool, a module and one recorded prompt; and
+    a tool and a module it has not been given."""
+    agent = await add_agent(
+        session,
+        "helper",
+        name=NAMED,
+        system_prompt=AS_IS,
+        llm=await listed(session, "gpt-4o"),
+        context_modules=["diet"],
+        knowledge_base_ids=["kb-food"],
     )
+    session.add_all(
+        [
+            Tool(name="health"),
+            ContextModule(
+                slug="diet",
+                name=NAMED,
+                context_key="diet",
+                prompt_content=AS_IS,
+                fetch_function="fetch_meals",
+            ),
+            ContextModule(
+                slug="app_map",
+                name="Map",
+                context_key="app_map",
+                prompt_content="The map.",
+                is_active=False,
+            ),
+            AgentPromptChange(agent_id=agent.id, system_prompt=AS_IS, source="seed"),
+        ]
+    )
+    await session.run_sync(lambda _: agent.tools.append(Tool(name="ledger")))
+    await session.commit()
+    return agent
+
+
+async def grants(session: AsyncSession) -> tuple[list[str], list[str]]:
+    (agent,) = await agent_registry.list_agents(session=session)
+    return [tool.name for tool in agent.tools], agent.context_modules
+
+
+async def test_the_list_has_each_agent_and_its_model(
+    session: AsyncSession, helper: Agent
+) -> None:
+    await add_agent(session, "plain")
+    out = await said("agents", "list")
+    (line,) = [line for line in out.splitlines() if "helper" in line]
+    assert NAMED in line and "gpt-4o" in line
+    assert "plain" in out
+
+
+async def test_an_empty_registry_says_so(session: AsyncSession) -> None:
+    assert "No agents" in await said("agents", "list")
+    assert "No context modules" in await said("context-modules", "list")
+
+
+async def test_an_agent_is_shown_as_it_is_stored(helper: Agent) -> None:
+    out = await said("agents", "show", "helper")
+    for held in (NAMED, AS_IS, "gpt-4o", "ledger", "diet", "kb-food"):
+        assert held in out
 
 
 @pytest.mark.parametrize(
-    ("command", "loader", "stored", "text"),
+    "command",
     [
-        ("agents show assistant", "_load_agent", _agent(system_prompt=AS_IS), AS_IS),
-        (
-            "agents test assistant",
-            "_run_test_turn",
-            (default_agent_config(), AS_IS),
-            AS_IS,
-        ),
-        (
-            "context-modules show diet",
-            "_load_modules",
-            [_module(prompt_content=AS_IS)],
-            AS_IS,
-        ),
-        ("agents list", "_load_agents", [_agent(name=NAMED)], NAMED),
-        ("agents show assistant", "_load_agent", _agent(name=NAMED), NAMED),
-        (
-            "agents prompt history helper",
-            "_load_history",
-            [
-                AgentPromptChange(
-                    id=1, agent_id=1, system_prompt="x", source="cli", note=NAMED
-                )
-            ],
-            NAMED,
-        ),
-        ("context-modules list", "_load_modules", [_module(name=NAMED)], NAMED),
-        ("context-modules show diet", "_load_modules", [_module(name=NAMED)], NAMED),
+        ("agents", "show", NAMED),
+        ("agents", "code-mode", NAMED, "--on"),
+        ("agents", "grant", NAMED, "--tool", "health"),
+        ("agents", "prompt", "history", NAMED),
+        ("context-modules", "show", NAMED),
+        ("context-modules", "set", NAMED, "--file", __file__),
     ],
+    ids=lambda command: " ".join(command[:-1]),
 )
-def test_stored_text_is_printed_as_it_is(
-    monkeypatch: pytest.MonkeyPatch, command: str, loader: str, stored: Any, text: str
+async def test_what_is_not_there_is_said_by_its_name(
+    session: AsyncSession, command: tuple[str, ...]
 ) -> None:
-    monkeypatch.setattr(f"app.cli.agents.{loader}", AsyncMock(return_value=stored))
-
-    result = invoke(command.split())
-
-    assert result.exit_code == 0, result.output
-    assert text in result.output
-
-
-@pytest.mark.parametrize(
-    ("command", "loader", "found"),
-    [
-        (["agents", "show", NAMED], "_load_agent", None),
-        (["context-modules", "show", NAMED], "_load_modules", []),
-    ],
-)
-def test_a_slug_with_brackets_that_is_not_there_says_so(
-    monkeypatch: pytest.MonkeyPatch, command: list[str], loader: str, found: Any
-) -> None:
-    monkeypatch.setattr(f"app.cli.agents.{loader}", AsyncMock(return_value=found))
-
-    result = invoke(command)
-
-    assert result.exit_code == 1
-    assert NAMED in result.output
+    assert NAMED in await said(*command, code=1)
 
 
 @pytest.mark.parametrize(("flag", "on"), [("--on", True), ("--off", False)])
-@patch("app.cli.agents._update")
-def test_code_mode_turns_on_and_off(mock_set, flag: str, on: bool) -> None:
-    result = invoke(["agents", "code-mode", "helper", flag])
-
-    assert result.exit_code == 0, result.output
-    mock_set.assert_called_once_with("helper", {"code_mode": on})
-
-
-class TestGrants:
-    """A tool or module given to an agent, or taken off it, by name, through
-    the registry's ``grant_agent``: the rest of its grants stay."""
-
-    @patch("app.cli.agents._regrant")
-    def test_grant_names_what_to_add(self, mock_grant) -> None:
-        result = invoke(
-            ["agents", "grant", "helper", "--tool", "health", "--module", "app_map"]
-        )
-
-        assert result.exit_code == 0, result.output
-        mock_grant.assert_called_once_with("helper", ["health"], ["app_map"], False)
-
-    @patch("app.cli.agents._regrant")
-    def test_revoke_names_what_to_take_off(self, mock_grant) -> None:
-        result = invoke(["agents", "revoke", "helper", "--tool", "ledger"])
-
-        assert result.exit_code == 0, result.output
-        mock_grant.assert_called_once_with("helper", ["ledger"], [], True)
-
-    @patch("app.cli.agents._regrant")
-    def test_a_refused_grant_exits_nonzero(self, mock_grant) -> None:
-        from app.services.ai.service import InvalidAgentUpdateError
-
-        mock_grant.side_effect = InvalidAgentUpdateError("No such tool: nowhere")
-        result = invoke(["agents", "grant", "helper", "--tool", "nowhere"])
-
-        assert result.exit_code == 1
-        assert "No such tool: nowhere" in result.output
+async def test_code_mode_turns_on_and_off(
+    session: AsyncSession, helper: Agent, flag: str, on: bool
+) -> None:
+    helper.code_mode = not on
+    await session.commit()
+    await said("agents", "code-mode", "helper", flag)
+    (agent,) = await rows_of(session, Agent)
+    assert agent.code_mode is on
 
 
-class TestAgentsPrompt:
+async def test_a_grant_adds_what_it_names_and_a_revoke_takes_it_off(
+    session: AsyncSession, helper: Agent
+) -> None:
+    """By name, tools and modules both; the rest of its grants stay."""
+    await said("agents", "grant", "helper", "--tool", "health", "--module", "app_map")
+    assert await grants(session) == (["ledger", "health"], ["diet", "app_map"])
+    await said("agents", "revoke", "helper", "--tool", "ledger", "--module", "diet")
+    assert await grants(session) == (["health"], ["app_map"])
+    assert "nowhere" in await said("agents", "grant", "helper", "--tool", "nowhere", code=1)
+    assert await grants(session) == (["health"], ["app_map"])
+
+
+async def test_a_prompt_is_set_from_a_file_then_put_back_by_its_version(
+    session: AsyncSession, helper: Agent, tmp_path: Path
+) -> None:
     """One way to change a prompt, and it says why."""
+    (seeded,) = await rows_of(session, AgentPromptChange)
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("Be terse.")
+    change = ("agents", "prompt", "set", "helper", "--note")
 
-    @patch("app.cli.agents._update")
-    def test_set_from_a_file_records_the_note(self, mock_set, tmp_path) -> None:
-        prompt = tmp_path / "prompt.md"
-        prompt.write_text("Be terse.")
+    await said(*change, NAMED, "--file", str(prompt))
+    (agent,) = await rows_of(session, Agent)
+    assert agent.system_prompt == "Be terse."
+    await said(*change, "back", "--version", str(seeded.id))
+    (agent,) = await rows_of(session, Agent)
+    assert agent.system_prompt == AS_IS
 
-        result = invoke(
-            [
-                "agents",
-                "prompt",
-                "set",
-                "helper",
-                "--file",
-                str(prompt),
-                "--note",
-                "too chatty",
-            ],
-        )
-
-        assert result.exit_code == 0, result.output
-        mock_set.assert_called_once_with(
-            "helper", {"system_prompt": "Be terse."}, "too chatty"
-        )
-
-    @patch("app.cli.agents._update")
-    @patch("app.cli.agents._load_history")
-    def test_set_to_an_earlier_version_reverts(self, mock_history, mock_set) -> None:
-        mock_history.return_value = [
-            AgentPromptChange(id=2, agent_id=1, system_prompt="Be kind.", source="cli"),
-            AgentPromptChange(
-                id=1, agent_id=1, system_prompt="Be terse.", source="seed"
-            ),
-        ]
-
-        result = invoke(
-            ["agents", "prompt", "set", "helper", "--version", "1", "--note", "back"],
-        )
-
-        assert result.exit_code == 0, result.output
-        mock_set.assert_called_once_with(
-            "helper", {"system_prompt": "Be terse."}, "back"
-        )
-
-    @patch("app.cli.agents._update")
-    def test_set_needs_a_file_or_a_version(self, mock_set) -> None:
-        result = invoke(["agents", "prompt", "set", "helper", "--note", "x"])
-
-        assert result.exit_code == 1
-        mock_set.assert_not_called()
-
-    @patch("app.cli.agents._load_history")
-    def test_history_lists_each_change(self, mock_history) -> None:
-        mock_history.return_value = [
-            AgentPromptChange(
-                id=2, agent_id=1, system_prompt="Be kind.", source="cli", note="warmer"
-            ),
-            AgentPromptChange(
-                id=1, agent_id=1, system_prompt="Be terse.", source="seed"
-            ),
-        ]
-
-        result = invoke(["agents", "prompt", "history", "helper"])
-
-        assert result.exit_code == 0, result.output
-        assert "warmer" in result.output
-        assert "seed" in result.output
+    kept = [(c.source, c.note) for c in await rows_of(session, AgentPromptChange)]
+    assert kept == [("seed", None), ("cli", NAMED), ("cli", "back")]
+    history = await said("agents", "prompt", "history", "helper")
+    assert "seed" in history and NAMED in history and "back" in history
 
 
-class TestContextModulesCli:
-    @patch("app.cli.agents._load_modules")
-    def test_lists_modules_with_kind(self, mock_load) -> None:
-        mock_load.return_value = [
-            ContextModule(
-                slug="diet",
-                name="Diet",
-                context_key="diet",
-                prompt_content="rules",
-                fetch_function="fetch_meals",
-            ),
-            ContextModule(
-                slug="static-only",
-                name="Static",
-                context_key="static-only",
-                prompt_content="rules",
-            ),
-        ]
+@pytest.mark.parametrize(
+    ("how", "why"),
+    [
+        ((), "Give exactly one"),
+        (("--file", __file__, "--version", "1"), "Give exactly one"),
+        (("--version", "999"), "no prompt version 999"),
+    ],
+)
+async def test_a_prompt_is_not_set_from_nothing_both_or_a_version_never_kept(
+    session: AsyncSession, helper: Agent, how: tuple[str, ...], why: str
+) -> None:
+    assert why in await said("agents", "prompt", "set", "helper", "--note", "x", *how, code=1)
+    assert len(await rows_of(session, AgentPromptChange)) == 1
 
-        result = invoke(["context-modules", "list"])
 
-        assert result.exit_code == 0
-        assert "diet" in result.output
-        assert "static + dynamic" in result.output
+async def test_modules_are_listed_by_kind_and_shown_as_stored(helper: Agent) -> None:
+    """The ones switched off too: this is where one is switched on."""
+    lines = (await said("context-modules", "list")).splitlines()
+    (diet,) = [line for line in lines if "diet" in line]
+    assert NAMED in diet and "static + dynamic" in diet
+    assert any("app_map" in line for line in lines)
+    out = await said("context-modules", "show", "diet")
+    assert NAMED in out and AS_IS in out and "fetch_meals" in out
 
-    @patch("app.cli.agents._load_modules")
-    def test_show_module(self, mock_load) -> None:
-        mock_load.return_value = [
-            ContextModule(
-                slug="diet",
-                name="Diet",
-                context_key="diet",
-                prompt_content="THE DIET RULES",
-                fetch_function="fetch_meals",
-            )
-        ]
 
-        result = invoke(["context-modules", "show", "diet"])
+async def test_a_modules_text_is_set_from_a_file(
+    session: AsyncSession, helper: Agent, tmp_path: Path
+) -> None:
+    """A module's text changes where its code changed it: the seed writes a
+    module once and never again."""
+    text = tmp_path / "diet.md"
+    text.write_text("THE NEW DIET RULES")
+    await said("context-modules", "set", "diet", "--file", str(text))
+    modules = {m.slug: m.prompt_content for m in await rows_of(session, ContextModule)}
+    assert modules == {"diet": "THE NEW DIET RULES", "app_map": "The map."}
 
-        assert result.exit_code == 0
-        assert "THE DIET RULES" in result.output
-        assert "fetch_meals" in result.output
 
-    @patch("app.cli.agents._load_modules")
-    def test_show_unknown_module_exits_nonzero(self, mock_load) -> None:
-        mock_load.return_value = []
+async def test_a_test_turn_is_a_chat_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bare model call on the prompt alone tested another agent: none of
+    its tools, memory or code mode. The test turn is a chat turn, in a
+    conversation of its own, deleted after."""
+    import app.services.ai.service as ai_service_module
 
-        result = invoke(["context-modules", "show", "ghost"])
+    asked: list[tuple[str, str]] = []
+    deleted: list[str] = []
 
-        assert result.exit_code == 1
+    async def chat(message: str, *, agent_slug: str, **_: Any) -> Any:
+        if message == "fail":
+            raise RuntimeError(f"no provider {AS_IS}")
+        asked.append((message, agent_slug))
+        return SimpleNamespace(content=AS_IS, metadata={"conversation_id": "c1"})
 
-    @patch("app.cli.agents._set_module_text")
-    def test_set_takes_its_text_from_a_file(self, mock_set, tmp_path) -> None:
-        """A module's text changes where its code changed it: the seed
-        writes a module once and never again."""
-        text = tmp_path / "diet.md"
-        text.write_text("THE NEW DIET RULES")
+    async def delete_conversation(conversation_id: str) -> None:
+        deleted.append(conversation_id)
 
-        result = invoke(["context-modules", "set", "diet", "--file", str(text)])
+    async def resolve(slug: str, *_: Any) -> Any:
+        return agent_config(slug)
 
-        assert result.exit_code == 0, result.output
-        mock_set.assert_called_once_with("diet", "THE NEW DIET RULES")
+    service = SimpleNamespace(chat=chat, delete_conversation=delete_conversation)
+    monkeypatch.setattr(agent_loader, "resolve_agent", resolve)
+    monkeypatch.setattr(ai_service_module, "AIService", lambda _: service)
 
-    @patch("app.cli.agents._set_module_text")
-    def test_set_on_an_unknown_module_exits_nonzero(self, mock_set, tmp_path) -> None:
-        from app.services.ai.service import InvalidContextModuleError
-
-        mock_set.side_effect = InvalidContextModuleError(
-            "Context module 'ghost' not found"
-        )
-        text = tmp_path / "ghost.md"
-        text.write_text("x")
-
-        result = invoke(["context-modules", "set", "ghost", "--file", str(text)])
-
-        assert result.exit_code == 1
+    out = await said("agents", "test", "helper", "--message", "ping")
+    assert AS_IS in out and "helper" in out
+    assert (asked, deleted) == ([("ping", "helper")], ["c1"])
+    assert AS_IS in await said("agents", "test", "helper", "--message", "fail", code=1)
 {% endif %}

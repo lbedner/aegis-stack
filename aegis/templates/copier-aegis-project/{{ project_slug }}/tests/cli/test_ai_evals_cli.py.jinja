@@ -10,7 +10,7 @@ import pytest
 
 from app.services.ai.domains.evals import datasets, jobs
 from app.services.ai.domains.llm.llm_service import SetModelResult
-from tests._cli import invoke
+from tests._cli import invoke, printed
 from tests.services.ai.evals._mini import (
     ABOUT,
     DATASET,
@@ -18,6 +18,9 @@ from tests.services.ai.evals._mini import (
     only_mini,
     writing,
 )
+
+# Each command reads for itself, and a test runs several in turn.
+pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
 
 
 @pytest.fixture
@@ -27,69 +30,62 @@ async def mini(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
         yield
 
 
-def _run_id(output: str) -> int:
-    return int(output.split("run ")[-1].split()[0])
+def evals(*args: str, fails: bool = False) -> str:
+    """What ``ai evals <args>`` printed, having worked, or been refused."""
+    return printed("ai", "evals", *args, code=int(fails))
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # each command reads the run
+def _run_id(output: str) -> str:
+    return output.split("run ")[-1].split()[0]
+
+
 def test_a_run_is_kept_listed_and_shown(
     mini: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     answering(monkeypatch)
 
-    ran = invoke(["ai", "evals", "run", "mini", "--note", "baseline"])
-    assert ran.exit_code == 0, ran.output
-    assert "2/2" in ran.output
-    run_id = _run_id(ran.output)
+    ran = evals("run", "mini", "--note", "baseline")
+    assert "2/2" in ran
+    run_id = _run_id(ran)
 
-    listed = invoke(["ai", "evals", "list"])
-    assert listed.exit_code == 0, listed.output
-    assert "mini" in listed.output and "baseline" in listed.output
+    listed = evals("list")
+    assert "mini" in listed and "baseline" in listed
 
-    shown = invoke(["ai", "evals", "show", str(run_id)])
-    assert shown.exit_code == 0, shown.output
-    assert "reads the paper" in shown.output and "never deletes" in shown.output
+    shown = evals("show", run_id)
+    assert "reads the paper" in shown and "never deletes" in shown
 
-    case = invoke(["ai", "evals", "show", str(run_id), "reads the paper"])
-    assert case.exit_code == 0, case.output
-    assert "The letter says hello." in case.output
-    assert "calls paper once" in case.output and 'says "letter"' in case.output
-    assert "called paper once" in case.output
-    missing = invoke(["ai", "evals", "show", str(run_id), "nope"])
-    assert missing.exit_code == 1 and "nope" in missing.output
+    case = evals("show", run_id, "reads the paper")
+    assert "The letter says hello." in case
+    assert "calls paper once" in case and 'says "letter"' in case
+    assert "called paper once" in case
+    assert "nope" in evals("show", run_id, "nope", fails=True)
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # each command reads the run
 def test_a_failing_case_fails_the_command_and_compare_names_it(
     mini: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     answering(monkeypatch)
-    before = _run_id(invoke(["ai", "evals", "run"]).output)
+    before = _run_id(evals("run"))
     answering(monkeypatch, reads=False)
 
-    ran = invoke(["ai", "evals", "run"])
-    assert ran.exit_code == 1, ran.output
-    assert "1/2" in ran.output
+    ran = evals("run", fails=True)
+    after = _run_id(ran)
+    assert "1/2" in ran
     # The failing case is named where it failed, CI's log included, with
     # each check that failed, in words, and why; one that passed is left out.
-    assert "fail  reads the paper" in ran.output
-    assert "calls paper once  paper: 0 matching of no calls, wanted 1" in ran.output
-    assert 'says "letter"' not in ran.output
-    assert "never deletes" not in ran.output
+    assert "fail  reads the paper" in ran
+    assert "calls paper once  paper: 0 matching of no calls, wanted 1" in ran
+    assert 'says "letter"' not in ran
+    assert "never deletes" not in ran
     # As ``show`` prints it too.
-    shown = invoke(["ai", "evals", "show", str(_run_id(ran.output))])
-    assert "calls paper once  paper: 0 matching" in shown.output
-    by_model = invoke(["ai", "evals", "list", "--model", "nope"])
-    assert "No runs kept yet" in by_model.output
+    assert "calls paper once  paper: 0 matching" in evals("show", after)
+    assert "No runs kept yet" in evals("list", "--model", "nope")
 
-    compared = invoke(["ai", "evals", "compare", str(before), str(_run_id(ran.output))])
-    assert compared.exit_code == 0, compared.output
-    assert "reads the paper: pass -> fail" in compared.output
-    assert "calls paper once: 1 -> 0" in compared.output
-    assert "never deletes" not in compared.output
-
-    alike = invoke(["ai", "evals", "compare", str(before), str(before)])
-    assert "No differences" in alike.output
+    compared = evals("compare", before, after)
+    assert "reads the paper: pass -> fail" in compared
+    assert "calls paper once: 1 -> 0" in compared
+    assert "never deletes" not in compared
+    assert "No differences" in evals("compare", before, before)
 
 
 @pytest.mark.parametrize(
@@ -108,26 +104,31 @@ def test_the_dataset_commands_add_the_shipped_datasets_first(
     answering(monkeypatch)
     monkeypatch.setattr(datasets, "shipped", lambda directory: {"ops": DATASET})
 
-    ran = invoke(["ai", "evals", *command])
-
-    assert ran.exit_code == 0, ran.output
-    assert says in ran.output
+    assert says in evals(*command)
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # two commands
 def test_with_no_dataset_a_run_says_how_one_comes_in(mini: None) -> None:
-    assert invoke(["ai", "evals", "delete", "mini", "--yes"]).exit_code == 0
+    evals("delete", "mini", "--yes")
 
-    ran = invoke(["ai", "evals", "run"])
-
-    assert ran.exit_code == 1 and "ai evals import" in ran.output
+    assert "ai evals import" in evals("run", fails=True)
 
 
-def test_an_unknown_dataset_is_refused_naming_those_there(mini: None) -> None:
-    ran = invoke(["ai", "evals", "run", "nope"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["datasets", "nope"],
+        ["export", "nope"],
+        ["delete", "nope", "--yes"],
+        ["show", "999"],
+    ],
+)
+def test_what_is_not_there_is_refused_by_name(mini: None, command: list[str]) -> None:
+    assert command[1] in evals(*command, fails=True)
 
-    assert ran.exit_code == 1
-    assert "nope" in ran.output and "mini" in ran.output
+
+def test_an_unknown_dataset_to_run_is_told_those_there(mini: None) -> None:
+    refused = evals("run", "nope", fails=True)
+    assert "nope" in refused and "mini" in refused
 
 
 def test_a_model_that_cannot_answer_is_refused(
@@ -144,86 +145,73 @@ def test_a_model_that_cannot_answer_is_refused(
 
     monkeypatch.setattr(jobs, "check_model", check_model)
 
-    ran = invoke(["ai", "evals", "run", "mini", "--model", "nope-1"])
-
-    assert ran.exit_code == 1
-    assert "nope-1" in ran.output
+    assert "nope-1" in evals("run", "mini", "--model", "nope-1", fails=True)
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # two commands
 def test_a_dataset_is_written_by_the_model_keeping_what_held(
     mini: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     answering(monkeypatch)
     writing(monkeypatch)
 
-    made = invoke(
-        ["ai", "evals", "generate", "ops", "--about", ABOUT, "--like", "mini"]
-    )
+    made = evals("generate", "ops", "--about", ABOUT, "--like", "mini")
 
-    assert made.exit_code == 0, made.output
-    assert "Wrote ops: 1 case of 3" in made.output
-    assert "dropped checks health" in made.output
-    taken = invoke(["ai", "evals", "generate", "mini", "--about", ABOUT])
-    assert taken.exit_code == 1 and "already exists" in taken.output
+    assert "Wrote ops: 1 case of 3" in made
+    assert "dropped checks health" in made
+    taken = evals("generate", "mini", "--about", ABOUT, fails=True)
+    assert "already exists" in taken
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # each command reads the datasets
 def test_datasets_are_listed_and_one_is_read_with_its_cases(mini: None) -> None:
-    listed = invoke(["ai", "evals", "datasets"])
-    assert listed.exit_code == 0, listed.output
-    assert "mini" in listed.output and "2" in listed.output
+    listed = evals("datasets")
+    assert "mini" in listed and "2" in listed
 
-    read = invoke(["ai", "evals", "datasets", "mini"])
-    assert read.exit_code == 0, read.output
-    assert "what does the letter say?" in read.output
-    assert "calls paper once" in read.output
-
-    unknown = invoke(["ai", "evals", "datasets", "nope"])
-    assert unknown.exit_code == 1 and "nope" in unknown.output
+    read = evals("datasets", "mini")
+    assert "what does the letter say?" in read
+    assert "calls paper once" in read
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # each command reads the dataset
+SAID = ["what is my balance?", "--name", "a balance is read"]
+CHECKS = ["--calls", "ledger", "--calls", "delete=0", "--says", "balance"]
+
+
 def test_a_case_is_added_without_its_yaml_written(mini: None) -> None:
-    said = ["what is my balance?", "--name", "a balance is read"]
-    checks = ["--calls", "ledger", "--calls", "delete=0", "--says", "balance"]
+    added = evals("add", "mini", *SAID, *CHECKS, "--avoids", "sorry")
+    assert "a balance is read" in added and "3 cases" in added
+    assert "calls ledger once" in evals("datasets", "mini")
 
-    added = invoke(["ai", "evals", "add", "mini", *said, *checks, "--avoids", "sorry"])
-    assert added.exit_code == 0, added.output
-    assert "a balance is read" in added.output and "3 cases" in added.output
-    assert "calls ledger once" in invoke(["ai", "evals", "datasets", "mini"]).output
+    again = evals("add", "mini", *SAID, *CHECKS, fails=True)
+    assert "already has a case" in again
 
-    again = invoke(["ai", "evals", "add", "mini", *said, *checks])
-    assert again.exit_code == 1 and "already has a case" in again.output
-    nothing = invoke(["ai", "evals", "add", "mini", "hello", "--name", "checks nothing"])
-    assert nothing.exit_code == 1 and "checks nothing" in nothing.output
-    unsaid = invoke(["ai", "evals", "add", "mini", "--says", "x"])
-    assert unsaid.exit_code == 1 and "--turn" in unsaid.output
-    odd = invoke(["ai", "evals", "add", "mini", *said, "--calls", "ledger=twice"])
-    assert odd.exit_code == 1 and "ledger=twice" in odd.output
-    no_turn = invoke(["ai", "evals", "add", "mini", "--turn", "nope"])
-    assert no_turn.exit_code == 1 and "No turn 'nope'" in no_turn.output
-    new = invoke(["ai", "evals", "add", "money", *said, *checks])
-    assert new.exit_code == 1 and "money" in new.output
-    made = invoke(["ai", "evals", "add", "money", *said, *checks, "--about", "Money is read."])
-    assert made.exit_code == 0 and "1 case" in made.output
+    made = evals("add", "money", *SAID, *CHECKS, "--about", "Money is read.")
+    assert "1 case" in made
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # each command reads the dataset
+@pytest.mark.parametrize(
+    ("args", "says"),
+    [
+        (["mini", "hello", "--name", "checks nothing"], "checks nothing"),
+        (["mini", "--says", "x"], "--turn"),  # nothing is said to it
+        (["mini", *SAID, "--calls", "ledger=twice"], "ledger=twice"),
+        (["mini", "--turn", "nope"], "No turn 'nope'"),
+        (["money", *SAID, *CHECKS], "money"),  # a new dataset, about nothing
+    ],
+)
+def test_a_case_that_cannot_be_added_says_why(
+    mini: None, args: list[str], says: str
+) -> None:
+    assert says in evals("add", *args, fails=True)
+
+
 def test_a_dataset_is_deleted_once_confirmed(mini: None) -> None:
-    stays = invoke(["ai", "evals", "delete", "mini"], input="n\n")
-    assert "Cancelled" in stays.output
-    assert invoke(["ai", "evals", "export", "mini"]).exit_code == 0
+    invoked = invoke(["ai", "evals", "delete", "mini"], input="n\n")
+    assert "Cancelled" in invoked.output
+    evals("export", "mini")  # it stays
 
-    gone = invoke(["ai", "evals", "delete", "mini", "--yes"])
-    assert gone.exit_code == 0, gone.output
-    assert "No datasets" in invoke(["ai", "evals", "datasets"]).output
-
-    unknown = invoke(["ai", "evals", "delete", "mini", "--yes"])
-    assert unknown.exit_code == 1 and "mini" in unknown.output
+    evals("delete", "mini", "--yes")
+    assert "No datasets" in evals("datasets")
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # each file in its own session, and each command reads
 def test_a_file_is_imported_and_exported_as_it_was_written(
     mini: None, tmp_path: Path
 ) -> None:
@@ -232,22 +220,10 @@ def test_a_file_is_imported_and_exported_as_it_was_written(
         (tmp_path / f"{name}.yaml").write_text(written)
     files = [str(tmp_path / "ops.yaml"), str(tmp_path / "mini.yaml")]
 
-    imported = invoke(["ai", "evals", "import", *files])
-    assert imported.exit_code == 1 and "already exists" in imported.output
-    assert "Imported ops" in imported.output
-    assert invoke(["ai", "evals", "export", "ops"]).output == written
-    replaced = invoke(["ai", "evals", "import", "--replace", files[1]])
-    assert replaced.exit_code == 0, replaced.output
+    imported = evals("import", *files, fails=True)
+    assert "already exists" in imported and "Imported ops" in imported
+    assert evals("export", "ops") == written
 
-    exported = invoke(["ai", "evals", "export", "mini"])
-    assert exported.exit_code == 0 and exported.output == written
-    unknown = invoke(["ai", "evals", "export", "nope"])
-    assert unknown.exit_code == 1 and "nope" in unknown.output
-
-
-def test_an_unknown_run_is_refused() -> None:
-    shown = invoke(["ai", "evals", "show", "999"])
-
-    assert shown.exit_code == 1
-    assert "999" in shown.output
+    evals("import", "--replace", files[1])
+    assert evals("export", "mini") == written
 {%- endif %}

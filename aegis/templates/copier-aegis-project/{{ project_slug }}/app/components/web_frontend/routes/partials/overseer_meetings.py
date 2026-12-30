@@ -21,7 +21,12 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from app.components.web_frontend import overseer_meetings
 from app.components.web_frontend.meeting_agents import agents_context
 from app.components.web_frontend.meeting_pages import choose_context, pages_context
-from app.components.web_frontend.overseer_live import event_stream
+from app.components.web_frontend.overseer_live import (
+    Marked,
+    Since,
+    event_stream,
+    rings,
+)
 from app.components.web_frontend.rendering import (
     dialog,
     fragment,
@@ -44,6 +49,7 @@ from app.services.meetings.deps import (
     take_picture,
 )
 from app.services.meetings.service import (
+    MEETINGS,
     PAGE_SECONDS,
     AgentImageError,
     GuideRecord,
@@ -395,37 +401,49 @@ async def delete(meeting_id: int, svc: Every) -> Response:
 
 
 @router.get("/people/{guide_id}/drawer", response_class=HTMLResponse)
-async def guide(request: Request, guide_id: int, svc: People) -> Response:
+async def guide(
+    request: Request, guide_id: int, svc: People, since: Marked
+) -> Response:
     with as_http():
         record = await svc.read(guide_id)
-    return dialog(request, GUIDE, **overseer_meetings.guide_context(record))
+    return dialog(request, GUIDE, **overseer_meetings.guide_context(record, since))
 
 
-def _guide_body(record: GuideRecord) -> HTMLResponse:
-    return HTMLResponse(fragment(GUIDE_BODY, **overseer_meetings.guide_context(record)))
+def _guide_body(record: GuideRecord, since: str) -> HTMLResponse:
+    return HTMLResponse(
+        fragment(GUIDE_BODY, **overseer_meetings.guide_context(record, since))
+    )
 
 
 @router.get("/people/{guide_id}/body", response_class=HTMLResponse)
-async def guide_body(guide_id: int, svc: People) -> HTMLResponse:
+async def guide_body(guide_id: int, svc: People, since: Marked) -> HTMLResponse:
     """The guide's live part, re-read while it is being written."""
     with as_http():
-        return _guide_body(await svc.read(guide_id))
+        return _guide_body(await svc.read(guide_id), since)
+
+
+@router.get("/people/{guide_id}/events", include_in_schema=False)
+async def guide_events(guide_id: int, svc: People, since: Since) -> StreamingResponse:
+    """The guide's live part told to read itself again, once it is written."""
+    with as_http():
+        await svc.get(guide_id)
+    return event_stream(rings({MEETINGS}, since))
 
 
 @router.post("/people/{guide_id}/note", response_class=HTMLResponse)
 async def guide_note(
-    guide_id: int, svc: People, note: Annotated[str, Form()] = ""
+    guide_id: int, svc: People, since: Marked, note: Annotated[str, Form()] = ""
 ) -> HTMLResponse:
     """The owner's note on the person; blank clears it."""
     with as_http():
-        return _guide_body(await svc.set_note(guide_id, note))
+        return _guide_body(await svc.set_note(guide_id, note), since)
 
 
 @router.post("/people/{guide_id}/guide", response_class=HTMLResponse)
-async def write_guide(guide_id: int, svc: People) -> HTMLResponse:
+async def write_guide(guide_id: int, svc: People, since: Marked) -> HTMLResponse:
     """Write the guide again from every meeting, in the background."""
     with as_http():
-        return _guide_body(await svc.write_again(guide_id))
+        return _guide_body(await svc.write_again(guide_id), since)
 
 
 @router.get("/calendar/{event_id}/drawer", response_class=HTMLResponse)
@@ -437,26 +455,36 @@ async def calendar_event(request: Request, event_id: int, svc: Every) -> Respons
 
 
 @router.get("/series/{series_id}/drawer", response_class=HTMLResponse)
-async def series(request: Request, series_id: int, svc: Series) -> Response:
+async def series(
+    request: Request, series_id: int, svc: Series, since: Marked
+) -> Response:
     with as_http():
         record = await svc.read(series_id)
-    return dialog(request, SERIES, **overseer_meetings.series_context(record))
+    return dialog(request, SERIES, **overseer_meetings.series_context(record, since))
 
 
-def _series_body(record: SeriesRecord) -> HTMLResponse:
-    context = overseer_meetings.series_context(record)
+def _series_body(record: SeriesRecord, since: str) -> HTMLResponse:
+    context = overseer_meetings.series_context(record, since)
     return HTMLResponse(fragment(SERIES_BODY, **context))
 
 
 @router.get("/series/{series_id}/body", response_class=HTMLResponse)
-async def series_body(series_id: int, svc: Series) -> HTMLResponse:
+async def series_body(series_id: int, svc: Series, since: Marked) -> HTMLResponse:
     """The series' live part, re-read while it is being written."""
     with as_http():
-        return _series_body(await svc.read(series_id))
+        return _series_body(await svc.read(series_id), since)
+
+
+@router.get("/series/{series_id}/events", include_in_schema=False)
+async def series_events(series_id: int, svc: Series, since: Since) -> StreamingResponse:
+    """The series' live part told to read itself again, once it is written."""
+    with as_http():
+        await svc.get(series_id)
+    return event_stream(rings({MEETINGS}, since))
 
 
 @router.post("/series/{series_id}/write", response_class=HTMLResponse)
-async def write_series(series_id: int, svc: Series) -> HTMLResponse:
+async def write_series(series_id: int, svc: Series, since: Marked) -> HTMLResponse:
     """Write the series again from its latest meetings, in the background."""
     with as_http():
-        return _series_body(await svc.write_again(series_id))
+        return _series_body(await svc.write_again(series_id), since)

@@ -32,16 +32,23 @@ from app.services.shared.deps import Actor
 from app.services.system import hosting, ui_deployments
 
 router = APIRouter()
+Job = Annotated[str, Query(pattern="^[0-9a-f]{32}$")]
 
 
 @router.get(actions.EVENTS, include_in_schema=False)
 async def job_events(
-    job: str | None = Query(None, pattern="^[0-9a-f]{32}$"),
+    job: Job | None = None,
     whole: bool = False,
 ) -> StreamingResponse:
     """A deploy job while a Deployments page shows it: the newest, as the
     card does or ``whole`` (New server), or the one Jobs picked (``job``)."""
     return event_stream(actions.events(job, whole=whole))
+
+
+@router.get(actions.ANSWER, include_in_schema=False)
+async def part_answered(job: Job) -> StreamingResponse:
+    """A part of a form told that the agent has answered it."""
+    return event_stream(actions.answer_events(job))
 
 
 def _provisionable(provider: str) -> hosting.Provider:
@@ -117,7 +124,7 @@ def _part(
     form: dict[str, str], built: dict[str, Any], template: str, **context: Any
 ) -> Response:
     """A part the agent answers for (``built``), as the page asked for it.
-    A poll still waiting gets no content: htmx swaps nothing, so the bar on
+    One still waiting gets no content: htmx swaps nothing, so the bar on
     the page keeps moving."""
     if "job" in form and built["state"] == "loading":
         return Response(status_code=204)

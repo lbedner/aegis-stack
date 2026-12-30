@@ -509,6 +509,8 @@ async def asked_a_question(
     await said(session, meeting_id, *lines)
     if status is not None:
         await transition(session, meeting_id, status, from_=NOT_DONE)
+    if status == MeetingStatus.LEFT:  # else they read as on their way
+        await keep_notes(session, meeting_id, summary_only([]), None)
     (moment,) = await moments_of(session, meeting_id)
     return meeting_id, moment.id
 

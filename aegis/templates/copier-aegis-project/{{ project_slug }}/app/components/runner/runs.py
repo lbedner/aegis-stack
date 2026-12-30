@@ -13,8 +13,9 @@ run of the same session resumes it (``resumes``).
 
 Each change (asked, taken, finished) is told in this process to whoever
 watches here (``watching``), at once instead of on its next look; a task
-started inside carries it. A run another process changes is not heard
-here.
+started inside carries it. It is announced to every process too
+(``RUNS``, and ``STEPS`` for what its agent does), which a page that shows
+runs follows (``series_changes``).
 """
 
 from datetime import timedelta
@@ -23,6 +24,7 @@ from uuid import uuid4
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core import series_changes
 from app.core.hooks import Hook
 from app.core.time import utcnow
 from app.services.system.errors import redact
@@ -49,8 +51,9 @@ STOPPED = "Told to stop."
 
 _runs = Hook("runs")
 watching = _runs.watching
-# A run changed, to whoever is watching.
-_changed = _runs.tell
+# What is announced once a run stands differently (asked, taken, back), and
+# once its agent says what it is doing or its session goes on.
+RUNS, STEPS = "runs", "run-steps"
 about = queries.about
 going = queries.going
 answered = queries.answered
@@ -70,6 +73,13 @@ hand_over = queries.hand_over
 
 class RunNotFoundError(LookupError):
     """No run by that id is this owner's, claimed by this runner."""
+
+
+async def _changed() -> None:
+    """A run changed, and is saved: said to whoever watches here, and to
+    every process."""
+    _runs.tell()
+    await series_changes.announce(RUNS)
 
 
 def new_session() -> str:
@@ -128,7 +138,7 @@ async def ask(
     )
     db.add(run)
     await db.commit()
-    _changed()
+    await _changed()
     return run
 
 
@@ -163,7 +173,7 @@ async def take(
     )
     await db.commit()
     if taken:
-        _changed()
+        await _changed()
     return taken
 
 
@@ -243,7 +253,7 @@ async def finish(
     run = await queries.run(db, run_id) if finished else None
     if run is None:
         raise RunNotFoundError(run_id)
-    _changed()
+    await _changed()
     return run
 
 
@@ -282,7 +292,7 @@ async def stop(
         return []
     stopped = await queries.fail_going(db, kind, subject_ids, result)
     await db.commit()
-    _changed()
+    await _changed()
     return stopped
 
 
@@ -296,6 +306,7 @@ async def note(
     doing = _cut(redact.text(activity), MOST_ACTIVITY)
     await agent_steps.note(db, owner_user_id, session_id, doing)
     await db.commit()
+    await series_changes.announce(STEPS)
 
 
 async def hear(
@@ -310,6 +321,7 @@ async def hear(
     heard = [(line.kind, redact.text(line.text)[:MOST_LINE]) for line in lines]
     await agent_steps.hear(db, run_id, owner_user_id, runner, heard)
     await db.commit()
+    await series_changes.announce(STEPS)
 
 
 async def fail_abandoned(db: AsyncSession) -> int:
@@ -317,4 +329,6 @@ async def fail_abandoned(db: AsyncSession) -> int:
     now = utcnow()
     failed = await queries.fail_overdue(db, now, now - ABANDONED_AFTER, ABANDONED)
     await db.commit()
+    if failed:
+        await _changed()
     return failed

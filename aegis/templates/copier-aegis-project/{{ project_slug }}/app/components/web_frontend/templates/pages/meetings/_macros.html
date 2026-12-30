@@ -207,5 +207,8 @@
 {%- endif -%}
 {%- endmacro %}
 
-{# A block still being written re-reads itself until it comes back done. #}
-{% macro follow(url) %}hx-get="{{ url }}" hx-trigger="every 3s" hx-swap="outerHTML"{% endmacro %}
+{# Inside a block still being written (``target``, its id): what asks for it
+   again (its ``part`` of ``base``) each time something it shows is said to
+   have changed since it was read (``since``: the mark). Kept over each swap,
+   so the page has one stream until the block comes back without it. #}
+{% macro follow(target, base, since, part="body") %}<div id="{{ target }}-changes" hx-preserve hidden hx-ext="sse" sse-connect="{{ base }}/events?since={{ since }}" hx-get="{{ base }}/{{ part }}" hx-trigger="sse:changed" hx-target="#{{ target }}" hx-swap="outerHTML"></div>{% endmacro %}

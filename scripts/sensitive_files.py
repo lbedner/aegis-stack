@@ -178,8 +178,8 @@ ORDINARY = {
         "insights": "events goal_catalog goals metrics projects views",
         "load_test": "",
         "mail": "",
-        "meetings": "accounts actions agents bot calendar labels moments notes"
-        " pages people search series threads tracked",
+        "meetings": "accounts actions agents bot calendar changes labels moments"
+        " notes pages people search series threads tracked",
         "rag": "",
         "research": "sources watches",
         "scheduler": "",

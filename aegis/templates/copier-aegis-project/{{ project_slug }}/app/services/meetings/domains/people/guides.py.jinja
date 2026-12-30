@@ -14,6 +14,7 @@ request. A guide that fails keeps the last one it had, with why.
 from app.core.db import get_async_session
 from app.core.log import logger
 from app.services.ai.service import write
+from app.services.meetings.domains import changes
 from app.services.meetings.domains.actions.prompt import numbered
 from app.services.meetings.domains.agents import GUIDE_AGENT, GUIDE_PROMPT
 from app.services.meetings.domains.people import queries
@@ -47,11 +48,8 @@ async def write_guides(meeting_id: int) -> None:
 async def write_guide(person_id: int) -> None:
     """Write the person's guide over the last, or why it could not be (the
     points it had stay); someone who barely spoke gets none."""
-    GUIDING.add(person_id)
-    try:
+    async with changes.under_way(GUIDING, person_id, changes.MEETINGS):
         await _write(person_id)
-    finally:
-        GUIDING.discard(person_id)
 
 
 async def _write(person_id: int) -> None:

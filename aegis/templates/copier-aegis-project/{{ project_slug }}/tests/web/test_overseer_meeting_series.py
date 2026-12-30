@@ -89,7 +89,7 @@ async def test_a_series_is_written_again_from_the_drawer(
     response = overseer.post(f"{PARTIALS}/{series_id}/write", headers=HX)
 
     assert response.status_code == 200, response.text
-    assert one(response.text, "#series-body").get("hx-trigger") == "every 3s"
+    assert one(response.text, "#series-body-changes").get("hx-trigger") == "sse:changed"
     none(response.text, "[data-write-series]")
     for run in runs:
         await run

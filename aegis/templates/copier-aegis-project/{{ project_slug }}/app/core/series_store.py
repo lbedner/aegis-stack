@@ -11,8 +11,9 @@ apart and a week of history cost.
 Each series is listed in its sampler's index set, so a read never scans
 the keyspace.
 
-The samplers whose readings changed are a stream beside them (``announce``,
-read on from a ``mark`` by ``announced``): what a pushed view waits on.
+What changed (a sampler's reading, a row saved: ``series_changes``) is a
+stream of names beside them (``announce``, read on from a ``mark`` by
+``announced``): what a pushed view waits on.
 """
 
 import asyncio
@@ -27,8 +28,8 @@ from app.core import redis_streams
 from app.core.redis_streams import decoded
 
 Points = dict[str, list[tuple[float, float]]]
-# The samplers whose readings changed, newest last: a stream a live view
-# reads on from its mark (``announce``, ``announced``), capped.
+# The names of what changed, newest last: a stream a live view reads on
+# from its mark (``announce``, ``announced``), capped.
 CHANGES = "series-changes"
 CHANGES_KEPT = 1000
 
@@ -68,10 +69,10 @@ class SeriesStore:
         self._news = asyncio.Event()
 
     async def announce(self, name: str) -> None:
-        """Sampler ``name``'s reading changed: said to whoever waits on it."""
+        """``name`` changed: said to whoever waits on it."""
         if self._redis is not None:
             await self._redis.xadd(
-                CHANGES, {"sampler": name}, maxlen=CHANGES_KEPT, approximate=True
+                CHANGES, {"name": name}, maxlen=CHANGES_KEPT, approximate=True
             )
             return
         self._said.append(name)
@@ -85,7 +86,7 @@ class SeriesStore:
         return str(self._count)
 
     async def announced(self, mark: str, wait: float) -> tuple[str, set[str]]:
-        """The samplers announced since ``mark``, waiting up to ``wait``
+        """The names announced since ``mark``, waiting up to ``wait``
         seconds for the first (under the client's socket timeout); with
         the mark to read on from."""
         if self._redis is not None:
@@ -93,11 +94,14 @@ class SeriesStore:
                 self._redis.xread, CHANGES, mark, block=max(int(wait * 1000), 1)
             )
             return mark, {decoded(v) for _, fields in entries for v in fields.values()}
-        if int(mark) >= self._count:
+        at = int(mark.partition("-")[0])
+        if at > self._count:  # marked before this process started
+            at = 0
+        if at >= self._count:
             self._news.clear()
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._news.wait(), wait)
-        new = self._count - int(mark)
+        new = self._count - at
         return str(self._count), set(list(self._said)[-new:] if new else [])
 
     async def push(

@@ -4,7 +4,7 @@ items first, then everyone's, then the transcript, each item jumping to
 the line it came from. Through ``authenticated_client``, so it runs with
 and without the auth service."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -13,9 +13,11 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.web_frontend.rendering import TZ_COOKIE
+from app.components.web_frontend.routes import meetings as meetings_routes
 from app.components.web_frontend.routes.meetings import send_and_open
 from app.services.meetings import service as meetings_service
 from app.services.meetings.domains.calendar.service import read_calendars
+from app.services.meetings.domains.changes import shown_with
 from app.services.meetings.models import (
     CAPTIONS,
     JOIN,
@@ -213,12 +215,40 @@ async def test_a_meeting_under_way_keeps_updating_and_a_done_one_stops(
     done, _ = await finished()
 
     body = page_html(authenticated_client, f"/meetings/{live.id}/body")
-    assert "every" in one(body, "#meeting-body").get("hx-trigger")
+    assert one(body, "#meeting-body-changes").get("hx-trigger") == "sse:changed"
     assert one(body, "[data-leave]") is not None
 
     body = page_html(authenticated_client, f"/meetings/{done}/body")
-    assert one(body, "#meeting-body").get("hx-trigger") is None
+    none(body, "#meeting-body-changes")
     none(body, "[data-leave]")
+
+
+async def test_a_meetings_page_is_rung_as_it_changes(
+    authenticated_client: TestClient,
+    async_db_session: AsyncSession,
+    acting_owner_user_id: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """From where it stood when the page was read; only for a meeting the
+    caller may see."""
+    rung: list[tuple[set[str], str]] = []
+
+    async def rings(names: set[str], since: str) -> AsyncIterator[str]:
+        rung.append((names, since))
+        yield "event: changed\n\n"
+
+    monkeypatch.setattr(meetings_routes, "rings", rings)
+    svc = MeetingsService(async_db_session, acting_owner_user_id)
+    meeting = await svc.request(MEET)
+    page = page_html(authenticated_client, f"/meetings/{meeting.id}")
+    url = one(page, "#meeting-body-changes").get("sse-connect") or ""
+
+    assert "event: changed" in authenticated_client.get(url).text
+    ((names, since),) = rung
+    assert names == shown_with(meeting.id or 0) and url.endswith(f"?since={since}")
+    assert authenticated_client.get("/meetings/0/events?since=0").status_code == 404
+    odd = authenticated_client.get(url.partition("?")[0] + "?since=now")
+    assert odd.status_code == 422
 
 
 async def test_asking_it_to_leave_from_the_page(
@@ -247,7 +277,7 @@ async def test_the_notes_can_be_written_again(
     body = _ok(authenticated_client.post(f"/meetings/{meeting_id}/notes", headers=HX))
 
     assert "Writing the notes" in text(one(body, "#meeting-notes"))
-    assert "every" in one(body, "#meeting-body").get("hx-trigger")
+    assert one(body, "#meeting-body-changes").get("hx-trigger") == "sse:changed"
     await runs[0]
     assert asked == [meeting_id]
 

@@ -11,9 +11,11 @@ from pydantic_ai import capture_run_messages
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.services.meetings.domains import changes
 from app.services.meetings.domains.series import themes
 from app.services.meetings.domains.series.service import THEMING, SeriesService
 from app.services.meetings.models import NoteItem, Notes, SeriesRecord
+from tests._changes import announced
 from tests._meetings import OTHER, answering, ended, metering, prompt_of
 
 
@@ -62,7 +64,7 @@ async def test_read_from_the_notes_of_the_owners_meetings_on_the_link(
     )
 
     with capture_run_messages() as messages:
-        await themes.write_themes(last)
+        assert await announced(themes.write_themes(last)) == {changes.MEETINGS}
 
     prompt = prompt_of(messages)
     assert prompt.index("usage report?") < prompt.index("Still no usage report.")

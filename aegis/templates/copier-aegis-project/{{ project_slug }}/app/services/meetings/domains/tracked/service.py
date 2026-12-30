@@ -36,8 +36,9 @@ class TrackedRecord(TrackedState):
 
 async def tracked_state(svc: MeetingsService, meeting_id: int) -> TrackedState:
     meeting = await svc.get(meeting_id)
-    last = await queries.last_pass(svc.db, meeting_id)
+    # Before what it writes is read: one done meanwhile is still followed.
     running = meeting_id in SORTING
+    last = await queries.last_pass(svc.db, meeting_id)
     ready = not running and sorter() is not None and meeting.status not in NOT_DONE
     return TrackedState(
         error=last.error if last else None,

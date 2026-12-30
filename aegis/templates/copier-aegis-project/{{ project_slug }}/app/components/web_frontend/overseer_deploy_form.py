@@ -25,11 +25,14 @@ from app.core.formatting import format_bytes, format_relative_time
 from app.services.system import deploy_fit, deploy_spend, hosting, ui_deployments
 
 from .overseer_deploy_actions import (
-    AGENT_COMMAND,
+    ANSWER,
     PARTIALS,
+    listening,
     server_name,
     stopped,
+    working,
 )
+from .overseer_live import CHANGED
 from .rendering import with_query
 
 PROVISION = "pages/overseer/deployments/_provision.html"
@@ -134,13 +137,15 @@ def _loading(
 ) -> dict[str, Any]:
     """A part waiting on the agent (loaded from ``path``): loaded on
     ``first`` (as the page is, by default), then, once the agent has been
-    asked (``job``), polled each second until it answers (a poll still
-    waiting swaps nothing: the routes' ``part``)."""
-    url = with_query(path, **picked, job=job or "")
-    return {
-        "state": "loading",
-        "reload": {"url": url, "trigger": "every 1s" if job else first},
-    }
+    asked (``job``), once it is told the agent has answered
+    (``answer_events``)."""
+    reload = {"url": with_query(path, **picked, job=job or ""), "trigger": first}
+    if job:
+        reload |= {
+            "trigger": f"sse:{CHANGED}",
+            "events": with_query(ANSWER, job=job),
+        }
+    return {"state": "loading", "reload": reload}
 
 
 def _ready(path: str, found: dict[str, Any]) -> dict[str, Any]:
@@ -189,39 +194,22 @@ def waiting(provider: hosting.Provider) -> dict[str, Any]:
     )
 
 
-async def _listening() -> dict[str, Any]:
-    """The listening agent's heartbeat; refused when none is, or one older
-    than this app."""
-    beat = await deploy_agent.agent()
-    if beat is None:
-        raise RefusedError(f"No deploy agent is listening: start {AGENT_COMMAND}.")
-    if deploy_agent.stale(beat):
-        raise RefusedError(deploy_agent.STALE)
-    return beat
-
-
 async def _from_agent(
     action: str, args: dict[str, str], job: str | None, by: str, fresh: bool = False
 ) -> tuple[dict[str, Any] | None, str | None]:
     """What the agent keeps for ``action``, asking for it once when there
     is none (or ``fresh``, a refresh, forgets it first): ``(found, None)``,
     or ``(None, job)`` while that ask (``job``) runs; RefusedError when it
-    cannot be asked, failed, or will not be answered (its job gone, the
-    agent stopped), so no poll runs forever. What is kept is read first: a
-    poll that finds it costs one read."""
+    cannot be asked, or that ask will not be answered (``working``). What
+    is kept is read first: a read that finds it costs one."""
     if fresh and not job:
         # Only with an agent to ask: what it kept stays shown until then.
-        await _listening()
+        await listening()
         await deploy_agent.forget(action, args)
     if (found := await deploy_agent.kept(action, args)) is not None:
         return found, None
     if job:
-        asked = await deploy_agent.job(job)
-        if asked is None or asked.status == "done":
-            raise RefusedError("The deploy agent's answer is gone: ask again.")
-        if asked.status == "failed":
-            raise RefusedError(asked.error or f"The deploy agent could not {action}.")
-        await _listening()
+        await working(job)
         return None, job
     await request_args(action, args)
     return None, await deploy_agent.enqueue(action, args, by)
@@ -455,7 +443,7 @@ async def request_args(action: str, form: dict[str, str]) -> dict[str, str]:
     as the app can (the agent checks again); refused with the reason."""
     if exposure.deployed():
         raise RefusedError(DEPLOYED)
-    beat = await _listening()
+    beat = await listening()
     if form.get("provider") and form["provider"] not in await held(beat):
         raise RefusedError(
             f"No token to create a server on {form['provider']}: set it in "

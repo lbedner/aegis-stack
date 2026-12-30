@@ -63,11 +63,12 @@ class PeopleService:
         return await self._record(*await self.get(guide_id))
 
     async def _record(self, kept: PersonGuide, person: MeetingPerson) -> GuideRecord:
+        # Before what it writes is read: one done meanwhile is still followed.
+        writing = person.id in GUIDING
         guide = (await guides_of(self.db, [kept.id]))[kept.id]  # type: ignore[index,list-item]
         cited = await queries.quotes(
             self.db, {line for point in guide.points() for line in point.lines}
         )
-        writing = person.id in GUIDING
         return GuideRecord(
             guide=kept,
             person=person.name,

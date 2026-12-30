@@ -18,6 +18,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.db import get_async_session
 from app.core.log import logger
 from app.services.ai.service import write
+from app.services.meetings.domains import changes
 from app.services.meetings.domains.actions.prompt import numbered
 from app.services.meetings.domains.agents import THEMES_AGENT, THEMES_PROMPT
 from app.services.meetings.domains.notes.service import notes_of
@@ -54,11 +55,8 @@ async def write_themes(meeting_id: int) -> None:
     async with get_async_session() as session:
         meeting = await session.get_one(Meeting, meeting_id)
     key = (meeting.owner_user_id, queries.series_link(meeting.url))
-    THEMING.add(key)
-    try:
+    async with changes.under_way(THEMING, key, changes.MEETINGS):
         await _write(*key)
-    finally:
-        THEMING.discard(key)
 
 
 async def _write(owner_user_id: int | None, link: str) -> None:

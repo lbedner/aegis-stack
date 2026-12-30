@@ -41,7 +41,9 @@ async def test_the_drawer_shows_what_the_meeting_proposed(
     again = button(html, "Sort it again").get("hx-post")
     sorting = overseer.post(str(again)).text
     assert "Sorting" in text(one(sorting, "#meeting-tracked"))
-    assert one(sorting, "#meeting-tracked").get("hx-trigger") == "every 3s"
+    live = one(sorting, "#meeting-tracked-changes")
+    assert live.get("hx-trigger") == "sse:changed"
+    assert str(live.get("sse-connect")).startswith(f"{PARTIALS}/{meeting}/events?")
     for run in runs:
         await run
 

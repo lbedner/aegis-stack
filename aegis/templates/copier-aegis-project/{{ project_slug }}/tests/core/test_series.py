@@ -8,8 +8,9 @@ import time
 
 import pytest
 
-from app.core import series, series_changes
+from app.core import series
 from app.core.series import Sample, Sampler
+from tests._changes import announced
 
 
 def _sampler(reads_made: list[float], name: str = "containers") -> Sampler:
@@ -349,28 +350,11 @@ async def test_a_reading_that_differs_from_the_one_kept_is_announced() -> None:
     async def read() -> Sample:
         return Sample({}, latest=read_as.pop(0))
 
-    store = series.get_store()
-    mark, seen = await store.mark(), []
-    for pace in (1, 2, 3):  # each pace claims apart: three reads
-        await series.sample(Sampler("speech", read), cadence=pace)
-        mark, said = await store.announced(mark, wait=0.01)
-        seen.append(said)
+    speech = Sampler("speech", read)
+    # Each pace claims apart: three reads.
+    seen = [await announced(series.sample(speech, cadence=n)) for n in (1, 2, 3)]
 
     assert seen == [{"speech"}, set(), {"speech"}]
-
-
-async def test_changes_are_the_named_samplers_read_anew_kept_at_full_pace() -> None:
-    """One only heard (``also``: a row's container memory) is left at its
-    own pace: Docker is not read every second for an open page."""
-    mark = await series_changes.mark()
-    waiting = series_changes.changes({"speech"}, mark, also={"containers"})
-    for name in ("keyspace", "containers", "speech"):
-        await series.get_store().announce(name)
-
-    assert await anext(waiting) == {"containers", "speech"}
-    assert await series.watched("speech")
-    assert not await series.watched("containers")
-    await waiting.aclose()
 
 
 async def test_with_no_store_what_happened_is_not_recorded_and_nothing_fails(

@@ -20,6 +20,7 @@ from app.core.log import logger
 from app.core.units import unit_of_work
 from app.services import change_queue
 from app.services.ai.service import write
+from app.services.meetings.domains import changes
 from app.services.meetings.domains.actions.prompt import numbered
 from app.services.meetings.domains.labels import note_points
 from app.services.meetings.domains.notes.service import cited, notes_of
@@ -59,14 +60,11 @@ Said = list[tuple[str, TranscriptLine]]
 async def sort_meeting(meeting_id: int) -> None:
     """Propose what the meeting said as epics and items, or keep why not; one
     where nothing was said, or with nothing tracked, is left alone."""
-    SORTING.add(meeting_id)
-    try:
+    async with changes.under_way(SORTING, meeting_id, changes.meeting(meeting_id)):
         async with get_async_session() as session:
             svc = MeetingsService(session, None)
             meeting = await svc.get(meeting_id)
             await _sort(session, meeting, await svc.transcript(meeting))
-    finally:
-        SORTING.discard(meeting_id)
 
 
 async def _sort(session: AsyncSession, meeting: Meeting, lines: Said) -> None:

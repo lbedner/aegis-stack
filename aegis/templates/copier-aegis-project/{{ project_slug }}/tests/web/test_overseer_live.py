@@ -3,12 +3,14 @@ stream shares, and the heartbeat a pushed stream (Logs) rides on."""
 
 import asyncio
 from collections.abc import AsyncIterator
+from pathlib import Path
+import re
 from typing import Any
 
 import pytest
 
 from app.components.web_frontend import overseer_live
-from app.core import series
+from app.core import series, series_changes
 from tests.web.overseer import frame_html, sent_events
 
 
@@ -83,3 +85,54 @@ async def test_a_pushed_block_goes_on_past_a_read_that_fails(
 
     assert frame_html(await asyncio.wait_for(upcoming, 5)) == "up"
     await stream.aclose()  # type: ignore[attr-defined]
+
+
+async def test_something_followed_is_sent_as_it_changes_until_it_is_over() -> None:
+    """Announced, read again, sent: no round in between, and the last one
+    closes the stream."""
+    reads = [("going", True), ("back", False)]
+
+    async def read() -> tuple[dict[str, str], bool]:
+        html, going = reads.pop(0)
+        return {"run": html}, going
+
+    stream = overseer_live.until_done(read, "run-done", {"runs"}, rest=0.0)
+    assert frame_html(await anext(stream)) == "going"
+
+    upcoming = asyncio.ensure_future(sent_events(stream))
+    await asyncio.sleep(0.01)
+    assert reads  # nothing said yet: it was not read again
+    await series_changes.announce("runs")
+
+    assert await asyncio.wait_for(upcoming, 5) == [
+        overseer_live.frame("run", "back"),
+        overseer_live.frame("run-done", "done"),
+    ]
+
+
+async def test_a_page_is_rung_for_what_changed_since_it_was_read() -> None:
+    """A change between a page's read and its stream opening is not missed,
+    and one of something else does not ring."""
+    since = await series_changes.mark()
+    await series_changes.announce("meeting:7")
+    stream = overseer_live.rings({"meeting:7"}, since, rest=0.0)
+    assert await anext(stream) == overseer_live.frame("changed", "changed")
+
+    upcoming = asyncio.ensure_future(anext(stream))
+    await series_changes.announce("meeting:8")
+    await asyncio.sleep(0.01)
+    assert not upcoming.done()
+    await series_changes.announce("meeting:7")
+    await asyncio.wait_for(upcoming, 5)
+    await stream.aclose()  # type: ignore[attr-defined]
+
+
+def test_no_template_asks_again_on_a_timer() -> None:
+    """What changes is announced and pushed (``rings``, ``until_done``)."""
+    pages = Path(overseer_live.__file__).parent / "templates"
+    timed = [
+        str(page.relative_to(pages))
+        for page in sorted(pages.rglob("*.html"))
+        if re.search(r"""hx-trigger=["'][^"']*\bevery\s""", page.read_text())
+    ]
+    assert timed == []

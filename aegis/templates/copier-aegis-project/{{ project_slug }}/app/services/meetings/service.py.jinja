@@ -16,7 +16,7 @@ from app.services.meetings.domains.labels import call_length, status_label
 from app.services.meetings.domains.moments import service as moments
 from app.services.meetings.domains.moments import tidy
 from app.services.meetings.domains.notes import queries as notes_queries
-from app.services.meetings.domains.notes.service import notes_of
+from app.services.meetings.domains.notes.service import notes_due, notes_of
 from app.services.meetings.domains.people import participants
 from app.services.meetings.domains.people import queries as people_queries
 from app.services.meetings.domains.people.heard import heard_line, voices
@@ -127,6 +127,7 @@ if TYPE_CHECKING:
         read_calendars,
         send_due,
     )
+    from app.services.meetings.domains.changes import MEETINGS, shown_with  # noqa: F401
     from app.services.meetings.domains.labels import (  # noqa: F401
         note_points,
     )
@@ -326,6 +327,8 @@ class MeetingsService:
     async def read(self, meeting_id: int) -> MeetingRecord:
         """The meeting in full: its notes (or why there are none), its
         transcript, and what the pages say of it."""
+        # Before what they write is read: one done meanwhile is still followed.
+        writing, cleaning = meeting_id in WRITING, meeting_id in tidy.CLEANING
         meeting = await self.get(meeting_id)
         kept = (await self.notes_for([meeting_id])).get(meeting_id)
         lines = await self.transcript(meeting)
@@ -347,10 +350,9 @@ class MeetingsService:
             else []
         )
         under_way = meeting.status in NOT_DONE
-        writing = meeting_id in WRITING
-        cleaning = meeting_id in tidy.CLEANING
         can_write = notes_writer() is not None
         finished = bool(transcript) and not under_way
+        writing = writing or (can_write and finished and notes_due(meeting, kept))
         found = await moments.moments_of(
             self.db, meeting_id, [(row.speaker, row.id, row.text) for row in transcript]
         )

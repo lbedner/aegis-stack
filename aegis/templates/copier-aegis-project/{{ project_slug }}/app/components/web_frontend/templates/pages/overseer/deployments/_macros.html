@@ -14,9 +14,10 @@
 {% from "components/macros/layout.html" import avatar, badge, card, command, dropdown, fold, menu_item, progress %}
 {% macro note() %}text-sm text-aegis-muted space-y-2{% endmacro %}
 
-{# ``reload`` (overseer_deploy_actions: url, trigger) as the hx attributes
-   a fragment asks again with, or nothing once it is ready. #}
-{% macro reloads(reload) %}{% if reload %} hx-get="{{ reload.url }}" hx-trigger="{{ reload.trigger }}"{% endif %}{% endmacro %}
+{# ``reload`` (overseer_deploy_form: url, trigger, and the stream that
+   trigger comes on, ``events``) as the hx attributes a fragment asks
+   again with, or nothing once it is ready. #}
+{% macro reloads(reload) %}{% if reload %} hx-get="{{ reload.url }}" hx-trigger="{{ reload.trigger }}"{% if reload.events %} hx-ext="sse" sse-connect="{{ reload.events }}"{% endif %}{% endif %}{% endmacro %}
 
 {# What a part of the new-server form waits on the agent for, over a
    moving bar. #}
